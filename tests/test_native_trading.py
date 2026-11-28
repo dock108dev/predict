@@ -623,7 +623,8 @@ def test_fee_setting_changes_valuation_without_mutating_native_terms_or_book_exp
 def test_kalshi_enumerates_exact_native_outcomes_without_sgo_offer_candidates():
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
-    from app.collection.dashboard_kalshi import Catalog
+    from app.collection.dashboard_kalshi import Catalog, TYPES
+    from app.storage.store import stamp
 
     ticker = "KXNBAGAME-26NOV27MIANYK"
     markets = [
@@ -631,6 +632,9 @@ def test_kalshi_enumerates_exact_native_outcomes_without_sgo_offer_candidates():
             ticker=ticker + "-" + side,
             event_ticker=ticker,
             status="active",
+            market_type="binary",
+            notional_value_dollars="1.0000",
+            price_ranges=[dict(start="0", end="1", step="0.01")],
             strike_type="structured",
             custom_strike={"basketball_team": side},
             yes_sub_title=label,
@@ -642,43 +646,48 @@ def test_kalshi_enumerates_exact_native_outcomes_without_sgo_offer_candidates():
     ]
     milestone = dict(
         id="official-milestone",
+        category="Sports",
+        type=TYPES["NBA"],
         start_date=KICKOFF,
         related_event_tickers=[ticker],
         details=dict(
             home_team_id="home-id",
             away_team_id="away-id",
             main_game_event_ticker=ticker,
+            league="NBA",
+            status="scheduled",
         ),
     )
     proof = dict(received_at=AT.isoformat(), sha256="native-catalog-proof")
     catalog = Catalog()
-    catalog.get = AsyncMock(
-        return_value=(
-            dict(
-                cursor="",
-                events=[
-                    dict(
-                        event_ticker=ticker, series_ticker="KXNBAGAME", markets=markets
-                    )
-                ],
-            ),
-            proof,
-            None,
-        )
-    )
+
+    async def get(_, path, params, cutoff):
+        if path == "/milestones":
+            assert params["minimum_start_date"] == stamp(KICKOFF).isoformat()
+            return dict(cursor="", milestones=[milestone]), proof, None
+        if path == "/events":
+            events = [dict(event_ticker=ticker, series_ticker="KXNBAGAME", markets=markets)]
+            return dict(cursor="", events=events), proof, None
+        return None, None, "fee_history_unavailable"
+
+    catalog.get = AsyncMock(side_effect=get)
+    kickoff = stamp(KICKOFF)
     output = asyncio.run(
-        catalog._event(
+        catalog.read(
             SimpleNamespace(now=lambda: AT),
             "NBA",
-            {},
-            milestone,
-            proof,
-            AT + timedelta(seconds=2),
-            discover=True,
+            {"sgo-event": []},
+            cutoff=AT + timedelta(seconds=2),
+            discover_window=(kickoff, kickoff),
+            products={},
         )
     )
     assert len(output) == 2
-    records = [entries[0][0]["_record"] for entries in output.values()]
+    records = [binding["_record"] for binding in output.values()]
     assert {r["selection"]["participant"] for r in records} == {"NBA:NYK", "NBA:MIA"}
     assert {r["quote"]["source"]["provider"] for r in records} == {"kalshi"}
     assert len({r["quote"]["source"]["native_market_id"] for r in records}) == 2
+    assert all(
+        binding["reason"] is None and binding["fee"]["reason"] == "kalshi_fee_review_unavailable"
+        for binding in output.values()
+    )

@@ -173,7 +173,7 @@ class Catalog:
     async def read(self, client, league, events, *, cutoff, products, discover_window=None):
         if discover_window is None and (not events or not any(r['quote']['venue'] == 'kalshi' for rows in events.values() for _,_,r in rows)):
             return {}
-        times = {stamp(rows[0][2]['event']['scheduled_start']) for rows in events.values()}
+        times = {stamp(rows[0][2]['event']['scheduled_start']) for rows in events.values() if rows}
         start, end = discover_window if discover_window else (min(times), max(times))
         cursor, previous, prospects = '', None, []
         for _ in range(MAX_PAGES):
