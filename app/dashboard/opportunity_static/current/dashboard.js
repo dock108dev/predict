@@ -1,10 +1,12 @@
 import {ageNode, updateRelativeAges} from './board-elements.js';
 import {opposingLegs} from './dashboard-pairs.js';
+import {adjustViewport, captureQuotePosition, rememberQuotePosition, showPhoneResults, takeQuotePosition,
+  visibleRowPosition} from './dashboard-position.js';
 import {payoutExample, quoteFeeAssumption} from './pregame-evidence.js';
 import {explanation} from './pregame-explanation.js';
 import {bookName} from './pregame-labels.js';
-import {bookValidity, coverageRows, depthFeeAssumption, evidenceClock, liquidityDetails, modeledSizeSummary} from './pregame-liquidity.js';
-import {priceDisplay} from './pregame-prices.js';
+import {bookValidity, coverageRows, dashboardAmountDetails, depthFeeAssumption, evidenceClock, liquidityDetails, modeledSizeSummary} from './pregame-liquidity.js';
+import {nativeVenuePrice} from './pregame-prices.js';
 import {amountResearch, lastAmountEvaluation} from './research-tools.js';
 import {dateTime, number, percent, readable, selection} from './workspace-format.js';
 import {rememberDashboardScan} from './workspace-nav.js';
@@ -83,6 +85,8 @@ let updatesDelay = initialUpdatesDelay;
 let refreshAfterRead = false;
 let closed = false;
 let selectedQuote;
+let returnQuotePosition;
+let showFilteredResults = false;
 let evidenceRead;
 let coverageRead;
 let lastCoverage;
@@ -228,11 +232,7 @@ function exactPrice(row) {
 
 function venuePrice(row) {
   if (!row.native_source) return row.display.posted_odds || exactPrice(row);
-  const price = row.posted?.native_price_probability;
-  if (price == null) return 'Unavailable';
-  if (row.venue === 'prophetx') return row.display.posted_odds;
-  const shown = priceDisplay({...row, posted: {value: price, units: 'probability'}});
-  return [shown.primary, shown.secondary].filter(Boolean).join(' ');
+  return nativeVenuePrice(row);
 }
 
 function bet(row) {
@@ -304,6 +304,13 @@ function updateInspectorStatus() {
   const {row} = selectedQuote;
   const displayed = visibleQuotes.get(venueOfferKey(row));
   const currentRevision = displayed && exactKey(displayed) === exactKey(row) ? displayed : row;
+  if (selectedQuote.follow) {
+    const lastStatus = selectedQuote.lastStatus || expiryStatus(currentRevision);
+    inspectorStatus.hidden = !lastStatus;
+    const text = lastStatus ? `Originally opened quote · ${lastStatus}.` : '';
+    if (inspectorStatus.textContent !== text) inspectorStatus.textContent = text;
+    return;
+  }
   if (currentRevision.last_seen) {
     selectedQuote.lastStatus ||= expiryStatus(currentRevision);
     selectedQuote.archived = true;
@@ -324,9 +331,21 @@ function rememberRemoved(quotes) {
   for (const [identity, row] of [...visibleQuotes].reverse()) {
     const key = exactKey(row);
     const next = shown.get(identity);
+    if (selectedQuote?.follow && identity === venueOfferKey(selectedQuote.row) && next) {
+      const stopped = next.last_seen?.reason;
+      const stoppedReason = exactKey(next) === key && stopped !== row.last_seen?.reason && {
+        withdrawn: 'native_market_withdrawn', replaced: 'native_observation_superseded', closed: 'native_game_started',
+      }[stopped];
+      if (stoppedReason || exactKey(next) !== key) {
+        selectedQuote.follow.dispatchEvent(new CustomEvent('invalidate', {
+          detail: {revision: row.revision, reason: stoppedReason, readAt: Date.parse(snapshot?.read_at)},
+        }));
+        if (exactKey(selectedQuote.row) === key) selectedQuote.lastStatus = stoppedReason ? expiryStatus(next) : 'Quote replaced';
+      }
+    }
     if ((next && exactKey(next) === key) || recentQuotes.has(key)) continue;
     if (rankedView()) {
-      if (selectedQuote && exactKey(selectedQuote.row) === key) {
+      if (selectedQuote && !selectedQuote.follow && exactKey(selectedQuote.row) === key) {
         selectedQuote.lastStatus ||= expiryStatus(row) || (next ? 'Quote replaced' : 'Left the current list');
         if (next || row.last_seen) selectedQuote.archived = true;
       }
@@ -353,7 +372,7 @@ function rememberRemoved(quotes) {
       button.type = 'button';
       button.dataset.recentQuote = key;
       button.setAttribute('aria-haspopup', 'dialog');
-      button.onclick = () => inspect(row, lastStatus);
+      button.onclick = () => inspect(row, lastStatus, button);
       item.append(button, node('span', lastStatus));
       return item;
     }));
@@ -425,7 +444,7 @@ function evidenceButton(row, label) {
   button.dataset.exactQuote = exactKey(row);
   button.setAttribute('aria-haspopup', 'dialog');
   button.setAttribute('aria-label', `${bet(row)} · ${row.game} · ${bookName(row.venue)} · View evidence`);
-  button.onclick = () => inspect(row);
+  button.onclick = event => inspect(row, undefined, event.currentTarget);
   return button;
 }
 
@@ -438,7 +457,8 @@ function otherVenues(row, expanded) {
     if (quote.last_seen) item.dataset.lastSeen = focusKey(quote);
     const price = venuePrice(quote);
     const label = quote.savedSnapshot ? `${price} saved · ${ev(quote)} saved EV`
-      : quote.last_seen || !quote.native_source ? `${price} · ${ev(quote)} quote EV` : price;
+      : quote.last_seen ? `${price} · ${ev(quote)} Last seen EV`
+      : !quote.native_source ? `${price} · ${ev(quote)} quote EV` : price;
     item.append(evidenceButton(quote, bookName(quote.venue)), node('span', label),
       node('small', `${quote.savedSnapshot ? 'Saved fair' : 'Fair'} ${quote.display.fair_odds || 'odds unavailable'} · `));
     item.lastChild.append(quoteAge(quote));
@@ -456,7 +476,7 @@ function offerRow(row, expanded) {
   tr.dataset.bet = betKey(row);
   tr.setAttribute('role', 'row');
   tr.onclick = event => {
-    if (!event.target.closest('button,a,details')) inspect(row);
+    if (!event.target.closest('button,a,details')) inspect(row, undefined, event.currentTarget.querySelector('button[data-focus-key]'));
   };
   cell(tr, 'Game', node('strong', row.game), node('small', `${row.league} · ${dateTime(row.kickoff)}`));
   const period = row.period && row.period !== 'full_game' ? ` · ${readable(row.period)}` : '';
@@ -470,7 +490,7 @@ function offerRow(row, expanded) {
   quoted.dataset.sign = value === 'EV unavailable' ? 'unavailable' : row.calculation.status;
   const fee = row.savedSnapshot && row.savedLiquidity?.fee_mode && value !== 'EV unavailable'
     ? [node('small', row.savedLiquidity.fee_mode.enabled ? 'Fees included' : 'Fees excluded')] : [];
-  cell(tr, row.savedSnapshot ? 'Saved EV' : 'EV', quoted, ...fee);
+  cell(tr, row.savedSnapshot ? 'Saved EV' : 'EV', quoted, ...(row.last_seen ? [node('small', 'Last seen')] : []), ...fee);
   cell(tr, row.savedSnapshot ? 'Book status' : 'Executable size', bookCue(row));
   cell(tr, 'Quote age', quoteAge(row));
   return tr;
@@ -521,7 +541,7 @@ function savedLiquidity(row) {
   return saved;
 }
 
-function nativeDecision(section, native, row, modeled, archived) {
+function nativeDecision(section, native, row, modeled, archived, follow) {
   const depth = modeled.liquidity || {};
   const book = modeled.liquidity_evidence_is_saved ? null : modeled.liquidity_evidence;
   const now = dashboardClock.now();
@@ -529,28 +549,35 @@ function nativeDecision(section, native, row, modeled, archived) {
   const original = native.row || row;
   const preview = modeled.preview_offer;
   const offered = venuePrice(preview || original) || 'Unavailable';
-  const usable = !archived && !modeled.liquidity_book_inactive && Date.parse(until) > now && offered !== 'Unavailable';
+  const usable = !archived && (!follow || Boolean(preview)) && !modeled.liquidity_book_inactive &&
+    Date.parse(until) > now && offered !== 'Unavailable';
   const reference = preview ? preview.reference : native.reference;
   const fairUsable = usable && reference?.prices?.length > 1 && Date.parse(depth.reference_valid_until) > now &&
     !['reference_stale', 'reference_withdrawn', 'reference_revision_changed'].includes(depth.reason);
   const fee = depthFeeAssumption(modeled.liquidity_book_inactive ? native.row?.liquidity || {fee_mode: native.fee_mode} : depth);
+  const timeSource = usable ? depth.book_source_at || book?.source_at : native.book.source_at;
+  const timeReceived = usable ? depth.book_received_at || book?.received_at : native.book.received_at;
   const summary = facts([
-    ...(usable ? [['Current venue price', offered]] : row.savedSnapshot ? [] : [['Saved venue price', offered]]),
-    ...(usable && !row.savedSnapshot && preview?.revision && preview.revision !== row.revision ? [['Saved venue price', venuePrice(original)]] : []),
+    ...(usable ? [['Current venue price', offered]] : row.savedSnapshot || follow ? [] : [['Saved venue price', offered]]),
+    ...(usable && !follow && !row.savedSnapshot && preview?.revision && preview.revision !== row.revision
+      ? [['Saved venue price', venuePrice(original)]] : []),
     ['Price status', usable ? `Current through ${evidenceClock(until)}` : 'Current price unavailable'],
-    [usable ? 'Price source time' : 'Saved price source time', evidenceClock(usable ? depth.book_source_at || book?.source_at : native.book.source_at)],
+    ...(usable || !follow ? [[`${usable ? 'Price' : 'Saved price'} ${timeSource ? 'source time' : 'received'}`,
+      evidenceClock(timeSource || timeReceived)]] : []),
     ['Fair reference', fairUsable ? `${bookName(reference.book)} · ${reference.fair_odds || 'Fair odds unrecorded'}` : 'Unavailable for current EV'],
-    [usable ? 'Fee treatment' : 'Saved fee treatment', fee],
-    ['Size at requested budget', usable ? modeledSizeSummary(depth) : 'Current size unknown'],
+    ...(!follow ? [[usable ? 'Fee treatment' : 'Saved fee treatment', fee],
+      ['Size at requested budget', usable ? modeledSizeSummary(depth) : 'Current size unknown']] : []),
   ]);
   const referenceOpen = Boolean(section.querySelector('details[open]'));
-  section.replaceChildren(node('h3', 'Exact quote'), summary);
-  if (!usable) section.append(node('p', 'Current size and acquisition price require a fresh matching book.', 'research-muted'));
-  if (!fairUsable) {
+  const referenceFocused = section.contains(document.activeElement);
+  const heading = node('h3', 'Exact quote');
+  section.replaceChildren(heading, summary);
+  if (!usable && !follow) section.append(node('p', 'Current size and acquisition price require a fresh matching book.', 'research-muted'));
+  if (!fairUsable && !follow) {
     if (!reference?.prices?.length) section.append(node('p', 'Exact sportsbook reference unavailable.'));
     section.append(node('p', 'A current two-sided reference is required to evaluate EV for this exact line.', 'research-muted'));
   }
-  if (usable && fee !== 'Fees included') {
+  if (usable && !follow && fee !== 'Fees included') {
     section.append(node('p', fee === 'Fees excluded' ? 'The modeled return is before fees.' :
       'An after-fee return requires verified fee terms.', 'research-muted'));
   }
@@ -565,22 +592,56 @@ function nativeDecision(section, native, row, modeled, archived) {
     details.append(node('summary', fairUsable ? 'Reference prices' : 'Saved reference prices'),
       node('p', `${bookName(capturedReference.book)}${capturedReference.fair_odds ? ` · Fair odds ${capturedReference.fair_odds}` : ''}`), prices);
     section.append(details);
+    if (referenceFocused) details.querySelector('summary').focus({preventScroll: true});
+  } else if (referenceFocused) {
+    heading.tabIndex = -1;
+    heading.focus({preventScroll: true});
   }
 }
 
-function renderEvidence(row, evidence, query, signal, archived) {
+function nativeHistoryUrl(row, exact = row) {
+  return '/data?' + new URLSearchParams({market: exact.market_id, pull: exact.pull_id, offer: exact.id,
+    revision: exact.revision, sport: row.league, family: row.family});
+}
+
+function quoteHistoryLink(text, href) {
+  const anchor = link(text, href);
+  anchor.onclick = event => {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !selectedQuote?.position) return;
+    rememberQuotePosition(anchor, selectedQuote.position);
+    inspector.close();
+  };
+  return anchor;
+}
+
+function renderEvidence(row, evidence, query, signal, archived, follow, exactExport, initialAnchor) {
   if (evidence.native_offer) {
     const native = evidence.native_offer;
-    const book = {liquidity: (archived && native.row?.liquidity) || evidence.liquidity || row.liquidity,
-      liquidity_evidence: archived ? native.book : evidence.liquidity_evidence};
+    const book = follow ? {liquidity: {reason: 'native_book_unverified'}} :
+      {liquidity: (archived && native.row?.liquidity) || evidence.liquidity || row.liquidity,
+        liquidity_evidence: archived ? native.book : evidence.liquidity_evidence};
     const summary = node('section', undefined, 'native-quote-summary');
+    const originalHistory = quoteHistoryLink('Open this exact offer in Market history', nativeHistoryUrl(row));
+    const currentHistory = quoteHistoryLink('Open current quote in Market history', nativeHistoryUrl(row));
+    currentHistory.hidden = true;
     if (archived) nativeDecision(summary, native, row, book, true);
     const size = archived ? savedLiquidity({...row, ...book}) :
       amountResearch('dashboard', {...row, ...book}, (output, modeled) => {
-        nativeDecision(summary, native, row, modeled, false);
-        const details = liquidityDetails(modeled);
+        const scroll = inspector.scrollTop;
+        nativeDecision(summary, native, row, modeled, false, follow);
+        const details = follow ? dashboardAmountDetails(modeled, dashboardClock.now()) : liquidityDetails(modeled);
         output.replaceChildren(...[details].filter(Boolean));
-      }, {signal, savedLiquidity: native.row?.liquidity, clock: dashboardClock});
+        const preview = modeled.preview_offer;
+        if (follow && preview?.revision && preview.revision !== row.revision) {
+          currentHistory.href = nativeHistoryUrl(row, preview);
+          currentHistory.hidden = false;
+          currentHistory.textContent = 'Open current quote in Market history';
+          originalHistory.textContent = 'Open originally opened quote in Market history';
+        } else if (!currentHistory.hidden) {
+          currentHistory.textContent = 'Open last checked revision in Market history';
+        }
+        if (follow) inspector.scrollTop = scroll;
+      }, {signal, savedLiquidity: native.row?.liquidity, clock: dashboardClock, follow, initialAnchor});
     const sources = facts([
       ['Venue event', native.book.event_id],
       ['Native market', native.book.market_id], ['Native outcome', native.book.outcome_id],
@@ -593,19 +654,23 @@ function renderEvidence(row, evidence, query, signal, archived) {
     const exact = node('details');
     exact.append(node('summary', 'Native book, fees, game match and SGO audit'), node('pre', JSON.stringify(native, null, 2)));
     const actions = node('div', undefined, 'dashboard-evidence-actions');
-    if (native.game_link.status === 'matched' && native.game_link.sgo_event_id) {
-      actions.append(link('Open this game in Market history', '/data?' + new URLSearchParams({
-        event_id: native.game_link.sgo_event_id, sport: row.league, family: row.family,
-      })));
+    const exportLink = link('Export saved evidence', '/api/research/market-export?' + query);
+    if (exactExport != null) {
+      const url = URL.createObjectURL(new Blob([exactExport], {type: 'application/json'}));
+      exportLink.href = url;
+      exportLink.download = 'predict-market-evidence.json';
+      signal.addEventListener('abort', () => URL.revokeObjectURL(url), {once: true});
     }
-    actions.append(link('Export saved evidence', '/api/research/market-export?' + query));
-    const saved = row.savedSnapshot ? facts([
+    actions.append(originalHistory, currentHistory, exportLink);
+    const saved = row.savedSnapshot || follow ? facts([
       ['Saved venue price', venuePrice(row)], ['Saved fair odds', row.display.fair_odds || 'Unavailable'],
       ['Saved EV', ev(row)], ['Saved price received', evidenceClock(row.times?.received_at)],
     ]) : null;
-    content.replaceChildren(...[node('p', `${row.game} · ${dateTime(row.kickoff)}`), saved, summary,
-      archived ? lastAmountEvaluation(row) : null, size, opposingLegs(row, {signal, clock: dashboardClock}),
-      actions, sources, exact].filter(Boolean));
+    const original = follow ? node('details') : null;
+    if (original) original.append(node('summary', 'Originally opened quote'), saved);
+    content.replaceChildren(...[node('p', `${row.game} · ${dateTime(row.kickoff)}`), original ? null : saved, summary,
+      archived ? lastAmountEvaluation(row) : null, size, actions, opposingLegs(row, {signal, clock: dashboardClock}),
+      original, sources, exact].filter(Boolean));
     return;
   }
   const offer = evidence.selected_offer;
@@ -678,7 +743,8 @@ function drawSelectedEvidence(selected) {
   const focused = content.contains(document.activeElement);
   selected.presentation?.abort();
   selected.presentation = new AbortController();
-  renderEvidence(selected.row, selected.evidence, selected.query, selected.presentation.signal, selected.archived);
+  renderEvidence(selected.row, selected.evidence, selected.query, selected.presentation.signal, selected.archived,
+    selected.follow, selected.exactExport, selected.followAnchor);
   selected.renderedArchived = selected.archived;
   for (const summary of content.querySelectorAll('details > summary')) {
     if (opened.has(summary.textContent) || opened.has(summary.textContent.replace(/^Saved /, ''))) {
@@ -688,10 +754,14 @@ function drawSelectedEvidence(selected) {
   if (focused && !inspector.contains(document.activeElement)) inspector.querySelector('button[autofocus]').focus({preventScroll: true});
 }
 
-async function inspect(row, lastStatus) {
+async function inspect(row, lastStatus, origin) {
   lastStatus ||= row.last_seen && expiryStatus(row);
   selectedQuote?.presentation?.abort();
-  const selected = {row, lastStatus, archived: Boolean(lastStatus)};
+  const follow = row.native_source && !row.savedSnapshot ? new EventTarget() : undefined;
+  const position = !origin && selectedQuote?.row === row ? selectedQuote.position : captureQuotePosition({
+    origin, focus: focusKey(row), exact: exactKey(row), bet: betKey(row), saved: row.savedSnapshot, table,
+  });
+  const selected = {row, lastStatus, follow, position, archived: !follow && Boolean(lastStatus)};
   selectedQuote = selected;
   updateInspectorStatus();
   byId('dashboard-inspector-title').textContent = `${bet(row)} · ${bookName(row.venue)}`;
@@ -708,9 +778,18 @@ async function inspect(row, lastStatus) {
   selected.query = query;
   try {
     const params = new URLSearchParams(query);
-    if (!lastStatus) params.set('liquidity', '1');
+    if (!lastStatus && !follow) params.set('liquidity', '1');
     const requestStarted = performance.now();
-    const evidence = await get(lastStatus ? '/api/research/market-export' : '/api/research/market', params, signal);
+    let evidence;
+    if (follow) {
+      const response = await fetch('/api/research/market-export?' + params, {cache: 'no-store', signal});
+      if (!response.ok) throw Error('Exact saved quote unavailable.');
+      selected.followAnchor = response.headers.get('X-Predict-Quote-Follow');
+      selected.exactExport = await response.text();
+      evidence = JSON.parse(selected.exactExport);
+    } else {
+      evidence = await get(lastStatus ? '/api/research/market-export' : '/api/research/market', params, signal);
+    }
     if (evidenceRead === controller && inspector.open) {
       dashboardClock.observe(evidence.read_at, requestStarted);
       selected.evidence = evidence;
@@ -724,7 +803,8 @@ async function inspect(row, lastStatus) {
     retry.type = 'button';
     retry.onclick = () => inspect(row, selected.archived ? selected.lastStatus || 'Quote expired' : lastStatus);
     content.replaceChildren(progress, retry);
-    if (!row.native_source) content.append(link('Open original odds pull in Data', '/data?' + new URLSearchParams({evidence: 'pulls', pull: row.pull_id})));
+    if (row.native_source) content.append(quoteHistoryLink('Open this exact offer in Market history', nativeHistoryUrl(row)));
+    else content.append(link('Open original odds pull in Data', '/data?' + new URLSearchParams({evidence: 'pulls', pull: row.pull_id})));
   }
 }
 
@@ -733,18 +813,30 @@ function rowButton(key, exact) {
     button.dataset.focusKey === key && (!exact || button.dataset.exactQuote === exact));
 }
 
+function dashboardRow(bet) {
+  return [...rows.children].find(element => element.dataset.bet === bet);
+}
+
+function restoreQuotePosition(position) {
+  if (!position) return;
+  const saved = !recent.hidden && recentButton(position.exact);
+  const matching = rowButton(position.focus, position.saved ? position.exact : null);
+  const sameBet = dashboardRow(position.bet)?.querySelector('button[data-focus-key]');
+  const target = (position.recent && saved) || matching || sameBet || saved;
+  const details = target?.closest('details');
+  if (details) details.open = true;
+  (target || reload).focus({preventScroll: true});
+  table.scrollLeft = position.left;
+  adjustViewport(position.top, target?.closest('[data-bet]') || target, position.y);
+}
+
 inspector.addEventListener('close', () => {
   evidenceRead?.abort();
   evidenceRead = undefined;
   selectedQuote?.presentation?.abort();
-  const row = selectedQuote?.row;
-  const saved = row && recentButton(exactKey(row));
-  const matching = row && rowButton(focusKey(row), selectedQuote.lastStatus || row.savedSnapshot ? exactKey(row) : null);
-  const sameBet = row && !selectedQuote.lastStatus && [...rows.children].find(element => element.dataset.bet === betKey(row));
   const active = document.activeElement;
   if (active === document.body || inspector.contains(active) || rows.contains(active) || recent.contains(active)) {
-    (matching || sameBet?.querySelector('button') || (saved && !recent.hidden && (recent.open ? saved : recent.querySelector('summary'))) || reload)
-      .focus({preventScroll: true});
+    restoreQuotePosition(selectedQuote?.position);
   }
   selectedQuote = undefined;
   scheduleRank();
@@ -923,6 +1015,7 @@ function renderVenueBooks(venues = []) {
 }
 
 function render(packet) {
+  const visible = visibleRowPosition(rows);
   renderVenueBooks(packet.venue_books);
   showAppliedFilters(packet.filters || requestedThresholds);
   savedAsOf.hidden = !savedView();
@@ -951,7 +1044,7 @@ function render(packet) {
   table.hidden = !ranked && !currentRows.length;
   feeNote.hidden = savedView() || !currentRows.some(row => !row.last_seen && row.calculation.net_ev_percent != null && row.liquidity?.fee_mode?.enabled === false);
   if (focusedBet && document.activeElement !== focused) {
-    const refreshed = [...rows.children].find(row => row.dataset.bet === focusedBet);
+    const refreshed = dashboardRow(focusedBet);
     const control = focused.dataset.focusKey ? rowButton(focused.dataset.focusKey, savedView() ? focused.dataset.exactQuote : null) : refreshed?.querySelector('summary');
     const saved = recentButton(focused.dataset.exactQuote);
     (control || refreshed?.querySelector('button') || (saved && (recent.open ? saved : recent.querySelector('summary'))) || reload).focus({preventScroll: true});
@@ -967,12 +1060,22 @@ function render(packet) {
   if (pageStatus.textContent !== range) pageStatus.textContent = range;
   previous.disabled = (!ranked && Boolean(read)) || offset === 0;
   next.disabled = (!ranked && Boolean(read)) || offset + pageSize() >= packet.total;
+  if (returnQuotePosition) {
+    restoreQuotePosition(returnQuotePosition);
+    returnQuotePosition = undefined;
+  } else if (showFilteredResults) {
+    showFilteredResults = false;
+    showPhoneResults(currentRows.length ? table : status);
+  } else if (visible) {
+    const slot = rows.children[visible.index];
+    adjustViewport(visible.top, slot?.dataset.bet === visible.bet ? slot : null, visible.y);
+  }
 }
 
 function schedule() {
   clearTimeout(refreshTimer);
   if (closed || document.hidden) return;
-  refreshTimer = setTimeout(requestRefresh, 30000);
+  refreshTimer = setTimeout(refreshCommitted, 30000);
 }
 
 function scheduleDisplay() {
@@ -1004,6 +1107,13 @@ function requestRefresh() {
   else refresh();
 }
 
+function refreshCommitted() {
+  cancelUpdateBatch();
+  if (closed || document.hidden) return;
+  selectedQuote?.follow?.dispatchEvent(new Event('refresh'));
+  requestRefresh();
+}
+
 function cancelUpdateBatch() {
   clearTimeout(updateBatchTimer);
   updateBatchTimer = undefined;
@@ -1033,7 +1143,7 @@ function connectUpdates() {
     if (updates !== stream) return;
     updatesDelay = initialUpdatesDelay;
     // Start a fixed window so sustained notices cannot postpone the next read.
-    if (updateBatchTimer === undefined) updateBatchTimer = setTimeout(requestRefresh, updateBatchDelay);
+    if (updateBatchTimer === undefined) updateBatchTimer = setTimeout(refreshCommitted, updateBatchDelay);
   };
   stream.onerror = () => {
     if (updates !== stream) return;
@@ -1099,7 +1209,6 @@ async function refreshCoverage() {
 }
 
 async function refresh(resetOrder = false, manual = false) {
-  cancelUpdateBatch();
   read?.abort();
   const controller = new AbortController();
   read = controller;
@@ -1215,6 +1324,7 @@ function refreshSelection(resubscribe = true) {
 function changeSelection() {
   offset = 0;
   writeLocation();
+  showFilteredResults = true;
   refreshSelection();
 }
 coverage.addEventListener('toggle', () => {
@@ -1254,13 +1364,22 @@ clear.onclick = () => {
   changeSelection();
   field('sport').focus({preventScroll: true});
 };
-window.addEventListener('popstate', () => { readLocation(); refreshSelection(); });
+window.addEventListener('popstate', () => {
+  returnQuotePosition = takeQuotePosition();
+  showFilteredResults = false;
+  readLocation();
+  refreshSelection();
+});
 rows.addEventListener('focusout', () => queueMicrotask(scheduleRank));
 window.addEventListener('scroll', () => {
   scrollQuietUntil = performance.now() + scrollQuietDelay;
   if (rankDue !== undefined) scheduleRank();
 }, {capture: true, passive: true});
-const ageTimer = setInterval(() => updateRelativeAges(rows, dashboardClock.now()), 1000);
+const ageTimer = setInterval(() => {
+  const now = dashboardClock.now();
+  updateRelativeAges(rows, now);
+  if (inspector.open) updateRelativeAges(content, now);
+}, 1000);
 dashboardClock.addEventListener('change', () => {
   if (snapshot) render(snapshot);
   scheduleDisplay();
@@ -1277,7 +1396,7 @@ document.addEventListener('visibilitychange', () => {
     if (snapshot) render(snapshot);
     scheduleDisplay();
     watchUpdates();
-    refresh();
+    refreshCommitted();
   }
 });
 window.addEventListener('pagehide', event => {
@@ -1296,12 +1415,14 @@ window.addEventListener('pagehide', event => {
 });
 window.addEventListener('pageshow', event => {
   if (event.persisted) {
+    returnQuotePosition = takeQuotePosition();
     if (snapshot) render(snapshot);
     scheduleDisplay();
     watchUpdates();
-    refresh();
+    refreshCommitted();
   }
 });
+returnQuotePosition = takeQuotePosition();
 readLocation();
 table.hidden = !rankedView();
 if (location.hash === '#diagnostics') byId('diagnostics').open = true;

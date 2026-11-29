@@ -26,3 +26,11 @@ export function priceDisplay(row,after=false){
   units==='percent'?text+'%':text+' '+(units||'units unknown').replaceAll('_',' ');
  return {primary,secondary:units==='american_odds'?'':'('+american+')',price:''};
 }
+
+export function nativeVenuePrice(row) {
+ const price=row.posted?.native_price_probability;
+ if(price==null)return 'Unavailable';
+ if(row.venue==='prophetx')return row.display?.posted_odds||'Unavailable';
+ const shown=priceDisplay({...row,posted:{value:price,units:'probability'}});
+ return [shown.primary,shown.secondary].filter(Boolean).join(' ');
+}

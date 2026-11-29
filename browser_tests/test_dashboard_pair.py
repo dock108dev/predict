@@ -64,7 +64,9 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
             market_id=leg["id"],
             outcome_id="yes",
             received_at=at.isoformat(),
-            valid_until=expires,
+            valid_until=(at + timedelta(seconds=30)).isoformat()
+            if leg is chicago
+            else expires,
             saved_price=leg["posted"]["native_price_probability"],
             settlement={
                 "available": True,
@@ -125,6 +127,19 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
                     read_at=at.isoformat(),
                 )
             )
+        elif url.path == "/api/research/dashboard-liquidity":
+            row = by_revision[route.request.post_data_json["revision"]]
+            route.fulfill(
+                json=dict(
+                    read_at=at.isoformat(),
+                    provider_requests=0,
+                    result=dict(
+                        liquidity=row["liquidity"],
+                        liquidity_evidence=None,
+                        preview_offer=row,
+                    ),
+                )
+            )
         elif url.path == "/api/research/dashboard-pair":
             requests.append(route.request.post_data_json)
             stale = len(requests) == 2
@@ -177,7 +192,12 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
             section = dialog.locator(".amount-research").filter(
                 has=page.get_by_role("heading", name="Compare opposing legs")
             )
-            section.get_by_role("button", name="Keep this quote", exact=True).click()
+            try:
+                section.get_by_role(
+                    "button", name="Keep this quote", exact=True
+                ).click()
+            except AssertionError:
+                raise AssertionError((errors, dialog.inner_text())) from None
             return section
 
         first = select("Chicago")
@@ -189,9 +209,12 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
         ).to_be_visible()
         second.get_by_role("button", name="Check both legs").click()
         expect(
-            second.get_by_text("Completed-game minimum payout", exact=True)
+            second.get_by_text("Lowest modeled net receipt", exact=True)
         ).to_be_visible()
+        expect(second.get_by_text("Total cash committed", exact=True)).to_be_visible()
         expect(second.get_by_text("$10.20", exact=True)).to_be_visible()
+        expect(second.get_by_text("Highest modeled loss", exact=True)).to_be_visible()
+        expect(second.get_by_text("$0.20", exact=True)).to_be_visible()
         expect(second.get_by_text("Fees excluded.", exact=False)).to_be_visible()
         page.clock.fast_forward(21_000)
         expect(
@@ -203,15 +226,16 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
             )
         ).to_be_visible()
         second.get_by_role("button", name="Check both legs").click()
+        away = second.get_by_role(
+            "heading", name="Minnesota · Minnesota at Chicago · Kalshi", exact=True
+        ).locator("..")
+        expect(away.get_by_text("The saved book expired.", exact=True)).to_be_visible()
         expect(
-            second.get_by_text("The saved book expired.", exact=True)
-        ).to_be_visible()
-        expect(
-            second.get_by_text("Completed-game minimum payout", exact=True)
+            second.get_by_text("Lowest modeled net receipt", exact=True)
         ).to_be_hidden()
         second.get_by_text("Earlier completed-game comparison", exact=True).click()
         expect(
-            second.get_by_text("Completed-game minimum payout", exact=True)
+            second.get_by_text("Lowest modeled net receipt", exact=True)
         ).to_be_visible()
         assert (
             requests

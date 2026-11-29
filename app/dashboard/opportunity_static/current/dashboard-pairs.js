@@ -25,8 +25,11 @@ const reasons = {
   book_validity_clock_unverified: 'One or both saved books have no verified validity window.',
   stale_book: 'The saved book expired.',
   stale: 'The saved book expired.',
+  book_not_yet_published: 'The saved book was published after this check.',
   native_observation_superseded: 'A different book replaced this exact saved quote.',
   native_offer_withdrawn: 'The venue quote was withdrawn.',
+  native_market_withdrawn: 'The venue quote was withdrawn.',
+  native_market_halted: 'The venue halted this quote.',
   native_game_started: 'The game is outside the pregame window.',
   native_schedule_changed: 'The game schedule changed.',
   insufficient_displayed_size: 'The displayed book is too small for this payout target at the saved price.',
@@ -54,13 +57,15 @@ function facts(values) {
   return list;
 }
 
-function legResult(pin, leg) {
+function legResult(pin, leg, now) {
   const section = element('section');
   const fill = leg.fill;
   const terms = leg.settlement || {};
   const savedPrice = number(leg.saved_price);
   section.append(element('h4', pin.label));
-  if (leg.reason) section.append(element('p', reason(leg.reason)));
+  const unavailable = leg.reason || (Date.parse(leg.kickoff) <= now ? 'native_game_started' :
+    Date.parse(leg.valid_until) <= now ? 'stale_book' : null);
+  if (unavailable) section.append(element('p', reason(unavailable)));
   if (leg.venue) {
     const access = leg.access;
     section.append(facts([
@@ -98,13 +103,14 @@ function renderCheck(output, result, pins, now, earlier = false) {
   }
   if (result.status === 'modeled') {
     const feeLabel = result.fee_mode.enabled ? 'Fees modeled using retained venue terms.' : 'Fees excluded. Modeled fees are $0.';
+    const profit = number(result.minimum_modeled_profit_usd);
     output.append(element('p', `${feeLabel} This model covers a completed game. Cancellations and exceptional settlements are outside it.`), facts([
-      ['Combined acquisition funding', money(result.combined_funding_usd)],
-      ['Completed-game minimum payout', money(result.minimum_modeled_payout_usd)],
-      ['Minimum modeled profit', money(result.minimum_modeled_profit_usd)],
+      ['Total cash committed', money(result.combined_funding_usd)],
+      ['Lowest modeled net receipt', money(result.minimum_modeled_payout_usd)],
+      [profit < 0 ? 'Highest modeled loss' : 'Lowest modeled profit', money(profit < 0 ? -profit : profit)],
     ]));
   }
-  for (const [index, leg] of result.legs.entries()) output.append(legResult(pins[index], leg));
+  for (const [index, leg] of result.legs.entries()) output.append(legResult(pins[index], leg, now));
   output.append(element('p', 'Venue account access and simultaneous fills are unverified.'));
 }
 

@@ -1,4 +1,5 @@
 import {ratio} from './pregame-prices.js';
+import {ageNode} from './board-elements.js';
 
 const node=(tag,text,cls)=>{
   const element=document.createElement(tag);
@@ -18,6 +19,7 @@ const labels={
 };
 const reasons={
   book_unobserved:'No matching book has been collected.',
+  native_book_unverified:'A current matching book has not been verified.',
   book_time_unverified:'The book’s validity could not be verified.',
   stale_book:'The last matching book is stale.',
   reference_stale:'The fair-price reference is stale.',
@@ -25,7 +27,9 @@ const reasons={
   reference_revision_changed:'A new fair-price reference is awaiting a depth calculation.',
   depth_reference_unavailable:'An exact sportsbook reference is unavailable.',
   native_observation_superseded:'The saved book has been superseded.',
-  native_identity_changed:'This market changed. Open the latest offer from the Dashboard.',
+  native_identity_changed:'The latest book identifies a different instrument or settlement.',
+  native_market_withdrawn:'The venue withdrew the book.',
+  native_market_halted:'The venue halted the book.',
   native_identity_expired:'The exact market identity is no longer current.',
   native_game_started:'This game is outside the pregame window.',
   native_schedule_changed:'The schedule changed. Wait for the venue to confirm the new kickoff.',
@@ -37,6 +41,7 @@ const reasons={
   fee_schedule_unverified:'The applicable fee schedule is unverified.',
   fee_cutover_time_unverified:'The venue has not confirmed the fee transition time.',
   fee_rounding_ambiguous:'The available levels do not establish exact per-fill fees.',
+  prophetx_account_fee_schedule_unverified:'The ProphetX account fee schedule is unverified.',
   timeout:'The venue response did not arrive in time.',
   unavailable:'The venue book was unavailable.',
   throttled:'The venue throttled the book request.',
@@ -114,19 +119,47 @@ export function liquidityBadge(row){
   return section;
 }
 
-export function liquidityDetails(row,{saved=false}={}){
+export function dashboardAmountDetails(row, now){
+  return liquidityDetails(row, {dashboard:true, now});
+}
+
+export function liquidityDetails(row,{saved=false,dashboard=false,now=Date.now()}={}){
   const depth=row.liquidity;
   if(!depth)return null;
   const section=node('section',undefined,'liquidity-details');
   const target=money(depth.intended_stake_usd||depth.requested_stake_usd);
-  section.append(node('h3',target?(saved?'Saved liquidity at ':'Liquidity at ')+target:saved?'Saved liquidity':'Liquidity'));
-  if(!saved)section.append(liquidityBadge(row));
-  if(depth.reason)section.append(node('p',reasons[depth.reason]||depth.reason.replaceAll('_',' '),'comparison-context'));
+  const current=dashboard&&row.preview_offer&&!row.liquidity_book_inactive;
+  section.append(node('h3',dashboard?'Size at displayed odds':
+    target?(saved?'Saved liquidity at ':'Liquidity at ')+target:saved?'Saved liquidity':'Liquidity'));
+  if(!saved&&!dashboard)section.append(liquidityBadge(row));
   const rows=node('dl');
   const add=(label,value)=>{
-    if(value!==null&&value!==undefined&&value!=='')rows.append(node('dt',label),node('dd',value));
+    if(value===null||value===undefined||value==='')return;
+    const cell=node('dd');
+    cell.append(value);
+    rows.append(node('dt',label),cell);
   };
+  if(dashboard){
+    add('Requested cash budget',target);
+    if(!current){
+      section.append(node('p','Current size unavailable'),rows);
+      if(depth.reason)section.append(node('p',reasons[depth.reason]||depth.reason.replaceAll('_',' '),'comparison-context'));
+      return section;
+    }
+    const shortfall=ratio(depth.unfilled_stake_usd);
+    add('Size status',labels[depth.size_status]||labels.unknown);
+    add('Unfilled budget',shortfall>0&&shortfall<.01?'<$0.01':money(depth.unfilled_stake_usd));
+    if(depth.modeled_stake_usd==null){
+      add('Supported cash budget','Unavailable');
+      add('Displayed purchase amount',money(depth.available_purchase_usd));
+    }
+  }
   for(const [label,value] of modeledCashflowRows(depth))add(saved&&label==='Supported cash budget'?'Earlier modeled cash':label,value);
+  if(dashboard){
+    add('Modeled net payout on a win',money(depth.modeled_win_receipt_usd));
+    add('Modeled loss',money(depth.modeled_loss_usd));
+    if(depth.modeled_net_ev==null)add('Modeled EV','Unavailable');
+  }
   if(saved){
     add('Earlier displayed cost at posted price',money(depth.best_level_purchase_usd,5));
     const available=money(depth.available_purchase_usd,5);
@@ -134,7 +167,7 @@ export function liquidityDetails(row,{saved=false}={}){
   }else if(!row.liquidity_book_inactive&&depth.best_level_quantity!=null&&depth.quantity_unit!=='usd_stake'){
     add('Contracts at posted price',ratio(depth.best_level_quantity).toLocaleString('en-US',{maximumFractionDigits:6}));
   }
-  add('Price limit used',price(depth.limit_price));
+  add(dashboard?'Price limit per $1 payout':'Price limit used',price(depth.limit_price));
   add('Calculated',clock(depth.as_of));
   const evidence=row.liquidity_evidence;
   const sameBook=evidence&&!row.liquidity_evidence_is_saved?evidence:null;
@@ -143,6 +176,8 @@ export function liquidityDetails(row,{saved=false}={}){
   const validUntil=bookValidity(depth,sameBook);
   const prefix=saved||row.liquidity_book_inactive?'Saved book':'Book';
   if(sameBook||sourceAt||receivedAt||validUntil){
+    if(dashboard)add('Book age',sourceAt?ageNode(sourceAt,'Source ',now):
+      receivedAt?ageNode(receivedAt,'Received ',now):'Unavailable');
     add(prefix+' source time',evidenceClock(sourceAt)||'Not recorded');
     add(prefix+' received',evidenceClock(receivedAt)||'Not recorded');
     add(prefix+' expires',evidenceClock(validUntil)||'Not recorded');
@@ -154,6 +189,9 @@ export function liquidityDetails(row,{saved=false}={}){
   }
   add('Published',clock(depth.published_at));
   if(rows.childElementCount)section.append(rows);
+  if(depth.reason&&(!dashboard||depth.reason!=='net_ev_below_minimum')){
+    section.append(node('p',reasons[depth.reason]||depth.reason.replaceAll('_',' '),'comparison-context'));
+  }
   if(evidence){
     const details=node('details');
     const facts=node('dl');

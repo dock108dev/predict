@@ -27,6 +27,7 @@ export function oldestLeg(pair){
 const inactiveBooks = new Set([
   'stale', 'stale_book', 'native_observation_superseded', 'identity_revision_changed',
   'native_identity_changed', 'native_identity_expired', 'native_schedule_changed', 'native_game_started', 'fee_mode_changed',
+  'native_market_withdrawn', 'native_market_halted',
 ]);
 const amountHistoryKey = 'predict-dashboard-amount-checks-v1';
 let amountHistory = new Map();
@@ -167,7 +168,7 @@ function archivedCalculation(depth, originalMode, label) {
 }
 
 // This component has no journal dependency. Recording always uses the inspected quote.
-export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal,savedLiquidity,clock}={}){
+export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal,savedLiquidity,clock,follow,initialAnchor}={}){
   const frozen = structuredClone(snapshot);
   const dashboard = kind === 'dashboard';
   const quoteKey = dashboard ? amountQuoteKey(frozen) : null;
@@ -201,7 +202,11 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
   const output = node('div',undefined,'amount-result');
   const overview = kind === 'arb' ? node('div',undefined,'amount-overview') : null;
 
-  let revision = 0, controller, expiryTimer, displayed;
+  let revision = 0, controller, expiryTimer, typingTimer, displayed, followAnchor = initialAnchor, pending = false;
+  let followIdentity = frozen;
+  let lastVerifiedOffer;
+  let latestResultAt = -Infinity;
+  const unavailableRevisions = new Map();
   let result = frozen;
   let lastModeled = savedLiquidity || frozen.liquidity;
 
@@ -218,12 +223,18 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
   function draw(model, archived = null) {
     const open = dashboard ? new Set([...output.querySelectorAll('details[open]')]
       .map(detail => detail.querySelector('summary')?.textContent)) : null;
+    const active = output.contains(document.activeElement) && document.activeElement.matches('summary')
+      ? document.activeElement.textContent : null;
     if (archived && output.querySelector('.amount-saved-calculation[open]')) archived.open = true;
     renderResult(output,model);
     if (archived) output.append(archived);
+    let replacement;
     for (const detail of output.querySelectorAll('details')) {
-      if (open?.has(detail.querySelector('summary')?.textContent)) detail.open = true;
+      const summary = detail.querySelector('summary');
+      if (open?.has(summary?.textContent)) detail.open = true;
+      if (active && summary?.textContent === active) replacement = summary;
     }
+    if (active) (replacement || input).focus({preventScroll: true});
     if (overview) {
       const summary = output.querySelector('.arb-summary');
       if (summary) overview.replaceChildren(summary);
@@ -243,11 +254,16 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
     if (force || state !== displayed) {
       draw(model, inactive ? archivedCalculation(lastModeled, frozen.fee_mode, archivedLabel) : null);
       displayed = state;
-      if (!controller) status.textContent = dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount);
+      if (!controller) status.textContent = follow ? '' : dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount);
     }
     const next = inactive && archivedUntil > now ? Math.min(deadline, archivedUntil) : deadline;
     if (Number.isFinite(next) && !document.hidden) {
-      expiryTimer = setTimeout(refreshDashboard, Math.min(2147483647, Math.max(0, next - now)));
+      expiryTimer = setTimeout(() => {
+        refreshDashboard();
+        if (follow && Date.parse(bookValidity(result.liquidity, result.liquidity_evidence)) <= (clock?.now() ?? Date.now())) {
+          checkCurrent();
+        }
+      }, Math.min(2147483647, Math.max(0, Math.ceil(next - now))));
     }
   }
 
@@ -259,42 +275,89 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
     clock?.addEventListener('change', refreshDashboard, {signal});
     document.addEventListener('visibilitychange',checkVisibility,{signal});
     window.addEventListener('pageshow',checkVisibility,{signal});
-    signal?.addEventListener('abort',() => clearTimeout(expiryTimer),{once: true});
+    signal?.addEventListener('abort',() => {
+      clearTimeout(expiryTimer);
+      clearTimeout(typingTimer);
+    },{once: true});
   }
-  form.onsubmit = async event => {
-    event.preventDefault();
-    if (!form.reportValidity() || signal?.aborted) return;
+
+  function checkCurrent() {
+    if (signal?.aborted || document.hidden || !form.checkValidity()) return;
+    if (controller) pending = true;
+    else evaluate(false);
+  }
+
+  follow?.addEventListener('refresh', checkCurrent, {signal});
+  if (follow) input.addEventListener('input', () => {
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(checkCurrent, 250);
+  }, {signal});
+  follow?.addEventListener('invalidate', event => {
+    const {revision: previousRevision, readAt, reason} = event.detail;
+    if (!Number.isFinite(readAt)) return;
+    if (unavailableRevisions.get(previousRevision) === readAt) return;
+    unavailableRevisions.set(previousRevision, readAt);
+    if (unavailableRevisions.size > 32) unavailableRevisions.delete(unavailableRevisions.keys().next().value);
+    if (reason && result.preview_offer?.revision === previousRevision) {
+      result = {liquidity: {reason, intended_stake_usd: input.value}};
+      refreshDashboard({force: true});
+    }
+  }, {signal});
+
+  async function evaluate(explicit) {
+    if (!explicit && (signal?.aborted || !form.checkValidity())) return;
     const token = ++revision;
     controller?.abort();
     controller = new AbortController();
     const requestController = controller, requestedAmount = input.value;
-    status.textContent = dashboard ? 'Checking saved books for '+money(requestedAmount)+'…' :
-      'Evaluating modeled cashflows… Previous calculation shown.';
-    output.setAttribute('aria-busy','true');
+    if (explicit) {
+      status.textContent = dashboard ? 'Checking saved books for '+money(requestedAmount)+'…' :
+        'Evaluating modeled cashflows… Previous calculation shown.';
+      output.setAttribute('aria-busy','true');
+    }
     const timer = setTimeout(() => requestController.abort(),12000);
     const endpoint = dashboard ? '/api/research/dashboard-liquidity' :
       '/api/pregame/research?'+new URLSearchParams({data_type:dataType||'all'});
-    const body = dashboard ? {market_id:frozen.market_id,pull_id:frozen.pull_id,offer_id:frozen.id,
-      revision:frozen.revision,amount:requestedAmount} : {kind,snapshot:frozen,amount:requestedAmount};
+    const body = dashboard ? {market_id:followIdentity.market_id,pull_id:followIdentity.pull_id,offer_id:followIdentity.id,
+      revision:followIdentity.revision,amount:requestedAmount, ...(followAnchor ? {follow_anchor: followAnchor} : {})} :
+      {kind,snapshot:frozen,amount:requestedAmount};
     const requestSignal = signal ? AbortSignal.any([signal,requestController.signal]) : requestController.signal;
     try {
       const requestStarted = performance.now();
       const response = await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:requestSignal});
       const data = await response.json();
-      if (token !== revision || signal?.aborted) return;
-      if (!response.ok) throw Error(data.error||'Amount calculation unavailable.');
-      section.dataset.evaluatedAmount = requestedAmount;
+      if (token !== revision || requestSignal.aborted || (follow && input.value !== requestedAmount)) return;
+      if (!response.ok) {
+        if (followAnchor && data.reason === 'dashboard_follow_anchor_expired') {
+          followAnchor = undefined;
+          followIdentity = lastVerifiedOffer || frozen;
+          pending = true;
+          return;
+        }
+        throw Error(data.error||'Amount calculation unavailable.');
+      }
       if (dashboard) {
         const current = data.result;
         const at = data.read_at || current.liquidity?.as_of;
+        const readAt = Date.parse(at);
+        if (follow) {
+          followAnchor = data.follow_anchor || followAnchor;
+          if (readAt <= unavailableRevisions.get(current.preview_offer?.revision) || readAt < latestResultAt) return;
+          if (Number.isFinite(readAt)) latestResultAt = readAt;
+          if (amountQuoteKey(current.preview_offer || {})) lastVerifiedOffer = current.preview_offer;
+        }
         const checked = dashboardResult(current, Date.parse(at)).model.liquidity;
-        reportEvaluation(requestedAmount, evaluationDisposition(checked), at);
+        if (explicit) reportEvaluation(requestedAmount, evaluationDisposition(checked), at);
+        const {as_of: ignoredPrevious, ...previousDepth} = result.liquidity || {};
+        const {as_of: ignoredCurrent, ...currentDepth} = current.liquidity || {};
+        const changed = !follow || current.preview_offer?.revision !== result.preview_offer?.revision ||
+          JSON.stringify(currentDepth) !== JSON.stringify(previousDepth);
         result = {...current, liquidity_evidence: current.liquidity_evidence || result.liquidity_evidence,
           liquidity_evidence_is_saved: !current.liquidity_evidence && Boolean(result.liquidity_evidence)};
         if (checked?.modeled_stake_usd != null) lastModeled = current.liquidity;
-        controller = null;
+        section.dataset.evaluatedAmount = requestedAmount;
         clock?.observe(data.read_at, requestStarted);
-        refreshDashboard({force: true});
+        refreshDashboard({force: changed});
       } else {
         draw(data.result);
         status.textContent = 'Modeled for up to '+money(requestedAmount)+' total cash. '+
@@ -304,9 +367,8 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
       if (token === revision && !signal?.aborted) {
         const message = error.name === 'AbortError' ? 'Amount request timed out. Choose Evaluate amount to retry.' : error.message;
         if (dashboard) {
-          reportEvaluation(requestedAmount, error.name === 'AbortError' ?
+          if (explicit) reportEvaluation(requestedAmount, error.name === 'AbortError' ?
             'The saved-book check timed out.' : 'The saved-book check failed.');
-          controller = null;
           refreshDashboard({force: true});
         } else status.textContent = message+' Previous calculation is preserved.';
       }
@@ -315,14 +377,34 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
       if (token === revision) {
         controller = null;
         output.removeAttribute('aria-busy');
+        if (dashboard) {
+          const {model} = dashboardResult(result, clock?.now() ?? Date.now());
+          status.textContent = follow ? '' : dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount);
+        }
+        if (pending) {
+          pending = false;
+          checkCurrent();
+        }
       }
     }
+  }
+
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!form.reportValidity() || signal?.aborted) return;
+    clearTimeout(typingTimer);
+    pending = false;
+    evaluate(true);
   };
   form.append(label,presets,apply);
-  if (overview) section.append(overview,heading,intro,form,status,output);
+  if (follow) section.append(heading,form,status,output);
+  else if (overview) section.append(overview,heading,intro,form,status,output);
   else section.append(output,heading,intro,form,status);
   if (dashboard) section.append(latest);
-  if (dashboard) refreshDashboard({force: true});
+  if (dashboard) {
+    refreshDashboard({force: true});
+    if (follow) checkCurrent();
+  }
   else draw(frozen);
   return section;
 }

@@ -1,5 +1,7 @@
-import {marketRow,renderMarket,renderMarketInput} from './data-market.js';
+import {marketRow,renderMarket,renderMarketInput,renderNativeObservation} from './data-market.js';
 import {dateTime,venue as bookName,percent,odds,selection} from './workspace-format.js';
+import {dashboardReturnHref} from './dashboard-position.js';
+import {dashboardHref} from './workspace-nav.js';
 import {referenceOnly,isTradingVenue,tradingContext} from './workspace-scope.js';
 import {hasSavedSession,renderSavedSession} from './data-sessions.js';
 import {renderSavedCapture} from './data-captures.js';
@@ -131,16 +133,63 @@ async function inspectInput(query,version){
  try{const value=await get('/api/research/input?'+new URLSearchParams({token:frame.token,id,revision:query.get('revision'),...(query.get('game')?{game_id:query.get('game')}:query.get('game_key')?{game_id:'canonical:'+query.get('game_key')}:{})}));if(version!==sequence)return;inputCleanup?.();inputCleanup=renderInput($('input-content'),value);$('input-title').textContent=`${value.title} · ${selection(value)}`;const capture=checkpointLink(selectedGame||{},value.checkpoint_bet_id);if(capture)$('input-content').prepend(capture);}
  catch(error){if(version===sequence)$('input-content').replaceChildren(node('p',error.message+' The saved exact selection has not been replaced with another quote.'));}
 }
+async function showNativeObservation(query,version){
+ const exact=new URLSearchParams();
+ for(const [key,param]of Object.entries({market:'market_id',pull:'pull_id',offer:'offer_id',revision:'revision'})){
+  if(query.get(key))exact.set(param,query.get(key));
+ }
+ const title=$('game-title'), root=$('game-content');
+ const back=node('a','Back to Dashboard','research-button');
+ back.href=dashboardReturnHref(query,dashboardHref());
+ const content=node('div');
+ const progress=node('p','Reading the retained native observation…');
+ progress.setAttribute('role','status');
+ content.append(progress);
+ root.replaceChildren(back,content);
+ $('game-detail').hidden=false;
+ title.textContent='Exact native observation';
+ title.tabIndex=-1;
+ title.focus({preventScroll:true});
+ if(exact.size!==4){progress.textContent='The native market, pull, offer, and revision are required to open this saved observation.';return;}
+ try{
+  const value=await get('/api/research/market-export?'+exact);
+  if(version!==sequence)return;
+  const row=value.native_offer?.row;
+  if(!row||row.market_id!==exact.get('market_id')||row.pull_id!==exact.get('pull_id')||row.id!==exact.get('offer_id')||row.revision!==exact.get('revision'))throw Error('The stored response did not match this exact observation.');
+  title.textContent=`${row.game} · ${readable(row.family)}`;
+  renderNativeObservation(content,value,exact);
+ }catch(error){
+  if(version!==sequence)return;
+  progress.textContent=error.status===404||(error.status===422&&error.message==='Exact native offer revision unavailable.')
+   ? 'This exact native observation is no longer retained. Open Market History to browse retained observations.'
+   : `This exact native observation could not be read. ${error.message}`;
+ }
+}
 // One navigation read at a time. Back keeps only the newest pending selection.
 function workbenchView(){return ['pulls','checkpoints','populations','mens-d1','tables'].includes(state().get('evidence'));}
-function load(){const version=++sequence;if(workbenchView()){loadQueued=false;return;}if(loading){loadQueued=true;return;}return runLoad(version);}
+function load(){
+ const version=++sequence, dashboard=document.querySelector?.('[data-workspace-nav] a');
+ if(dashboard)dashboard.href=dashboardReturnHref(state(),dashboardHref());
+ if(workbenchView()){loadQueued=false;return;}
+ if(loading){loadQueued=true;return;}
+ return runLoad(version);
+}
 async function runLoad(version){
  loading=true;const query=sync();feeSummary(null);busy=true;controls();$('catalog-status').textContent='Reading stored data…';$('game-detail').hidden=true;selectedGame=null;
- $('close-game').textContent=query.has('market')?'Back to markets':'Back to games';
- $('catalog').hidden=Boolean(query.get('game')||query.get('game_key'));$('game-pagination').hidden=$('catalog').hidden;
+ const native=Boolean(query.get('pull')?.startsWith('native:'));
+ $('catalog-filters').hidden=native;
+ const catalogStatus=$('catalog-status').parentElement;
+ if(catalogStatus)catalogStatus.hidden=native;
+ $('close-game').textContent=native?'Browse Market History':query.has('market')?'Back to markets':'Back to games';
+ $('catalog').hidden=native||Boolean(query.get('game')||query.get('game_key'));$('game-pagination').hidden=$('catalog').hidden;
  const historical=Boolean(query.get('view')==='history'||query.get('game')||query.get('game_key')||query.get('bet'));document.querySelectorAll('#catalog th').forEach((heading,index)=>heading.textContent=(historical?['Game / start','Trading markets','Sportsbook references','Historical evidence','Open','']:['Game / start','Market / exact offer','Venue / odds','Screening EV','Capture / references','Offers'])[index]);
  if(!query.get('offer')&&!query.get('bet')&&!query.get('saved_bet')&&!((query.has('result_id')||query.has('game_capture')||query.has('dataset'))&&(query.has('id')||query.has('bet_id')||query.has('quote_key')||query.has('selection')||query.has('line')))&&!(hasSavedSession(query)&&query.get('contract'))&&$('input-detail').open){suppressInputClose=true;$('input-detail').close();}if(query.get('capture')!=='checkpoints'&&$('experiment-detail').open){suppressExperimentClose=true;closeExperiment();}
  try{
+  if(native){
+   savedCleanup?.();savedCleanup=null;
+   if($('input-detail').open){suppressInputClose=true;$('input-detail').close();}
+   await showNativeObservation(query,version);return;
+  }
   if(hasSavedSession(query)){
    savedCleanup?.();$('game-detail').hidden=false;$('game-title').textContent='Saved session';$('catalog-rows').replaceChildren();$('catalog-status').textContent='Inspecting verified saved session evidence';$('catalog-snapshot').textContent='This selection reads source inputs at its saved cutoff, with no new calculations.';$('page').textContent='Saved session';$('reference-summary').textContent='Retained historical session evidence keeps its original source scope and cutoff.';frame=null;
    savedCleanup=await renderSavedSession($('game-content'),query,{inspectRoot:$('input-content'),inspectTitle:$('input-title'),dialog:$('input-detail'),isCurrent:()=>version===sequence,onSelect:contract=>{const q=state();q.set('contract',contract);history.pushState(null,'','/data?'+q);}});return;

@@ -1,9 +1,12 @@
 """Passive catalog snapshots and exact-revision export for personal research."""
 
 import asyncio
+import hmac
 import json
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from secrets import token_bytes
 from time import monotonic
 from uuid import uuid4
 
@@ -127,7 +130,7 @@ class CatalogReads(RawReads):
                     population='One game/market/period per latest covering acquisition attempt; '
                         'numeric headlines use only eligible source-designated main trading offers.')
 
-    def market(self, query, frozen=False):
+    def market(self, query, frozen=False, follow_identity=None):
         from app.storage import market_board
 
         with self.lock:
@@ -146,7 +149,8 @@ class CatalogReads(RawReads):
                     from app.storage.native_trading import detail
 
                     at = db.execute('SELECT transaction_timestamp() at').fetchone()['at']
-                    value = detail(db, query, at=at, stake=query.get('amount', '100'), frozen=frozen)
+                    value = detail(db, query, at=at, stake=query.get('amount', '100'), frozen=frozen,
+                                   follow_identity=follow_identity)
                     return value if frozen else dict(value, read_at=at.isoformat())
                 value = market_board.detail(db, market_id=query['market_id'], pull_id=query['pull_id'],
                     offer_id=query.get('offer_id'), revision=query.get('revision'))
@@ -187,6 +191,21 @@ def mount(app, *, campaigns_only=False):
     reads = CatalogReads(connect)
     updates = DashboardUpdates(reads.connector)
     gate = asyncio.Semaphore(CATALOG_READ_CAPACITY)
+    # Keep one drawer on its verified instrument without extending snapshot retention.
+    follow_key = token_bytes(32)
+    offer_keys = frozenset(('market_id', 'pull_id', 'offer_id', 'revision'))
+
+    def follow_signature(identities, identity):
+        return hmac.digest(follow_key, encoded([identities, identity]), 'sha256').hex()
+
+    def follow_anchor(query, identity):
+        keys = {key: query[key] for key in offer_keys}
+        return f'{identity}.{follow_signature(keys, identity)}'
+
+    def add_follow_anchor(value, query):
+        identity = value.pop('_follow_identity', None)
+        if identity is not None:
+            value['follow_anchor'] = follow_anchor(query, identity)
 
     @asynccontextmanager
     async def admission():
@@ -389,9 +408,14 @@ def mount(app, *, campaigns_only=False):
         async with admission():
             value = await joined(reads.market, query, frozen)
         if frozen:
+            headers = {**HEADERS, 'Content-Disposition': 'attachment; filename="predict-market-evidence.json"'}
+            if value.get('native_offer'):
+                from app.storage.native_trading import follow_instrument
+
+                headers['X-Predict-Quote-Follow'] = follow_anchor(query, follow_instrument(value['native_offer']))
             return web.Response(text=json.dumps(value, sort_keys=True, indent=2, allow_nan=False)+'\n',
-                content_type='application/json', headers={**HEADERS,
-                    'Content-Disposition': 'attachment; filename="predict-market-evidence.json"'})
+                content_type='application/json', headers=headers)
+        add_follow_anchor(value, query)
         return web.json_response(value, headers=HEADERS)
 
     async def dashboard_liquidity(request):
@@ -399,23 +423,38 @@ def mount(app, *, campaigns_only=False):
         from .local_security import read_json
 
         body = await read_json(request)
-        identities = {'market_id', 'pull_id', 'offer_id', 'revision'}
-        if request.query or not isinstance(body, dict) or set(body) != identities | {'amount'} or not all(
-                isinstance(body[key], str) and body[key].strip() for key in identities):
+        required = offer_keys | {'amount'}
+        if (request.query or not isinstance(body, dict)
+                or not required <= body.keys() <= required | {'follow_anchor'}
+                or not all(isinstance(body[key], str) and body[key].strip() for key in offer_keys)):
             raise PublicRequestError('Provide an exact Dashboard offer and cash budget.')
-        query = {key: body[key] for key in identities}
+        query = {key: body[key] for key in offer_keys}
         validate(query, market=True)
+        follow_identity = None
+        if 'follow_anchor' in body:
+            anchor = body['follow_anchor']
+            if isinstance(anchor, str) and re.fullmatch(r'[0-9a-f]{64}\.[0-9a-f]{64}', anchor):
+                identity, signature = anchor.split('.')
+                if query['pull_id'].startswith('native:') and hmac.compare_digest(signature, follow_signature(query, identity)):
+                    follow_identity = identity
+            if follow_identity is None:
+                return web.json_response(dict(error='Dashboard quote follow expired. Reopen the exact quote to follow it again.',
+                                              reason='dashboard_follow_anchor_expired'), status=422, headers=HEADERS)
         try:
             amount = parse_amount(body['amount'])
         except (ValueError, TypeError, ArithmeticError) as error:
             raise PublicRequestError(str(error)) from None
+        selection = dict(query, liquidity='1', amount=str(amount))
         async with admission():
-            value = await joined(reads.market, dict(query, liquidity='1', amount=str(amount)))
+            value = await joined(reads.market, selection, False, follow_identity)
+        add_follow_anchor(value, query)
         result = {key: value[key] for key in ('liquidity', 'liquidity_evidence')}
         if 'preview_offer' in value:
             result['preview_offer'] = value['preview_offer']
-        return web.json_response(dict(result=result, read_at=value['read_at'], provider_requests=0,
-                                      scheduled_calculations=0), headers=HEADERS)
+        packet = dict(result=result, read_at=value['read_at'], provider_requests=0, scheduled_calculations=0)
+        if 'follow_anchor' in value:
+            packet['follow_anchor'] = value['follow_anchor']
+        return web.json_response(packet, headers=HEADERS)
 
     async def dashboard_pair(request):
         from app.comparison.pregame_valuation import parse_amount

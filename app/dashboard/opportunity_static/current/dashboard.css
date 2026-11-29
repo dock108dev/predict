@@ -116,6 +116,7 @@
   border: 1px solid var(--line);
   border-radius: .7rem;
   overflow: auto;
+  overflow-anchor: none;
 }
 .dashboard-inspector::backdrop { background: rgb(0 0 0 / 42%); }
 .dashboard-inspector-head {

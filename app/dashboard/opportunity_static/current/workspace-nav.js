@@ -14,7 +14,7 @@ export function rememberDashboardScan(query) {
   try { sessionStorage.setItem(dashboardScanKey, board.toString()); } catch { /* Storage is optional. */ }
 }
 
-function dashboardHref() {
+export function dashboardHref() {
   try {
     const query = new URLSearchParams(sessionStorage.getItem(dashboardScanKey) || '');
     if (query.size && [...query.keys()].every(key => key.startsWith('board_'))) return '/?' + query;

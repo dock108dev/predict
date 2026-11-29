@@ -11,10 +11,341 @@ import pytest
 
 from browser_tests.test_pregame_current import offer
 from tests.latest_board_fixture import LatestBoardFixture, SOCKET
+from tests.pregame_fixture import PregameFixture
 
 ASSETS = (
     Path(__file__).resolve().parents[1] / "app/dashboard/opportunity_static/current"
 )
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class DashboardFollowBooks(PregameFixture):
+    async def test_ranked_quote_follows_committed_depth_on_desktop(self):
+        await self.verify_following(width=1360, view="")
+
+    async def test_fresh_quote_follows_and_returns_from_history_on_phone(self):
+        await self.verify_following(width=390, view="fresh")
+
+    async def verify_following(self, *, width, view):
+        import asyncio
+        import json
+        from copy import deepcopy
+        from fractions import Fraction
+
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+        from playwright.async_api import async_playwright, expect
+
+        from app.collection.native_trading_identity import expected
+        from app.comparison import fee_mode
+        from app.dashboard.workspace_app import create_app
+        from app.storage import native_trading
+        from tests.current_fixture import InjectedTestProvider
+        from tests.pregame_fixture import page as sgo_page
+        from tests.test_current_state import owner
+        from tests.test_native_trading_sql import native_book
+
+        at = datetime.now(timezone.utc)
+        event_data = json.loads(
+            json.dumps(sgo_page())
+            .replace("2026-11-17T19:59:00Z", (at - timedelta(minutes=1)).isoformat())
+            .replace("2026-11-17T21:00:00Z", (at + timedelta(hours=1)).isoformat())
+        )
+        with self.connect() as db:
+            db.execute("TRUNCATE native_trading_offer,native_trading_snapshot")
+            with patch("tests.pregame_fixture.AT", at.isoformat()):
+                self.ingest(db, event_data)
+            fee_mode.set_enabled(db, False)
+            _, original = native_book(db, at)
+
+        sequence = 10
+
+        def publish(
+            levels, *, ttl=60, different_line=False, reason=None, source_time=False
+        ):
+            nonlocal sequence
+            sequence += 1
+            received = datetime.now(timezone.utc)
+            book = dict(
+                deepcopy(original),
+                levels=[
+                    dict(price=price, quantity=quantity) for price, quantity in levels
+                ],
+                source_at=received.isoformat() if reason or source_time else None,
+                received_at=received.isoformat(),
+                valid_until=(received + timedelta(seconds=ttl)).isoformat(),
+                sequence=sequence,
+            )
+            if different_line:
+                record = book["_record"]
+                record["selection"]["signed_line"] = "-2.5"
+                record["quote"]["source"]["native_line"] = "-2.5"
+                book["contract"].update(expected(record))
+            if reason:
+                book["reason"] = reason
+            with self.connect() as db:
+                outcome = native_trading.publish(db, {"target": book}, at=received)
+                assert outcome["published"] == 1, outcome
+                return db.execute(
+                    "SELECT payload->'row' AS row FROM native_trading_snapshot "
+                    "ORDER BY created_at DESC LIMIT 1"
+                ).fetchone()["row"]
+
+        initial = publish([(".25", "10000"), (".30", "300000")])
+        amount_path = "/api/research/dashboard-liquidity"
+        identity = dict(
+            market_id=initial["market_id"],
+            pull_id=initial["pull_id"],
+            offer_id=initial["id"],
+            revision=initial["revision"],
+        )
+        held, release = asyncio.Event(), asyncio.Event()
+        delay_next = False
+        previews = []
+        amount_requests = []
+
+        @web.middleware
+        async def observe_amount(request, handler):
+            nonlocal delay_next
+            if request.path != amount_path:
+                return await handler(request)
+            response = await handler(request)
+            if response.status == 200:
+                packet = json.loads(response.body)
+                previews.append(packet)
+                if delay_next:
+                    delay_next = False
+                    held.set()
+                    await release.wait()
+            return response
+
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        with patch("app.dashboard.research_api.connect", self.connect):
+            app = create_app(provider, owner())
+        app.middlewares.append(observe_amount)
+        async with TestServer(app) as server, async_playwright() as playwright:
+            browser = await playwright.chromium.launch()
+            tab = await browser.new_page(
+                viewport={"width": width, "height": 844},
+                has_touch=bool(view),
+                is_mobile=bool(view),
+            )
+            await tab.add_init_script("""(() => {
+                window.notices = [];
+                window.EventSource = class extends EventSource {
+                  constructor(...args) {
+                    super(...args);
+                    this.addEventListener('message', event => notices.push(JSON.parse(event.data)));
+                  }
+                };
+                window.setDashboardHidden = hidden => {
+                  Object.defineProperty(document, 'hidden', {configurable: true, value: hidden});
+                  document.dispatchEvent(new Event('visibilitychange'));
+                };
+            })()""")
+            origin = str(server.make_url("/"))
+            external = []
+
+            def record_request(request):
+                if not request.url.startswith(origin):
+                    external.append(request.url)
+                if urlparse(request.url).path == amount_path:
+                    amount_requests.append(request.post_data_json)
+
+            tab.on("request", record_request)
+            dialog = tab.get_by_role("dialog")
+            result = dialog.locator(".amount-result")
+            budget = dialog.get_by_role("spinbutton", name="Cash budget")
+            button = tab.locator(
+                f'#dashboard-rows button[data-quote$=":{initial["id"]}"]'
+            ).first
+            path = "/?board_sport=NBA&board_family=spread&board_venue=novig"
+            if view:
+                path += f"&board_view={view}"
+
+            async def selected_budget(amount, supported):
+                async with tab.expect_response(
+                    lambda answer: (
+                        urlparse(answer.url).path == amount_path
+                        and answer.request.post_data_json["amount"] == str(amount)
+                    )
+                ) as response:
+                    await dialog.get_by_role(
+                        "button", name=f"${amount}", exact=True
+                    ).click()
+                reply = await response.value
+                data = await reply.json()
+                assert reply.ok, data
+                modeled = data["result"]["liquidity"]
+                assert Fraction(modeled["modeled_stake_usd"]) == supported
+                assert Fraction(modeled["modeled_average_price"]) == Fraction(".25")
+                assert (
+                    data["result"]["preview_offer"]["revision"] == initial["revision"]
+                )
+                await expect(result).to_contain_text(f"${supported}.00")
+                await expect(budget).to_have_value(str(amount))
+                return modeled
+
+            try:
+                await tab.goto(str(server.make_url(path)))
+                await tab.wait_for_function(
+                    "() => notices.some(notice => notice.ready)"
+                )
+                if view:
+                    await tab.get_by_role("searchbox", name="Game").fill("Orlando")
+                    await tab.get_by_role("button", name="Find game").click()
+                    await expect(button).to_be_in_viewport()
+                await expect(button).to_be_visible()
+                row_top = (await button.bounding_box())["y"]
+                await button.click()
+                await expect(dialog).to_be_visible()
+                await expect(budget).to_be_visible()
+                export = dialog.get_by_role("link", name="Export saved evidence")
+                async with tab.expect_download() as first_export:
+                    await export.click()
+                opening_export = (await (await first_export.value).path()).read_bytes()
+                assert (
+                    json.loads(opening_export)["native_offer"]["row"]["revision"]
+                    == initial["revision"]
+                )
+
+                await selected_budget(25, 25)
+                await selected_budget(500, 25)
+                hundred = await selected_budget(100, 25)
+                assert hundred["size_status"] == "partial_size"
+                await expect(result).to_contain_text("$75.00")
+                assert Fraction(hundred["limit_price"]) == Fraction(".25")
+                await expect(result).to_contain_text("Book source timeNot recorded")
+                await expect(result).to_contain_text("Book ageReceived")
+
+                await budget.focus()
+                await dialog.evaluate("(element) => { element.scrollTop += 25; }")
+                before_scroll = await dialog.evaluate("(element) => element.scrollTop")
+                # Under the Ranked depth floor. The drawer has to resolve the
+                # replacement from stored instrument identity rather than the list.
+                thin = publish([(".4", "2000")], ttl=8)
+                await expect(result).to_contain_text("$8.00", timeout=5500)
+                await expect(budget).to_have_value("100")
+                await expect(budget).to_be_focused()
+                assert (
+                    abs(
+                        await dialog.evaluate("(element) => element.scrollTop")
+                        - before_scroll
+                    )
+                    <= 5
+                )
+                if not view:
+                    row = button.locator("xpath=ancestor::tr")
+                    await expect(row).to_contain_text("Last seen")
+                    await expect(button).to_have_attribute(
+                        "data-exact-quote", re.compile(initial["revision"])
+                    )
+                assert any(
+                    packet["result"].get("preview_offer", {}).get("revision")
+                    == thin["revision"]
+                    for packet in previews
+                )
+                await expect(result).to_contain_text(
+                    "Current size unavailable", timeout=10500
+                )
+                incompatible = publish([(".35", "80000")], different_line=True)
+                await tab.wait_for_function(
+                    "(revision) => notices.some(notice => notice.revision === revision)",
+                    arg=incompatible["revision"],
+                )
+                await expect(result).to_contain_text("Current size unavailable")
+
+                # A new current book can publish while the tab's EventSource
+                # is detached. A reconnect must recheck even without its notice.
+                await tab.evaluate("setDashboardHidden(true)")
+                repaired = publish([(".5", "26000")])
+                await tab.evaluate("setDashboardHidden(false)")
+                await expect(result).to_contain_text("$100.00", timeout=7500)
+                await expect(budget).to_have_value("100")
+                assert any(
+                    packet["result"].get("preview_offer", {}).get("revision")
+                    == repaired["revision"]
+                    for packet in previews
+                )
+
+                delay_next = True
+                await dialog.get_by_role("button", name="$500", exact=True).click()
+                await asyncio.wait_for(held.wait(), 5)
+                latest = publish([(".48", "40000")])
+                await dialog.get_by_role("button", name="$25", exact=True).click()
+                await expect(budget).to_have_value("25")
+                await expect(result).to_contain_text("48.00¢")
+                release.set()
+                await expect(result).not_to_contain_text("$500.00")
+                await expect(result).to_contain_text("48.00¢")
+                assert any(
+                    packet["result"].get("preview_offer", {}).get("revision")
+                    == latest["revision"]
+                    and packet["result"]["liquidity"]["intended_stake_usd"] == "25"
+                    for packet in previews
+                )
+                assert all(packet["provider_requests"] == 0 for packet in previews)
+                assert all(
+                    {key: request[key] for key in identity} == identity
+                    for request in amount_requests
+                )
+                async with tab.expect_download() as final_export:
+                    await export.click()
+                assert (
+                    await (await final_export.value).path()
+                ).read_bytes() == opening_export
+
+                current_history = dialog.get_by_role(
+                    "link", name="Open current quote in Market history"
+                )
+                original_history = dialog.get_by_role(
+                    "link", name="Open originally opened quote in Market history"
+                )
+                original_href = await original_history.get_attribute("href")
+                assert parse_qs(urlparse(original_href).query)["revision"] == [
+                    initial["revision"]
+                ]
+                history_href = await current_history.get_attribute("href")
+                exact_history = parse_qs(urlparse(history_href).query)
+                assert exact_history["revision"] == [latest["revision"]]
+                await current_history.click()
+                await expect(tab.locator("#game-detail")).to_contain_text(
+                    initial["game"]
+                )
+                await expect(
+                    tab.get_by_role("heading", name="Captured sportsbook comparison")
+                ).to_be_visible()
+                history_export = await tab.get_by_role(
+                    "link", name="Export this exact observation"
+                ).get_attribute("href")
+                assert parse_qs(urlparse(history_export).query)["revision"] == [
+                    latest["revision"]
+                ]
+                await tab.get_by_role("link", name="Back to Dashboard").click()
+                await expect(button).to_be_in_viewport()
+                if view:
+                    await expect(button).to_be_focused()
+                    assert abs((await button.bounding_box())["y"] - row_top) <= 24
+                    await expect(
+                        tab.get_by_role("searchbox", name="Game")
+                    ).to_have_value("Orlando")
+                    await expect(
+                        tab.get_by_role("combobox", name="Show")
+                    ).to_have_value(view)
+                else:
+                    publish([], reason="native_market_withdrawn")
+                    await expect(button.locator("xpath=ancestor::tr")).to_contain_text(
+                        "Last seen"
+                    )
+                    await button.click()
+                    await expect(result).to_contain_text("Current size unavailable")
+                    publish([(".45", "45000")], source_time=True)
+                    await expect(result).to_contain_text("45.00¢")
+                assert not external
+            finally:
+                release.set()
+                await browser.close()
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
@@ -1697,6 +2028,14 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
                     liquidity_evidence=book,
                 )
             )
+        elif path == "/api/research/dashboard-liquidity":
+            route.fulfill(
+                json=dict(
+                    result={"liquidity": {"reason": "stale_book"}},
+                    read_at=state["read_at"].isoformat(),
+                    provider_requests=0,
+                )
+            )
         elif (asset := ASSETS / Path(path).name).is_file():
             route.fulfill(path=asset)
         else:
@@ -1756,14 +2095,18 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
             state.update(rows=[retained], read_at=stopped)
             reconnect()
             expect(dialog.locator("#dashboard-inspector-status")).to_contain_text(
-                "Quote withdrawn. Saved evidence"
+                "Originally opened quote · Quote withdrawn."
             )
+            dialog.get_by_text("Originally opened quote", exact=True).click()
             expect(dialog.get_by_text(posted, exact=True)).to_be_visible()
-            expect(evaluate).to_have_count(0)
+            expect(evaluate).to_be_visible()
+            expect(dialog.locator(".amount-result")).to_contain_text(
+                "Current size unavailable"
+            )
             assert evidence == [
                 (
-                    "/api/research/market",
-                    {k: [v] for k, v in key.items()} | {"liquidity": ["1"]},
+                    "/api/research/market-export",
+                    {k: [v] for k, v in key.items()},
                 )
             ]
             dialog.get_by_role("button", name="Close", exact=True).click()
@@ -1782,14 +2125,18 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         expect(live).to_contain_text(f"{side} {line}")
         live.click()
         expect(dialog.locator("#dashboard-inspector-status")).to_contain_text(
-            f"{last_status}. Saved evidence"
+            f"Originally opened quote · {last_status}."
         )
+        dialog.get_by_text("Originally opened quote", exact=True).click()
         expect(dialog.get_by_text("Saved venue price", exact=True)).to_be_visible()
         expect(dialog.get_by_text(posted, exact=True)).to_be_visible()
-        expect(dialog.get_by_text("Evaluate amount", exact=True)).to_have_count(0)
-        dialog.get_by_text("Saved liquidity estimate and book", exact=True).click()
+        expect(dialog.get_by_text("Evaluate amount", exact=True)).to_be_visible()
+        expect(dialog.locator(".amount-result")).to_contain_text(
+            "Current size unavailable"
+        )
+        dialog.get_by_text(re.compile("^Earlier size estimate")).click()
         expect(
-            dialog.locator(".liquidity-details")
+            dialog.locator(".amount-saved-calculation")
             .get_by_role("definition")
             .filter(has_text="$99.63")
         ).to_be_visible()
@@ -1914,7 +2261,10 @@ def test_norfolk_polymarket_deadline_and_live_replacement_rank():
 
     def serve(route):
         url = urlparse(route.request.url)
-        if url.hostname != "predict.fixture" or route.request.method != "GET":
+        if url.hostname != "predict.fixture" or (
+            route.request.method != "GET"
+            and url.path != "/api/research/dashboard-liquidity"
+        ):
             failures.append((url.path, route.request.method))
             route.abort()
         elif url.path == "/":
@@ -1944,7 +2294,7 @@ def test_norfolk_polymarket_deadline_and_live_replacement_rank():
                     ],
                 )
             )
-        elif url.path == "/api/research/market":
+        elif url.path == "/api/research/market-export":
             evidence.append(parse_qs(url.query))
             route.fulfill(
                 json=dict(
@@ -1960,6 +2310,14 @@ def test_norfolk_polymarket_deadline_and_live_replacement_rank():
                         game_link={},
                         reference=washington["reference"],
                     )
+                )
+            )
+        elif url.path == "/api/research/dashboard-liquidity":
+            route.fulfill(
+                json=dict(
+                    result={"liquidity": {"reason": "stale_book"}},
+                    read_at=received.isoformat(),
+                    provider_requests=0,
                 )
             )
         elif (asset := ASSETS / Path(url.path).name).is_file():
@@ -2598,10 +2956,16 @@ def test_exact_native_amount_check_reopens_without_reviving_expired_depth():
         )
         expect(summary).to_contain_text("A current two-sided reference is required")
         expect(summary).to_contain_text("The modeled return is before fees")
-        expect(
-            dialog.get_by_role("link", name="Open this game in Market history")
-        ).to_have_attribute(
-            "href", "/data?event_id=exact-sgo-event&sport=NCAAB&family=total"
+        history_href = dialog.get_by_role(
+            "link", name="Open this exact offer in Market history"
+        ).get_attribute("href")
+        assert parse_qs(urlparse(history_href).query) == dict(
+            market=[row["market_id"]],
+            pull=[row["pull_id"]],
+            offer=[row["id"]],
+            revision=[row["revision"]],
+            sport=["NCAAB"],
+            family=["total"],
         )
         expect(latest).to_be_hidden()
         page.clock.fast_forward(10_000)

@@ -1,4 +1,5 @@
 import {dateTime,venue,readable,percent,odds,selection,number} from './workspace-format.js';
+import {nativeVenuePrice} from './pregame-prices.js';
 
 const node=(tag,text,cls)=>{const value=document.createElement(tag);if(text!==undefined)value.textContent=text;if(cls)value.className=cls;return value;};
 function cell(row,label,...values){const cell=node('td');cell.dataset.label=label;for(const [i,value]of values.filter(v=>v!==null&&v!==undefined&&v!=='').entries())cell.append(node(i?'small':'strong',value));row.append(cell);return cell;}
@@ -125,4 +126,44 @@ export function renderMarketInput(root,value){
  }
  if(related.childElementCount)root.append(related);
  return ()=>URL.revokeObjectURL(url);
+}
+
+export function renderNativeObservation(root, evidence, exact){
+ const saved=evidence.native_offer, row=saved.row, book=saved.book;
+ const quote=node('section'), quoteTitle=node('h3',selection(row));
+ quote.append(quoteTitle);
+ quote.append(node('p',`${venue(row.venue)} · ${nativeVenuePrice(row)} · ${row.league} · ${dateTime(row.kickoff)}`));
+ const clocks=node('dl',undefined,'market-inspector-summary');
+ for(const [name,value]of [
+  ['Venue price time',dateTime(book.source_at)],['Receipt time',dateTime(book.received_at)],
+  ['Published in Predict',dateTime(saved.calculated_at)],['Saved EV',percent(row.calculation?.net_ev_percent)||'Unavailable'],
+  ['Captured fee treatment',saved.fee_mode?(saved.fee_mode.enabled?'Fees enabled':'Fees excluded'):'Unrecorded'],
+ ])clocks.append(node('dt',name),node('dd',value));
+ quote.append(clocks);
+ const reference=node('section');
+ reference.append(node('h3','Captured sportsbook comparison'));
+ const used=saved.reference;
+ if(used?.prices?.length){
+  const prices=node('ul');
+  for(const item of used.prices){
+   const provider=item.provider==='sportsgameodds'?'SportsGameOdds':item.provider||'SportsGameOdds';
+   const side=readable(item.side)+(item.side===used.selected_outcome?' (this selection)':'');
+   const referenceLine=node('li',`${venue(item.venue||used.book)} via ${provider} · ${side} · ${odds(item.price_american)} · Price time ${dateTime(item.source_at)} · Received ${dateTime(item.received_at)}`);
+   const pull=item.acquisition?.pull_id;
+   if(pull){
+    const link=node('a','Open sportsbook pull');
+    link.href='/data?'+new URLSearchParams({evidence:'pulls',pull});
+    referenceLine.append(document.createTextNode(' '),link);
+   }
+   prices.append(referenceLine);
+  }
+  reference.append(prices);
+ }else{
+  reference.append(node('p','No verified sportsbook comparison was captured for this exact observation.'));
+ }
+ const download=node('a','Export this exact observation','research-button');
+ download.href='/api/research/market-export?'+exact;
+ const record=node('details',undefined,'market-evidence');
+ record.append(node('summary','Native book and exact observation identifiers'),node('pre',JSON.stringify(saved,null,2)));
+ root.replaceChildren(quote,reference,download,record);
 }

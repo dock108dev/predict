@@ -2,15 +2,20 @@
 
 import asyncio
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest import skipUnless
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 from psycopg.types.json import Jsonb
 
 from app.collection.native_trading import NativeTrading
 from app.collection.native_trading_identity import native_event, record, expected
+from app.comparison import fee_mode
+from app.dashboard.request_guard import dashboard_guard
+from app.dashboard.research_api import CatalogReads, mount
 from app.storage import native_trading
 from app.storage.store import stamp
 from tests.latest_board_fixture import SOCKET
@@ -69,6 +74,164 @@ def native_book(db, at):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_posted_price_amount_follows_compatible_book_after_original_prunes(self):
+        at = datetime.now(timezone.utc)
+        event = native_event(
+            "novig", "amount-regression", "NCAAB", at + timedelta(hours=1),
+            {"home": "NCAAB:DUKE", "away": "NCAAB:UNC"},
+            {"home": "Duke", "away": "North Carolina"}, proof={"fixture": "exact schedule"},
+        )
+        selection = record(
+            "novig", event, "amount-market", "amount-home", "buy", "spread", "home", "-10.5",
+            settlement={}, main=True,
+        )
+        book = admitted((".25", 10000), (".30", 50000))
+        book.update(
+            event_id=event["id"], market_id="amount-market", outcome_id="amount-home",
+            opposite_outcome_id="amount-away", native_side="buy", _record=selection,
+            source_at=None, received_at=(at - timedelta(seconds=1)).isoformat(),
+            valid_until=(at + timedelta(minutes=1)).isoformat(), sequence=1,
+        )
+        book["contract"].update(expected(selection))
+        fair = dict(probability=".275", fair_odds="+264", book="pinnacle")
+
+        def publish(observation, now, reference=fair):
+            with self.connect() as db, patch(
+                "app.storage.native_trading.reference",
+                return_value=(reference, now + timedelta(minutes=1) if reference else None, None),
+            ):
+                self.assertEqual(native_trading.publish(db, {"one": observation}, at=now)["published"], 1)
+                return db.execute("SELECT snapshot_id FROM public.native_trading_offer").fetchone()["snapshot_id"]
+
+        with self.connect() as db:
+            fee_mode.set_enabled(db, False)
+        revision = publish(book, at)
+        with self.connect() as db:
+            (quote,) = native_trading.dashboard(db, at=at, until=at + timedelta(hours=2), view="all")["rows"]
+        query = dict(offer_id=quote["id"], **{key: quote[key] for key in ("market_id", "pull_id", "revision")})
+        self.assertEqual(query["revision"], revision)
+        app = web.Application(middlewares=[dashboard_guard(MagicMock(database_mode=True), logger=MagicMock())])
+        with patch("app.dashboard.research_api.CatalogReads", return_value=CatalogReads(self.connect)):
+            mount(app)
+        async with TestClient(TestServer(app)) as client:
+            origin = str(client.make_url("/")).rstrip("/")
+            path = "/api/research/dashboard-liquidity"
+
+            async def check(amount, **changes):
+                response = await client.post(path, json=dict(query, amount=amount, **changes), headers={"Origin": origin})
+                self.assertEqual(response.status, 200, await response.text())
+                packet = await response.json()
+                self.assertEqual(packet["provider_requests"], 0)
+                return packet
+
+            export = await client.get("/api/research/market-export", params=query)
+            frozen = await export.read()
+            original_model = (await export.json())["native_offer"]["row"]["liquidity"]
+            self.assertEqual(original_model["modeled_stake_usd"], "100")
+            self.assertEqual(original_model["modeled_average_price"], "2/7")
+            self.assertEqual(original_model["modeled_net_ev"], "-0.0375")
+            for amount, shortfall, status in (("25", "0", "full_size"), ("100", "75", "partial_size"), ("500", "475", "partial_size")):
+                packet = await check(amount)
+                self.assertEqual(packet["result"]["preview_offer"]["revision"], revision)
+                depth = packet["result"]["liquidity"]
+                with self.subTest(amount=amount):
+                    self.assertEqual(depth["size_status"], status)
+                    self.assertEqual(depth["limit_price"], "0.25")
+                    self.assertEqual(depth["modeled_average_price"], "0.25")
+                    self.assertEqual(depth["modeled_stake_usd"], "25")
+                    self.assertEqual(depth["modeled_native_quantity"], "10000")
+                    self.assertEqual(depth["unfilled_stake_usd"], shortfall)
+                    self.assertEqual(depth["modeled_win_receipt_usd"], "100")
+                    self.assertEqual(depth["modeled_win_profit_usd"], "75")
+                    self.assertEqual(depth["modeled_loss_usd"], "-25")
+                    self.assertEqual(depth["modeled_net_ev"], "0.1")
+                    self.assertIsNone(depth["book_source_at"])
+                    self.assertEqual(depth["book_received_at"], book["received_at"])
+            anchor = packet["follow_anchor"]
+            self.assertEqual(export.headers["X-Predict-Quote-Follow"], anchor)
+            exact = await client.get("/api/research/market", params=dict(query, liquidity="1"))
+            self.assertEqual((await exact.json())["follow_anchor"], anchor)
+
+            received = datetime.now(timezone.utc)
+            latest = dict(book, sequence=2, received_at=received.isoformat(), source_at=received.isoformat(),
+                          levels=[dict(price=".30", quantity="50000")])
+            latest_revision = publish(latest, received, reference=None)
+            self.assertEqual(await (await client.get("/api/research/market-export", params=query)).read(), frozen)
+            with self.connect() as db:
+                db.execute("DELETE FROM public.native_trading_snapshot WHERE id=%s", (revision,))
+            self.assertEqual((await client.get("/api/research/market-export", params=query)).status, 422)
+            changed = await check("100", follow_anchor=anchor)
+            self.assertEqual(changed["result"]["preview_offer"]["revision"], latest_revision)
+            self.assertIsNone(changed["result"]["preview_offer"]["reference"])
+            depth = changed["result"]["liquidity"]
+            self.assertEqual(depth["limit_price"], "0.3")
+            self.assertEqual(depth["size_status"], "full_size")
+            self.assertIsNotNone(depth["modeled_win_receipt_usd"])
+            self.assertIsNone(depth["modeled_net_ev"])
+
+            invalid = await client.post(path, json=dict(query, amount="100", follow_anchor=anchor[:-1] + ("1" if anchor[-1] == "0" else "0")),
+                                        headers={"Origin": origin})
+            self.assertEqual((await invalid.json())["reason"], "dashboard_follow_anchor_expired")
+            crossed = await client.post(path, json={**query, "revision": latest_revision, "amount": "100", "follow_anchor": anchor},
+                                        headers={"Origin": origin})
+            self.assertEqual((await crossed.json())["reason"], "dashboard_follow_anchor_expired")
+
+            received = datetime.now(timezone.utc)
+            fee_unknown = dict(latest, sequence=3, received_at=received.isoformat(), source_at=received.isoformat(),
+                               fee={"reason": "fee_schedule_unverified"})
+            with self.connect() as db:
+                fee_mode.set_enabled(db, True)
+            publish(fee_unknown, received)
+            no_fees = (await check("100", follow_anchor=anchor))["result"]
+            self.assertIn("preview_offer", no_fees)
+            self.assertEqual(no_fees["liquidity"]["reason"], "fee_schedule_unverified")
+            self.assertIsNone(no_fees["liquidity"].get("modeled_stake_usd"))
+
+            received = datetime.now(timezone.utc)
+            known_fee = dict(latest, sequence=4, received_at=received.isoformat(), source_at=received.isoformat(),
+                             levels=[dict(price=".25", quantity="10000", orders=["10000"])],
+                             fee={**book["fee"], "coefficient": ".03"})
+            publish(known_fee, received)
+            charged = (await check("100", follow_anchor=anchor))["result"]["liquidity"]
+            self.assertTrue(charged["fee_mode"]["enabled"])
+            self.assertEqual(charged["modeled_entry_fee_usd"], "0.5625")
+            self.assertEqual(charged["modeled_stake_usd"], "25.5625")
+            self.assertEqual(charged["modeled_win_receipt_usd"], "100")
+            self.assertEqual(charged["modeled_win_profit_usd"], "74.4375")
+
+            received = datetime.now(timezone.utc)
+            fragmented = dict(known_fee, sequence=5, received_at=received.isoformat(), source_at=received.isoformat(),
+                              levels=[dict(price=".25", quantity="10000")])
+            publish(fragmented, received, reference={**fair, "probability": ".2558"})
+            uncertain = (await check("100", follow_anchor=anchor))["result"]["liquidity"]
+            self.assertEqual(uncertain["reason"], "fee_rounding_ambiguous")
+            self.assertEqual(uncertain["size_status"], "unknown")
+            self.assertEqual(uncertain["available_purchase_usd"], "25")
+            self.assertFalse(any(key.startswith("modeled_") for key in uncertain))
+
+            received = datetime.now(timezone.utc)
+            incompatible = dict(latest, sequence=6, received_at=received.isoformat(), source_at=received.isoformat(),
+                                contract={**latest["contract"], "settlement": {**latest["contract"]["settlement"], "rule_id": "different"}})
+            publish(incompatible, received)
+            gap = (await check("100", follow_anchor=anchor))["result"]
+            self.assertNotIn("preview_offer", gap)
+            self.assertIsNone(gap["liquidity_evidence"])
+            self.assertEqual(gap["liquidity"]["reason"], "native_identity_changed")
+
+            received = datetime.now(timezone.utc)
+            withdrawn = dict(latest, sequence=7, received_at=received.isoformat(), source_at=received.isoformat(),
+                             levels=[], reason="native_market_withdrawn")
+            publish(withdrawn, received)
+            unavailable = (await check("100", follow_anchor=anchor))["result"]
+            self.assertNotIn("preview_offer", unavailable)
+            self.assertIsNone(unavailable["liquidity_evidence"])
+            self.assertEqual(unavailable["liquidity"]["reason"], "native_market_withdrawn")
+
+            received = datetime.now(timezone.utc)
+            recovered = dict(known_fee, sequence=8, received_at=received.isoformat(), source_at=received.isoformat())
+            new_revision = publish(recovered, received)
+            self.assertEqual((await check("100", follow_anchor=anchor))["result"]["preview_offer"]["revision"], new_revision)
+
     async def test_dashboard_defaults_require_depth_at_exact_odds_and_rank_numeric_ev(
         self,
     ):

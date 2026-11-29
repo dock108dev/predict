@@ -12,7 +12,7 @@ from app.collection.native_trading_identity import link, expected
 from app.comparison import current_pregame as math
 from app.comparison.cashflows import exact_wire as wire
 from app.comparison.experiment_depth_execution import evaluate_at_stake
-from app.comparison.native_observation import WITHDRAWALS, adopt, clock, revision
+from app.comparison.native_observation import IDENTITY, WITHDRAWALS, adopt, clock, revision
 from app.comparison.pregame_valuation import american, decimal_display
 from app.comparison.sgo_native_binding import pregame_subject_roles
 from app.comparison.snapshot_fee_outcome import VENUES
@@ -309,14 +309,18 @@ def projection(
     at,
     stake="100",
     fee_mode=None,
+    at_posted_price=False,
 ):
     """Reuse the exact native sizing/fee model even without a fair reference."""
+    levels = book.get("levels") or []
+    price = F(levels[0]["price"]) if levels else None
     result = evaluate_at_stake(
         book,
         at=at,
         stake=stake,
         probability=(ref or {}).get("probability"),
         minimum="0",
+        price_limit=price if at_posted_price else None,
         expected=expected(record),
         fees_enabled=True if fee_mode is None else fee_mode["enabled"],
     )
@@ -333,8 +337,6 @@ def projection(
     if ref is None:
         result["modeled_net_ev"] = None
         result["reference_reason"] = reference_reason
-    levels = book.get("levels") or []
-    price = F(levels[0]["price"]) if levels else None
     ev = result.get("modeled_net_ev") if result.get("status") != "unknown" else None
     contract = expected(record)
     event = record["event"]
@@ -1193,26 +1195,23 @@ def dashboard(
     )
 
 
-def _same_preview_instrument(saved, latest):
-    old_book, new_book = saved["book"], latest["book"]
-    fields = (
-        "venue",
-        "event_id",
-        "market_id",
-        "outcome_id",
-        "opposite_outcome_id",
-        "native_side",
-    )
-    return (
-        saved["row"]["market_id"] == latest["row"]["market_id"]
-        and expected(saved["record"]) == expected(latest["record"])
-        and all(old_book.get(field) == new_book.get(field) for field in fields)
-        and old_book["contract"].get("settlement")
-        == new_book["contract"].get("settlement")
+def follow_instrument(value):
+    book, record, game_link = value["book"], value["record"], value["game_link"]
+    event = record["event"]
+    return hashed(
+        [
+            value["row"]["market_id"],
+            expected(record),
+            [event.get(field) for field in ("id", "home", "away", "occurrence_id", "game_number")],
+            [game_link.get(field) for field in ("canonical_game_id", "sgo_event_id", "native_start", "sgo_start")],
+            [book.get(field) for field in IDENTITY],
+            book["contract"].get("starts_at"),
+            book["contract"].get("settlement"),
+        ]
     )
 
 
-def detail(db, query, *, at, stake="100", frozen=False):
+def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
     from app.dashboard.local_security import PublicRequestError
     from app.comparison.fee_mode import read as read_fee_mode
 
@@ -1231,49 +1230,55 @@ def detail(db, query, *, at, stake="100", frozen=False):
     join = " FROM public.native_trading_snapshot s LEFT JOIN public.native_trading_offer o ON o.id=s.offer_id "
     lookup = " WHERE s.id=%s AND s.offer_id=%s"
     keys = snapshot, query.get("offer_id")
-    if frozen:
-        row = db.execute(
-            "SELECT s.payload FROM public.native_trading_snapshot s" + lookup, keys
-        ).fetchone()
-    else:
-        row = db.execute(columns + join + SOURCE_EVENT + lookup, (at, *keys)).fetchone()
-    if (
-        not row
-        or query.get("revision") != snapshot
-        or row["payload"]["row"]["market_id"] != query["market_id"]
-    ):
-        raise PublicRequestError("Exact native offer revision unavailable.")
-    payload = row["payload"]
-    output = dict(
-        native_offer=payload,
-        liquidity_evidence=payload["book"],
-        selected_offer=dict(
-            normalized_record=payload["record"],
-            calculation=payload["row"]["calculation"],
-        ),
-    )
-    if frozen:
-        return dict(output, liquidity=payload["row"]["liquidity"])
     preview_requested = "amount" in query
+    output = {}
+    if follow_identity is None:
+        if frozen or preview_requested:
+            row = db.execute(
+                "SELECT s.payload FROM public.native_trading_snapshot s" + lookup, keys
+            ).fetchone()
+        else:
+            row = db.execute(columns + join + SOURCE_EVENT + lookup, (at, *keys)).fetchone()
+        if (
+            not row
+            or query.get("revision") != snapshot
+            or row["payload"]["row"]["market_id"] != query["market_id"]
+        ):
+            raise PublicRequestError("Exact native offer revision unavailable.")
+        payload = row["payload"]
+        output = dict(
+            native_offer=payload,
+            liquidity_evidence=payload["book"],
+            selected_offer=dict(
+                normalized_record=payload["record"],
+                calculation=payload["row"]["calculation"],
+            ),
+        )
+        if frozen:
+            return dict(output, liquidity=payload["row"]["liquidity"])
+        follow_identity = follow_instrument(payload)
+    if preview_requested or query.get("liquidity") == "1":
+        output["_follow_identity"] = follow_identity
     if preview_requested:
+        output["liquidity_evidence"] = None
         row = db.execute(
             columns + join + SOURCE_EVENT + " WHERE o.snapshot_id=s.id AND o.id=%s",
             (at, query["offer_id"]),
         ).fetchone()
-        # A normal refresh can replace the receipt while the owner types an
-        # amount. Keep the saved export fixed and price on the current image
-        # only if its exact instrument and settlement are unchanged.
-        if not row or not _same_preview_instrument(payload, row["payload"]):
+        if not row or follow_instrument(row["payload"]) != follow_identity:
             change = (
                 "native_identity_changed" if row else "native_observation_superseded"
             )
-            return dict(
-                output, liquidity=unknown(change, stake=stake), liquidity_evidence=None
-            )
-        output["liquidity_evidence"] = row["payload"]["book"]
+            return dict(output, liquidity=unknown(change, stake=stake))
     value = row["payload"]
     book = value["book"]
-    if row["game_closed"] or stamp(book["contract"]["starts_at"]) <= at:
+    game_link = value["game_link"]
+    kickoff = min(
+        stamp(start)
+        for start in (book["contract"]["starts_at"], game_link.get("native_start"), game_link.get("sgo_start"))
+        if start
+    )
+    if row["game_closed"] or kickoff <= at:
         return dict(output, liquidity=unknown("native_game_started", stake=stake))
     if row["schedule_changed"]:
         return dict(output, liquidity=unknown("native_schedule_changed", stake=stake))
@@ -1290,6 +1295,8 @@ def detail(db, query, *, at, stake="100", frozen=False):
     reason = invalid or value.get("reference_reason")
     mode = read_fee_mode(db)
     if preview_requested:
+        if row["published_at"] > at or not book.get("levels") or book.get("reason"):
+            return dict(output, liquidity=unknown(book.get("reason") or "book_unobserved", stake=stake))
         until = row["reference_valid_until"]
         updated = projection(
             value["record"],
@@ -1301,16 +1308,28 @@ def detail(db, query, *, at, stake="100", frozen=False):
             at=at,
             stake=stake,
             fee_mode=mode,
+            at_posted_price=True,
         )["row"]
+        preview = updated["liquidity"]
+        # A valid price grid is independent of an available reference or fee model.
+        if preview.get("limit_price") is None:
+            return dict(output, liquidity=unknown(preview.get("reason") or "book_unobserved", stake=stake))
+        valid_until = min(stamp(book["valid_until"]), kickoff).isoformat()
+        preview.update(published_at=row["published_at"].isoformat(), valid_until=valid_until)
+        if preview.get("reason") == "fee_rounding_ambiguous":
+            preview = {key: value for key, value in preview.items() if not key.startswith("modeled_")}
+            preview.update(size_status="unknown", full_size_supported=False, supported_eligible=False)
+        if preview.get("modeled_stake_usd") is not None:
+            commitment = F(preview["modeled_stake_usd"])
+            preview["unfilled_stake_usd"] = wire(F(stake) - commitment)
+            preview["modeled_win_receipt_usd"] = wire(commitment + F(preview["modeled_win_profit_usd"]))
+        output["liquidity_evidence"] = book
         output["preview_offer"] = dict(
-            revision=value["row"]["revision"],
-            venue=updated["venue"],
-            native_source=updated["native_source"],
-            posted=updated["posted"],
-            display=updated["display"],
+            **{field: value["row"][field] for field in ("id", "market_id", "pull_id", "revision")},
+            **{field: updated[field] for field in ("venue", "native_source", "posted", "display", "calculation", "times")},
+            eligible_until=valid_until,
             reference=ref,
         )
-        preview = dict(updated["liquidity"], published_at=row["published_at"].isoformat())
     else:
         preview = deepcopy(payload["row"]["liquidity"])
         if ref is None or payload.get("fee_mode") != mode:

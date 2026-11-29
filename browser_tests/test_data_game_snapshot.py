@@ -1,6 +1,7 @@
 """Filtered Market history through the real catalog and disposable SQL."""
 
 from copy import deepcopy
+from datetime import timedelta
 from time import monotonic
 from unittest import skipUnless
 from unittest.mock import patch
@@ -12,10 +13,13 @@ from playwright.async_api import async_playwright, expect
 
 from app.dashboard import research_api
 from app.dashboard.request_guard import dashboard_guard
+from app.storage import native_trading
+from app.storage.store import stamp
 from browser_tests.test_pregame_current import ASSETS
 from tests import test_market_board_sql, test_research_catalog_sql
 from tests.latest_board_fixture import SOCKET
-from tests.pregame_fixture import PregameFixture, page as fixture_page
+from tests.pregame_fixture import AT, PregameFixture, page as fixture_page
+from tests.test_native_trading_sql import native_book
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
@@ -48,6 +52,82 @@ class DataGameSnapshot(PregameFixture):
         with patch.object(research_api, "CatalogReads", return_value=reads):
             research_api.mount(app, campaigns_only=True)
         return app, reads
+
+    async def test_native_link_uses_original_snapshot_and_dated_sportsbook_inputs(self):
+        at = stamp(AT)
+        with self.connect() as db:
+            self.ingest(db, fixture_page())
+            _, original = native_book(db, at)
+            self.assertEqual(
+                native_trading.publish(db, {"novig": original}, at=at)["published"], 1
+            )
+            (saved,) = native_trading.dashboard(
+                db, at=at, until=at + timedelta(hours=2), view="all"
+            )["rows"]
+            next_at = at + timedelta(seconds=4)
+            replacement = dict(
+                original,
+                sequence=11,
+                levels=[dict(price=".30", quantity="200000")],
+                source_at=next_at.isoformat(),
+                received_at=next_at.isoformat(),
+            )
+            self.assertEqual(
+                native_trading.publish(db, {"novig": replacement}, at=next_at)[
+                    "published"
+                ],
+                1,
+            )
+
+        exact = dict(
+            market=saved["market_id"],
+            pull=saved["pull_id"],
+            offer=saved["id"],
+            revision=saved["revision"],
+        )
+        url = "/data?" + urlencode(exact)
+        app, _ = self.workspace()
+        async with TestServer(app) as server, async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            page = await browser.new_page(viewport={"width": 390, "height": 660})
+            reads = []
+            page.on("request", lambda request: reads.append(urlsplit(request.url).path))
+            await page.goto(str(server.make_url(url)))
+            evidence = page.locator("#game-detail")
+            await expect(
+                evidence.get_by_role("heading", name="Orlando Magic -1.5")
+            ).to_be_visible()
+            await expect(evidence).to_contain_text("Novig · 25% (+300)")
+            await expect(evidence).to_contain_text("via SportsGameOdds")
+            await expect(evidence).to_contain_text("Price time Nov 17, 2:59 PM EST")
+            await expect(evidence).to_contain_text("Received Nov 17, 3:00 PM EST")
+            export = evidence.get_by_role("link", name="Export this exact observation")
+            export_query = parse_qs(urlsplit(await export.get_attribute("href")).query)
+            self.assertEqual(
+                export_query,
+                dict(
+                    market_id=[exact["market"]],
+                    pull_id=[exact["pull"]],
+                    offer_id=[exact["offer"]],
+                    revision=[exact["revision"]],
+                ),
+            )
+            self.assertEqual(
+                [path for path in reads if path.startswith("/api/research/")],
+                ["/api/research/market-export"],
+            )
+
+            with self.connect() as db:
+                db.execute(
+                    "DELETE FROM native_trading_snapshot WHERE id=%s",
+                    (exact["revision"],),
+                )
+            await page.reload()
+            await expect(evidence.get_by_role("status")).to_contain_text(
+                "no longer retained"
+            )
+            await expect(export).to_have_count(0)
+            await browser.close()
 
     async def test_novig_oregon_state_reopens_exact_game_after_lease_expiry(self):
         data = fixture_page()
