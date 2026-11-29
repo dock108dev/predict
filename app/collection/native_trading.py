@@ -3,6 +3,7 @@
 import asyncio
 from collections import Counter, defaultdict
 from datetime import timedelta
+from itertools import islice
 
 from app.comparison.native_observation import adopt
 from app.research.experiment import utc
@@ -12,6 +13,7 @@ from .current_policy import aggregate_scope, native_markets
 from .dashboard_kalshi import Catalog
 from .dashboard_pmus import read as pmus
 from .native_trading_novig import discover as novig_discover, bindings as novig_bindings
+from .native_trading_pmus_stream import distant_identity_scope as pmus_distant_scope, subscriptions as pmus_subscriptions
 from .novig_experiment_depth import book_depth
 
 DISCOVERY_SECONDS = 45
@@ -21,6 +23,31 @@ MAX_BINDINGS = 32768
 WRITE_BATCH = 24
 IDENTITY_RECHECK_LEAD = timedelta(seconds=18)
 IDENTITY_RETRY_WAIT = timedelta(seconds=15)
+
+
+def _choose_books(due, limit):
+    # Use at most half this cohort's existing slots for verified main lines.
+    # Remaining slots preserve the oldest-due rotation and its broad discovery.
+    mains = list(
+        islice(
+            (
+                row
+                for row in due
+                if all(
+                    binding["_record"]
+                    .get("comparison_source_metadata", {})
+                    .get("alternate")
+                    is False
+                    for binding in row[-1].values()
+                )
+            ),
+            limit // 2,
+        )
+    )
+    reserved = {row[2] for row in mains}
+    return mains + list(
+        islice((row for row in due if row[2] not in reserved), limit - len(mains))
+    )
 
 
 class NativeTrading:
@@ -307,7 +334,7 @@ class NativeTrading:
             due += timedelta(seconds=3 if hot else 30)
             return due, starts, key, hot, near, bindings
 
-        result, hot_pmus = {}, {}
+        result, stream_pmus = {}, {}
         for venue, groups in by_venue.items():
             due = sorted(
                 ranked for item in groups.items()
@@ -322,21 +349,17 @@ class NativeTrading:
             near_reserve = min(len(near), share)
             hot_count = min(len(hot), limit - near_reserve - distant_reserve)
             near_count = min(len(near), limit - hot_count - distant_reserve)
-            selected = hot[:hot_count] + near[:near_count] + distant[: limit - hot_count - near_count]
+            selected = (
+                _choose_books(hot, hot_count) + _choose_books(near, near_count)
+                + _choose_books(distant, limit - hot_count - near_count)
+            )
             for _, _, key, _, _, bindings in selected:
                 self.attempted[key] = at
                 result.update(bindings)
             if venue == "polymarket_us":
-                # Keep the websocket cohort stable across turns. REST still
-                # rotates through the rest of the league and alternate slate.
-                subscribed = sorted(
-                    map(rank, groups.items()),
-                    key=lambda row: (not row[3], row[1], row[2]),
-                )
-                for _, _, _, hot_book, _, bindings in subscribed[:32]:
-                    if hot_book:
-                        hot_pmus.update(bindings)
-        return result, hot_pmus
+                stream_pmus = pmus_subscriptions({cid: b for sides in groups.values() for cid, b in sides.items()},
+                    at=at, references=self.references)
+        return result, stream_pmus
 
     def _identity_scope(self, venue, attempted):
         at = self.now()
@@ -356,7 +379,7 @@ class NativeTrading:
                 continue
             exact = bool(self.references.get(cid) and self.references[cid] > at)
             scopes[key] = exact or scopes.get(key, False)
-        return min(
+        near = min(
             scopes,
             key=lambda key: (
                 not scopes[key],
@@ -365,6 +388,10 @@ class NativeTrading:
             ),
             default=None,
         )
+        if near is not None or venue != "polymarket_us" or self.stream is None:
+            return near
+        return pmus_distant_scope(self.bindings.values(), at=at, subscribed=self.stream.wanted,
+            attempted=attempted, lead=IDENTITY_RECHECK_LEAD)
 
     async def refresh_identity(self, _, native, venue):
         """Renew identity for known priority occurrences independently of depth."""
@@ -421,7 +448,7 @@ class NativeTrading:
         with self.connector() as db:
             return synchronized_native(db, bindings, at=self.now(), cutoff=cutoff)
 
-    async def read_exchanges(self, native, stream, plan, hot_pmus, cutoff):
+    async def read_exchanges(self, native, stream, plan, stream_pmus, cutoff):
         bindings = {
             cid: b
             for cid, b in plan.items()
@@ -433,7 +460,7 @@ class NativeTrading:
             else {}
         )
         if stream is not None:
-            for cid, book in (await stream.read(hot_pmus, cutoff, new_only=True)).items():
+            for cid, book in (await stream.read(stream_pmus, cutoff, new_only=True)).items():
                 results[cid] = adopt(results.get(cid), book)
         pending = {cid: b for cid, b in bindings.items() if cid not in results}
         results.update(await native.read_native(pending, cutoff, batch=True))
@@ -568,7 +595,7 @@ class NativeTrading:
                     await stream.read({}, self.now())
                 await asyncio.sleep(1)
                 continue
-            plan, hot_pmus = self._book_plan(venue)
+            plan, stream_pmus = self._book_plan(venue)
             cutoff = self.now() + timedelta(seconds=READ_SECONDS)
             if venue == "novig":
                 results = {}
@@ -582,7 +609,7 @@ class NativeTrading:
                 results = await self.read_prophetx(plan, cutoff)
             else:
                 results = await self.read_exchanges(
-                    native, stream, plan, hot_pmus, cutoff
+                    native, stream, plan, stream_pmus, cutoff
                 )
             if results:
                 await self.save(results)

@@ -298,6 +298,13 @@ def plan(root, paths, *, broad=False):
                 }
             )
             sql.add("tests/test_native_trading_sql.py")
+        if path in (
+            "app/collection/dashboard_pmus.py",
+            "app/collection/native_trading.py",
+            "app/collection/native_trading_pmus_stream.py",
+        ):
+            pure.add("tests/test_dashboard_pmus_stream.py")
+            sql.add("tests/test_dashboard_pmus_stream_sql.py")
         if path.startswith(("app/", "tests/")) and any(
             topic in candidate.name
             for topic in (

@@ -148,6 +148,12 @@ def _sgo_d1_alias(label, day):
     reviewed = membership.lookup(name=label)
     institution = college_entrant(label, "NCAAB")
     canonical = reviewed["canonical_id"] or institution
+    school_review = None
+    if not canonical:
+        entry = college_reviews().get("sgo_school_aliases", {}).get(label)
+        if entry and entry["season"] == membership.season:
+            canonical = entry["canonical"]
+            school_review = entry["school_source"]
     if not canonical or (
         institution and reviewed["canonical_id"] not in (None, institution)
     ):
@@ -155,14 +161,21 @@ def _sgo_d1_alias(label, day):
     proof = membership.lookup(name=label, canonical_id=canonical)
     if proof["division"] != "d1":
         return None
+    method = (
+        "reviewed_season_alias"
+        if reviewed["canonical_id"]
+        else "exact_institutional_alias"
+    )
+    sources = proof["sources"]
+    if school_review:
+        method = "reviewed_school_alias"
+        sources = [*sources, school_review]
     return dict(
         canonical=canonical,
         sgo_name=label,
-        method="reviewed_season_alias"
-        if reviewed["canonical_id"]
-        else "exact_institutional_alias",
+        method=method,
         membership_version=proof["membership_version"],
-        sources=proof["sources"],
+        sources=sources,
     )
 
 

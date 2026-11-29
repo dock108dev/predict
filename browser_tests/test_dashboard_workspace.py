@@ -103,7 +103,7 @@ class DashboardCommittedBooks(LatestBoardFixture):
                     coverage.get_by_text("No stored offers", exact=True)
                 ).to_have_count(len(venues))
                 await control.click()
-                table = page.get_by_role("table", name="All venue offers")
+                table = page.get_by_role("table", name="Latest saved snapshot")
                 for venue in venues:
                     event = native_event(
                         venue,
@@ -155,14 +155,14 @@ class DashboardCommittedBooks(LatestBoardFixture):
                     ).to_have_text("1 fresh")
                     await expect(
                         row.locator(
-                            '[data-label="Liquidity"] [data-book-state="fresh"]'
+                            '[data-label="Book status"] [data-book-state="fresh"]'
                         )
                     ).to_be_visible()
                     await expect(
                         row.get_by_text("EV unavailable", exact=True)
                     ).to_be_visible()
                     await expect(
-                        row.locator('[data-label="Posted odds"]')
+                        row.locator('[data-label="Saved odds"]')
                     ).not_to_have_text("Unavailable")
                 # Different durable revisions may arrive in one listener batch or
                 # several browser messages. Only the last displayed price matters.
@@ -183,7 +183,7 @@ class DashboardCommittedBooks(LatestBoardFixture):
                             db, {venue: update}, at=observed_at
                         )
                         assert result["published"] == 1
-                await expect(row.locator('[data-label="Posted odds"]')).to_contain_text(
+                await expect(row.locator('[data-label="Saved odds"]')).to_contain_text(
                     "+233"
                 )
                 assert 1 <= len(reads) - before_burst <= 2
@@ -217,7 +217,9 @@ class DashboardCommittedBooks(LatestBoardFixture):
                 # database must not move the tab's original evidence deadline.
                 await page.clock.pause_at(expiry - timedelta(milliseconds=500))
                 await expect(
-                    table.locator('[data-label="Liquidity"] [data-book-state="fresh"]')
+                    table.locator(
+                        '[data-label="Book status"] [data-book-state="fresh"]'
+                    )
                 ).to_have_count(len(venues))
                 await page.clock.run_for(1000)
                 await expect(
@@ -227,24 +229,22 @@ class DashboardCommittedBooks(LatestBoardFixture):
                     venue_books.get_by_text("No fresh books", exact=True)
                 ).to_have_count(4)
                 await expect(
-                    table.locator('[data-label="Posted odds"]').get_by_text(
+                    table.locator('[data-label="Saved odds"]').get_by_text(
                         "Unavailable", exact=True
                     )
-                ).to_have_count(len(venues))
+                ).to_have_count(0)
                 await expect(
-                    table.locator('[data-label="Liquidity"]').get_by_text(
+                    table.locator('[data-label="Book status"]').get_by_text(
                         "supported", exact=False
                     )
                 ).to_have_count(0)
                 if not selected_venue:
-                    recent = page.locator("#dashboard-recent-evidence")
-                    await recent.get_by_text(
-                        "Recently shown quotes", exact=True
-                    ).click()
-                    saved = recent.get_by_role("button", name=re.compile(labels[venue]))
+                    saved = row.get_by_role(
+                        "button", name=re.compile(r"View evidence$")
+                    )
                     async with page.expect_response(
                         lambda response: (
-                            urlparse(response.url).path == "/api/research/market-export"
+                            urlparse(response.url).path == "/api/research/market"
                         )
                     ) as frozen_read:
                         await saved.click()
@@ -256,8 +256,9 @@ class DashboardCommittedBooks(LatestBoardFixture):
                         saved_row["revision"]
                     ]
                     dialog = page.get_by_role("dialog")
+                    await expect(dialog).to_contain_text("Saved venue price")
                     await expect(
-                        dialog.get_by_text("Saved venue price", exact=True)
+                        dialog.get_by_role("button", name="Evaluate amount")
                     ).to_be_visible()
                     await dialog.get_by_role("button", name="Close", exact=True).click()
                 response = await page.request.get(
@@ -337,14 +338,14 @@ def test_dashboard_rejects_a_late_first_body_and_batches_update_notices():
                 )
                 await page.clock.pause_at(local + timedelta(seconds=1))
                 release.set()
-                table = page.get_by_role("table", name="All venue offers")
+                table = page.get_by_role("table", name="Latest saved snapshot")
                 await expect(
                     table.get_by_text("Book expired", exact=False)
                 ).to_be_visible()
-                price = table.locator('[data-label="Posted odds"]')
-                await expect(price).to_have_text("Unavailable")
+                price = table.locator('[data-label="Saved odds"]')
+                await expect(price).to_have_text("25% (+300)")
                 await expect(
-                    table.locator('[data-label="Liquidity"]').get_by_text(
+                    table.locator('[data-label="Book status"]').get_by_text(
                         "supported", exact=False
                     )
                 ).to_have_count(0)
@@ -359,7 +360,9 @@ def test_dashboard_rejects_a_late_first_body_and_batches_update_notices():
                 await asyncio.wait_for(reread.wait(), 2)
                 await expect(price).to_have_text("25% (+300)")
                 await expect(
-                    table.locator('[data-label="Liquidity"] [data-book-state="fresh"]')
+                    table.locator(
+                        '[data-label="Book status"] [data-book-state="fresh"]'
+                    )
                 ).to_be_visible()
                 assert len(reads) == 2
             finally:
@@ -455,7 +458,7 @@ def test_dashboard_reconnects_and_coalesces_fallback_while_catching_up(venue):
             )
             try:
                 url = server.make_url(
-                    f"/?board_view=all&board_venue={venue}&board_sport=NCAAB&board_family=total"
+                    f"/?board_view=fresh&board_venue={venue}&board_sport=NCAAB&board_family=total"
                 )
                 expected_scope = dict(sport="NCAAB", family="total")
                 if venue:
@@ -465,7 +468,7 @@ def test_dashboard_reconnects_and_coalesces_fallback_while_catching_up(venue):
                     "() => streams[0]?.readyState === EventSource.CLOSED"
                 )
                 await expect(
-                    page.get_by_role("button", name="Reload saved prices")
+                    page.get_by_role("button", name="Reload Dashboard")
                 ).to_be_enabled()
                 await expect(page.locator("#dashboard-rows > tr")).to_have_count(0)
                 assert len(stream_scopes) == len(board_scopes) == 1
@@ -480,7 +483,7 @@ def test_dashboard_reconnects_and_coalesces_fallback_while_catching_up(venue):
                 quote = page.get_by_role("button", name=re.compile(r"View evidence$"))
                 await expect(quote).to_be_visible()
                 await expect(
-                    page.get_by_role("button", name="Reload saved prices")
+                    page.get_by_role("button", name="Reload Dashboard")
                 ).to_be_enabled()
                 assert len(board_scopes) == 3 and not failed_reads
                 assert stream_scopes == [expected_scope] * 2
@@ -502,7 +505,7 @@ def test_dashboard_reconnects_and_coalesces_fallback_while_catching_up(venue):
                 # The reconnect delivers the same saved frame after the server-time
                 # expiry. The slow browser and older frame cannot requalify it.
                 await expect(
-                    page.get_by_role("button", name="Reload saved prices")
+                    page.get_by_role("button", name="Reload Dashboard")
                 ).to_be_enabled()
                 await expect(quote).to_have_count(0)
                 await page.get_by_role("combobox", name="Sport").select_option("NBA")
@@ -535,7 +538,7 @@ def test_dashboard_reconnects_and_coalesces_fallback_while_catching_up(venue):
     asyncio.run(journey())
 
 
-def test_live_dashboard_updates_values_without_reranking_until_reload():
+def test_live_dashboard_reranks_updated_ev_and_keeps_exact_focus():
     import asyncio
     from fractions import Fraction
 
@@ -641,13 +644,13 @@ def test_live_dashboard_updates_values_without_reranking_until_reload():
                 await expect(
                     alpha.locator('td[data-label="Posted odds"]')
                 ).to_have_text("50% (+100)")
-                await expect(rows.first).to_have_attribute("data-bet", "alpha")
-                await expect(rows.last).to_have_attribute("data-bet", "beta")
-                await expect(heading).not_to_have_attribute("aria-sort", "descending")
+                await expect(rows.first).to_have_attribute("data-bet", "beta")
+                await expect(rows.last).to_have_attribute("data-bet", "alpha")
+                await expect(heading).to_have_attribute("aria-sort", "descending")
                 await expect(alternate).to_be_visible()
                 await expect(alternate).to_be_focused()
 
-                await page.get_by_role("button", name="Reload saved prices").click()
+                await page.get_by_role("button", name="Reload Dashboard").click()
                 await expect(rows.first).to_have_attribute("data-bet", "beta")
                 await expect(rows.last).to_have_attribute("data-bet", "alpha")
                 await expect(heading).to_have_attribute("aria-sort", "descending")
@@ -874,7 +877,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         page.route("**/*", serve)
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto("http://predict.fixture/")
-        table = page.get_by_role("table", name="Current +EV opportunities")
+        table = page.get_by_role("table", name="Ranked EV")
         expect(table).to_be_visible()
         expect(
             table.get_by_role("columnheader", name="EV", exact=True)
@@ -886,7 +889,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         expect(table.locator('td[data-label="EV"]')).to_have_text(
             re.compile(r"^\+\d+(?:\.\d+)?%$")
         )
-        expect(table.locator('td[data-label="Liquidity"]')).to_have_text(
+        expect(table.locator('td[data-label="Executable size"]')).to_have_text(
             "$100.00 supported"
         )
         expect(table.get_by_text("+10.50% at $100.00", exact=False)).to_have_count(0)
@@ -1008,7 +1011,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         expect(game_rows).to_have_count(3)
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         mode["state"] = "partial"
-        page.get_by_role("button", name="Reload saved prices").click()
+        page.get_by_role("button", name="Reload Dashboard").click()
         expect(status).to_have_text("Some odds pulls are incomplete.")
         expect(other_trigger).to_be_visible()
         diagnostics = page.locator("#diagnostics")
@@ -1022,11 +1025,11 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         for state, text in [
             ("expired", "stale or withdrawn inputs"),
             ("missing", "Some calculations are unavailable."),
-            ("empty", "No current +EV opportunities"),
-            ("failed", "Current opportunities are unavailable."),
+            ("empty", "No ranked live offers"),
+            ("failed", "Live offers could not be read."),
         ]:
             mode["state"] = state
-            page.get_by_role("button", name="Reload saved prices").click()
+            page.get_by_role("button", name="Reload Dashboard").click()
             expect(status).to_contain_text(text)
             expect(table).to_be_hidden()
         assert requests.count("/api/research/market") == 2
@@ -1121,6 +1124,8 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
         stale,
         id="unobserved-offer",
         line="-5.5",
+        posted={"native_price_probability": None},
+        display={"posted_odds": None, "fair_odds": None, "net_ev": None},
         book_status="unobserved",
         liquidity=dict(status="unknown", reason="book_unobserved"),
     )
@@ -1219,8 +1224,8 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
         page.route("**/*", serve)
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto("http://predict.fixture/?board_view=all")
-        table = page.get_by_role("table", name="All venue offers")
-        expect(table.get_by_text("25% (+300)", exact=True)).to_have_count(1)
+        table = page.get_by_role("table", name="Latest saved snapshot")
+        expect(table.get_by_text("25% (+300)", exact=True)).to_have_count(2)
         expect(table.get_by_text("EV unavailable", exact=True)).to_have_count(3)
         expect(table.get_by_text("$5.00 at posted price", exact=True)).to_have_count(0)
         expect(
@@ -1234,11 +1239,13 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
             has_text="Home University -5.5"
         )
         expect(
-            fresh_row.locator('td[data-label="Liquidity"] [data-book-state="fresh"]')
-        ).to_have_text(re.compile(r"^\$[\d.]+ supported$"))
+            fresh_row.locator('td[data-label="Book status"] [data-book-state="fresh"]')
+        ).to_have_text("Fresh book")
         expect(expired_row.get_by_text("Book expired", exact=False)).to_be_visible()
         expect(expired_row.get_by_text("supported", exact=False)).to_have_count(0)
-        expect(unobserved_row.locator('td[data-label="Liquidity"]')).to_have_text("—")
+        expect(unobserved_row.locator('td[data-label="Book status"]')).to_have_text(
+            "Availability unknown"
+        )
         table.get_by_role(
             "button", name=re.compile(r"Home University -3\.5.*View evidence")
         ).click()
@@ -1669,7 +1676,7 @@ def test_dashboard_keeps_exact_saved_quote_when_live_row_disappears(
             page.clock.fast_forward(21_000)
         else:
             board_rows.clear()
-            page.get_by_role("button", name="Reload saved prices").click()
+            page.get_by_role("button", name="Reload Dashboard").click()
         expect(live).to_have_count(0)
         recent = page.locator("#dashboard-recent-evidence")
         summary = recent.get_by_text("Recently shown quotes", exact=True)
@@ -1750,8 +1757,10 @@ def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
         game = page.get_by_role("searchbox", name="Game")
         game.fill("Minnesota at Chicago")
         page.get_by_role("button", name="Find game").click()
+        expect(page.get_by_label("Show", exact=True)).to_have_value("")
+        page.get_by_label("Show", exact=True).select_option("all")
         expect(page.locator("#dashboard-status")).to_have_text(
-            "Saved venue offers could not be read."
+            "Saved snapshot could not be read."
         )
         expect(page.get_by_label("Show", exact=True)).to_have_value("all")
         page.get_by_role("button", name="Show fresh prices", exact=True).click()
@@ -1773,7 +1782,9 @@ def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
         page.get_by_role("button", name="Next", exact=True).click()
         expect(page.locator("#dashboard-page")).to_have_text("51–51 of 99 bets")
         page.get_by_role("link", name="Find this game in Market History").click()
-        expect(page.get_by_role("searchbox", name="Game")).to_have_value("Minnesota at Chicago")
+        expect(page.get_by_role("searchbox", name="Game")).to_have_value(
+            "Minnesota at Chicago"
+        )
         page.get_by_role("link", name="Dashboard", exact=True).click()
         expect(table).to_be_visible()
         expect(game).to_have_value("Minnesota at Chicago")
@@ -1785,6 +1796,241 @@ def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
         expect(page.get_by_label("Venue", exact=True)).to_have_value("novig")
         expect(table).to_be_visible()
         assert reads[-1]["venue"] == "novig" and "search" not in reads[-1]
+
+
+def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
+    from playwright.sync_api import expect, sync_playwright
+
+    now = datetime.now(timezone.utc)
+    expiry = (now + timedelta(seconds=12)).isoformat()
+    withdraw = (now - timedelta(seconds=30)).isoformat()
+    base = dict(
+        offer(),
+        venue="novig",
+        native_source={"provider": "novig"},
+        market_id="canonical:fixture|spread|full_game",
+        eligible_until=expiry,
+        book_status="fresh",
+        game="Short Away at Long Home",
+        display=dict(posted_odds="+300", fair_odds="+270", net_ev="+3.00%"),
+        posted=dict(native_price_probability=".25"),
+        calculation=dict(status="positive", net_ev_percent="3"),
+        liquidity=dict(
+            status="full_size",
+            modeled_stake_usd="100",
+            valid_until=expiry,
+            fee_mode=dict(enabled=False),
+        ),
+        times=dict(received_at=now.isoformat()),
+    )
+
+    def quote(name, **fields):
+        return {
+            **base,
+            "id": name,
+            "bet_id": name,
+            "revision": f"{name}-revision",
+            "pull_id": f"native:{name}-revision",
+            **fields,
+        }
+
+    main = quote("main", line_role="main", line="-1.5")
+    alternate = quote(
+        "alternate",
+        line_role="alternate",
+        line="-2.5",
+        display=dict(posted_odds="-300", fair_odds="-275", net_ev="-2.00%"),
+        posted=dict(native_price_probability=".75"),
+        calculation=dict(status="negative", net_ev_percent="-2"),
+    )
+    withdrawn = quote(
+        "withdrawn",
+        line_role="alternate",
+        line="-3.5",
+        book_status="withdrawn",
+        eligible_until=withdraw,
+        venue="kalshi",
+    )
+
+    def snapshot_row(row):
+        historical = {
+            key: row[key]
+            for key in (
+                "posted",
+                "display",
+                "calculation",
+                "times",
+                "eligible_until",
+                "liquidity",
+            )
+        }
+        if row["book_status"] == "withdrawn":
+            return dict(
+                row,
+                saved_quote=historical,
+                posted={},
+                display={},
+                calculation={},
+                liquidity=dict(status="unknown"),
+            )
+        return dict(row, saved_quote=historical)
+
+    reads, details = [], []
+    fail = False
+    default = dict(min_depth_usd="25", odds_min=-300, odds_max=300)
+    short_book = dict(
+        priced=3, in_odds_range=3, at_price_minimum=0, current_reference=0, modeled=0
+    )
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        query = {key: value[0] for key, value in parse_qs(url.query).items()}
+        if url.path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html")
+        elif url.path == "/api/research/dashboard":
+            reads.append(query)
+            packet = dict(
+                offset=0,
+                read_at=now.isoformat(),
+                source_authority="official_venue_apis",
+            )
+            if query.get("view") == "all":
+                if fail:
+                    route.fulfill(status=503)
+                    return
+                board = [snapshot_row(item) for item in (main, alternate, withdrawn)]
+            elif query.get("min_depth_usd"):
+                board = []
+                packet.update(
+                    filters=dict(min_depth_usd="101/2", odds_min=-250, odds_max=250),
+                    valuation_coverage=short_book,
+                )
+            else:
+                depth = dict(
+                    main["liquidity"], intended_stake_usd="25", modeled_stake_usd="25"
+                )
+                board = [
+                    dict(item, dashboard_depth=depth, liquidity=depth)
+                    for item in (main, alternate)
+                ]
+                packet.update(filters=default)
+            route.fulfill(json=dict(packet, rows=board, total=len(board)))
+        elif url.path == "/api/research/market":
+            details.append(query)
+            route.fulfill(
+                json=dict(
+                    native_offer=dict(
+                        row=alternate,
+                        reference=None,
+                        book=dict(
+                            event_id="native-event",
+                            market_id="native-market",
+                            outcome_id="native-outcome",
+                            native_side="yes",
+                            received_at=now.isoformat(),
+                            valid_until=expiry,
+                        ),
+                        game_link=dict(
+                            status="source_local",
+                            canonical_game_id="source:novig:event",
+                        ),
+                    ),
+                    liquidity=dict(status="unknown", reason="stale_book"),
+                )
+            )
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(
+            viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True
+        )
+        page.route("**/*", serve)
+        page.clock.install(time=now)
+        page.goto("http://predict.fixture/")
+        table = page.get_by_role("table", name="Ranked EV")
+        expect(table).to_be_visible()
+        applied = page.locator("#dashboard-applied")
+        expect(applied).to_have_text(
+            "EV high to low · At least $25 executable at posted odds or better · −300 to +300 inclusive"
+        )
+        assert reads[0] == dict(limit="50", offset="0")
+        ev_cells = table.locator('[data-label="EV"]')
+        expect(ev_cells).to_have_text(["+3.00%", "-2.00%"])
+        expect(table.locator('[data-label="Executable size"]')).to_have_text(
+            ["$25.00 at posted odds or better"] * 2
+        )
+        page.get_by_text("Change live thresholds", exact=True).click()
+        page.locator("#dashboard-min-depth").fill("50.50")
+        page.locator("#dashboard-odds-min").fill("-250")
+        page.locator("#dashboard-odds-max").fill("250")
+        page.get_by_role("button", name="Apply thresholds").click()
+        expect(applied).to_contain_text("$50.50 executable")
+        expect(page.locator("#dashboard-status")).to_contain_text(
+            "required executable amount"
+        )
+        assert reads[-1] == dict(
+            limit="50",
+            offset="0",
+            min_depth_usd="50.5",
+            odds_min="-250",
+            odds_max="250",
+        )
+        page.get_by_role("button", name="Open latest saved snapshot").click()
+        assert reads[-1] == dict(limit="50", offset="0", view="all")
+        expect(page.locator("#dashboard-live-filters")).to_be_hidden()
+        table = page.get_by_role("table", name="Latest saved snapshot")
+        saved_rows = table.locator("tbody tr")
+        expect(saved_rows).to_have_count(3)
+        expect(saved_rows.nth(1)).to_contain_text("Alternate")
+        expect(saved_rows.nth(2)).to_contain_text("Withdrawn")
+        expect(saved_rows.nth(1).locator('[data-label="Saved odds"]')).to_have_text(
+            "75% (-300)"
+        )
+        expect(table.get_by_text("$100.00 supported")).to_have_count(0)
+        as_of = page.locator("#dashboard-saved-as-of")
+        expect(as_of).to_contain_text("Snapshot read")
+        saved_clock = as_of.inner_text()
+        page.clock.run_for(13000)
+        expect(saved_rows).to_have_count(3)
+        expect(saved_rows.nth(0)).to_contain_text("Book expired")
+        expect(saved_rows.nth(1)).to_contain_text("Book expired")
+        expect(saved_rows.nth(2)).to_contain_text("Withdrawn")
+        opener = saved_rows.nth(1).get_by_role(
+            "button", name=re.compile(r"View evidence$")
+        )
+        opener.click()
+        dialog = page.get_by_role("dialog")
+        expect(
+            dialog.get_by_text(
+                "Quote expired. Saved evidence for this exact quote.", exact=True
+            )
+        ).to_be_visible()
+        expect(dialog.get_by_role("button", name="Evaluate amount")).to_be_visible()
+        assert details[-1] == dict(
+            market_id=alternate["market_id"],
+            pull_id=alternate["pull_id"],
+            offer_id=alternate["id"],
+            revision=alternate["revision"],
+            liquidity="1",
+        )
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        expect(opener).to_be_focused()
+        fail = True
+        page.get_by_role("button", name="Reload Dashboard").click()
+        expect(page.locator("#dashboard-status")).to_contain_text(
+            "Showing the last successful read."
+        )
+        expect(as_of).to_have_text(saved_clock)
+        expect(saved_rows).to_have_count(3)
+        expect(saved_rows.nth(1).locator('[data-label="Saved odds"]')).to_have_text(
+            "75% (-300)"
+        )
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+        browser.close()
 
 
 def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
@@ -1842,9 +2088,9 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
         page.route("**/*", serve)
         page.goto("http://predict.fixture/?board_view=all")
         board_status = page.locator("#dashboard-status")
-        expect(board_status).to_have_text("Saved venue offers could not be read.")
+        expect(board_status).to_have_text("Saved snapshot could not be read.")
         page.get_by_role("button", name="Retry this view").click()
-        expect(board_status).to_have_text("No stored venue offers match these filters.")
+        expect(board_status).to_have_text("No saved offers match these filters.")
         assert all(query["view"] == ["all"] for query in broad_requests)
 
         coverage = page.locator("#dashboard-liquidity-coverage")
@@ -2037,7 +2283,7 @@ def test_exact_native_amount_check_reopens_without_reviving_expired_depth():
                 row, revision="new-exact-revision", pull_id="native:new-exact-revision"
             )
         ]
-        page.get_by_role("button", name="Reload saved prices", exact=True).click()
+        page.get_by_role("button", name="Reload Dashboard", exact=True).click()
         expect(evidence).to_have_attribute(
             "data-exact-quote", re.compile("new-exact-revision")
         )

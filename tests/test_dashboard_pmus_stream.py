@@ -1,0 +1,172 @@
+"""Exact Polymarket US stream admission uses native activity without inventing EV."""
+
+import asyncio
+import json
+from datetime import timedelta
+from types import SimpleNamespace
+
+from app.collection.native_trading import BOOKS_PER_TURN, NativeTrading
+from app.collection.native_trading_pmus_stream import MAX_SLUGS, DashboardMarketStream
+from app.storage.store import stamp
+
+
+AT = stamp("2026-11-29T06:03:37.529168Z")
+
+
+def binding(route, *, event="27", hours=14, main=True, side="Long", terms=None):
+    kickoff = (AT + timedelta(hours=hours)).isoformat()
+    return dict(
+        venue="polymarket_us",
+        event_id=event,
+        market_id=route,
+        route=route,
+        outcome_id=side,
+        native_side=side,
+        scheduled_start=kickoff,
+        reason=None,
+        terms_valid_until=(terms or AT + timedelta(seconds=12)).isoformat(),
+        _record=dict(
+            event=dict(competition="NBA", scheduled_start=kickoff),
+            selection=dict(participant=side),
+            comparison_source_metadata=dict(
+                alternate=not main if main is not None else None
+            ),
+        ),
+    )
+
+
+def test_priority_stream_and_one_off_hours_matched_main_event_fit_existing_limits():
+    collector = NativeTrading(SimpleNamespace(), now=lambda: AT)
+    collector.stream = SimpleNamespace(wanted=frozenset())
+    collector.bindings = {
+        "exact-left": binding("exact"),
+        "exact-right": binding("exact", side="Short"),
+        "exact-total": binding("same-event-total"),
+        "same-event-alternate": binding("alternate", main=False),
+        "uncertified-main": binding("unknown", main=None),
+        "later-event": binding("later", event="29", hours=15),
+    }
+    scheduled, streamed = collector._book_plan("polymarket_us")
+    assert set(streamed) == {"exact-left", "exact-right", "exact-total"}
+    assert (
+        len({book["route"] for book in scheduled.values()})
+        <= BOOKS_PER_TURN["polymarket_us"]
+    )
+    collector.stream.wanted = frozenset(book["route"] for book in streamed.values())
+    scope = ("NBA", AT + timedelta(hours=14))
+    assert collector._identity_scope("polymarket_us", {}) == scope
+    assert (
+        collector._identity_scope("polymarket_us", {scope: AT - timedelta(seconds=20)})
+        is None
+    )
+    assert (
+        collector._identity_scope("polymarket_us", {scope: AT - timedelta(seconds=30)})
+        == scope
+    )
+
+    collector.bindings.update(
+        {
+            "near-main": binding("near-main", hours=1),
+            "near-alternate": binding("near-alternate", hours=1, main=False),
+            "inactive": binding("inactive", hours=1, terms=AT),
+        }
+    )
+    collector.references["near-alternate"] = AT + timedelta(seconds=20)
+    _, streamed = collector._book_plan("polymarket_us")
+    assert set(streamed) == {"near-main", "near-alternate"}
+    collector.stream.wanted = frozenset(book["route"] for book in streamed.values())
+    assert collector._identity_scope("polymarket_us", {}) == (
+        "NBA",
+        AT + timedelta(hours=1),
+    )
+
+    for i in range(60):
+        collector.bindings[str(i)] = binding(f"other-priority-{i}", hours=1)
+    _, streamed = collector._book_plan("polymarket_us")
+    assert len({book["route"] for book in streamed.values()}) == MAX_SLUGS
+    assert "near-alternate" in streamed
+
+
+class MarketSocket:
+    def __init__(self):
+        self.images = asyncio.Queue()
+        self.command = None
+        self.closed = False
+
+    async def send(self, data):
+        command = json.loads(data)["subscribe"]
+        self.command = command
+        for slug in command["marketSlugs"]:
+            await self.images.put(
+                json.dumps(
+                    dict(
+                        requestId=command["requestId"],
+                        subscriptionType=command["subscriptionType"],
+                        marketData=dict(
+                            marketSlug=slug,
+                            state="MARKET_STATE_OPEN",
+                            transactTime="2026-11-29T06:03:36.908035633Z",
+                            bids=[
+                                dict(px=dict(currency="USD", value=".50"), qty="46.25")
+                            ],
+                            offers=[
+                                dict(px=dict(currency="USD", value=".51"), qty="50")
+                            ],
+                        ),
+                    )
+                )
+            )
+
+    async def recv(self):
+        return await self.images.get()
+
+    async def close(self):
+        self.closed = True
+
+
+async def market_stream(now, *, allowed=lambda: True):
+    socket = MarketSocket()
+
+    async def transport(_):
+        return socket
+
+    stream = DashboardMarketStream(
+        now=now,
+        allowed=allowed,
+        transport=transport,
+        credentials=lambda: SimpleNamespace(check=lambda _: None),
+    )
+    return stream, socket
+
+
+def test_stream_preserves_venue_clock_and_never_redates_same_image_to_mask_rest():
+    async def run():
+        now = AT
+        stream, socket = await market_stream(lambda: now)
+        route = "aec-nba-mia-cle-2026-11-29"
+        terms = AT + timedelta(minutes=1)
+        subscribed = {
+            side: binding(route, terms=terms, side=side) for side in ("Long", "Short")
+        }
+        try:
+            result = await stream.read(
+                subscribed, AT + timedelta(seconds=6), new_only=True
+            )
+            assert set(result) == {"Long", "Short"}
+            assert socket.command["marketSlugs"] == [route]
+            assert result["Long"]["source_at"] == "2026-11-29T06:03:36.908035633Z"
+            assert stamp(result["Long"]["valid_until"]) == stamp(
+                "2026-11-29T06:04:06.908035Z"
+            )
+            assert result["Long"]["levels"] == [dict(price="51/100", quantity="50")]
+            assert result["Short"]["levels"] == [dict(price="1/2", quantity="185/4")]
+            assert not await stream.read(
+                subscribed, AT + timedelta(seconds=6), new_only=True
+            )
+            now += timedelta(seconds=30)
+            assert not await stream.read(subscribed, now + timedelta(seconds=6))
+        finally:
+            await stream.close()
+        assert socket.closed
+
+    asyncio.run(run())

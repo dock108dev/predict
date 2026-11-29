@@ -24,16 +24,23 @@
 .dashboard-venue-books button, #dashboard-sort-age { border: 0; background: none; color: inherit; padding: 0; text-align: start; text-decoration: underline; text-underline-offset: .13em; }
 .dashboard-venue-books button { width: fit-content; font-weight: 650; }
 .dashboard-filters { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem .85rem; }
-.dashboard-filters label { display: block; margin-bottom: .2rem; color: var(--muted); font-size: .8rem; font-weight: 600; }
+.dashboard-filters label, .dashboard-live-filters label { display: block; margin-bottom: .2rem; color: var(--muted); font-size: .8rem; font-weight: 600; }
 .dashboard-filters select { width: 100%; border: 1px solid var(--line); border-radius: .35rem; padding: .4rem .6rem; background: var(--paper); }
 .dashboard-find-game > div, .dashboard-recovery:not([hidden]) { display: flex; gap: .45rem; align-items: center; }
-.dashboard-find-game input { min-width: 0; width: 11rem; border: 1px solid var(--line); border-radius: .35rem; padding: .4rem .6rem; background: var(--paper); color: inherit; }
+.dashboard-find-game input, .dashboard-live-filters input { min-width: 0; width: 11rem; border: 1px solid var(--line); border-radius: .35rem; padding: .4rem .6rem; background: var(--paper); color: inherit; }
 .dashboard-find-game button { white-space: nowrap; }
+.dashboard-applied { margin-block: .45rem; font-size: .85rem; color: var(--muted); }
+.dashboard-live-filters { margin-block: .45rem; font-size: .875rem; }
+.dashboard-live-filters summary { width: fit-content; cursor: pointer; }
+.dashboard-live-filters > div { display: flex; flex-wrap: wrap; align-items: end; gap: .45rem .65rem; margin-top: .45rem; }
+.dashboard-live-filters label { margin-bottom: 0; }
+.dashboard-live-filters input { display: block; width: 8rem; margin-top: .2rem; }
 .dashboard-recovery { margin-block: .5rem; }
 .dashboard-mobile-sort { display: none; }
 #dashboard-status { margin-block: .7rem; color: var(--muted); font-size: .875rem; }
 #dashboard-status:empty { margin-block: 0; }
 #dashboard-game-history:not([hidden]) { display: inline-block; margin-block: .45rem; font-size: .875rem; }
+#dashboard-open-snapshot:not([hidden]) { margin-block: .35rem; }
 .dashboard-table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: .55rem; }
 #dashboard-status:empty ~ .dashboard-table-wrap { margin-top: .75rem; }
 .dashboard-recent-evidence { margin-block: .6rem; font-size: .875rem; }

@@ -530,6 +530,33 @@ class Worker:
         )
 
 
+@pytest.mark.parametrize(
+    "failure, public_reason",
+    [
+        ("research_retention_capacity", "research_retention_capacity"),
+        ("unexpected provider detail", "ValueError"),
+    ],
+)
+def test_monitor_keeps_safe_capacity_refusal_in_the_run_record(
+    monkeypatch, failure, public_reason
+):
+    async def scenario():
+        store, worker = Store(), Worker()
+
+        async def refuse_before_dispatch(_params):
+            raise ValueError(failure)
+
+        monkeypatch.setattr(worker, "_fetch", refuse_before_dispatch)
+        monitor = ActivityCollector(worker, store=store)
+        await monitor.tick()
+        assert store.updates[-1][1]["state"] == "partial"
+        assert store.updates[-1][1]["reason"] == public_reason
+        assert store.updates[-1][1]["event_count"] == 0
+        assert worker.calls == []
+
+    asyncio.run(scenario())
+
+
 def test_dashboard_reference_refresh_keeps_due_monitor_and_protected_headroom(monkeypatch):
     from contextlib import nullcontext
     from app.collection import native_reference_refresh as refresh

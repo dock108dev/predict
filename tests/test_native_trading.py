@@ -417,6 +417,114 @@ def test_reviewed_college_aliases_map_each_role_without_rewriting_event_ids(sgo_
     assert link(event, [saved])["status"] == "unresolved"
 
 
+@pytest.mark.parametrize(
+    "venue,eid",
+    [
+        ("kalshi", "KXNCAAMBGAME-26NOV29MENIAG"),
+        ("polymarket_us", "271974"),
+    ],
+)
+def test_reviewed_maine_alias_links_retained_noon_occurrence_without_refreshing_odds(
+    venue, eid
+):
+    at = native_trading.stamp("2026-11-29T06:02:12Z")
+    kickoff = "2026-11-29T17:00:00Z"
+    event_id = "roLCyIRDgV2FEV53z73G"
+    home, away = (
+        f"sportsgameodds:NCAAB:{event_id}:{role}" for role in ("home", "away")
+    )
+    sgo = dict(
+        id=event_id,
+        competition="NCAAB",
+        scheduled_start=kickoff,
+        home=home,
+        away=away,
+        participants={"Niagara": home, "Maine Black Bears": away},
+    )
+    native = native_event(
+        venue,
+        eid,
+        "NCAAB",
+        kickoff,
+        {"home": "NCAAB:M:D1:NCAA482", "away": "NCAAB:M:D1:NCAA380"},
+        {"home": "Niagara", "away": "Maine"},
+        proof={},
+    )
+    anchor = dict(event=sgo, canonical_game_id=f"source:sportsgameodds:{event_id}")
+    matched = link(native, [anchor])
+    assert matched["sgo_event_id"] == event_id
+    assert matched["method"] == "unique_exact_schedule_and_both_roles"
+    assert matched["sgo_start"] == kickoff and sgo["away"] == away
+    proof = matched["evidence"]["college_review"]["sportsgameodds"]["away"]
+    assert proof["method"] == "reviewed_school_alias"
+    assert any(url.startswith("https://goblackbears.com/") for url in proof["sources"])
+    assert (
+        link(
+            native,
+            [
+                anchor,
+                dict(
+                    anchor,
+                    event=dict(
+                        sgo, id=event_id + "2", home=native["home"], away=native["away"]
+                    ),
+                ),
+            ],
+        )["reason"]
+        == "ambiguous_occurrence"
+    )
+    later = dict(sgo, scheduled_start="2026-11-29T17:01:00Z")
+    assert link(native, [dict(anchor, event=later)])["reason"] == "occurrence_unmatched"
+
+    observations = []
+    for book in ("fanduel", "betmgm"):
+        for side, opposite in (("away", "home"), ("home", "away")):
+            observations.append(
+                dict(
+                    id=f"{book}-{side}",
+                    revision="original",
+                    facts=dict(
+                        venue=book,
+                        market="moneyline",
+                        period="game",
+                        phase="pregame",
+                        side=side,
+                        line=None,
+                        source_at="2026-11-29T03:53:00Z",
+                        received_at="2026-11-29T03:53:52Z",
+                        odd_id=side,
+                        opposing_odd_id=opposite,
+                        available=True,
+                        price_american="-110",
+                    ),
+                )
+            )
+    quoted = record(
+        venue,
+        native,
+        "market",
+        "outcome",
+        "buy",
+        "moneyline",
+        "home",
+        None,
+        settlement={},
+        main=True,
+    )
+    at_receipt = native_trading.stamp("2026-11-29T03:54:00Z")
+    assert (
+        native_trading.reference(quoted, matched, observations, at=at_receipt)[0][
+            "probability"
+        ]
+        == "0.5"
+    )
+    assert native_trading.reference(quoted, matched, observations, at=at) == (
+        None,
+        None,
+        "reference_exact_pair_unavailable",
+    )
+
+
 def test_novig_native_discovery_binds_both_roles_and_enumerates_unrepresented_lines():
     chosen = dict(binding(line="-10.5"), selected_side="away", league="NCAAB")
     raw = novig_market(chosen, dict(price="0.75", qty=2000))

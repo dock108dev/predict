@@ -210,7 +210,10 @@ def test_one_venue_turn_keeps_both_sides_and_does_not_advance_another_venue():
                 venue=venue,
                 event_id="event",
                 market_id="market",
+                route="market",
+                scheduled_start=start.isoformat(),
                 terms_valid_until=(at + timedelta(seconds=50)).isoformat(),
+                reason=None,
                 _record={"event": event},
             )
     trader.references["polymarket_us-long"] = at + timedelta(minutes=5)
@@ -241,9 +244,42 @@ def test_due_book_turn_prioritizes_usable_references_and_keeps_cold_cohorts():
                 trader.references[cid] = at + timedelta(minutes=1)
                 trader.attempted[("kalshi", cid, cid)] = at - timedelta(seconds=4)
     plan, _ = trader._book_plan("kalshi")
-    actual = {cohort: sum(cid.startswith(cohort) for cid in plan)
-              for cohort in ("hot", "near", "distant")}
+    actual = {
+        cohort: sum(cid.startswith(cohort) for cid in plan)
+        for cohort in ("hot", "near", "distant")
+    }
     assert actual == {"hot": 8, "near": 4, "distant": 4}
+
+
+def test_novig_turn_keeps_capacity_for_one_due_source_main_market():
+    at = stamp("2026-11-29T06:00:58Z")
+    trader = NativeTrading(None, now=lambda: at)
+    event = {"scheduled_start": "2026-11-29T17:00:00Z"}
+    for market in ("a-unknown", "b-alternate", "c-alternate", "main", "newer-main"):
+        for side in ("home", "away"):
+            alternate = None if market == "a-unknown" else not market.endswith("main")
+            trader.bindings[f"{market}-{side}"] = dict(
+                venue="novig",
+                event_id="same-game",
+                market_id=market,
+                _record=dict(
+                    event=event, comparison_source_metadata=dict(alternate=alternate)
+                ),
+            )
+    trader.attempted["novig", "same-game", "main"] = at - timedelta(seconds=31)
+    trader.attempted["novig", "same-game", "newer-main"] = at - timedelta(seconds=29)
+
+    plan, _ = trader._book_plan("novig")
+    assert list(dict.fromkeys(item["market_id"] for item in plan.values())) == [
+        "main",
+        "a-unknown",
+        "b-alternate",
+    ]
+    assert set(plan) == {
+        f"{market}-{side}"
+        for market in ("main", "a-unknown", "b-alternate")
+        for side in ("home", "away")
+    }
 
 
 def test_cache_clock_is_independent_of_receive_time_and_age():

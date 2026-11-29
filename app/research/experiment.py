@@ -16,7 +16,7 @@ from app.comparison.fee_mode import read as read_fee_mode
 from app.comparison.reference_scope import REQUEST_BOOKS, VERSION as REFERENCE_SCOPE_VERSION
 from . import records
 from .experiment_evidence import (
-    ACCOUNTING_METADATA_BYTES, GAME_METADATA_BYTES, pack, pack_checkpoint, references, unpack,
+    GAME_METADATA_BYTES, pack, pack_checkpoint, references, unpack,
 )
 
 VERSION = "first-observed-24h-vs-tminus10-screen-ev-1"
@@ -31,7 +31,7 @@ CLAIM_TIMEOUT_SECONDS = 120
 MAX_EVENT_BYTES = 8192
 MIN_CHECKPOINT_RUNWAY = 64 * 1024
 LATE_BATCH_SIZE = 25
-RETENTION_VERSION = 'checkpoint-and-market-witness-4'
+RETENTION_VERSION = 'checkpoint-and-market-witness-5'
 # Full checkpoint and conservative market publication admission estimates,
 # calibrated against completed hosted captures.
 # Early snapshots, especially for college basketball, can omit most late lines.
@@ -45,6 +45,7 @@ def _retention_policy():
         total_byte_cap=records.TOTAL_BYTE_CAP, max_games=MAX_ACTIVE_GAMES,
         game_limit_scope='active_current_schedule_tasks',
         metadata_bytes_per_game=GAME_METADATA_BYTES,
+        metadata_scope='allocated_game_task_accounting_relations_plus_pending_or_claimed_current_schedule_growth',
         late_reservation='larger_of_early_paired_estimate_with_margin_or_observed_late_packet_floor',
         late_reservation_floor_mib=dict(LATE_CHECKPOINT_MIB, other=DEFAULT_LATE_CHECKPOINT_MIB))
 
@@ -272,7 +273,11 @@ def discover(db, events, *, at=None):
         try:
             with db.transaction():
                 _lock(db)
-                row = db.execute("SELECT * FROM public.ev_experiment_game WHERE provider=%s AND source_event_id=%s FOR UPDATE",
+                row = db.execute("""SELECT g.*, g.state<>'cancelled' AND EXISTS (
+                    SELECT 1 FROM public.ev_experiment_task t
+                    WHERE (t.game_id,t.schedule_id)=(g.id,g.schedule_id)
+                        AND t.state IN ('pending','claimed')) metadata_reserved
+                    FROM public.ev_experiment_game g WHERE provider=%s AND source_event_id=%s FOR UPDATE OF g""",
                                  (event["provider"], event["source_event_id"])).fetchone()
                 if not row:
                     if not 0 < (stamp(event["starts_at"])-at).total_seconds() <= 86400:
@@ -286,7 +291,8 @@ def discover(db, events, *, at=None):
                     game_id = hashed([VERSION, event["provider"], event["source_event_id"],
                                       event["league"], event["home"], event["away"]])
                     schedule = _schedule_value(event, at=at)
-                    schedule_id, size = _write(db, "schedule", schedule, game_id=game_id, reserve=GAME_METADATA_BYTES)
+                    growth = GAME_METADATA_BYTES if schedule["cancelled"] else 2 * GAME_METADATA_BYTES
+                    schedule_id, size = _write(db, "schedule", schedule, game_id=game_id, reserve=growth)
                     db.execute("""INSERT INTO public.ev_experiment_game
                         (id,policy_id,provider,source_event_id,event,discovered_at,first_observed_at,schedule_id,unique_payload_bytes,state)
                         VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
@@ -303,6 +309,7 @@ def discover(db, events, *, at=None):
                             (game_id,checkpoint,schedule_id,state,target_at,deadline_at,last_reason)
                             VALUES(%s,%s,%s,%s,%s,%s,%s)""", (game_id, checkpoint, schedule_id,
                             state, target, deadline, "late_discovery_no_pre_target_baseline" if state == "missed" else "cancelled" if state == "cancelled" else None))
+                    _admit(db, 0)
                     result["discovered"] += 1
                 else:
                     if any(event[key] != row["event"][key] for key in ("home", "away", "league")):
@@ -313,7 +320,8 @@ def discover(db, events, *, at=None):
                     if not changed and cancelled == old_cancel:
                         continue
                     schedule = _schedule_value(event, at=at, previous=row["schedule_id"])
-                    schedule_id, size = _write(db, "schedule", schedule, game_id=row["id"])
+                    growth = GAME_METADATA_BYTES if not cancelled and not row["metadata_reserved"] else 0
+                    schedule_id, size = _write(db, "schedule", schedule, game_id=row["id"], reserve=growth)
                     db.execute("""UPDATE public.ev_experiment_game SET event=%s,schedule_id=%s,
                         state=%s,unique_payload_bytes=unique_payload_bytes+%s,updated_at=clock_timestamp() WHERE id=%s""",
                         (Jsonb(event), schedule_id, "cancelled" if cancelled else "rescheduled", size, row["id"]))
@@ -342,11 +350,11 @@ def discover(db, events, *, at=None):
                         db.execute("UPDATE public.ev_experiment_game SET late_reserved_bytes=0 WHERE id=%s", (row["id"],))
                     if cancelled:
                         db.execute("UPDATE public.ev_experiment_task SET state='cancelled',last_reason='cancelled' WHERE game_id=%s AND checkpoint='early' AND state<>'captured'", (row["id"],))
-                        result["cancelled"] += 1
-                    if changed:
-                        result["rescheduled"] += 1
                     current_game = db.execute("SELECT * FROM public.ev_experiment_game WHERE id=%s", (row["id"],)).fetchone()
                     _comparison(db, current_game)
+                    _admit(db, 0)
+                    result["cancelled"] += int(cancelled)
+                    result["rescheduled"] += int(changed)
         except Exception as exc:
             if not records._retention_failure(exc) and str(exc) not in ("experiment_game_capacity", "experiment_event_identity_changed"):
                 raise
@@ -1007,7 +1015,10 @@ def status(db):
         tasks=[dict(row) for row in task_counts], discovery_refusals=accounting["discovery_refusals"],
         last_refusal=accounting["last_reason"], storage=dict(byte_cap=records.TOTAL_BYTE_CAP,
             retained_bytes=usage["total"], allocated_bytes=usage["total"]+usage["reserved"],
-            experiment_payload_bytes=usage["experiment_bytes"], metadata_allocation_bytes=games["n"]*GAME_METADATA_BYTES+ACCOUNTING_METADATA_BYTES,
+            experiment_payload_bytes=usage["experiment_bytes"],
+            metadata_allocation_bytes=usage["experiment_metadata_bytes"]+usage["experiment_metadata_reserved_bytes"],
+            metadata_retained_bytes=usage["experiment_metadata_bytes"],
+            metadata_reserved_bytes=usage["experiment_metadata_reserved_bytes"],
             experiment_reserved_bytes=usage["experiment_reserved_bytes"],
             late_reserved_bytes=int(games["late_reserved"]),
             remaining_bytes=remaining, mean_complete_game_payload_bytes=mean,

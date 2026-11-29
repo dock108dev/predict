@@ -18,6 +18,73 @@ from .venue_access import load_credentials
 MAX_SLUGS = 32
 INITIAL_IMAGE_WAIT = .5
 BOOK_AGE = timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS)
+PRIORITY_WINDOW = timedelta(hours=2)
+DISTANT_RETRY = timedelta(seconds=30)
+
+
+def _main(binding):
+    return (binding['_record'].get('comparison_source_metadata') or {}).get('alternate') is False
+
+
+def subscriptions(bindings, *, at, references):
+    """Keep proven venue prices available independently of a fair reference."""
+    markets = {}
+    for cid, binding in bindings.items():
+        if binding['reason'] or not binding.get('terms_valid_until') or stamp(binding['terms_valid_until']) <= at:
+            continue
+        start = stamp(binding['scheduled_start'])
+        if start <= at:
+            continue
+        key = start, binding['event_id'], binding['route']
+        markets.setdefault(key, {})[cid] = binding
+
+    ranked, distant = [], []
+    for key, sides in markets.items():
+        main = any(_main(binding) for binding in sides.values())
+        referenced = any(references.get(cid) and references[cid] > at for cid in sides)
+        if key[0] <= at + PRIORITY_WINDOW:
+            if referenced or main:
+                ranked.append((not referenced, not main, key))
+        elif main:
+            distant.append(key)
+    if ranked:
+        selected = [key for _, _, key in sorted(ranked)[:MAX_SLUGS]]
+    elif distant:
+        first = min(distant)[:2]
+        selected = [key for key in sorted(distant) if key[:2] == first][:MAX_SLUGS]
+    else:
+        selected = []
+    return {cid: binding for key in selected for cid, binding in markets[key].items()}
+
+
+def distant_identity_scope(bindings, *, at, subscribed, attempted, lead):
+    """Renew one known distant main-event scope while the priority slate is quiet."""
+    candidates = {}
+    for binding in bindings:
+        if binding['venue'] != 'polymarket_us' or binding['reason'] or not binding.get('terms_valid_until'):
+            continue
+        start = stamp(binding['scheduled_start'])
+        if start <= at:
+            continue
+        active = binding['route'] in subscribed
+        if start <= at + PRIORITY_WINDOW:
+            if active or not subscribed and _main(binding):
+                return None
+            continue
+        if not _main(binding):
+            continue
+        event = binding['_record']['event']
+        key = not active, start, binding['event_id'], event['competition']
+        deadline = stamp(binding['terms_valid_until'])
+        candidates[key] = min(candidates.get(key, deadline), deadline)
+    if not candidates:
+        return None
+    preferred = min(candidates)
+    _, start, _, league = preferred
+    scope = league, start
+    if candidates[preferred] <= at + lead and (scope not in attempted or at - attempted[scope] >= DISTANT_RETRY):
+        return scope
+    return None
 
 
 class DashboardMarketStream:

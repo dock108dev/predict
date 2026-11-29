@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from app.storage.native_trading import PRIORITY_WINDOW, REFERENCE_AGE
 from app.storage.store import connect, stamp
-from .activity_collector import ActivityBudgetDelayed, admit_dispatch
+from .activity_collector import ActivityBudgetDelayed, admit_dispatch, bounded_failure_reason
 from .bulk_checkpoint import owned_thread
 from .current_policy import PregameWindowClosed
 from .experiment_acquisition import late_protection_until
@@ -132,7 +132,7 @@ class NativeReferenceRefresh:
         except (RuntimeError, ValueError, DatabaseError) as exc:
             failure(__name__, "native_reference_refresh", exc)
             worker.metrics["dashboard_reference_refresh"] = dict(
-                state="unavailable", reason=type(exc).__name__
+                state="unavailable", reason=bounded_failure_reason(exc)
             )
         else:
             worker.metrics["dashboard_reference_refresh"] = dict(

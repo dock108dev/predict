@@ -277,40 +277,99 @@ def mount(app, *, campaigns_only=False):
     async def dashboard(request):
         from app.collection.current_aggregate_policy import MARKET_FAMILIES
         from app.collection.current_policy import SPORTS
+        from app.comparison.trade_preview import parse_amount
         from app.comparison.snapshot_fee_outcome import VENUES
+        from app.storage.native_trading import (
+            DASHBOARD_MIN_DEPTH_USD,
+            DASHBOARD_ODDS_MAX,
+            DASHBOARD_ODDS_MIN,
+            HORIZON,
+            coverage,
+            dashboard as read_dashboard,
+            dashboard_price,
+            fresh_books,
+        )
 
         query = request.query
-        paging = {'offset', 'limit'}
-        filters = {'sport': SPORTS, 'family': MARKET_FAMILIES.values(), 'venue': VENUES,
-                   'view': ('all', 'fresh', 'unavailable'), 'sort': ('newest', 'oldest')}
-        if set(query) - paging - filters.keys() - {'search'}:
-            raise PublicRequestError('Invalid Dashboard filters.')
-        if any(query.get(name) not in (None, '', *values) for name, values in filters.items()):
-            raise PublicRequestError('Unknown Dashboard filter.')
-        search = query.get('search', '').strip()
+        paging = {"offset", "limit"}
+        filters = {
+            "sport": SPORTS,
+            "family": MARKET_FAMILIES.values(),
+            "venue": VENUES,
+            "view": ("all", "fresh", "unavailable"),
+            "sort": ("newest", "oldest"),
+        }
+        if (
+            set(query)
+            - paging
+            - filters.keys()
+            - {"search", "min_depth_usd", "odds_min", "odds_max"}
+        ):
+            raise PublicRequestError("Invalid Dashboard filters.")
+        if any(
+            query.get(name) not in (None, "", *values)
+            for name, values in filters.items()
+        ):
+            raise PublicRequestError("Unknown Dashboard filter.")
+        search = query.get("search", "").strip()
         if len(search) > 120:
-            raise PublicRequestError('Dashboard game search is too long.')
+            raise PublicRequestError("Dashboard game search is too long.")
         validate({key: query[key] for key in paging if key in query})
+        try:
+            stake = parse_amount(query.get("min_depth_usd", DASHBOARD_MIN_DEPTH_USD))
+        except ValueError as error:
+            raise PublicRequestError(str(error)) from None
+        try:
+            odds_min = int(query.get("odds_min", DASHBOARD_ODDS_MIN))
+            odds_max = int(query.get("odds_max", DASHBOARD_ODDS_MAX))
+            if not all(
+                100 <= abs(odds) <= 100_000 for odds in (odds_min, odds_max)
+            ) or dashboard_price(odds_min) < dashboard_price(odds_max):
+                raise ValueError()
+        except ValueError:
+            raise PublicRequestError(
+                "Enter valid American odds from shortest to longest."
+            ) from None
 
         def work():
-            from app.storage.native_trading import HORIZON, coverage, dashboard as read_dashboard, fresh_books
-
-            selection = {name: query.get(name) or None for name in ('sport', 'family', 'venue')}
+            selection = {
+                name: query.get(name) or None for name in ("sport", "family", "venue")
+            }
             with reads.connector() as db, db.transaction():
-                db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 db.execute("SET LOCAL statement_timeout='10s'")
                 db.execute("SET LOCAL jit='off'")
-                at = db.execute('SELECT transaction_timestamp() at').fetchone()['at']
-                if request.path == '/api/research/dashboard-coverage':
+                at = db.execute("SELECT transaction_timestamp() at").fetchone()["at"]
+                if request.path == "/api/research/dashboard-coverage":
                     return coverage(db, at=at, **selection)
-                packet = read_dashboard(db, at=at, until=at + HORIZON, view=query.get('view'),
-                    offset=int(query.get('offset', 0)), limit=int(query.get('limit', 30)),
-                    search=search or None, sort=query.get('sort'),
-                    **selection)
-                return dict(packet, schema='predict-dashboard-1', read_at=at.isoformat(),
-                    venue_books=fresh_books(db, at=at, until=at + HORIZON,
-                                            sport=selection['sport'], family=selection['family']),
-                    provider_requests=0, scheduled_calculations=0)
+                packet = read_dashboard(
+                    db,
+                    at=at,
+                    until=at + HORIZON,
+                    view=query.get("view"),
+                    offset=int(query.get("offset", 0)),
+                    limit=int(query.get("limit", 30)),
+                    search=search or None,
+                    sort=query.get("sort"),
+                    min_depth_usd=stake,
+                    odds_min=odds_min,
+                    odds_max=odds_max,
+                    **selection,
+                )
+                return dict(
+                    packet,
+                    schema="predict-dashboard-1",
+                    read_at=at.isoformat(),
+                    venue_books=fresh_books(
+                        db,
+                        at=at,
+                        until=at + HORIZON,
+                        sport=selection["sport"],
+                        family=selection["family"],
+                    ),
+                    provider_requests=0,
+                    scheduled_calculations=0,
+                )
 
         async with admission():
             value = await joined(work)

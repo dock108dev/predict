@@ -27,6 +27,9 @@ VERSION = "native-trading-offers-1"
 PUBLICATION_LOCK = 901128
 DASHBOARD_UPDATES_CHANNEL = "predict_native_dashboard"
 HORIZON = timedelta(hours=24)
+DASHBOARD_MIN_DEPTH_USD = "25"
+DASHBOARD_ODDS_MIN = -300
+DASHBOARD_ODDS_MAX = 300
 REFERENCE_AGE = timedelta(seconds=900)
 MAX_SNAPSHOT_BYTES = 512 * 1024
 SNAPSHOT_BUDGET = 384 * 1024 * 1024
@@ -655,16 +658,45 @@ def event_league(record):
 
 def _dashboard_row(row, found):
     fresh = found["fresh"]
-    if fresh:
+    if found.get("show_saved"):
+        row["saved_quote"] = {
+            key: deepcopy(row[key])
+            for key in (
+                "posted",
+                "display",
+                "calculation",
+                "times",
+                "eligible_until",
+                "liquidity",
+            )
+        }
+    if depth := found.get("dashboard_depth"):
+        ev = found["net_ev"]
+        row["display"]["net_ev"] = decimal_display(ev * 100) + "%"
+        row["calculation"].update(
+            status="positive" if ev > 0 else "negative" if ev < 0 else "zero",
+            net_ev_ratio=wire(ev),
+            net_ev_percent=wire(ev * 100),
+            basis_usd=depth["intended_stake_usd"],
+            as_of=depth["as_of"],
+        )
+        row["dashboard_depth"] = depth
+        row["liquidity"] = depth
+    if not found["active"]:
+        row["book_status"] = "withdrawn"
+    elif fresh:
         row["book_status"] = "fresh"
     else:
         row["book_status"] = "stale" if found["book_observed"] else "unobserved"
+    if not fresh:
         row["posted"].update(value=None, native_price_probability=None)
         row["display"]["posted_odds"] = None
         row["liquidity"] = unknown(found["book_reason"] or "stale_book")
     if not fresh or found["valuation_gap"]:
         row["display"].update(fair_odds=None, net_ev=None)
-        row["calculation"].update(status="unavailable", net_ev_ratio=None, net_ev_percent=None)
+        row["calculation"].update(
+            status="unavailable", net_ev_ratio=None, net_ev_percent=None
+        )
         row["liquidity"].update(
             modeled_net_ev=None,
             eligible=False,
@@ -672,6 +704,79 @@ def _dashboard_row(row, found):
             reason=found["valuation_gap"] if fresh else row["liquidity"].get("reason"),
         )
     return row
+
+
+def dashboard_price(odds):
+    return F(100, odds + 100) if odds > 0 else F(-odds, 100 - odds)
+
+
+def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
+    candidates = []
+    coverage = dict(
+        priced=0, in_odds_range=0, at_price_minimum=0, current_reference=0, modeled=0
+    )
+    for row in rows:
+        price = row["posted_probability"]
+        capacity = row["best_level_purchase_usd"]
+        if not row["fresh"] or not price:
+            continue
+        coverage["priced"] += 1
+        if not longest <= F(price) <= shortest:
+            continue
+        coverage["in_odds_range"] += 1
+        if not capacity or F(capacity) < stake:
+            continue
+        coverage["at_price_minimum"] += 1
+        if not row["reference_valid_until"] or row["valuation_gap"] in (
+            "reference_withdrawn",
+            "reference_stale",
+        ):
+            continue
+        coverage["current_reference"] += 1
+        if not row["valuation_gap"]:
+            candidates.append(row)
+    if not candidates:
+        return [], coverage
+
+    inputs = db.execute(
+        """SELECT id,payload->'book' book,payload->'record' record,payload->'reference' reference
+        FROM public.native_trading_snapshot WHERE id=ANY(%s)""",
+        ([row["snapshot_id"] for row in candidates],),
+    ).fetchall()
+    by_id = {entry["id"]: entry for entry in inputs}
+    qualified = []
+    for row in candidates:
+        evidence = by_id[row["snapshot_id"]]
+        book, record, ref = evidence["book"], evidence["record"], evidence["reference"]
+        result = evaluate_at_stake(
+            book,
+            at=at,
+            stake=stake,
+            probability=(ref or {}).get("probability"),
+            minimum="0",
+            price_limit=row["posted_probability"],
+            expected=expected(record),
+            fees_enabled=mode["enabled"],
+        )
+        if (
+            result.get("full_size_supported")
+            and result.get("status") != "unknown"
+            and result.get("modeled_net_ev") is not None
+            and F(result.get("available_purchase_usd") or 0) >= stake
+        ):
+            row["net_ev"] = F(result["modeled_net_ev"])
+            row["dashboard_depth"] = dict(
+                _present(result),
+                full_size_supported=True,
+                fee_mode=mode,
+                valid_until=book["valid_until"],
+                reference_valid_until=row["reference_valid_until"].isoformat(),
+                best_level_purchase_usd=result["best_level_purchase_usd"],
+                modeled_entry_fee_usd=result.get("modeled_entry_fee_usd"),
+            )
+            qualified.append(row)
+    coverage["modeled"] = len(qualified)
+    return qualified, coverage
 
 
 def dashboard(
@@ -687,6 +792,9 @@ def dashboard(
     view=None,
     search=None,
     sort=None,
+    min_depth_usd=DASHBOARD_MIN_DEPTH_USD,
+    odds_min=DASHBOARD_ODDS_MIN,
+    odds_max=DASHBOARD_ODDS_MAX,
     **_,
 ):
     """Passive reads over the same 24-hour native inventory; no provider I/O."""
@@ -696,6 +804,7 @@ def dashboard(
         at=at,
         until=min(until, at + HORIZON),
         show_all=view == "all",
+        qualified=view in (None, ""),
         fresh_only=view == "fresh",
         sport=sport or None,
         family=family or None,
@@ -706,8 +815,12 @@ def dashboard(
     if search:
         from .research_catalog import game_search
 
-        native, native_args = game_search(search, "o.native_event_id", title="rank.game")
-        matched, matched_args = game_search(search, title="(source_event.facts->>'title')")
+        native, native_args = game_search(
+            search, "o.native_event_id", title="rank.game"
+        )
+        matched, matched_args = game_search(
+            search, title="(source_event.facts->>'title')"
+        )
         search_filter = " AND (" + native + " OR " + matched + ")"
         for i, value in enumerate((*native_args, *matched_args)):
             name = f"search_{i}"
@@ -717,8 +830,12 @@ def dashboard(
     mode = read_fee_mode(db)
     rows = db.execute(
         """SELECT o.id,o.snapshot_id,o.reference_valid_until,o.book_valid_until,o.active,
-        rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
+        o.line_role,rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
         rank.display->>'posted_odds' posted_odds,snap.fee_mode,
+        CASE WHEN %(qualified)s THEN rank.posted->>'native_price_probability' END posted_probability,
+        CASE WHEN %(qualified)s THEN rank.liquidity->>'best_level_purchase_usd' END best_level_purchase_usd,
+        CASE WHEN %(show_all)s THEN EXTRACT(EPOCH FROM
+          (rank.times->>'received_at')::timestamptz) END saved_received_clock,
         CASE WHEN %(sort_age)s THEN EXTRACT(EPOCH FROM
           COALESCE(rank.times->>'source_at',rank.times->>'received_at')::timestamptz) END quote_clock,
         CASE WHEN o.active AND o.book_valid_until>%(at)s AND o.reference_valid_until IS NOT NULL THEN
@@ -732,10 +849,11 @@ def dashboard(
         """
         + _source_event("o.game_link")
         + """ LEFT JOIN LATERAL jsonb_to_record(
-            CASE WHEN o.active AND (%(show_all)s OR o.book_valid_until>%(at)s) THEN s.payload END
+            CASE WHEN %(show_all)s OR (o.active AND o.book_valid_until>%(at)s) THEN s.payload END
         ) snap("row" jsonb, fee_mode jsonb, reference jsonb) ON true
         LEFT JOIN LATERAL jsonb_to_record(snap."row")
-            rank(bet_id text,kickoff text,calculation jsonb,display jsonb,game text,times jsonb) ON true
+            rank(bet_id text,kickoff text,calculation jsonb,display jsonb,game text,times jsonb,
+                 posted jsonb,liquidity jsonb) ON true
         """
         + """
         WHERE o.starts_at>%(at)s AND o.starts_at<=%(until)s
@@ -751,53 +869,89 @@ def dashboard(
     for found in rows:
         if found["bet_id"] is None or found["game_closed"]:
             continue
-        fresh = bool(found["book_valid_until"] and found["book_valid_until"] > at)
-        gap = _current_reference(found, at) or ("fee_mode_changed" if found["fee_mode"] != mode else None)
-        net_ev = F(found["net_ev_ratio"]) if fresh and not gap and found["net_ev_ratio"] is not None else None
+        fresh = bool(
+            found["active"]
+            and found["book_valid_until"]
+            and found["book_valid_until"] > at
+        )
+        gap = _current_reference(found, at) or (
+            "fee_mode_changed" if found["fee_mode"] != mode else None
+        )
+        net_ev = (
+            F(found["net_ev_ratio"])
+            if fresh and not gap and found["net_ev_ratio"] is not None
+            else None
+        )
         current.append(dict(found, fresh=fresh, valuation_gap=gap, net_ev=net_ev))
-    price_available = any(row["fresh"] and row["posted_odds"] is not None for row in current)
+    price_available = any(
+        row["fresh"] and row["posted_odds"] is not None for row in current
+    )
     expired = any(
         row["active"] and row["book_valid_until"] and row["book_valid_until"] <= at
         for row in rows
     )
     inputs_unavailable = any(row["net_ev"] is None for row in current)
-    current = [
-        row
-        for row in current
-        if view == "all"
-        or (
-            row["fresh"] and row["posted_odds"] is not None
-            if view == "fresh"
-            else row["posted_odds"] is not None and row["net_ev"] is None
-            if view == "unavailable"
-            else row["net_ev"] is not None and row["net_ev"] > 0
+    valuation_coverage = None
+    if parameters["qualified"]:
+        current, valuation_coverage = _rank_dashboard_depth(
+            db,
+            current,
+            at=at,
+            mode=mode,
+            stake=F(min_depth_usd),
+            shortest=dashboard_price(odds_min),
+            longest=dashboard_price(odds_max),
         )
-    ]
-    current.sort(
-        key=lambda r: (
-            not r["fresh"],
-            r["net_ev"] is None,
-            -(r["net_ev"] or 0),
-            r["kickoff"],
-            r["id"],
+    elif view == "fresh":
+        current = [
+            row for row in current if row["fresh"] and row["posted_odds"] is not None
+        ]
+    elif view == "unavailable":
+        current = [
+            row
+            for row in current
+            if row["posted_odds"] is not None and row["net_ev"] is None
+        ]
+    if parameters["show_all"]:
+        current.sort(
+            key=lambda row: (
+                row["kickoff"],
+                row["line_role"] != "main",
+                row["posted_odds"] is None,
+                row["id"],
+            )
         )
-    )
+    else:
+        current.sort(
+            key=lambda row: (
+                row["net_ev"] is None,
+                -(row["net_ev"] or 0),
+                row["kickoff"],
+                row["id"],
+            )
+        )
     for row in current:
         grouped.setdefault(row["bet_id"], []).append(row)
     groups = list(grouped.values())
+    if parameters["show_all"]:
+        for group in groups:
+            group.sort(key=lambda row: (-(row["saved_received_clock"] or 0), row["id"]))
     if sort in ("newest", "oldest"):
         direction = -1 if sort == "newest" else 1
-        groups.sort(key=lambda group: (
-            group[0]["quote_clock"] is None, (group[0]["quote_clock"] or 0) * direction,
-        ))
+        groups.sort(
+            key=lambda group: (
+                group[0]["quote_clock"] is None,
+                (group[0]["quote_clock"] or 0) * direction,
+            )
+        )
     page = groups[offset : offset + limit]
     ids = [row["snapshot_id"] for group in page for row in group]
     displayed = {}
     if ids:
         snapshots = db.execute(
             f"""SELECT s.id,s.payload->'row' view,
-                CASE WHEN COALESCE(o.book_valid_until<=%s,true) THEN o.book->>'reason' END book_reason,
-                CASE WHEN COALESCE(o.book_valid_until<=%s,true) THEN {BOOK_OBSERVED} END book_observed
+                CASE WHEN NOT o.active OR COALESCE(o.book_valid_until<=%s,true) THEN o.book->>'reason' END book_reason,
+                CASE WHEN NOT o.active OR COALESCE(o.book_valid_until<=%s,true) THEN {BOOK_OBSERVED} END book_observed
                 FROM public.native_trading_snapshot s
                 JOIN public.native_trading_offer o ON o.snapshot_id=s.id
                 WHERE s.id=ANY(%s)""",
@@ -809,7 +963,12 @@ def dashboard(
         quotes = []
         for row in group:
             saved = displayed[row["snapshot_id"]]
-            quotes.append(_dashboard_row(saved["view"], {**row, **saved}))
+            quotes.append(
+                _dashboard_row(
+                    saved["view"],
+                    {**row, **saved, "show_saved": parameters["show_all"]},
+                )
+            )
         best, *others = quotes
         best["other_quotes"] = others
         values.append(best)
@@ -818,6 +977,12 @@ def dashboard(
         total=len(grouped),
         offset=offset,
         stored_offers=len(rows),
+        filters=dict(
+            min_depth_usd=wire(F(min_depth_usd)), odds_min=odds_min, odds_max=odds_max
+        )
+        if parameters["qualified"]
+        else None,
+        valuation_coverage=valuation_coverage,
         source_authority="official_venue_apis",
         availability=dict(
             price_available=price_available,

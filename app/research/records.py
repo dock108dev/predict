@@ -71,14 +71,28 @@ def retention_usage(db):
         max(recorded_at) latest_recorded_at FROM public.research_record""").fetchone())
     slots = db.execute("SELECT count(*) n FROM public.research_retention_disposition").fetchone()["n"]
     row["reserved"] = slots * DISPOSITION_SLOT_BYTES + ACCOUNTING_BYTES
-    row.update(experiment_records=0, experiment_bytes=0, experiment_reserved_bytes=0, workspace_bytes=0)
+    row.update(experiment_records=0, experiment_bytes=0, experiment_reserved_bytes=0,
+               experiment_metadata_bytes=0, experiment_metadata_reserved_bytes=0, workspace_bytes=0)
     if db.execute("SELECT to_regclass('public.ev_experiment_record') r").fetchone()["r"]:
-        from .experiment_evidence import GAME_METADATA_BYTES, ACCOUNTING_METADATA_BYTES
+        from .experiment_evidence import ACCOUNTING_METADATA_BYTES, GAME_METADATA_BYTES
         extra = db.execute("SELECT count(*) n,COALESCE(sum(payload_bytes),0) bytes,max(recorded_at) latest FROM public.ev_experiment_record").fetchone()
-        games = db.execute("SELECT count(*) n,COALESCE(sum(late_reserved_bytes),0) late FROM public.ev_experiment_game").fetchone()
-        reserve = games["n"] * GAME_METADATA_BYTES + ACCOUNTING_METADATA_BYTES + int(games["late"])
-        row.update(experiment_records=extra["n"], experiment_bytes=extra["bytes"], experiment_reserved_bytes=reserve)
-        row["total"] += extra["bytes"]
+        metadata = db.execute("""SELECT COALESCE(sum(g.late_reserved_bytes),0) late,
+            count(*) FILTER (WHERE g.state<>'cancelled' AND EXISTS (
+                SELECT 1 FROM public.ev_experiment_task t
+                WHERE (t.game_id,t.schedule_id)=(g.id,g.schedule_id)
+                    AND t.state IN ('pending','claimed'))) pending,
+            pg_total_relation_size('public.ev_experiment_game') +
+            pg_total_relation_size('public.ev_experiment_task') +
+            pg_total_relation_size('public.ev_experiment_accounting') allocated
+            FROM public.ev_experiment_game g""").fetchone()
+        # Physical rows stay charged for every game. Future growth belongs to
+        # active schedules and the accounting singleton, not historical slots.
+        future_metadata = metadata["pending"] * GAME_METADATA_BYTES + ACCOUNTING_METADATA_BYTES
+        reserve = future_metadata + int(metadata["late"])
+        row.update(experiment_records=extra["n"], experiment_bytes=extra["bytes"],
+                   experiment_metadata_bytes=metadata["allocated"],
+                   experiment_metadata_reserved_bytes=future_metadata, experiment_reserved_bytes=reserve)
+        row["total"] += extra["bytes"] + metadata["allocated"]
         row["records"] += extra["n"]
         row["reserved"] += reserve
         if extra["latest"] and (not row["latest_recorded_at"] or extra["latest"] > row["latest_recorded_at"]):

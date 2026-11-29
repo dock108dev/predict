@@ -81,6 +81,13 @@ games without remaining work stay available in Data and Experiments. Settings
 shows the retained total, games with remaining work and recorded refusals.
 This finite allocation establishes no guaranteed collection period.
 
+Within the research allocation, game, task and accounting metadata are
+charged at the size PostgreSQL has allocated to their tables and indexes.
+Pending or claimed tasks on a current game schedule reserve a further 16 KiB
+per game for future updates. The accounting row reserves 4 KiB for growth.
+An exact reschedule that reopens a finished game must admit its future
+metadata allowance before changing the schedule.
+
 Early captures reserve space for the late research packet and its Data
 publication. The estimate uses the larger of the early packet with margin and
 the floor for the league. Successful hosted captures measured complete late

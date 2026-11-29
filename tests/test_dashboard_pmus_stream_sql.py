@@ -1,0 +1,154 @@
+"""One eligible official Polymarket US image reaches the normal Dashboard SQL owner."""
+
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest import skipUnless
+
+from app.collection.native_trading import NativeTrading
+from app.collection.native_trading_identity import expected, native_event, record
+from app.storage import native_trading
+from app.storage.store import stamp
+from tests.latest_board_fixture import LatestBoardFixture, SOCKET
+from tests.test_dashboard_pmus_stream import AT, market_stream
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class DashboardMarketStreamSQL(LatestBoardFixture):
+    async def test_far_main_stream_lands_as_current_native_price_and_expires_independently_of_ev(
+        self,
+    ):
+        kickoff = AT + timedelta(hours=14)
+        event = native_event(
+            "polymarket_us",
+            "live-pmus-fixture",
+            "NBA",
+            kickoff,
+            {"home": "NBA:CLE", "away": "NBA:MIA"},
+            {"home": "Cleveland Cavaliers", "away": "Miami Heat"},
+            proof={"fixture": "official market shape and exact sides"},
+        )
+        slug = "aec-nba-mia-cle-2026-11-29"
+        settlement = dict(
+            available=True,
+            rule_id="verified-full-game",
+            overtime="included",
+            equality="not_feasible",
+        )
+        service = SimpleNamespace(
+            dispatch=True, globally_stopped=False, paused_sources=set()
+        )
+        with self.connect() as db:
+            snapshot = db.execute('SELECT runtime_id FROM public.data_runtime WHERE singleton').fetchone()
+            service.runtime_id = str(snapshot['runtime_id'])
+        trader = NativeTrading(
+            SimpleNamespace(service=service, _near_checkpoint=lambda: False),
+            connector=self.connect,
+            now=lambda: AT,
+        )
+        for side, direction, opposite in (
+            ("away", "Long", "Short"),
+            ("home", "Short", "Long"),
+        ):
+            selection = record(
+                "polymarket_us",
+                event,
+                "moneyline",
+                direction,
+                direction,
+                "moneyline",
+                side,
+                None,
+                settlement=settlement,
+                main=True,
+            )
+            contract = expected(selection)
+            cid = contract["contract_id"]
+            trader.bindings[cid] = dict(
+                _record=selection,
+                venue="polymarket_us",
+                market_id="moneyline",
+                route=slug,
+                event_id=event["id"],
+                native_side=direction,
+                outcome_id=direction,
+                opposite_outcome_id=opposite,
+                scheduled_start=kickoff.isoformat(),
+                reason=None,
+                liquidity=None,
+                payout_usd="1",
+                currency="USD",
+                quantity_increment=".01",
+                quantity_minimum=".01",
+                price_bands=[[".01", ".99", ".01"]],
+                fee=dict(model="polymarket_us_standard_taker_bound", coefficient=".11"),
+                contract=dict(contract, phase="pregame", settlement=settlement),
+                identity_receipts=[],
+                terms_valid_until=(AT + timedelta(seconds=23)).isoformat(),
+            )
+        self.assertEqual(trader.references, {})
+        trader.stream, socket = await market_stream(lambda: AT)
+
+        async def no_fallback(needed, cutoff, *, batch):
+            self.assertFalse(needed)
+            return {}
+
+        try:
+            plan, subscriptions = trader._book_plan("polymarket_us")
+            observations = await trader.read_exchanges(
+                SimpleNamespace(read_native=no_fallback),
+                trader.stream,
+                plan,
+                subscriptions,
+                AT + timedelta(seconds=6),
+            )
+            self.assertEqual(set(observations), set(trader.bindings))
+            self.assertEqual(socket.command["marketSlugs"], [slug])
+            self.assertEqual(trader.write(observations)["published"], 2)
+        finally:
+            await trader.stream.close()
+
+        with self.connect() as db, db.transaction():
+            db.execute("SET TRANSACTION READ ONLY")
+            board = native_trading.dashboard(
+                db, at=AT, until=AT + timedelta(days=1), view="all"
+            )
+            self.assertEqual(len(board["rows"]), 2)
+            self.assertFalse(
+                native_trading.dashboard(db, at=AT, until=AT + timedelta(days=1))[
+                    "rows"
+                ]
+            )
+            prices = {
+                row["side"]: row["posted"]["native_price_probability"]
+                for row in board["rows"]
+            }
+            self.assertEqual(prices, {"away": "0.51", "home": "0.5"})
+            row = next(row for row in board["rows"] if row["side"] == "away")
+            query = dict(
+                offer_id=row["id"],
+                **{key: row[key] for key in ("market_id", "pull_id", "revision")},
+            )
+            preview = native_trading.detail(
+                db, dict(query, amount="10"), at=AT, stake="10"
+            )
+            self.assertEqual(preview["liquidity"]["size_status"], "full_size")
+            self.assertIsNone(preview["liquidity"]["modeled_net_ev"])
+            self.assertEqual(
+                preview["liquidity_evidence"]["receipts"][0]["source"],
+                "polymarket_us_market_stream",
+            )
+            pregame = native_trading.fresh_books(
+                db, at=AT, until=AT + timedelta(days=1)
+            )
+            (expiry,) = next(
+                value["expiries"]
+                for value in pregame
+                if value["venue"] == "polymarket_us"
+            )
+            self.assertEqual(expiry["count"], 1)
+            self.assertEqual(stamp(expiry["at"]), AT + timedelta(seconds=23))
+            later = stamp(expiry["at"])
+            scoped = native_trading.dashboard(
+                db, at=later, until=later + timedelta(days=1), view="all"
+            )
+            self.assertEqual({row["book_status"] for row in scoped["rows"]}, {"stale"})

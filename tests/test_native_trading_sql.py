@@ -69,6 +69,109 @@ def native_book(db, at):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_dashboard_defaults_require_depth_at_exact_odds_and_rank_numeric_ev(
+        self,
+    ):
+        at = stamp(AT)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            _, original = native_book(db, at)
+            event = original["_record"]["event"]
+            observations = {}
+            for key, side, price, quantity in (
+                ("longest", "home", ".25", "20000"),
+                ("shortest", "away", ".75", "20000"),
+                ("too_long", "home", ".245", "20000"),
+                ("too_short", "away", ".755", "20000"),
+                ("thin_at_quote", "home", ".25", "9999"),
+            ):
+                line = "-1.5" if side == "home" else "1.5"
+                quote = record(
+                    "novig",
+                    event,
+                    key,
+                    key + "-outcome",
+                    "buy",
+                    "spread",
+                    side,
+                    line,
+                    settlement={},
+                    main=True,
+                )
+                book = deepcopy(original)
+                book.update(
+                    market_id=key,
+                    outcome_id=key + "-outcome",
+                    _record=quote,
+                    levels=[dict(price=price, quantity=quantity)],
+                )
+                book["contract"].update(expected(quote))
+                if key == "thin_at_quote":
+                    book["levels"].append(dict(price=".30", quantity="200000"))
+                observations[key] = book
+            self.assertEqual(
+                native_trading.publish(db, observations, at=at)["published"], 5
+            )
+            scope = dict(at=at, until=at + native_trading.HORIZON)
+
+            board = native_trading.dashboard(db, **scope)
+            self.assertEqual(
+                board["filters"], dict(min_depth_usd="25", odds_min=-300, odds_max=300)
+            )
+            self.assertEqual(
+                board["valuation_coverage"],
+                dict(
+                    priced=5,
+                    in_odds_range=3,
+                    at_price_minimum=2,
+                    current_reference=2,
+                    modeled=2,
+                ),
+            )
+            self.assertEqual(
+                [row["native_source"]["native_market_id"] for row in board["rows"]],
+                ["longest", "shortest"],
+            )
+            first, last = board["rows"]
+            self.assertEqual(first["calculation"]["status"], "positive")
+            self.assertEqual(last["calculation"]["status"], "negative")
+            self.assertEqual(
+                [row["display"]["posted_odds"] for row in (first, last)],
+                ["+300", "-300"],
+            )
+            self.assertTrue(
+                all(
+                    row["dashboard_depth"]["full_size_supported"]
+                    for row in (first, last)
+                )
+            )
+            self.assertTrue(
+                all(row["calculation"]["basis_usd"] == "25" for row in (first, last))
+            )
+            self.assertFalse(any(row["other_quotes"] for row in (first, last)))
+            (shortest,) = native_trading.dashboard(db, **scope, odds_max=200)["rows"]
+            self.assertEqual(shortest["native_source"]["native_market_id"], "shortest")
+
+            all_quotes = native_trading.dashboard(db, **scope, view="all")
+            later = at + timedelta(seconds=20)
+            expired = native_trading.dashboard(
+                db, at=later, until=later + native_trading.HORIZON, view="all"
+            )
+            self.assertEqual(
+                [row["id"] for row in expired["rows"]],
+                [row["id"] for row in all_quotes["rows"]],
+            )
+            for live, stale in zip(all_quotes["rows"], expired["rows"], strict=True):
+                self.assertEqual(stale["saved_quote"], live["saved_quote"])
+                self.assertEqual(stale["book_status"], "stale")
+                self.assertIsNone(stale["posted"]["native_price_probability"])
+            self.assertEqual(
+                native_trading.dashboard(
+                    db, at=later, until=later + native_trading.HORIZON
+                )["rows"],
+                [],
+            )
+
     async def test_dashboard_paginates_exact_groups_before_loading_their_revisions(
         self,
     ):

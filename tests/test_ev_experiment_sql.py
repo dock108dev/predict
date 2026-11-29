@@ -115,7 +115,129 @@ class ExperimentSQL(LatestBoardFixture):
             self.assertEqual(requests['old-pending'], list(LEGACY_BOOKS))
             self.assertEqual(requests['new-pending'], list(REQUEST_BOOKS))
 
-    async def test_fee_mode_transition_appends_policy_without_rewriting_old_evidence(self):
+    async def test_allocated_experiment_metadata_restores_ordinary_lease_at_historical_cap(
+        self,
+    ):
+        from app.research.experiment_evidence import (
+            ACCOUNTING_METADATA_BYTES,
+            GAME_METADATA_BYTES,
+        )
+        from app.storage import acquisition_snapshot
+
+        with self.connect() as db:
+            event = self.event()
+            owner.discover(db, [event])
+            early = owner.due(db)[0]
+            owner.capture(
+                db,
+                early["game_id"],
+                "early",
+                self.snapshot(event),
+                token=early["token"],
+            )
+            held = db.execute(
+                "SELECT late_reserved_bytes FROM ev_experiment_game WHERE id=%s",
+                (early["game_id"],),
+            ).fetchone()["late_reserved_bytes"]
+            self.assertGreater(held, 0)
+            db.execute(
+                """INSERT INTO ev_experiment_game
+                (id,policy_id,provider,source_event_id,event,discovered_at,first_observed_at,schedule_id,state)
+                SELECT 'history-'||n,g.policy_id,g.provider,'history-'||n,g.event,g.discovered_at,
+                    g.first_observed_at,g.schedule_id,'cancelled'
+                FROM ev_experiment_game g CROSS JOIN generate_series(1,350) n WHERE g.id=%s""",
+                (early["game_id"],),
+            )
+            frozen = db.execute(
+                "SELECT id,payload FROM ev_experiment_record ORDER BY id"
+            ).fetchall()
+            usage = records.retention_usage(db)
+            future_metadata = GAME_METADATA_BYTES + ACCOUNTING_METADATA_BYTES
+            self.assertEqual(
+                usage["experiment_metadata_reserved_bytes"], future_metadata
+            )
+            self.assertEqual(usage["experiment_reserved_bytes"], held + future_metadata)
+            old_metadata = 351 * GAME_METADATA_BYTES + ACCOUNTING_METADATA_BYTES
+            old_full = (
+                usage["total"]
+                + usage["reserved"]
+                + old_metadata
+                - usage["experiment_metadata_bytes"]
+                - usage["experiment_metadata_reserved_bytes"]
+            )
+            with patch.object(records, "TOTAL_BYTE_CAP", old_full):
+                pull = acquisition_snapshot.begin(
+                    db, dict(leagueID="NBA", limit=2), at=owner.utc()
+                )
+                admitted = records.retention_usage(db)
+                self.assertLessEqual(admitted["total"] + admitted["reserved"], old_full)
+                self.assertEqual(
+                    admitted["market_page_reserved_bytes"],
+                    acquisition_snapshot.ORDINARY_PAGE_BYTES,
+                )
+                self.assertEqual(
+                    admitted["experiment_reserved_bytes"], held + future_metadata
+                )
+                acquisition_snapshot.finish(db, pull, "cancelled")
+            self.assertEqual(
+                frozen,
+                db.execute(
+                    "SELECT id,payload FROM ev_experiment_record ORDER BY id"
+                ).fetchall(),
+            )
+
+    async def test_terminal_reschedule_reacquires_metadata_allowance_before_mutation(
+        self,
+    ):
+        from app.research.experiment_evidence import (
+            ACCOUNTING_METADATA_BYTES,
+            GAME_METADATA_BYTES,
+        )
+
+        with self.connect() as db:
+            game_id, event = self.setup_game(db)
+            db.execute(
+                "UPDATE ev_experiment_task SET state='exhausted' WHERE game_id=%s AND checkpoint='outcome'",
+                (game_id,),
+            )
+            before = db.execute(
+                "SELECT schedule_id,early_id,late_id FROM ev_experiment_game WHERE id=%s",
+                (game_id,),
+            ).fetchone()
+            usage = records.retention_usage(db)
+            self.assertEqual(
+                usage["experiment_metadata_reserved_bytes"], ACCOUNTING_METADATA_BYTES
+            )
+            later = dict(event, starts_at=owner.clock(owner.utc() + timedelta(hours=2)))
+            with patch.object(
+                records,
+                "TOTAL_BYTE_CAP",
+                usage["total"] + usage["reserved"] + GAME_METADATA_BYTES - 1,
+            ):
+                self.assertEqual(owner.discover(db, [later])["refused"], 1)
+            self.assertEqual(
+                before,
+                db.execute(
+                    "SELECT schedule_id,early_id,late_id FROM ev_experiment_game WHERE id=%s",
+                    (game_id,),
+                ).fetchone(),
+            )
+            self.assertEqual(owner.discover(db, [later])["rescheduled"], 1)
+            self.assertEqual(
+                records.retention_usage(db)["experiment_metadata_reserved_bytes"],
+                GAME_METADATA_BYTES + ACCOUNTING_METADATA_BYTES,
+            )
+            changed = db.execute(
+                "SELECT schedule_id,early_id,late_id FROM ev_experiment_game WHERE id=%s",
+                (game_id,),
+            ).fetchone()
+            self.assertNotEqual(changed["schedule_id"], before["schedule_id"])
+            self.assertEqual(changed["early_id"], before["early_id"])
+            self.assertEqual(changed["late_id"], before["late_id"])
+
+    async def test_fee_mode_transition_appends_policy_without_rewriting_old_evidence(
+        self,
+    ):
         from app.comparison.fee_mode import state
         with self.connect() as db:
             with patch.object(owner, 'read_fee_mode', return_value=state(True, 1)):

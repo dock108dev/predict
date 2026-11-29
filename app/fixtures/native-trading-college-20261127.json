@@ -1,6 +1,13 @@
 {
   "version": "native-trading-college-occurrences-20261127-1",
   "novig_role_documentation": "https://docs.novig.com/api/catalog",
+  "sgo_school_aliases": {
+    "Maine Black Bears": {
+      "canonical": "NCAAB:M:D1:NCAA380",
+      "season": "2026-2027",
+      "school_source": "https://goblackbears.com/news/2026/11/25/mens-basketball-preview-mens-basketball-set-to-compete-in-lafayette-classic"
+    }
+  },
   "events": {
     "I8N9XIM3AGzZ4UEYfb0Z": {
       "league": "NCAAB",

@@ -310,6 +310,7 @@ def main(argv=None):
                     "tests/test_experiment_depth_sql.py",
                     "tests/test_native_experiment_depth.py::NativeReplacementSQL",
                     "tests/test_native_trading_sql.py",
+                    "tests/test_dashboard_pmus_stream_sql.py",
                     "tests/test_dashboard_pair_sql.py",
                 ]
             )

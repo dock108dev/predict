@@ -20,6 +20,19 @@ class ActivityBudgetDelayed(RuntimeError):
         self.retry_at = retry_at
 
 
+def bounded_failure_reason(error):
+    reason = str(error)
+    if isinstance(error, ValueError) and reason in {
+        "research_retention_capacity",
+        "research_sql_runway",
+        "ordinary_page_storage_already_reserved",
+        "ordinary_page_storage_reservation_expired",
+        "returned_event_outside_collection_window",
+    }:
+        return reason
+    return type(error).__name__
+
+
 def budget_admit(ledger, window_id, requested, at):
     """Read exposure, never alter or release a reservation/hold to fit a mode."""
     if ledger is None or window_id is None:
@@ -276,7 +289,7 @@ class ActivityCollector:
                 self.monitor = None
                 return
             except (ValueError, RejectedCursor) as exc:
-                await self.save(job, state="partial", reason=type(exc).__name__)
+                await self.save(job, state="partial", reason=bounded_failure_reason(exc))
                 self.monitor = None
                 self.retry_at = at + timedelta(seconds=60)
                 return
