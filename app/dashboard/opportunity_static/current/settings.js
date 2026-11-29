@@ -69,7 +69,8 @@ function renderWorkspace(value){
   ['Next checkpoint capture',value.next_capture?value.next_capture.checkpoint+' · '+clock(value.next_capture.target_at):'No eligible pending checkpoint'],
  ];
  if(retention)knownStorage.push(
-  ['Tracked games',`${retention.tracked_games} of ${retention.max_tracked_games}`],
+  ['Retained tracked games',retention.tracked_games],
+  ['Games awaiting capture or results',retention.active_games==null?null:`${retention.active_games} of ${retention.max_active_games}`],
   ['Current price database',bytes(retention.database_bytes)+' of '+bytes(retention.database_byte_cap)],
   ['Host disk available',bytes(retention.disk_free_bytes)+' (free-space floor '+bytes(retention.disk_floor_bytes)+')'],
  );

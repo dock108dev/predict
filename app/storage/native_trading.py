@@ -931,6 +931,41 @@ def _coverage_access(db, *, sport):
     }
 
 
+def fresh_books(db, *, at, until, sport=None, family=None):
+    """Count unique priced markets by their last still-fresh side expiry."""
+    rows = db.execute(
+        """SELECT o.venue,o.native_event_id,o.native_market_id,o.book->'levels' AS levels,
+            LEAST(o.book_valid_until,o.starts_at,
+                COALESCE(source_event.scheduled_start,o.game_link->>'sgo_start')::timestamptz) AS expires_at
+        FROM public.native_trading_offer o """
+        + _source_event("o.game_link")
+        + """ WHERE o.active AND o.book_valid_until>%(at)s AND o.starts_at>%(at)s
+          AND o.starts_at<=%(until)s AND o.book->>'reason' IS NULL
+          AND o.book->'levels'->0 IS NOT NULL
+          AND (%(sport)s::text IS NULL OR o.league=%(sport)s)
+          AND (%(family)s::text IS NULL OR o.family=%(family)s)
+          AND NOT """ + _game_closed("o.game_link", "%(at)s"),
+        dict(at=at, until=min(until, at + HORIZON), sport=sport, family=family),
+    ).fetchall()
+    markets = {}
+    for row in rows:
+        try:
+            priced = any(0 < F(level['price']) < 1 and F(level['quantity']) > 0 for level in row['levels'])
+        except (ArithmeticError, KeyError, TypeError, ValueError):
+            continue
+        if priced:
+            key = row['venue'], row['native_event_id'], row['native_market_id']
+            markets[key] = max(markets.get(key, at), row['expires_at'])
+
+    expiries = {venue: Counter() for venue in VENUES}
+    for (venue, _, _), expires_at in markets.items():
+        expiries[venue][expires_at] += 1
+    access = _coverage_access(db, sport=sport)
+    return [dict(venue=venue, access=access[venue],
+                 expiries=[dict(at=expiry.isoformat(), count=count)
+                           for expiry, count in sorted(expiries[venue].items())]) for venue in VENUES]
+
+
 def coverage(db, *, at, sport=None, family=None, venue=None):
     from app.comparison.fee_mode import read as read_fee_mode
 

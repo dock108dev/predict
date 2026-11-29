@@ -94,6 +94,8 @@ class DashboardCommittedBooks(LatestBoardFixture):
                     "() => dashboardNotices.some(notice => notice.ready)"
                 )
                 await expect(page.locator("#dashboard-rows > tr")).to_have_count(0)
+                venue_books = page.get_by_role("region", name="Fresh priced books")
+                await expect(venue_books.get_by_role("listitem")).to_have_count(4)
                 coverage = page.locator("#dashboard-liquidity-coverage")
                 control = coverage.get_by_text("Liquidity coverage", exact=True)
                 await control.click()
@@ -148,6 +150,9 @@ class DashboardCommittedBooks(LatestBoardFixture):
                         arg=[venue, at.isoformat()],
                     )
                     row = table.get_by_role("row").filter(has_text=labels[venue])
+                    await expect(
+                        venue_books.locator(f'[data-venue="{venue}"] span')
+                    ).to_have_text("1 fresh")
                     await expect(
                         row.locator(
                             '[data-label="Liquidity"] [data-book-state="fresh"]'
@@ -218,6 +223,9 @@ class DashboardCommittedBooks(LatestBoardFixture):
                 await expect(
                     table.get_by_text("Book expired", exact=False)
                 ).to_have_count(len(venues))
+                await expect(
+                    venue_books.get_by_text("No fresh books", exact=True)
+                ).to_have_count(4)
                 await expect(
                     table.locator('[data-label="Posted odds"]').get_by_text(
                         "Unavailable", exact=True

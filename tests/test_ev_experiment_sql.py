@@ -206,6 +206,48 @@ class ExperimentSQL(LatestBoardFixture):
             self.assertIsNone(db.execute("SELECT early_id FROM ev_experiment_game WHERE id=%s",(early["game_id"],)).fetchone()["early_id"])
             self.assertFalse(any(row["checkpoint"]=="early" for row in owner.due(db)))
 
+    async def test_new_games_use_active_slots_without_rewriting_checkpoint_history(self):
+        from app.research.readiness import report
+
+        with self.connect() as db, patch.object(owner, 'MAX_ACTIVE_GAMES', 2):
+            first_id, first = self.setup_game(db)
+            kickoff = owner.stamp(first['starts_at'])
+            other = self.event(key='still-active', starts=kickoff + timedelta(hours=12))
+            self.assertEqual(owner.discover(db, [other])['discovered'], 1)
+            saved = owner.export_game(db, first_id)
+
+            # The initial result window is over. A later bounded window still
+            # needs a slot even before the task worker advances the row.
+            self.advance(kickoff + timedelta(hours=3, minutes=16))
+            next_game = self.event(key='waiting-for-slot')
+            self.assertEqual(owner.discover(db, [next_game])['refused'], 1)
+            blocked = owner.status(db)
+            self.assertEqual((blocked['games'], blocked['active_games']), (2, 2))
+            self.assertEqual(blocked['last_refusal'], 'experiment_game_capacity')
+            self.assertIn('experiment_game_capacity', {issue['code'] for issue in report(db, blocked)['blockers']})
+
+            final_deadline = kickoff + timedelta(seconds=owner.OUTCOME_OFFSETS[-1] + owner.OUTCOME_WINDOW_SECONDS)
+            self.advance(final_deadline)
+            self.assertEqual(owner.status(db)['active_games'], 2)
+            self.advance(final_deadline + timedelta(microseconds=1))
+            self.assertEqual(owner.status(db)['active_games'], 1)
+            next_game = self.event(key='waiting-for-slot')
+
+            # Freeing a game slot does not bypass the separate byte guard.
+            usage = records.retention_usage(db)
+            with patch.object(records, 'TOTAL_BYTE_CAP', usage['total'] + usage['reserved']):
+                self.assertEqual(owner.discover(db, [next_game])['refused'], 1)
+                self.assertEqual(owner.status(db)['last_refusal'], 'research_retention_capacity')
+            self.assertEqual(owner.discover(db, [next_game])['discovered'], 1)
+
+            status = owner.status(db)
+            self.assertEqual((status['games'], status['active_games'], status['complete_checkpoint_games']), (3, 2, 1))
+            self.assertEqual(status['discovery_refusals'], 2)
+            after = owner.export_game(db, first_id, revision=saved['revision'])
+            self.assertEqual(after['records'], saved['records'])
+            self.assertEqual(after['tasks'], saved['tasks'])
+            self.assertEqual(owner.reproduce_export(after), owner.reproduce_export(saved))
+
     async def test_late_first_discovery_keeps_one_positive_incomplete_early(self):
         with self.connect() as db:
             event=self.event(starts=self.now+timedelta(minutes=5))

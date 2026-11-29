@@ -52,6 +52,9 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
                     readiness=dict(
                         blockers=[dict(message="Capture storage is full.")],
                         state="blocked",
+                        retention=dict(
+                            tracked_games=512, active_games=47, max_active_games=512
+                        ),
                     ),
                 )
             )
@@ -106,6 +109,14 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
             "CollegeBasketballData API unconfirmed calls1"
         )
         assert not page.locator("#diagnostics").evaluate("element => element.open")
+        page.get_by_text("Diagnostics", exact=True).click()
+        page.get_by_text("Research retention", exact=True).click()
+        storage = page.locator("#storage-state")
+        expect(
+            storage.get_by_text("Retained tracked games", exact=True)
+        ).to_be_visible()
+        expect(storage.get_by_text("512", exact=True)).to_be_visible()
+        expect(storage.get_by_text("47 of 512", exact=True)).to_be_visible()
         page.get_by_role("link", name="Inspect unresolved request evidence").click()
         expect(page.locator("#hold-evidence")).to_contain_text('"reserved_exposure": 2')
         page.goto(base + "/settings#mens-d1-jobs")

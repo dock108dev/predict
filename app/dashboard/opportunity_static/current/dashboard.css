@@ -1,5 +1,26 @@
 .workbench-page .dashboard-heading { display: flex; align-items: center; justify-content: space-between; }
 #dashboard-fee-note { color: var(--muted); font-size: .8rem; }
+.dashboard-venue-books { margin: 0 0 .85rem; }
+.dashboard-venue-books h2 { margin: 0 0 .3rem; font-size: .8rem; font-weight: 650; color: var(--muted); }
+.dashboard-venue-books ul {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 10rem));
+  gap: .3rem .45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dashboard-venue-books li {
+  display: grid;
+  gap: .1rem;
+  padding: .22rem .5rem;
+  border: 1px solid var(--line);
+  border-radius: .35rem;
+  background: var(--paper);
+  font-size: .8rem;
+}
+.dashboard-venue-books li span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.dashboard-venue-books li span[data-fresh="true"] { color: var(--research-positive); }
 .dashboard-filters { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem .85rem; }
 .dashboard-filters label { display: block; margin-bottom: .2rem; color: var(--muted); font-size: .8rem; font-weight: 600; }
 .dashboard-filters select { width: 100%; border: 1px solid var(--line); border-radius: .35rem; padding: .4rem .6rem; background: var(--paper); }
@@ -90,6 +111,7 @@
 
 @media (max-width: 760px) {
   .dashboard-heading #dashboard-reload { font-size: .8rem; }
+  .dashboard-venue-books ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dashboard-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dashboard-table-wrap { border: 0; overflow: visible; }
   .dashboard-table, .dashboard-table tbody, .dashboard-table tr, .dashboard-table td { display: block; }

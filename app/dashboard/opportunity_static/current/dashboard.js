@@ -21,6 +21,8 @@ const coverage = byId('dashboard-liquidity-coverage');
 const coverageContent = byId('dashboard-liquidity-content');
 const evHeading = byId('dashboard-ev-heading');
 const feeNote = byId('dashboard-fee-note');
+const venueBooks = byId('dashboard-venue-books');
+const venueList = byId('dashboard-venue-list');
 const renderedQuotes = new WeakMap();
 const filterNames = ['sport', 'family', 'venue', 'view'];
 const defaultPageSize = '50';
@@ -34,6 +36,8 @@ let snapshot;
 let displayedOrder = [];
 let read;
 let refreshTimer;
+let venueExpiryTimer;
+let venuePresentation;
 let updates;
 let updatesRetryTimer;
 let updateBatchTimer;
@@ -452,7 +456,45 @@ function reconcileRows(groups) {
   }
 }
 
+function renderVenueBooks(venues = []) {
+  clearTimeout(venueExpiryTimer);
+  venueBooks.hidden = venues.length === 0;
+  const now = dashboardClock.now();
+  let nextExpiry = Infinity;
+  const summary = venues.map(({venue, expiries, access}) => {
+    let count = 0;
+    for (const bucket of expiries) {
+      const at = Date.parse(bucket.at);
+      if (at > now) {
+        count += bucket.count;
+        nextExpiry = Math.min(nextExpiry, at);
+      }
+    }
+    const unavailable = access.collection === 'source_paused' ? 'Paused'
+      : access.collection === 'collection_stopped' ? 'Collection stopped'
+      : access.reason === 'prophetx_production_affiliate_key_and_tournament_ids_required' ||
+        access.reason === 'prophetx_market_data_entitlement_denied' ? 'Access needed' : 'No fresh books';
+    return {venue, fresh: count > 0, text: count ? `${count} fresh` : unavailable};
+  });
+  const presentation = JSON.stringify(summary);
+  if (presentation !== venuePresentation) {
+    venuePresentation = presentation;
+    venueList.replaceChildren(...summary.map(({venue, fresh, text}) => {
+      const item = node('li');
+      item.dataset.venue = venue;
+      const state = node('span', text);
+      state.dataset.fresh = fresh;
+      item.append(node('strong', bookName(venue)), state);
+      return item;
+    }));
+  }
+  if (!document.hidden && Number.isFinite(nextExpiry)) {
+    venueExpiryTimer = setTimeout(() => renderVenueBooks(venues), Math.ceil(nextExpiry - now));
+  }
+}
+
 function render(packet) {
+  renderVenueBooks(packet.venue_books);
   const currentRows = packet.rows.flatMap(group => {
     const quotes = [group, ...(group.other_quotes || [])].map(visibleQuote).filter(Boolean);
     if (!quotes.length) return [];
@@ -603,6 +645,7 @@ async function refresh(resetOrder = false) {
     if (read !== controller || closed) return;
     snapshot = undefined;
     rows.replaceChildren();
+    renderVenueBooks();
     feeNote.hidden = true;
     byId('dashboard-table').hidden = true;
     byId('dashboard-pages').hidden = true;
@@ -628,6 +671,7 @@ function refreshSelection() {
   snapshot = undefined;
   displayedOrder = [];
   rows.replaceChildren();
+  renderVenueBooks();
   feeNote.hidden = true;
   byId('dashboard-table').hidden = byId('dashboard-pages').hidden = true;
   updateHeading();
@@ -664,6 +708,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopUpdates();
     clearTimeout(refreshTimer);
+    clearTimeout(venueExpiryTimer);
   }
   else if (!closed) {
     if (snapshot) render(snapshot);
@@ -679,6 +724,7 @@ window.addEventListener('pagehide', event => {
   evidenceRead?.abort();
   coverageRead?.abort();
   clearTimeout(refreshTimer);
+  clearTimeout(venueExpiryTimer);
   clearInterval(ageTimer);
 });
 window.addEventListener('pageshow', event => {

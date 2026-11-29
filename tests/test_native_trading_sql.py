@@ -114,6 +114,14 @@ class NativeTradingSQL(PregameFixture):
                 self.assertEqual((live["opportunities"], live["exact_matches"], live["fresh_books"]), (4, 4, 2))
                 for reason in ("stale_book", "book_unobserved", "confirmed_empty", "fee_schedule_unverified"):
                     self.assertEqual(live["reasons"][reason], 1)
+                books = {row['venue']: row for row in native_trading.fresh_books(db, at=at,
+                    until=at + native_trading.HORIZON)}
+                (expiry,) = books['novig']['expiries']
+                self.assertEqual((stamp(expiry['at']), expiry['count']), (stamp(book['valid_until']), 1))
+                self.assertEqual(books['kalshi']['access']['collection'], 'source_paused')
+                self.assertEqual(books['prophetx']['access']['reason'], 'prophetx_market_data_entitlement_denied')
+                self.assertFalse(any(row['expiries'] for row in native_trading.fresh_books(db, at=at,
+                    until=at + native_trading.HORIZON, family='total')))
 
     async def test_novig_links_retained_spread_roles_with_matching_kickoff(self):
         from app.collection.native_trading_identity import link

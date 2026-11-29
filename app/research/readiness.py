@@ -51,8 +51,8 @@ def report(db, experiment):
         block('research_sql_runway', 'The database guard has too little headroom for a new checkpoint.', 'storage')
     if not disk['available']:
         block('current_observation_disk_free_floor', 'The host disk guard has too little headroom for a new checkpoint.', 'storage')
-    if experiment['games'] >= storage['max_games']:
-        block('experiment_game_capacity', 'The tracked-game limit has been reached. Existing games can still advance.', 'storage')
+    if experiment['active_games'] >= storage['max_games']:
+        block('experiment_game_capacity', 'The limit for games with pending captures or results has been reached.', 'storage')
 
     mean = storage['mean_complete_game_payload_bytes']
     limited = mean is not None and available < mean
@@ -64,6 +64,7 @@ def report(db, experiment):
             remaining_bytes=available, byte_cap=storage['byte_cap'], database_bytes=database_bytes,
             database_byte_cap=SQL_BYTE_CAP, disk_free_bytes=disk['free_bytes'], disk_floor_bytes=disk['floor_bytes'],
             protected_late_bytes=storage['late_reserved_bytes'], tracked_games=experiment['games'],
+            active_games=experiment['active_games'], max_active_games=storage['max_games'],
             max_tracked_games=storage['max_games'], missed_checkpoints=missed,
             discovery_refusals=experiment['discovery_refusals'], declaration_refusals=accounting['declaration_refusals'],
             checkpoint_refusals=sum(row['refusals'] for row in experiment['tasks']),

@@ -115,7 +115,7 @@ class MarketBoardSQL(LatestBoardFixture):
                              (actual.get('reference') or {}).get(key),key)
 
     def publish(self, db, pull_id, *offers, state='complete', transform=None, canonical_game_id=None,
-                game='Away at Home', league='NBA', legacy_projection=False):
+                game='Away at Home', league='NBA', legacy_projection=False, event_id='source-game'):
         from app.comparison.acquisition import validate
 
         provenance = dict(pull_id=pull_id,attempt_id='accepted:'+pull_id,
@@ -123,7 +123,7 @@ class MarketBoardSQL(LatestBoardFixture):
         db.execute('''INSERT INTO public.market_pull_receipt
             (pull_id,attempt_id,receipt_sha256,received_at,membership) VALUES(%s,%s,%s,%s,%s)''',
             (pull_id,provenance['attempt_id'],provenance['receipt_sha256'],AT,
-             Jsonb(dict(event_ids=['source-game'],next_cursor_present=False))))
+             Jsonb(dict(event_ids=[event_id],next_cursor_present=False))))
         for item in offers:
             item['record']['comparison_source_metadata']['acquisition'] = dict(provenance)
             item['calculation_payload']['reference']['required_input_prices'] = [
@@ -175,6 +175,38 @@ class MarketBoardSQL(LatestBoardFixture):
             self.assertEqual(widened['headline']['line'],'-4')
             self.assertEqual(market_board.markets(db,dict(calculation_status='positive'))['total'],2)
             self.assertEqual(market_board.markets(db,dict(calculation_status='unavailable'))['total'],1)
+
+    async def test_filtered_total_survives_empty_page(self):
+        with self.connect() as db:
+            pull = self.start(db)
+            self.publish(db,pull,captured_offer(ev='-1/20'),
+                captured_offer(ev='-1/10',family='moneyline'),captured_offer(ev='1/2',main='alternate'))
+            filters = dict(date='2026-11-22',search='Away',sort='ev_asc',calculation_status='negative')
+            page = market_board.markets(db,filters,limit=1)
+            self.assertEqual(page['total'],2)
+            self.assertEqual(page['rows'][0]['family'],'moneyline')
+            next_page = market_board.markets(db,filters,offset=1,limit=1)
+            self.assertEqual(next_page['total'],2)
+            self.assertEqual(next_page['rows'][0]['headline']['calculation']['net_ev_ratio'],'-1/20')
+            self.assertEqual(market_board.markets(db,filters,offset=2,limit=1),dict(total=2,rows=[]))
+            self.assertEqual(market_board.markets(db,dict(filters,search='%')),dict(total=0,rows=[]))
+
+    async def test_page_prefix_keeps_score_and_kickoff_ties_for_canonical_order(self):
+        def second_event(item):
+            item['record']['event']['id'] = 'second-game'
+            item['record']['quote']['source']['native_event_id'] = 'second-game'
+
+        with self.connect() as db:
+            first = self.start(db)
+            self.publish(db,first,captured_offer(),canonical_game_id='canonical:a')
+            second = self.start(db,scope=dict(SCOPE,eventIDs='second-game'))
+            self.publish(db,second,captured_offer(),canonical_game_id='canonical:z',
+                transform=second_event,event_id='second-game')
+            filters = dict(family='spread',calculation_status='positive')
+            page = market_board.markets(db,filters,limit=1)
+            self.assertEqual(page['total'],2)
+            self.assertEqual(page['rows'][0]['pull_id'],first)
+            self.assertEqual(market_board.markets(db,filters,offset=1,limit=1)['rows'][0]['pull_id'],second)
 
     async def test_new_full_attempt_suppresses_old_ev_but_narrow_attempt_does_not(self):
         with self.connect() as db:

@@ -156,7 +156,7 @@ def declaration_changed(old, incoming):
             or (incoming['status'].get('cancelled') is True) != (old['status'].get('cancelled') is True))
 
 
-def discover_events(db, *, at, leagues, tracked_source_ids=()):
+def discover_events(db, *, at, leagues):
     """Observe retained event metadata now; never backdate an early checkpoint."""
     # Existing games must receive cancellations and reschedules even outside
     # the new-game 24-hour window. The store applies that window on creation.
@@ -166,9 +166,9 @@ def discover_events(db, *, at, leagues, tracked_source_ids=()):
           ON g.provider='sportsgameodds' AND g.source_event_id=f.event_id
         WHERE f.facts#>>'{event_context,league}'=ANY(%s)
           AND (((f.facts->>'starts_at')::timestamptz>%s
-              AND (f.facts->>'starts_at')::timestamptz<=%s) OR f.event_id=ANY(%s))
+              AND (f.facts->>'starts_at')::timestamptz<=%s) OR g.id IS NOT NULL)
         ORDER BY (f.facts->>'starts_at')::timestamptz,f.event_id LIMIT 2049''',
-        (list(leagues), at, at+timedelta(hours=24), list(tracked_source_ids))))
+        (list(leagues), at, at+timedelta(hours=24))))
     if len(rows) > 2048:
         raise ValueError('experiment_discovery_capacity; no_complete_scope_claimed')
     result = []
@@ -432,8 +432,7 @@ class ExperimentAcquisition:
         from app.research import experiment
         with self.connector() as db:
             policy = experiment.activate(db, at=at)
-            events = discover_events(db, at=at, leagues=aggregate_scope(self.service.config),
-                                     tracked_source_ids=experiment.tracked_source_ids(db))
+            events = discover_events(db, at=at, leagues=aggregate_scope(self.service.config))
             for event in events:
                 event['discovery_kind'] = ('policy_activation_existing_game'
                     if stamp(event['source_metadata_received_at']) < stamp(policy['activated_at'])

@@ -74,10 +74,12 @@ research allocation covers legacy evidence, checkpoint and market witnesses,
 workspace versions, operational metadata and late reservations. The previous
 128 MiB allocation filled as Data witnesses accumulated alongside the frozen
 checkpoints and protected late reservations. The 4 GiB SQL guard,
-1 GiB free-disk floor, 512 tracked-game limit, legacy observation
-sublimit and individual response bounds still apply. Evidence stays immutable
-and refusals remain visible. This finite allocation gives continued collection
-room after rollout. It establishes no guaranteed collection period.
+1 GiB free-disk floor, legacy observation sublimit and individual response
+bounds still apply. The 512-game admission limit counts games with pending
+captures or a remaining result window for their current schedule. Retained
+games without remaining work stay available in Data and Experiments. Settings
+shows the retained total, games with remaining work and recorded refusals.
+This finite allocation establishes no guaranteed collection period.
 
 Early captures reserve space for the late research packet and its Data
 publication. The estimate uses the larger of the early packet with margin and

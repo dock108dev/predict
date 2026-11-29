@@ -92,64 +92,110 @@ SPORT = """COALESCE(s.snapshot#>>'{event,competition}',s.snapshot#>>'{event,leag
                        s.details#>>'{event,competition}',s.details#>>'{event,league}')"""
 
 
-def _population(filters):
+def _population(filters, primary_order):
     candidates, args = _offer_guards(filters)
     clause = []
+    scope_args = []
     if filters.get('provider') not in (None, '', 'sportsgameodds'):
         clause.append('false')
     if filters.get('event_id'):
         clause.append('event_id=%s')
-        args.append(filters['event_id'])
+        scope_args.append(filters['event_id'])
     for key, column in (('sport', 'sport'), ('family', 'family')):
         if filters.get(key):
             clause.append(column + '=%s')
-            args.append(filters[key])
+            scope_args.append(filters[key])
     if filters.get('date'):
         clause.append("(start_at AT TIME ZONE 'America/New_York')::date=%s::date")
-        args.append(filters['date'])
+        scope_args.append(filters['date'])
     if filters.get('search'):
         term = '%' + filters['search'].replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
         clause.append('(title ILIKE %s OR event_id ILIKE %s)')
-        args.extend([term, term])
+        scope_args.extend([term, term])
+    scope_where = ' WHERE ' + ' AND '.join(clause) if clause else ''
     status = filters.get('calculation_status')
-    if status in ('positive', 'negative', 'zero', 'unavailable'):
-        clause.append({'positive': 'net_ev>0', 'negative': 'net_ev<0',
-                       'zero': 'net_ev=0', 'unavailable': 'net_ev IS NULL'}[status])
-    elif status == 'reference_only':
-        clause.append('false')
-    where = ' WHERE ' + ' AND '.join(clause) if clause else ''
-    # A fraction is parsed only from a successfully stored calculation; no
-    # probability, fee or financial calculation runs in this reader.
-    query = LATEST_SCOPES + """,
-    projected AS (
-      SELECT s.*,
-        """ + _game_identity_sql('s','s.started_order','s.details') + """ game_id,
-        COALESCE(s.snapshot#>>'{event,title}',s.details#>>'{event,title}',s.event_id) title,
-        COALESCE(s.snapshot#>>'{event,competition}',s.details#>>'{event,league}') sport,
-        COALESCE(s.snapshot#>>'{event,scheduled_start}',s.details#>>'{event,starts_at}')::timestamptz start_at,
-        winner.best,winner.net_ev
-      FROM current_scope s LEFT JOIN LATERAL (
-        SELECT o.value best,
+    status_clause = {'positive': 'net_ev>0', 'negative': 'net_ev<0', 'zero': 'net_ev=0',
+                     'unavailable': 'net_ev IS NULL', 'reference_only': 'false'}.get(status)
+    status_where = ' WHERE ' + status_clause if status_clause else ''
+    # Choose the newest covering scope by keys before opening its snapshot.
+    # Rank with the validated stored fraction and keep only the winner's index.
+    query = """WITH latest AS MATERIALIZED (
+      SELECT DISTINCT ON (s.event_id,s.family,s.period) s.pull_id,s.event_id,s.family,s.period,p.started_order
+      FROM public.market_pull_scope s JOIN public.market_pull p USING(pull_id)
+      WHERE s.period='full_game' AND s.family IN ('moneyline','spread','total')
+        AND s.coverage->>'covers_board'='true'
+      ORDER BY s.event_id,s.family,s.period,p.started_order DESC
+    ), scope_fields AS (
+      SELECT l.*,s.state,c.offers,
+        COALESCE(c.canonical_game_id,p.details#>>'{event,canonical_game_id}') canonical_game_id,
+        COALESCE(c.event->>'title',p.details#>>'{event,title}',l.event_id) title,
+        COALESCE(c.event->>'competition',p.details#>>'{event,league}') sport,
+        COALESCE(c.event->>'scheduled_start',p.details#>>'{event,starts_at}')::timestamptz start_at
+      FROM latest l JOIN public.market_pull_scope s USING(pull_id,event_id,family,period)
+      JOIN public.market_pull p USING(pull_id)
+      LEFT JOIN LATERAL jsonb_to_record(s.snapshot) c(event jsonb,offers jsonb,canonical_game_id text) ON true
+    ), ranked AS (
+      SELECT s.pull_id,s.event_id,s.family,s.period,s.started_order,s.canonical_game_id,s.title,s.sport,s.start_at,
+        winner.offer_index,winner.net_ev
+      FROM (SELECT * FROM scope_fields""" + scope_where + """) s LEFT JOIN LATERAL (
+        SELECT o.ordinal-1 offer_index,
           """ + NET_EV + """ net_ev
-        FROM jsonb_array_elements(COALESCE(s.snapshot->'offers','[]'::jsonb)) WITH ORDINALITY o(value,ordinal)
+        FROM jsonb_array_elements(COALESCE(s.offers,'[]'::jsonb)) WITH ORDINALITY o(value,ordinal)
         WHERE s.state='complete' AND o.value#>>'{record,market_identity,family}'=s.family
           AND o.value#>>'{record,market_identity,period}'=s.period AND """ + candidates + """
         ORDER BY net_ev DESC,o.value#>>'{record,quote,venue}',
           o.value#>>'{calculation_payload,id}',o.ordinal LIMIT 1
       ) winner ON true
-    ), market_rows AS (SELECT *,game_id||'|'||family||'|'||period id FROM projected)
+    ), qualified AS MATERIALIZED (SELECT * FROM ranked""" + status_where + """),
+    page_candidates AS MATERIALIZED (
+      SELECT * FROM qualified""" + primary_order + """ FETCH FIRST %s ROWS WITH TIES
+    ), unlinked AS (SELECT DISTINCT event_id,started_order FROM page_candidates WHERE canonical_game_id IS NULL),
+    prior_links AS MATERIALIZED (
+      SELECT unlinked.*,prior.canonical_game_id
+      FROM unlinked LEFT JOIN LATERAL (
+        SELECT older.snapshot->>'canonical_game_id' canonical_game_id
+        FROM (
+          SELECT linked.snapshot
+          FROM public.market_pull_scope linked JOIN public.market_pull operation USING(pull_id)
+          WHERE linked.event_id=unlinked.event_id AND operation.started_order<unlinked.started_order
+            AND linked.snapshot IS NOT NULL
+          -- Apply the same prior-link order as a direct row read. Keep the
+          -- canonical test after the sort so LIMIT can stop at the first link.
+          ORDER BY operation.started_order DESC,linked.family OFFSET 0
+        ) older
+        WHERE older.snapshot->>'canonical_game_id' IS NOT NULL
+        LIMIT 1
+      ) prior ON true
+    ), identified AS (
+      SELECT q.*,COALESCE(q.canonical_game_id,l.canonical_game_id,'source:sportsgameodds:'||q.event_id) game_id
+      FROM page_candidates q LEFT JOIN prior_links l USING(event_id,started_order)
+    ), filtered AS (SELECT *,game_id||'|'||family||'|'||period id FROM identified)
     """
-    return query, where, args
+    return query, (*scope_args, *args)
 
 
 def markets(db, filters, *, offset=0, limit=50):
-    query, where, args = _population(filters)
-    count = db.execute(query + 'SELECT count(*) total FROM market_rows' + where, args).fetchone()['total']
     order = 'ASC' if filters.get('sort') == 'ev_asc' else 'DESC'
-    rows = db.execute(query + 'SELECT * FROM market_rows' + where +
-        ' ORDER BY net_ev ' + order + ' NULLS LAST,start_at NULLS LAST,id LIMIT %s OFFSET %s',
-        (*args, limit, offset)).fetchall()
-    return dict(rows=[row(db, value) for value in rows], total=count)
+    primary_order = ' ORDER BY net_ev ' + order + ' NULLS LAST,start_at NULLS LAST'
+    query, args = _population(filters, primary_order)
+    ordering = primary_order + ',id'
+    # The count and page use the same exact ranked population. Carry the
+    # count even for an empty page. Resolve prior canonical IDs only within
+    # the requested prefix including ties, then load the full page snapshots.
+    values = db.execute(query + ', page AS MATERIALIZED (SELECT * FROM filtered' + ordering + '''
+      LIMIT %s OFFSET %s)
+      SELECT page.*,total.total,s.state,s.snapshot,p.requested_at,p.details
+      FROM (SELECT count(*) total FROM qualified) total LEFT JOIN page ON true
+      LEFT JOIN public.market_pull_scope s USING(pull_id,event_id,family,period)
+      LEFT JOIN public.market_pull p USING(pull_id)''' + ordering, (*args, offset + limit, limit, offset)).fetchall()
+    rows = []
+    for value in values:
+        if value['pull_id'] is None:
+            continue
+        index = value['offer_index']
+        value['best'] = value['snapshot']['offers'][index] if index is not None else None
+        rows.append(row(db, value))
+    return dict(rows=rows, total=values[0]['total'])
 
 
 def dashboard_outcome_key(identity):

@@ -290,7 +290,7 @@ def mount(app, *, campaigns_only=False):
         validate({key: query[key] for key in paging if key in query})
 
         def work():
-            from app.storage.native_trading import HORIZON, coverage, dashboard as read_dashboard
+            from app.storage.native_trading import HORIZON, coverage, dashboard as read_dashboard, fresh_books
 
             selection = {name: query.get(name) or None for name in ('sport', 'family', 'venue')}
             with reads.connector() as db, db.transaction():
@@ -304,6 +304,8 @@ def mount(app, *, campaigns_only=False):
                     offset=int(query.get('offset', 0)), limit=int(query.get('limit', 30)),
                     **selection)
                 return dict(packet, schema='predict-dashboard-1', read_at=at.isoformat(),
+                    venue_books=fresh_books(db, at=at, until=at + HORIZON,
+                                            sport=selection['sport'], family=selection['family']),
                     provider_requests=0, scheduled_calculations=0)
 
         async with admission():

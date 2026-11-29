@@ -21,7 +21,7 @@ from .experiment_evidence import (
 
 VERSION = "first-observed-24h-vs-tminus10-screen-ev-1"
 LOCK = 901114
-MAX_GAMES = 512
+MAX_ACTIVE_GAMES = 512
 RECORD_BYTE_CAP = 1024 * 1024
 LATE_SECONDS = 600
 LATE_TOLERANCE_SECONDS = 60
@@ -31,7 +31,7 @@ CLAIM_TIMEOUT_SECONDS = 120
 MAX_EVENT_BYTES = 8192
 MIN_CHECKPOINT_RUNWAY = 64 * 1024
 LATE_BATCH_SIZE = 25
-RETENTION_VERSION = 'checkpoint-and-market-witness-3'
+RETENTION_VERSION = 'checkpoint-and-market-witness-4'
 # Full checkpoint and conservative market publication admission estimates,
 # calibrated against completed hosted captures.
 # Early snapshots, especially for college basketball, can omit most late lines.
@@ -42,7 +42,8 @@ DEFAULT_LATE_CHECKPOINT_MIB = 8
 def _retention_policy():
     return dict(version=RETENTION_VERSION, checkpoints_only=True,
         shared_inputs='content_addressed_nested_JSON', no_automatic_eviction=True,
-        total_byte_cap=records.TOTAL_BYTE_CAP, max_games=MAX_GAMES,
+        total_byte_cap=records.TOTAL_BYTE_CAP, max_games=MAX_ACTIVE_GAMES,
+        game_limit_scope='active_current_schedule_tasks',
         metadata_bytes_per_game=GAME_METADATA_BYTES,
         late_reservation='larger_of_early_paired_estimate_with_margin_or_observed_late_packet_floor',
         late_reservation_floor_mib=dict(LATE_CHECKPOINT_MIB, other=DEFAULT_LATE_CHECKPOINT_MIB))
@@ -250,6 +251,18 @@ def _schedule_value(event, *, at, previous=None):
                 cancelled=event["status"].get("cancelled") is True)
 
 
+def _active_game_count(db, at):
+    """Count games that still have a capture or a bounded result window."""
+    outcome_start_floor = at - timedelta(seconds=OUTCOME_OFFSETS[-1] + OUTCOME_WINDOW_SECONDS)
+    return db.execute("""SELECT count(DISTINCT t.game_id) n FROM public.ev_experiment_task t
+        JOIN public.ev_experiment_game g ON (g.id,g.schedule_id)=(t.game_id,t.schedule_id)
+        WHERE g.state<>'cancelled' AND t.state IN ('pending','claimed')
+          AND (t.deadline_at>=%s OR (t.checkpoint='outcome'
+            AND t.slot_index<%s AND t.attempts<%s
+            AND (g.event->>'starts_at')::timestamptz>=%s))""",
+        (at, len(OUTCOME_OFFSETS), len(OUTCOME_OFFSETS), outcome_start_floor)).fetchone()['n']
+
+
 def discover(db, events, *, at=None):
     at = at or utc()
     policy = activate(db, at=at)
@@ -265,8 +278,7 @@ def discover(db, events, *, at=None):
                     if not 0 < (stamp(event["starts_at"])-at).total_seconds() <= 86400:
                         result["outside_window"] += 1
                         continue
-                    count = db.execute("SELECT count(*) n FROM public.ev_experiment_game").fetchone()["n"]
-                    if count >= MAX_GAMES:
+                    if event["status"].get("cancelled") is not True and _active_game_count(db, at) >= MAX_ACTIVE_GAMES:
                         raise ValueError("experiment_game_capacity")
                     event["discovery_kind"] = event.get("discovery_kind") or (
                         "new_received_event" if event.get("source_metadata_received_at") and
@@ -343,10 +355,6 @@ def discover(db, events, *, at=None):
                 _account_refusal(db, exc, event["source_event_id"], at)
             result["refused"] += 1
     return result
-
-
-def tracked_source_ids(db):
-    return [row["source_event_id"] for row in db.execute("SELECT source_event_id FROM public.ev_experiment_game ORDER BY id")]
 
 
 def reserved_late_objects(db, *, at=None, through=None):
@@ -994,7 +1002,8 @@ def status(db):
     remaining = max(0, records.TOTAL_BYTE_CAP-usage["total"]-usage["reserved"])
     mean = int(games["mean_complete_bytes"]) if games["complete"] else None
     return dict(version=VERSION, activated=bool(accounting["policy_id"]), activated_at=clock(accounting["activated_at"]) if accounting["activated_at"] else None,
-        policy_id=accounting["policy_id"], games=games["n"], complete_checkpoint_games=games["complete"],
+        policy_id=accounting["policy_id"], games=games["n"], active_games=_active_game_count(db, utc()),
+        complete_checkpoint_games=games["complete"],
         tasks=[dict(row) for row in task_counts], discovery_refusals=accounting["discovery_refusals"],
         last_refusal=accounting["last_reason"], storage=dict(byte_cap=records.TOTAL_BYTE_CAP,
             retained_bytes=usage["total"], allocated_bytes=usage["total"]+usage["reserved"],
@@ -1004,7 +1013,7 @@ def status(db):
             remaining_bytes=remaining, mean_complete_game_payload_bytes=mean,
             estimated_remaining_games=remaining//(mean+GAME_METADATA_BYTES) if mean else None,
             runway_scope="measured completed-game incremental payloads; shared-input order and future scope can differ; not operating-day guarantee",
-            max_games=MAX_GAMES, no_automatic_eviction=True), provider_requests=0)
+            max_games=MAX_ACTIVE_GAMES, no_automatic_eviction=True), provider_requests=0)
 
 
 def _policy(db):
