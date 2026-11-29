@@ -13,6 +13,7 @@ from .pregame_valuation import _cash_state, american, decimal_display, score, un
 
 VERSION = "public-depth-fixed-profit-1"
 FIXED_PROFIT_VERSION = "public-depth-fixed-profit-2"
+NATIVE_FIXED_PROFIT_VERSION = "official-native-depth-fixed-profit-1"
 STAKE_VERSION = "public-depth-requested-stake-1"
 NOVIG_PRICE_BANDS = (("0.001", "0.050", "0.001"), ("0.055", "0.945", "0.005"),
                      ("0.950", "0.999", "0.001"))
@@ -768,8 +769,7 @@ def _prophetx_fixed(offer, receipt, result, *, at, game_key, target, minimum):
     return result, calculation
 
 
-def evaluate_official(receipt, *, at, reference, target, minimum):
-    """Replay a fixed-profit shadow candidate at its original native ask."""
+def _official_fill(receipt, *, at, reference, target, minimum):
     book = receipt['book']
     target, minimum = F(target), F(minimum)
     result = dict(target_profit_usd=wire(target), actual_fills=None)
@@ -779,32 +779,76 @@ def evaluate_official(receipt, *, at, reference, target, minimum):
     result['displayed_native_quantity'] = wire(sum((F(level['quantity']) for level in levels), F(0)))
     result['quantity_unit'] = book.get('quantity_unit', 'native_contracts')
     if receipt.get('reason') or book.get('reason'):
-        return _unknown(result, receipt.get('reason') or book['reason'])[0]
+        return _unknown(result, receipt.get('reason') or book['reason'])
     try:
         contract = execution_contract.validate_receipt(book, at, execution_contract.expected(receipt['record']))
         if not levels:
-            return dict(result, status='confirmed_empty', eligible=False, reason=None) if book['complete'] else (
-                _unknown(result, 'truncated')[0])
+            if book['complete']:
+                return dict(result, status='confirmed_empty', eligible=False, reason=None), None
+            return _unknown(result, 'truncated')
         quote_price = F(levels[0]['price'])
         limit, _, eligible, complete = _book(book, quote_price, bands=_bands(book))
         payout = F(book['payout_usd'])
         _availability(result, eligible, payout=payout, complete=complete, stake_units=book['venue']=='prophetx')
         result.update(limit_price=wire(limit), quoted_price=wire(quote_price), settlement=contract['settlement'])
         if not reference:
-            return _unknown(result, receipt.get('reference_reason') or 'reference_exact_pair_unavailable')[0]
+            return _unknown(result, receipt.get('reference_reason') or 'reference_exact_pair_unavailable')
         if book['fee'].get('reason'):
-            return _unknown(result, book['fee']['reason'])[0]
+            return _unknown(result, book['fee']['reason'])
         probability = F(reference['probability'])
         partition, _ = execution_contract.settled_partition(contract, probability)
         if partition.keys() != {'win', 'loss'}:
             raise ValueError('depth_grading_partition_unverified')
         execution = {'novig': _novig_depth, 'prophetx': _prophetx_depth}.get(book['venue'], _native_depth)
-        result, _ = execution(result, book, quote_price, target=target, minimum=minimum, probability=probability)
+        result, fill = execution(result, book, quote_price, target=target, minimum=minimum, probability=probability)
     except _BOOK_ERRORS as exc:
-        return _unknown(result, str(exc) if isinstance(exc, ValueError) else 'depth_inputs_invalid')[0]
+        return _unknown(result, str(exc) if isinstance(exc, ValueError) else 'depth_inputs_invalid')
     if result.get('reason') == 'net_ev_below_minimum':
         result['status'] = 'below_ev_floor'
+    return result, fill
+
+
+def evaluate_official(receipt, *, at, reference, target, minimum):
+    """Replay a fixed-profit shadow candidate at its original native ask."""
+    result, _ = _official_fill(receipt, at=at, reference=reference, target=target, minimum=minimum)
     return result
+
+
+def official_offer(candidate):
+    """Normalize the retained native ask to exact decimal odds for paper evidence."""
+    book, record, reference = (candidate[key] for key in ('book', 'record', 'reference'))
+    price = F(book['levels'][0]['price'])
+    if not 0 < price < 1:
+        raise ValueError('posted_price_invalid')
+    posted_decimal = 1 / price
+    times = dict(source_at=book.get('source_at'), received_at=book['received_at'])
+    original = dict(value=wire(posted_decimal), units='decimal_odds', native_price_probability=wire(price),
+                    payout_usd=book['payout_usd'])
+    record = dict(record, quote=dict(record['quote'], original=original, times=times))
+    calculation = dict(reference=reference, display=dict(posted_odds=american(posted_decimal)),
+                       raw=dict(posted_decimal=wire(posted_decimal),
+                                net_ev=wire(F(reference['probability']) * posted_decimal - 1)))
+    return dict(record=record, calculation_payload=calculation)
+
+
+def size_official(candidate, offer, *, at, game_key, target, minimum):
+    """Price the admitted native fill into gradeable win and loss cashflows."""
+    reference, book = candidate['reference'], candidate['book']
+    result, fill = _official_fill(candidate, at=at, reference=reference, target=target, minimum=minimum)
+    result.update(version=NATIVE_FIXED_PROFIT_VERSION, as_of=stamp(at).isoformat(),
+                  full_size_supported=result['status'] in ('full_size', 'below_ev_floor'),
+                  cashflow_scope='completed_full_game')
+    if not result['eligible']:
+        return result, None
+    gross = None
+    if book['venue'] == 'prophetx':
+        fill, gross = fill
+    result['intended_stake_usd'] = wire(F(target) / (F(offer['calculation_payload']['raw']['posted_decimal']) - 1))
+    calculation = _priced_calculation(offer, book, result, fill, at=at, game_key=game_key,
+        target=F(target), version=NATIVE_FIXED_PROFIT_VERSION, ordinary_win=gross)
+    if F(calculation['raw']['net_ev']) != F(result['modeled_net_ev']):
+        raise ValueError('official_depth_cashflow_mismatch')
+    return result, calculation
 
 
 def _fixed_execution(offer, receipt, *, at, game_key, target, minimum):

@@ -39,14 +39,17 @@ def targets(db, at, *, exclude=()):
             EXISTS (SELECT 1 FROM public.ev_experiment_depth d
                 WHERE (d.game_id,d.schedule_id,d.target_at,d.kind)=
                       (t.game_id,t.schedule_id,t.target_at,'decision')) AS observed,
-            campaigns.all_sports
+            campaigns.all_sports,campaigns.legacy_capture,campaigns.native_capture
         FROM public.ev_experiment_task t JOIN public.ev_experiment_game g ON g.id=t.game_id
-        JOIN LATERAL (SELECT bool_or(c.payload->>'depth_policy'=%s) AS all_sports
+        JOIN LATERAL (SELECT bool_or(c.payload->>'depth_policy' IN (%s,%s)) AS all_sports,
+                bool_or(c.payload->>'depth_policy'<>%s) AS legacy_capture,
+                bool_or(c.payload->>'depth_policy'=%s) AS native_capture
              FROM public.paper_campaign c
              JOIN public.paper_campaign_day d ON d.campaign_id=c.id
              LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
              WHERE (c.payload->>'depth_policy'=%s AND g.event->>'league'='NCAAB'
-                 OR c.payload->>'depth_policy'=%s AND t.target_at>=(c.payload->>'prospective_start_at')::timestamptz)
+                 OR c.payload->>'depth_policy' IN (%s,%s)
+                     AND t.target_at>=(c.payload->>'prospective_start_at')::timestamptz)
              AND c.created_at<=%s
              AND (retired.cutoff_at IS NULL OR t.target_at<retired.cutoff_at)
              AND d.game_date=((g.event->>'starts_at')::timestamptz AT TIME ZONE 'America/New_York')::date
@@ -57,7 +60,9 @@ def targets(db, at, *, exclude=()):
           AND NOT EXISTS (SELECT 1 FROM unnest(%s::text[],%s::text[]) AS x(game_id,schedule_id)
               WHERE (x.game_id,x.schedule_id)=(t.game_id,t.schedule_id))
         ORDER BY t.target_at,t.game_id LIMIT %s''',
-        (storage.ALL_SPORTS_POLICY, storage.POLICY, storage.ALL_SPORTS_POLICY, at,
+        (storage.ALL_SPORTS_POLICY, storage.NATIVE_CAMPAIGN_POLICY, storage.NATIVE_CAMPAIGN_POLICY,
+         storage.NATIVE_CAMPAIGN_POLICY,
+         storage.POLICY, storage.ALL_SPORTS_POLICY, storage.NATIVE_CAMPAIGN_POLICY, at,
          at, at + PREPARE_AHEAD, SPORTS, list(games), list(schedules), MAX_GAMES_IN_FLIGHT)))
 
 
@@ -252,6 +257,16 @@ class ExperimentDepth:
             products = read_all(db) if task.get('all_sports') else {}
         return plan, witness, unresolved, event, prices, native, source_offers, products
 
+    def _shadow_bindings(self, task, at):
+        from app.fees.product_schedules import read_all
+
+        source_id = task['source_event_id']
+        with self.connector() as db:
+            witness = sgo_native_catalog.read(db, [source_id]).get(source_id)
+            if witness and stamp(witness['observed_at']) > at:
+                witness = None
+            return witness, read_all(db)
+
     def _still_targeted(self, task):
         identity = (task['game_id'], task['schedule_id'], task['target_at'])
         at = self.now()
@@ -343,17 +358,35 @@ class ExperimentDepth:
         return observations
 
     async def _capture(self, client, task):
-        bindings = await asyncio.to_thread(self._bindings, task, self.now())
         slate = (task['event']['league'], task['event']['starts_at']) if task.get('all_sports') else None
+        legacy = task.get('legacy_capture', True)
+        if legacy:
+            bindings = await asyncio.to_thread(self._bindings, task, self.now())
+            _, witness, _, _, _, _, _, products = bindings
+        else:
+            if not self.enabled():
+                return
+            witness, products = await asyncio.to_thread(self._shadow_bindings, task, self.now())
+        capture_shadow = slate and self.dashboard and len(self.shadow_jobs) < MAX_GAMES_IN_FLIGHT
+        if not legacy and not capture_shadow:
+            return
         origin = asyncio.get_running_loop().create_future()
         try:
-            if slate and self.dashboard and len(self.shadow_jobs) < MAX_GAMES_IN_FLIGHT:
-                _, witness, _, _, _, _, _, products = bindings
+            if capture_shadow:
                 shadow = asyncio.create_task(self._capture_shadow(client, task, slate, witness, products, origin),
                                              name='predict-experiment-shadow-capture')
                 self.shadow_jobs.add(shadow)
                 shadow.add_done_callback(self._shadow_finished)
-            await self._capture_original(client, task, slate, bindings, origin)
+            if legacy:
+                await self._capture_original(client, task, slate, bindings, origin)
+            elif await asyncio.to_thread(self._still_targeted, task) and self.enabled():
+                known = self.now()
+                if known < task['target_at']:
+                    # The shadow's append-only foreign key needs a decision row even
+                    # when the campaign has no legacy quoted-depth inputs.
+                    origin_id = await owned_thread(self._stage, task, known_at=known, observations={},
+                                                  reason='official_campaign_shadow_only')
+                    origin.set_result(origin_id)
         finally:
             if not origin.done():
                 origin.set_result(None)
@@ -602,7 +635,8 @@ class ExperimentDepth:
     def _stage_shadow(self, task, origin, known, evidence, reason):
         self.shadow_stage.initialize()
         try:
-            payload = storage.normalize_shadow(task, origin_id=origin, known_at=known, evidence=evidence, reason=reason)
+            payload = storage.normalize_shadow(task, origin_id=origin, known_at=known, evidence=evidence,
+                                               reason=reason, packed=not reason and task.get('native_capture', False))
             if len(encoded(payload)) > storage.MAX_BYTES:
                 reason = 'experiment_depth_shadow_capacity'
         except (ArithmeticError, KeyError, RecursionError, TypeError, ValueError) as exc:
@@ -657,7 +691,8 @@ class ExperimentDepth:
             if saved is None:
                 reason = 'experiment_depth_shadow_original_unavailable'
             else:
-                reason = saved['reason'] or ('published' if saved['id'] == entry['receipt_id'] else 'existing_receipt')
+                same_observation = entry['receipt_id'] in (saved['id'], saved.get('source_bundle_sha256'))
+                reason = saved['reason'] or ('published' if same_observation else 'existing_receipt')
         saved_id = saved['id'] if saved is not None else None
         self.shadow_stage.finish(entry, reason, saved_id)
         return reason, saved_id

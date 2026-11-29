@@ -5,7 +5,8 @@ from fractions import Fraction as F
 
 from app.comparison.experiment_depth_execution import FIXED_PROFIT_VERSION as FIXED_PROFIT_VERSION
 from app.storage.experiment_depth import (
-    ALL_SPORTS_POLICY as ALL_SPORTS_VERSION, OFFICIAL_SHADOW_POLICY, POLICY as VERSION,
+    ALL_SPORTS_POLICY as ALL_SPORTS_VERSION, NATIVE_CAMPAIGN_POLICY as NATIVE_CAMPAIGN_POLICY,
+    OFFICIAL_SHADOW_POLICY, POLICY as VERSION,
 )
 from app.storage.store import stamp
 
@@ -91,6 +92,30 @@ def _shadow_checkpoint(db, game, bundle, witness_id):
     return dict(checkpoint, pull_id=row['pull_id'], attempt_id=row['attempt_id'], receipt_sha256=row['receipt_sha256'],
                 received_at=experiment.clock(row['received_at']),
                 commit_observed_at=experiment.clock(row['commit_observed_at']), status=status)
+
+
+def native_inputs(db, game, bundle, ref):
+    """Require an original book receipt bound to the exact timely SGO checkpoint."""
+    from app.storage import experiment_depth
+
+    if not (bundle and ref and ref.get('shadow_id')):
+        return None, (ref or {}).get('status') or 'official_depth_receipt_unavailable'
+    if (ref['depth_receipt_id'] != bundle['id'] or ref['checkpoint_id'] != game['checkpoint_id']
+            or bundle.get('kind') != 'decision' or stamp(bundle['known_at']) > stamp(bundle['target_at'])):
+        return None, 'official_depth_receipt_checkpoint_mismatch'
+    witness = _shadow_checkpoint(db, game, bundle, ref['witness_id'])
+    if witness['status'] != 'checkpoint_committed_by_deadline':
+        return None, witness['status']
+    shadow = experiment_depth.read_shadow_ids(db, [ref['shadow_id']])[ref['shadow_id']]
+    if shadow['reason']:
+        return None, shadow['reason']
+    if (shadow['origin_id'] != bundle['id'] or shadow['checkpoint_id'] != game['checkpoint_id']
+            or shadow['game_id'] != game['game_id'] or shadow['schedule_id'] != game['schedule_id']
+            or stamp(shadow['target_at']) != stamp(game['target_at'])
+            or stamp(shadow['known_at']) > stamp(game['target_at'])
+            or (shadow.get('official_shadow') or {}).get('policy') != OFFICIAL_SHADOW_POLICY):
+        return None, 'official_depth_receipt_checkpoint_mismatch'
+    return shadow, None
 
 
 def official_shadow(db, game, bundle, ref):

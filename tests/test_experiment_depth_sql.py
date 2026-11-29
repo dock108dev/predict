@@ -247,6 +247,10 @@ class ExperimentDepthSQL(LatestBoardFixture):
                 (campaign_id, event['starts_at']))
             at = experiment.utc()
             self.assertIn(task['game_id'], [row['game_id'] for row in collector.targets(db, at)])
+            target, = collector.targets(db, at)
+            self.assertFalse(target['all_sports'])
+            self.assertTrue(target['legacy_capture'])
+            self.assertFalse(target['native_capture'])
             self.assertEqual(collector.targets(db, at, exclude=[(task['game_id'], task['schedule_id'])]), [])
             self.assertIn(task['game_id'], [row['game_id'] for row in collector.targets(
                 db, at, exclude=[(task['game_id'], 'preceding-schedule')])])
@@ -260,6 +264,45 @@ class ExperimentDepthSQL(LatestBoardFixture):
                 WHERE game_id=%s AND checkpoint='late'""", (task['game_id'],)).fetchone()
             self.assertEqual(task, after)
 
+    async def test_official_campaign_collects_only_prospectively_through_last_game_date(self):
+        at = experiment.stamp('2026-11-29T16:49:50Z')
+        with self.connect() as db, db.transaction(force_rollback=True):
+            _, before, _ = self.declare(db, event_id='official-before', at=at-timedelta(seconds=11))
+            _, first, _ = self.declare(db, event_id='official-first', at=at-timedelta(seconds=10))
+            last_at = at + timedelta(days=32)
+            _, last, _ = self.declare(db, event_id='official-last', at=last_at)
+            outside = last_at + timedelta(days=1)
+            _, after, _ = self.declare(db, event_id='official-after', at=outside)
+            db.execute('UPDATE public.ev_experiment_game SET early_id=schedule_id WHERE id=ANY(%s)',
+                       ([task['game_id'] for task in (before, first, last, after)],))
+            old = dict(depth_policy=depth.ALL_SPORTS_POLICY,
+                       prospective_start_at=depth.clock(at-timedelta(days=1)))
+            config = dict(depth_policy=depth.NATIVE_CAMPAIGN_POLICY,
+                          retained_replay_start_at=depth.clock(before['target_at']),
+                          prospective_start_at=depth.clock(first['target_at']))
+            for campaign, days in ((old, ('2026-11-29',)), (config, ('2026-11-29', '2026-12-31'))):
+                identity = hashed(campaign)
+                db.execute('INSERT INTO public.paper_campaign VALUES (%s,%s,%s,%s)',
+                           (identity, at-timedelta(days=1), Jsonb(campaign), len(encoded(campaign))))
+                for day in days:
+                    db.execute('INSERT INTO public.paper_campaign_day(campaign_id,game_date) VALUES (%s,%s)',
+                               (identity, day))
+            initial = {row['game_id']: row for row in collector.targets(db, at)}
+            self.assertEqual(set(initial), {before['game_id'], first['game_id']})
+            self.assertFalse(initial[before['game_id']]['native_capture'])
+            self.assertTrue(initial[first['game_id']]['legacy_capture'])
+            self.assertTrue(initial[first['game_id']]['native_capture'])
+            db.execute('INSERT INTO public.paper_campaign_retirement (campaign_id,cutoff_at,recorded_at) '
+                       'VALUES (%s,%s,%s)', (hashed(old), at, at))
+            for at, expected in ((at, first), (last_at, last)):
+                target, = collector.targets(db, at)
+                self.assertEqual(target['game_id'], expected['game_id'])
+                self.assertTrue(target['all_sports'])
+                self.assertFalse(target['legacy_capture'])
+                self.assertTrue(target['native_capture'])
+                self.assertFalse(target['observed'])
+            self.assertEqual(collector.targets(db, outside), [])
+
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class ExperimentDepthRecoverySQL(LatestBoardFixture):
@@ -269,7 +312,7 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
         self.stage_path = Path(directory.name) / 'depth.sqlite3'
         with self.connect() as db:
             db.execute('TRUNCATE ev_experiment_record,ev_experiment_game,ev_experiment_task,'
-                       'ev_experiment_accounting,paper_campaign CASCADE')
+                       'ev_experiment_accounting,paper_campaign,research_workspace_run,paper_result_input CASCADE')
             db.execute('INSERT INTO ev_experiment_accounting(singleton) VALUES(true)')
 
     def fixture_game(self, db, *, seconds_ago=2, event_id='fixture-restart-game', with_replay=False):
@@ -449,10 +492,14 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             self.assertEqual(ticket['depth']['market_id'], selected['market_id'])
 
     async def test_official_shadow_replays_from_the_original_receipt_and_saved_checkpoint(self):
+        from fractions import Fraction
+
         from app.collection.native_trading_identity import native_event, record, expected
         from app.comparison.scanner_kalshi import resolve
-        from app.research import paper_campaigns, paper_depth, records, workspace
+        from app.research import paper_campaigns, paper_depth, paper_results, records, workspace
+        from app.storage import paper_result_queue as queue
         from app.storage.acquisition_snapshot import observe_checkpoint_commit
+        from tests.test_paper_campaigns import native_fixed_config
         from tests.test_scanner_kalshi import AT as kalshi_at, inputs
 
         with self.connect() as db:
@@ -463,11 +510,19 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             official_event = native_event('novig', book['event_id'], 'NCAAB', event['starts_at'],
                 dict(home=event['home'], away=event['away']), dict(home='Home', away='Away'), proof={})
             official_record = record('novig', official_event, book['market_id'], book['outcome_id'],
-                'buy', 'spread', 'home', '10.5', settlement=book['contract']['settlement'])
+                'buy', 'spread', 'home', '10.5', settlement=book['contract']['settlement'], main=True)
             cid = expected(official_record)['contract_id']
+            valid_until = depth.clock(task['target_at'] + timedelta(seconds=1))
+            prices = [dict(venue='betmgm', side=side, price_american=price,
+                           source_at=depth.clock(known-timedelta(seconds=1)), received_at=depth.clock(known))
+                      for side, price in (('home', '-150'), ('away', '+150'))]
+            reference = dict(probability='3/5', fair_odds='-150', fair_decimal_odds='5/3',
+                book='betmgm', event_id=event['source_event_id'], selected_outcome='home',
+                market=dict(family='spread', period='full_game', line='10.5'), prices=prices)
             candidate = dict(record=official_record, book=book,
-                game_link=dict(status='matched', sgo_start=event['starts_at'], canonical_game_id='canonical:fixture'),
-                reference=dict(probability='3/5', prices=[dict(source_at=depth.clock(known), received_at=depth.clock(known))]),
+                game_link=dict(status='matched', sgo_event_id=event['source_event_id'],
+                               sgo_start=event['starts_at'], canonical_game_id='canonical:fixture'),
+                reference=reference, reference_valid_until=valid_until,
                 reference_reason=None, catalog_committed_at=None, book_committed_at=None)
             policies = {
                 'kalshi': dict(price_bands=[['.01', '.99', '.01']],
@@ -485,11 +540,11 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
                 exchange = native_event(venue, venue+'-event', 'NCAAB', event['starts_at'],
                     dict(home=event['home'], away=event['away']), dict(home='Home', away='Away'), proof=evidence)
                 quote = record(venue, exchange, venue+'-market', 'home-outcome', 'buy',
-                    'spread', 'home', '10.5', settlement=book['contract']['settlement'])
+                    'spread', 'home', '10.5', settlement=book['contract']['settlement'], main=True)
                 exact = expected(quote)
                 exchange_book = dict(venue=venue, event_id=exchange['id'], market_id=venue+'-market',
                     outcome_id='home-outcome', opposite_outcome_id='away-outcome', native_side='buy',
-                    valid_until=depth.clock(task['target_at']+timedelta(seconds=1)),
+                    valid_until=valid_until,
                     received_at=depth.clock(known), source_at=depth.clock(known), receipts=[evidence],
                     contract=dict(exact, phase='pregame', settlement=book['contract']['settlement']), reason=None,
                     levels=[dict(price='.4', quantity='100')], payout_usd='1', complete=True,
@@ -571,6 +626,12 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             unverified_shadow = workspace.official_shadow_export(db, unverified_run, game_id)
             self.assertEqual(unverified_shadow['decision']['sgo_checkpoint']['status'], 'checkpoint_commit_unverified')
             self.assertFalse(any(item['qualified'] for item in unverified_shadow['decision']['candidates']))
+            first_day = paper_campaigns._target_day(task['target_at'])
+            native_config = native_fixed_config(start_date=str(first_day),
+                end_date=str(first_day+timedelta(days=2)), retained_replay_start_at=depth.clock(task['target_at']),
+                prospective_start_at=depth.clock(task['target_at']+timedelta(minutes=15)))
+            with self.assertRaisesRegex(workspace.SelectionError, 'timely committed checkpoint'):
+                paper_campaigns.create(db, native_config)
             identity = dict(checkpoint_id=checkpoint['id'],
                             **{key: task[key] for key in ('game_id', 'schedule_id', 'target_at', 'deadline_at')})
             self.assertTrue(observe_checkpoint_commit(db, pull_id, **identity))
@@ -619,6 +680,109 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             later_run = tick()
             self.assertNotEqual(later_run, run_id)
             self.assertEqual(workspace.official_shadow_export(db, later_run, game_id)['decision'], replay)
+
+            native = paper_campaigns.create(db, native_config)
+            db.execute('UPDATE paper_campaign_day SET next_check_at=%s WHERE campaign_id=%s AND game_date=%s',
+                       (task['target_at'], native['id'], first_day))
+            with (patch.object(paper_campaigns.queue, 'utc', return_value=task['target_at']+timedelta(minutes=10)),
+                  patch.object(paper_campaigns.queue, '_late_capture_due', return_value=False)):
+                native_run = paper_campaigns.tick(db)
+            self.assertIsNotNone(native_run)
+            document = workspace._run(db, native_run)['payload']
+            frozen = document['report']
+            self.assertEqual(frozen['policy']['native_depth_refs'][game_id]['shadow_id'], shadow_bundle['id'])
+            self.assertEqual(frozen['policy']['native_depth_refs'][game_id]['witness_id'], checkpoint['id'])
+            self.assertIsNone(paper_depth.saved_shadows(db, native_run))
+            ticket, = frozen['portfolios']['best_venue']['tickets']
+            self.assertEqual(ticket['depth']['contract_id'], cid)
+            self.assertEqual(ticket['venue'], 'novig')
+            self.assertEqual(ticket['posted_odds'], '+300')
+            self.assertEqual(ticket['portfolio_selection']['line_role'], 'main')
+            ticket_detail = workspace.ticket_detail(db, native_run, ticket['id'])
+            self.assertEqual(ticket_detail['evidence']['depth']['native_contract_id'], cid)
+            self.assertEqual(ticket_detail['evidence']['depth']['native_receipt_id'], shadow_bundle['id'])
+            self.assertEqual(ticket_detail['evidence']['original_offer']['record']['quote']['source'],
+                             official_record['quote']['source'])
+            self.assertEqual(ticket_detail['evidence']['sized_calculation']['reference']['prices'], prices)
+            exported_game, = [g for g in workspace.offer_export(db, native_run)['games'] if g['game_id'] == game_id]
+            self.assertEqual(exported_game['native_depth_receipt_id'], shadow_bundle['id'])
+            exported_offer, = [offer for offer in exported_game['offers'] if offer['selected_tickets']]
+            self.assertEqual(exported_offer['selected_tickets'], {'best_venue': ticket['id']})
+            self.assertEqual(exported_offer['native_contract_id'], cid)
+            self.assertEqual(exported_offer['offer_index'], document['witnesses'][ticket['id']]['offer_index'])
+            native_export = paper_campaigns.trades(db, native['id'], export=True)
+            self.assertEqual(native_export['official_shadow_exports'], {
+                native_run: {game_id: workspace.official_shadow_url(native_run, game_id)}})
+            self.assertNotIn('depth_analysis', native_export)
+            self.assertEqual(len(paper_campaigns.view(db, native['id'])['days']), 3)
+
+            final_at = task['target_at'] + timedelta(hours=3)
+            final = dict(event, event_id=event['source_event_id'], source='sportsgameodds', final=True,
+                result='completed', home_score=82, away_score=76, received_at=depth.clock(final_at),
+                knowledge_at=depth.clock(final_at), receipt_sha256=hashed('official-shadow-fixture-final'))
+            self.assertEqual(experiment.observe_outcomes(db, [final], at=final_at)['matched'], 1)
+            with (patch.object(queue, 'utc', return_value=final_at),
+                  patch.object(queue, '_late_capture_due', return_value=False)):
+                self.assertEqual(queue.dispatch(db), 1)
+                pending = db.execute('''SELECT count(*) n FROM public.paper_result_job
+                    WHERE generation>processed_generation''').fetchone()['n']
+                for _ in range(pending):
+                    self.assertIsNotNone(queue.process_one(db))
+            graded_native = queue.read(db, native_run)['report']
+            self.assertEqual(graded_native['grading_rule'], paper_results.NATIVE_VERSION)
+            graded_ticket, = graded_native['portfolios']['best_venue']['tickets']
+            self.assertEqual(graded_ticket['grade']['state'], 'win')
+            self.assertEqual(Fraction(graded_ticket['pnl_exact_usd']),
+                             Fraction(ticket['depth']['modeled_win_profit_usd']))
+            graded_legacy = queue.read(db, run_id)['report']
+            self.assertEqual(graded_legacy['grading_rule'], paper_results.VERSION)
+            self.assertEqual(graded_legacy['portfolios']['best_venue']['tickets'], [])
+            self.assertEqual(workspace.run_detail(db, run_id, export=True), export)
+            job_state = '''SELECT generation,processed_generation,applied_rule
+                FROM public.paper_result_job WHERE run_id=%s'''
+            settled = db.execute(job_state, (native_run,)).fetchone()
+            self.assertEqual(settled['generation'], settled['processed_generation'])
+            self.assertEqual(settled['applied_rule'], paper_results.NATIVE_VERSION)
+            queue.repair(db)
+            self.assertEqual(db.execute(job_state, (native_run,)).fetchone(), settled)
+            self.assertFalse(queue.read(db, native_run, status_only=True)['pending'])
+
+    async def test_official_only_campaign_stages_without_legacy_novig_binding(self):
+        with self.connect() as db:
+            task, event = self.fixture_game(db)
+        task = dict(task, event=event, source_event_id=event['source_event_id'],
+                    all_sports=True, legacy_capture=False)
+        known = task['target_at']-timedelta(seconds=1)
+        release = asyncio.Event()
+
+        class CaptureProbe(collector.ExperimentDepth):
+            def _bindings(self, *_):
+                raise AssertionError('Official-only capture used legacy binding')
+
+            def _still_targeted(self, _):
+                return True
+
+            async def _observe_shadow(self, *_):
+                await release.wait()
+                return dict(candidates={}, source_gaps={'novig': 'source_paused'})
+
+        worker = SimpleNamespace(controls=lambda: {})
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources={'novig'},
+                                  workers={'sportsgameodds': worker})
+        owner = CaptureProbe(service, connector=self.connect, stage_path=self.stage_path, now=lambda: known)
+        owner.dashboard = object()
+        owner.stage.initialize()
+        await owner._capture((None, None), task)
+        original, = owner.stage.entries()
+        decision = owner.stage.load(original)
+        self.assertEqual(decision['observations'], {})
+        self.assertEqual(decision['reason'], 'official_campaign_shadow_only')
+        release.set()
+        await asyncio.gather(*owner.shadow_jobs)
+        entry, = owner.shadow_stage.entries()
+        shadow = owner.shadow_stage.load(entry)
+        self.assertEqual(shadow['origin_id'], original['receipt_id'])
+        self.assertEqual(shadow['official_shadow']['source_gaps'], {'novig': 'source_paused'})
 
     async def test_slow_shadow_cannot_spend_the_original_completion_clock(self):
         with self.connect() as db:
@@ -719,6 +883,71 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             self.assertEqual(status['origin_id'], original_id)
             self.assertEqual(status['checkpoint_id'], checkpoint['id'])
             self.assertEqual(status['official_shadow']['source_gaps'], {'scope': reason})
+
+    async def test_native_shadow_packs_losslessly_and_charges_retained_storage(self):
+        from app.collection.native_trading_identity import native_event, record, expected
+        from app.research import records
+        from app.storage import payload_codec
+
+        with self.connect() as db:
+            def receipt(event_id, *, packed=False):
+                task, event = self.fixture_game(db, event_id=event_id)
+                known = task['target_at']-timedelta(seconds=1)
+                claim, = experiment.due(db, late_only=True)
+                checkpoint = self.write_checkpoint(db, claim, experiment.utc())
+                original = depth.save(db, task, known_at=known, observations={})
+                evidence = dict(candidates={}, source_gaps={'fixture': 'x' * (64 * 1024)})
+                if packed:
+                    source_quote = replay_offer(task)['record']
+                    book = wide_novig_book(known, task)[depth.offer_key(source_quote)]
+                    venue_event = native_event('novig', book['event_id'], 'NCAAB', event['starts_at'],
+                        dict(home='home', away='away'), dict(home='Home', away='Away'), proof={})
+                    quote = record('novig', venue_event, book['market_id'], book['outcome_id'], 'buy',
+                        'spread', 'home', '10.5', settlement=book['contract']['settlement'], main=True)
+                    prices = [dict(source_at=depth.clock(known), received_at=depth.clock(known)) for _ in range(2)]
+                    reference = dict(probability='3/5', fair_odds='-150', fair_decimal_odds='5/3', prices=prices,
+                        event_id=event_id, selected_outcome='home', market=dict(family='spread', period='full_game',
+                        line='21/2'))
+                    evidence['candidates'][expected(quote)['contract_id']] = dict(record=quote, book=book,
+                        game_link=dict(status='matched', sgo_event_id=event_id, canonical_game_id='canonical:fixture',
+                                       sgo_start=event['starts_at']), catalog_snapshot_id=None, reference=reference,
+                        reference_reason=None, reference_valid_until=book['valid_until'], catalog_committed_at=None,
+                        book_committed_at=None)
+                payload = depth.normalize_shadow(task, origin_id=original['id'], known_at=known,
+                                                 evidence=evidence, packed=packed)
+                return payload, checkpoint, task
+
+            legacy, _, _ = receipt('fixture-legacy-shadow')
+            saved_legacy = depth.publish_shadow(db, legacy)
+            native, checkpoint, task = receipt('fixture-packed-shadow', packed=True)
+            cap = len(encoded(legacy))-1
+            plain_native = {key: value for key, value in native.items() if key != 'storage_policy'}
+            owner = collector.ExperimentDepth(SimpleNamespace(), connector=self.connect, stage_path=self.stage_path)
+            owner.shadow_stage.initialize()
+            owner.shadow_stage.put(native, task['deadline_at'], experiment.utc())
+            entry, = owner.shadow_stage.entries()
+            with patch.object(records, 'OBSERVATION_BYTE_CAP', cap):
+                with self.assertRaisesRegex(ValueError, 'experiment_depth_shadow_capacity'):
+                    depth.publish_shadow(db, plain_native)
+                reason, identity = owner._publish_shadow_staged(entry)
+
+            self.assertEqual(reason, 'published')
+            saved = depth.read_shadow_ids(db, [identity])[identity]
+            projected = {key: value for key, value in saved.items() if key not in ('id','checkpoint_id','recorded_at')}
+            self.assertEqual(saved['source_bundle_sha256'], hashed(native))
+            self.assertEqual(saved['id'], hashed(projected))
+            self.assertEqual(saved['checkpoint_id'], checkpoint['id'])
+            self.assertEqual(saved['official_shadow']['candidates'], native['official_shadow']['candidates'])
+            self.assertEqual(saved['http_receipts'], native['http_receipts'])
+            self.assertEqual(saved['identity_receipts'], native['identity_receipts'])
+            stored = db.execute('SELECT payload,payload_bytes FROM ev_experiment_depth_shadow WHERE id=%s',
+                                (saved['id'],)).fetchone()
+            self.assertEqual(set(stored['payload']), {'packed_official_depth'})
+            self.assertLess(stored['payload_bytes'], len(encoded(native)))
+            packed = stored['payload']['packed_official_depth']
+            self.assertEqual(payload_codec.decode(packed).encode(), encoded(projected))
+            self.assertEqual(depth.read_shadow_ids(db, [saved['id'], saved_legacy['id']]),
+                             {saved['id']: saved, saved_legacy['id']: saved_legacy})
 
     async def test_invalid_and_oversized_shadow_leave_the_original_receipt_untouched(self):
         cases = {

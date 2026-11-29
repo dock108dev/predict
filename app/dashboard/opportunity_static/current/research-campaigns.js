@@ -11,6 +11,7 @@ export const gameScopes={'mens-d1':'Men’s NCAA Division I vs. Division I','all
 const mainSpreadsTotals='main_spreads_totals';
 const depthPolicy='public-book-win25-1';
 const allSportsDepthPolicy='public-book-win25-2';
+const nativeDepthPolicy='official-native-book-win25-1';
 const cutoffFormatter=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'short',
   day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
 export const decisionCutoff=value=>cutoffFormatter.format(new Date(value));
@@ -19,6 +20,10 @@ export const validCutoff=value=>/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,6})
 export const mainFirstRule={
   id:'main_first_one_per_game',title:'One bet per game, main lines first',
   description:'Rank qualifying main lines by fair win probability, then net EV. If none qualify, consider eligible alternate lines closest to a recorded main line.',
+};
+const sideAndTotalRule={
+  id:'main_first_side_and_total',title:'One side and one total per game',
+  description:'Choose one moneyline or spread and one total. Rank main lines first within each group, then by net EV after fees.',
 };
 const defaultOddsEdges=['200','300','500','1000'];
 const oddsEdgeList=edges=>edges.map(edge=>'+'+edge).join(', ');
@@ -140,7 +145,9 @@ export function ruleSummary(config) {
   const kelly=config.kelly_multiplier!=null
     ? `${percent(config.kelly_multiplier)}% of full Kelly on a ${usd(config.reference_bankroll_usd)} reference bankroll` : null;
   const mainFirst=config.portfolio_rule===mainFirstRule.id;
-  const marketRules=config.market_scope===mainSpreadsTotals
+  const native=config.depth_policy===nativeDepthPolicy;
+  const marketRules=native ? {'Eligible markets':'Full-game moneylines, spreads and totals at −300 to +300, inclusive'}
+    : config.market_scope===mainSpreadsTotals
     ? {'Eligible markets':config.alternate_odds_below
       ? `Full-game main spreads and totals plus alternates priced below +${config.alternate_odds_below}`
       : 'Full-game main spreads and totals only'} : {};
@@ -164,11 +171,13 @@ export function ruleSummary(config) {
     'Minimum stake':config.minimum_stake_usd == null ? 'No minimum' : `${exactMoney(config.minimum_stake_usd)} per trade after sizing`,
     'EV buckets':config.bucket_edges.map((minimum,i,edges)=>band({minimum,maximum:edges[i+1]})).join(', '),
     'Posted odds bucket boundaries':oddsEdgeList(config.odds_bucket_edges || defaultOddsEdges),
-    'Bet selection':mainFirst ? `${mainFirstRule.title}. ${mainFirstRule.description}` : 'All qualifying bets in the selected portfolio',
+    'Bet selection':native ? `${sideAndTotalRule.title}. ${sideAndTotalRule.description}`
+      : mainFirst ? `${mainFirstRule.title}. ${mainFirstRule.description}` : 'All qualifying bets in the selected portfolio',
     Portfolios:(config.portfolios || allPortfolios).map(portfolio=>titles[portfolio]).join(' and '),
     ...evidenceRules,
     ...(config.depth_policy ? {
-      'Paper execution':'Full Win $25 position at the frozen odds or better, using decision-time public book size.',
+      'Paper execution':native ? 'Full Win $25 from the venue’s original T−10 order book and a committed sportsbook reference.'
+        : 'Full Win $25 position at the frozen odds or better, using decision-time public book size.',
       'Fee assumption':'Apply the versioned public venue fee schedule to modeled fills.',
     } : {}),
   };
@@ -251,7 +260,8 @@ export function campaignForm(root,config=null,revision=null,variant='best_venue'
   fields.append(retained);
   field(fields,'sizing_mode','Sizing method',{options:modes});
   const execution=field(fields,'depth_policy','Paper execution',{required:false,
-    options:{'':'Quoted price only',[allSportsDepthPolicy]:'Win $25 using public book size (all sports)',
+    options:{'':'Quoted price only',[nativeDepthPolicy]:'Win $25 using official venue order books',
+      [allSportsDepthPolicy]:'Win $25 using public book size (all sports)',
       [depthPolicy]:'Win $25 using public book size (NCAAB pilot)'}});
   const prospective=field(fields,'prospective_start_at','First eligible T−10 decision cutoff',{required:false,maxLength:36});
   prospective.placeholder='YYYY-MM-DDTHH:MM:SS-05:00';
@@ -294,7 +304,7 @@ export function campaignForm(root,config=null,revision=null,variant='best_venue'
   const portfolios=node('fieldset',undefined,'campaign-portfolios'), picks=[];
   portfolios.append(node('legend','Portfolios'));
   const selectionRule=field(portfolios,'portfolio_rule','Bet selection',{
-    options:{'':'All qualifying bets',[mainFirstRule.id]:mainFirstRule.title},required:false,
+    options:{'':'All qualifying bets',[mainFirstRule.id]:mainFirstRule.title,[sideAndTotalRule.id]:sideAndTotalRule.title},required:false,
   });
   const portfolioHelp=node('p');
   portfolioHelp.id='campaign-portfolio-help';
@@ -333,13 +343,14 @@ export function campaignForm(root,config=null,revision=null,variant='best_venue'
   updateFields();
   let unrestricted=picks.map(input=>input.checked);
   selectionRule.onchange=()=>{
-    const limit=selectionRule.value===mainFirstRule.id;
+    const native=selectionRule.value===sideAndTotalRule.id;
+    const limit=native||selectionRule.value===mainFirstRule.id;
     if (limit && !picks[0].disabled) unrestricted=picks.map(input=>input.checked);
     picks.forEach((input,i)=>{
       input.disabled=limit;
       input.checked=limit ? input.value==='best_venue' : unrestricted[i];
     });
-    portfolioHelp.textContent=limit
+    portfolioHelp.textContent=native ? sideAndTotalRule.description : limit
       ? `This rule saves at most one trade per game, across all markets and venues. ${mainFirstRule.description}`
       : 'Best venue keeps one qualifying venue per exact bet. Different lines stay separate.';
   };
@@ -347,7 +358,7 @@ export function campaignForm(root,config=null,revision=null,variant='best_venue'
   const scopeLabel=inputs.scope.querySelector('option[value="all-sports"]');
   function updateExecutionScope() {
     scopeLabel.textContent=execution.value===depthPolicy ? 'NCAAB public book pilot' : gameScopes['all-sports'];
-    const allSportsDepth=execution.value===allSportsDepthPolicy;
+    const allSportsDepth=[allSportsDepthPolicy,nativeDepthPolicy].includes(execution.value);
     prospective.parentElement.hidden=replayStart.parentElement.hidden=!allSportsDepth;
     prospective.required=allSportsDepth;
   }
@@ -356,9 +367,10 @@ export function campaignForm(root,config=null,revision=null,variant='best_venue'
     updateExecutionScope();
     if (!execution.value) return;
     inputs.scope.value='all-sports';
-    marketScope.value=mainSpreadsTotals;
-    if (execution.value===allSportsDepthPolicy) {
-      alternateOdds.value='400';
+    const native=execution.value===nativeDepthPolicy;
+    marketScope.value=native ? '' : mainSpreadsTotals;
+    if (native||execution.value===allSportsDepthPolicy) {
+      alternateOdds.value=native ? '' : '400';
       minimumStake.value='';
       if (number(inputs.minimum_ev.value)!==4) {
         inputs.minimum_ev.value='4';
@@ -370,7 +382,7 @@ export function campaignForm(root,config=null,revision=null,variant='best_venue'
     inputs.target_profit_usd.value='25';
     inputs.kelly_comparison.checked=false;
     updateFields();
-    selectionRule.value=mainFirstRule.id;
+    selectionRule.value=native ? sideAndTotalRule.id : mainFirstRule.id;
     selectionRule.onchange();
   };
   const review=node('section',undefined,'campaign-review'), feedback=node('p');
@@ -428,19 +440,24 @@ export function campaignForm(root,config=null,revision=null,variant='best_venue'
     body.portfolios=picks.filter(input=>input.checked).map(input=>input.value);
     if(!body.portfolios.length)throw Error('Choose at least one portfolio.');
     if(!body.depth_policy)delete body.depth_policy;
-    if(body.depth_policy&&(body.scope!=='all-sports'||body.market_scope!==mainSpreadsTotals||
-       body.sizing_mode!=='fixed_profit'||number(body.target_profit_usd)!==25||body.kelly_comparison||
-       body.portfolio_rule!==mainFirstRule.id)) {
+    const native=body.depth_policy===nativeDepthPolicy;
+    const win25=body.scope==='all-sports'&&body.sizing_mode==='fixed_profit'&&
+      number(body.target_profit_usd)===25&&!body.kelly_comparison;
+    if(native&&(!win25||body.market_scope||body.minimum_stake_usd||number(body.minimum_ev)!==0.04||
+       body.portfolio_rule!==sideAndTotalRule.id)) {
+      throw Error('Official venue depth uses Win $25, 4% minimum EV, no minimum stake, and one side plus one total per game.');
+    }
+    if(!native&&body.depth_policy&&(!win25||body.market_scope!==mainSpreadsTotals||body.portfolio_rule!==mainFirstRule.id)) {
       throw Error('Public book depth requires Win $25, Spreads and totals, and one trade per game.');
     }
-    if(body.depth_policy===allSportsDepthPolicy) {
+    if(native||body.depth_policy===allSportsDepthPolicy) {
       if(!validCutoff(body.prospective_start_at))throw Error('Enter the first eligible T−10 cutoff with a time zone.');
       if(body.retained_replay_start_at) {
         if(!validCutoff(body.retained_replay_start_at) || Date.parse(body.retained_replay_start_at)>=Date.parse(body.prospective_start_at)) {
           throw Error('Enter a retained T−10 cutoff with a time zone before scheduled capture starts.');
         }
       } else delete body.retained_replay_start_at;
-      if(body.alternate_odds_below!=='400' || body.minimum_stake_usd!=null || number(body.minimum_ev)!==0.04) {
+      if(!native&&(body.alternate_odds_below!=='400' || body.minimum_stake_usd!=null || number(body.minimum_ev)!==0.04)) {
         throw Error('All-sports depth uses 4% minimum EV, no minimum stake, and alternates below +400.');
       }
     } else {

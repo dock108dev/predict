@@ -326,6 +326,34 @@ def test_one_per_game_treats_two_way_moneyline_as_main_across_multiple_games():
     assert all(t["portfolio_selection"]["basis"] == "two_way_moneyline" for t in picks)
 
 
+def test_main_first_side_and_total_picks_the_best_sized_ev_in_each_game_slot():
+    def candidate(identity, family, role, ev, *, venue="novig", game="first"):
+        return dict(id=identity, family=family, venue=venue, game_id=game, ev=ev,
+                    equivalent_bet_id=identity, portfolio_selection=dict(line_role=role))
+
+    tickets = [
+        candidate("main-moneyline", "moneyline", "main", ".08"),
+        candidate("main-spread", "spread", "main", ".10"),
+        candidate("alternate-spread", "spread", "alternate", ".25"),
+        candidate("main-total", "total", "main", ".04"),
+        candidate("alternate-total", "total", "alternate", ".20"),
+        candidate("unknown-total", "total", "unknown", ".50"),
+        candidate("unsupported-main", "draw_no_bet", "main", ".50"),
+        candidate("second-main", "moneyline", "main", ".05", game="second"),
+        candidate("second-alt-total", "total", "alternate", ".12", venue="kalshi", game="second"),
+        candidate("second-other-alt-total", "total", "alternate", ".12", game="second"),
+        candidate("second-lower-alt-total", "total", "alternate", ".09", game="second"),
+        candidate("third-lower-spread", "spread", "alternate", ".06", game="third"),
+        candidate("third-higher-spread", "spread", "alternate", ".10", game="third"),
+    ]
+    rule = paper.MAIN_FIRST_SIDE_AND_TOTAL
+    picked = paper.best_tickets(tickets, rule)
+    assert picked == paper.best_tickets(reversed(tickets), rule)
+    assert [ticket["id"] for ticket in picked] == [
+        "main-spread", "main-total", "second-main", "second-alt-total", "third-higher-spread",
+    ]
+
+
 @pytest.mark.parametrize("odds,expected", [("-110","110"),("+300","33.33"),("+3000","3.33")])
 def test_agreed_kelly_scale_at_4pct(odds,expected):
     tickets,gaps=entries(priced(odds))

@@ -9,6 +9,7 @@ from psycopg.types.json import Jsonb
 from app.collection.mens_d1_jobs import _late_capture_due
 from app.collection.odds_http import BudgetStop
 from app.research import experiment, records
+from app.storage.experiment_depth import NATIVE_CAMPAIGN_POLICY
 from app.storage.mens_d1_coverage import OFFICIAL_CORROBORATION_VERSION
 from app.storage.store import encoded, hashed
 
@@ -27,7 +28,8 @@ MATCH = """((input.game_date BETWEEN job.game_date - 1 AND job.game_date + 1
 
 # Match paper_results.build_report's grading version on the immutable selections.
 # The job league check keeps existing single-league reports off the JSON path.
-EXPECTED_RULE = """CASE WHEN job.league IN ('NHL','all-sports') AND EXISTS (
+EXPECTED_RULE = """CASE WHEN run.payload#>>'{report,policy,depth_policy}'=%s THEN %s
+WHEN job.league IN ('NHL','all-sports') AND EXISTS (
     SELECT 1 FROM jsonb_array_elements(run.payload#>'{report,portfolios,all_venues,tickets}') ticket
     WHERE COALESCE(ticket->>'family',ticket#>>'{identity,family}') IN ('spread','total')
       AND (job.league='NHL' OR ticket->>'game_id' IN (
@@ -82,7 +84,7 @@ def repair(db, rule=None):
             FROM public.research_workspace_run run
             WHERE run.id=job.run_id AND job.generation=job.processed_generation
               AND (job.applied_rule IS DISTINCT FROM ({EXPECTED_RULE}) OR job.current_result_id IS NULL)""",
-            (paper_results.NHL_VERSION, rule or paper_results.VERSION))
+            (NATIVE_CAMPAIGN_POLICY, paper_results.NATIVE_VERSION, paper_results.NHL_VERSION, rule or paper_results.VERSION))
 
 
 def dispatch(db):
@@ -229,7 +231,8 @@ def read(db, run_id, result_id=None, *, status_only=False, include_history=True)
             WHERE input.dispatched_at IS NULL AND {MATCH}) AS input_pending
         FROM public.research_workspace_run run LEFT JOIN public.paper_result_job job ON job.run_id=run.id
         WHERE run.id=%s AND (job.run_id IS NOT NULL OR public.paper_result_is_run(run.payload))""",
-        (paper_results.NHL_VERSION, paper_results.VERSION, run_id)).fetchone()
+        (NATIVE_CAMPAIGN_POLICY, paper_results.NATIVE_VERSION, paper_results.NHL_VERSION,
+         paper_results.VERSION, run_id)).fetchone()
     if job is None:
         return None
     identity = result_id or job["current_result_id"]

@@ -174,6 +174,8 @@ def _compact_report(report):
                         encoded_calculation=payload_codec.encode(encoded(calculation).decode()))
                 else:
                     witnesses[identity] = dict(offer_index=offer_index, sized_calculation=calculation)
+                if 'native_contract_id' in witness:
+                    witnesses[identity]['native_contract_id'] = witness['native_contract_id']
                 if versioned_sizing:
                     witnesses[identity]["reference_age_bucket"] = _age_bucket(paper_evidence.reference_age(calculation))
             if versioned_sizing:
@@ -553,7 +555,8 @@ def run_detail(db, run_id, *, export=False):
                            (row["supersedes"],)).fetchone()["report"]
         result["comparison"] = _run_comparison(prior, report, row["supersedes"])
     if export:
-        result["witnesses"] = {identity:dict(offer_index=witness["offer_index"], sized_calculation=_sized_calculation(witness))
+        result["witnesses"] = {identity:dict({key: witness[key] for key in ('offer_index', 'native_contract_id') if key in witness},
+                                             sized_calculation=_sized_calculation(witness))
                                for identity, witness in row["payload"]["witnesses"].items()}
         if report["policy"].get("depth_policy"):
             from app.storage import experiment_depth
@@ -583,6 +586,12 @@ def official_shadow_export(db, run_id, game_id):
     game = next((entry for entry in report["games"] if entry["game_id"] == game_id), None)
     if game is None:
         raise UnknownSelection("Unknown game in this saved run.")
+    if report['policy'].get('depth_policy') == paper_depth.NATIVE_CAMPAIGN_POLICY:
+        shadow = _native_book_evidence(db, game)
+        value = dict(run_id=run_id, game_id=game_id, checkpoint_id=game['checkpoint_id'],
+                     policy=paper_depth.NATIVE_CAMPAIGN_POLICY, provider_requests=0, orders_submitted=0,
+                     status=game.get('native_depth_status') or game['status'], shadow_receipt=shadow)
+        return dict(value, evidence_sha256=hashed(value))
     if legacy := report.get("official_shadow_replay"):
         decision = next((item for item in legacy["decisions"] if item["game_id"] == game_id), None)
         if decision:
@@ -623,7 +632,7 @@ def offer_export_plan(db, run_id):
             "minimum_stake_usd", "portfolio_rule", "portfolios", "market_scope", "alternate_odds_below",
             "depth_policy", "depth_execution_version", "prospective_start_at", "decision_before"
         ) if key in policy}
-    if policy.get("portfolio_rule") == paper.MAIN_FIRST_ONE_PER_GAME:
+    if policy.get("portfolio_rule") in (paper.MAIN_FIRST_ONE_PER_GAME, paper.MAIN_FIRST_SIDE_AND_TOTAL):
         selected["portfolio_selection"] = {
             (ticket["game_id"], witnesses[ticket["id"]]["offer_index"]): ticket["portfolio_selection"]
             for name in ("all_venues", "best_venue") for ticket in report["portfolios"][name]["tickets"]}
@@ -632,10 +641,27 @@ def offer_export_plan(db, run_id):
 
 def offer_export_game(db, game, minimum, selected, *, sizing=None):
     from .market_census import offer_rows, read_summaries, summarize_coverage
+    from . import paper_depth
 
     entry = {key:game.get(key) for key in ("game_id", "title", "status", "checkpoint_id", "exclusions")}
     if "league" in game:
         entry["league"] = game["league"]
+    if sizing and sizing.get('depth_policy') == paper_depth.NATIVE_CAMPAIGN_POLICY:
+        shadow = _native_book_evidence(db, game)
+        entry.update(native_depth_status=game.get('native_depth_status'),
+                     native_depth_receipt_id=game.get('native_depth_receipt_id'),
+                     source_gaps=game.get('native_source_gaps'))
+        if not shadow:
+            return dict(entry, offers=None)
+        prefix = game['game_id']
+        offers = []
+        for position, (contract_id, value) in enumerate(sorted(shadow['official_shadow']['candidates'].items())):
+            key = prefix, position
+            offers.append(dict(native_contract_id=contract_id, offer_index=position, **value,
+                               selected_tickets={name: selected[name][key] for name in sizing['portfolios']
+                                                 if key in selected[name]},
+                               portfolio_selection=selected['portfolio_selection'].get(key)))
+        return dict(entry, decision_at=shadow['target_at'], offers=offers)
     if "depth_comparison" in game:
         entry.update(depth_comparison=game["depth_comparison"], depth_receipt_id=game["depth_receipt_id"])
     if game["status"] not in ("captured", "reconstructed"):
@@ -687,6 +713,14 @@ def _game(report, game_id):
     raise UnknownSelection("Unknown game in this saved run.")
 
 
+def _native_book_evidence(db, game):
+    from app.storage import experiment_depth
+
+    if identity := game.get('native_depth_receipt_id'):
+        return experiment_depth.read_shadow_ids(db, [identity])[identity]
+    return None
+
+
 def _source_links(run_id, game_id):
     url = f"/api/research/workspace/runs/{run_id}/evidence/{game_id}"
     return dict(inspect=url, export=url + "?export=1", raw=url + "?raw=1")
@@ -708,9 +742,17 @@ def ticket_detail(db, run_id, ticket_id):
     index = experiment._closure(db, [key for key in (checkpoint_id, outcome_id) if key])
     checkpoint = experiment._value(index[checkpoint_id], index)
     outcome = dict(experiment._value(index[outcome_id], index), id=outcome_id) if outcome_id else None
-    original_offer = checkpoint["snapshot"]["offers"][witness["offer_index"]]
     calculated = _sized_calculation(witness)
     links = _source_links(run_id, game["game_id"])
+    if native_id := witness.get('native_contract_id'):
+        from . import paper_native
+
+        native = _native_book_evidence(db, game)
+        candidate = native['official_shadow']['candidates'][native_id]
+        original_offer = paper_native.original_offer(candidate)
+        links['official_depth'] = official_shadow_url(run_id, game['game_id'])
+    else:
+        original_offer = checkpoint["snapshot"]["offers"][witness["offer_index"]]
     persisted_at = index[checkpoint_id]["recorded_at"].isoformat()
     trade = paper_evidence.inspect(ticket, checkpoint, original_offer, calculated, report["policy"])
     trade["clocks"]["persisted_at"] = persisted_at
@@ -721,6 +763,8 @@ def ticket_detail(db, run_id, ticket_id):
         sporting_result=outcome, original_offer=original_offer, sized_calculation=calculated, links=links)
     if "depth" in ticket:
         evidence["depth"] = dict(ticket["depth"], bundle_id=game["depth_receipt_id"])
+        if native_id:
+            evidence['depth'].update(native_contract_id=native_id, native_receipt_id=game['native_depth_receipt_id'])
     return dict(run=_run_summary(row), ticket=dict(ticket, witness=dict(original_offer=original_offer,
         sized_calculation=calculated)), evidence=evidence, provider_requests=0, orders_submitted=0)
 
@@ -742,6 +786,8 @@ def game_evidence(db, run_id, game_id, *, export=False):
     receipt = lookup(snapshot.get("receipt_sha256"))
     outcome = experiment._value(index[game["outcome_id"]], index) if game["outcome_id"] else None
     links = _source_links(run_id, game_id)
+    if game.get('native_depth_receipt_id'):
+        links['official_depth'] = official_shadow_url(run_id, game_id)
     result = dict(run=_run_summary(row), game=game, links=links,
         checkpoint=metadata,
         receipt_sha256=snapshot.get("receipt_sha256"), original_response=receipt,

@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.research import paper, paper_campaigns as campaigns, paper_evidence, paper_results, workspace
+from app.research import paper, paper_campaigns as campaigns, paper_depth, paper_evidence, paper_results, workspace
 from tests.test_paper_experiments import AT, linear, priced
 from tests.test_ev_movement import checkpoint
 
@@ -18,6 +18,38 @@ def config():
 def fixed_config(**overrides):
     return dict(dict(config(), scope='mens-d1', portfolios=['best_venue', 'all_venues'],
                      sizing_mode='fixed_profit', target_profit_usd='10', kelly_comparison=True), **overrides)
+
+
+def native_fixed_config(**overrides):
+    return dict(dict(name='Win $25 official depth', start_date='2026-11-29', end_date='2026-12-31',
+                     minimum_ev='.04', bucket_edges=['.04', '.08'], scope=campaigns.ALL_SPORTS,
+                     portfolios=['best_venue'], sizing_mode='fixed_profit', target_profit_usd='25',
+                     kelly_comparison=False, portfolio_rule=paper.MAIN_FIRST_SIDE_AND_TOTAL,
+                     depth_policy=paper_depth.NATIVE_CAMPAIGN_POLICY,
+                     prospective_start_at='2026-11-29T13:50:00-05:00'), **overrides)
+
+
+def test_official_depth_requires_the_new_paper_policy_and_exact_date_bounds():
+    retained = '2026-11-29T11:50:00-05:00'
+    body = native_fixed_config(retained_replay_start_at=retained)
+    saved = campaigns.configuration(body)
+    assert saved['depth_policy'] == paper_depth.NATIVE_CAMPAIGN_POLICY
+    assert saved['portfolio_rule'] == paper.MAIN_FIRST_SIDE_AND_TOTAL
+    assert saved['execution'] == 'paper_only'
+    assert saved['retained_replay_start_at'] == '2026-11-29T16:50:00+00:00'
+    assert saved['end_date'] == '2026-12-31'
+    for invalid in (
+        dict(portfolio_rule=paper.MAIN_FIRST_ONE_PER_GAME),
+        dict(portfolios=['all_venues']),
+        dict(target_profit_usd='10'),
+        dict(minimum_ev='.05'),
+        dict(minimum_stake_usd='10'),
+        dict(market_scope=paper.MAIN_SPREADS_TOTALS, alternate_odds_below='400'),
+        dict(retained_replay_start_at=body['prospective_start_at']),
+        dict(prospective_start_at=None),
+    ):
+        with pytest.raises(workspace.SelectionError):
+            campaigns.configuration(dict(body, **invalid))
 
 
 def ticket(identity,ev,*,screen=None,bet=None,venue='kalshi',state='loss'):

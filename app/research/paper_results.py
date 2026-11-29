@@ -8,6 +8,8 @@ import json
 
 from app.collection import original_receipts
 from app.collection.sgo_nhl_scoring import BASIS as NHL_SCORE_BASIS, nhl_scoring
+from app.comparison import execution_contract
+from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSION
 from app.storage import mens_d1_coverage as d1
 from app.storage.mens_d1_occurrences import occurrence_ledger
 from app.storage.store import hashed, stamp
@@ -15,6 +17,7 @@ from . import experiment, paper, paper_depth, records, workspace
 
 VERSION = "paper-sporting-grades-1"
 NHL_VERSION = "paper-sporting-grades-nhl-2"
+NATIVE_VERSION = "paper-sporting-grades-native-1"
 SCHEMA = "predict-paper-results-1"
 VARIANTS = ("best_venue", "all_venues")
 RESOLVED = frozenset(("win", "loss", "push", "void"))
@@ -250,6 +253,9 @@ def _game_context(game, source, known, current, occurrence, evidence):
                 result=_game_result(roles, names, evidence, unavailable))
     if "selection_audit" in game:
         result["selection_audit"] = game["selection_audit"]
+    for key in ('native_depth_status', 'native_source_gaps'):
+        if key in game:
+            result[key] = game[key]
     if "league" in game:
         result["league"] = game["league"]
     return result
@@ -351,6 +357,8 @@ def _grading_rule(ticket, calculation, known):
     league = known["league"]
     if league not in SPORT_SCORING:
         return "unsupported_sport_scoring", "No verified full-game scoring basis is available for this sport."
+    if ticket.get("native_game_link"):
+        return _native_grading_rule(ticket, calculation, known)
     if league == "NHL" and family in NHL_LINE_FAMILIES:
         venue = ticket["venue"]
         depth = ticket.get("depth") or {}
@@ -388,6 +396,41 @@ def _grading_rule(ticket, calculation, known):
             or not _clock_match(calculation.get("kickoff"), known["starts_at"])
             or (side in ("home", "away") and selection.get("participant") != known[side]) or not same_line):
         return "frozen_contract_binding_unverified", "Frozen occurrence, participant, side or exact line could not be verified."
+    return None, None
+
+
+def _native_grading_rule(ticket, calculation, known):
+    identity, link, depth = (ticket[key] for key in ('identity', 'native_game_link', 'depth'))
+    family, side, line = (identity[key] for key in ('family', 'outcome', 'line'))
+    venue, league = ticket['venue'], known['league']
+    source = calculation.get('source') or {}
+    if (depth.get('version') != NATIVE_FIXED_PROFIT_VERSION or depth.get('eligible') is not True
+            or (calculation.get('sizing') or {}).get('execution_rule') != NATIVE_FIXED_PROFIT_VERSION):
+        return 'unsupported_scoring_terms', 'The original native book did not verify this full-game execution model.'
+    try:
+        equality = execution_contract.completed_game_equality(dict(
+            league=league, family=family, signed_line=line, settlement=depth['settlement']))
+        if equality not in execution_contract.NO_EQUALITY:
+            raise ValueError('settlement_equality_unverified')
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        return 'unsupported_scoring_terms', 'The native contract does not verify binary scoring from the official final.'
+    try:
+        calc_line = calculation['selection'].get('signed_line')
+        source_line = source.get('native_line')
+        same_line = calc_line is source_line is None if line is None else (
+            Fraction(line) == Fraction(calc_line) == Fraction(source_line))
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        same_line = False
+    if (link.get('status') != 'matched' or not link.get('canonical_game_id')
+            or link.get('sgo_event_id') != known['source_event_id']
+            or not _clock_match(link.get('sgo_start'), known['starts_at'])
+            or not _clock_match(calculation.get('kickoff'), known['starts_at'])
+            or identity['event'] != ticket['game_id'] or calculation.get('game_key') != ticket['game_id']
+            or (identity.get('provider'), identity.get('venue'), source.get('provider'), calculation.get('venue'))
+               != (venue, venue, venue, venue)
+            or (calculation.get('league'), calculation.get('family'), calculation.get('period'), calculation.get('side'))
+               != (league, family, identity['period'], side) or not same_line):
+        return 'frozen_contract_binding_unverified', 'The native market could not be bound to the frozen game, side and line.'
     return None, None
 
 
@@ -459,8 +502,8 @@ def _ticket(run_id, ticket, witness, game, known):
     acquisition = calculation.get("acquisition") or {}
     quote_hashes = sorted({item["receipt_sha256"] for item in acquisition.get("required_inputs", ())
                            if item.get("receipt_sha256")})
-    version = (NHL_VERSION if known.get("league") == "NHL" and
-               ticket["identity"]["family"] in NHL_LINE_FAMILIES else VERSION)
+    version = (NATIVE_VERSION if ticket.get('native_game_link') else NHL_VERSION
+               if known.get("league") == "NHL" and ticket["identity"]["family"] in NHL_LINE_FAMILIES else VERSION)
     grade = dict(id=hashed([version, run_id, ticket["id"], game["occurrence_id"], result]),
                  state=state, reason=reason, explanation=explanation, evidence_ids=evidence_ids)
     row = {key: ticket.get(key) for key in ("id", "game_id", "label", "venue", "posted_odds", "probability",
@@ -525,7 +568,7 @@ def build_report(run, contexts):
     document = run["payload"]
     original = document["report"]
     policy = original["policy"]
-    one_per_game = policy.get("portfolio_rule") == paper.MAIN_FIRST_ONE_PER_GAME
+    ranked = policy.get("portfolio_rule") in (paper.MAIN_FIRST_ONE_PER_GAME, paper.MAIN_FIRST_SIDE_AND_TOTAL)
     game_entries = {game["game_id"]: (game, known) for game, known in contexts}
     witnesses = document.get("witnesses") or {}
     graded = {}
@@ -535,7 +578,7 @@ def build_report(run, contexts):
     portfolios = {}
     for name in VARIANTS:
         entries = original["portfolios"][name]["tickets"]
-        if one_per_game and name == "best_venue":
+        if ranked and name == "best_venue":
             # The ranked line may be witnessed at a different venue from the
             # best sized quote. Preserve that reason on the selected grade.
             tickets = [dict(graded[ticket["id"]], portfolio_selection=ticket["portfolio_selection"]) for ticket in entries]
@@ -544,9 +587,9 @@ def build_report(run, contexts):
         portfolios[name] = dict(tickets=tickets, summary=_summary(tickets),
             by_game=_breakdown(tickets, "game_id", game_entries), by_venue=_breakdown(tickets, "venue"),
             by_capture=_breakdown(tickets, "capture_origin", ("frozen", "reconstructed")))
-    if one_per_game:
+    if ranked:
         portfolios["all_venues"]["candidate_pool_only"] = True
-    primary = "best_venue" if one_per_game else "all_venues"
+    primary = "best_venue" if ranked else "all_venues"
     games = [game for game, _ in game_entries.values()]
     coverage = dict((run.get("summary") or {}).get("coverage") or {})
     coverage.update(known_games=len(games),
@@ -556,7 +599,7 @@ def build_report(run, contexts):
         final_games=sum(g["result"]["state"] == "final" for g in games))
     summary = portfolios[primary]["summary"]
     pending_games = any(g["result"]["state"] == "pending" for g in games)
-    if one_per_game:
+    if ranked:
         status = portfolio_status(dict(portfolios=portfolios, games=games), primary)
     elif summary["tickets"] and not summary["unresolved"]:
         status = "graded"
@@ -566,7 +609,8 @@ def build_report(run, contexts):
         status = "collecting" if not summary["tickets"] and coverage.get("pending_games") else "awaiting_results"
     else:
         status = "unresolved" if summary["tickets"] else "no_selected_tickets"
-    rule = NHL_VERSION if _nhl_line_games(original) else VERSION
+    rule = (NATIVE_VERSION if policy.get('depth_policy') == paper_depth.NATIVE_CAMPAIGN_POLICY else
+            NHL_VERSION if _nhl_line_games(original) else VERSION)
     report = dict(schema=SCHEMA, grading_rule=rule, run_id=run["id"], date=original["date"],
                 original_report_revision=run["report_revision"], status=status,
                 evidence_revision=hashed([(g["game_id"], g["occurrence_id"], g["result"]) for g in games]),

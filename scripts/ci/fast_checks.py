@@ -248,6 +248,7 @@ def plan(root, paths, *, broad=False):
         if path in (
             "app/research/paper_campaigns.py",
             "app/research/paper_depth.py",
+            "app/research/paper_native.py",
             "app/research/paper.py",
             "app/collection/experiment_depth.py",
             "app/collection/experiment_depth_stage.py",
@@ -310,6 +311,7 @@ def plan(root, paths, *, broad=False):
             for topic in (
                 "experiment_depth",
                 "paper_depth",
+                "paper_native",
                 "experiment_public_depth",
                 "execution_contract",
                 "liquidity_execution",
@@ -322,6 +324,7 @@ def plan(root, paths, *, broad=False):
                 {
                     "tests/test_experiment_depth_execution.py",
                     "tests/test_liquidity_execution.py",
+                    "tests/test_paper_native.py",
                     "tests/test_dashboard_pmus.py",
                     "tests/test_native_experiment_depth.py",
                     "tests/test_novig_experiment_depth.py",

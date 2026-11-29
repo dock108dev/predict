@@ -63,6 +63,7 @@ def configuration(body):
     if not legacy:
         mode = body.get('sizing_mode')
         scope = body.get('scope')
+        native_depth = body.get('depth_policy') == paper_depth.NATIVE_CAMPAIGN_POLICY
         if mode not in MODES or scope not in (mens_d1.SCOPE, ALL_SPORTS):
             raise workspace.SelectionError('Choose a supported experiment scope and sizing mode.')
         fields |= {'sizing_mode', 'scope', 'portfolios'}
@@ -88,7 +89,10 @@ def configuration(body):
         sizing['sizing_mode'] = mode
         if 'portfolio_rule' in body:
             fields.add('portfolio_rule')
-            if body['portfolio_rule'] != paper.MAIN_FIRST_ONE_PER_GAME or portfolios != ['best_venue']:
+            if native_depth:
+                if body['portfolio_rule'] != paper.MAIN_FIRST_SIDE_AND_TOTAL or portfolios != ['best_venue']:
+                    raise workspace.SelectionError('Choose Best venue for the main-first side and total rule.')
+            elif body['portfolio_rule'] != paper.MAIN_FIRST_ONE_PER_GAME or portfolios != ['best_venue']:
                 raise workspace.SelectionError('Choose Best venue for the one-bet-per-game rule.')
             sizing['portfolio_rule'] = body['portfolio_rule']
         if mode == 'fixed_profit':
@@ -120,21 +124,27 @@ def configuration(body):
         if 'depth_policy' in body:
             fields.add('depth_policy')
             depth_policy = body['depth_policy']
-            if (depth_policy not in (paper_depth.VERSION, paper_depth.ALL_SPORTS_VERSION)
-                    or scope != ALL_SPORTS or mode != 'fixed_profit'
-                    or sizing.get('target_profit_usd') != '25' or sizing.get('kelly_comparison')
+            win25 = (scope == ALL_SPORTS and mode == 'fixed_profit'
+                     and sizing.get('target_profit_usd') == '25' and not sizing.get('kelly_comparison'))
+            if native_depth:
+                if (not win25 or sizing.get('portfolio_rule') != paper.MAIN_FIRST_SIDE_AND_TOTAL
+                        or {'market_scope', 'alternate_odds_below', 'minimum_stake_usd'} & body.keys()):
+                    raise workspace.SelectionError(
+                        'Official native depth requires all sports, Win $25, and one side and one total per game.')
+            elif (not win25 or depth_policy not in (paper_depth.VERSION, paper_depth.ALL_SPORTS_VERSION)
                     or sizing.get('portfolio_rule') != paper.MAIN_FIRST_ONE_PER_GAME
                     or scope_options.get('market_scope') != paper.MAIN_SPREADS_TOTALS):
                 raise workspace.SelectionError(
                     'Public book depth requires Win $25, Spreads and totals, and one trade per game.')
             sizing['depth_policy'] = depth_policy
-            if depth_policy == paper_depth.ALL_SPORTS_VERSION:
+            if depth_policy in (paper_depth.ALL_SPORTS_VERSION, paper_depth.NATIVE_CAMPAIGN_POLICY):
                 fields.add('prospective_start_at')
                 scope_options['prospective_start_at'] = _cutoff(body.get('prospective_start_at')).isoformat()
                 if 'retained_replay_start_at' in body:
                     fields.add('retained_replay_start_at')
                     scope_options['retained_replay_start_at'] = _cutoff(body['retained_replay_start_at']).isoformat()
-                if scope_options.get('alternate_odds_below') != '400' or 'minimum_stake_usd' in sizing:
+                if not native_depth and (scope_options.get('alternate_odds_below') != '400'
+                                         or 'minimum_stake_usd' in sizing):
                     raise workspace.SelectionError('All-sports depth requires alternates below +400 and no minimum stake.')
             else:
                 scope_options['leagues'] = list(paper_depth.LEAGUES)
@@ -152,7 +162,8 @@ def configuration(body):
     if not isinstance(body['name'], str) or not 1 <= len(body['name'].strip()) <= 120:
         raise workspace.SelectionError('Use an experiment name of 1–120 characters.')
     values = workspace.assumptions({k: body[k] for k in workspace.ASSUMPTIONS if k in body})
-    if sizing.get('depth_policy') == paper_depth.ALL_SPORTS_VERSION and F(values['minimum_ev']) != paper.MINIMUM:
+    if (sizing.get('depth_policy') in (paper_depth.ALL_SPORTS_VERSION, paper_depth.NATIVE_CAMPAIGN_POLICY)
+            and F(values['minimum_ev']) != paper.MINIMUM):
         raise workspace.SelectionError('All-sports depth requires a 4% minimum EV.')
     edges = body['bucket_edges']
     if not isinstance(edges, list) or not edges or len(edges) > 12:
@@ -180,8 +191,8 @@ def _initial_check(day, now):
     return max(now, datetime.combine(day, time.min, EASTERN))
 
 
-def _retained_anchor(db, target_at, leagues):
-    return db.execute('''SELECT 1 FROM public.ev_experiment_depth d
+def _retained_anchor(db, target_at, leagues, *, official=False):
+    checkpoint = '''FROM public.ev_experiment_depth d
         JOIN public.ev_experiment_game g ON g.id=d.game_id AND g.schedule_id=d.schedule_id
         JOIN public.ev_experiment_task t ON t.game_id=g.id AND t.schedule_id=g.schedule_id
           AND t.target_at=d.target_at AND t.checkpoint='late'
@@ -189,10 +200,46 @@ def _retained_anchor(db, target_at, leagues):
         WHERE d.target_at=%s AND d.kind='decision' AND d.known_at<=t.target_at
           AND g.event->>'league'=ANY(%s) AND g.early_id IS NOT NULL AND g.state<>'cancelled'
           AND t.state='captured' AND r.kind='checkpoint' AND r.checkpoint='late'
-          AND r.recorded_at BETWEEN t.target_at AND t.deadline_at
-          AND EXISTS (SELECT 1 FROM jsonb_each(d.payload->'observations') ob
-              WHERE ob.value->'complete'='true'::jsonb AND ob.value->>'reason' IS NULL)
-        LIMIT 1''', (stamp(target_at), leagues)).fetchone() is not None
+          AND r.recorded_at BETWEEN t.target_at AND t.deadline_at'''
+    target = stamp(target_at)
+    if not official:
+        return db.execute('SELECT 1 ' + checkpoint + '''
+            AND EXISTS (SELECT 1 FROM jsonb_each(d.payload->'observations') ob
+                WHERE ob.value->'complete'='true'::jsonb AND ob.value->>'reason' IS NULL)
+            LIMIT 1''', (target, leagues)).fetchone() is not None
+
+    from app.storage import experiment_depth
+
+    rows = db.execute('''WITH frozen AS (
+        SELECT d.id original_id,g.id game_id,g.schedule_id,t.target_at,t.deadline_at,
+            r.id checkpoint_id,r.recorded_at checkpoint_recorded_at
+        ''' + checkpoint + ''')
+        SELECT s.id,s.known_at FROM frozen f
+        JOIN public.ev_experiment_depth_shadow s USING (original_id,game_id,schedule_id,target_at,checkpoint_id)
+        JOIN public.ev_experiment_checkpoint_commit w
+          USING (checkpoint_id,game_id,schedule_id,target_at,deadline_at,checkpoint_recorded_at)
+        WHERE s.reason IS NULL AND s.known_at<=f.target_at AND w.commit_observed_at<=f.deadline_at
+        ORDER BY s.id''', (target, leagues))
+    for row in rows:
+        identity, known = row['id'], row['known_at']
+        shadow = experiment_depth.read_shadow_ids(db, [identity])[identity]
+        for candidate in shadow['official_shadow']['candidates'].values():
+            book = candidate['book']
+            levels = book.get('levels')
+            if (book['venue'] not in ('kalshi', 'polymarket_us', 'prophetx')
+                    or candidate.get('reason') is not None or book.get('reason') is not None
+                    or candidate['game_link'].get('status') != 'matched'
+                    or not isinstance(candidate.get('reference'), dict)
+                    or not levels or levels[0].get('price') is None
+                    or not book.get('received_at') or stamp(book['received_at']) > known
+                    or not book.get('valid_until') or stamp(book['valid_until']) <= target):
+                continue
+            if (book.get('receipt_refs')
+                    or any(shadow['identity_receipts'].get(ref, {}).get('source') == 'synchronized_native_book'
+                           for ref in book.get('identity_receipt_refs', ()))
+                    or candidate.get('book_committed_at') and stamp(candidate['book_committed_at']) <= known):
+                return True
+    return False
 
 
 def create(db, body, *, discoverable=True):
@@ -226,9 +273,12 @@ def create(db, body, *, discoverable=True):
         now = db.execute('SELECT clock_timestamp() now').fetchone()['now']
         if config.get('prospective_start_at') and stamp(config['prospective_start_at']) <= now:
             raise workspace.SelectionError('The first eligible T−10 decision cutoff must be in the future.')
-        if (retained := config.get('retained_replay_start_at')) and (
-                stamp(retained) >= now or not _retained_anchor(db, retained, config['leagues'])):
-            raise workspace.SelectionError('Choose a past T−10 cutoff with a timely frozen checkpoint and retained native book.')
+        if retained := config.get('retained_replay_start_at'):
+            official = config.get('depth_policy') == paper_depth.NATIVE_CAMPAIGN_POLICY
+            if stamp(retained) >= now or not _retained_anchor(db, retained, config['leagues'], official=official):
+                reason = ('Choose a past T−10 cutoff with a timely committed checkpoint and usable official depth beyond Novig.'
+                          if official else 'Choose a past T−10 cutoff with a timely frozen checkpoint and retained native book.')
+                raise workspace.SelectionError(reason)
         workspace._admit(db, len(encoded(config)))
         db.execute('INSERT INTO public.paper_campaign VALUES (%s,DEFAULT,%s,%s) ON CONFLICT DO NOTHING',
                    (identity, Jsonb(config), len(encoded(config))))
@@ -278,7 +328,7 @@ def _target_day(at):
     return (stamp(at) + timedelta(seconds=paper.POLICY['target_seconds_before_start'])).astimezone(EASTERN).date()
 
 
-def _definition(parent, job, population, recovery, fingerprint, mode, *, depth_receipts=None):
+def _definition(parent, job, population, recovery, fingerprint, mode, *, depth_receipts=None, native_depth_refs=None):
     config = job['config']
     values = {key: config[key] for key in workspace.ASSUMPTIONS if key in config}
     proposed = workspace._changed_definition(parent, values)
@@ -319,6 +369,9 @@ def _definition(parent, job, population, recovery, fingerprint, mode, *, depth_r
         definition['official_shadow_attachment'] = True
         policy.update(depth_policy=config['depth_policy'], depth_receipts=depth_receipts or {},
                       execution='paper_only; full target within the frozen limit using public displayed capacity')
+        if config['depth_policy'] == paper_depth.NATIVE_CAMPAIGN_POLICY:
+            policy.update(native_depth_refs=native_depth_refs or {},
+                          duplicates='At most one moneyline or spread and one total per game, selected main first and then by net EV.')
         if config['depth_policy'] == paper_depth.ALL_SPORTS_VERSION:
             policy['depth_execution_version'] = paper_depth.FIXED_PROFIT_VERSION
     if mode == 'fixed_profit':
@@ -389,9 +442,11 @@ def tick(db):
             end = cutoff if cutoff and job['game_date'] == _target_day(cutoff - timedelta(microseconds=1)) else None
             job['decision_before'] = end.astimezone(timezone.utc).isoformat() if end else None
             all_sports = job['config']['scope'] == ALL_SPORTS
+            depth_policy = job['config'].get('depth_policy')
+            native_depth = depth_policy == paper_depth.NATIVE_CAMPAIGN_POLICY
             if all_sports:
                 tasks = _daily_tasks(db, day, now, job['config']['leagues'], begin=begin, end=end)
-                d1_population = mens_d1.daily_population(db, day) if tasks else None
+                d1_population = mens_d1.daily_population(db, day) if tasks and not native_depth else None
                 population = None
             else:
                 population = d1_population = mens_d1.daily_population(db, day)
@@ -413,28 +468,32 @@ def tick(db):
                     inputs.append(dict(prospective_start_at=prospective, decision_before=job['decision_before']))
                 if retained:
                     inputs.append(retained)
-                depth_receipts = None
-                if job['config'].get('depth_policy'):
+                depth_receipts, native_depth_refs = None, None
+                if depth_policy:
                     from app.storage import experiment_depth
 
                     depth_receipts = experiment_depth.input_ids(db, (
                         (task['id'], task['schedule_id'], task['target_at']) for task in tasks if task['late_id']))
                     inputs.append(depth_receipts)
-                    try:
-                        with db.transaction():
-                            shadow_refs = paper_depth.shadow_inputs(db, tasks, depth_receipts)
-                    except Exception as exc:
-                        from app.diagnostics import failure
-                        failure(__name__, 'paper_campaign_shadow_lookup_failed', exc)
-                    if shadow_refs:
-                        inputs.append(shadow_refs)
-                    if job['config']['depth_policy'] == paper_depth.ALL_SPORTS_VERSION:
+                    if native_depth:
+                        native_depth_refs = paper_depth.shadow_inputs(db, tasks, depth_receipts)
+                        inputs.append(native_depth_refs)
+                    else:
+                        try:
+                            with db.transaction():
+                                shadow_refs = paper_depth.shadow_inputs(db, tasks, depth_receipts)
+                        except Exception as exc:
+                            from app.diagnostics import failure
+                            failure(__name__, 'paper_campaign_shadow_lookup_failed', exc)
+                        if shadow_refs:
+                            inputs.append(shadow_refs)
+                    if depth_policy == paper_depth.ALL_SPORTS_VERSION:
                         inputs.append(paper_depth.FIXED_PROFIT_VERSION)
                 fingerprint = hashed(inputs)
                 if fingerprint != job['fingerprint'] or not run_id:
                     parent = workspace._definition(db, workspace.PILOT_VERSION)
                     definitions = [_definition(parent, job, population, recovery, fingerprint, mode,
-                                               depth_receipts=depth_receipts)
+                                               depth_receipts=depth_receipts, native_depth_refs=native_depth_refs)
                                    for mode in modes(job['config'])]
                     reports = paper.scoped_reports(db, day, [definition['policy'] for definition in definitions],
                                                   population=deepcopy(population), as_of=now.isoformat(), evidence=True)
@@ -751,6 +810,7 @@ def view(db, identity, variant=None, mode=None, *, game_date=None, include_compa
     if not row:
         raise workspace.UnknownSelection('Unknown scheduled experiment.')
     config = dict(row['payload'], **_retirement_fields(row))
+    legacy_depth = config.get('depth_policy') in (paper_depth.VERSION, paper_depth.ALL_SPORTS_VERSION)
     days, all_tickets, versions = [], [], []
     available_modes = modes(config)
     mode = mode if mode in available_modes else available_modes[0]
@@ -766,7 +826,7 @@ def view(db, identity, variant=None, mode=None, *, game_date=None, include_compa
     report_ids = {run for runs in run_ids.values() for key, run in runs.items() if key == mode or compare}
     latest_reports = _snapshot_reports(db, report_ids) if config['version'] != VERSION else {}
     followups = {}
-    if config.get('depth_policy'):
+    if legacy_depth:
         from app.storage import experiment_depth
 
         followups = experiment_depth.followups(db, paper_depth.receipt_ids(
@@ -817,7 +877,7 @@ def view(db, identity, variant=None, mode=None, *, game_date=None, include_compa
             document = (dict(report=latest_reports[run_id]) if run_id in latest_reports else
                         workspace._run(db,run_id)['payload'])
             source = document['report']
-            if config.get('depth_policy'):
+            if legacy_depth:
                 entry['depth_analysis'] = paper_depth.summarize(source['games'], version=config['depth_policy'])
                 entry['depth_followup_analysis'] = paper_depth.followup_summary(
                     [followups[receipt] for receipt in paper_depth.receipt_ids(source['games']) if receipt in followups])
@@ -859,7 +919,7 @@ def view(db, identity, variant=None, mode=None, *, game_date=None, include_compa
                                         portfolio_rule=portfolio_rule) if versions else None,
                 comparison=dict(comparison) if comparison else None,
                 reported_days=len(versions),provider_requests=0,orders_submitted=0)
-    if config.get('depth_policy'):
+    if legacy_depth:
         value['depth_analysis'] = paper_depth.summarize(depth_games, version=config['depth_policy'])
         value['depth_followup_analysis'] = paper_depth.followup_summary(list(followups.values()))
     return value
@@ -885,6 +945,8 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
     if not campaign:
         raise workspace.UnknownSelection('Unknown scheduled experiment.')
     config = campaign['payload']
+    depth_policy = config.get('depth_policy')
+    legacy_depth = depth_policy in (paper_depth.VERSION, paper_depth.ALL_SPORTS_VERSION)
     available_modes = modes(config)
     if mode is not None and mode not in available_modes:
         raise workspace.SelectionError('Choose a sizing mode saved for this experiment.')
@@ -908,6 +970,7 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
         published.payload#>ARRAY['portfolios',%s,'tickets'] graded,
         CASE WHEN %s THEN r.payload#>'{report,official_shadow_replay}' END official_shadow,
         d.payload->>'official_shadow_attachment'='true' AS shadow_attachment,
+        CASE WHEN %s THEN d.payload#>'{policy,native_depth_refs}' END native_depth_refs,
         (SELECT jsonb_object_agg(game->>'game_id',jsonb_build_object(
             'title',game->'title','league',game->'league','status',game->'status','depth_comparison',game->'depth_comparison',
             'depth_receipt_id',game->'depth_receipt_id','depth_candidates',game->'depth_candidates',
@@ -917,18 +980,24 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
         JOIN public.research_workspace_definition d ON d.version=r.definition_version
         LEFT JOIN public.paper_result_job j ON j.run_id=r.id
         LEFT JOIN public.paper_result_report published ON published.run_id=r.id AND published.id=j.current_result_id
-        WHERE r.id=ANY(%s) ORDER BY r.game_date DESC,r.id''', (variant, variant, export, run_ids))
+        WHERE r.id=ANY(%s) ORDER BY r.game_date DESC,r.id''', (variant, variant, export, export, run_ids))
     fallback_league = 'NCAAB' if config.get('scope', mens_d1.SCOPE) == mens_d1.SCOPE else None
     for day in selected:
         graded = {ticket['id']:ticket for ticket in day['graded'] or ()}
         games = day['games'] or {}
         if export and day['shadow_attachment']:
-            shadow_exports[day['id']] = workspace.official_shadow_url(day['id'], '{game_id}')
+            if depth_policy == paper_depth.NATIVE_CAMPAIGN_POLICY:
+                available = {game_id: workspace.official_shadow_url(day['id'], game_id)
+                             for game_id, ref in (day['native_depth_refs'] or {}).items() if ref['shadow_id']}
+                if available:
+                    shadow_exports[day['id']] = available
+            else:
+                shadow_exports[day['id']] = workspace.official_shadow_url(day['id'], '{game_id}')
         if shadow := day['official_shadow']:
             if official_shadow is None:
                 official_shadow = dict(shadow, decisions=[])
             official_shadow['decisions'].extend(dict(decision, run_id=day['id']) for decision in shadow['decisions'])
-        if config.get('depth_policy'):
+        if legacy_depth:
             for game_id, game in sorted(games.items(), key=lambda pair: pair[1]['title'] or pair[0]):
                 depth_games.append(game)
                 context = dict(game_id=game_id, game_title=game['title'], game_date=str(day['game_date']),
@@ -962,18 +1031,20 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
                 game_date=str(day['game_date']), run_id=day['id'], result_id=result_id))
     value = dict(id=identity, mode=mode, variant=variant, trades=rows, summary=paper_results._summary(rows),
                 provider_requests=0, orders_submitted=0, **_retirement_fields(campaign))
-    if config.get('depth_policy'):
+    if legacy_depth:
         from app.storage import experiment_depth
 
         depth_ids = paper_depth.receipt_ids(depth_games)
         followups = experiment_depth.followups(db, depth_ids)
         value.update(depth_analysis=paper_depth.summarize(depth_games, version=config['depth_policy']), depth_candidates=candidates,
                      depth_decisions=decisions)
-        value.update({key: config[key] for key in ('prospective_start_at', 'retained_replay_start_at') if key in config})
         value['depth_followup_analysis'] = paper_depth.followup_summary(list(followups.values()))
         if export:
             value['depth_receipts'] = experiment_depth.read_ids(db, depth_ids)
             value['depth_followups'] = followups
+    if depth_policy:
+        value.update({key: config[key] for key in ('prospective_start_at', 'retained_replay_start_at') if key in config})
+        if export:
             if official_shadow:
                 value['official_shadow_replay'] = official_shadow
             if shadow_exports:

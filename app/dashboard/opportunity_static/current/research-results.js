@@ -236,7 +236,9 @@ function scoreCell(result = {}) {
 
 function captureDescription(game, summary) {
   const state = captureStates[game.capture_status] || label(game.capture_status);
-  const description = captured(game) ? (summary?.tickets ? '' : 'Zero qualifying trades')
+  const missingDepth = game.native_depth_status && game.native_depth_status !== 'official_depth_replayed';
+  const description = missingDepth ? 'Official order book unavailable'
+    : captured(game) ? (summary?.tickets ? '' : 'Zero qualifying trades')
     : ['pending', 'claimed'].includes(game.capture_status) ? 'Capture outstanding' : 'No retained T−10 evidence';
   const original = game.original_capture_status && game.original_capture_status !== game.capture_status
     ? `Original task ${label(game.original_capture_status)}` : null;
@@ -376,14 +378,23 @@ function gameView(game, portfolio, navigation, inspectTrade) {
   if (dataLinks) panel.append(dataLinks);
   if (!trade) selectedEvidence(panel, navigation, 'game', resultEvidence(game.result));
   if (game.capture_reason) panel.append(node('p', label(game.capture_reason), 'workspace-caption'));
+  if (game.native_depth_status && game.native_depth_status !== 'official_depth_replayed') {
+    panel.append(node('p', label(game.native_depth_status), 'workspace-caption'));
+  }
+  if (Object.keys(game.native_source_gaps || {}).length) {
+    panel.append(node('h4','Venue coverage gaps'),pairs(Object.fromEntries(
+      Object.entries(game.native_source_gaps).map(([venue,reason])=>[label(venue),label(reason)]))));
+  }
   if (game.selection_audit) {
-    const {main=0,nearby_alternate:alternates=0,unranked=0}=game.selection_audit;
+    const {main=0,nearby_alternate:alternates=0,alternate=0,unranked=0}=game.selection_audit;
     panel.append(node('h4','Qualifying quotes reviewed'),pairs({
-      'Main-line quotes':count(main), 'Ranked alternate quotes':count(alternates), 'Quotes without a verified main line':count(unranked),
+      'Main-line quotes':count(main), 'Ranked alternate quotes':count(alternates+alternate), 'Quotes without a verified main line':count(unranked),
     }));
   }
   if (!allTickets.length) {
-    const message = captured(game) ? 'No trades qualified under this portfolio’s saved selection rules.'
+    const message = game.native_depth_status && game.native_depth_status !== 'official_depth_replayed'
+      ? 'The original official order book is unavailable for this game.'
+      : captured(game) ? 'No trades qualified under this portfolio’s saved selection rules.'
       : ['pending', 'claimed'].includes(game.capture_status) ? 'T−10 evidence is still pending for this game.'
       : 'T−10 evidence is unavailable. The number of opportunities and modeled outcome are unknown.';
     panel.append(node('p', message));

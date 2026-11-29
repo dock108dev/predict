@@ -3,6 +3,7 @@ from datetime import timezone
 from email.utils import parsedate_to_datetime
 from fractions import Fraction
 from hashlib import sha256
+import json
 
 from psycopg.types.json import Jsonb
 
@@ -11,6 +12,7 @@ from app.storage.store import encoded, exact_time, hashed, stamp
 VERSION = 'experiment-public-depth-1'
 POLICY = 'public-book-win25-1'
 ALL_SPORTS_POLICY = 'public-book-win25-2'
+NATIVE_CAMPAIGN_POLICY = 'official-native-book-win25-1'
 OFFICIAL_SHADOW_POLICY = 'official-native-book-win25-shadow-1'
 SHADOW_KIND = 'official_shadow'
 # Canonical UTF-8 JSON bytes, shared with collector staging and charged to
@@ -114,6 +116,16 @@ def shadow_inputs(db, original_ids):
 
 
 def _shadow_bundle(row):
+    from . import payload_codec
+
+    if 'packed_official_depth' in row['payload']:
+        if len(encoded(row['payload'])) != row['payload_bytes']:
+            raise ValueError('experiment_depth_integrity')
+        original = payload_codec.decode(row['payload']['packed_official_depth'])
+        payload = json.loads(original)
+        row = dict(row, payload=payload, payload_bytes=len(original.encode('utf-8')))
+        if payload.get('storage_policy') != NATIVE_CAMPAIGN_POLICY:
+            raise ValueError('experiment_depth_integrity')
     return dict(_bundle(row), checkpoint_id=row['checkpoint_id'], recorded_at=clock(row['recorded_at']))
 
 
@@ -249,13 +261,16 @@ def normalize(task, *, known_at, observations, reason=None, kind='decision', cut
     return payload
 
 
-def normalize_shadow(task, *, origin_id, known_at, evidence=None, reason=None):
+def normalize_shadow(task, *, origin_id, known_at, evidence=None, reason=None, packed=False):
     if reason:
         evidence = dict(candidates={}, source_gaps={'scope': reason})
     if evidence is None:
         raise ValueError('experiment_depth_shadow_evidence_missing')
-    return normalize(task, known_at=known_at, observations={}, kind=SHADOW_KIND, origin_id=origin_id,
-                     reason=reason, official_shadow=evidence)
+    payload = normalize(task, known_at=known_at, observations={}, kind=SHADOW_KIND, origin_id=origin_id,
+                        reason=reason, official_shadow=evidence)
+    if packed and not reason:
+        payload['storage_policy'] = NATIVE_CAMPAIGN_POLICY
+    return payload
 
 
 def save(db, task, *, known_at, observations, reason=None, kind='decision', cutoff_at=None,
@@ -318,6 +333,27 @@ def publish_shadow(db, payload, *, protect_checkpoint=False):
     body = encoded(payload)
     if len(body) > MAX_BYTES:
         raise ValueError('experiment_depth_shadow_capacity')
+    packed = not payload['reason'] and payload.get('storage_policy') == NATIVE_CAMPAIGN_POLICY
+    if packed:
+        from app.research import paper_native
+        from . import payload_codec
+
+        source = payload['official_shadow']
+        candidates, audit = paper_native.retained_candidates(source, payload['target_at'])
+        books = [row['book'] for row in candidates.values()]
+        http_refs = {key for book in books for key in book['receipt_refs']}
+        identity_refs = {key for book in books for key in book['identity_receipt_refs']}
+        payload = dict(payload, source_bundle_sha256=sha256(body).hexdigest(), retention_audit=audit,
+                       official_shadow=dict(source, candidates=candidates),
+                       http_receipts={key: payload['http_receipts'][key] for key in http_refs},
+                       identity_receipts={key: payload['identity_receipts'][key] for key in identity_refs})
+        body = encoded(payload)
+        if len(body) > MAX_BYTES:
+            raise ValueError('experiment_depth_shadow_capacity')
+        compressed = encoded(dict(packed_official_depth=payload_codec.encode(body.decode('utf-8'))))
+        stored_body = compressed if len(compressed) < len(body) else body
+    else:
+        stored_body = body
     origin = payload['origin_id']
     game, schedule, target = payload['game_id'], payload['schedule_id'], stamp(payload['target_at'])
     with db.transaction():
@@ -354,15 +390,19 @@ def publish_shadow(db, payload, *, protect_checkpoint=False):
                 raise ValueError('experiment_depth_shadow_disposition_capacity')
             experiment._storage_runway(db, len(body))
         else:
-            used = db.execute('''SELECT coalesce(sum(payload_bytes),0) n FROM public.ev_experiment_depth_shadow
-                WHERE reason IS NULL''').fetchone()['n']
-            if used + len(body) > records.OBSERVATION_BYTE_CAP:
+            # Keep the legacy canonical-byte gate. Lossless native campaign
+            # envelopes share the same physical storage allowance and charge
+            # the stored sizes of both prior and new evidence against it.
+            used = db.execute('''SELECT coalesce(sum(CASE WHEN %s THEN pg_column_size(payload)
+                ELSE payload_bytes END),0) n FROM public.ev_experiment_depth_shadow WHERE reason IS NULL''',
+                (packed,)).fetchone()['n']
+            if used + len(stored_body) > records.OBSERVATION_BYTE_CAP:
                 raise ValueError('experiment_depth_shadow_capacity')
-            experiment._admit(db, len(body))
+            experiment._admit(db, len(stored_body))
         identity = sha256(body).hexdigest()
         row = db.execute('''INSERT INTO public.ev_experiment_depth_shadow
             (id,original_id,checkpoint_id,game_id,schedule_id,target_at,known_at,payload_bytes,reason,payload)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING recorded_at''',
             (identity, origin, checkpoint, game, schedule, target,
-             stamp(payload['known_at']), len(body), payload['reason'], Jsonb(body, dumps=bytes))).fetchone()
+             stamp(payload['known_at']), len(stored_body), payload['reason'], Jsonb(stored_body, dumps=bytes))).fetchone()
     return dict(payload, id=identity, checkpoint_id=checkpoint, recorded_at=clock(row['recorded_at']))

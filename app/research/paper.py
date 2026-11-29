@@ -36,6 +36,7 @@ MINIMUM = F(POLICY["minimum_ev"])
 FIXED_PROFIT_RULE = fixed_profit.RULE
 KELLY_RULE = "iterative-posted-fees-cent-budget-1"
 MAIN_FIRST_ONE_PER_GAME = "main_first_one_per_game"
+MAIN_FIRST_SIDE_AND_TOTAL = "main_first_side_and_total"
 MAIN_SPREADS_TOTALS = "main_spreads_totals"
 
 
@@ -366,7 +367,21 @@ def _main_order(ticket):
 
 
 def best_tickets(tickets, portfolio_rule=None):
-    """Use the top sized EV quote per bet, optionally after choosing one bet per game."""
+    """Choose by sized EV, with the registered per-game limits when applicable."""
+    if portfolio_rule == MAIN_FIRST_SIDE_AND_TOTAL:
+        selected = {}
+        for ticket in tickets:
+            role = (ticket.get("portfolio_selection") or {}).get("line_role")
+            family = ticket["family"]
+            if role not in ("main", "alternate") or family not in ("moneyline", "spread", "total"):
+                continue
+            slot = "total" if family == "total" else "side"
+            key = ticket["game_id"], slot
+            order = role != "main", best_order(ticket)
+            if key not in selected or order < selected[key][0]:
+                selected[key] = order, ticket
+        return [selected[key][1] for key in sorted(selected)]
+
     best = {}
     ranked = {}
     for ticket in tickets:
@@ -482,6 +497,33 @@ def scoped_candidates(entry, checkpoint, policy, *, depth_bundle=None):
     return tickets, gaps
 
 
+def _native_scoped_candidates(db, entry, checkpoint, policy, bundle):
+    from . import paper_native
+
+    entry.update({key: checkpoint.get(key) for key in ('requested_at', 'received_at', 'known_at', 'persisted_at')})
+    entry['depth_receipt_id'] = bundle['id'] if bundle else None
+    ref = policy['native_depth_refs'].get(entry['game_id'])
+    shadow, reason = paper_depth.native_inputs(db, entry, bundle, ref)
+    if reason:
+        entry.update(exclusions={reason: 1}, native_depth_status=reason,
+                     coverage=dict(incomplete=True, reason=reason))
+        return [], entry['exclusions']
+    evidence = shadow['official_shadow']
+    tickets, gaps = paper_native.candidates(shadow, entry, checkpoint, policy)
+    audit = shadow.get('retention_audit') or {}
+    counted = Counter(gaps)
+    for venue in audit.get('venues', {}).values():
+        counted.update(venue['exclusions'])
+    entry.update(native_depth_status='official_depth_replayed', native_depth_receipt_id=shadow['id'],
+                 observed_offer_count=audit.get('observed_candidates', len(evidence['candidates'])),
+                 evaluated_offers=len(evidence['candidates']), exclusions=dict(counted), tickets=len(tickets),
+                 native_source_gaps=evidence['source_gaps'],
+                 coverage=dict(incomplete=bool(evidence['source_gaps'])))
+    if audit:
+        entry['native_retention_audit'] = audit
+    return tickets, dict(counted)
+
+
 def _replay_games(db, day, at, policy, population):
     """Yield one game and verified retained checkpoint at a time."""
     from . import experiment as owner
@@ -594,7 +636,10 @@ def scoped_reports(db, day, policies, *, population=None, as_of=None, evidence=F
                 if bundle and (bundle["game_id"] != entry["game_id"] or bundle["schedule_id"] != entry["schedule_id"]
                                or stamp(bundle["target_at"]) != stamp(checkpoint["target_at"])):
                     raise ValueError("paper_depth_receipt_checkpoint_mismatch")
-                found, gaps = scoped_candidates(disposition, checkpoint, policy, depth_bundle=bundle)
+                if policy.get('depth_policy') == paper_depth.NATIVE_CAMPAIGN_POLICY:
+                    found, gaps = _native_scoped_candidates(db, disposition, checkpoint, policy, bundle)
+                else:
+                    found, gaps = scoped_candidates(disposition, checkpoint, policy, depth_bundle=bundle)
                 tickets.extend(found)
                 exclusions.update(gaps)
             dispositions.append(disposition)
@@ -647,15 +692,15 @@ def assemble(day, at, frozen_policy, dispositions, tickets, exclusions, *,
     policy_id = hashed(frozen_policy)
     rule = frozen_policy.get("portfolio_rule")
     values = portfolios(tickets, as_of=at, portfolio_rule=rule)
-    if rule == MAIN_FIRST_ONE_PER_GAME:
+    if rule in (MAIN_FIRST_ONE_PER_GAME, MAIN_FIRST_SIDE_AND_TOTAL):
         values["all_venues"]["candidate_pool_only"] = True
-        selected_games = {ticket["game_id"] for ticket in values["best_venue"]["tickets"]}
+        selected_games = Counter(ticket["game_id"] for ticket in values["best_venue"]["tickets"])
         tiers = defaultdict(Counter)
         for ticket in tickets:
             tiers[ticket["game_id"]][ticket["portfolio_selection"]["tier"]] += 1
         for game in dispositions:
             if game["status"] in ("captured", "reconstructed"):
-                game["tickets"] = int(game["game_id"] in selected_games)
+                game["tickets"] = selected_games[game["game_id"]]
                 game["selection_audit"] = dict(tiers[game["game_id"]])
     result = dict(policy=deepcopy(frozen_policy), policy_id=policy_id, date=day, as_of=at,
         designation=("Opportunity record only; original frozen checkpoints plus explicitly reconstructed T−10 raw responses; results deferred"
@@ -673,7 +718,9 @@ def assemble(day, at, frozen_policy, dispositions, tickets, exclusions, *,
                       designation="Men’s D1 opportunity analysis. Sporting results are reported separately.")
     if frozen_policy.get("recovered_checkpoints"):
         result["reconstructed_games"] = sum(g["status"] == "reconstructed" for g in dispositions)
-    if frozen_policy.get("depth_policy"):
+    if frozen_policy.get("depth_policy") == paper_depth.NATIVE_CAMPAIGN_POLICY:
+        result["designation"] = "Paper replay of original multi-venue order books and committed sportsbook references."
+    elif frozen_policy.get("depth_policy"):
         result["depth_analysis"] = paper_depth.summarize(dispositions, version=frozen_policy["depth_policy"])
         result["designation"] = ("Paper replay of frozen " + result["depth_analysis"]["scope"]
                                  + " with public displayed capacity.")
