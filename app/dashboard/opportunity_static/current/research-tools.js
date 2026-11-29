@@ -1,5 +1,5 @@
 import {bookName} from './pregame-labels.js';
-import {feeAssumption} from './pregame-evidence.js';
+import {evidenceClock, modeledCashflowRows} from './pregame-liquidity.js';
 import {ratio} from './pregame-prices.js';
 const node=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
 const money=v=>Number.isFinite(ratio(v))?'$'+ratio(v).toFixed(2):'Unavailable';
@@ -26,12 +26,13 @@ export function oldestLeg(pair){
 }
 const inactiveBooks = new Set([
   'stale', 'stale_book', 'native_observation_superseded', 'identity_revision_changed',
-  'native_identity_changed', 'native_schedule_changed', 'native_game_started',
+  'native_identity_changed', 'native_schedule_changed', 'native_game_started', 'fee_mode_changed',
 ]);
 
 function dashboardResult(result, now) {
   const depth = result.liquidity;
-  const bookUntil = Date.parse(depth?.valid_until || depth?.book_valid_until);
+  const observation = result.liquidity_evidence_is_saved ? null : result.liquidity_evidence;
+  const bookUntil = Date.parse(depth?.valid_until || depth?.book_valid_until || observation?.valid_until);
   const referenceUntil = Date.parse(depth?.reference_valid_until);
   const staleBook = bookUntil <= now;
   const staleReference = referenceUntil <= now;
@@ -41,16 +42,17 @@ function dashboardResult(result, now) {
     return {deadline: Infinity, inactive, model: {
       ...result,
       preview_offer: null,
+      liquidity_book_inactive: true,
       liquidity: {
         status: 'unknown', size_status: 'unknown',
-        reason: inactiveBooks.has(depth.reason) ? depth.reason : 'stale_book',
-        intended_stake_usd: depth.intended_stake_usd,
-        book_received_at: depth.book_received_at,
-        book_source_at: depth.book_source_at,
-        receipt_id: depth.receipt_id,
-        as_of: depth.as_of,
-        published_at: depth.published_at,
-        valid_until: depth.valid_until || depth.book_valid_until,
+        reason: inactiveBooks.has(depth?.reason) ? depth.reason : 'stale_book',
+        intended_stake_usd: depth?.intended_stake_usd,
+        book_received_at: depth?.book_received_at || depth?.book_known_at,
+        book_source_at: depth?.book_source_at,
+        receipt_id: depth?.receipt_id,
+        as_of: depth?.as_of,
+        published_at: depth?.published_at,
+        valid_until: depth?.valid_until || depth?.book_valid_until,
       },
     }};
   }
@@ -65,10 +67,11 @@ function dashboardResult(result, now) {
 function dashboardFeedback(depth, requestedAmount) {
   const reason = depth?.reason;
   if (reason === 'stale' || reason === 'stale_book') {
-    return 'The book has expired. Evaluate amount to check for a fresh book.';
+    return requestedAmount ? 'The last matching book has expired.' :
+      'The book has expired. Evaluate amount to check for a fresh book.';
   }
   if (reason === 'native_observation_superseded') {
-    return 'The saved book changed. Evaluate amount to check this selection again.';
+    return 'The saved book changed. Current liquidity is unknown.';
   }
   if (['identity_revision_changed', 'native_identity_changed', 'native_schedule_changed'].includes(reason)) {
     return 'The market changed. Reopen the current quote to evaluate its amount.';
@@ -76,39 +79,64 @@ function dashboardFeedback(depth, requestedAmount) {
   if (reason === 'native_game_started') {
     return 'The game has started. The saved book is available as evidence.';
   }
+  if (reason === 'fee_mode_changed') {
+    return 'The fee setting changed. Evaluate the amount using the current setting.';
+  }
   if (depth?.size_status === 'confirmed_empty' || depth?.status === 'confirmed_empty') {
-    return 'The current book showed no available size. Evaluate amount to check again.';
+    return 'The current book shows no available size.';
   }
   if (depth?.size_status === 'above_limit' || depth?.status === 'above_limit') {
-    return 'The displayed prices exceed the limit. Evaluate amount to check again.';
+    return 'The displayed prices exceed the limit.';
   }
   const sized = depth?.size_status || depth?.status;
   if (depth?.modeled_stake_usd != null && ['full_size', 'partial_size', 'below_ev_floor'].includes(sized)) {
     const amount = money(requestedAmount || depth.intended_stake_usd);
     const supported = 'The current book models '+money(depth.modeled_stake_usd)+' of '+amount+' requested.';
     if (reason === 'reference_stale') {
-      return supported+' The fair reference expired. Evaluate amount to check for a refreshed reference.';
+      return supported+' The fair reference expired.';
     }
-    return supported+(depth.modeled_net_ev == null ? ' Net EV is unavailable.' : '')+' No records saved.';
+    return supported+(depth.modeled_net_ev == null ? ' EV is unavailable.' : '');
   }
-  return 'Current size is unknown. Evaluate amount to check again.';
+  return 'Current size is unknown.';
 }
 
-function archivedCalculation(depth, originalMode) {
+function evaluationDisposition(depth) {
+  const state = depth?.size_status || depth?.status;
+  switch (depth?.reason) {
+    case 'stale':
+    case 'stale_book': return 'No fresh saved book matched this quote.';
+    case 'native_observation_superseded': return 'The saved book was replaced. This check did not obtain a current book.';
+    case 'identity_revision_changed':
+    case 'native_identity_changed':
+    case 'native_schedule_changed': return 'The exact quote or its schedule changed.';
+    case 'native_game_started': return 'The game was outside the pregame window.';
+    case 'fee_mode_changed': return 'The saved calculation used a different fee setting.';
+    case 'fee_schedule_unverified':
+    case 'fee_cutover_time_unverified':
+    case 'fee_rounding_ambiguous': return 'Applicable fees could not be verified.';
+  }
+  if (state === 'confirmed_empty') return 'The matching book showed no available size.';
+  if (state === 'above_limit' || state === 'price_above_limit') return 'The matching book had no price within the limit.';
+  if (depth?.modeled_stake_usd != null && ['full_size', 'partial_size', 'below_ev_floor'].includes(state)) {
+    const ev = depth.modeled_net_ev == null ? ' EV was unavailable.' : '';
+    return 'Modeled '+money(depth.modeled_stake_usd)+' using a matching book at the time of this check.'+ev;
+  }
+  return 'Available size could not be verified for this quote.';
+}
+
+function archivedCalculation(depth, originalMode, label) {
   if (depth?.modeled_stake_usd == null) return null;
   const history = node('details', undefined, 'amount-saved-calculation');
   const facts = node('dl', undefined, 'dashboard-facts');
-  const netEV = depth.modeled_net_ev == null ? null : (100 * ratio(depth.modeled_net_ev)).toFixed(2)+'%';
+  facts.append(node('dt','Requested cash'),node('dd',money(depth.intended_stake_usd)));
   for (const [label, value] of [
-    ['Requested cash', money(depth.intended_stake_usd)],
-    ['Modeled cash', money(depth.modeled_stake_usd)],
-    ['Modeled win profit', depth.modeled_win_profit_usd == null ? null : money(depth.modeled_win_profit_usd)],
-    ['Modeled net EV', netEV],
-    ['Fee assumption', feeAssumption(depth.fee_mode || originalMode, depth.modeled_fee_usd != null)],
+    ...modeledCashflowRows({...depth,fee_mode:depth.fee_mode || originalMode}),
+    ['Earlier calculation time',evidenceClock(depth.as_of)],
+    ['Earlier book expiry',evidenceClock(depth.valid_until || depth.book_valid_until)],
   ]) {
-    if (value != null) facts.append(node('dt',label),node('dd',value));
+    if (value != null) facts.append(node('dt',label === 'Supported cash budget' ? 'Modeled cash' : label),node('dd',value));
   }
-  history.append(node('summary','Earlier size estimate (expired)'),facts);
+  history.append(node('summary',label),node('p','Saved evidence from an earlier calculation.','comparison-context'),facts);
   return history;
 }
 
@@ -118,7 +146,8 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
   const dashboard = kind === 'dashboard';
   const section = node('section', undefined, 'amount-research');
   const heading = node('h3','Explore an amount');
-  const intro = node('p','Read-only research · total cash budget, including acquisition fees. No quote or bet is saved.','comparison-context');
+  const intro = node('p',dashboard?'Read-only research using saved books. Results show the fee treatment used.':
+    'Read-only research · total cash budget, including acquisition fees. No quote or bet is saved.','comparison-context');
   const budgetLabel = dashboard ? 'Cash budget' : 'Illustrative cash budget';
   const form = node('form'), label = node('label',budgetLabel+' ($)'), input = node('input');
   input.type = 'number';
@@ -141,6 +170,8 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
   apply.type = 'submit';
   const status = node('p',undefined,'comparison-context');
   status.setAttribute('role','status');
+  const latest = node('p',undefined,'comparison-context amount-last-evaluation');
+  latest.hidden = true;
   const output = node('div',undefined,'amount-result');
   const overview = kind === 'arb' ? node('div',undefined,'amount-overview') : null;
 
@@ -148,9 +179,15 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
   let result = frozen;
   let lastModeled = savedLiquidity || frozen.liquidity;
 
+  function reportEvaluation(requestedAmount, disposition, at) {
+    latest.textContent = ['Last evaluation',money(requestedAmount),evidenceClock(at),disposition].filter(Boolean).join(' · ');
+    latest.hidden = false;
+  }
+
   function draw(model, archived = null) {
     const open = dashboard ? new Set([...output.querySelectorAll('details[open]')]
       .map(detail => detail.querySelector('summary')?.textContent)) : null;
+    if (archived && output.querySelector('.amount-saved-calculation[open]')) archived.open = true;
     renderResult(output,model);
     if (archived) output.append(archived);
     for (const detail of output.querySelectorAll('details')) {
@@ -167,14 +204,19 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
     if (signal?.aborted) return;
     const now = clock?.now() ?? Date.now();
     const {deadline, inactive, model} = dashboardResult(result, now);
-    const state = model === result ? 'unchanged' : inactive ? 'expired' : 'reference-expired';
+    const archivedUntil = Date.parse(lastModeled?.valid_until || lastModeled?.book_valid_until);
+    const archivedState = archivedUntil <= now ? 'expired' :
+      model.liquidity?.reason === 'native_observation_superseded' ? 'superseded' : '';
+    const archivedLabel = 'Earlier size estimate'+(archivedState ? ` (${archivedState})` : '');
+    const state = inactive ? 'inactive:'+archivedState : model === result ? 'unchanged' : 'reference-expired';
     if (force || state !== displayed) {
-      draw(model, inactive ? archivedCalculation(lastModeled, frozen.fee_mode) : null);
+      draw(model, inactive ? archivedCalculation(lastModeled, frozen.fee_mode, archivedLabel) : null);
       displayed = state;
       if (!controller) status.textContent = dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount);
     }
-    if (Number.isFinite(deadline) && !document.hidden) {
-      expiryTimer = setTimeout(refreshDashboard, Math.min(2147483647, Math.max(0, deadline - now)));
+    const next = inactive && archivedUntil > now ? Math.min(deadline, archivedUntil) : deadline;
+    if (Number.isFinite(next) && !document.hidden) {
+      expiryTimer = setTimeout(refreshDashboard, Math.min(2147483647, Math.max(0, next - now)));
     }
   }
 
@@ -195,7 +237,8 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
     controller?.abort();
     controller = new AbortController();
     const requestController = controller, requestedAmount = input.value;
-    status.textContent = 'Evaluating modeled cashflows… Previous calculation shown.';
+    status.textContent = dashboard ? 'Checking saved books for '+money(requestedAmount)+'…' :
+      'Evaluating modeled cashflows… Previous calculation shown.';
     output.setAttribute('aria-busy','true');
     const timer = setTimeout(() => requestController.abort(),12000);
     const endpoint = dashboard ? '/api/research/dashboard-liquidity' :
@@ -211,8 +254,13 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
       if (!response.ok) throw Error(data.error||'Amount calculation unavailable.');
       section.dataset.evaluatedAmount = requestedAmount;
       if (dashboard) {
-        result = {...data.result, liquidity_evidence: data.result.liquidity_evidence || result.liquidity_evidence};
-        if (result.liquidity?.modeled_stake_usd != null) lastModeled = result.liquidity;
+        const current = data.result;
+        const at = data.read_at || current.liquidity?.as_of;
+        const checked = dashboardResult(current, Date.parse(at)).model.liquidity;
+        reportEvaluation(requestedAmount, evaluationDisposition(checked), at);
+        result = {...current, liquidity_evidence: current.liquidity_evidence || result.liquidity_evidence,
+          liquidity_evidence_is_saved: !current.liquidity_evidence && Boolean(result.liquidity_evidence)};
+        if (checked?.modeled_stake_usd != null) lastModeled = current.liquidity;
         controller = null;
         clock?.observe(data.read_at, requestStarted);
         refreshDashboard({force: true});
@@ -224,7 +272,12 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
     } catch (error) {
       if (token === revision && !signal?.aborted) {
         const message = error.name === 'AbortError' ? 'Amount request timed out. Choose Evaluate amount to retry.' : error.message;
-        status.textContent = message+' Previous calculation is preserved.';
+        if (dashboard) {
+          reportEvaluation(requestedAmount, error.name === 'AbortError' ?
+            'The saved-book check timed out.' : 'The saved-book check failed.');
+          controller = null;
+          refreshDashboard({force: true});
+        } else status.textContent = message+' Previous calculation is preserved.';
       }
     } finally {
       clearTimeout(timer);
@@ -237,6 +290,7 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
   form.append(label,presets,apply);
   if (overview) section.append(overview,heading,intro,form,status,output);
   else section.append(output,heading,intro,form,status);
+  if (dashboard) section.append(latest);
   if (dashboard) refreshDashboard({force: true});
   else draw(frozen);
   return section;

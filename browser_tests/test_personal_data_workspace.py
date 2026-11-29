@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+from threading import Event
 from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import expect, sync_playwright
@@ -473,6 +474,85 @@ def test_market_bookmark_refuses_a_replaced_exact_offer():
             * 3
         )
         assert not errors, errors
+        browser.close()
+
+
+def test_market_filter_transition_withholds_previous_rows_and_keeps_mobile_return():
+    release_total = Event()
+    game = dict(
+        title="Memphis Grizzlies at Los Angeles Lakers",
+        event_id="lakers-fixture",
+        sport="NBA",
+        start_at="2026-11-23T01:00:00Z",
+        received_at="2026-11-22T20:00:00Z",
+        pull_id="stored-pull",
+        state="complete",
+    )
+    spread = dict(game, id="lakers-spread", family="spread")
+    total = dict(game, id="lakers-total", family="total")
+
+    def serve(route):
+        address = urlparse(route.request.url)
+        query = parse_qs(address.query)
+        if address.path == "/data":
+            route.fulfill(path=ASSETS / "data.html")
+        elif address.path.startswith("/view/current/"):
+            route.fulfill(path=ASSETS / Path(address.path).name)
+        elif address.path == "/api/research/markets":
+            family = query.get("family", ["spread"])[0]
+            if family == "moneyline":
+                route.fulfill(
+                    status=503, json=dict(error="Stored data reads are busy.")
+                )
+                return
+            if family == "total":
+                release_total.wait(timeout=8)
+            row = total if family == "total" else spread
+            route.fulfill(
+                json=dict(
+                    rows=[row],
+                    total=1,
+                    offset=0,
+                    token=family,
+                    captured_at=game["received_at"],
+                )
+            )
+        elif address.path == "/api/research/market":
+            route.fulfill(json=dict(row=spread, offers=[], history=[]))
+        else:
+            route.fulfill(json={})
+
+    with research_http_fixture(serve) as base, sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        page = browser.new_page(
+            viewport={"width": 390, "height": 620}, is_mobile=True, has_touch=True
+        )
+        page.goto(f"{base}/data?search=Lakers&family=spread")
+        filters = page.locator("#catalog-filters")
+        spread_row = page.locator('[data-market="lakers-spread"]')
+        open_history = spread_row.get_by_role("link", name="Offers & history")
+        open_history.scroll_into_view_if_needed()
+        list_y = page.evaluate("scrollY")
+        assert list_y > 0
+        open_history.click()
+        page.get_by_role("button", name="Back to markets").click()
+        expect(open_history).to_be_focused()
+        assert abs(page.evaluate("scrollY") - list_y) <= 1
+        expect(filters.get_by_label("Game", exact=True)).to_have_value("Lakers")
+
+        market = filters.locator("#family")
+        market.select_option("total")
+        filters.get_by_role("button", name="Apply filters").click()
+        expect(page.locator("#catalog-status")).to_have_text("Reading stored data…")
+        expect(spread_row).to_have_count(0)
+        release_total.set()
+        expect(page.locator('[data-market="lakers-total"]')).to_be_visible()
+        market.select_option("moneyline")
+        filters.get_by_role("button", name="Apply filters").click()
+        expect(page.locator("#catalog-status")).to_contain_text("Stored reads are busy")
+        expect(page.locator("#catalog-rows tr")).to_have_count(0)
+        expect(market).to_have_value("moneyline")
+        expect(page.locator("#next")).to_be_disabled()
         browser.close()
 
 

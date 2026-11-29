@@ -69,6 +69,36 @@ def native_book(db, at):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_dashboard_paginates_exact_groups_before_loading_their_revisions(self):
+        at = stamp(AT)
+        with self.connect() as db:
+            self.ingest(db, page())
+            _, fresh = native_book(db, at)
+            books = {"fresh": fresh}
+            for name, line in (("same-bet", "-1.5"), ("different-bet", "-2.5")):
+                stale = deepcopy(fresh)
+                stale.update(market_id=name, valid_until=at.isoformat(),
+                             received_at=(at - timedelta(seconds=1)).isoformat())
+                record = stale["_record"]
+                record["quote"]["source"].update(native_market_id=name, native_line=line)
+                record["selection"]["signed_line"] = line
+                stale["contract"].update(expected(record))
+                books[name] = stale
+            self.assertEqual(native_trading.publish(db, books, at=at)["published"], 3)
+            scope = dict(at=at, until=at + native_trading.HORIZON, view="all", limit=1)
+            first = native_trading.dashboard(db, **scope)
+            second = native_trading.dashboard(db, **scope, offset=1)
+            self.assertEqual((first["total"], second["total"]), (2, 2))
+            (row,) = first["rows"]
+            (other,) = row["other_quotes"]
+            self.assertEqual(row["book_status"], "fresh")
+            self.assertEqual(other["book_status"], "stale")
+            self.assertEqual(other["native_source"]["native_market_id"], "same-bet")
+            self.assertNotEqual(other["revision"], row["revision"])
+            (row,) = second["rows"]
+            self.assertEqual(row["native_source"]["native_market_id"], "different-bet")
+            self.assertEqual(row["other_quotes"], [])
+
     async def test_coverage_reports_empty_venues_and_scoped_access_gaps(self):
         at = stamp(AT)
         with self.connect() as db:

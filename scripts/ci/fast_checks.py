@@ -60,6 +60,7 @@ MIXED_SQL = {
 }
 BASELINE_BROWSER = {
     "browser_tests/test_dashboard_workspace.py",
+    "browser_tests/test_data_game_snapshot.py",
     "browser_tests/test_experiment_workspace.py",
     "browser_tests/test_personal_data_workspace.py",
     "browser_tests/test_paper_campaign_integration.py",
@@ -216,6 +217,16 @@ def plan(root, paths, *, broad=False):
             "app/dashboard/opportunity_static/current/research-tools.js",
         ):
             browser.add("browser_tests/test_dashboard_workspace.py")
+        if path in (
+            "app/dashboard/opportunity_static/current/data.js",
+            "app/dashboard/research_api.py",
+        ):
+            browser.update(
+                {
+                    "browser_tests/test_data_game_snapshot.py",
+                    "browser_tests/test_personal_data_workspace.py",
+                }
+            )
         if path in (
             "app/research/paper_campaigns.py",
             "app/research/paper_depth.py",

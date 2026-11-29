@@ -40,13 +40,13 @@ BOOK_OBSERVED = """(o.book->'levels' NOT IN ('[]'::jsonb,'null'::jsonb)
 
 # The same negative authority applies to the board, the detail/amount route,
 # and the coverage report. The historical evidence stays replayable as saved.
-def _reference_current(game_link):
+def _reference_current(game_link, reference="(s.payload->'reference')"):
     return (
         "NOT COALESCE(" + phase_closed("source_event") + ",false)"
         " AND (source_event.scheduled_start IS NULL OR source_event.scheduled_start::timestamptz"
         f" = ({game_link}->>'sgo_start')::timestamptz)"
         " AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE("
-        " s.payload#>'{reference,required_input_prices}',s.payload#>'{reference,prices}',"
+        f" {reference}->'required_input_prices',{reference}->'prices',"
         " '[]'::jsonb)) witness WHERE "
         + reference_known_unavailable("witness->>'input_id'")
         + ")"
@@ -653,6 +653,27 @@ def event_league(record):
     return record["event"]["competition"]
 
 
+def _dashboard_row(row, found):
+    fresh = found["fresh"]
+    if fresh:
+        row["book_status"] = "fresh"
+    else:
+        row["book_status"] = "stale" if found["book_observed"] else "unobserved"
+        row["posted"].update(value=None, native_price_probability=None)
+        row["display"]["posted_odds"] = None
+        row["liquidity"] = unknown(found["book_reason"] or "stale_book")
+    if not fresh or found["valuation_gap"]:
+        row["display"].update(fair_odds=None, net_ev=None)
+        row["calculation"].update(status="unavailable", net_ev_ratio=None, net_ev_percent=None)
+        row["liquidity"].update(
+            modeled_net_ev=None,
+            eligible=False,
+            supported_eligible=False,
+            reason=found["valuation_gap"] if fresh else row["liquidity"].get("reason"),
+        )
+    return row
+
+
 def dashboard(
     db,
     *,
@@ -671,17 +692,16 @@ def dashboard(
 
     mode = read_fee_mode(db)
     rows = db.execute(
-        f"""SELECT o.reference_valid_until,o.book_valid_until,o.active,
-        CASE WHEN o.active AND (%(show_all)s OR o.book_valid_until>%(at)s)
-            THEN s.payload->'row' END dashboard_row,
-        CASE WHEN o.active AND o.book_valid_until>%(at)s THEN s.payload->'fee_mode' END fee_mode,
+        f"""SELECT o.id,o.snapshot_id,o.reference_valid_until,o.book_valid_until,o.active,
+        rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
+        rank.display->>'posted_odds' posted_odds,snap.fee_mode,
         CASE WHEN %(show_all)s AND COALESCE(o.book_valid_until<=%(at)s,true)
             THEN o.book->>'reason' END book_reason,
         CASE WHEN %(show_all)s AND COALESCE(o.book_valid_until<=%(at)s,true)
             THEN {BOOK_OBSERVED} END book_observed,
         CASE WHEN o.active AND o.book_valid_until>%(at)s AND o.reference_valid_until IS NOT NULL THEN
         """
-        + _reference_current("o.game_link")
+        + _reference_current("o.game_link", "snap.reference")
         + """ ELSE true END reference_current,
         """
         + _game_closed("o.game_link", "%(at)s")
@@ -689,6 +709,11 @@ def dashboard(
         FROM public.native_trading_offer o JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
         """
         + _source_event("o.game_link")
+        + """ LEFT JOIN LATERAL jsonb_to_record(
+            CASE WHEN o.active AND (%(show_all)s OR o.book_valid_until>%(at)s) THEN s.payload END
+        ) snap("row" jsonb, fee_mode jsonb, reference jsonb) ON true
+        LEFT JOIN LATERAL jsonb_to_record(snap."row") rank(bet_id text,kickoff text,calculation jsonb,display jsonb) ON true
+        """
         + """
         WHERE o.starts_at>%(at)s AND o.starts_at<=%(until)s
           AND (%(sport)s::text IS NULL OR o.league=%(sport)s)
@@ -706,70 +731,56 @@ def dashboard(
     grouped = {}
     current = []
     for found in rows:
-        if found["dashboard_row"] is None or found["game_closed"]:
+        if found["bet_id"] is None or found["game_closed"]:
             continue
-        row = found["dashboard_row"]
-        if not found["book_valid_until"] or found["book_valid_until"] <= at:
-            row["book_status"] = "stale" if found["book_observed"] else "unobserved"
-            row["posted"] = dict(
-                row["posted"], value=None, native_price_probability=None
-            )
-            row["display"]["posted_odds"] = None
-            row["liquidity"] = unknown(found["book_reason"] or "stale_book")
-        else:
-            row["book_status"] = "fresh"
-        invalid = _current_reference(found, at)
-        if row["book_status"] != "fresh" or invalid or found["fee_mode"] != mode:
-            row["display"].update(fair_odds=None, net_ev=None)
-            row["calculation"].update(
-                status="unavailable", net_ev_ratio=None, net_ev_percent=None
-            )
-            row["liquidity"].update(
-                modeled_net_ev=None,
-                eligible=False,
-                supported_eligible=False,
-                reason=row["liquidity"].get("reason")
-                if row["book_status"] != "fresh"
-                else invalid or "fee_mode_changed",
-            )
-        current.append(row)
-    price_available = any(row["display"]["posted_odds"] is not None for row in current)
+        fresh = bool(found["book_valid_until"] and found["book_valid_until"] > at)
+        gap = _current_reference(found, at) or ("fee_mode_changed" if found["fee_mode"] != mode else None)
+        net_ev = F(found["net_ev_ratio"]) if fresh and not gap and found["net_ev_ratio"] is not None else None
+        current.append(dict(found, fresh=fresh, valuation_gap=gap, net_ev=net_ev))
+    price_available = any(row["fresh"] and row["posted_odds"] is not None for row in current)
     expired = any(
         row["active"] and row["book_valid_until"] and row["book_valid_until"] <= at
         for row in rows
     )
-    inputs_unavailable = any(
-        row["calculation"]["status"] == "unavailable" for row in current
-    )
+    inputs_unavailable = any(row["net_ev"] is None for row in current)
     current = [
         row
         for row in current
         if view == "all"
         or (
-            row["calculation"]["net_ev_ratio"] is None
+            row["net_ev"] is None
             if view == "unavailable"
-            else row["calculation"]["net_ev_ratio"] is not None
-            and F(row["calculation"]["net_ev_ratio"]) > 0
+            else row["net_ev"] is not None and row["net_ev"] > 0
         )
     ]
     current.sort(
         key=lambda r: (
-            r["book_status"] != "fresh",
-            r["calculation"]["net_ev_ratio"] is None,
-            -F(r["calculation"]["net_ev_ratio"] or 0),
+            not r["fresh"],
+            r["net_ev"] is None,
+            -(r["net_ev"] or 0),
             r["kickoff"],
             r["id"],
         )
     )
     for row in current:
-        if row["bet_id"] in grouped:
-            grouped[row["bet_id"]]["other_quotes"].append(row)
-        else:
-            grouped[row["bet_id"]] = row
-    values = list(grouped.values())
+        grouped.setdefault(row["bet_id"], []).append(row)
+    page = list(grouped.values())[offset : offset + limit]
+    ids = [row["snapshot_id"] for group in page for row in group]
+    displayed = {}
+    if ids:
+        snapshots = db.execute(
+            "SELECT id,payload->'row' view FROM public.native_trading_snapshot WHERE id=ANY(%s)",
+            (ids,),
+        ).fetchall()
+        displayed = {row["id"]: row["view"] for row in snapshots}
+    values = []
+    for group in page:
+        first, *others = (_dashboard_row(displayed[row["snapshot_id"]], row) for row in group)
+        first["other_quotes"] = others
+        values.append(first)
     return dict(
-        rows=values[offset : offset + limit],
-        total=len(values),
+        rows=values,
+        total=len(grouped),
         offset=offset,
         stored_offers=len(rows),
         source_authority="official_venue_apis",
@@ -971,20 +982,19 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
 
     mode = read_fee_mode(db)
     rows = db.execute(
-        f"""SELECT o.venue,o.league,o.family,o.line_role,o.native_event_id,o.native_market_id,
+        """SELECT o.venue,o.league,o.family,o.line_role,o.native_event_id,o.native_market_id,
         o.starts_at,o.active,o.book_valid_until,o.reference_valid_until,
         o.game_link->>'status' match_status,o.game_link->>'reason' match_reason,
-        o.book->>'reason' book_reason,
-        o.book#>>'{{fee,reason}}' fee_reason,
-        o.book#>>'{{contract,settlement,reason}}' settlement_reason,
-        {BOOK_OBSERVED} book_observed,
-        s.payload->>'reference_reason' reference_reason,
+        book.reason book_reason,book.fee->>'reason' fee_reason,
+        book.contract#>>'{settlement,reason}' settlement_reason,
+        (book.levels NOT IN ('[]'::jsonb,'null'::jsonb) OR book.complete='true'::jsonb) IS TRUE book_observed,
+        snap.reference_reason,
         CASE WHEN o.active AND o.book_valid_until>%(at)s
-             THEN s.payload#>'{{row,liquidity}}' ELSE '{{}}'::jsonb END liquidity,
-        CASE WHEN o.active AND o.book_valid_until>%(at)s THEN s.payload->'fee_mode' END fee_mode,
+             THEN snap."row"->'liquidity' ELSE '{}'::jsonb END liquidity,
+        CASE WHEN o.active AND o.book_valid_until>%(at)s THEN snap.fee_mode END fee_mode,
         CASE WHEN o.reference_valid_until IS NOT NULL THEN
         """
-        + _reference_current("o.game_link")
+        + _reference_current("o.game_link", "snap.reference")
         + """ ELSE true END reference_current,
         """
         + _game_closed("o.game_link", "%(at)s")
@@ -992,7 +1002,10 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
         FROM public.native_trading_offer o JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
         """
         + _source_event("o.game_link")
-        + """
+        + """ LEFT JOIN LATERAL jsonb_to_record(s.payload)
+            snap("row" jsonb,fee_mode jsonb,reference jsonb,reference_reason text) ON true
+        LEFT JOIN LATERAL jsonb_to_record(o.book)
+            book(reason text,fee jsonb,contract jsonb,levels jsonb,complete jsonb) ON true
         WHERE o.starts_at>%(at)s AND o.starts_at<=%(until)s
         AND (%(sport)s::text IS NULL OR o.league=%(sport)s)
         AND (%(family)s::text IS NULL OR o.family=%(family)s)

@@ -765,6 +765,8 @@ def test_modeled_dashboard_ev_and_payout_use_each_calculations_fee_assumption():
         status="full_size",
         intended_stake_usd="100",
         modeled_stake_usd="99.96",
+        modeled_native_quantity="204",
+        modeled_average_price=".49",
         modeled_win_profit_usd="1566.04",
         modeled_net_ev=".5421",
         modeled_fee_usd="0",
@@ -801,8 +803,18 @@ def test_modeled_dashboard_ev_and_payout_use_each_calculations_fee_assumption():
         modeled_stake_usd="25",
         modeled_win_profit_usd="12.50",
         modeled_net_ev=".12",
+        modeled_entry_fee_usd="0",
         fee_is_upper_bound=False,
         fee_mode={"enabled": True},
+    )
+    applied_fee_preview = dict(
+        zero_fee_preview,
+        intended_stake_usd="100",
+        modeled_stake_usd="100",
+        modeled_entry_fee_usd="1.50",
+        modeled_fee_usd="2.50",
+        modeled_win_profit_usd="104.04",
+        modeled_net_ev=".0204",
     )
     unavailable_preview = dict(
         status="unknown",
@@ -823,7 +835,11 @@ def test_modeled_dashboard_ev_and_payout_use_each_calculations_fee_assumption():
             route.fulfill(json=detail)
         elif path == "/api/research/dashboard-liquidity":
             amount = route.request.post_data_json["amount"]
-            result = {"25": zero_fee_preview, "500": unavailable_preview}[amount]
+            result = {
+                "25": zero_fee_preview,
+                "100": applied_fee_preview,
+                "500": unavailable_preview,
+            }[amount]
             route.fulfill(json=dict(result={"liquidity": result}, provider_requests=0))
         elif (asset := ASSETS / Path(path).name).is_file():
             route.fulfill(path=asset)
@@ -836,9 +852,7 @@ def test_modeled_dashboard_ev_and_payout_use_each_calculations_fee_assumption():
         page.route("**/*", serve)
         page.goto("http://predict.fixture/")
         expect(
-            page.get_by_role("table").get_by_text(
-                "+54.21% at $99.96 · Fees excluded", exact=False
-            )
+            page.get_by_role("table").get_by_text("$99.96 supported", exact=True)
         ).to_be_visible()
         page.get_by_role("button", name="View evidence", exact=False).click()
         result = page.get_by_role("dialog").locator(".amount-result")
@@ -848,6 +862,10 @@ def test_modeled_dashboard_ev_and_payout_use_each_calculations_fee_assumption():
         expect(
             result.get_by_text("+54.21% · Fees excluded", exact=True)
         ).to_be_visible()
+        expect(result.get_by_text("Modeled EV before fees", exact=True)).to_be_visible()
+        expect(result.get_by_text("$99.96 · Fees excluded", exact=True)).to_be_visible()
+        expect(result.get_by_text("204 native units", exact=True)).to_be_visible()
+        expect(result.get_by_text("49.00¢", exact=True)).to_be_visible()
         expect(result.get_by_text("Up to $0.00", exact=True)).to_have_count(0)
         page.get_by_role("button", name="$25", exact=True).click()
         expect(result.get_by_text("$12.50 · Fees included", exact=True)).to_be_visible()
@@ -856,10 +874,28 @@ def test_modeled_dashboard_ev_and_payout_use_each_calculations_fee_assumption():
         ).to_be_visible()
         expect(result.get_by_text("$0.00", exact=True)).to_be_visible()
         expect(result.get_by_text("Fees excluded", exact=False)).to_have_count(0)
+        page.get_by_role("button", name="$100", exact=True).click()
+        expect(result.get_by_text("Modeled EV after fees", exact=True)).to_be_visible()
+        expect(
+            result.get_by_text("$100.00 · $1.50 entry fee included", exact=True)
+        ).to_be_visible()
+        expect(
+            result.get_by_text("$104.04 · $2.50 in fees included", exact=True)
+        ).to_be_visible()
+        expect(
+            result.get_by_text(
+                "+2.04% · Fees included ($1.50 entry, $2.50 total on a win)",
+                exact=True,
+            )
+        ).to_be_visible()
         page.get_by_role("button", name="$500", exact=True).click()
         expect(
             result.get_by_text("The applicable fee schedule is unverified.")
         ).to_be_visible()
+        expect(page.locator(".amount-last-evaluation")).to_contain_text(
+            "Last evaluation · $500.00 · Applicable fees could not be verified."
+        )
+        expect(result.get_by_text("Modeled EV after fees", exact=True)).to_have_count(0)
         expect(result.get_by_text("Fees included", exact=False)).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         browser.close()

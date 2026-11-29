@@ -38,6 +38,11 @@
         <button id="dashboard-clear" type="button" hidden>Clear filters</button>
       </form>
       <p id="dashboard-status" role="status" aria-live="polite">Reading stored calculations…</p>
+      <details class="dashboard-recent-evidence" id="dashboard-recent-evidence" hidden>
+        <summary>Recently shown quotes</summary>
+        <p>Open the saved evidence for a quote that left the current list.</p>
+        <ul id="dashboard-recent-quotes"></ul>
+      </details>
       <div id="dashboard-table" class="dashboard-table-wrap" hidden>
         <table class="catalog-table dashboard-table" role="table" aria-labelledby="dashboard-opportunities">
           <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Game</th><th scope="col" role="columnheader">Bet</th><th scope="col" role="columnheader">Best venue</th><th scope="col" role="columnheader">Posted odds</th><th scope="col" role="columnheader">Fair odds</th><th id="dashboard-ev-heading" scope="col" role="columnheader" aria-sort="descending">EV</th><th scope="col" role="columnheader">Liquidity</th><th scope="col" role="columnheader">Quote age</th></tr></thead>
@@ -52,7 +57,8 @@
       <details class="dashboard-liquidity-coverage" id="dashboard-liquidity-coverage">
         <summary>Liquidity coverage</summary>
         <button id="dashboard-liquidity-refresh" type="button">Refresh coverage</button>
-        <div id="dashboard-liquidity-content" role="status"></div>
+        <p id="dashboard-liquidity-status" role="status"></p>
+        <div id="dashboard-liquidity-content"></div>
       </details>
     </section>
     <details class="dashboard-diagnostics" id="diagnostics">
@@ -68,6 +74,7 @@
       <h2 id="dashboard-inspector-title">Opportunity evidence</h2>
       <form method="dialog"><button autofocus>Close</button></form>
     </div>
+    <p id="dashboard-inspector-status" class="research-muted" role="status" hidden></p>
     <div id="dashboard-inspector-content"></div>
   </dialog>
 </body>

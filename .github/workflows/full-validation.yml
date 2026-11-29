@@ -195,9 +195,10 @@ jobs:
         run: |
           mkdir -p test-results/browser
           python -m pytest -q browser_tests --ignore=browser_tests/test_paper_campaign_integration.py \
+            --ignore=browser_tests/test_data_game_snapshot.py \
             --junitxml=test-results/browser/junit.xml
-          python scripts/ci/postgres.py --report-dir test-results/browser/experiments-sql \
-            --tests browser_tests/test_paper_campaign_integration.py
+          python scripts/ci/postgres.py --report-dir test-results/browser/workspace-sql \
+            --tests browser_tests/test_paper_campaign_integration.py browser_tests/test_data_game_snapshot.py
       - name: Browser summary
         if: always()
         env:

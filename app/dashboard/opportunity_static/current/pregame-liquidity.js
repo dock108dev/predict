@@ -1,5 +1,4 @@
 import {ratio} from './pregame-prices.js';
-import {feeAssumption} from './pregame-evidence.js';
 
 const node=(tag,text,cls)=>{
   const element=document.createElement(tag);
@@ -51,7 +50,35 @@ function statusText(depth){
 }
 
 function depthFeeAssumption(depth){
-  return feeAssumption(depth.fee_mode,money(depth.modeled_fee_usd)!==null);
+  if(depth.fee_mode?.enabled===false)return 'Fees excluded';
+  return depth.fee_mode?.enabled===true&&money(depth.modeled_fee_usd)!==null?'Fees included':'Fees unverified';
+}
+
+export function modeledCashflowRows(depth){
+  const assumption=depthFeeAssumption(depth);
+  const modeledFee=money(depth.modeled_fee_usd),feeLower=money(depth.fee_lower_bound_usd);
+  const entryFee=money(depth.modeled_entry_fee_usd);
+  const applied=assumption==='Fees included';
+  const fee=applied&&depth.fee_is_upper_bound?(feeLower&&feeLower!==modeledFee?
+    feeLower+' to '+modeledFee:'Up to '+modeledFee):modeledFee;
+  const cashTreatment=applied&&entryFee?`${entryFee} entry fee included`:assumption;
+  const returnTreatment=applied&&ratio(depth.modeled_fee_usd)>0?`${fee} in fees included`:assumption;
+  const evTreatment=applied&&ratio(depth.modeled_fee_usd)>0?
+    `${assumption} (${[entryFee&&`${entryFee} entry`,`${fee} total on a win`].filter(Boolean).join(', ')})`:assumption;
+  const evLabel=assumption==='Fees excluded'?'Modeled EV before fees':
+    applied?'Modeled EV after fees':'Modeled EV (fees unverified)';
+  const withTreatment=(value,treatment)=>value===null?null:`${value} · ${treatment}`;
+  const quantity=depth.quantity_unit==='usd_stake'?money(depth.modeled_native_quantity):
+    shown(depth.modeled_native_quantity,n=>n.toLocaleString('en-US',{maximumFractionDigits:6})+' native units');
+  return [
+    ['Supported cash budget',withTreatment(money(depth.modeled_stake_usd),cashTreatment)],
+    ['Modeled purchase',money(depth.modeled_purchase_usd)],
+    ['Modeled fill quantity',quantity],
+    ['Modeled average buy price',price(depth.modeled_average_price)],
+    ['Modeled fee',applied?fee:depth.fee_mode?assumption:null],
+    ['Modeled win profit',withTreatment(money(depth.modeled_win_profit_usd),returnTreatment)],
+    [evLabel,withTreatment(percent(depth.modeled_net_ev),evTreatment)],
+  ];
 }
 
 export function liquidityBadge(row){
@@ -79,30 +106,34 @@ export function liquidityDetails(row){
   const add=(label,value)=>{
     if(value!==null&&value!==undefined&&value!=='')rows.append(node('dt',label),node('dd',value));
   };
-  add('Supported cash budget',money(depth.modeled_stake_usd));
+  for(const [label,value] of modeledCashflowRows(depth))add(label,value);
   if(depth.best_level_quantity!=null&&depth.quantity_unit!=='usd_stake'){
     add('Contracts at posted price',ratio(depth.best_level_quantity).toLocaleString('en-US',{maximumFractionDigits:6}));
   }
-  add('Modeled purchase',money(depth.modeled_purchase_usd));
-  add('Modeled average buy price',price(depth.modeled_average_price));
   add('Price limit used',price(depth.limit_price));
-  const modeledFee=money(depth.modeled_fee_usd),feeLower=money(depth.fee_lower_bound_usd);
-  const assumption=depthFeeAssumption(depth);
-  add('Modeled fee', depth.fee_mode?.enabled===false?assumption:modeledFee&&depth.fee_is_upper_bound?(feeLower&&feeLower!==modeledFee?
-    feeLower+' to '+modeledFee:'Up to '+modeledFee):modeledFee);
-  const win=money(depth.modeled_win_profit_usd),ev=percent(depth.modeled_net_ev);
-  if(win!==null)add('Modeled win profit',`${win} · ${assumption}`);
-  if(ev!==null)add('Modeled net EV',`${ev} · ${assumption}`);
   add('Calculated',clock(depth.as_of));
-  add('Book received',clock(depth.book_received_at||depth.book_known_at));
-  add('Venue timestamp',clock(depth.book_source_at));
+  const evidence=row.liquidity_evidence;
+  const sameBook=evidence&&!row.liquidity_evidence_is_saved?evidence:null;
+  const sourceAt=depth.book_source_at||sameBook?.source_at;
+  const receivedAt=depth.book_received_at||depth.book_known_at||sameBook?.received_at;
+  const validUntil=depth.valid_until||depth.book_valid_until||sameBook?.valid_until;
+  const prefix=row.liquidity_book_inactive?'Saved book':'Book';
+  if(sameBook||sourceAt||receivedAt||validUntil){
+    add(prefix+' source time',evidenceClock(sourceAt)||'Not recorded');
+    add(prefix+' received',evidenceClock(receivedAt)||'Not recorded');
+    add(prefix+' expires',evidenceClock(validUntil)||'Not recorded');
+  }
+  if(evidence&&row.liquidity_evidence_is_saved){
+    add('Saved book source time',evidenceClock(evidence.source_at)||'Not recorded');
+    add('Saved book received',evidenceClock(evidence.received_at)||'Not recorded');
+    add('Saved book expires',evidenceClock(evidence.valid_until)||'Not recorded');
+  }
   add('Published',clock(depth.published_at));
-  add('Book valid through',clock(depth.valid_until));
   if(rows.childElementCount)section.append(rows);
-  if(row.liquidity_evidence){
-    const evidence=row.liquidity_evidence, details=node('details');
+  if(evidence){
+    const details=node('details');
     const facts=node('dl');
-    for(const [label,value] of [['Receipt',depth.receipt_id],['Market',evidence.market_id],['Outcome',evidence.outcome_id],
+    for(const [label,value] of [['Receipt',evidence.receipt_id||depth.receipt_id],['Market',evidence.market_id],['Outcome',evidence.outcome_id],
       ['Opposite outcome',evidence.opposite_outcome_id],['Book sequence',evidence.sequence],
       ['Identity revision',evidence.market_revision||evidence.binding_revision],['Fee schedule',evidence.fee?.schedule_revision||evidence.fee?.version],
       ['Settlement rule',evidence.contract?.settlement?.rule_id]]){
@@ -132,6 +163,11 @@ function clock(value){
   if(!value||!Number.isFinite(Date.parse(value)))return null;
   return new Date(value).toLocaleTimeString('en-US',{timeZone:'America/New_York',
     hour:'numeric',minute:'2-digit',second:'2-digit'})+' ET';
+}
+
+export function evidenceClock(value){
+  if(!value||!Number.isFinite(Date.parse(value)))return null;
+  return new Date(value).toLocaleString('en-US',{timeZone:'America/New_York',dateStyle:'medium',timeStyle:'medium'})+' ET';
 }
 
 export function coverageRows(rows,bookName,stake){
