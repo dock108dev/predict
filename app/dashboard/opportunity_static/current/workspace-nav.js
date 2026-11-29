@@ -6,10 +6,26 @@ export const workspaceNavigation = Object.freeze([
   {href:'/experiments', label:'Experiments'},
 ]);
 
+const dashboardScanKey = 'predict-dashboard-scan';
+
+export function rememberDashboardScan(query) {
+  const board = new URLSearchParams();
+  for (const [key, value] of query) if (key.startsWith('board_')) board.set(key, value);
+  try { sessionStorage.setItem(dashboardScanKey, board.toString()); } catch { /* Storage is optional. */ }
+}
+
+function dashboardHref() {
+  try {
+    const query = new URLSearchParams(sessionStorage.getItem(dashboardScanKey) || '');
+    if (query.size && [...query.keys()].every(key => key.startsWith('board_'))) return '/?' + query;
+  } catch { /* Storage is optional. */ }
+  return '/';
+}
+
 function renderNavigation(nav) {
   nav.replaceChildren(...workspaceNavigation.map(({href, label}) => {
     const link = document.createElement('a');
-    link.href = href;
+    link.href = href === '/' && location.pathname !== '/' ? dashboardHref() : href;
     link.textContent = label;
     if (location.pathname === href) link.setAttribute('aria-current', 'page');
     return link;

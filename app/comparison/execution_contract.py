@@ -70,12 +70,8 @@ def validate_receipt(receipt, at, expected=None):
     return contract
 
 
-def settled_partition(contract, probability, probabilities=None, cashflow_rules=None):
-    """Verify the reference-equivalent scored outcomes before computing EV.
-
-    The result is conditional on the game completing. Administrative events
-    with an unpriced refund or fair-market payoff are not treated as losses.
-    """
+def completed_game_equality(contract):
+    """Verify normal win/loss scoring and identify whether equality is possible."""
     settlement = contract.get('settlement') or {}
     if not settlement.get('available') or not (settlement.get('rule_id') or settlement.get('evidence')):
         raise ValueError(settlement.get('reason') or 'depth_settlement_unverified')
@@ -94,14 +90,41 @@ def settled_partition(contract, probability, probabilities=None, cashflow_rules=
         if equality not in (*NO_EQUALITY, 'predicate'):
             raise ValueError('depth_settlement_equality_mismatch')
         equality = 'not_feasible'
-    rules = cashflow_rules or {}
     if family == 'moneyline' and league != 'NFL' and equality in ('half_face', 'void_without_official_winner'):
         # Official completed NBA/NCAA games and NHL shootout finals produce
         # one winner. An exceptional tie/void is outside this conditional EV.
         equality = 'not_feasible'
+    if equality in NO_EQUALITY and family != 'moneyline' and F(line).denominator == 1:
+        raise ValueError('depth_settlement_equality_mismatch')
+    return equality
+
+
+def equality_cashflow(contract, equality):
+    """Read the reviewed completed-game equality cashflow without a reference."""
+    settlement = contract['settlement']
+    state = 'tie' if contract['family'] == 'moneyline' else 'refund'
+    if equality == 'half_face':
+        return state, dict(face_fraction='0.5')
+    if equality in ('push_refund', 'stake_refund', 'draw_refund'):
+        basis = settlement.get('equality_cashflow')
+        if basis in ('stake_only', 'full_outlay'):
+            return state, basis
+    if equality == 'draw_loses':
+        return state, 'zero'
+    if equality == 'predicate' and settlement.get('equality_cashflow') in ('ordinary_win', 'zero'):
+        return state, settlement['equality_cashflow']
+    raise ValueError('depth_equality_cashflow_unverified')
+
+
+def settled_partition(contract, probability, probabilities=None, cashflow_rules=None):
+    """Verify the reference-equivalent scored outcomes before computing EV.
+
+    The result is conditional on the game completing. Administrative events
+    with an unpriced refund or fair-market payoff are not treated as losses.
+    """
+    equality = completed_game_equality(contract)
+    rules = cashflow_rules or {}
     if equality in NO_EQUALITY:
-        if family != 'moneyline' and F(line).denominator == 1:
-            raise ValueError('depth_settlement_equality_mismatch')
         if probability is None:
             raise ValueError('depth_reference_unavailable')
         p = F(probability)
@@ -110,19 +133,7 @@ def settled_partition(contract, probability, probabilities=None, cashflow_rules=
         return dict(win=p, loss=1-p), {}
     if not probabilities or rules.get('reference_equivalent') is not True:
         raise ValueError('depth_equality_probability_unverified')
-    state = 'tie' if family == 'moneyline' else 'refund'
-    if equality == 'half_face':
-        basis = dict(face_fraction='0.5')
-    elif equality in ('push_refund', 'stake_refund', 'draw_refund'):
-        basis = settlement.get('equality_cashflow')
-        if basis not in ('stake_only', 'full_outlay'):
-            raise ValueError('depth_equality_cashflow_unverified')
-    elif equality == 'draw_loses':
-        basis = 'zero'
-    elif equality == 'predicate' and settlement.get('equality_cashflow') in ('ordinary_win', 'zero'):
-        basis = settlement['equality_cashflow']
-    else:
-        raise ValueError('depth_equality_cashflow_unverified')
+    state, basis = equality_cashflow(contract, equality)
     reference_basis = rules.get(state)
     if isinstance(basis, dict) and isinstance(reference_basis, dict) and 'face_fraction' in reference_basis:
         reference_basis = dict(face_fraction=str(F(reference_basis['face_fraction'])))

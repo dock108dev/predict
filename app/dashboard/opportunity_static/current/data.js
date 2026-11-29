@@ -11,6 +11,7 @@ const node=(tag,text,cls)=>{const value=document.createElement(tag);if(text!==un
 const known=value=>value==null||value===''?'Not recorded':String(value);
 const readable=value=>known(value).replaceAll('_',' ');
 let frame=null,frameKey=null,selectedGame=null,displayedGameId=null,returnPosition=null,busy=false,loading=false,loadQueued=false,sequence=0,inputCleanup=null,savedCleanup=null,suppressInputClose=false,suppressExperimentClose=false;
+let marketPosition=null;
 const state=()=>new URLSearchParams(location.search);
 const rowsPerPage=query=>['25','50','100'].includes(query.get('data_rows')) ? query.get('data_rows') : '50';
 function link(text,query){const value=node('a',text,'research-button');value.href='/data?'+query;return value;}
@@ -75,6 +76,26 @@ function restoreCatalogPosition(key,offset){
   row?.scrollIntoView({block:'center'});
  }
  returnPosition=null;displayedGameId=null;
+}
+function openMarketInput(offer,button,pull){
+ if(busy)return;
+ const query=state();
+ marketPosition={market:query.get('market'),pull,id:offer.id,revision:offer.revision,
+  top:window.scrollY,left:button.closest('.catalog-scroll')?.scrollLeft};
+ query.set('offer',offer.id);query.set('revision',offer.revision);query.set('pull',pull);
+ navigate(query);
+}
+function restoreMarketPosition(query){
+ if(!marketPosition||query.has('offer')||query.get('market')!==marketPosition.market||query.get('pull')!==marketPosition.pull)return;
+ const position=marketPosition;
+ const button=[...$('game-content').querySelectorAll('button[data-offer-id]')].find(item=>item.dataset.offerId===position.id&&item.dataset.offerRevision===position.revision);
+ if(!button)return;
+ button.focus({preventScroll:true});
+ const table=button.closest('.catalog-scroll');
+ if(table)table.scrollLeft=position.left??0;
+ window.scrollTo?.(0,position.top??0);
+ marketPosition=null;
+ return true;
 }
 async function get(url,timeout=15000){const response=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(timeout)});const value=await response.json().catch(()=>null);if(!response.ok||!value){const error=Error(value?.error||value?.message||`Stored read failed (${response.status})`);error.status=response.status;error.snapshotExpired=response.status===422&&/^Catalog snapshot expired(?: or filters changed)?;/.test(error.message);throw error;}return value;}
 function lines(cell,...values){for(const [index,value]of values.filter(value=>value!==null&&value!==undefined&&value!=='').entries())cell.append(node(index===0?'strong':'small',known(value)));}
@@ -163,9 +184,14 @@ async function runLoad(version){
    if(query.get('offer')){request.set('offer_id',query.get('offer'));request.set('revision',query.get('revision')||'');}
    const detail=await readSelection('/api/research/market?',request);
    if(version!==sequence)return;$('game-detail').hidden=false;$('game-title').textContent=detail.row.title+' · '+readable(detail.row.family);
-   renderMarket($('game-content'),detail,{positive:query.get('calculation_status')==='positive',includeAlternates:query.get('include_alternates')==='1',onSelect:offer=>{const next=state();next.set('offer',offer.id);next.set('revision',offer.revision);next.set('pull',detail.row.pull_id);navigate(next);},onCapture:capture=>{const next=state();next.set('market',capture.market_id||detail.row.id);next.set('pull',capture.pull_id);next.delete('offer');next.delete('revision');navigate(next);}});
+   renderMarket($('game-content'),detail,{
+    positive:query.get('calculation_status')==='positive',includeAlternates:query.get('include_alternates')==='1',activeTab:query.get('market_tab'),
+    onTab:tab=>{const next=state();next.set('market_tab',tab);history.replaceState(null,'','/data?'+next);},
+    onSelect:(offer,button)=>openMarketInput(offer,button,detail.row.pull_id),
+    onCapture:capture=>{const next=state();next.set('market',capture.market_id||detail.row.id);next.set('pull',capture.pull_id);for(const key of ['offer','revision','market_tab'])next.delete(key);navigate(next);}
+   });
    if(query.get('offer')){$('input-title').textContent='Exact headline offer';inputCleanup?.();inputCleanup=renderMarketInput($('input-content'),detail);if(!$('input-detail').open)$('input-detail').showModal();}
-   else $('game-detail').scrollIntoView({block:'start'});
+   else if(!restoreMarketPosition(query))$('game-detail').scrollIntoView({block:'start'});
    return;
   }
   const legacyKey=['bet_id','quote_key','id','line'].find(key=>query.has(key));
@@ -195,10 +221,10 @@ $('catalog-filters').onsubmit=event=>{
  navigate(q);
 };
 $('clear').onclick=()=>navigate(new URLSearchParams());$('refresh').onclick=()=>{const q=state();q.delete('token');navigate(q,true);};
-for(const [id,direction]of [['previous',-1],['next',1]])$(id).onclick=()=>{const q=state(),offset=Number(q.get('offset')||0);q.set('offset',String(direction>0?frame.next_offset:Math.max(0,offset-Number(rowsPerPage(q)))));for(const key of ['market','pull','offer','game','bet','revision','capture','record_offset'])q.delete(key);navigate(q);};
-$('close-game').onclick=()=>{const q=state();for(const key of ['market','pull','offer','game','game_key','bet','revision','capture','record_offset','result_id','game_capture','dataset','saved_bet','selection','line','id','bet_id','quote_key','session','hash','cutoff','contract','candidate','reference','quantity','scenario','probability','basis','rule_version'])q.delete(key);navigate(q);};
+for(const [id,direction]of [['previous',-1],['next',1]])$(id).onclick=()=>{const q=state(),offset=Number(q.get('offset')||0);q.set('offset',String(direction>0?frame.next_offset:Math.max(0,offset-Number(rowsPerPage(q)))));for(const key of ['market','market_tab','pull','offer','game','bet','revision','capture','record_offset'])q.delete(key);navigate(q);};
+$('close-game').onclick=()=>{const q=state();for(const key of ['market','market_tab','pull','offer','game','game_key','bet','revision','capture','record_offset','result_id','game_capture','dataset','saved_bet','selection','line','id','bet_id','quote_key','session','hash','cutoff','contract','candidate','reference','quantity','scenario','probability','basis','rule_version'])q.delete(key);navigate(q);};
 $('close-detail').onclick=()=>$('input-detail').close();
-$('input-detail').addEventListener('close',()=>{inputCleanup?.();inputCleanup=null;if(suppressInputClose){suppressInputClose=false;return;}const q=state();for(const key of ['offer','bet','revision','saved_bet','selection','line','id','bet_id','quote_key','contract'])q.delete(key);if(!hasSavedSession(q))q.delete('capture');history.pushState(null,'','/data?'+q);});
+$('input-detail').addEventListener('close',()=>{inputCleanup?.();inputCleanup=null;if(suppressInputClose){suppressInputClose=false;return;}const q=state();for(const key of ['offer','bet','revision','saved_bet','selection','line','id','bet_id','quote_key','contract'])q.delete(key);if(!hasSavedSession(q))q.delete('capture');history.pushState(null,'','/data?'+q);restoreMarketPosition(q);});
 $('experiment-detail').addEventListener('close',()=>{if(suppressExperimentClose){suppressExperimentClose=false;return;}const q=state();if(q.get('capture')==='checkpoints'){q.delete('capture');q.delete('case');history.pushState(null,'','/data?'+q);}});
 window.addEventListener('pagehide',()=>{if(frame?.token)fetch('/api/research/read?token='+encodeURIComponent(frame.token),{method:'DELETE',headers:{'Content-Type':'application/json'},keepalive:true});});
 window.addEventListener('popstate',load);

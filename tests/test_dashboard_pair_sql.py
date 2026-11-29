@@ -1,0 +1,235 @@
+"""Exact passive native pairing through the same Dashboard read route."""
+
+from datetime import datetime, timedelta, timezone
+from fractions import Fraction as F
+from unittest import skipUnless
+from unittest.mock import MagicMock, patch
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from app.collection.native_trading_identity import expected, native_event, record
+from app.comparison import fee_mode
+from app.dashboard.request_guard import dashboard_guard
+from app.dashboard.research_api import CatalogReads, mount
+from app.storage import dashboard_pair, native_trading
+from tests.latest_board_fixture import LatestBoardFixture, SOCKET
+from tests.test_liquidity_execution import admitted
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class DashboardPairSQL(LatestBoardFixture):
+    async def test_pinned_pair_funding_fees_expiry_and_settlement(self):
+        at = datetime.now(timezone.utc)
+        event = native_event(
+            "novig",
+            "exact-pair-study",
+            "NBA",
+            at + timedelta(hours=1),
+            {"home": "NBA:CHI", "away": "NBA:MIN"},
+            {"home": "Chicago", "away": "Minnesota"},
+            proof={"fixture": "same native occurrence and verified team roles"},
+        )
+
+        def offer(
+            market, side, price, ttl, *, overtime="included", void="stake_refund"
+        ):
+            terms = dict(
+                available=True,
+                rule_id=f"fixture-rules-{overtime}",
+                overtime=overtime,
+                equality="not_feasible",
+                void=void,
+            )
+            selection = record(
+                "novig",
+                event,
+                market,
+                side,
+                "buy",
+                "moneyline",
+                side,
+                None,
+                settlement=terms,
+            )
+            book = admitted(
+                (price, 2000, 2000),
+                league="NBA",
+                family="moneyline",
+                side=side,
+                line=None,
+                coefficient=".03",
+                equality="not_feasible",
+            )
+            book.update(
+                event_id=event["id"],
+                market_id=market,
+                outcome_id=side,
+                opposite_outcome_id="away" if side == "home" else "home",
+                native_side="buy",
+                _record=selection,
+                source_at=None,
+                received_at=(at - timedelta(seconds=1)).isoformat(),
+                valid_until=(at + timedelta(seconds=ttl)).isoformat(),
+                sequence=1,
+            )
+            book["contract"].update(expected(selection), settlement=terms)
+            return book
+
+        with self.connect() as db:
+            db.execute("TRUNCATE native_trading_offer,native_trading_snapshot")
+            with db.transaction(force_rollback=True):
+                fee_mode.set_enabled(db, True)
+                books = {
+                    "chicago": offer("chicago-money", "home", ".31", 30),
+                    "minnesota": offer("minnesota-money", "away", ".71", 10),
+                    "other_rules": offer(
+                        "minnesota-regulation", "away", ".70", 30, overtime="excluded"
+                    ),
+                    "other_void": offer(
+                        "minnesota-other-void",
+                        "away",
+                        ".70",
+                        30,
+                        void="fair_market_value",
+                    ),
+                }
+                self.assertEqual(
+                    native_trading.publish(db, books, at=at)["published"], 4
+                )
+                packet = native_trading.dashboard(
+                    db, at=at, until=at + timedelta(hours=2), view="all"
+                )
+                all_rows = [
+                    quote
+                    for row in packet["rows"]
+                    for quote in (row, *row["other_quotes"])
+                ]
+                by_market = {
+                    row["native_source"]["native_market_id"]: row for row in all_rows
+                }
+
+                def identity(market):
+                    row = by_market[market]
+                    return dict(
+                        offer_id=row["id"],
+                        **{
+                            key: row[key]
+                            for key in ("market_id", "pull_id", "revision")
+                        },
+                    )
+
+                first = identity("chicago-money")
+                second = identity("minnesota-money")
+                mismatched = identity("minnesota-regulation")
+                result = dashboard_pair.read(
+                    db, [first, second], at=at, payout_target=F(10)
+                )
+                self.assertEqual(result["status"], "modeled")
+                self.assertTrue(result["simultaneously_usable"])
+                self.assertFalse(result["execution_qualified"])
+                self.assertEqual(result["minimum_modeled_payout_usd"], "10")
+                self.assertEqual(result["combined_funding_usd"], "10.32594")
+                self.assertEqual(result["minimum_modeled_profit_usd"], "-0.32594")
+                self.assertEqual(
+                    [leg["fill"]["modeled_entry_fee_usd"] for leg in result["legs"]],
+                    ["0.06417", "0.06177"],
+                )
+                self.assertEqual(
+                    [leg["fill"]["modeled_native_quantity"] for leg in result["legs"]],
+                    ["1000", "1000"],
+                )
+                self.assertEqual(
+                    [leg["access"]["status"] for leg in result["legs"]],
+                    ["unverified", "unverified"],
+                )
+                self.assertEqual(
+                    [leg["identity"] for leg in result["legs"]], [first, second]
+                )
+
+                dried = dashboard_pair.read(
+                    db,
+                    [first, second],
+                    at=at + timedelta(seconds=10),
+                    payout_target=F(10),
+                )
+                self.assertEqual(dried["status"], "unavailable")
+                self.assertFalse(dried["simultaneously_usable"])
+                self.assertNotIn("minimum_modeled_payout_usd", dried)
+                self.assertEqual(dried["legs"][1]["reason"], "stale_book")
+                self.assertEqual(dried["legs"][0]["fill"]["status"], "supported")
+
+                conflict = dashboard_pair.read(
+                    db, [first, mismatched], at=at, payout_target=F(10)
+                )
+                self.assertEqual(
+                    conflict["reason"], "depth_settlement_scoring_mismatch"
+                )
+                self.assertNotIn("minimum_modeled_payout_usd", conflict)
+                canceled = dashboard_pair.read(
+                    db,
+                    [first, identity("minnesota-other-void")],
+                    at=at,
+                    payout_target=F(10),
+                )
+                self.assertEqual(canceled["reason"], "exceptional_settlement_conflict")
+                self.assertEqual(
+                    canceled["exceptional_settlement"],
+                    dict(status="conflicting", fields=["void"]),
+                )
+                self.assertNotIn("minimum_modeled_payout_usd", canceled)
+                shallow = dashboard_pair.read(
+                    db, [first, second], at=at, payout_target=F(21)
+                )
+                self.assertEqual(
+                    shallow["legs"][0]["reason"], "insufficient_displayed_size"
+                )
+                self.assertEqual(
+                    shallow["legs"][0]["fill"]["supported_payout_usd"], "20"
+                )
+                forged = dashboard_pair.read(
+                    db,
+                    [first, dict(second, revision="unavailable")],
+                    at=at,
+                    payout_target=F(10),
+                )
+                self.assertEqual(
+                    forged["legs"][1]["reason"], "exact_native_evidence_missing"
+                )
+
+    async def test_two_exact_quote_keys_are_required_by_passive_endpoint(self):
+        reads = CatalogReads(self.connect)
+        app = web.Application(
+            middlewares=[
+                dashboard_guard(MagicMock(database_mode=True), logger=MagicMock())
+            ]
+        )
+        with patch("app.dashboard.research_api.CatalogReads", return_value=reads):
+            mount(app)
+        async with TestClient(TestServer(app)) as client:
+            origin = str(client.make_url("/")).rstrip("/")
+            query = dict(
+                offer_id="first",
+                market_id="market-a",
+                revision="saved-a",
+                pull_id="native:saved-a",
+            )
+            body = dict(
+                legs=[query, dict(query, offer_id="second")], payout_target="10"
+            )
+            path = "/api/research/dashboard-pair"
+            response = await client.post(path, json=body, headers={"Origin": origin})
+            self.assertEqual(response.status, 200, await response.text())
+            packet = await response.json()
+            self.assertEqual(packet["provider_requests"], 0)
+            self.assertEqual(packet["orders_submitted"], 0)
+            self.assertEqual(
+                packet["result"]["reason"], "exact_native_evidence_missing"
+            )
+            self.assertEqual(
+                [leg["identity"] for leg in packet["result"]["legs"]], body["legs"]
+            )
+            duplicate = await client.post(
+                path, json=dict(body, legs=[query, query]), headers={"Origin": origin}
+            )
+            self.assertEqual(duplicate.status, 422)

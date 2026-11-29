@@ -69,18 +69,26 @@ def native_book(db, at):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
-    async def test_dashboard_paginates_exact_groups_before_loading_their_revisions(self):
+    async def test_dashboard_paginates_exact_groups_before_loading_their_revisions(
+        self,
+    ):
         at = stamp(AT)
         with self.connect() as db:
             self.ingest(db, page())
-            _, fresh = native_book(db, at)
+            source, fresh = native_book(db, at)
             books = {"fresh": fresh}
             for name, line in (("same-bet", "-1.5"), ("different-bet", "-2.5")):
                 stale = deepcopy(fresh)
-                stale.update(market_id=name, valid_until=at.isoformat(),
-                             received_at=(at - timedelta(seconds=1)).isoformat())
+                stale.update(
+                    market_id=name,
+                    valid_until=at.isoformat(),
+                    source_at=(at - timedelta(seconds=4)).isoformat(),
+                    received_at=(at - timedelta(seconds=1)).isoformat(),
+                )
                 record = stale["_record"]
-                record["quote"]["source"].update(native_market_id=name, native_line=line)
+                record["quote"]["source"].update(
+                    native_market_id=name, native_line=line
+                )
                 record["selection"]["signed_line"] = line
                 stale["contract"].update(expected(record))
                 books[name] = stale
@@ -98,6 +106,26 @@ class NativeTradingSQL(PregameFixture):
             (row,) = second["rows"]
             self.assertEqual(row["native_source"]["native_market_id"], "different-bet")
             self.assertEqual(row["other_quotes"], [])
+
+            fresh_scope = dict(scope, view="fresh", search=source["title"])
+            fresh_view = native_trading.dashboard(db, **fresh_scope)
+            self.assertEqual(fresh_view["total"], 1)
+            self.assertEqual(fresh_view["rows"][0]["other_quotes"], [])
+            self.assertEqual(
+                native_trading.dashboard(
+                    db, **dict(fresh_scope, search="No matching team")
+                )["total"],
+                0,
+            )
+            oldest = native_trading.dashboard(db, **scope, sort="oldest")
+            newest = native_trading.dashboard(db, **scope, sort="newest")
+            self.assertEqual(
+                oldest["rows"][0]["native_source"]["native_market_id"], "different-bet"
+            )
+            self.assertEqual(
+                newest["rows"][0]["native_source"]["native_market_id"],
+                "native-fixture-market",
+            )
 
     async def test_coverage_reports_empty_venues_and_scoped_access_gaps(self):
         at = stamp(AT)

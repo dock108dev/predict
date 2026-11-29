@@ -892,9 +892,9 @@ def test_modeled_dashboard_ev_and_payout_use_each_calculations_fee_assumption():
         expect(
             result.get_by_text("The applicable fee schedule is unverified.")
         ).to_be_visible()
-        expect(page.locator(".amount-last-evaluation")).to_contain_text(
-            "Last evaluation · $500.00 · Applicable fees could not be verified."
-        )
+        latest = page.locator(".amount-last-evaluation")
+        expect(latest).to_contain_text("Last evaluation · $500.00")
+        expect(latest).to_contain_text("Applicable fees could not be verified.")
         expect(result.get_by_text("Modeled EV after fees", exact=True)).to_have_count(0)
         expect(result.get_by_text("Fees included", exact=False)).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")

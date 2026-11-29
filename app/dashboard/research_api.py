@@ -282,11 +282,14 @@ def mount(app, *, campaigns_only=False):
         query = request.query
         paging = {'offset', 'limit'}
         filters = {'sport': SPORTS, 'family': MARKET_FAMILIES.values(), 'venue': VENUES,
-                   'view': ('all', 'unavailable')}
-        if set(query) - paging - filters.keys():
+                   'view': ('all', 'fresh', 'unavailable'), 'sort': ('newest', 'oldest')}
+        if set(query) - paging - filters.keys() - {'search'}:
             raise PublicRequestError('Invalid Dashboard filters.')
         if any(query.get(name) not in (None, '', *values) for name, values in filters.items()):
             raise PublicRequestError('Unknown Dashboard filter.')
+        search = query.get('search', '').strip()
+        if len(search) > 120:
+            raise PublicRequestError('Dashboard game search is too long.')
         validate({key: query[key] for key in paging if key in query})
 
         def work():
@@ -302,6 +305,7 @@ def mount(app, *, campaigns_only=False):
                     return coverage(db, at=at, **selection)
                 packet = read_dashboard(db, at=at, until=at + HORIZON, view=query.get('view'),
                     offset=int(query.get('offset', 0)), limit=int(query.get('limit', 30)),
+                    search=search or None, sort=query.get('sort'),
                     **selection)
                 return dict(packet, schema='predict-dashboard-1', read_at=at.isoformat(),
                     venue_books=fresh_books(db, at=at, until=at + HORIZON,
@@ -353,6 +357,37 @@ def mount(app, *, campaigns_only=False):
             result['preview_offer'] = value['preview_offer']
         return web.json_response(dict(result=result, read_at=value['read_at'], provider_requests=0,
                                       scheduled_calculations=0), headers=HEADERS)
+
+    async def dashboard_pair(request):
+        from app.comparison.pregame_valuation import parse_amount
+        from app.storage.dashboard_pair import read
+        from .local_security import read_json
+
+        body = await read_json(request)
+        keys = {'market_id', 'pull_id', 'offer_id', 'revision'}
+        if (request.query or not isinstance(body, dict) or set(body) != {'legs', 'payout_target'}
+                or not isinstance(body['legs'], list) or len(body['legs']) != 2
+                or any(not isinstance(leg, dict) or set(leg) != keys or not all(
+                    isinstance(value, str) and value.strip() for value in leg.values()) for leg in body['legs'])
+                or body['legs'][0] == body['legs'][1]):
+            raise PublicRequestError('Provide two distinct exact saved quotes and a payout target.')
+        for leg in body['legs']:
+            validate(leg, market=True)
+        try:
+            payout = parse_amount(body['payout_target'])
+        except (ValueError, TypeError, ArithmeticError) as error:
+            raise PublicRequestError(str(error)) from None
+
+        def work():
+            with reads.connector() as db, db.transaction():
+                db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                db.execute("SET LOCAL statement_timeout='10s'")
+                at = db.execute('SELECT transaction_timestamp() at').fetchone()['at']
+                return read(db, body['legs'], at=at, payout_target=payout)
+
+        async with admission():
+            result = await joined(work)
+        return web.json_response(dict(result=result, provider_requests=0, orders_submitted=0), headers=HEADERS)
 
     async def game(request):
         if not request.query.get('game_id'):
@@ -493,6 +528,7 @@ def mount(app, *, campaigns_only=False):
     app.router.add_get('/api/research/dashboard-updates', updates.stream)
     app.router.add_get('/api/research/dashboard-coverage', dashboard)
     app.router.add_post('/api/research/dashboard-liquidity', dashboard_liquidity)
+    app.router.add_post('/api/research/dashboard-pair', dashboard_pair)
     app.router.add_get('/api/research/market', market)
     app.router.add_get('/api/research/market-export', market)
     app.router.add_get('/api/research/games', games)

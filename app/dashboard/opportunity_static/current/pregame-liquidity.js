@@ -18,6 +18,7 @@ const labels={
 };
 const reasons={
   book_unobserved:'No matching book has been collected.',
+  book_time_unverified:'The book’s validity could not be verified.',
   stale_book:'The last matching book is stale.',
   reference_stale:'The fair-price reference is stale.',
   reference_withdrawn:'A sportsbook price or game schedule changed after this calculation.',
@@ -25,6 +26,7 @@ const reasons={
   depth_reference_unavailable:'An exact sportsbook reference is unavailable.',
   native_observation_superseded:'The saved book has been superseded.',
   native_identity_changed:'This market changed. Open the latest offer from the Dashboard.',
+  native_identity_expired:'The exact market identity is no longer current.',
   native_game_started:'This game is outside the pregame window.',
   native_schedule_changed:'The schedule changed. Wait for the venue to confirm the new kickoff.',
   fee_mode_changed:'The saved calculation used a different fee setting.',
@@ -49,9 +51,26 @@ function statusText(depth){
   return status;
 }
 
-function depthFeeAssumption(depth){
+export function depthFeeAssumption(depth){
   if(depth.fee_mode?.enabled===false)return 'Fees excluded';
   return depth.fee_mode?.enabled===true&&money(depth.modeled_fee_usd)!==null?'Fees included':'Fees unverified';
+}
+
+export function modeledSizeSummary(depth){
+  const requested=money(depth.intended_stake_usd||depth.requested_stake_usd);
+  const supported=money(depth.modeled_stake_usd);
+  const average=price(depth.modeled_average_price);
+  if(supported!==null&&['full_size','partial_size'].includes(depth.size_status||depth.status)){
+    return [requested?`${supported} of ${requested} modeled`:supported+' modeled',average&&`${average} average buy price`].filter(Boolean).join(' · ');
+  }
+  return labels[depth.size_status||depth.status]||'Depth unknown';
+}
+
+export function bookValidity(depth,evidence){
+  return [depth?.valid_until,depth?.book_valid_until,evidence?.valid_until].reduce((first,value)=>{
+    const time=Date.parse(value);
+    return Number.isFinite(time)&&(!first||time<Date.parse(first))?value:first;
+  },null);
 }
 
 export function modeledCashflowRows(depth){
@@ -84,30 +103,35 @@ export function modeledCashflowRows(depth){
 export function liquidityBadge(row){
   const depth=row.liquidity;
   if(!depth)return null;
-  const section=node('small',statusText(depth),'liquidity-badge');
-  section.dataset.depthStatus=depth.status||'unknown';
+  const section=node('small',row.liquidity_book_inactive?'Depth unknown':statusText(depth),'liquidity-badge');
+  section.dataset.depthStatus=row.liquidity_book_inactive?'unknown':depth.status||'unknown';
   const best=money(depth.best_level_purchase_usd,5),available=money(depth.available_purchase_usd,best?5:2);
-  if(best)section.append(node('span',`${best} at posted price`));
-  if(available&&(!best||best!==available||depth.availability_is_lower_bound)){
+  if(best&&!row.liquidity_book_inactive)section.append(node('span',`${best} at posted price`));
+  if(available&&!row.liquidity_book_inactive&&(!best||best!==available||depth.availability_is_lower_bound)){
     const range=best?' across displayed levels':' available';
     section.append(node('span',`${depth.availability_is_lower_bound?'At least ':''}${available}${range}`));
   }
   return section;
 }
 
-export function liquidityDetails(row){
+export function liquidityDetails(row,{saved=false}={}){
   const depth=row.liquidity;
   if(!depth)return null;
   const section=node('section',undefined,'liquidity-details');
   const target=money(depth.intended_stake_usd||depth.requested_stake_usd);
-  section.append(node('h3',target?'Liquidity at '+target:'Liquidity'),liquidityBadge(row));
+  section.append(node('h3',target?(saved?'Saved liquidity at ':'Liquidity at ')+target:saved?'Saved liquidity':'Liquidity'));
+  if(!saved)section.append(liquidityBadge(row));
   if(depth.reason)section.append(node('p',reasons[depth.reason]||depth.reason.replaceAll('_',' '),'comparison-context'));
   const rows=node('dl');
   const add=(label,value)=>{
     if(value!==null&&value!==undefined&&value!=='')rows.append(node('dt',label),node('dd',value));
   };
-  for(const [label,value] of modeledCashflowRows(depth))add(label,value);
-  if(depth.best_level_quantity!=null&&depth.quantity_unit!=='usd_stake'){
+  for(const [label,value] of modeledCashflowRows(depth))add(saved&&label==='Supported cash budget'?'Earlier modeled cash':label,value);
+  if(saved){
+    add('Earlier displayed cost at posted price',money(depth.best_level_purchase_usd,5));
+    const available=money(depth.available_purchase_usd,5);
+    add('Earlier displayed cost across levels',available&&`${depth.availability_is_lower_bound?'At least ':''}${available}`);
+  }else if(!row.liquidity_book_inactive&&depth.best_level_quantity!=null&&depth.quantity_unit!=='usd_stake'){
     add('Contracts at posted price',ratio(depth.best_level_quantity).toLocaleString('en-US',{maximumFractionDigits:6}));
   }
   add('Price limit used',price(depth.limit_price));
@@ -116,8 +140,8 @@ export function liquidityDetails(row){
   const sameBook=evidence&&!row.liquidity_evidence_is_saved?evidence:null;
   const sourceAt=depth.book_source_at||sameBook?.source_at;
   const receivedAt=depth.book_received_at||depth.book_known_at||sameBook?.received_at;
-  const validUntil=depth.valid_until||depth.book_valid_until||sameBook?.valid_until;
-  const prefix=row.liquidity_book_inactive?'Saved book':'Book';
+  const validUntil=bookValidity(depth,sameBook);
+  const prefix=saved||row.liquidity_book_inactive?'Saved book':'Book';
   if(sameBook||sourceAt||receivedAt||validUntil){
     add(prefix+' source time',evidenceClock(sourceAt)||'Not recorded');
     add(prefix+' received',evidenceClock(receivedAt)||'Not recorded');

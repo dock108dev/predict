@@ -6,6 +6,7 @@ This catalog never acquires data or recalculates an input during a browser read.
 """
 
 from fractions import Fraction
+import re
 
 from psycopg.types.json import Jsonb
 
@@ -125,6 +126,22 @@ READ_FILTERS = (*FILTERS, 'search', 'calculation_status', 'max_age_minutes', 'da
 SCOPED_SELECTIONS = ('game_id', 'contract_id', 'exact_bet_id')
 
 
+def game_search(term, *id_columns, title='title'):
+    """Match a literal ID/title or each side of a rendered away-at-home title."""
+    def literal(value):
+        return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+    columns = (title, *id_columns)
+    predicates = [column + ' ILIKE %s' for column in columns]
+    args = ['%' + literal(term) + '%'] * len(columns)
+    sides = re.split(r'\s+(?:at|@)\s+', term.strip(), flags=re.IGNORECASE)
+    if len(sides) == 2 and all(sides):
+        predicates.append(f"(split_part(lower({title}),' at ',1) ILIKE %s "
+                          f"AND split_part(lower({title}),' at ',2) ILIKE %s)")
+        args.extend(literal(side) + '%' for side in sides)
+    return '(' + ' OR '.join(predicates) + ')', args
+
+
 def selection(filters):
     clauses, args = [], []
     if filters.get('reference_scope') != 'all':
@@ -135,9 +152,9 @@ def selection(filters):
             clauses.append(key + '=%s')
             args.append(filters[key])
     if filters.get('search'):
-        clauses.append("(title ILIKE %s OR event_id ILIKE %s OR market_id ILIKE %s)")
-        term = '%' + filters['search'].replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-        args.extend([term] * 3)
+        search, terms = game_search(filters['search'], 'event_id', 'market_id')
+        clauses.append(search)
+        args.extend(terms)
     if filters.get('calculation_status'):
         clauses.append(STATUS + '=%s')
         args.append(filters['calculation_status'])

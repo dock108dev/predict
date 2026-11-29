@@ -685,20 +685,42 @@ def dashboard(
     family=None,
     venue=None,
     view=None,
+    search=None,
+    sort=None,
     **_,
 ):
     """Passive reads over the same 24-hour native inventory; no provider I/O."""
     from app.comparison.fee_mode import read as read_fee_mode
 
+    parameters = dict(
+        at=at,
+        until=min(until, at + HORIZON),
+        show_all=view == "all",
+        fresh_only=view == "fresh",
+        sport=sport or None,
+        family=family or None,
+        venue=venue or None,
+        sort_age=sort in ("newest", "oldest"),
+    )
+    search_filter = ""
+    if search:
+        from .research_catalog import game_search
+
+        native, native_args = game_search(search, "o.native_event_id", title="rank.game")
+        matched, matched_args = game_search(search, title="(source_event.facts->>'title')")
+        search_filter = " AND (" + native + " OR " + matched + ")"
+        for i, value in enumerate((*native_args, *matched_args)):
+            name = f"search_{i}"
+            search_filter = search_filter.replace("%s", f"%({name})s", 1)
+            parameters[name] = value
+
     mode = read_fee_mode(db)
     rows = db.execute(
-        f"""SELECT o.id,o.snapshot_id,o.reference_valid_until,o.book_valid_until,o.active,
+        """SELECT o.id,o.snapshot_id,o.reference_valid_until,o.book_valid_until,o.active,
         rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
         rank.display->>'posted_odds' posted_odds,snap.fee_mode,
-        CASE WHEN %(show_all)s AND COALESCE(o.book_valid_until<=%(at)s,true)
-            THEN o.book->>'reason' END book_reason,
-        CASE WHEN %(show_all)s AND COALESCE(o.book_valid_until<=%(at)s,true)
-            THEN {BOOK_OBSERVED} END book_observed,
+        CASE WHEN %(sort_age)s THEN EXTRACT(EPOCH FROM
+          COALESCE(rank.times->>'source_at',rank.times->>'received_at')::timestamptz) END quote_clock,
         CASE WHEN o.active AND o.book_valid_until>%(at)s AND o.reference_valid_until IS NOT NULL THEN
         """
         + _reference_current("o.game_link", "snap.reference")
@@ -712,21 +734,17 @@ def dashboard(
         + """ LEFT JOIN LATERAL jsonb_to_record(
             CASE WHEN o.active AND (%(show_all)s OR o.book_valid_until>%(at)s) THEN s.payload END
         ) snap("row" jsonb, fee_mode jsonb, reference jsonb) ON true
-        LEFT JOIN LATERAL jsonb_to_record(snap."row") rank(bet_id text,kickoff text,calculation jsonb,display jsonb) ON true
+        LEFT JOIN LATERAL jsonb_to_record(snap."row")
+            rank(bet_id text,kickoff text,calculation jsonb,display jsonb,game text,times jsonb) ON true
         """
         + """
         WHERE o.starts_at>%(at)s AND o.starts_at<=%(until)s
+          AND (NOT %(fresh_only)s OR (o.active AND o.book_valid_until>%(at)s))
           AND (%(sport)s::text IS NULL OR o.league=%(sport)s)
           AND (%(family)s::text IS NULL OR o.family=%(family)s)
-          AND (%(venue)s::text IS NULL OR o.venue=%(venue)s)""",
-        dict(
-            at=at,
-            until=min(until, at + HORIZON),
-            show_all=view == "all",
-            sport=sport or None,
-            family=family or None,
-            venue=venue or None,
-        ),
+          AND (%(venue)s::text IS NULL OR o.venue=%(venue)s)"""
+        + search_filter,
+        parameters,
     ).fetchall()
     grouped = {}
     current = []
@@ -748,7 +766,9 @@ def dashboard(
         for row in current
         if view == "all"
         or (
-            row["net_ev"] is None
+            row["fresh"] and row["posted_odds"] is not None
+            if view == "fresh"
+            else row["posted_odds"] is not None and row["net_ev"] is None
             if view == "unavailable"
             else row["net_ev"] is not None and row["net_ev"] > 0
         )
@@ -764,20 +784,35 @@ def dashboard(
     )
     for row in current:
         grouped.setdefault(row["bet_id"], []).append(row)
-    page = list(grouped.values())[offset : offset + limit]
+    groups = list(grouped.values())
+    if sort in ("newest", "oldest"):
+        direction = -1 if sort == "newest" else 1
+        groups.sort(key=lambda group: (
+            group[0]["quote_clock"] is None, (group[0]["quote_clock"] or 0) * direction,
+        ))
+    page = groups[offset : offset + limit]
     ids = [row["snapshot_id"] for group in page for row in group]
     displayed = {}
     if ids:
         snapshots = db.execute(
-            "SELECT id,payload->'row' view FROM public.native_trading_snapshot WHERE id=ANY(%s)",
-            (ids,),
+            f"""SELECT s.id,s.payload->'row' view,
+                CASE WHEN COALESCE(o.book_valid_until<=%s,true) THEN o.book->>'reason' END book_reason,
+                CASE WHEN COALESCE(o.book_valid_until<=%s,true) THEN {BOOK_OBSERVED} END book_observed
+                FROM public.native_trading_snapshot s
+                JOIN public.native_trading_offer o ON o.snapshot_id=s.id
+                WHERE s.id=ANY(%s)""",
+            (at, at, ids),
         ).fetchall()
-        displayed = {row["id"]: row["view"] for row in snapshots}
+        displayed = {row["id"]: row for row in snapshots}
     values = []
     for group in page:
-        first, *others = (_dashboard_row(displayed[row["snapshot_id"]], row) for row in group)
-        first["other_quotes"] = others
-        values.append(first)
+        quotes = []
+        for row in group:
+            saved = displayed[row["snapshot_id"]]
+            quotes.append(_dashboard_row(saved["view"], {**row, **saved}))
+        best, *others = quotes
+        best["other_quotes"] = others
+        values.append(best)
     return dict(
         rows=values,
         total=len(grouped),
@@ -908,6 +943,7 @@ def detail(db, query, *, at, stake="100", frozen=False):
             native_source=updated["native_source"],
             posted=updated["posted"],
             display=updated["display"],
+            reference=ref,
         )
         preview = dict(updated["liquidity"], published_at=row["published_at"].isoformat())
     else:

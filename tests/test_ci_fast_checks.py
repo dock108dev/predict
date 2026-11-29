@@ -246,11 +246,12 @@ def test_guarded_dispatch_includes_failed_application_commit_and_test_followup(
     assert set(first["paths"]) == original
     assert set(second["paths"]) == original | {followup_path}
     plan = module.plan(ROOT, second["paths"])
-    assert plan["browser"] == ["browser_tests/test_dashboard_workspace.py"]
+    assert plan["browser"] == [module.DASHBOARD_PAIR_BROWSER, "browser_tests/test_dashboard_workspace.py"]
     assert followup_path in command(plan, "portable")
     assert "tests/test_experiment_depth_stage.py" in command(plan, "portable")
     assert "tests/test_experiment_acquisition_sql.py" in command(plan, "postgres")
     assert "tests/test_experiment_depth_sql.py" in command(plan, "postgres")
+    assert module.DASHBOARD_PAIR_SQL in command(plan, "postgres")
     assert module.HYBRID_REPLAY in command(plan, "postgres")
 
     # The fast push of c8793a5a also tried SSH and returned a failure. Its
@@ -372,9 +373,11 @@ def test_exact_audit_path_mappings_run_in_the_owning_lane():
         "tests/test_sgo_native_catalog_sql.py",
         "tests/test_native_trading_sql.py",
     } <= set(command(identity, "postgres"))
-    assert selected("app/dashboard/opportunity_static/current/dashboard.js")[
-        "browser"
-    ] == ["browser_tests/test_dashboard_workspace.py"]
+    dashboard = selected("app/dashboard/opportunity_static/current/dashboard.js")
+    assert dashboard["browser"] == [
+        module.DASHBOARD_PAIR_BROWSER, "browser_tests/test_dashboard_workspace.py"
+    ]
+    assert module.DASHBOARD_PAIR_SQL in command(dashboard, "postgres")
 
 
 def test_changed_test_files_use_correct_lanes():

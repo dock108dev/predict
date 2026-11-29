@@ -1038,7 +1038,8 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
 def test_native_alternate_retains_price_and_depth_without_reference(width):
     from playwright.sync_api import expect, sync_playwright
 
-    from tests.test_liquidity_execution import admitted, preview
+    from app.comparison.experiment_depth_execution import evaluate_at_stake
+    from tests.test_liquidity_execution import admitted
 
     now = datetime.now(timezone.utc)
     listing_expiry = (now + timedelta(minutes=5)).isoformat()
@@ -1056,11 +1057,17 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
         market_id="official-market",
         outcome_id="official-home",
         native_side="buy",
+        received_at=(now - timedelta(seconds=3)).isoformat(),
+        source_at=(now - timedelta(seconds=4)).isoformat(),
+        valid_until=listing_expiry,
     )
+    book["contract"]["starts_at"] = (now + timedelta(hours=1)).isoformat()
 
     def valuation(stake, observed=book):
         return dict(
-            preview(observed, stake=stake, probability=None),
+            evaluate_at_stake(
+                observed, at=now, stake=stake, probability=None, minimum="0"
+            ),
             valid_until=listing_expiry,
             fee_mode={"enabled": True},
         )
@@ -1402,6 +1409,17 @@ def test_open_dashboard_amount_expires_then_rechecks_same_selection(native):
                         valid_until=(now + timedelta(seconds=85)).isoformat(),
                     ),
                 )
+                if native:
+                    result["preview_offer"] = dict(
+                        revision="checked-revision",
+                        venue=row["venue"],
+                        native_source=row["native_source"],
+                        posted={"native_price_probability": ".4"},
+                        display={"posted_odds": "+150"},
+                        reference=dict(
+                            quote["reference"], book="caesars", fair_odds="+105"
+                        ),
+                    )
             route.fulfill(
                 json=dict(
                     result=result,
@@ -1425,7 +1443,7 @@ def test_open_dashboard_amount_expires_then_rechecks_same_selection(native):
         page.goto("http://predict.fixture/?board_view=all")
         page.get_by_role("button", name=re.compile("View evidence")).click()
         dialog = page.get_by_role("dialog")
-        amount = dialog.locator(".amount-research")
+        amount = dialog.locator(".amount-research:has(.amount-result)")
         output = amount.locator(".amount-result")
         status = amount.get_by_role("status")
         latest = amount.locator(".amount-last-evaluation")
@@ -1495,6 +1513,11 @@ def test_open_dashboard_amount_expires_then_rechecks_same_selection(native):
             "Modeled $24.80 using a matching book at the time of this check."
         )
         expect(output.get_by_text("150 native units", exact=False)).to_be_visible()
+        if native:
+            summary = dialog.locator(".native-quote-summary")
+            expect(summary).to_contain_text("Caesars · +105")
+            expect(summary).not_to_contain_text("FanDuel")
+            expect(summary).to_contain_text("$24.80 of $25.00 modeled")
         expect(output.get_by_text("Earlier size estimate", exact=False)).to_have_count(
             0
         )
@@ -1514,6 +1537,10 @@ def test_open_dashboard_amount_expires_then_rechecks_same_selection(native):
             "Modeled $24.80 using a matching book at the time of this check."
         )
         if native:
+            expect(summary).to_contain_text("Unavailable for current EV")
+            expect(
+                summary.get_by_text("Saved reference prices", exact=True)
+            ).to_be_visible()
             amount.get_by_role("button", name="$100", exact=True).click()
             output.get_by_text("Earlier size estimate (superseded)", exact=True).click()
             expect(output.get_by_text("Modeled cash", exact=True)).to_be_visible()
@@ -1675,6 +1702,91 @@ def test_dashboard_keeps_exact_saved_quote_when_live_row_disappears(
         expect(saved).to_be_focused()
 
 
+def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
+    from playwright.sync_api import expect, sync_playwright
+
+    now = datetime.now(timezone.utc)
+    reads = []
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.path in ("/", "/data"):
+            asset = "dashboard.html" if url.path == "/" else "data.html"
+            route.fulfill(path=ASSETS / asset, content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            query = {key: value[0] for key, value in parse_qs(url.query).items()}
+            reads.append(query)
+            if query.get("view") == "all":
+                route.fulfill(status=503)
+                return
+            row = dict(
+                offer(),
+                game="Minnesota at Chicago",
+                venue="novig",
+                native_source={"provider": "novig"},
+                eligible_until=(now + timedelta(minutes=1)).isoformat(),
+                calculation={"status": "positive", "net_ev_percent": "8.8"},
+            )
+            route.fulfill(
+                json=dict(
+                    rows=[row],
+                    total=99,
+                    offset=int(query["offset"]),
+                    read_at=now.isoformat(),
+                    source_authority="official_venue_apis",
+                    venue_books=[dict(venue="novig", access={}, expiries=[])],
+                )
+            )
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/?board_sport=NBA&board_family=moneyline")
+        game = page.get_by_role("searchbox", name="Game")
+        game.fill("Minnesota at Chicago")
+        page.get_by_role("button", name="Find game").click()
+        expect(page.locator("#dashboard-status")).to_have_text(
+            "Saved venue offers could not be read."
+        )
+        expect(page.get_by_label("Show", exact=True)).to_have_value("all")
+        page.get_by_role("button", name="Show fresh prices", exact=True).click()
+        table = page.get_by_role("table", name="Fresh venue prices")
+        expect(table).to_contain_text("Minnesota at Chicago")
+        assert reads[-1] == dict(
+            limit="50",
+            offset="0",
+            sport="NBA",
+            family="moneyline",
+            view="fresh",
+            search="Minnesota at Chicago",
+        )
+
+        page.get_by_label("Sort by", exact=True).select_option("newest")
+        expect(page.locator("#dashboard-age-heading")).to_have_attribute(
+            "aria-sort", "ascending"
+        )
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(page.locator("#dashboard-page")).to_have_text("51–51 of 99 bets")
+        page.get_by_role("link", name="Find this game in Market History").click()
+        expect(page.get_by_role("searchbox", name="Game")).to_have_value("Minnesota at Chicago")
+        page.get_by_role("link", name="Dashboard", exact=True).click()
+        expect(table).to_be_visible()
+        expect(game).to_have_value("Minnesota at Chicago")
+        expect(page.locator("#dashboard-page")).to_have_text("51–51 of 99 bets")
+        assert reads[-1]["sort"] == "newest"
+        expect(page.get_by_label("Show", exact=True)).to_have_value("fresh")
+
+        page.get_by_role("button", name="Show fresh Novig prices").click()
+        expect(page.get_by_label("Venue", exact=True)).to_have_value("novig")
+        expect(table).to_be_visible()
+        assert reads[-1]["venue"] == "novig" and "search" not in reads[-1]
+
+
 def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
     from playwright.sync_api import expect, sync_playwright
 
@@ -1730,10 +1842,8 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
         page.route("**/*", serve)
         page.goto("http://predict.fixture/?board_view=all")
         board_status = page.locator("#dashboard-status")
-        expect(board_status).to_have_text(
-            "Saved venue offers could not be read. Reload saved prices to try again."
-        )
-        page.get_by_role("button", name="Reload saved prices").click()
+        expect(board_status).to_have_text("Saved venue offers could not be read.")
+        page.get_by_role("button", name="Retry this view").click()
         expect(board_status).to_have_text("No stored venue offers match these filters.")
         assert all(query["view"] == ["all"] for query in broad_requests)
 
@@ -1764,3 +1874,188 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
         )
         expect(table).to_have_count(0)
         assert coverage_requests[-1] == {"venue": ["novig"]}
+
+
+def test_exact_native_amount_check_reopens_without_reviving_expired_depth():
+    from playwright.sync_api import expect, sync_playwright
+
+    now = datetime(2026, 11, 29, 5, 14, 34, tzinfo=timezone.utc)
+    book_expiry = (now + timedelta(seconds=9)).isoformat()
+    list_expiry = (now + timedelta(minutes=5)).isoformat()
+    row = dict(
+        offer(),
+        id="novig-over-147.5",
+        revision="old-exact-revision",
+        market_id="canonical:memphis-dayton|total|full_game",
+        pull_id="native:old-exact-revision",
+        native_source={"provider": "novig"},
+        book_status="fresh",
+        venue="novig",
+        game="Memphis at Dayton",
+        league="NCAAB",
+        family="total",
+        line="147.5",
+        side="over",
+        selection_label="Over",
+        kickoff=(now + timedelta(hours=1)).isoformat(),
+        eligible_until=list_expiry,
+        posted={"native_price_probability": ".50"},
+        display={"posted_odds": "+100", "fair_odds": None, "net_ev": None},
+        calculation={"status": "unavailable", "net_ev_percent": None},
+    )
+    book = dict(
+        market_id="native-total",
+        outcome_id="native-over",
+        received_at=now.isoformat(),
+        valid_until=book_expiry,
+        levels=[{"price": ".50", "quantity": "17300"}],
+    )
+    saved = dict(
+        status="partial_size",
+        size_status="partial_size",
+        intended_stake_usd="100",
+        modeled_stake_usd="86.50",
+        modeled_average_price=".50",
+        modeled_fee_usd="0",
+        modeled_native_quantity="17300",
+        fee_mode={"enabled": False},
+        best_level_purchase_usd="86.50",
+        available_purchase_usd="86.50",
+        availability_is_lower_bound=True,
+        book_received_at=now.isoformat(),
+        book_valid_until=book_expiry,
+        valid_until=list_expiry,
+    )
+    row["liquidity"] = saved
+    rows = [row]
+    later = now + timedelta(seconds=10)
+    attempted = []
+    opened = []
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            route.fulfill(
+                json=dict(
+                    rows=rows,
+                    total=1,
+                    offset=0,
+                    read_at=now.isoformat(),
+                    source_authority="official_venue_apis",
+                )
+            )
+        elif url.path == "/api/research/market":
+            args = parse_qs(url.query)
+            opened.append(args)
+            route.fulfill(
+                json=dict(
+                    read_at=now.isoformat(),
+                    liquidity=saved,
+                    liquidity_evidence=book,
+                    native_offer=dict(
+                        row=rows[0],
+                        book=book,
+                        fee_mode={"enabled": False},
+                        reference=None,
+                        game_link={
+                            "status": "matched",
+                            "sgo_event_id": "exact-sgo-event",
+                        },
+                    ),
+                )
+            )
+        elif url.path == "/api/research/dashboard-liquidity":
+            attempted.append(route.request.post_data_json)
+            route.fulfill(
+                json=dict(
+                    read_at=later.isoformat(),
+                    provider_requests=0,
+                    result=dict(
+                        liquidity=dict(
+                            saved,
+                            status="unknown",
+                            size_status="unknown",
+                            reason="truncated",
+                        ),
+                        liquidity_evidence=book,
+                    ),
+                )
+            )
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.clock.install(time=now)
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/?board_view=all")
+        evidence = page.get_by_role("button", name=re.compile("View evidence"))
+        evidence.click()
+        dialog = page.get_by_role("dialog")
+        summary = dialog.locator(".native-quote-summary")
+        details = dialog.locator(".liquidity-details")
+        latest = dialog.locator(".amount-last-evaluation")
+        expect(summary).to_contain_text(
+            "$86.50 of $100.00 modeled · 50.00¢ average buy price"
+        )
+        expect(summary).to_contain_text("A current two-sided reference is required")
+        expect(summary).to_contain_text("The modeled return is before fees")
+        expect(
+            dialog.get_by_role("link", name="Open this game in Market history")
+        ).to_have_attribute(
+            "href", "/data?event_id=exact-sgo-event&sport=NCAAB&family=total"
+        )
+        expect(latest).to_be_hidden()
+        page.clock.fast_forward(10_000)
+        expect(details).to_contain_text("Depth unknown")
+        expect(details).not_to_contain_text("$86.50")
+        expect(details).to_contain_text("Saved book source timeNot recorded")
+        expect(details).to_contain_text("12:14:34 AM ET")
+        expect(details).to_contain_text("12:14:43 AM ET")
+        earlier = dialog.locator(".amount-saved-calculation")
+        earlier.get_by_text("Earlier size estimate (expired)", exact=True).click()
+        expect(earlier).to_contain_text("$86.50 · Fees excluded")
+        expect(earlier).to_contain_text("50.00¢")
+        dialog.get_by_role("button", name="$100", exact=True).click()
+        expect(latest).to_contain_text("$100.00 · Nov 29, 2026, 12:14:44 AM ET")
+        expect(latest).to_contain_text("No fresh saved book matched this quote.")
+        disposition = latest.inner_text()
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        page.reload()
+        page.clock.fast_forward(10_000)
+        evidence.click()
+        expect(latest).to_have_text(disposition)
+        expect(details).not_to_contain_text("$86.50")
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        rows[:] = [
+            dict(
+                row, revision="new-exact-revision", pull_id="native:new-exact-revision"
+            )
+        ]
+        page.get_by_role("button", name="Reload saved prices", exact=True).click()
+        expect(evidence).to_have_attribute(
+            "data-exact-quote", re.compile("new-exact-revision")
+        )
+        evidence.click()
+        expect(latest).to_be_hidden()
+        assert [entry["revision"][0] for entry in opened] == [
+            "old-exact-revision",
+            "old-exact-revision",
+            "new-exact-revision",
+        ]
+        assert attempted == [
+            dict(
+                market_id=row["market_id"],
+                pull_id=row["pull_id"],
+                offer_id=row["id"],
+                revision=row["revision"],
+                amount="100",
+            )
+        ]
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+        browser.close()

@@ -58,7 +58,10 @@ MIXED_SQL = {
     "tests/test_native_experiment_depth.py": ("NativeReplacementSQL",),
     "tests/test_t10_recovery.py": ("DatedD1RecoverySQL", "RecoverySQL"),
 }
+DASHBOARD_PAIR_SQL = "tests/test_dashboard_pair_sql.py"
+DASHBOARD_PAIR_BROWSER = "browser_tests/test_dashboard_pair.py"
 BASELINE_BROWSER = {
+    DASHBOARD_PAIR_BROWSER,
     "browser_tests/test_dashboard_workspace.py",
     "browser_tests/test_data_game_snapshot.py",
     "browser_tests/test_experiment_workspace.py",
@@ -218,8 +221,23 @@ def plan(root, paths, *, broad=False):
         ):
             browser.add("browser_tests/test_dashboard_workspace.py")
         if path in (
-            "app/dashboard/opportunity_static/current/data.js",
+            "app/comparison/dashboard_pair.py",
+            "app/comparison/execution_contract.py",
+            "app/comparison/experiment_depth_execution.py",
+            "app/dashboard/opportunity_static/current/dashboard-pairs.js",
+            "app/dashboard/opportunity_static/current/dashboard.js",
             "app/dashboard/research_api.py",
+            "app/dashboard/workspace_app.py",
+            "app/storage/dashboard_pair.py",
+        ):
+            browser.add(DASHBOARD_PAIR_BROWSER)
+            sql.add(DASHBOARD_PAIR_SQL)
+        if path in (
+            "app/dashboard/opportunity_static/current/data.js",
+            "app/dashboard/opportunity_static/current/data-market.js",
+            "app/dashboard/research_api.py",
+            "app/storage/market_board.py",
+            "app/storage/research_catalog.py",
         ):
             browser.update(
                 {

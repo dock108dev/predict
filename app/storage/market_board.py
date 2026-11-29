@@ -10,6 +10,7 @@ from copy import deepcopy
 
 from app.comparison.snapshot_fee_outcome import VENUES
 from app.comparison.sportsbooks import SPORTSBOOKS
+from app.storage.research_catalog import game_search
 from app.storage.store import hashed
 
 
@@ -109,9 +110,9 @@ def _population(filters, primary_order):
         clause.append("(start_at AT TIME ZONE 'America/New_York')::date=%s::date")
         scope_args.append(filters['date'])
     if filters.get('search'):
-        term = '%' + filters['search'].replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-        clause.append('(title ILIKE %s OR event_id ILIKE %s)')
-        scope_args.extend([term, term])
+        search, terms = game_search(filters['search'], 'event_id')
+        clause.append(search)
+        scope_args.extend(terms)
     scope_where = ' WHERE ' + ' AND '.join(clause) if clause else ''
     status = filters.get('calculation_status')
     status_clause = {'positive': 'net_ev>0', 'negative': 'net_ev<0', 'zero': 'net_ev=0',
@@ -500,6 +501,34 @@ def offer_summary(value):
     return result
 
 
+def _captured_comparison(item, scope, accepted):
+    from app.comparison.acquisition import offer_input
+    from app.research.ev_movement import exact_bet_identity
+    from .store import stamp
+
+    record = item['normalized_record']
+    source = record['quote']['source']
+    acquisition = offer_input(record)
+    try:
+        received = stamp(acquisition['received_at']) if acquisition['received_at'] else None
+    except (ValueError, TypeError, AttributeError):
+        received = None
+    if (source.get('provider') != 'sportsgameodds' or source.get('native_event_id') != scope['event_id']
+            or acquisition.get('pull_id') != scope['pull_id']
+            or (acquisition.get('attempt_id'), acquisition.get('receipt_sha256'), received) not in accepted):
+        return dict(status='unverified', reason='acquisition_receipt_membership_unverified')
+    identity = exact_bet_identity(record)
+    settlement = identity['settlement']
+    try:
+        starts = stamp(record['event']['scheduled_start'])
+    except (KeyError, ValueError, TypeError, AttributeError):
+        starts = None
+    if (settlement['outcome_cardinality'] != 2 or not settlement['rules']
+            or not settlement['result_policy'] or not starts or starts != scope['start_at']):
+        return dict(status='unverified', reason='exact_captured_outcome_unverified')
+    return dict(status='matched', key=dashboard_outcome_key(identity))
+
+
 def row(db, value):
     snapshot = value.get('snapshot') or {}
     headline = offer(snapshot, value['best'], value['pull_id']) if value.get('best') else None
@@ -568,12 +597,17 @@ def detail(db, *, market_id, pull_id, offer_id=None, revision=None):
     offers = [offer(snapshot,item,pull_id) for item in snapshot.get('offers',[])
               if item['record']['market_identity']['family']==selected['family']
               and item['record']['market_identity']['period']==selected['period']]
-    accepted = db.execute('''SELECT attempt_id,receipt_sha256,received_at
+    accepted = db.execute('''SELECT attempt_id,receipt_sha256,received_at,membership
         FROM public.market_pull_receipt WHERE pull_id=%s''',(pull_id,)).fetchall()
     from .store import stamp
 
     membership = {(item['attempt_id'],item['receipt_sha256'],item['received_at']) for item in accepted}
+    game_membership = {(item['attempt_id'],item['receipt_sha256'],item['received_at']) for item in accepted
+                       if selected['event_id'] in (item['membership'] or {}).get('event_ids', [])}
     for item in offers:
+        # A quote's own receipt can establish its side and line even when a
+        # separate price or reference receipt required for EV is missing.
+        item['captured_comparison'] = _captured_comparison(item, selected, game_membership)
         required = (item.get('calculation_payload') or {}).get('acquisition',{}).get('required_inputs',[])
         if not required or any((value.get('attempt_id'),value.get('receipt_sha256'),
                 stamp(value['received_at']) if value.get('received_at') else None) not in membership for value in required):

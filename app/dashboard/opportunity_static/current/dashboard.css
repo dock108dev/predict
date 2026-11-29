@@ -21,11 +21,19 @@
 }
 .dashboard-venue-books li span { color: var(--muted); font-variant-numeric: tabular-nums; }
 .dashboard-venue-books li span[data-fresh="true"] { color: var(--research-positive); }
+.dashboard-venue-books button, #dashboard-sort-age { border: 0; background: none; color: inherit; padding: 0; text-align: start; text-decoration: underline; text-underline-offset: .13em; }
+.dashboard-venue-books button { width: fit-content; font-weight: 650; }
 .dashboard-filters { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem .85rem; }
 .dashboard-filters label { display: block; margin-bottom: .2rem; color: var(--muted); font-size: .8rem; font-weight: 600; }
 .dashboard-filters select { width: 100%; border: 1px solid var(--line); border-radius: .35rem; padding: .4rem .6rem; background: var(--paper); }
+.dashboard-find-game > div, .dashboard-recovery:not([hidden]) { display: flex; gap: .45rem; align-items: center; }
+.dashboard-find-game input { min-width: 0; width: 11rem; border: 1px solid var(--line); border-radius: .35rem; padding: .4rem .6rem; background: var(--paper); color: inherit; }
+.dashboard-find-game button { white-space: nowrap; }
+.dashboard-recovery { margin-block: .5rem; }
+.dashboard-mobile-sort { display: none; }
 #dashboard-status { margin-block: .7rem; color: var(--muted); font-size: .875rem; }
 #dashboard-status:empty { margin-block: 0; }
+#dashboard-game-history:not([hidden]) { display: inline-block; margin-block: .45rem; font-size: .875rem; }
 .dashboard-table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: .55rem; }
 #dashboard-status:empty ~ .dashboard-table-wrap { margin-top: .75rem; }
 .dashboard-recent-evidence { margin-block: .6rem; font-size: .875rem; }
@@ -113,11 +121,15 @@
 }
 .dashboard-inspector .liquidity-details dd { margin: 0; }
 .dashboard-inspector .amount-research form { display: flex; flex-wrap: wrap; align-items: end; gap: .4rem; }
+.dashboard-inspector .amount-research form[hidden] { display: none; }
 .dashboard-inspector .amount-research label { display: grid; gap: .25rem; }
 .dashboard-inspector .amount-research input { box-sizing: border-box; max-width: 9rem; }
 .dashboard-inspector .amount-presets { display: flex; gap: .25rem; }
 
 @media (max-width: 760px) {
+  .dashboard-mobile-sort { display: block; }
+  .dashboard-find-game { grid-column: 1 / -1; }
+  .dashboard-find-game input { flex: 1; }
   .dashboard-heading #dashboard-reload { font-size: .8rem; }
   .dashboard-venue-books ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dashboard-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }

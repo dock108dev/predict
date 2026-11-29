@@ -396,6 +396,52 @@ def _execution_values(partition, settlement_rules, fill, gross):
     return cash, ev, score(partition, returns, ev)
 
 
+def evaluate_at_payout(receipt, *, at, payout_target, price_limit, expected, fees_enabled,
+                       settlement_rules):
+    """Size a matched leg to at least a target face payout at its saved limit."""
+    result = dict(status='unavailable', reason=None, price_limit=wire(price_limit))
+    try:
+        if receipt.get('reason'):
+            return dict(result, reason=receipt['reason'])
+        execution_contract.validate_receipt(receipt, at, expected)
+        stake_units = receipt['venue'] == 'prophetx'
+        unit_payout = F(1) if stake_units else F(receipt['payout_usd'])
+        if not 0 < price_limit < 1 or payout_target <= 0 or unit_payout <= 0:
+            raise ValueError('depth_price_limit_invalid')
+        _, _, levels, complete = _book(receipt, price_limit, bands=_bands(receipt))
+        _availability(result, levels, payout=unit_payout, complete=complete, stake_units=stake_units)
+        result['quantity_unit'] = 'usd_stake' if stake_units else 'native_contracts'
+        if not levels:
+            return dict(result, reason='no_displayed_size_at_saved_price' if complete else 'truncated')
+        path = _StakePath(receipt, levels, fees_enabled=fees_enabled)
+        if path.total_ticks < path.minimum_ticks:
+            return dict(result, reason='depth_below_minimum_order' if complete else 'truncated')
+
+        def gross_at(ticks):
+            return path.order(ticks)[1] if stake_units else ticks * path.step * unit_payout
+
+        maximum = gross_at(path.total_ticks)
+        result['supported_payout_usd'] = wire(maximum)
+        if maximum < payout_target:
+            return dict(result, reason='insufficient_displayed_size' if complete else 'truncated')
+        grid = range(path.minimum_ticks, path.total_ticks + 1)
+        ticks = grid[bisect_left(grid, payout_target, key=gross_at)]
+        fill, gross = path.order(ticks)
+        _size_value(result, ticks, gross, fill, path)
+        committed, _, purchase, entry, reserve, fees, _ = fill
+        settlement = dict(venue_rules=dict(cashflow_states=settlement_rules))
+        result['cashflows'] = {state: _cash_state(state, ordinary_win=gross, stake=purchase,
+            committed=committed, entry=entry, reserve=reserve, fee_terms=fees, settlement=settlement)[1]
+            for state in ('win', 'loss', *settlement_rules)}
+        result['gross_win_payout_usd'] = wire(gross)
+        if receipt['venue'] == 'novig' and path.bound:
+            lower = _StakePath(receipt, levels, fragmented=False).order(ticks)[0][3]
+            result.update(fee_lower_bound_usd=wire(lower), fee_is_upper_bound=entry != lower)
+        return dict(result, status='supported')
+    except _BOOK_ERRORS as exc:
+        return dict(result, reason=str(exc) if isinstance(exc, ValueError) else 'depth_inputs_invalid')
+
+
 def evaluate_at_stake(receipt, *, at, stake, probability, minimum, price_limit=None,
                       probabilities=None, cashflow_rules=None, expected=None, fees_enabled=True):
     """Size a requested cash outlay on exact current depth and price its own EV."""
