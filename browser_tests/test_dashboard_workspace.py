@@ -1906,13 +1906,16 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
                     valuation_coverage=short_book,
                 )
             else:
-                depth = dict(
-                    main["liquidity"], intended_stake_usd="25", modeled_stake_usd="25"
-                )
-                board = [
-                    dict(item, dashboard_depth=depth, liquidity=depth)
-                    for item in (main, alternate)
-                ]
+                board = []
+                for item, available, modeled in (
+                    (main, "864.075", "25"),
+                    (alternate, "134.9115", "24.9948"),
+                ):
+                    depth = dict(
+                        item["liquidity"], intended_stake_usd="25",
+                        available_purchase_usd=available, modeled_stake_usd=modeled,
+                    )
+                    board.append(dict(item, dashboard_depth=depth, liquidity=depth))
                 packet.update(filters=default)
             route.fulfill(json=dict(packet, rows=board, total=len(board)))
         elif url.path == "/api/research/market":
@@ -1961,7 +1964,7 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         ev_cells = table.locator('[data-label="EV"]')
         expect(ev_cells).to_have_text(["+3.00%", "-2.00%"])
         expect(table.locator('[data-label="Executable size"]')).to_have_text(
-            ["$25.00 at posted odds or better"] * 2
+            ["$864.08 at posted odds or better", "$134.91 at posted odds or better"]
         )
         page.get_by_text("Change live thresholds", exact=True).click()
         page.locator("#dashboard-min-depth").fill("50.50")

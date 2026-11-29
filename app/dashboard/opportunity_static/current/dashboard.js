@@ -351,7 +351,7 @@ function bookCue(row) {
     return cue;
   }
   const size = liquidity.size_status || liquidity.status;
-  const supported = number(liquidity.modeled_stake_usd);
+  const supported = number(row.dashboard_depth ? liquidity.available_purchase_usd : liquidity.modeled_stake_usd);
   if (row.book_status === 'fresh') cue.dataset.bookState = 'fresh';
   if (['empty', 'confirmed_empty'].includes(size)) cue.textContent = 'No displayed size';
   else if (supported > 0 && liquidity.reason !== 'fee_mode_changed' && ['full_size', 'partial_size'].includes(size)) {
