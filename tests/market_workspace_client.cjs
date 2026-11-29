@@ -22,6 +22,21 @@ const value={row,offers:[positive,negative,alternate],selected_offer:positive,re
  assert(!root.textContent.includes('Other team -13.5'));assert(!root.textContent.includes('+14.5'),'Default positive focus excludes alternate despite its larger EV');root.querySelectorAll('button').find(b=>b.textContent==='Reference inputs').onclick();assert.match(root.textContent,/FanDuel/);assert.match(root.textContent,/Utah Jazz \+13.5/);
  root.querySelectorAll('button').find(b=>b.textContent==='Alternates').onclick();assert.match(root.textContent,/Alternate/);root.querySelectorAll('button').find(b=>b.textContent==='Inspect').onclick();assert.equal(selected.id,alternate.id);
  root.querySelectorAll('button').find(b=>b.textContent==='History').onclick();root.querySelectorAll('button').find(b=>b.textContent.startsWith('Previous capture')).onclick();assert.equal(capture.pull_id,'pull-1');
+ const initialTabs=[
+  ['main',alternate,'Main offers'],
+  ['other',positive,'Other offers'],
+  ['references',positive,'Reference inputs'],
+  ['alternates',positive,'Alternates'],
+  ['history',positive,'History'],
+  [null,alternate,'Alternates'],
+  ['unknown-tab',positive,'Main offers'],
+  ['unknown-tab',alternate,'Alternates'],
+ ];
+ for(const [activeTab,selected_offer,expected] of initialTabs){
+  context.renderMarket(root,{...value,selected_offer},{activeTab,onTab:()=>assert.fail('Initial rendering changed the URL tab')});
+  const pressed=root.querySelectorAll('button').filter(button=>button.attributes['aria-pressed']==='true');
+  assert.deepEqual(pressed.map(button=>button.textContent),[expected],`Initial tab: ${activeTab}`);
+ }
  context.renderMarket(root,value,{positive:true,includeAlternates:true,onSelect:()=>{},onCapture:()=>{}});assert(root.textContent.includes('+14.5'),'Explicit include alternates widens the focused population');
  const cleanup=context.renderMarketInput(root,value);assert.match(root.textContent,/Stored screening EV \+2.24%/);assert.match(root.textContent,/Fees OFF/);assert.match(root.textContent,/Supporting reference prices in this pull/);assert.equal(root.querySelector('a').href,'blob:exact-evidence');
  const exported=JSON.parse(await downloads[0].text());assert.equal(exported.selected_offer.revision,positive.revision);assert.equal(exported.row.pull_id,row.pull_id);cleanup();assert.deepEqual(revoked,['blob:exact-evidence']);

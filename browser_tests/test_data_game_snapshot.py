@@ -371,4 +371,13 @@ class DataGameSnapshot(PregameFixture):
             await page.reload()
             await expect(alternates).to_have_attribute("aria-pressed", "true")
             await expect(inspect).to_be_visible()
+
+            bookmarked = parse_qs(urlsplit(page.url).query)
+            bookmarked["market_tab"] = ["unknown-tab"]
+            await page.goto(
+                str(server.make_url("/data")) + "?" + urlencode(bookmarked, doseq=True)
+            )
+            await expect(
+                page.get_by_role("button", name="Main offers")
+            ).to_have_attribute("aria-pressed", "true")
             await browser.close()

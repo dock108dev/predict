@@ -86,19 +86,27 @@ export function renderMarket(root,value,{positive=false,includeAlternates=false,
  if(related.childElementCount)root.append(related);
  const tabs=node('div',undefined,'market-offer-tabs'),content=node('div');root.append(tabs,content);
  const offers=value.offers||[],eligible=offers.filter(offer=>offer.main_role==='main'||includeAlternates&&offer.main_role==='alternate'),focused=positive?eligible.filter(offer=>number(offer.calculation?.net_ev_percent)>0):eligible;
- const panels=new Map();
  function select(id,label,render){
   const button=node('button',label);
   function show(){for(const other of tabs.children)other.setAttribute('aria-pressed',String(other===button));content.replaceChildren();render();}
-  button.onclick=()=>{show();onTab?.(id);};tabs.append(button);panels.set(id,show);
+  button.onclick=()=>{show();onTab?.(id);};tabs.append(button);
+  return show;
  }
- select('main',positive?'Positive offers':'Main offers',()=>capturedOffers(content,focused,onSelect));
- select('other','Other offers',()=>capturedOffers(content,offers.filter(offer=>!focused.includes(offer)&&offer.main_role!=='alternate'),onSelect));
- select('references','Reference inputs',()=>{const references=value.reference_inputs||[];if(!references.length)content.append(node('p','No matching reference pair in this pull.'));else for(const ref of references){const p=node('p');p.textContent=referenceLabel(ref,value);content.append(p);}});
- select('alternates','Alternates',()=>capturedOffers(content,offers.filter(offer=>offer.main_role==='alternate'),onSelect));
- select('history','History',()=>{for(const capture of value.history||[]){const button=node('button',`${capture.pull_id===row.previous_capture?.pull_id?'Previous capture':'Capture'} · ${dateTime(capture.received_at||capture.requested_at)} · ${readable(capture.state)}`);button.onclick=()=>onCapture(capture);content.append(button);}if(!value.history?.length)content.append(node('p','No earlier capture retained for this market.'));});
- const defaultTab=value.selected_offer?.main_role==='alternate'?'alternates':'main';
- (panels.get(activeTab)||panels.get(defaultTab))();
+ const showMain=select('main',positive?'Positive offers':'Main offers',()=>capturedOffers(content,focused,onSelect));
+ const showOther=select('other','Other offers',()=>capturedOffers(content,offers.filter(offer=>!focused.includes(offer)&&offer.main_role!=='alternate'),onSelect));
+ const showReferences=select('references','Reference inputs',()=>{const references=value.reference_inputs||[];if(!references.length)content.append(node('p','No matching reference pair in this pull.'));else for(const ref of references){const p=node('p');p.textContent=referenceLabel(ref,value);content.append(p);}});
+ const showAlternates=select('alternates','Alternates',()=>capturedOffers(content,offers.filter(offer=>offer.main_role==='alternate'),onSelect));
+ const showHistory=select('history','History',()=>{for(const capture of value.history||[]){const button=node('button',`${capture.pull_id===row.previous_capture?.pull_id?'Previous capture':'Capture'} · ${dateTime(capture.received_at||capture.requested_at)} · ${readable(capture.state)}`);button.onclick=()=>onCapture(capture);content.append(button);}if(!value.history?.length)content.append(node('p','No earlier capture retained for this market.'));});
+ switch(activeTab){
+  case 'main': showMain(); break;
+  case 'other': showOther(); break;
+  case 'references': showReferences(); break;
+  case 'alternates': showAlternates(); break;
+  case 'history': showHistory(); break;
+  default:
+   if(value.selected_offer?.main_role==='alternate')showAlternates();
+   else showMain();
+ }
 }
 export function renderMarketInput(root,value){
  root.replaceChildren();const offer=value.selected_offer,row=value.row;if(!offer){root.append(node('p','The exact offer is absent from this captured snapshot. No replacement has been selected.'));return ()=>{};}
