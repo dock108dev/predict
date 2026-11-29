@@ -165,12 +165,224 @@ class NativeTradingSQL(PregameFixture):
                 self.assertEqual(stale["saved_quote"], live["saved_quote"])
                 self.assertEqual(stale["book_status"], "stale")
                 self.assertIsNone(stale["posted"]["native_price_probability"])
+            for seconds, total in ((0, 2), (299, 2), (300, 0)):
+                now = later + timedelta(seconds=seconds)
+                ranked = native_trading.dashboard(
+                    db, at=now, until=now + native_trading.HORIZON
+                )
+                self.assertEqual((ranked["total"], ranked["live_total"]), (total, 0))
+                self.assertEqual(ranked["valuation_coverage"]["modeled"], 0)
+                for live, retained in zip(
+                    board["rows"][:total], ranked["rows"], strict=True
+                ):
+                    self.assertEqual(retained["book_status"], "last_seen")
+                    self.assertEqual(retained["last_seen"]["reason"], "expired")
+                    self.assertEqual(stamp(retained["last_seen"]["stopped_at"]), later)
+                    self.assertEqual(
+                        stamp(retained["last_seen"]["expires_at"]),
+                        later + timedelta(minutes=5),
+                    )
+                    for key in (
+                        "display",
+                        "posted",
+                        "times",
+                        "revision",
+                        "ranked_bet_id",
+                    ):
+                        self.assertEqual(retained[key], live[key])
+                    self.assertFalse(retained["liquidity"]["eligible"])
+                    self.assertNotIn("dashboard_depth", retained)
+                    self.assertNotIn("available_purchase_usd", retained["liquidity"])
+
+    async def test_ranked_retains_exact_venue_slots_through_replacement_and_withdrawal(
+        self,
+    ):
+        from app.comparison.scanner_kalshi import resolve
+        from tests.test_scanner_kalshi import AT as KALSHI_AT, inputs
+
+        at = stamp(AT)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            source, original = native_book(db, at)
+            fees = {
+                "kalshi": dict(
+                    model="kalshi_direct_taker_bound",
+                    terms=resolve(*inputs(), at=KALSHI_AT)["fee"],
+                ),
+                "polymarket_us": dict(
+                    model="polymarket_us_standard_taker_bound", coefficient=".095"
+                ),
+                "prophetx": dict(
+                    model="prophetx_market_commission",
+                    rate=".02",
+                    rounding="nearest_cent_profit_then_commission",
+                    schedule_revision="fixture",
+                ),
+            }
+            books = {}
+            for venue, price in (
+                ("novig", ".25"),
+                ("kalshi", ".30"),
+                ("polymarket_us", ".35"),
+                ("prophetx", ".40"),
+            ):
+                book = deepcopy(original)
+                selection = book["_record"]
+                selection["event"]["provider"] = venue
+                selection["event"]["id"] = f"{venue}-fixture-event"
+                selection["quote"]["venue"] = venue
+                selection["quote"]["source"].update(
+                    provider=venue, native_event_id=selection["event"]["id"]
+                )
+                book.update(
+                    venue=venue,
+                    event_id=selection["event"]["id"],
+                    levels=[dict(price=price, quantity="200000")],
+                    price_bands=[[".01", ".99", ".01"]],
+                    payout_usd="0.01" if venue == "novig" else "1",
+                    fee=fees.get(venue, book["fee"]),
+                )
+                book["contract"].update(expected(selection))
+                book["contract"]["settlement"].update(
+                    shortened_game="void",
+                    forfeit="void",
+                    void="refund",
+                    void_payout="1",
+                )
+                if venue == "prophetx":
+                    book.update(
+                        quantity_unit="usd_stake",
+                        quantity_increment="0.01",
+                        quantity_minimum="1",
+                        legal_prices=[price],
+                    )
+                elif venue == "polymarket_us":
+                    book["quantity_increment"] = "0.01"
+                books[venue] = book
+            self.assertEqual(native_trading.publish(db, books, at=at)["published"], 4)
+
+            def rows(when, **filters):
+                result = native_trading.dashboard(
+                    db, at=when, until=when + native_trading.HORIZON, **filters
+                )
+                if not result["rows"]:
+                    return []
+                (quote,) = result["rows"]
+                return [quote, *quote["other_quotes"]]
+
+            live = rows(at)
+            self.assertEqual([quote["venue"] for quote in live], list(books))
+            self.assertEqual(len({quote["ranked_bet_id"] for quote in live}), 1)
+
+            def replace(venue, when, **changes):
+                replacement = dict(
+                    books[venue],
+                    received_at=when.isoformat(),
+                    source_at=when.isoformat(),
+                    sequence=11,
+                    valid_until=(when + timedelta(seconds=20)).isoformat(),
+                )
+                self.assertEqual(
+                    native_trading.publish(
+                        db, {venue: dict(replacement, **changes)}, at=when
+                    )["published"],
+                    1,
+                )
+
+            removed = {}
+            for venue, seconds, reason, changes in (
+                (
+                    "novig",
+                    3,
+                    "replaced",
+                    dict(levels=[dict(price=".25", quantity="100")]),
+                ),
+                (
+                    "kalshi",
+                    5,
+                    "withdrawn",
+                    dict(levels=[], reason="native_market_withdrawn"),
+                ),
+                (
+                    "prophetx",
+                    7,
+                    "closed",
+                    dict(levels=[], reason="native_market_halted"),
+                ),
+            ):
+                when = at + timedelta(seconds=seconds)
+                replace(venue, when, **changes)
+                view = rows(when, search=source["title"])
+                retained = next(quote for quote in view if quote["venue"] == venue)
+                self.assertEqual(retained["last_seen"]["reason"], reason)
+                self.assertEqual(stamp(retained["last_seen"]["stopped_at"]), when)
+                removed[venue] = retained
+                if venue == "novig":
+                    self.assertEqual(view[0]["venue"], "kalshi")
+                    self.assertEqual(
+                        view[0]["display"]["net_ev"], live[1]["display"]["net_ev"]
+                    )
+
+            expired = at + timedelta(seconds=20)
             self.assertEqual(
-                native_trading.dashboard(
-                    db, at=later, until=later + native_trading.HORIZON
-                )["rows"],
-                [],
+                {quote["book_status"] for quote in rows(expired)}, {"last_seen"}
             )
+            (senior,) = rows(expired, venue="polymarket_us")
+            self.assertEqual(senior["last_seen"]["reason"], "expired")
+            self.assertEqual(senior["revision"], live[2]["revision"])
+            original_detail = {
+                key: senior[key] for key in ("pull_id", "market_id", "revision")
+            }
+            original_detail["offer_id"] = senior["id"]
+
+            recovery = expired + timedelta(seconds=1)
+            replace(
+                "polymarket_us", recovery, levels=[dict(price=".41", quantity="200")]
+            )
+            restored = rows(recovery)
+            self.assertEqual(restored[0]["venue"], "polymarket_us")
+            self.assertEqual(restored[0]["id"], senior["id"])
+            self.assertNotEqual(restored[0]["revision"], senior["revision"])
+            self.assertEqual(sum(quote["id"] == senior["id"] for quote in restored), 1)
+            self.assertEqual(
+                native_trading.detail(db, original_detail, at=recovery, frozen=True)[
+                    "native_offer"
+                ]["row"]["revision"],
+                senior["revision"],
+            )
+
+            pressure_at = stamp(
+                removed["novig"]["last_seen"]["expires_at"]
+            ) - timedelta(seconds=1)
+            db.execute(
+                """INSERT INTO native_trading_snapshot(id,offer_id,created_at,payload_bytes,payload)
+                VALUES('old-placeholder','other-slot',%s,1024,'{}')""",
+                (at,),
+            )
+            charged = db.execute(
+                "SELECT SUM(payload_bytes) bytes FROM native_trading_snapshot"
+            ).fetchone()["bytes"]
+            with patch.object(native_trading, "SNAPSHOT_BUDGET", charged):
+                self.assertEqual(
+                    native_trading.publish(db, {"placeholder": {}}, at=pressure_at)[
+                        "state"
+                    ],
+                    "ready",
+                )
+            self.assertIsNone(
+                db.execute(
+                    "SELECT FROM native_trading_snapshot WHERE id='old-placeholder'"
+                ).fetchone()
+            )
+
+            for venue, quote in removed.items():
+                cutoff = stamp(quote["last_seen"]["expires_at"])
+                now = cutoff - timedelta(seconds=1)
+                native_trading.publish(db, {}, at=now, prune=True)
+                self.assertEqual(
+                    rows(now, venue=venue)[0]["revision"], quote["revision"]
+                )
+                self.assertEqual(rows(cutoff, venue=venue), [])
 
     async def test_dashboard_paginates_exact_groups_before_loading_their_revisions(
         self,

@@ -49,30 +49,32 @@
           <button id="dashboard-apply-thresholds" form="dashboard-filters" type="submit">Apply thresholds</button>
         </div>
       </details>
-      <p id="dashboard-status" role="status" aria-live="polite">Reading stored calculations…</p>
+      <div class="dashboard-read-status">
+        <p id="dashboard-status" role="status" aria-live="polite">Reading stored calculations…</p>
+        <nav id="dashboard-pages" class="dashboard-pages" aria-label="Opportunity pages" hidden>
+          <button id="dashboard-previous" type="button">Previous</button>
+          <span id="dashboard-page" aria-live="polite"></span>
+          <button id="dashboard-next" type="button">Next</button>
+        </nav>
+      </div>
       <p id="dashboard-saved-as-of" class="dashboard-applied" hidden></p>
       <a id="dashboard-game-history" href="/data" hidden>Find this game in Market History</a>
       <div id="dashboard-recovery" class="dashboard-recovery" hidden>
         <button id="dashboard-retry" type="button">Retry this view</button>
         <button id="dashboard-narrow" type="button">Show fresh prices</button>
       </div>
-      <details class="dashboard-recent-evidence" id="dashboard-recent-evidence" hidden>
-        <summary>Recently shown quotes</summary>
-        <p>Open the saved evidence for a quote that left the current list.</p>
-        <ul id="dashboard-recent-quotes"></ul>
-      </details>
-      <button id="dashboard-open-snapshot" type="button" hidden>Open latest saved snapshot</button>
       <div id="dashboard-table" class="dashboard-table-wrap" hidden>
         <table class="catalog-table dashboard-table" role="table" aria-labelledby="dashboard-opportunities">
           <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Game</th><th scope="col" role="columnheader">Bet</th><th id="dashboard-venue-heading" scope="col" role="columnheader">Best venue</th><th id="dashboard-posted-heading" scope="col" role="columnheader">Posted odds</th><th id="dashboard-fair-heading" scope="col" role="columnheader">Fair odds</th><th id="dashboard-ev-heading" scope="col" role="columnheader" aria-sort="descending">EV</th><th id="dashboard-book-heading" scope="col" role="columnheader">Executable size</th><th id="dashboard-age-heading" scope="col" role="columnheader" aria-sort="none"><button id="dashboard-sort-age" type="button">Quote age</button></th></tr></thead>
           <tbody id="dashboard-rows" role="rowgroup"></tbody>
         </table>
       </div>
-      <nav id="dashboard-pages" class="dashboard-pages" aria-label="Opportunity pages" hidden>
-        <button id="dashboard-previous" type="button">Previous</button>
-        <span id="dashboard-page" aria-live="polite"></span>
-        <button id="dashboard-next" type="button">Next</button>
-      </nav>
+      <button id="dashboard-open-snapshot" type="button" hidden>Open latest saved snapshot</button>
+      <details class="dashboard-recent-evidence" id="dashboard-recent-evidence" hidden>
+        <summary>Recently shown quotes</summary>
+        <p>Open the saved evidence for a quote that left the current list.</p>
+        <ul id="dashboard-recent-quotes"></ul>
+      </details>
       <details class="dashboard-liquidity-coverage" id="dashboard-liquidity-coverage">
         <summary>Liquidity coverage</summary>
         <button id="dashboard-liquidity-refresh" type="button">Refresh coverage</button>

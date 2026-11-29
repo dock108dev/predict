@@ -538,7 +538,8 @@ def test_dashboard_reconnects_and_coalesces_fallback_while_catching_up(venue):
     asyncio.run(journey())
 
 
-def test_live_dashboard_reranks_updated_ev_and_keeps_exact_focus():
+@pytest.mark.parametrize("width", [1360, 390])
+def test_live_dashboard_batches_updated_ev_and_keeps_exact_focus(width):
     import asyncio
     from fractions import Fraction
 
@@ -620,7 +621,17 @@ def test_live_dashboard_reranks_updated_ev_and_keeps_exact_focus():
         app.router.add_static("/view/current", ASSETS)
         async with TestServer(app) as server, async_playwright() as playwright:
             browser = await playwright.chromium.launch()
-            page = await browser.new_page()
+            page = await browser.new_page(viewport={"width": width, "height": 850})
+            await page.clock.install(time=now)
+            await page.clock.pause_at(now + timedelta(seconds=1))
+            await page.add_init_script("""window.EventSource = class extends EventSource {
+              constructor(...args) {
+                super(...args);
+                this.addEventListener('message', event => {
+                  document.documentElement.dataset.receivedRevision = JSON.parse(event.data).revision;
+                });
+              }
+            };""")
             try:
                 await page.goto(str(server.make_url("/")))
                 rows = page.locator("#dashboard-rows > tr")
@@ -639,18 +650,27 @@ def test_live_dashboard_reranks_updated_ev_and_keeps_exact_focus():
                 await alternate.focus()
 
                 announce.set()
+                await expect(page.locator("html")).to_have_attribute(
+                    "data-received-revision", "second"
+                )
+                await page.clock.run_for(500)
                 await expect(alpha_ev).to_have_text("+5.00%")
                 await expect(beta_ev).to_have_text("+20.00%")
                 await expect(
                     alpha.locator('td[data-label="Posted odds"]')
                 ).to_have_text("50% (+100)")
-                await expect(rows.first).to_have_attribute("data-bet", "beta")
-                await expect(rows.last).to_have_attribute("data-bet", "alpha")
-                await expect(heading).to_have_attribute("aria-sort", "descending")
+                await expect(rows.first).to_have_attribute("data-bet", "alpha")
+                await expect(heading).to_have_attribute("aria-sort", "none")
                 await expect(alternate).to_be_visible()
                 await expect(alternate).to_be_focused()
 
-                await page.get_by_role("button", name="Reload Dashboard").click()
+                await page.clock.run_for(5_000)
+                await expect(rows.first).to_have_attribute("data-bet", "alpha")
+                await page.evaluate("window.dispatchEvent(new Event('scroll'))")
+                await page.get_by_role("button", name="Reload Dashboard").focus()
+                await page.clock.run_for(100)
+                await expect(rows.first).to_have_attribute("data-bet", "alpha")
+                await page.clock.run_for(5_000)
                 await expect(rows.first).to_have_attribute("data-bet", "beta")
                 await expect(rows.last).to_have_attribute("data-bet", "alpha")
                 await expect(heading).to_have_attribute("aria-sort", "descending")
@@ -1031,7 +1051,8 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
             mode["state"] = state
             page.get_by_role("button", name="Reload Dashboard").click()
             expect(status).to_contain_text(text)
-            expect(table).to_be_hidden()
+            expect(page.locator("#dashboard-table")).not_to_have_attribute("hidden", "")
+            expect(game_rows).to_have_count(0)
         assert requests.count("/api/research/market") == 2
         assert requests.count("/api/research/dashboard-liquidity") == 1
         assert not errors
@@ -1580,13 +1601,16 @@ def test_open_dashboard_amount_expires_then_rechecks_same_selection(native):
         ("SAC at HAW", "Under", "39.5", "total", "novig", False),
     ],
 )
-def test_dashboard_keeps_exact_saved_quote_when_live_row_disappears(
+def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
     game, side, line, family, venue, expires
 ):
     from playwright.sync_api import expect, sync_playwright
 
     now = datetime(2026, 11, 28, 23, 0, tzinfo=timezone.utc)
     expiry = (now + timedelta(seconds=20)).isoformat()
+    stopped = now + timedelta(seconds=20 if expires else 5)
+    cutoff = stopped + timedelta(minutes=5)
+    last_status = "Quote expired" if expires else "Quote withdrawn"
     posted = "48¢ (+108)" if venue == "kalshi" else "48% (+108)"
     key = dict(
         market_id=f"canonical:fixture|{family}|full_game",
@@ -1619,6 +1643,7 @@ def test_dashboard_keeps_exact_saved_quote_when_live_row_disappears(
         posted=dict(native_price_probability=".48"),
         display=dict(posted_odds="+108", fair_odds="+100", net_ev="+0.28%"),
         calculation=dict(status="positive", net_ev_percent=".28"),
+        times=dict(source_at=now.isoformat(), received_at=now.isoformat()),
     )
     book = dict(
         event_id="saved-event",
@@ -1628,24 +1653,39 @@ def test_dashboard_keeps_exact_saved_quote_when_live_row_disappears(
         valid_until=expiry,
         levels=[dict(price=".48", quantity="207.56")],
     )
-    board_rows = [row]
-    evidence = []
+    retained = dict(
+        row,
+        book_status="last_seen",
+        liquidity=None,
+        last_seen=dict(
+            stopped_at=stopped.isoformat(),
+            expires_at=cutoff.isoformat(),
+            reason="expired" if expires else "withdrawn",
+        ),
+    )
+    state = dict(rows=[row], read_at=now, failed=False, delay=False)
+    evidence, delayed = [], []
 
     def serve(route):
         path = urlparse(route.request.url).path
         if path == "/":
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif path == "/api/research/dashboard":
-            route.fulfill(
-                json=dict(
-                    rows=board_rows,
-                    total=len(board_rows),
-                    offset=0,
-                    read_at=now.isoformat(),
-                    availability=dict(expired_positive=True),
-                    source_authority="official_venue_apis",
-                )
+            if state["failed"]:
+                route.fulfill(status=503)
+                return
+            packet = dict(
+                rows=state["rows"],
+                total=len(state["rows"]),
+                offset=0,
+                read_at=state["read_at"].isoformat(),
+                availability=dict(expired_positive=True),
+                source_authority="official_venue_apis",
             )
+            if state["delay"]:
+                delayed.append((route, packet))
+                return
+            route.fulfill(json=packet)
         elif path in ("/api/research/market-export", "/api/research/market"):
             evidence.append((path, parse_qs(urlparse(route.request.url).query)))
             route.fulfill(
@@ -1666,30 +1706,81 @@ def test_dashboard_keeps_exact_saved_quote_when_live_row_disappears(
         browser = playwright.chromium.launch()
         page = browser.new_page(viewport={"width": 390, "height": 844})
         page.clock.install(time=now)
+        page.clock.pause_at(now + timedelta(seconds=1))
         page.route("**/*", serve)
         page.goto("http://predict.fixture/")
-        live = page.get_by_role("button", name=re.compile("View evidence"))
+        table = page.get_by_role("table", name="Ranked EV")
+        live = table.get_by_role("button", name=re.compile("View evidence"))
         expect(live).to_be_visible()
-        expect(page.locator("#dashboard-rows")).to_contain_text(posted)
-        live.focus()
-        if expires:
-            page.clock.fast_forward(21_000)
-        else:
-            board_rows.clear()
-            page.get_by_role("button", name="Reload Dashboard").click()
-        expect(live).to_have_count(0)
-        recent = page.locator("#dashboard-recent-evidence")
-        summary = recent.get_by_text("Recently shown quotes", exact=True)
-        if expires:
-            expect(summary).to_be_focused()
-        summary.click()
-        last_status = "Quote expired" if expires else "Left the current list"
-        expect(recent).to_contain_text(last_status)
-        saved = recent.get_by_role("button", name=re.compile(re.escape(game)))
-        expect(saved).to_contain_text(f"{side} {line}")
-        expect(recent).not_to_contain_text(posted)
-        saved.click()
+        expect(table).to_contain_text(posted)
+        expect(table).to_contain_text("$99.63 supported")
+        table_top = table.evaluate("el => el.getBoundingClientRect().top + scrollY")
+        reload = page.get_by_role("button", name="Reload Dashboard")
         dialog = page.get_by_role("dialog")
+
+        def reconnect():
+            with page.expect_response("**/api/research/dashboard?*"):
+                page.evaluate("""() => {
+                  for (const hidden of [true, false]) {
+                    Object.defineProperty(document, 'hidden', {configurable: true, value: hidden});
+                    document.dispatchEvent(new Event('visibilitychange'));
+                  }
+                }""")
+            expect(reload).to_be_enabled()
+
+        if expires:
+            state["failed"] = True
+            reload.click()
+            expect(page.locator("#dashboard-status")).to_contain_text(
+                "Showing the last successful read."
+            )
+            expect(table).to_contain_text("$99.63 supported")
+            page.clock.run_for(19_000)
+            state.update(failed=False, delay=True)
+            with page.expect_request("**/api/research/dashboard?*"):
+                reload.click()
+            live.focus()
+            expect(reload).to_be_disabled()
+            page.clock.run_for(1_000)
+            expect(table).to_contain_text("Last seen")
+            expect(reload).to_be_disabled()
+            state["delay"] = False
+            ((pending, old_packet),) = delayed
+            pending.fulfill(json=old_packet)
+            expect(reload).to_be_enabled()
+        else:
+            live.click()
+            evaluate = dialog.get_by_role("button", name="Evaluate amount")
+            expect(evaluate).to_be_visible()
+            page.clock.run_for(5_000)
+            state.update(rows=[retained], read_at=stopped)
+            reconnect()
+            expect(dialog.locator("#dashboard-inspector-status")).to_contain_text(
+                "Quote withdrawn. Saved evidence"
+            )
+            expect(dialog.get_by_text(posted, exact=True)).to_be_visible()
+            expect(evaluate).to_have_count(0)
+            assert evidence == [
+                (
+                    "/api/research/market",
+                    {k: [v] for k, v in key.items()} | {"liquidity": ["1"]},
+                )
+            ]
+            dialog.get_by_role("button", name="Close", exact=True).click()
+            evidence.clear()
+        expect(table).to_contain_text("Last seen")
+        expect(table).to_contain_text(last_status)
+        expect(table).to_contain_text(posted)
+        expect(table).to_contain_text("+0.28%")
+        expect(table).not_to_contain_text("$99.63 supported")
+        assert (
+            table.evaluate("el => el.getBoundingClientRect().top + scrollY")
+            == table_top
+        )
+        if expires:
+            expect(live).to_be_focused()
+        expect(live).to_contain_text(f"{side} {line}")
+        live.click()
         expect(dialog.locator("#dashboard-inspector-status")).to_contain_text(
             f"{last_status}. Saved evidence"
         )
@@ -1706,7 +1797,246 @@ def test_dashboard_keeps_exact_saved_quote_when_live_row_disappears(
             ("/api/research/market-export", {k: [v] for k, v in key.items()})
         ]
         dialog.get_by_role("button", name="Close", exact=True).click()
-        expect(saved).to_be_focused()
+        expect(live).to_be_focused()
+
+        # Cold read at 4:59 uses the stored cutoff, even though the old packet
+        # was served earlier and the prior session had an error.
+        state.update(
+            rows=[retained], read_at=cutoff - timedelta(seconds=1), failed=False
+        )
+        page.clock.fast_forward(297_000)
+        page.reload()
+        expect(table).to_contain_text("Last seen")
+        expect(table).to_contain_text(posted)
+        reconnect()
+        expect(table).to_contain_text("Last seen")
+        expect(
+            table.locator('[data-label="Quote age"] .relative-age')
+        ).to_have_attribute("data-age-at", now.isoformat())
+        state.update(rows=[], read_at=cutoff)
+        page.clock.run_for(1_000)
+        expect(live).to_have_count(0)
+        expect(page.locator("#dashboard-table")).not_to_have_attribute("hidden", "")
+        assert (
+            table.evaluate("el => el.getBoundingClientRect().top + scrollY")
+            == table_top
+        )
+
+
+def test_norfolk_polymarket_deadline_and_live_replacement_rank():
+    from playwright.sync_api import expect, sync_playwright
+
+    deadline = datetime(2026, 11, 29, 14, 5, 38, tzinfo=timezone.utc)
+    at = deadline - timedelta(seconds=10)
+    later = deadline + timedelta(minutes=2)
+    game = "Norfolk State Spartans at Washington Huskies"
+    pmus_times = dict(
+        source_at="2026-11-29T14:05:23.710186814+00:00",
+        received_at="2026-11-29T14:05:24.134293+00:00",
+    )
+
+    def quote(slot, side, line, venue, ev, price, depth, until):
+        posted = {".52": "-108", ".50": "+100", ".55": "-122", ".45": "+122"}[price]
+        return dict(
+            offer(),
+            id=f"{slot}-{venue}",
+            bet_id=slot,
+            market_id=f"canonical:272057|spread|full_game|{line}",
+            pull_id=f"native:{slot}-{venue}-initial",
+            revision=f"{slot}-{venue}-initial",
+            game=game,
+            league="NCAAB",
+            kickoff="2026-11-30T00:30:00+00:00",
+            family="spread",
+            selection_label=side,
+            line=line,
+            venue=venue,
+            native_source={"provider": venue, "native_event_id": "272057"},
+            book_status="fresh",
+            eligible_until=until.isoformat(),
+            ranked_until=until.isoformat(),
+            posted=dict(native_price_probability=price),
+            times=dict(source_at=at.isoformat(), received_at=at.isoformat()),
+            display=dict(posted_odds=posted, fair_odds="+100", net_ev=f"{ev:+.2f}%"),
+            calculation=dict(
+                status="positive" if ev > 0 else "negative", net_ev_percent=str(ev)
+            ),
+            dashboard_depth=dict(
+                status="full_size",
+                available_purchase_usd=depth,
+                valid_until=until.isoformat(),
+            ),
+        )
+
+    # The retained 9:05:38 Polymarket spread had these prices, EV and depth.
+    # Its total lacked numeric EV and the moneyline was outside the odds range.
+    washington = quote(
+        "washington",
+        "Washington Huskies",
+        "-23.5",
+        "polymarket_us",
+        -0.43,
+        ".50",
+        "252.50",
+        deadline,
+    )
+    norfolk = quote(
+        "norfolk",
+        "Norfolk State Spartans",
+        "+23.5",
+        "polymarket_us",
+        -3.85,
+        ".52",
+        "505.6948",
+        deadline,
+    )
+    washington["times"] = norfolk["times"] = pmus_times
+    replacement = quote(
+        "washington", "Washington Huskies", "-23.5", "kalshi", -6, ".55", "40", later
+    )
+    competitor = quote(
+        "alternate", "Washington Huskies", "-24.5", "novig", -2, ".45", "45", later
+    )
+    other = quote(
+        "other",
+        "Norfolk State Spartans",
+        "+24.5",
+        "prophetx",
+        -5,
+        ".52",
+        "55",
+        deadline,
+    )
+    frames = [dict(washington, other_quotes=[replacement]), competitor, norfolk, other]
+    received = at
+    evidence = []
+    failures = []
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.hostname != "predict.fixture" or route.request.method != "GET":
+            failures.append((url.path, route.request.method))
+            route.abort()
+        elif url.path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            route.fulfill(
+                json=dict(
+                    rows=frames,
+                    total=len(frames),
+                    live_total=len(frames),
+                    offset=0,
+                    read_at=received.isoformat(),
+                    provider_requests=0,
+                    source_authority="official_venue_apis",
+                    venue_books=[
+                        dict(
+                            venue=venue,
+                            access={},
+                            expiries=[dict(at=ends.isoformat(), count=count)],
+                        )
+                        for venue, ends, count in (
+                            ("polymarket_us", deadline, 6),
+                            ("prophetx", deadline, 1),
+                            ("kalshi", later, 1),
+                            ("novig", later, 1),
+                        )
+                    ],
+                )
+            )
+        elif url.path == "/api/research/market":
+            evidence.append(parse_qs(url.query))
+            route.fulfill(
+                json=dict(
+                    native_offer=dict(
+                        row=washington,
+                        book=dict(
+                            event_id="272057",
+                            market_id="3042967",
+                            outcome_id="washington",
+                            received_at=at.isoformat(),
+                            valid_until=deadline.isoformat(),
+                        ),
+                        game_link={},
+                        reference=washington["reference"],
+                    )
+                )
+            )
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1360, "height": 850})
+        page.clock.install(time=at - timedelta(seconds=1))
+        page.clock.pause_at(at)
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/")
+        table = page.get_by_role("table", name="Ranked EV")
+        rows = table.locator("tbody > tr")
+        winner = rows.filter(
+            has=page.get_by_role("button", name=re.compile("Washington Huskies -23.5"))
+        )
+        winner_button = winner.get_by_role(
+            "button", name=re.compile(r"Polymarket US · View evidence$")
+        )
+        expect(rows.first).to_have_attribute("data-bet", "washington")
+        expect(winner).to_contain_text("$252.50 at posted odds or better")
+        expect(page.locator('[data-venue="polymarket_us"] span')).to_have_text(
+            "6 fresh"
+        )
+        winner_button.click()
+        dialog = page.get_by_role("dialog")
+        expect(
+            dialog.get_by_role("heading", name=re.compile("Polymarket US"))
+        ).to_be_visible()
+        expect(dialog.get_by_text("3042967", exact=True)).to_be_visible()
+        top = table.evaluate("el => el.getBoundingClientRect().top + scrollY")
+
+        page.clock.run_for(10_000)
+        expect(page.locator('[data-venue="polymarket_us"] span')).to_have_text(
+            "No fresh books"
+        )
+        expect(winner.locator('[data-label="EV"]')).to_have_text("-6.00%")
+        expect(winner).not_to_contain_text("$252.50 at posted odds or better")
+        expect(rows.first).to_have_attribute("data-bet", "washington")
+        expect(
+            rows.locator('[data-label="Executable size"]').filter(has_text="Last seen")
+        ).to_have_count(2)
+        expect(
+            dialog.get_by_role("heading", name=re.compile("Polymarket US"))
+        ).to_be_visible()
+        assert table.evaluate("el => el.getBoundingClientRect().top + scrollY") == top
+        assert evidence[0]["revision"] == [washington["revision"]]
+        assert len(evidence) == 1
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        page.get_by_role("button", name="Reload Dashboard").focus()
+        page.clock.run_for(5_000)
+        expect(rows.first).to_have_attribute("data-bet", "alternate")
+        expect(rows.nth(1)).to_have_attribute("data-bet", "washington")
+
+        received = deadline + timedelta(seconds=15)
+        revived = dict(
+            washington,
+            revision="new-washington",
+            pull_id="native:new-washington",
+            eligible_until=later.isoformat(),
+            ranked_until=later.isoformat(),
+            times=dict(
+                source_at=received.isoformat(), received_at=received.isoformat()
+            ),
+            dashboard_depth=dict(
+                washington["dashboard_depth"], valid_until=later.isoformat()
+            ),
+        )
+        frames[0] = dict(revived, other_quotes=[replacement])
+        page.get_by_role("button", name="Reload Dashboard").click()
+        expect(winner_button).to_be_visible()
+        expect(rows).to_have_count(4)
+        assert not failures
+        browser.close()
 
 
 def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
@@ -1726,9 +2056,13 @@ def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
             if query.get("view") == "all":
                 route.fulfill(status=503)
                 return
+            page_offset = int(query["offset"])
+            ranked_page_two = not query.get("view") and page_offset > 0
             row = dict(
                 offer(),
+                bet_id="alternate" if ranked_page_two else "main",
                 game="Minnesota at Chicago",
+                line="-3.5" if ranked_page_two else "-1.5",
                 venue="novig",
                 native_source={"provider": "novig"},
                 eligible_until=(now + timedelta(minutes=1)).isoformat(),
@@ -1738,7 +2072,7 @@ def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
                 json=dict(
                     rows=[row],
                     total=99,
-                    offset=int(query["offset"]),
+                    offset=page_offset,
                     read_at=now.isoformat(),
                     source_authority="official_venue_apis",
                     venue_books=[dict(venue="novig", access={}, expiries=[])],
@@ -1758,6 +2092,14 @@ def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
         game.fill("Minnesota at Chicago")
         page.get_by_role("button", name="Find game").click()
         expect(page.get_by_label("Show", exact=True)).to_have_value("")
+        ranked_rows = page.locator("#dashboard-rows > tr")
+        expect(ranked_rows).to_have_attribute("data-bet", "main")
+        page.get_by_role("button", name="Next", exact=True).click()
+        expect(ranked_rows).to_have_attribute("data-bet", "alternate")
+        assert reads[-1]["offset"] == "50"
+        page.get_by_role("button", name="Previous", exact=True).click()
+        expect(ranked_rows).to_have_attribute("data-bet", "main")
+        assert reads[-1]["offset"] == "0"
         page.get_by_label("Show", exact=True).select_option("all")
         expect(page.locator("#dashboard-status")).to_have_text(
             "Saved snapshot could not be read."
@@ -1912,8 +2254,10 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
                     (alternate, "134.9115", "24.9948"),
                 ):
                     depth = dict(
-                        item["liquidity"], intended_stake_usd="25",
-                        available_purchase_usd=available, modeled_stake_usd=modeled,
+                        item["liquidity"],
+                        intended_stake_usd="25",
+                        available_purchase_usd=available,
+                        modeled_stake_usd=modeled,
                     )
                     board.append(dict(item, dashboard_depth=depth, liquidity=depth))
                 packet.update(filters=default)

@@ -2,7 +2,7 @@
 
 from collections import Counter
 from copy import deepcopy
-from datetime import timedelta
+from datetime import timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction as F
 
@@ -16,6 +16,7 @@ from app.comparison.native_observation import WITHDRAWALS, adopt, clock, revisio
 from app.comparison.pregame_valuation import american, decimal_display
 from app.comparison.sgo_native_binding import pregame_subject_roles
 from app.comparison.snapshot_fee_outcome import VENUES
+from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
 from . import sgo_native_catalog
 from .current_pregame_depth import _present, unknown
 from .current_rows import contract_id
@@ -33,7 +34,11 @@ DASHBOARD_ODDS_MAX = 300
 REFERENCE_AGE = timedelta(seconds=900)
 MAX_SNAPSHOT_BYTES = 512 * 1024
 SNAPSHOT_BUDGET = 384 * 1024 * 1024
-SUPERSEDED_EVIDENCE_AGE = timedelta(minutes=5)
+DASHBOARD_LAST_SEEN = timedelta(minutes=5)
+# A native receipt cannot still qualify more than one book lifetime from
+# publication. Keep the full sequence in that indexed window so the first
+# superseding revision remains available even if several updates followed it.
+DASHBOARD_EVIDENCE_AGE = DASHBOARD_LAST_SEEN + timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS)
 SUPERSEDED_PRESSURE_AGE = timedelta(minutes=2)
 PAST_OFFER_AGE = timedelta(hours=2)
 PRIORITY_WINDOW = timedelta(hours=2)
@@ -445,7 +450,7 @@ def publish(db, observations, *, at, prune=False):
                 """DELETE FROM public.native_trading_snapshot s
                 WHERE created_at<=%s AND NOT EXISTS (SELECT 1 FROM public.native_trading_offer o
                     WHERE o.snapshot_id=s.id)""",
-                (at - SUPERSEDED_EVIDENCE_AGE,),
+                (at - DASHBOARD_EVIDENCE_AGE,),
             )
         if not observations:
             return dict(state="ready", published=0)
@@ -460,14 +465,23 @@ def publish(db, observations, *, at, prune=False):
             "SELECT COALESCE(sum(payload_bytes),0) n FROM public.native_trading_snapshot"
         ).fetchone()["n"]
         if SNAPSHOT_BUDGET - retained < len(observations) * MAX_SNAPSHOT_BYTES:
+            # Preserve potential ranked rows and their successor clocks. A
+            # placeholder without an earlier eligible image can rotate sooner.
             expired = db.execute(
                 """WITH evict AS (
                 SELECT s.id FROM public.native_trading_snapshot s WHERE s.created_at<=%s
+                AND (s.created_at<=%s OR NOT EXISTS (
+                    SELECT 1 FROM public.native_trading_snapshot prior
+                    WHERE prior.offer_id=s.offer_id AND prior.created_at BETWEEN %s AND s.created_at
+                      AND prior.payload->>'reference' IS NOT NULL
+                      AND prior.payload#>'{book,levels,0}' IS NOT NULL
+                      AND (prior.payload#>>'{book,valid_until}')::timestamptz>%s))
                 AND NOT EXISTS (SELECT 1 FROM public.native_trading_offer o WHERE o.snapshot_id=s.id)
                 ORDER BY s.created_at,s.id LIMIT 1024)
                 DELETE FROM public.native_trading_snapshot s USING evict WHERE s.id=evict.id
                 RETURNING s.payload_bytes""",
-                (at - SUPERSEDED_PRESSURE_AGE,),
+                (at - SUPERSEDED_PRESSURE_AGE, at - DASHBOARD_EVIDENCE_AGE,
+                 at - DASHBOARD_EVIDENCE_AGE, at - DASHBOARD_LAST_SEEN),
             ).fetchall()
             retained -= sum(row["payload_bytes"] for row in expired)
         available = min(runway, SNAPSHOT_BUDGET - retained)
@@ -657,7 +671,6 @@ def event_league(record):
 
 
 def _dashboard_row(row, found):
-    fresh = found["fresh"]
     if found.get("show_saved"):
         row["saved_quote"] = {
             key: deepcopy(row[key])
@@ -682,6 +695,16 @@ def _dashboard_row(row, found):
         )
         row["dashboard_depth"] = depth
         row["liquidity"] = depth
+    if last_seen := found.get("last_seen"):
+        row.update(
+            book_status="last_seen",
+            last_seen=last_seen,
+            ranked_until=last_seen["stopped_at"],
+            liquidity=unknown("last_seen", stake=depth["intended_stake_usd"]),
+        )
+        row.pop("dashboard_depth")
+        return row
+    fresh = found["fresh"]
     if not found["active"]:
         row["book_status"] = "withdrawn"
     elif fresh:
@@ -710,6 +733,47 @@ def dashboard_price(odds):
     return F(100, odds + 100) if odds > 0 else F(-odds, 100 - odds)
 
 
+def _dashboard_depth(row, evidence, *, at, stake, mode):
+    book, record, ref = evidence["book"], evidence["record"], evidence["reference"]
+    result = evaluate_at_stake(
+        book,
+        at=at,
+        stake=stake,
+        probability=(ref or {}).get("probability"),
+        minimum="0",
+        price_limit=row["posted_probability"],
+        expected=expected(record),
+        fees_enabled=mode["enabled"],
+    )
+    if (
+        not result.get("full_size_supported")
+        or result.get("status") == "unknown"
+        or result.get("modeled_net_ev") is None
+        or F(result.get("available_purchase_usd") or 0) < stake
+    ):
+        return None
+    return dict(
+        _present(result),
+        full_size_supported=True,
+        fee_mode=mode,
+        valid_until=book["valid_until"],
+        reference_valid_until=row["reference_valid_until"].isoformat(),
+        best_level_purchase_usd=result["best_level_purchase_usd"],
+        modeled_entry_fee_usd=result.get("modeled_entry_fee_usd"),
+    )
+
+
+def _dashboard_inputs(db, rows):
+    if not rows:
+        return {}
+    inputs = db.execute(
+        """SELECT id,payload->'book' book,payload->'record' record,payload->'reference' reference
+        FROM public.native_trading_snapshot WHERE id=ANY(%s)""",
+        ([row["snapshot_id"] for row in rows],),
+    ).fetchall()
+    return {entry["id"]: entry for entry in inputs}
+
+
 def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
     candidates = []
     coverage = dict(
@@ -735,48 +799,159 @@ def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
         coverage["current_reference"] += 1
         if not row["valuation_gap"]:
             candidates.append(row)
-    if not candidates:
-        return [], coverage
-
-    inputs = db.execute(
-        """SELECT id,payload->'book' book,payload->'record' record,payload->'reference' reference
-        FROM public.native_trading_snapshot WHERE id=ANY(%s)""",
-        ([row["snapshot_id"] for row in candidates],),
-    ).fetchall()
-    by_id = {entry["id"]: entry for entry in inputs}
+    by_id = _dashboard_inputs(db, candidates)
     qualified = []
     for row in candidates:
         evidence = by_id[row["snapshot_id"]]
-        book, record, ref = evidence["book"], evidence["record"], evidence["reference"]
-        result = evaluate_at_stake(
-            book,
-            at=at,
-            stake=stake,
-            probability=(ref or {}).get("probability"),
-            minimum="0",
-            price_limit=row["posted_probability"],
-            expected=expected(record),
-            fees_enabled=mode["enabled"],
-        )
-        if (
-            result.get("full_size_supported")
-            and result.get("status") != "unknown"
-            and result.get("modeled_net_ev") is not None
-            and F(result.get("available_purchase_usd") or 0) >= stake
-        ):
-            row["net_ev"] = F(result["modeled_net_ev"])
-            row["dashboard_depth"] = dict(
-                _present(result),
-                full_size_supported=True,
-                fee_mode=mode,
-                valid_until=book["valid_until"],
-                reference_valid_until=row["reference_valid_until"].isoformat(),
-                best_level_purchase_usd=result["best_level_purchase_usd"],
-                modeled_entry_fee_usd=result.get("modeled_entry_fee_usd"),
-            )
+        if depth := _dashboard_depth(row, evidence, at=at, stake=stake, mode=mode):
+            row["net_ev"] = F(depth["modeled_net_ev"])
+            row["dashboard_depth"] = depth
             qualified.append(row)
     coverage["modeled"] = len(qualified)
     return qualified, coverage
+
+
+def _dashboard_bet_key(row):
+    return row["bet_id"], row["occurrence_start"].astimezone(timezone.utc).isoformat()
+
+
+def _retained_dashboard_depth(
+    db, live, *, parameters, search_filter, stake, shortest, longest
+):
+    at = parameters["at"]
+    floor = at - DASHBOARD_LAST_SEEN
+    rows = db.execute(
+        """WITH live_slots AS (
+            SELECT * FROM unnest(%(live_ids)s::text[],%(live_bets)s::text[],
+                                 %(live_starts)s::timestamptz[]) live(id,bet_id,occurrence_start)
+        ), recent AS (
+            SELECT s.id snapshot_id,s.offer_id,s.created_at,s.payload,o.native_event_id,
+              lead(s.created_at) OVER revision_order replaced_at,
+              lead(s.id) OVER revision_order successor_id
+            FROM public.native_trading_snapshot s
+            JOIN public.native_trading_offer o ON o.id=s.offer_id
+            WHERE s.created_at>%(evidence_floor)s AND s.created_at<=%(at)s
+              AND (%(sport)s::text IS NULL OR o.league=%(sport)s)
+              AND (%(family)s::text IS NULL OR o.family=%(family)s)
+              AND (%(venue)s::text IS NULL OR o.venue=%(venue)s)
+            WINDOW revision_order AS (PARTITION BY s.offer_id
+              ORDER BY s.created_at,(s.id=o.snapshot_id),s.id)
+        ) SELECT o.offer_id id,o.snapshot_id,o.created_at,ended.stopped_at,ended.reason,
+            rank.bet_id,rank.kickoff,snap.fee_mode,
+            rank.posted->>'native_price_probability' posted_probability,
+            rank.liquidity->>'best_level_purchase_usd' best_level_purchase_usd,
+            deadlines.reference_valid_until,deadlines.occurrence_start,
+            EXTRACT(EPOCH FROM COALESCE(rank.times->>'source_at',rank.times->>'received_at')::timestamptz) quote_clock
+        FROM recent o LEFT JOIN public.native_trading_snapshot successor ON successor.id=o.successor_id
+        CROSS JOIN LATERAL jsonb_to_record(o.payload)
+            snap("row" jsonb, game_link jsonb, fee_mode jsonb, reference jsonb)
+        CROSS JOIN LATERAL jsonb_to_record(snap."row")
+            rank(bet_id text,kickoff text,game text,times jsonb,posted jsonb,liquidity jsonb)
+        """
+        + _source_event("snap.game_link")
+        + """ CROSS JOIN LATERAL (
+            SELECT (o.payload#>>'{book,valid_until}')::timestamptz book_until,
+                (rank.liquidity->>'reference_valid_until')::timestamptz reference_valid_until,
+                rank.kickoff::timestamptz native_start,
+                COALESCE((snap.game_link->>'sgo_start')::timestamptz,rank.kickoff::timestamptz) occurrence_start
+        ) deadlines
+        LEFT JOIN LATERAL (
+            SELECT min(to_timestamp(LEAST(known_ref.received_order,known_line.scope_received))) at
+            FROM jsonb_array_elements(COALESCE(snap.reference->'required_input_prices',
+                snap.reference->'prices','[]'::jsonb)) witness
+            LEFT JOIN public.sgo_quote_revision known_ref ON known_ref.id=witness->>'input_id'
+                AND known_ref.is_current AND (known_ref.facts->'available'='false'::jsonb
+                    OR known_ref.facts->'provider_available'='false'::jsonb)
+            LEFT JOIN public.sgo_line_presence known_line ON known_line.quote_id=witness->>'input_id'
+                AND known_line.expired
+        ) withdrawal ON true
+        CROSS JOIN LATERAL (
+            SELECT stopped_at,reason FROM (VALUES
+                (o.replaced_at, CASE successor.payload#>>'{book,reason}'
+                    WHEN 'native_market_withdrawn' THEN 'withdrawn'
+                    WHEN 'native_market_halted' THEN 'closed' ELSE 'replaced' END, 1),
+                (CASE WHEN source_event.scheduled_start::timestamptz IS DISTINCT FROM deadlines.occurrence_start
+                    THEN (source_event.facts#>>'{schedule_metadata,received_at}')::timestamptz END, 'replaced', 2),
+                (withdrawal.at, 'withdrawn', 3),
+                (LEAST(deadlines.occurrence_start,deadlines.native_start, CASE WHEN """
+        + phase_closed("source_event")
+        + """ THEN COALESCE(source_event.facts->>'sgo_closed_at',
+                     source_event.facts#>>'{schedule_metadata,received_at}')::timestamptz END), 'closed', 4),
+                (LEAST(deadlines.book_until,deadlines.reference_valid_until),
+                    CASE WHEN deadlines.reference_valid_until<deadlines.book_until
+                         THEN 'reference_expired' ELSE 'expired' END, 5)
+            ) clocks(stopped_at,reason,tie_break)
+            WHERE stopped_at IS NOT NULL ORDER BY stopped_at,tie_break LIMIT 1
+        ) ended
+        WHERE rank.bet_id IS NOT NULL AND deadlines.native_start>%(floor)s
+          AND deadlines.native_start<=%(until)s AND deadlines.book_until>%(floor)s
+          AND deadlines.reference_valid_until>%(floor)s AND (o.replaced_at IS NULL OR o.replaced_at>%(floor)s)
+          AND snap.fee_mode ? 'enabled' AND rank.posted->>'native_price_probability' IS NOT NULL
+          AND rank.liquidity->>'best_level_purchase_usd' IS NOT NULL
+          AND o.created_at>=(rank.times->>'received_at')::timestamptz
+          AND ended.stopped_at>%(floor)s AND ended.stopped_at<=%(at)s AND o.created_at<ended.stopped_at
+          AND NOT EXISTS(SELECT 1 FROM live_slots l WHERE l.id=o.offer_id
+            AND l.bet_id=rank.bet_id AND l.occurrence_start=deadlines.occurrence_start)
+        """
+        + search_filter
+        + " ORDER BY o.created_at DESC,o.snapshot_id",
+        dict(
+            parameters,
+            floor=floor,
+            evidence_floor=at - DASHBOARD_EVIDENCE_AGE,
+            live_ids=[row["id"] for row in live],
+            live_bets=[row["bet_id"] for row in live],
+            live_starts=[row["occurrence_start"] for row in live],
+        ),
+    ).fetchall()
+
+    # Most exact slots qualify on their newest priced image. Fetch full ladders
+    # for earlier candidates only when precise stake/fee sizing rejects it.
+    newest = {}
+    older = []
+    for row in rows:
+        if (
+            not longest <= F(row["posted_probability"]) <= shortest
+            or F(row["best_level_purchase_usd"]) < stake
+        ):
+            continue
+        key = row["id"], _dashboard_bet_key(row)
+        if key in newest:
+            older.append((key, row))
+        else:
+            newest[key] = row
+    seen = set()
+    retained = []
+    for batch in (newest.items(), older):
+        pending = [(key, row) for key, row in batch if key not in seen]
+        by_id = _dashboard_inputs(db, [row for _, row in pending])
+        for key, row in pending:
+            if key in seen:
+                continue
+            depth = _dashboard_depth(
+                row,
+                by_id[row["snapshot_id"]],
+                at=row["created_at"],
+                stake=stake,
+                mode=row["fee_mode"],
+            )
+            if depth is None:
+                continue
+            seen.add(key)
+            ended_at = row["stopped_at"]
+            retained.append(
+                dict(
+                    row,
+                    dashboard_depth=depth,
+                    net_ev=F(depth["modeled_net_ev"]),
+                    last_seen=dict(
+                        stopped_at=ended_at.isoformat(),
+                        expires_at=(ended_at + DASHBOARD_LAST_SEEN).isoformat(),
+                        reason=row["reason"],
+                    ),
+                )
+            )
+    return retained
 
 
 def dashboard(
@@ -831,6 +1006,9 @@ def dashboard(
     rows = db.execute(
         """SELECT o.id,o.snapshot_id,o.reference_valid_until,o.book_valid_until,o.active,
         o.line_role,rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
+        COALESCE((o.game_link->>'sgo_start')::timestamptz,o.starts_at) occurrence_start,
+        LEAST(o.book_valid_until,o.reference_valid_until,o.starts_at,
+            (source_event.scheduled_start)::timestamptz) ranked_until,
         rank.display->>'posted_odds' posted_odds,snap.fee_mode,
         CASE WHEN %(qualified)s THEN rank.posted->>'native_price_probability' END posted_probability,
         CASE WHEN %(qualified)s THEN rank.liquidity->>'best_level_purchase_usd' END best_level_purchase_usd,
@@ -893,14 +1071,16 @@ def dashboard(
     inputs_unavailable = any(row["net_ev"] is None for row in current)
     valuation_coverage = None
     if parameters["qualified"]:
+        stake = F(min_depth_usd)
+        shortest, longest = dashboard_price(odds_min), dashboard_price(odds_max)
         current, valuation_coverage = _rank_dashboard_depth(
             db,
             current,
             at=at,
             mode=mode,
-            stake=F(min_depth_usd),
-            shortest=dashboard_price(odds_min),
-            longest=dashboard_price(odds_max),
+            stake=stake,
+            shortest=shortest,
+            longest=longest,
         )
     elif view == "fresh":
         current = [
@@ -931,7 +1111,22 @@ def dashboard(
             )
         )
     for row in current:
-        grouped.setdefault(row["bet_id"], []).append(row)
+        key = _dashboard_bet_key(row) if parameters["qualified"] else row["bet_id"]
+        grouped.setdefault(key, []).append(row)
+    live_total = len(grouped)
+    if parameters["qualified"]:
+        retained = _retained_dashboard_depth(
+            db,
+            current,
+            parameters=parameters,
+            search_filter=search_filter,
+            stake=stake,
+            shortest=shortest,
+            longest=longest,
+        )
+        retained.sort(key=lambda row: (-row["net_ev"], row["kickoff"], row["id"]))
+        for row in retained:
+            grouped.setdefault(_dashboard_bet_key(row), []).append(row)
     groups = list(grouped.values())
     if parameters["show_all"]:
         for group in groups:
@@ -940,6 +1135,7 @@ def dashboard(
         direction = -1 if sort == "newest" else 1
         groups.sort(
             key=lambda group: (
+                bool(group[0].get("last_seen")),
                 group[0]["quote_clock"] is None,
                 (group[0]["quote_clock"] or 0) * direction,
             )
@@ -953,7 +1149,7 @@ def dashboard(
                 CASE WHEN NOT o.active OR COALESCE(o.book_valid_until<=%s,true) THEN o.book->>'reason' END book_reason,
                 CASE WHEN NOT o.active OR COALESCE(o.book_valid_until<=%s,true) THEN {BOOK_OBSERVED} END book_observed
                 FROM public.native_trading_snapshot s
-                JOIN public.native_trading_offer o ON o.snapshot_id=s.id
+                LEFT JOIN public.native_trading_offer o ON o.snapshot_id=s.id
                 WHERE s.id=ANY(%s)""",
             (at, at, ids),
         ).fetchall()
@@ -963,18 +1159,22 @@ def dashboard(
         quotes = []
         for row in group:
             saved = displayed[row["snapshot_id"]]
-            quotes.append(
-                _dashboard_row(
-                    saved["view"],
-                    {**row, **saved, "show_saved": parameters["show_all"]},
-                )
+            quote = _dashboard_row(
+                saved["view"],
+                {**row, **saved, "show_saved": parameters["show_all"]},
             )
+            if parameters["qualified"]:
+                quote["ranked_bet_id"] = hashed(_dashboard_bet_key(row))
+                if not row.get("last_seen"):
+                    quote["ranked_until"] = row["ranked_until"].isoformat()
+            quotes.append(quote)
         best, *others = quotes
         best["other_quotes"] = others
         values.append(best)
     return dict(
         rows=values,
         total=len(grouped),
+        **({"live_total": live_total} if parameters["qualified"] else {}),
         offset=offset,
         stored_offers=len(rows),
         filters=dict(
