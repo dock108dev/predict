@@ -7,6 +7,7 @@ from unittest.mock import patch
 import psycopg
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from psycopg.types.json import Jsonb
 
 from app.research.paper_latest import latest
 from app.storage import acquisition_snapshot as acquisition
@@ -211,6 +212,39 @@ class CorrectedRecoverySQL(ResearchWorkspaceFixture):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class ResearchWorkspaceSQL(ResearchWorkspaceFixture):
+    async def test_workspace_allocates_relations_and_keeps_canonical_payload(self):
+        from app.research import records, workspace
+
+        with self.connect() as db, db.transaction(force_rollback=True):
+            version = "compressed-workspace-fixture"
+            payload = {"evidence": "retained review evidence " * 80000}
+            size = len(encoded(payload))
+            before = records.retention_usage(db)
+            with patch.object(records, "TOTAL_BYTE_CAP", before["total"] + before["reserved"] + size):
+                with self.assertRaisesRegex(workspace.SelectionError, "Research retention is full"):
+                    workspace._admit(db, size)
+            workspace._admit(db, size)
+            db.execute(
+                """INSERT INTO public.research_workspace_catalog
+                (id,version,kind,payload_bytes,payload) VALUES(%s,%s,'claim',%s,%s)""",
+                (version, version, size, Jsonb(payload)),
+            )
+            after = records.retention_usage(db)
+            allocated = sum(
+                db.execute("SELECT pg_total_relation_size(%s) bytes", (f"public.research_workspace_{table}",))
+                .fetchone()["bytes"]
+                for table in ("catalog", "definition", "run", "finding")
+            )
+            self.assertEqual(after["workspace_bytes"], allocated)
+            self.assertEqual(after["total"] - before["total"], allocated - before["workspace_bytes"])
+            self.assertEqual(after["workspace_canonical_bytes"] - before["workspace_canonical_bytes"], size)
+            self.assertLess(allocated - before["workspace_bytes"], size)
+            self.assertEqual(
+                db.execute("SELECT payload FROM public.research_workspace_catalog WHERE version=%s", (version,))
+                .fetchone()["payload"],
+                payload,
+            )
+
     async def test_saved_replay_keeps_evidence_and_definition_history(self):
         from app.dashboard.request_guard import dashboard_guard
         from app.dashboard.research_workspace_api import BASE, mount

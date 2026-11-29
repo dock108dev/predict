@@ -307,9 +307,10 @@ def _admit(db, size):
     if size > records.EVALUATION_RECORD_BYTE_CAP:
         raise SelectionError("The replay exceeds the saved research evaluation size limit.")
     used = records.retention_usage(db)
-    if used["total"] + used["reserved"] + size > records.TOTAL_BYTE_CAP:
+    append_runway = experiment.sql_runway_bytes(size)
+    if used["total"] + used["reserved"] + append_runway > records.TOTAL_BYTE_CAP:
         raise SelectionError("Research retention is full. Existing captures and saved runs were preserved.")
-    if sql_usage(db) + size * 3 + 8 * 1024 * 1024 > SQL_BYTE_CAP:
+    if sql_usage(db) + append_runway > SQL_BYTE_CAP:
         raise SelectionError("Database storage has insufficient runway for this replay.")
     require_disk_space(ROOT / ".local/postgres", append_bytes=size * 3)
 

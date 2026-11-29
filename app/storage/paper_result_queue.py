@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 
 from app.collection.mens_d1_jobs import _late_capture_due
 from app.collection.odds_http import BudgetStop
-from app.research import records
+from app.research import experiment, records
 from app.storage.mens_d1_coverage import OFFICIAL_CORROBORATION_VERSION
 from app.storage.store import encoded, hashed
 
@@ -114,6 +114,7 @@ def claim(db, *, at=None):
 
 def _admit(db, size):
     from app.collection.current_storage_policy import SQL_BYTE_CAP, require_disk_space, sql_usage
+    from app.storage.acquisition_snapshot import ORDINARY_LEASE_METADATA_BYTES, ORDINARY_PAGE_BYTES
     from app.storage.store import ROOT
 
     # Never wait on a collection writer or publish over a protected capture.
@@ -123,12 +124,20 @@ def _admit(db, size):
     if _late_capture_due(db, utc()):
         raise PublicationDeferred("protected_tminus10_capture_due")
     used = records.retention_usage(db)
-    if size > records.EVALUATION_RECORD_BYTE_CAP or used["total"] + used["reserved"] + size > records.TOTAL_BYTE_CAP:
+    retained = used["total"] + used["reserved"]
+    if size > records.EVALUATION_RECORD_BYTE_CAP or retained + size > records.TOTAL_BYTE_CAP:
         raise PublicationDeferred("research_result_storage_capacity")
-    if sql_usage(db) + size * 3 + 8 * 1024 * 1024 > SQL_BYTE_CAP:
+    ordinary_page = ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES
+    ordinary_headroom = max(0, ordinary_page - used["market_page_reserved_bytes"])
+    if retained + experiment.sql_runway_bytes(size) + ordinary_headroom > records.TOTAL_BYTE_CAP:
+        raise PublicationDeferred("research_result_ordinary_page_headroom")
+    # A retained lease reserves logical bytes. Its receipt can still grow the
+    # database, so keep the ordinary page's physical runway as well.
+    append_bytes = (size + ordinary_page) * 3
+    if sql_usage(db) + experiment.sql_runway_bytes(size + ordinary_page) > SQL_BYTE_CAP:
         raise PublicationDeferred("research_result_storage_runway")
     try:
-        require_disk_space(ROOT / ".local/postgres", append_bytes=size * 3)
+        require_disk_space(ROOT / ".local/postgres", append_bytes=append_bytes)
     except BudgetStop as error:
         raise PublicationDeferred("research_result_disk_runway") from error
 

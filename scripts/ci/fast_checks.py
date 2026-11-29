@@ -422,6 +422,8 @@ def plan(root, paths, *, broad=False):
             OFFER_EXPORT,
         ):
             pure.add(OFFER_EXPORT)
+        if path in ("app/research/records.py", "app/research/workspace.py", "tests/test_paper_experiments_sql.py"):
+            sql.add("tests/test_paper_experiments_sql.py::ResearchWorkspaceSQL")
         if (
             path.startswith(
                 ("app/collection/sportsgameodds_", "app/storage/sportsgameodds_")

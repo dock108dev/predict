@@ -73,6 +73,57 @@ class PaperResultQueueSQL(ResearchWorkspaceFixture):
             scope = db.execute("SELECT allocation_bytes FROM market_pull_scope WHERE pull_id='fixture'").fetchone()
             self.assertLess(usage["market_snapshot_bytes"], scope["allocation_bytes"])
 
+    def test_background_report_yields_capacity_to_the_ordinary_page(self):
+        from app.storage import acquisition_snapshot
+
+        with self.connect() as db:
+            run_id = self.save(db)
+            original = dict(evidence_revision="original", status="collecting")
+            saved = queue.publish(db, queue.claim(db), original, paper_results.VERSION)
+            self.assertIsNotNone(saved)
+            db.execute(
+                """UPDATE public.paper_result_job SET generation=generation+1,
+                due_at=clock_timestamp() WHERE run_id=%s""",
+                (run_id,),
+            )
+            replacement = dict(
+                evidence_revision="later", status="graded", evidence="retained " * 2048
+            )
+            used = records.retention_usage(db)
+            lease_bytes = (
+                acquisition_snapshot.ORDINARY_PAGE_BYTES
+                + acquisition_snapshot.ORDINARY_LEASE_METADATA_BYTES
+            )
+            available = lease_bytes + experiment.sql_runway_bytes(256) + 4096
+            self.assertLess(len(encoded(replacement)), available)
+            self.assertLess(len(encoded(replacement)), available - lease_bytes)
+            self.assertGreater(
+                experiment.sql_runway_bytes(len(encoded(replacement))),
+                available - lease_bytes,
+            )
+            cap = used["total"] + used["reserved"] + available
+            with patch.object(records, "TOTAL_BYTE_CAP", cap):
+                self.assertIsNone(queue.process_one(db, grader=lambda *_: replacement))
+                current = queue.read(db, run_id)
+                self.assertEqual(
+                    current["error"], "research_result_ordinary_page_headroom"
+                )
+                self.assertEqual(current["latest_result_id"], saved)
+                self.assertEqual(current["report"], original)
+                self.assertEqual(
+                    [version["id"] for version in current["versions"]], [saved]
+                )
+
+                pull = acquisition_snapshot.begin(
+                    db, dict(leagueID="NBA", limit=2), at=queue.utc()
+                )
+                self.assertEqual(
+                    records.retention_usage(db)["market_page_reserved_bytes"],
+                    acquisition_snapshot.ORDINARY_PAGE_BYTES,
+                )
+                queue._admit(db, 256)
+                acquisition_snapshot.finish(db, pull, "cancelled")
+
     def test_both_orderings_and_duplicate_deliveries_through_normal_retention(self):
         with self.connect() as db:
             event = self.discover(db)

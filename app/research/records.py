@@ -72,7 +72,8 @@ def retention_usage(db):
     slots = db.execute("SELECT count(*) n FROM public.research_retention_disposition").fetchone()["n"]
     row["reserved"] = slots * DISPOSITION_SLOT_BYTES + ACCOUNTING_BYTES
     row.update(experiment_records=0, experiment_bytes=0, experiment_reserved_bytes=0,
-               experiment_metadata_bytes=0, experiment_metadata_reserved_bytes=0, workspace_bytes=0)
+               experiment_metadata_bytes=0, experiment_metadata_reserved_bytes=0,
+               workspace_bytes=0, workspace_canonical_bytes=0)
     if db.execute("SELECT to_regclass('public.ev_experiment_record') r").fetchone()["r"]:
         from .experiment_evidence import ACCOUNTING_METADATA_BYTES, GAME_METADATA_BYTES
         extra = db.execute("SELECT count(*) n,COALESCE(sum(payload_bytes),0) bytes,max(recorded_at) latest FROM public.ev_experiment_record").fetchone()
@@ -114,13 +115,21 @@ def retention_usage(db):
         row['market_page_reserved_bytes'] = market['active_pages'] * ORDINARY_PAGE_BYTES
         row['reserved'] += row['market_page_reserved_bytes']
     if db.execute("SELECT to_regclass('public.research_workspace_run') r").fetchone()['r']:
-        workspace = db.execute('''SELECT count(*) n, COALESCE(sum(payload_bytes),0) bytes FROM (
+        # As with paper results, immutable JSONB is stored compressed. Keep
+        # canonical lengths for admission and exports, and charge the four
+        # allocated relations, including their indexes, TOAST and summaries.
+        workspace = db.execute('''SELECT count(*) n, COALESCE(sum(payload_bytes),0) canonical_bytes,
+            (SELECT sum(pg_total_relation_size(relation)) FROM unnest(ARRAY[
+                'public.research_workspace_catalog','public.research_workspace_definition',
+                'public.research_workspace_run','public.research_workspace_finding'
+            ]::regclass[]) AS relation)::bigint allocated_bytes FROM (
             SELECT payload_bytes FROM public.research_workspace_catalog
             UNION ALL SELECT payload_bytes FROM public.research_workspace_definition
             UNION ALL SELECT payload_bytes FROM public.research_workspace_run
             UNION ALL SELECT payload_bytes FROM public.research_workspace_finding) allocation''').fetchone()
-        row['workspace_bytes'] = workspace['bytes']
-        row['total'] += workspace['bytes']
+        row['workspace_bytes'] = workspace['allocated_bytes']
+        row['workspace_canonical_bytes'] = workspace['canonical_bytes']
+        row['total'] += workspace['allocated_bytes']
         row['records'] += workspace['n']
     if db.execute("SELECT to_regclass('public.mens_d1_receipt') r").fetchone()['r']:
         daily = db.execute("""SELECT
@@ -890,7 +899,7 @@ def status(db):
     row = dict(records=used["records"], retained_bytes=used["total"], observation_bytes=used["observations"],
                latest_recorded_at=used["latest_recorded_at"], experiment_records=used["experiment_records"],
                experiment_payload_bytes=used["experiment_bytes"], experiment_allocation_bytes=used["experiment_reserved_bytes"],
-               workspace_bytes=used['workspace_bytes'])
+               workspace_bytes=used['workspace_bytes'], workspace_canonical_bytes=used['workspace_canonical_bytes'])
     if row["latest_recorded_at"] is not None:
         row["latest_recorded_at"] = row["latest_recorded_at"].isoformat()
     allocation = used["reserved"]
