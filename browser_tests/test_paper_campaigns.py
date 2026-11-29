@@ -2,6 +2,7 @@
 
 import os
 import re
+from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -19,6 +20,90 @@ from browser_tests.test_paper_results import FIRST, report
 from browser_tests.test_research_workspace import research_http_fixture
 from browser_tests.test_pregame_current import ASSETS
 from tests.test_paper_campaigns import config, fixed_config, ticket
+
+
+def test_active_experiments_picker_keeps_retired_campaigns_in_history():
+    endpoint = "/api/research/workspace/campaigns"
+    retired = dict(
+        configuration(fixed_config(name="Retired Win $10")),
+        id="a" * 64,
+        retirement=dict(cutoff_at="2026-11-28T20:00:00Z"),
+    )
+    active = dict(
+        configuration(
+            fixed_config(name="Win $25 · Native Liquidity", target_profit_usd="25")
+        ),
+        id="b" * 64,
+    )
+    scheduled = dict(
+        configuration(fixed_config(name="Retires later")),
+        id="c" * 64,
+        retirement=dict(cutoff_at="2026-11-28T23:00:00Z"),
+    )
+    campaigns = [retired, active, scheduled]
+
+    def serve(route):
+        path = urlsplit(route.request.url).path
+        if path == "/experiments":
+            route.fulfill(path=ASSETS / "experiment-workspace.html")
+        elif path.startswith("/view/current/"):
+            route.fulfill(path=ASSETS / Path(path).name)
+        elif path == "/api/workspace/collection":
+            route.fulfill(json={})
+        elif path == endpoint:
+            route.fulfill(json=dict(campaigns=campaigns))
+        elif path in {f"{endpoint}/{campaign['id']}/trades" for campaign in campaigns}:
+            route.fulfill(json=dict(trades=[]))
+        else:
+            route.fulfill(status=404)
+
+    with research_http_fixture(serve) as base, sync_playwright() as runtime:
+        browser = runtime.chromium.launch(
+            executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+        )
+        page = browser.new_page(viewport={"width": 390, "height": 850})
+        page.clock.set_fixed_time(datetime(2026, 11, 28, 22, tzinfo=timezone.utc))
+        page.goto(f"{base}/experiments")
+        picker = page.get_by_label("Experiment", exact=True)
+        expect(picker).to_have_value(active["id"])
+        expect(picker.get_by_role("option")).to_have_text(
+            [active["name"], scheduled["name"]]
+        )
+        picker.select_option(scheduled["id"])
+        expect(page.get_by_text("Retirement scheduled ·", exact=False)).to_be_visible()
+
+        page.clock.set_fixed_time(datetime(2026, 11, 28, 23, tzinfo=timezone.utc))
+        page.goto(f"{base}/experiments")
+        expect(page.get_by_role("heading", name=active["name"])).to_be_visible()
+        expect(picker).to_have_count(0)
+        expect(page.get_by_role("link", name="Edit experiment")).to_be_visible()
+        page.get_by_text("History & evidence", exact=True).click()
+        page.get_by_text("Retired experiments", exact=True).click()
+        expect(
+            page.get_by_role("link", name=scheduled["name"], exact=True)
+        ).to_be_visible()
+        page.get_by_role("link", name=retired["name"], exact=True).click()
+        expect(page.get_by_role("heading", name=retired["name"])).to_be_visible()
+        expect(page.get_by_text("Retired ·", exact=False)).to_be_visible()
+        expect(page.get_by_role("link", name="Edit experiment")).to_have_count(0)
+
+        page.goto(
+            f"{base}/experiments?campaign={retired['id']}&variant=all_venues&mode=kelly"
+        )
+        expect(page.get_by_label("Sizing", exact=True)).to_have_value("kelly")
+        expect(page.get_by_label("Portfolio", exact=True)).to_have_value("all_venues")
+        page.get_by_role("link", name="Back to active experiments").click()
+        expect(page.get_by_role("heading", name=active["name"])).to_be_visible()
+
+        campaigns.remove(active)
+        page.reload()
+        expect(page.get_by_text("No active experiments.", exact=True)).to_be_visible()
+        expect(page.get_by_role("link", name="Create experiment")).to_be_visible()
+        page.get_by_text("Retired experiments", exact=True).click()
+        expect(
+            page.get_by_role("link", name=retired["name"], exact=True)
+        ).to_be_visible()
+        browser.close()
 
 
 def test_create_all_sports_with_an_exclusive_alternate_price_cutoff():

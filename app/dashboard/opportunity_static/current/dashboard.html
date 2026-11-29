@@ -20,8 +20,8 @@
   </header>
   <main class="board-wrap" id="dashboard-main">
     <header class="workspace-page-heading dashboard-heading">
-      <div class="board-heading"><h1>Dashboard</h1></div>
-      <button id="dashboard-reload" type="button">Reload saved prices</button>
+      <div><h1>Dashboard</h1><small id="dashboard-fee-note" hidden>EV excludes fees</small></div>
+      <button id="dashboard-reload" type="button" title="Refresh the prices and rank the list again">Reload saved prices</button>
     </header>
     <section aria-labelledby="dashboard-opportunities">
       <h2 id="dashboard-opportunities" class="sr-only">Current +EV opportunities</h2>
@@ -36,7 +36,7 @@
       <p id="dashboard-status" role="status" aria-live="polite">Reading stored calculations…</p>
       <div id="dashboard-table" class="dashboard-table-wrap" hidden>
         <table class="catalog-table dashboard-table" role="table" aria-labelledby="dashboard-opportunities">
-          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Game</th><th scope="col" role="columnheader">Bet</th><th scope="col" role="columnheader">Best venue</th><th scope="col" role="columnheader">Posted odds</th><th scope="col" role="columnheader">Fair odds</th><th scope="col" role="columnheader" aria-sort="descending">EV</th><th scope="col" role="columnheader">Quote age</th></tr></thead>
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Game</th><th scope="col" role="columnheader">Bet</th><th scope="col" role="columnheader">Best venue</th><th scope="col" role="columnheader">Posted odds</th><th scope="col" role="columnheader">Fair odds</th><th id="dashboard-ev-heading" scope="col" role="columnheader" aria-sort="descending">EV</th><th scope="col" role="columnheader">Liquidity</th><th scope="col" role="columnheader">Quote age</th></tr></thead>
           <tbody id="dashboard-rows" role="rowgroup"></tbody>
         </table>
       </div>

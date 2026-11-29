@@ -184,6 +184,22 @@ function campaignRules(config, context) {
   return detail;
 }
 
+function isRetired(campaign, at) {
+  return Date.parse(campaign.retirement?.cutoff_at)<=at;
+}
+
+function retiredExperiments(campaigns) {
+  const disclosure=node('details');
+  const links=node('ul');
+  for (const campaign of campaigns) {
+    const item=node('li');
+    item.append(link(campaign.name,url({campaign:campaign.id})));
+    links.append(item);
+  }
+  disclosure.append(node('summary','Retired experiments'),links);
+  return disclosure;
+}
+
 function campaignEvidence(config, context, reports=[{mode:context.mode}]) {
   const history=node('details',undefined,'experiment-history');
   history.append(node('summary','History & evidence'),campaignRules(config,context));
@@ -197,6 +213,7 @@ function campaignEvidence(config, context, reports=[{mode:context.mode}]) {
   refresh.onclick=()=>render({keepComparison:true});
   links.append(refresh);
   history.append(links);
+  if (context.retiredCampaigns.length) history.append(retiredExperiments(context.retiredCampaigns));
   return history;
 }
 
@@ -288,19 +305,19 @@ function showResults(config, visible, context) {
     'Open archived snapshot',context.archiveHref));
   if (config.retirement) {
     const cutoff=config.retirement.cutoff_at;
-    const state=Date.parse(cutoff)<=Date.now() ? 'Retired' : 'Retirement scheduled';
+    const state=context.retired ? 'Retired' : 'Retirement scheduled';
     panel.append(node('p',`${state} · ${decisionCutoff(cutoff)}. Saved runs and sporting grades remain available.`,'workspace-notice'));
   }
   const dates=campaignDays(config).map(value=>[value,displayDate.format(new Date(value+'T12:00:00Z'))]);
   const portfolios=(config.portfolios || Object.keys(portfolioTitles)).map(value=>[value,portfolioTitles[value]]);
-  if (visible && context.experiments.length>1) {
-    const picker=field('Experiment',context.experiments.map(item=>[item.id,
-      item.retirement && Date.parse(item.retirement.cutoff_at)<=Date.now() ? item.name+' · Retired' : item.name]),context.campaign,
+  if (visible && !context.retired && context.activeCampaigns.length>1) {
+    const picker=field('Experiment',context.activeCampaigns.map(item=>[item.id,item.name]),context.campaign,
       campaign=>change({campaign,view:context.games ? 'daily' : context.allTrades ? 'trades' : 'by-day',
         ledger_view:context.games ? 'games' : null}), 'experiment-choice');
     picker.classList.add('experiment-picker');
     heading.append(picker);
   }
+  if (context.retired && context.activeCampaigns.length) heading.append(link('Back to active experiments',url()));
   const period=node('nav',undefined,'workspace-variant');
   period.setAttribute('aria-label','Experiment results');
   const {filters}=context;
@@ -674,6 +691,9 @@ async function render({keepComparison=false,focus=null}={}) {
   try {
     const {campaigns,successors={}}=await readJSON(endpoint+'/campaigns');
     if (version!==requestVersion) return;
+    const now=Date.now();
+    const activeCampaigns=campaigns.filter(campaign=>!isRetired(campaign,now));
+    const retiredCampaigns=campaigns.filter(campaign=>isRetired(campaign,now));
     const pinned=query.get('snapshot')==='1' || hash.test(query.get('result') || '');
     const requestedCampaign=query.get('campaign');
     const knownSuccessor=!pinned && campaigns.some(item=>item.id===successors[requestedCampaign]);
@@ -702,9 +722,11 @@ async function render({keepComparison=false,focus=null}={}) {
       await showArchive(selected,query,version);
       return;
     }
-    const id=query.get('campaign') || selected?.definition.campaign_id || campaigns[0]?.id;
+    const id=query.get('campaign') || selected?.definition.campaign_id || activeCampaigns[0]?.id;
     if (!id) {
-      root.replaceChildren(node('p','No saved experiments are available. Create an experiment to replay retained paper data.'));
+      root.replaceChildren(node('p',retiredCampaigns.length ? 'No active experiments.' :
+        'No saved experiments are available. Create an experiment to replay retained paper data.'));
+      if (retiredCampaigns.length) root.append(retiredExperiments(retiredCampaigns));
       setStatus();
       return;
     }
@@ -738,9 +760,9 @@ async function render({keepComparison=false,focus=null}={}) {
     const currentHref=successor && !redirected ? url(currentDestination(successor,query,wanted)) : null;
     const redirect=history.state?.experimentRedirect;
     const archiveHref=redirect?.campaign===id ? redirect.archiveHref : null;
-    const context={base,campaign:id,date,variant,config,mode,sizingModes,day,cumulative,games,allTrades,experiments:campaigns,
+    const context={base,campaign:id,date,variant,config,mode,sizingModes,day,cumulative,games,allTrades,activeCampaigns,retiredCampaigns,
       filters:ledgerSelection(query,tradePreferences),gameFilters:ledgerSelection(query,['game_sport','filter']),
-      visible:Boolean(known),archiveHref,currentHref};
+      visible:Boolean(known),retired:isRetired(config,now),archiveHref,currentHref};
     let body=keepComparison && !redirected && root.querySelector('#experiment-comparison-body');
     if (!body) {
       const heading=showResults(config,known,context);

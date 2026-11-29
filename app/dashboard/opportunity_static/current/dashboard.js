@@ -2,7 +2,7 @@ import {ageNode, updateRelativeAges} from './board-elements.js';
 import {payoutExample, quoteFeeAssumption} from './pregame-evidence.js';
 import {explanation} from './pregame-explanation.js';
 import {bookName} from './pregame-labels.js';
-import {coverageRows, liquidityBadge, liquidityDetails} from './pregame-liquidity.js';
+import {coverageRows, liquidityDetails} from './pregame-liquidity.js';
 import {priceDisplay} from './pregame-prices.js';
 import {amountResearch} from './research-tools.js';
 import {dateTime, number, percent, readable, selection} from './workspace-format.js';
@@ -19,6 +19,9 @@ const inspector = byId('dashboard-inspector');
 const content = byId('dashboard-inspector-content');
 const coverage = byId('dashboard-liquidity-coverage');
 const coverageContent = byId('dashboard-liquidity-content');
+const evHeading = byId('dashboard-ev-heading');
+const feeNote = byId('dashboard-fee-note');
+const renderedQuotes = new WeakMap();
 const filterNames = ['sport', 'family', 'venue', 'view'];
 const defaultPageSize = '50';
 const initialUpdatesDelay = 2000;
@@ -28,6 +31,7 @@ const field = name => filters.elements.namedItem(name);
 const pageSize = () => Number(field('rows').value);
 let offset = 0;
 let snapshot;
+let displayedOrder = [];
 let read;
 let refreshTimer;
 let updates;
@@ -127,8 +131,10 @@ function bet(row) {
 }
 
 const quoteKey = row => `${row.pull_id}:${row.id}`;
+const focusKey = row => row.native_source ? `${row.venue}:${row.id}` : quoteKey(row);
+const betKey = row => row.bet_id || row.id;
 const current = row => Date.parse(row.eligible_until) > dashboardClock.now();
-const ev = row => row.display.net_ev || (row.calculation.net_ev_percent == null ? 'EV unavailable' : percent(row.calculation.net_ev_percent));
+const ev = row => percent(row.calculation.net_ev_percent) || row.display.net_ev || 'EV unavailable';
 const cash = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
 
 function visibleQuote(row) {
@@ -167,38 +173,29 @@ function availableLiquidity(row) {
   return liquidity;
 }
 
-function dashboardBadge(row) {
-  let liquidity = availableLiquidity(row);
-  if (row.native_source && liquidity && row.calculation.status === 'unavailable') {
-    liquidity = {...liquidity, modeled_net_ev: null};
+function bookCue(row) {
+  const liquidity = availableLiquidity(row);
+  const cue = node('span', '—', 'dashboard-book-cue');
+  if (!liquidity) return cue;
+  if (row.book_status === 'stale' || (row.book_status !== 'unobserved' && liquidity.reason === 'stale_book')) {
+    cue.textContent = 'Book expired';
+    return cue;
   }
-  const badge = liquidityBadge({liquidity});
-  if (!badge || !row.native_source) return badge;
-  const expiresAt = row.liquidity?.valid_until || row.eligible_until;
-  const expired = row.book_status === 'stale' ||
-    (row.book_status !== 'unobserved' && liquidity.reason === 'stale_book');
-  if (expired) {
-    badge.dataset.depthStatus = 'unknown';
-    badge.replaceChildren('Book expired');
-    if (Number.isFinite(Date.parse(expiresAt))) badge.append(node('span', dateTime(expiresAt)));
-    return badge;
-  }
-  if (Date.parse(expiresAt) > dashboardClock.now() && row.book_status !== 'unobserved') {
-    const supported = number(liquidity.modeled_stake_usd);
-    if (supported > 0 && liquidity.reason !== 'fee_mode_changed' &&
-        ['full_size', 'partial_size'].includes(liquidity.size_status || liquidity.status)) {
-      badge.append(node('span', `Fresh book · ${cash.format(supported)} supported`));
-    } else if (row.book_status === 'fresh' || ['empty', 'confirmed_empty'].includes(liquidity.status)) {
-      badge.append(node('span', 'Fresh book'));
-    }
-  }
-  return badge;
+  const size = liquidity.size_status || liquidity.status;
+  const supported = number(liquidity.modeled_stake_usd);
+  if (row.book_status === 'fresh') cue.dataset.bookState = 'fresh';
+  if (['empty', 'confirmed_empty'].includes(size)) cue.textContent = 'No displayed size';
+  else if (supported > 0 && liquidity.reason !== 'fee_mode_changed' && ['full_size', 'partial_size'].includes(size)) {
+    cue.textContent = `${cash.format(supported)} supported`;
+  } else if (row.book_status === 'fresh') cue.textContent = 'Fresh book';
+  return cue;
 }
 
 function evidenceButton(row, label) {
   const button = node('button', label, 'dashboard-bet');
   button.type = 'button';
   button.dataset.quote = quoteKey(row);
+  button.dataset.focusKey = focusKey(row);
   button.setAttribute('aria-haspopup', 'dialog');
   button.setAttribute('aria-label', `${bet(row)} · ${row.game} · ${bookName(row.venue)} · View evidence`);
   button.onclick = () => inspect(row);
@@ -216,8 +213,7 @@ function otherVenues(row, expanded) {
     item.append(evidenceButton(quote, bookName(quote.venue)), node('span', label),
       node('small', `Fair ${quote.display.fair_odds || 'odds unavailable'} · `));
     item.lastChild.append(quoteAge(quote));
-    const badge = dashboardBadge(quote);
-    if (badge) item.append(badge);
+    if (quote.liquidity) item.append(bookCue(quote));
     list.append(item);
   }
   const details = node('details', undefined, 'dashboard-other-venues');
@@ -228,7 +224,7 @@ function otherVenues(row, expanded) {
 
 function offerRow(row, expanded) {
   const tr = node('tr');
-  tr.dataset.bet = row.bet_id || row.id;
+  tr.dataset.bet = betKey(row);
   tr.setAttribute('role', 'row');
   tr.onclick = event => {
     if (!event.target.closest('button,a,details')) inspect(row);
@@ -240,11 +236,11 @@ function offerRow(row, expanded) {
   cell(tr, 'Best venue', node('strong', bookName(row.venue)), otherVenues(row, expanded));
   cell(tr, 'Posted odds', venuePrice(row));
   cell(tr, 'Fair odds', row.display.fair_odds || 'Unavailable');
-  const quoted = row.native_source && ev(row) !== 'EV unavailable' ? null
-    : node('span', !row.native_source && row.liquidity ? `Quote ${ev(row)}` : ev(row), 'dashboard-quoted-ev');
-  if (quoted && (ev(row).startsWith('-') || ev(row) === 'EV unavailable')) quoted.dataset.sign = 'neutral';
-  const badge = dashboardBadge(row);
-  cell(tr, 'EV', ...[quoted, badge].filter(Boolean));
+  const value = ev(row);
+  const quoted = node('span', value, 'dashboard-quoted-ev');
+  quoted.dataset.sign = value === 'EV unavailable' ? 'unavailable' : row.calculation.status;
+  cell(tr, 'EV', quoted);
+  cell(tr, 'Liquidity', bookCue(row));
   cell(tr, 'Quote age', quoteAge(row));
   return tr;
 }
@@ -359,7 +355,7 @@ function renderEvidence(row, evidence, query, signal) {
 }
 
 async function inspect(row) {
-  selectedQuote = quoteKey(row);
+  selectedQuote = focusKey(row);
   byId('dashboard-inspector-title').textContent = `${bet(row)} · ${bookName(row.venue)}`;
   const progress = node('p', 'Reading this exact saved quote…');
   progress.setAttribute('role', 'status');
@@ -392,7 +388,7 @@ async function inspect(row) {
 }
 
 function rowButton(key) {
-  return [...rows.querySelectorAll('button[data-quote]')].find(button => button.dataset.quote === key);
+  return [...rows.querySelectorAll('button[data-focus-key]')].find(button => button.dataset.focusKey === key);
 }
 
 inspector.addEventListener('close', () => {
@@ -424,6 +420,38 @@ function dashboardState(packet, hasRows, expiring) {
   return 'No current +EV opportunities in the evaluated prices.';
 }
 
+function reconcileRows(groups) {
+  const byBet = new Map(groups.map(row => [betKey(row), row]));
+  const order = [...byBet.keys()];
+  const prior = new Set(displayedOrder);
+  displayedOrder = displayedOrder.filter(key => byBet.has(key));
+  displayedOrder.push(...order.filter(key => !prior.has(key)));
+  const sort = displayedOrder.every((key, i) => key === order[i]) ? 'descending' : 'none';
+  if (evHeading.getAttribute('aria-sort') !== sort) evHeading.setAttribute('aria-sort', sort);
+
+  const existing = new Map([...rows.children].map(row => [row.dataset.bet, row]));
+  for (const [key, element] of existing) if (!byBet.has(key)) element.remove();
+  let nextRow = rows.firstElementChild;
+  const now = dashboardClock.now();
+  for (const key of displayedOrder) {
+    const row = byBet.get(key);
+    const expiredBooks = [row, ...row.other_quotes].map(quote => Date.parse(quote.liquidity?.valid_until) <= now);
+    const signature = JSON.stringify([row, expiredBooks]);
+    const previousRow = existing.get(key);
+    let element = previousRow;
+    if (!previousRow || renderedQuotes.get(previousRow) !== signature) {
+      element = offerRow(row, Boolean(previousRow?.querySelector('details[open]')));
+      renderedQuotes.set(element, signature);
+      if (previousRow) {
+        previousRow.replaceWith(element);
+        if (previousRow === nextRow) nextRow = element;
+      }
+    }
+    if (element !== nextRow) rows.insertBefore(element, nextRow);
+    nextRow = element.nextElementSibling;
+  }
+}
+
 function render(packet) {
   const currentRows = packet.rows.flatMap(group => {
     const quotes = [group, ...(group.other_quotes || [])].map(visibleQuote).filter(Boolean);
@@ -433,19 +461,22 @@ function render(packet) {
   });
   const focused = document.activeElement;
   const focusedBet = focused?.closest('[data-bet]')?.dataset.bet;
-  const expanded = new Set([...rows.querySelectorAll('details[open]')].map(details => details.closest('tr').dataset.bet));
-  rows.replaceChildren(...currentRows.map(row => offerRow(row, expanded.has(row.bet_id || row.id))));
+  reconcileRows(currentRows);
   byId('dashboard-table').hidden = currentRows.length === 0;
-  if (focusedBet) {
+  feeNote.hidden = !currentRows.some(row => row.calculation.net_ev_percent != null && row.liquidity?.fee_mode?.enabled === false);
+  if (focusedBet && document.activeElement !== focused) {
     const refreshed = [...rows.children].find(row => row.dataset.bet === focusedBet);
-    const control = focused.dataset.quote ? rowButton(focused.dataset.quote) : refreshed?.querySelector('summary');
+    const control = focused.dataset.focusKey ? rowButton(focused.dataset.focusKey) : refreshed?.querySelector('summary');
     (control || refreshed?.querySelector('button') || reload).focus({preventScroll: true});
   }
   const expiring = currentRows.length !== packet.rows.length;
-  status.textContent = dashboardState(packet, currentRows.length, expiring);
+  const message = dashboardState(packet, currentRows.length, expiring);
+  if (status.textContent !== message) status.textContent = message;
   byId('dashboard-pages').hidden = expiring || !currentRows.length;
   previous.hidden = next.hidden = packet.total <= pageSize();
-  byId('dashboard-page').textContent = `${packet.offset + 1}–${packet.offset + packet.rows.length} of ${packet.total} bets`;
+  const pageStatus = byId('dashboard-page');
+  const range = `${packet.offset + 1}–${packet.offset + packet.rows.length} of ${packet.total} bets`;
+  if (pageStatus.textContent !== range) pageStatus.textContent = range;
   previous.disabled = Boolean(read) || offset === 0;
   next.disabled = Boolean(read) || offset + pageSize() >= packet.total;
 }
@@ -542,7 +573,7 @@ async function refreshCoverage() {
   }
 }
 
-async function refresh() {
+async function refresh(resetOrder = false) {
   cancelUpdateBatch();
   read?.abort();
   const controller = new AbortController();
@@ -559,17 +590,20 @@ async function refresh() {
     if (read !== controller || closed) return;
     if (offset && offset >= packet.total) {
       offset = 0;
+      resetOrder = true;
       writeLocation(true);
       requestStarted = performance.now();
       packet = await get('/api/research/dashboard', {...params, offset}, signal);
     }
     if (read !== controller || closed) return;
+    if (resetOrder) displayedOrder = [];
     snapshot = packet;
     if (!dashboardClock.observe(packet.read_at, requestStarted)) render(packet);
   } catch {
     if (read !== controller || closed) return;
     snapshot = undefined;
     rows.replaceChildren();
+    feeNote.hidden = true;
     byId('dashboard-table').hidden = true;
     byId('dashboard-pages').hidden = true;
     status.textContent = 'Current opportunities are unavailable. Reload saved prices to try again.';
@@ -587,12 +621,14 @@ async function refresh() {
   }
 }
 
-reload.onclick = () => refresh();
-previous.onclick = () => { offset = Math.max(0, offset - pageSize()); writeLocation(); refresh(); };
-next.onclick = () => { offset += pageSize(); writeLocation(); refresh(); };
+reload.onclick = () => refresh(true);
+previous.onclick = () => { offset = Math.max(0, offset - pageSize()); writeLocation(); refresh(true); };
+next.onclick = () => { offset += pageSize(); writeLocation(); refresh(true); };
 function refreshSelection() {
   snapshot = undefined;
+  displayedOrder = [];
   rows.replaceChildren();
+  feeNote.hidden = true;
   byId('dashboard-table').hidden = byId('dashboard-pages').hidden = true;
   updateHeading();
   clear.hidden = !filterNames.some(name => field(name).value);
