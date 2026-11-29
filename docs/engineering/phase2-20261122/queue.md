@@ -27,6 +27,45 @@ in the plan after a fixture-only follow-up. Use [release evidence](../../CI.md)
 to distinguish the actually installed revision, required selected checks and
 optional Full validation. Keep the original audit evidence and sealed archives.
 
+## Next assignment: four-venue native liquidity
+
+The November 28 hosted check found official Dashboard books for Novig, Kalshi
+and Polymarket US. Only Novig produced qualifying trades in the active Win $25
+campaign. ProphetX reported that it needs a production affiliate key and
+official tournament IDs, and has no protected decision capture path yet.
+
+Carry Novig, Kalshi, Polymarket US and ProphetX through the same product flow.
+Use official venue prices and depth, a shared game key and exact market/side
+identity. Keep SGO sportsbook references, matching, schedule/results and audit.
+Show per-venue discovery, book freshness, reference and fee status on the
+Dashboard and verify committed refresh and expiry without a page reload.
+Independently prove each venue's original T−10 capture, the matching SGO T−9
+commit and the saved replay of that receipt. Preserve the existing campaign and
+frozen evidence, and defer the next Win $25 test. Treat missing external access
+as a per-venue dependency and continue all other engineering and verification.
+See [native venue collection](../../native-trading.md) and the
+[guarded release procedure](../../hetzner.md).
+
+### Release review follow-through
+
+The guarded release installed `becb78a` and migrations 130 and 131 on November
+28, 2026. The existing pilot retained its independent capture and replay path.
+Novig and Polymarket US have saved native T−10 and SGO T−9 witnesses. The
+signed-in Dashboard showed fresh books and original expiry for Novig, Kalshi,
+and Polymarket US. The production ProphetX affiliate credential is still absent.
+[Schema release](https://github.com/dock108dev/predict/actions/runs/46160154470)
+
+The ordinary release of `94302f0b` passed its checks and stopped before host
+handoff because the fast lane had insufficient time. The guarded retry installed
+the same revision without additional migrations at 9:56 p.m. Eastern. Web,
+collector and archive were healthy. The owner directed routine release and
+retry work in this assignment to continue without another sign-off.
+[Guarded retry](https://github.com/dock108dev/predict/actions/runs/46217850635)
+
+Use the first eligible scheduled game to verify Kalshi's corrected discovery
+through T−10, the matching T−9 witness and saved replay. Keep the current pilot
+running and leave the next Win $25 campaign for the owner.
+
 ## Delivered: Win $10 and Kelly in the Workbench beta
 
 Signed-in create, review, save, replay, revise and results verification passed
