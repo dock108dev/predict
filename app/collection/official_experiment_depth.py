@@ -1,7 +1,7 @@
-"""Official candidates for the active pilot's independent shadow decision."""
+"""Official market evidence for the cutoff-bound paper decision."""
 
 from app.collection.native_trading_identity import link as link_game
-from app.comparison.native_observation import adopt
+from app.comparison.native_observation import WITHDRAWALS, adopt, clock, identity, revision
 from app.comparison.reference_scope import REQUEST_BOOKS
 from app.storage import native_trading
 from app.storage.sportsgameodds_reference import read_event
@@ -73,7 +73,7 @@ def match(rows, discovered, anchors, quotes, task, at):
     return candidates
 
 
-def prepare(candidates, *, cutoff, enabled):
+def prepare(candidates, *, cutoff, enabled, native_capture=False):
     """Use the exact same market read and side validation as the frozen policy."""
     novig, exchanges, prophetx = {}, {}, set()
     for key, candidate in candidates.items():
@@ -101,7 +101,84 @@ def prepare(candidates, *, cutoff, enabled):
             exchanges[key] = dict(book, reason=None, levels=[], receipts=[], complete=False)
             for field in ('received_at', 'source_at', 'sequence', 'valid_until', 'native_book'):
                 exchanges[key].pop(field, None)
+        elif native_capture and not _fresh_book(candidate['book'], at=cutoff, cutoff=cutoff):
+            candidate['reason'] = (book.get('fee') or {}).get('reason') or 'native_terms_unavailable_at_cutoff'
     return novig, exchanges, prophetx
+
+
+def _fresh_book(book, *, at, cutoff):
+    received, expires = book.get('received_at'), book.get('valid_until')
+    return bool(received and expires and stamp(received) <= at <= cutoff < stamp(expires)
+                and (book.get('reason') in WITHDRAWALS
+                     or not book.get('reason') and (book.get('levels') or book.get('complete'))))
+
+
+def _polymarket_exclusion(candidate, binding, cutoff):
+    reference_expires = candidate['reference_valid_until']
+    if not candidate['reference']:
+        return candidate['reference_reason'] or 'reference_exact_pair_unavailable'
+    if not reference_expires or stamp(reference_expires) <= cutoff:
+        return 'reference_stale'
+    if reason := (binding.get('fee') or {}).get('reason'):
+        return reason
+    settlement = binding['contract'].get('settlement') or {}
+    if not settlement.get('available'):
+        return settlement.get('reason') or 'depth_settlement_unverified'
+    return None
+
+
+def reuse_polymarket(exchanges, candidates, synchronized, *, at, cutoff):
+    """Reuse fresh exact books and schedule REST once per still-needed market."""
+    reused, pending, exclusions = {}, {}, {}
+    for key, binding in exchanges.items():
+        if binding['venue'] != 'polymarket_us':
+            pending[key] = binding
+            continue
+        candidate = candidates[key]
+        prior = candidate['book']
+        image = synchronized.get(key)
+        if image and identity(image) == identity(binding) and _fresh_book(image, at=at, cutoff=cutoff):
+            reused[key] = image
+        elif (candidate['catalog_committed_at'] and stamp(candidate['catalog_committed_at']) <= at
+              and identity(prior) == identity(binding)
+              and all(prior.get(field) == binding.get(field) for field in (
+                  'contract', 'fee', 'payout_usd', 'quantity_increment', 'quantity_minimum', 'price_bands'))
+              and _fresh_book(prior, at=at, cutoff=cutoff)):
+            reused[key] = prior
+        else:
+            exclusions[key] = _polymarket_exclusion(candidate, binding, cutoff)
+
+    def priority(key):
+        candidate = candidates[key]
+        native_role = (candidate['record'].get('comparison_source_metadata') or {}).get('alternate')
+        main = native_role is False or native_role is None and (candidate['reference'] or {}).get('main_line_evidence')
+        return bool(exclusions[key]), not main, key
+
+    eligible_markets = {exchanges[key]['market_id'] for key, reason in exclusions.items() if reason is None}
+    for key in sorted(exclusions, key=priority):
+        binding = exchanges[key]
+        if binding['market_id'] in eligible_markets:
+            pending[key] = binding
+        else:
+            reused[key] = dict(binding, reason=exclusions[key])
+    return reused, pending
+
+
+def _adopt_cutoff_book(prior, incoming, cutoff):
+    if not prior.get('received_at'):
+        return incoming
+    book = adopt(prior, incoming)
+    if (book is prior and prior['venue'] == 'kalshi' and not incoming.get('reason')
+            and _fresh_book(incoming, at=cutoff, cutoff=cutoff)
+            and stamp(incoming['received_at']) >= stamp(prior['received_at'])
+            and stamp(prior['valid_until']) <= cutoff and identity(prior) == identity(incoming)
+            and revision(prior) == revision(incoming)):
+        # Dashboard publication preserves the original clock of unchanged
+        # material. A separate, newer HTTP observation can prove it at T−10.
+        before, after = clock(prior), clock(incoming)
+        if before is not None and after is not None and before < after:
+            return incoming
+    return book
 
 
 def freeze(candidates, books, quotes, *, cutoff, gaps, enabled):
@@ -115,7 +192,7 @@ def freeze(candidates, books, quotes, *, cutoff, gaps, enabled):
             incoming = {field: value for field, value in incoming.items() if not field.startswith('_')}
             if venue == 'novig':
                 incoming.update(native_side=prior.get('native_side'), contract_id=key.removeprefix(PREFIX))
-            book = adopt(prior, incoming) if prior.get('received_at') is not None else incoming
+            book = _adopt_cutoff_book(prior, incoming, cutoff)
         else:
             book = prior
         reason = candidate['reason']
@@ -124,7 +201,8 @@ def freeze(candidates, books, quotes, *, cutoff, gaps, enabled):
         elif not reason and not book.get('reason') and not book.get('received_at'):
             reason = (incoming or {}).get('reason') or 'book_unobserved'
         elif not reason and not book.get('reason') and stamp(book['valid_until']) <= cutoff:
-            reason = (incoming or {}).get('reason') or 'stale'
+            reason = (incoming or {}).get('reason') or (
+                'native_cutoff_book_not_adopted' if incoming and book is prior else 'stale')
         elif not reason and incoming and book is prior and prior.get('reason') == 'book_unobserved':
             reason = incoming.get('reason')
         ref = candidate['reference']

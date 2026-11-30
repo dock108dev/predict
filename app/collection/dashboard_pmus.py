@@ -259,7 +259,8 @@ def _main_market(event, markets, family):
         return None
 
 
-async def read(client, league, events, *, at, cutoff, products, discover_window=None):
+async def read(client, league, events, *, at, cutoff, products, discover_window=None, participants=None,
+               discovery_gaps=None):
     """Read only the scheduled candidate window and bind complete native sides."""
     slug = LEAGUES.get(league)
     if not slug:
@@ -291,6 +292,11 @@ async def read(client, league, events, *, at, cutoff, products, discover_window=
     start_window, end_window = discover_window if discover_window else (min(starts), max(starts))
     scans = dict(zip(requested, await asyncio.gather(*(
         _family(client, slug, kind, start_window, end_window, cutoff) for kind in requested.values())), strict=True))
+    if discovery_gaps is not None:
+        for family, (_, _, reason) in scans.items():
+            if reason:
+                scope = 'polymarket_us' if family == 'moneyline' else f'polymarket_us:{family}'
+                discovery_gaps[scope] = reason
     catalog = {family: result[0] for family, result in scans.items()}
     now = client.now()
     try:
@@ -311,7 +317,12 @@ async def read(client, league, events, *, at, cutoff, products, discover_window=
             roles, ids, teams = _role_binding(winner, league, slug)
             occurrence = stamp(winner['startTime']), roles['home'], roles['away']
             in_window = start_window <= occurrence[0] < end_window or start_window == end_window == occurrence[0]
-            if occurrence in keys or discover_window is not None and in_window:
+            # Leave source-local participant IDs to the occurrence link, which
+            # has the reviewed alias and schedule evidence.
+            in_scope = participants is None or all(
+                not isinstance(team, str) or not team.startswith(league + ':') or team == actual
+                for team, actual in zip(participants, occurrence[1:], strict=True))
+            if occurrence in keys or discover_window is not None and in_window and in_scope:
                 occurrences[occurrence].append((eid, winner, witness, expires, roles, ids, teams))
         except ERRORS:
             continue

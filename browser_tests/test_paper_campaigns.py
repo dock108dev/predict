@@ -16,10 +16,78 @@ from app.research.paper_depth import (
     summarize as summarize_depth,
 )
 from app.research.paper_results import _summary
+from app.research.paper_venue_coverage import game_rows, summarize
 from browser_tests.test_paper_results import FIRST, report
 from browser_tests.test_research_workspace import research_http_fixture
 from browser_tests.test_pregame_current import ASSETS
-from tests.test_paper_campaigns import config, fixed_config, ticket
+from tests.test_paper_campaigns import config, fixed_config, native_fixed_config, ticket
+
+
+def test_official_campaign_shows_same_game_venue_coverage_before_results():
+    endpoint = "/api/research/workspace"
+    campaign_id, run_id = "a" * 64, "b" * 64
+    day, title = "2026-11-29", "Test Away at Test Home"
+    saved = dict(configuration(native_fixed_config()), id=campaign_id)
+    entry = dict(
+        game_id="test-game", title=title, status="captured",
+        native_depth_status="official_depth_replayed", target_at=f"{day}T20:50:00Z",
+        native_source_gaps={"prophetx": "prophetx_production_affiliate_key_and_tournament_ids_required",
+                            "polymarket_us:spread": "throttled"},
+        native_retention_audit=dict(venues={
+            "novig": dict(observed_candidates=4, full_size_in_band_candidates=2, qualifying_candidates=1, exclusions={}),
+            "kalshi": dict(observed_candidates=3, full_size_in_band_candidates=2, qualifying_candidates=0,
+                          exclusions={"stale": 1}, control_exclusion_reason="net_ev_below_minimum"),
+            "polymarket_us": dict(observed_candidates=3, full_size_in_band_candidates=0, qualifying_candidates=0,
+                                 exclusions={"throttled": 3}),
+        }),
+    )
+    selection = dict(game_id=entry["game_id"], venue="novig")
+    games = list(game_rows([entry], [selection], [selection]))
+    summary = summarize(games)
+
+    def serve(route):
+        path = urlsplit(route.request.url).path
+        if path == "/experiments":
+            route.fulfill(path=ASSETS / "experiment-workspace.html")
+        elif path.startswith("/view/current/"):
+            route.fulfill(path=ASSETS / Path(path).name)
+        elif path == "/api/workspace/collection":
+            route.fulfill(json={})
+        elif path == f"{endpoint}/campaigns":
+            route.fulfill(json=dict(campaigns=[saved]))
+        elif path.endswith("/trades"):
+            route.fulfill(json=dict(trades=[], venue_coverage=summary))
+        elif "/days/" in path:
+            route.fulfill(json=dict(config=saved, modes=dict(fixed_profit=dict(run_id=run_id, snapshots=[]))))
+        elif path.endswith("/results"):
+            route.fulfill(json=dict(status=dict(state="collecting")))
+        elif path == f"{endpoint}/runs/{run_id}":
+            route.fulfill(json=dict(
+                run=dict(id=run_id, date=day),
+                definition=dict(campaign_id=campaign_id, sizing_mode="fixed_profit"),
+                report=dict(policy=saved, portfolios=dict(best_venue=dict(count=1))),
+                venue_coverage=dict(summary=summary, games=games),
+            ))
+        else:
+            route.fulfill(status=404)
+
+    with research_http_fixture(serve) as base, sync_playwright() as runtime:
+        browser = runtime.chromium.launch(executable_path=os.getenv("PREDICT_CI_CHROMIUM"))
+        page = browser.new_page(viewport={"width": 390, "height": 850})
+        page.goto(f"{base}/experiments?campaign={campaign_id}&view=trades")
+        aggregate = page.get_by_role("region", name="Venue coverage summary")
+        expect(aggregate.get_by_role("row", name=re.compile("Novig")).get_by_role("cell").nth(4)).to_have_text("1")
+        expect(aggregate.get_by_role("row", name=re.compile("Polymarket US"))).to_contain_text("Throttled · 3 sides")
+        page.goto(f"{base}/experiments?campaign={campaign_id}&view=daily&ledger_view=games&date={day}")
+        page.get_by_text("Compare venues for a game").click()
+        page.get_by_role("link", name=title, exact=True).click()
+        details = page.get_by_role("region", name="Same-game venue coverage")
+        expect(page.get_by_role("heading", name=f"Venue coverage for {title}")).to_be_visible()
+        expect(details.get_by_role("row", name=re.compile("Kalshi"))).to_contain_text("Below EV floor")
+        expect(details.get_by_role("row", name=re.compile("Polymarket US"))).to_contain_text("No usable full-size offer")
+        expect(details.get_by_role("row", name=re.compile("Polymarket US"))).to_contain_text("Spread · Throttled")
+        expect(details.get_by_role("row", name=re.compile("ProphetX"))).to_contain_text("Production affiliate key and tournament IDs required")
+        browser.close()
 
 
 def test_active_experiments_picker_keeps_retired_campaigns_in_history():

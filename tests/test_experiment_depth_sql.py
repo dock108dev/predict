@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import skipUnless
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import NAMESPACE_URL, uuid5
 
 import psycopg
@@ -492,8 +492,10 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             self.assertEqual(ticket['depth']['market_id'], selected['market_id'])
 
     async def test_official_shadow_replays_from_the_original_receipt_and_saved_checkpoint(self):
+        from email.utils import format_datetime
         from fractions import Fraction
 
+        from app.collection import official_experiment_depth as official
         from app.collection.native_trading_identity import native_event, record, expected
         from app.comparison.scanner_kalshi import resolve
         from app.research import paper_campaigns, paper_depth, paper_results, records, workspace
@@ -523,7 +525,7 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
                 game_link=dict(status='matched', sgo_event_id=event['source_event_id'],
                                sgo_start=event['starts_at'], canonical_game_id='canonical:fixture'),
                 reference=reference, reference_valid_until=valid_until,
-                reference_reason=None, catalog_committed_at=None, book_committed_at=None)
+                reference_reason=None, catalog_committed_at=None, book_committed_at=None, reason=None)
             policies = {
                 'kalshi': dict(price_bands=[['.01', '.99', '.01']],
                     fee=dict(model='kalshi_direct_taker_bound', terms=resolve(*inputs(), at=kalshi_at)['fee'])),
@@ -550,7 +552,43 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
                     levels=[dict(price='.4', quantity='100')], payout_usd='1', complete=True,
                     **dict(dict(quantity_increment='1'), **policy))
                 official_books[exact['contract_id']] = dict(candidate, record=quote, book=exchange_book)
-            shadow = dict(candidates=official_books, source_gaps={})
+            planned = {official.PREFIX+key: value for key, value in official_books.items()}
+            books = {}
+            for key, item in planned.items():
+                fresh = item['book']
+                venue = fresh['venue']
+                if venue == 'kalshi':
+                    previous = known - timedelta(minutes=2)
+                    proof = fresh['receipts'][0]
+                    fresh.update(source_at=None, receipts=[dict(proof, status=200,
+                        headers={'date': format_datetime(known.astimezone(timezone.utc), usegmt=True)})])
+                    prior_proof = dict(proof, status=200, received_at=depth.clock(previous),
+                        requested_at=depth.clock(previous - timedelta(milliseconds=50)),
+                        headers={'date': format_datetime(previous.astimezone(timezone.utc), usegmt=True)})
+                    item.update(book=dict(fresh, received_at=depth.clock(previous), receipts=[prior_proof],
+                        valid_until=depth.clock(previous+timedelta(seconds=30))),
+                        catalog_committed_at=depth.clock(previous))
+                elif venue == 'polymarket_us':
+                    proof = dict(source='synchronized_native_book', received_at=depth.clock(known),
+                                 source_at=depth.clock(known), revision='fixture-pmus-book')
+                    fresh.update(receipts=[], identity_receipts=[proof])
+                if venue in ('kalshi', 'polymarket_us'):
+                    books[key] = fresh
+
+            bindings = {key: dict(image, levels=[], receipts=[], received_at=None) for key, image in books.items()}
+            kalshi_key, pmus_key = books
+            read_native = AsyncMock(side_effect=lambda pending, *_args, **_kwargs: {
+                key: books[key] for key in pending})
+            owner = collector.ExperimentDepth(object(), stage_path=self.stage_path, now=lambda: known)
+            owner.dashboard = SimpleNamespace(synchronized=lambda pending, cutoff: {
+                pmus_key: books[pmus_key]} if pmus_key in pending and cutoff == task['target_at'] else {})
+            observed = await owner._official_exchange_books(SimpleNamespace(read_native=read_native),
+                                                           bindings, planned, task['target_at'])
+            self.assertEqual({key for call in read_native.await_args_list for key in call.args[0]}, {kalshi_key})
+            shadow = official.freeze(planned, observed, (), cutoff=task['target_at'], gaps={},
+                                     enabled=lambda _venue: True)
+            self.assertEqual(shadow['candidates'][kalshi_key.removeprefix(official.PREFIX)]['book']['received_at'],
+                             depth.clock(known))
             with self.assertRaisesRegex(ValueError, 'experiment_depth_receipt_clock'):
                 late_reference = dict(candidate, reference=dict(prices=[dict(
                     source_at=depth.clock(known), received_at=depth.clock(task['target_at']+timedelta(seconds=1)))]))
@@ -713,6 +751,12 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             native_export = paper_campaigns.trades(db, native['id'], export=True)
             self.assertEqual(native_export['official_shadow_exports'], {
                 native_run: {game_id: workspace.official_shadow_url(native_run, game_id)}})
+            compared, = (game for game in workspace.run_detail(db, native_run)['venue_coverage']['games']
+                         if game['game_id'] == game_id)
+            self.assertEqual({row['venue']: row['qualified_candidates'] for row in compared['venues']},
+                             dict.fromkeys(('novig', 'kalshi', 'polymarket_us', 'prophetx'), 1))
+            self.assertEqual({row['venue']: row['selected_tickets'] for row in compared['venues']},
+                             dict(novig=1, kalshi=0, polymarket_us=0, prophetx=0))
             self.assertNotIn('depth_analysis', native_export)
             self.assertEqual(len(paper_campaigns.view(db, native['id'])['days']), 3)
 

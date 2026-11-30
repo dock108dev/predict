@@ -9,9 +9,10 @@ import httpx
 import pytest
 
 from app.collection.native_experiment_depth import (
-    NativeExperimentDepth, PMUS_CURRENT_HASH, PMUS_TERMS, _pmus_fee, native_bindings,
+    NativeExperimentDepth, PMUS_CURRENT_HASH, PMUS_TERMS, _pmus_fee, native_bindings, synchronized_native,
 )
 from app.collection.native_trading_pmus_stream import DashboardMarketStream
+from app.storage.current_rows import event_id as current_event_id
 from app.storage.store import stamp
 from tests.latest_board_fixture import SOCKET
 from tests.test_paper_experiments_sql import ResearchWorkspaceFixture
@@ -156,6 +157,70 @@ def test_polymarket_short_sizes_come_from_long_bids_and_clock_is_source_bound():
     assert Fraction(result['levels'][0]['quantity']) == Fraction('12.01')
     assert result['source_at'] == AT.isoformat()
     assert stale['reason'] == 'stale'
+
+
+def test_polymarket_checkpoint_rest_limit_counts_markets_and_honors_dispatch_cutoff():
+    calls = []
+
+    def serve(request):
+        slug = request.url.path.split('/')[-2]
+        calls.append(slug)
+        return httpx.Response(200, headers={'Date': format_datetime(AT)}, json={'marketData': dict(
+            marketSlug=slug, state='MARKET_STATE_OPEN', transactTime=AT.isoformat(),
+            bids=[dict(px=dict(value='0.50', currency='USD'), qty='100')],
+            offers=[dict(px=dict(value='0.51', currency='USD'), qty='100')])})
+
+    async def read():
+        async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
+                                         now=lambda: AT) as venue:
+            return await venue.read_native({
+                'main-long': binding('polymarket_us', 'main', 'Long', 'Short'),
+                'other-long': binding('polymarket_us', 'other', 'Long', 'Short'),
+                'deferred': binding('polymarket_us', 'alternate', 'Long', 'Short'),
+                'main-short': binding('polymarket_us', 'main', 'Short', 'Long'),
+            }, AT+timedelta(milliseconds=100), market_limits={'polymarket_us': 2}, pace_polymarket=True)
+
+    books = asyncio.run(read())
+    assert calls == ['main']
+    assert books['main-long']['levels'] == [dict(price='51/100', quantity='100')]
+    assert books['main-short']['levels'] == [dict(price='1/2', quantity='100')]
+    assert books['main-long']['receipts'] == books['main-short']['receipts']
+    assert books['other-long']['reason'] == 'cutoff_passed'
+    assert books['deferred']['reason'] == 'native_book_capacity'
+
+
+def test_synchronized_polymarket_uses_only_exact_outcomes_and_original_clocks():
+    at, cutoff = AT, AT+timedelta(seconds=2)
+    start = (AT+timedelta(minutes=10)).isoformat()
+    bounds = dict(contract={'phase': 'pregame'}, scheduled_start=start, identity_receipts=[],
+                  terms_valid_until=(AT+timedelta(minutes=1)).isoformat())
+    markets = ['exact', 'empty', 'halted', 'different-opposite', 'expired', 'future']
+    selections = {'official:'+name: dict(binding('polymarket_us', name, 'Long', 'Short'), **bounds)
+                  for name in markets}
+    row = dict(venue='polymarket_us', event_id=current_event_id('polymarket_us', 'event'),
+               side='Long', scheduled_start=start, state='active', revision='original-revision', sequence='None',
+               outcomes=[{'outcome_id': side} for side in ('Long', 'Short')],
+               source_at=(AT-timedelta(seconds=3)).isoformat(), received_at=AT.isoformat(),
+               levels=[['0.51', 'usd_per_contract', '100', 'contracts']])
+    variants = [row, dict(row, levels=None), dict(row, levels=None, state='suspended'),
+                dict(row, outcomes=[{'outcome_id': side} for side in ('Long', 'Unrelated')]),
+                dict(row, source_at=(cutoff-timedelta(seconds=30)).isoformat()),
+                dict(row, received_at=(at+timedelta(seconds=1)).isoformat())]
+
+    class DB:
+        def execute(self, _query, _parameters):
+            return [dict(item, id=market+'-book', native_market_id=market)
+                    for market, item in zip(markets, variants, strict=True)]
+
+    books = synchronized_native(DB(), selections, at=at, cutoff=cutoff)
+    assert set(books) == {'official:exact', 'official:empty', 'official:halted'}
+    exact = books['official:exact']
+    assert exact['levels'] == [dict(price='0.51', quantity='100')]
+    assert exact['source_at'] == row['source_at'] and exact['received_at'] == row['received_at']
+    assert exact['sequence'] is None
+    assert exact['receipts'][0]['book_id'] == 'exact-book'
+    assert books['official:empty']['complete'] and books['official:empty']['levels'] == []
+    assert books['official:halted']['reason'] == 'native_market_halted'
 
 
 def test_throttle_and_cutoff_prevent_a_second_native_request():

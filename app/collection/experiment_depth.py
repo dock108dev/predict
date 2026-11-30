@@ -274,13 +274,13 @@ class ExperimentDepth:
             return any((row['game_id'], row['schedule_id'], row['target_at']) == identity and not row['observed']
                        for row in targets(db, at))
 
-    async def _prospective_native(self, client, task, offers, cutoff, products, *, official=False):
+    async def _prospective_native(self, client, task, offers, cutoff, products, *, discovery_gaps=None):
         """Bind the frozen strategy's quote to an independently listed instrument."""
         from .dashboard_pmus import read as pmus
 
         league = task['event']['league']
         start = stamp(task['event']['starts_at'])
-        window = (start, start) if official else None
+        window = (start, start) if discovery_gaps is not None else None
         records = {task['source_event_id']: [(storage.offer_key(r), None, r) for r in
             (offer.get('record', offer) for offer in offers)
             if r['market_identity']['family'] in ('spread', 'total')
@@ -288,13 +288,23 @@ class ExperimentDepth:
         reads = []
         if self.venue_enabled('kalshi'):
             catalog = self.dashboard.catalog if self.dashboard is not None else self.kalshi_catalog
-            reads.append(catalog.read(client, league, records, cutoff=cutoff, products=products, discover_window=window))
+            options = {} if discovery_gaps is None else dict(
+                valid_through=task['target_at'], discovery_gaps=discovery_gaps,
+                participants=(task['event']['home'], task['event']['away']))
+            reads.append(('kalshi', catalog.read(client, league, records, cutoff=cutoff,
+                products=products, discover_window=window, **options)))
         if self.venue_enabled('polymarket_us'):
-            reads.append(pmus(client, league, records, at=self.now(), cutoff=cutoff, products=products, discover_window=window))
+            options = {} if discovery_gaps is None else dict(discovery_gaps=discovery_gaps,
+                participants=(task['event']['home'], task['event']['away']))
+            reads.append(('polymarket_us', pmus(client, league, records, at=self.now(),
+                cutoff=cutoff, products=products, discover_window=window, **options)))
         result = {}
-        for group in await asyncio.gather(*reads, return_exceptions=True):
+        groups = await asyncio.gather(*(read for _, read in reads), return_exceptions=True)
+        for (venue, _), group in zip(reads, groups, strict=True):
             if isinstance(group, Exception):
                 failure(__name__, 'experiment_native_discovery', group)
+                if discovery_gaps is not None:
+                    discovery_gaps[venue] = 'official_catalog_unavailable'
             else:
                 result.update(group)
         for key, _, record in records[task['source_event_id']]:
@@ -491,6 +501,7 @@ class ExperimentDepth:
         cutoff = task['target_at']
         prep = cutoff-READ_AHEAD
         novig, native = client
+        discovery_gaps = {}
 
         async def catalog_novig():
             if self.venue_enabled('novig') and self.now() < prep:
@@ -498,10 +509,12 @@ class ExperimentDepth:
             return None
 
         inventory, discovered, scope, (prophetx, reason), metadata = await asyncio.gather(
-            catalog_novig(), self._prospective_native(native, task, (), prep, products, official=True),
+            catalog_novig(), self._prospective_native(native, task, (), prep, products,
+                                                      discovery_gaps=discovery_gaps),
             self._prepare_official(task, prep, witness), self._discover_prophetx(task, prep),
             self._novig_metadata(novig, slate, prep))
         rows, anchors, quotes, gaps = scope
+        gaps.update(discovery_gaps)
         discovered.update(prophetx)
         if reason:
             gaps['prophetx'] = reason
@@ -516,14 +529,16 @@ class ExperimentDepth:
                     except (ArithmeticError, KeyError, TypeError, ValueError):
                         continue
             candidates = official.match(rows, discovered, anchors, quotes, task, self.now())
-            return candidates, official.prepare(candidates, cutoff=cutoff, enabled=self.venue_enabled)
+            return candidates, official.prepare(candidates, cutoff=cutoff, enabled=self.venue_enabled,
+                                                native_capture=task.get('native_capture', False))
 
         candidates, (novig_plan, exchanges, events) = await asyncio.to_thread(plan)
         await asyncio.sleep(max(0, (cutoff-READ_AHEAD-self.now()).total_seconds()))
         if not self.enabled():
             raise ValueError('experiment_depth_shadow_paused')
         (books, failures), prophetx_books = await asyncio.gather(
-            self._observe(novig, native, novig_plan, exchanges, cutoff, slate=slate),
+            self._observe(novig, native, novig_plan, exchanges, cutoff, slate=slate,
+                          official_candidates=candidates if task.get('native_capture') else None),
             self._observe_prophetx(events, cutoff-BOOK_AHEAD, gaps) if events else asyncio.sleep(0, result={}))
         books.update(prophetx_books)
         gaps.update(failures)
@@ -603,14 +618,55 @@ class ExperimentDepth:
             gaps['prophetx'] = reason
         return {PREFIX+key: book for key, book in books.items()}
 
-    async def _observe(self, novig, native_client, plan, native, cutoff, *, slate=None):
+    async def _official_polymarket_books(self, client, exchanges, candidates, cutoff):
+        from .native_experiment_depth import PMUS_CHECKPOINT_MARKET_LIMIT
+        from . import official_experiment_depth as official
+
+        synchronized = {}
+        if exchanges:
+            try:
+                async with asyncio.timeout(0.5):
+                    synchronized = await asyncio.to_thread(self.dashboard.synchronized, exchanges, cutoff)
+            except TimeoutError:
+                pass  # The optional local lookup must leave time for the original REST cutoff.
+            except Exception as exc:
+                failure(__name__, 'experiment_synchronized_books', exc)
+        reused, pending = official.reuse_polymarket(exchanges, candidates, synchronized,
+                                                    at=self.now(), cutoff=cutoff)
+        books = await client.read_native(pending, cutoff - ASSEMBLY_RESERVE, batch=True,
+            market_limits={'polymarket_us': PMUS_CHECKPOINT_MARKET_LIMIT}, pace_polymarket=True)
+        return dict(reused, **books)
+
+    async def _official_exchange_books(self, client, exchanges, candidates, cutoff):
+        kalshi = {key: binding for key, binding in exchanges.items() if binding['venue'] == 'kalshi'}
+        polymarket = {key: binding for key, binding in exchanges.items() if binding['venue'] == 'polymarket_us'}
+        groups = await asyncio.gather(
+            client.read_native(kalshi, cutoff - ASSEMBLY_RESERVE, batch=True),
+            self._official_polymarket_books(client, polymarket, candidates, cutoff),
+            return_exceptions=True)
+        result = {}
+        for bindings, books in zip((kalshi, polymarket), groups, strict=True):
+            if isinstance(books, Exception):
+                failure(__name__, 'experiment_exchange_books', books)
+                result.update({key: dict(binding, reason='native_book_unavailable') for key, binding in bindings.items()})
+            else:
+                result.update(books)
+        return result
+
+    async def _observe(self, novig, native_client, plan, native, cutoff, *, slate=None,
+                       official_candidates=None):
         from .native_experiment_depth import VENUES
 
         native_options = dict(batch=True) if any(binding.get('contract') for binding in native.values()) else {}
         novig_options = dict(slate=slate) if slate else {}
+        exchange_books = (
+            native_client.read_native(native, cutoff - ASSEMBLY_RESERVE, **native_options)
+            if official_candidates is None else
+            self._official_exchange_books(native_client, native, official_candidates, cutoff)
+        )
         book_sides = await asyncio.gather(
             self._market_reads(novig, plan, cutoff, **novig_options),
-            native_client.read_native(native, cutoff - ASSEMBLY_RESERVE, **native_options),
+            exchange_books,
             return_exceptions=True,
         )
         observations, gaps = {}, {}

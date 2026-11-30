@@ -4,7 +4,7 @@ import {coverageURL} from './mens-d1-coverage.js';
 import {campaignTradeLedger,campaignTradeEvidence,oddsBreakdown,renderResults} from './research-results.js';
 import {qualityComparison} from './research-quality.js';
 import {renderRun,renderSavedEvidence} from './research-run.js';
-import {depthCandidates,depthComparison,depthDecisions,depthTrade} from './experiment-depth.js';
+import {depthCandidates,depthComparison,depthDecisions,depthTrade,gameVenueCoverage,venueCoverage} from './experiment-depth.js';
 
 const endpoint='/api/research/workspace';
 // The saved Win $10 campaign has a fixed-profit results page. Other campaigns use their own rules.
@@ -442,10 +442,11 @@ function ledgerNavigation(mount, params, paint) {
   };
 }
 
-function paintCampaignTrades(body, {trades,summary,depth_analysis,depth_candidates,depth_decisions,depth_followup_analysis}, context, query) {
+function paintCampaignTrades(body, {trades,summary,depth_analysis,depth_candidates,depth_decisions,depth_followup_analysis,venue_coverage}, context, query) {
   const section=node('section',undefined,'experiment-detail');
   const historyPanel=campaignEvidence(context.config,context,context.sizingModes.map(mode=>({mode})));
   body.replaceChildren(section,historyPanel);
+  if (venue_coverage) section.before(venueCoverage(venue_coverage));
   if (summary) body.prepend(campaignResultSummary(summary));
   if (depth_analysis) {
     const exportParams=new URLSearchParams({mode:context.mode,variant:context.variant,export:'1'});
@@ -467,6 +468,8 @@ function paintCampaignTrades(body, {trades,summary,depth_analysis,depth_candidat
       const details=node('details');
       details.append(node('summary','History & evidence'),frozen);
       if (trade.depth) container.append(depthTrade(trade.depth));
+      if (venue_coverage) container.append(link('Compare venues for this game',url({...context.base,
+        view:'daily',mode:context.mode,date:trade.game_date,run:trade.run_id,ledger_view:'games',game:trade.game_id})));
       container.append(grade,details);
       frozen.append(node('p','Reading frozen trade evidence…'));
       const read=address=>{
@@ -644,6 +647,22 @@ async function openDetail(mount,selected,query,context,version,historyPanel=null
             {coverage_game:game.occurrence_id || game.game_id})+'#mens-d1-issues',
       };
       renderResults(resultRoot,selected,analysis,navigation,inspect);
+      const coverage=selected.venue_coverage;
+      if (coverage && (params.ledger_view==='games' || navigation.game || navigation.filter!=='all')) {
+        const selectedGame=coverage.games.find(game=>game.game_id===navigation.game);
+        const panel=selectedGame ? gameVenueCoverage(selectedGame) : venueCoverage(coverage.summary);
+        if (!analysis.report && !selectedGame && coverage.games.length) {
+          const games=node('details'), list=node('ul');
+          games.append(node('summary','Compare venues for a game'),list);
+          for (const game of coverage.games) {
+            const item=node('li');
+            item.append(link(game.title,navigation.href({game:game.game_id,ledger_view:'games'})));
+            list.append(item);
+          }
+          panel.append(games);
+        }
+        resultRoot.prepend(panel);
+      }
     }
     paint(initial);
   }

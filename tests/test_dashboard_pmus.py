@@ -168,6 +168,33 @@ def test_conflicting_polymarket_occurrences_and_strikes_are_unmatched(conflict):
     assert asyncio.run(run()) == {}
 
 
+def test_checkpoint_discovery_reports_partial_error_and_filters_exact_game():
+    start = datetime.fromisoformat(KICKOFF)
+
+    def request(req):
+        family_type = req.url.params['sportsMarketTypes']
+        if family_type == KINDS['spread']:
+            return httpx.Response(503, headers=HEADERS)
+        family = 'moneyline' if family_type == KINDS['moneyline'] else 'total'
+        return response({'events': [event(market(family, line='221.5' if family == 'total' else None))]})
+
+    async def run():
+        async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(request)),
+                                         now=lambda: AT) as client:
+            gaps = {}
+            args = dict(at=AT, cutoff=AT+timedelta(seconds=3), products=fee_metadata(),
+                        discover_window=(start, start))
+            found = await dashboard_pmus.read(client, 'NBA', {}, participants=('NBA:NYK', 'NBA:MIA'),
+                                              discovery_gaps=gaps, **args)
+            unrelated = await dashboard_pmus.read(client, 'NBA', {}, participants=('NBA:MIA', 'NBA:NYK'), **args)
+            return found, unrelated, gaps
+
+    found, unrelated, gaps = asyncio.run(run())
+    assert {book['contract']['family'] for book in found.values()} == {'moneyline', 'total'}
+    assert unrelated == {}
+    assert gaps == {'polymarket_us:spread': 'native_book_unavailable'}
+
+
 def test_slot_selector_rotates_unique_markets_and_keeps_both_sides():
     selector = dashboard_pmus.BookSelector()
     markets = {f'{market}-{side}': dict(venue='polymarket_us', market_id=str(market), reason=None)

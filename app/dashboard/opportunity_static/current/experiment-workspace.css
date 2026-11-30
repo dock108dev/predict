@@ -73,6 +73,12 @@
 .experiment-version-notice { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-block: .75rem; }
 .experiment-version-notice p { margin: 0; }
 .experiment-detail { min-width:0; margin-block:.5rem; }
+.experiment-venue-coverage { min-width:0; margin-block:.7rem; }
+.experiment-venue-coverage h3 { margin:0; }
+.experiment-venue-coverage td:first-child { white-space:nowrap; font-weight:600; }
+.experiment-venue-coverage td details { margin:0; }
+.experiment-venue-coverage td ul { margin:.25rem 0 0; padding-inline-start:1.1rem; }
+.experiment-venue-coverage td small { display:block; }
 #experiments-main .experiment-detail .result-workbench { margin-block:.6rem; }
 #experiments-main .experiment-detail .result-ledger-heading { justify-content:flex-start; margin-bottom:.4rem; }
 #experiments-main .experiment-detail .result-ledger-subset { margin-bottom:.4rem; }

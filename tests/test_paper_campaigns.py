@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.research import paper, paper_campaigns as campaigns, paper_depth, paper_evidence, paper_results, workspace
+from app.research import paper, paper_campaigns as campaigns, paper_depth, paper_evidence, paper_results, paper_venue_coverage, workspace
 from tests.test_paper_experiments import AT, linear, priced
 from tests.test_ev_movement import checkpoint
 
@@ -50,6 +50,42 @@ def test_official_depth_requires_the_new_paper_policy_and_exact_date_bounds():
     ):
         with pytest.raises(workspace.SelectionError):
             campaigns.configuration(dict(body, **invalid))
+
+
+def test_official_venue_coverage_keeps_same_game_evidence_and_eligibility_distinct():
+    replayed = dict(status='captured', native_depth_status='official_depth_replayed')
+    games = [
+        dict(replayed, game_id='paired', native_source_gaps={'prophetx': 'affiliate_required',
+                                                          'polymarket_us:total': 'throttled',
+                                                          'polymarket_us:spread': 'throttled'},
+             native_retention_audit=dict(venues={
+                 'novig': dict(observed_candidates=3, full_size_in_band_candidates=2, qualifying_candidates=2,
+                               exclusions={'stale': 1}),
+                 'kalshi': dict(observed_candidates=2, full_size_in_band_candidates=1, qualifying_candidates=0,
+                               exclusions={'stale': 1}, control_exclusion_reason='net_ev_below_minimum'),
+                 'polymarket_us': dict(observed_candidates=2, full_size_in_band_candidates=1, qualifying_candidates=1,
+                                       exclusions={'throttled': 1}),
+             })),
+        dict(replayed, game_id='legacy'),
+        dict(game_id='missing', status='captured', native_depth_status='official_depth_receipt_unavailable'),
+        dict(game_id='future', status='pending'),
+    ]
+    selected = dict(game_id='paired', venue='novig')
+    candidates = [selected, selected]
+    rows = list(paper_venue_coverage.game_rows(games, candidates, [selected]))
+    novig, kalshi, polymarket, prophetx = rows[0]['venues']
+    assert (novig['qualified_candidates'], novig['selected_tickets']) == (2, 1)
+    assert (kalshi['state'], kalshi['exclusions']) == ('below_ev', {'stale': 1, 'net_ev_below_minimum': 1})
+    assert (polymarket['state'], polymarket['qualified_candidates']) == ('eligibility_excluded', 0)
+    assert polymarket['family_gaps'] == {'total': 'throttled', 'spread': 'throttled'}
+    assert (prophetx['state'], prophetx['reason']) == ('missing', 'affiliate_required')
+    assert [game['venues'][0]['state'] for game in rows[1:]] == ['counts_unavailable', 'missing', 'pending']
+    summary = paper_venue_coverage.summarize(rows)
+    assert (summary['replayed_games'], summary['elapsed_games'], summary['pending_games']) == (2, 3, 1)
+    kalshi_total = summary['venues'][1]
+    assert (kalshi_total['audited_games'], kalshi_total['games_with_full_size']) == (1, 1)
+    assert (kalshi_total['unknown_games'], kalshi_total['missing_games']) == (1, 1)
+    assert summary['venues'][2]['gaps']['throttled'] == 1
 
 
 def ticket(identity,ev,*,screen=None,bet=None,venue='kalshi',state='loss'):

@@ -728,7 +728,13 @@ def test_fee_setting_changes_valuation_without_mutating_native_terms_or_book_exp
     assert book == source
 
 
-def test_kalshi_enumerates_exact_native_outcomes_without_sgo_offer_candidates():
+@pytest.mark.parametrize(('participants', 'fee_gap'), [
+    (None, 'kalshi_fee_review_unavailable'),
+    (('NBA:NYK', 'NBA:MIA'), 'kalshi_fee_catalog_unavailable'),
+    (('sportsgameodds:NBA:id:home', 'NBA:MIA'), 'kalshi_fee_catalog_unavailable'),
+    (('NBA:BKN', 'NBA:MIA'), None),
+])
+def test_kalshi_enumerates_exact_native_outcomes_without_sgo_offer_candidates(participants, fee_gap):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from app.collection.dashboard_kalshi import Catalog, TYPES
@@ -769,7 +775,8 @@ def test_kalshi_enumerates_exact_native_outcomes_without_sgo_offer_candidates():
     proof = dict(received_at=AT.isoformat(), sha256="native-catalog-proof")
     catalog = Catalog()
 
-    async def get(_, path, params, cutoff):
+    async def get(_, path, params, cutoff, *, valid_through=None):
+        assert valid_through == (AT + timedelta(seconds=8) if participants else None)
         if path == "/milestones":
             assert params["minimum_start_date"] == stamp(KICKOFF).isoformat()
             return dict(cursor="", milestones=[milestone]), proof, None
@@ -780,6 +787,8 @@ def test_kalshi_enumerates_exact_native_outcomes_without_sgo_offer_candidates():
 
     catalog.get = AsyncMock(side_effect=get)
     kickoff = stamp(KICKOFF)
+    gaps = {}
+    cutoff_options = dict(valid_through=AT + timedelta(seconds=8), participants=participants) if participants else {}
     output = asyncio.run(
         catalog.read(
             SimpleNamespace(now=lambda: AT),
@@ -788,14 +797,63 @@ def test_kalshi_enumerates_exact_native_outcomes_without_sgo_offer_candidates():
             cutoff=AT + timedelta(seconds=2),
             discover_window=(kickoff, kickoff),
             products={},
+            discovery_gaps=gaps,
+            **cutoff_options,
         )
     )
+    if fee_gap is None:
+        assert not output
+        assert gaps == {'kalshi': 'kalshi_catalog_occurrence_unobserved'}
+        assert [call.args[1] for call in catalog.get.await_args_list] == ['/milestones', '/events']
+        return
+    assert not gaps
     assert len(output) == 2
     records = [binding["_record"] for binding in output.values()]
     assert {r["selection"]["participant"] for r in records} == {"NBA:NYK", "NBA:MIA"}
     assert {r["quote"]["source"]["provider"] for r in records} == {"kalshi"}
     assert len({r["quote"]["source"]["native_market_id"] for r in records}) == 2
     assert all(
-        binding["reason"] is None and binding["fee"]["reason"] == "kalshi_fee_review_unavailable"
+        binding["reason"] is None and binding["fee"]["reason"] == fee_gap
         for binding in output.values()
     )
+
+
+def test_kalshi_refreshes_cached_metadata_that_expires_before_decision():
+    from unittest.mock import AsyncMock
+    from app.collection.dashboard_kalshi import Catalog
+
+    catalog = Catalog()
+    prior = ({'milestones': []}, {'received_at': (AT - timedelta(seconds=55)).isoformat()}, None)
+    fresh = ({'milestones': []}, {'received_at': AT.isoformat()}, None)
+    client = SimpleNamespace(now=lambda: AT, _read=AsyncMock(return_value=fresh))
+    catalog.cache[('/milestones', ())] = prior
+    prep = AT + timedelta(seconds=2)
+    target = AT + timedelta(seconds=8)
+
+    async def read():
+        assert await catalog.get(client, '/milestones', {}, prep) == prior
+        assert await catalog.get(client, '/milestones', {}, prep, valid_through=target) == fresh
+        assert await catalog.get(client, '/milestones', {}, prep, valid_through=target) == fresh
+
+    asyncio.run(read())
+    client._read.assert_awaited_once()
+
+
+@pytest.mark.parametrize(('payload', 'failure', 'reason'), [
+    ({'milestones': [], 'cursor': ''}, None, 'kalshi_catalog_occurrence_unobserved'),
+    ({'unexpected': []}, None, 'kalshi_catalog_invalid'),
+    (None, 'throttled', 'kalshi_catalog_throttled'),
+    (None, 'cutoff_passed', 'kalshi_catalog_cutoff_passed'),
+])
+def test_kalshi_official_discovery_distinguishes_empty_catalog_from_fetch_failure(payload, failure, reason):
+    from unittest.mock import AsyncMock
+    from app.collection.dashboard_kalshi import Catalog
+    from app.storage.store import stamp
+
+    catalog = Catalog()
+    catalog.get = AsyncMock(return_value=(payload, None, failure))
+    kickoff = stamp(KICKOFF)
+    gaps = {}
+    assert not asyncio.run(catalog.read(SimpleNamespace(now=lambda: AT), 'NBA', {},
+        cutoff=AT + timedelta(seconds=2), products={}, discover_window=(kickoff, kickoff), discovery_gaps=gaps))
+    assert gaps == {'kalshi': reason}

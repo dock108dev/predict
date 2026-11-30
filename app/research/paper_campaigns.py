@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 from app.collection.current_policy import SPORTS
 from app.storage import paper_result_queue as queue
 from app.storage.store import encoded, hashed, stamp
-from . import mens_d1, paper, paper_depth, paper_evidence, paper_results, records, workspace
+from . import mens_d1, paper, paper_depth, paper_evidence, paper_results, paper_venue_coverage, records, workspace
 
 VERSION = 'ncaab-paper-campaign-1'
 SIZING_VERSION = 'ncaab-paper-campaign-2'
@@ -947,6 +947,7 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
     config = campaign['payload']
     depth_policy = config.get('depth_policy')
     legacy_depth = depth_policy in (paper_depth.VERSION, paper_depth.ALL_SPORTS_VERSION)
+    native_depth = depth_policy == paper_depth.NATIVE_CAMPAIGN_POLICY
     available_modes = modes(config)
     if mode is not None and mode not in available_modes:
         raise workspace.SelectionError('Choose a sizing mode saved for this experiment.')
@@ -963,7 +964,7 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
         run_ids = [run for day in days if (run := _mode_runs(history.get(day['game_date'], []),
                                                           day['run_id'], primary).get(mode))]
 
-    rows, depth_games, candidates, decisions = [], [], [], []
+    rows, depth_games, candidates, decisions, native_games = [], [], [], [], []
     official_shadow, shadow_exports = None, {}
     selected = db.execute('''SELECT r.id,r.game_date,published.id result_id,
         r.payload#>ARRAY['report','portfolios',%s,'tickets'] frozen,
@@ -971,20 +972,28 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
         CASE WHEN %s THEN r.payload#>'{report,official_shadow_replay}' END official_shadow,
         d.payload->>'official_shadow_attachment'='true' AS shadow_attachment,
         CASE WHEN %s THEN d.payload#>'{policy,native_depth_refs}' END native_depth_refs,
+        CASE WHEN %s THEN (SELECT jsonb_agg(jsonb_build_object('game_id',ticket->'game_id','venue',ticket->'venue'))
+            FROM jsonb_array_elements(r.payload#>'{report,portfolios,all_venues,tickets}') ticket) END native_admitted,
         (SELECT jsonb_object_agg(game->>'game_id',jsonb_build_object(
             'title',game->'title','league',game->'league','status',game->'status','depth_comparison',game->'depth_comparison',
             'depth_receipt_id',game->'depth_receipt_id','depth_candidates',game->'depth_candidates',
-            'depth_metrics',game->'depth_metrics','decision_mode',game->'decision_mode'))
+            'depth_metrics',game->'depth_metrics','decision_mode',game->'decision_mode','reason',game->'reason',
+            'native_depth_status',game->'native_depth_status','native_source_gaps',game->'native_source_gaps',
+            'native_retention_audit',game->'native_retention_audit'))
          FROM jsonb_array_elements(r.payload#>'{report,games}') game) games
         FROM public.research_workspace_run r
         JOIN public.research_workspace_definition d ON d.version=r.definition_version
         LEFT JOIN public.paper_result_job j ON j.run_id=r.id
         LEFT JOIN public.paper_result_report published ON published.run_id=r.id AND published.id=j.current_result_id
-        WHERE r.id=ANY(%s) ORDER BY r.game_date DESC,r.id''', (variant, variant, export, export, run_ids))
+        WHERE r.id=ANY(%s) ORDER BY r.game_date DESC,r.id''', (variant, variant, export, export, native_depth, run_ids))
     fallback_league = 'NCAAB' if config.get('scope', mens_d1.SCOPE) == mens_d1.SCOPE else None
     for day in selected:
         graded = {ticket['id']:ticket for ticket in day['graded'] or ()}
         games = day['games'] or {}
+        if native_depth:
+            native_games.extend(paper_venue_coverage.game_rows(
+                (dict(game, game_id=game_id) for game_id, game in games.items()),
+                day['native_admitted'] or (), day['frozen'] or ()))
         if export and day['shadow_attachment']:
             if depth_policy == paper_depth.NATIVE_CAMPAIGN_POLICY:
                 available = {game_id: workspace.official_shadow_url(day['id'], game_id)
@@ -1031,6 +1040,8 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
                 game_date=str(day['game_date']), run_id=day['id'], result_id=result_id))
     value = dict(id=identity, mode=mode, variant=variant, trades=rows, summary=paper_results._summary(rows),
                 provider_requests=0, orders_submitted=0, **_retirement_fields(campaign))
+    if native_depth:
+        value['venue_coverage'] = paper_venue_coverage.summarize(native_games)
     if legacy_depth:
         from app.storage import experiment_depth
 

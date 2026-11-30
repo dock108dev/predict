@@ -31,6 +31,9 @@ DEPTH = 32
 KALSHI_MARKETS = kalshi.REST_URL + '/markets/'
 KALSHI_BATCH_BOOK = KALSHI_MARKETS + 'orderbooks'
 MAX_MARKETS_PER_DECISION = 64
+# Match the dashboard's six-market turn and current PMUS acquisition cadence.
+PMUS_CHECKPOINT_MARKET_LIMIT = 6
+PMUS_CHECKPOINT_REQUEST_INTERVAL = 0.5
 HEADER_FIELDS = ('date', 'age', 'cache-control', 'etag', 'last-modified',
                  'cf-cache-status', 'x-cache', 'expires', 'retry-after')
 ERRORS = (ArithmeticError, AttributeError, KeyError, StopIteration, TypeError, ValueError, OSError)
@@ -258,8 +261,8 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
             for b in selected.values()}
     venues, events, markets, sides = [list(values) for values in zip(*keys, strict=True)]
     floor = cutoff-timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS)
-    rows = db.execute('''SELECT b.venue,b.event_id,b.native_market_id,b.source_at,b.received_at,b.revision,
-               b.sequence,b.state,wanted.side,e.scheduled_start,d.levels
+    rows = db.execute('''SELECT b.id,b.venue,b.event_id,b.native_market_id,b.source_at,b.received_at,b.revision,
+               b.sequence,b.state,b.outcomes,wanted.side,e.scheduled_start,d.levels
         FROM unnest(%s::text[],%s::text[],%s::text[],%s::text[]) wanted(venue,event_id,market_id,side)
         JOIN native_book_revision b ON (b.venue,b.event_id,b.native_market_id)=
             (wanted.venue,wanted.event_id,wanted.market_id)
@@ -277,6 +280,10 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
         row = exact.get((venue, current_event_id(venue, b['event_id']), b['market_id'], b['outcome_id']))
         if not row or stamp(row['scheduled_start']) != stamp(b['scheduled_start']):
             continue
+        if venue == 'polymarket_us' and {item['outcome_id'] for item in row['outcomes']} != {
+            b['outcome_id'], b['opposite_outcome_id'],
+        }:
+            continue
         source, received = stamp(row['source_at']), stamp(row['received_at'])
         expires = min(source+timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS),
                       stamp(b['scheduled_start']), stamp(b['terms_valid_until']))
@@ -286,13 +293,18 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
         if not all(price_unit == 'usd_per_contract' and size_unit == 'contracts'
                    for _,price_unit,_,size_unit in ladder):
             continue
+        sequence = None if row['sequence'] == 'None' else row['sequence']
         evidence = dict(received_at=row['received_at'], source_at=row['source_at'],
-                        source='synchronized_native_book', revision=row['revision'], sequence=row['sequence'])
+                        source='synchronized_native_book', book_id=row['id'], revision=row['revision'],
+                        sequence=sequence)
         halted = row['state'] == 'suspended'
         results[key] = dict(b, levels=[] if halted else [dict(price=p,quantity=q) for p,_,q,_ in ladder[:DEPTH]],
-            complete=False, source_at=row['source_at'], received_at=row['received_at'],
+            complete=venue == 'polymarket_us' and not halted and not ladder,
+            source_at=row['source_at'], received_at=row['received_at'],
             reason='native_market_halted' if halted else None,
             valid_until=expires.isoformat(), receipts=[evidence], identity_receipts=[*b['identity_receipts'],evidence])
+        if venue == 'polymarket_us':
+            results[key]['sequence'] = sequence
     return results
 
 
@@ -306,6 +318,7 @@ class NativeExperimentDepth:
         self.requests = Counter()
         self.allowed = allowed or (lambda _venue: True)
         self.inflight = {}
+        self.last_pmus_dispatch = float('-inf')
 
     async def dashboard_call(self, work, config):
         """Track optional HTTP allowance separately from checkpoint traffic."""
@@ -350,7 +363,7 @@ class NativeExperimentDepth:
                         url=str(url), status=None, failure=reason)
         return None, evidence if finished <= cutoff else None, reason
 
-    async def _read(self, venue, url, cutoff, *, params=None, body_limit=512 * 1024):
+    async def _read(self, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False):
         """Share one in-flight HTTP receipt across exact, overlapping consumers.
 
         Every waiter still enforces its own cutoff. Cancellation of one paper
@@ -359,15 +372,15 @@ class NativeExperimentDepth:
         """
         if cutoff <= self.now():
             return None, None, 'cutoff_passed'
-        task = self._reserve_read(venue, url, cutoff, params=params, body_limit=body_limit)
-        return await self._read_result(task, venue, url, cutoff, params=params, body_limit=body_limit)
+        task = self._reserve_read(venue, url, cutoff, params=params, body_limit=body_limit, paced=paced)
+        return await self._read_result(task, venue, url, cutoff, params=params, body_limit=body_limit, paced=paced)
 
     @staticmethod
     def _read_key(venue, url, params, body_limit):
         pairs = params.items() if isinstance(params, dict) else params or ()
         return venue, url, tuple(sorted(pairs)), body_limit
 
-    async def _read_result(self, task, venue, url, cutoff, *, params=None, body_limit=512 * 1024):
+    async def _read_result(self, task, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False):
         seconds = (cutoff - self.now()).total_seconds()
         if seconds <= 0:
             return None, None, 'cutoff_passed'
@@ -379,7 +392,7 @@ class NativeExperimentDepth:
                     current = self.inflight.get(key)
                     if current and current[0] is task:
                         self.inflight.pop(key)
-                    retry = self._reserve_read(venue, url, cutoff, params=params, body_limit=body_limit)
+                    retry = self._reserve_read(venue, url, cutoff, params=params, body_limit=body_limit, paced=paced)
                     body, evidence, reason = await asyncio.shield(retry)
         except TimeoutError:
             return None, None, 'cutoff_passed'
@@ -387,12 +400,13 @@ class NativeExperimentDepth:
             return None, None, 'cutoff_passed'
         return body, evidence, reason
 
-    def _reserve_read(self, venue, url, cutoff, *, params=None, body_limit=512 * 1024):
+    def _reserve_read(self, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False):
         key = self._read_key(venue, url, params, body_limit)
         current = self.inflight.get(key)
         if current is None:
             latest = [cutoff]
-            task = asyncio.create_task(self._read_owned(venue,url,latest,params=params,body_limit=body_limit))
+            task = asyncio.create_task(self._read_owned(venue, url, latest, params=params,
+                                                        body_limit=body_limit, paced=paced))
             current = self.inflight[key] = task, latest
             def finished(done):
                 if self.inflight.get(key) is current:
@@ -402,18 +416,29 @@ class NativeExperimentDepth:
         latest[0] = max(latest[0], cutoff)
         return task
 
-    async def _read_owned(self, venue, url, latest, *, params=None, body_limit=512 * 1024):
+    async def _read_owned(self, venue, url, latest, *, params=None, body_limit=512 * 1024, paced=False):
         async with self.semaphores[venue]:
-            if not self.allowed(venue):
-                return None, None, 'source_paused'
-            sent = self.now()
-            if sent >= latest[0]:
-                return None, None, 'cutoff_passed'
-            if self.blocked_until.get(venue, sent) > sent:
-                return None, None, 'throttled'
+            loop = asyncio.get_running_loop()
+            while True:
+                if not self.allowed(venue):
+                    return None, None, 'source_paused'
+                sent = self.now()
+                remaining = (latest[0] - sent).total_seconds()
+                if remaining <= 0:
+                    return None, None, 'cutoff_passed'
+                if self.blocked_until.get(venue, sent) > sent:
+                    return None, None, 'throttled'
+                delay = self.last_pmus_dispatch + PMUS_CHECKPOINT_REQUEST_INTERVAL - loop.time()
+                if venue != 'polymarket_us' or not paced or delay <= 0:
+                    break
+                if delay >= remaining:
+                    return None, None, 'cutoff_passed'
+                await asyncio.sleep(delay)
             window, deferred = self._reserve_dashboard_read(venue, body_limit)
             if deferred:
                 return None, None, 'native_dashboard_source_budget'
+            if venue == 'polymarket_us':
+                self.last_pmus_dispatch = loop.time()
             self.requests[venue] += 1
             size = 0
             try:
@@ -524,10 +549,10 @@ class NativeExperimentDepth:
         except ERRORS:
             return [dict(binding, reason='native_book_invalid', receipts=receipts) for binding in bindings]
 
-    async def _polymarket(self, bindings, cutoff):
+    async def _polymarket(self, bindings, cutoff, *, paced=False):
         slug = bindings[0]['route']
         url = polymarket_us.GATEWAY + '/v1/markets/' + quote(slug, safe='') + '/book'
-        body, evidence, reason = await self._read('polymarket_us', url, cutoff)
+        body, evidence, reason = await self._read('polymarket_us', url, cutoff, paced=paced)
         receipts = [evidence] if evidence else []
         source_at = None
         if not reason:
@@ -628,9 +653,10 @@ class NativeExperimentDepth:
         results = await asyncio.gather(*reads)
         return {key: item for result in results for key, item in result.items()}
 
-    async def read_native(self, bindings, cutoff, *, batch=False):
-        """Read each matched market once for all selected sides at this cutoff."""
+    async def read_native(self, bindings, cutoff, *, batch=False, market_limits=None, pace_polymarket=False):
+        """Read each matched market once, in caller priority order, at this cutoff."""
         cutoff = stamp(cutoff)
+        limits = market_limits or {}
         queries = defaultdict(list)
         results, markets_by_venue = {}, Counter()
         for key, binding in bindings.items():
@@ -638,7 +664,8 @@ class NativeExperimentDepth:
                 results[key] = binding
             else:
                 market = binding['venue'], binding['market_id']
-                if market not in queries and markets_by_venue[binding['venue']] >= MAX_MARKETS_PER_DECISION:
+                limit = min(limits.get(binding['venue'], MAX_MARKETS_PER_DECISION), MAX_MARKETS_PER_DECISION)
+                if market not in queries and markets_by_venue[binding['venue']] >= limit:
                     results[key] = dict(binding, reason='native_book_capacity')
                 else:
                     if market not in queries:
@@ -647,8 +674,9 @@ class NativeExperimentDepth:
 
         async def observation(venue, pairs):
             keys, items = zip(*pairs, strict=True)
-            read = self._kalshi if venue == 'kalshi' else self._polymarket
-            results.update(zip(keys, await read(items, cutoff), strict=True))
+            books = (await self._kalshi(items, cutoff) if venue == 'kalshi'
+                     else await self._polymarket(items, cutoff, paced=pace_polymarket))
+            results.update(zip(keys, books, strict=True))
 
         kalshi_markets = [(ticker, pairs) for (venue, ticker), pairs in queries.items() if venue == 'kalshi']
 

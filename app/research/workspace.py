@@ -9,6 +9,7 @@ import re
 from psycopg.types.json import Jsonb
 
 from app.storage import payload_codec
+from app.storage.experiment_depth import NATIVE_CAMPAIGN_POLICY
 from app.storage.store import ROOT, encoded, hashed, stamp
 from . import experiment, mens_d1, paper, paper_evidence, records
 from .ev_movement import _role
@@ -550,6 +551,13 @@ def run_detail(db, run_id, *, export=False):
         from .paper_campaigns import sizing_run_detail
 
         result.update(sizing_run_detail(db, row, definition, report))
+    if not export and report["policy"].get("depth_policy") == NATIVE_CAMPAIGN_POLICY:
+        from . import paper_venue_coverage
+
+        portfolios = report["portfolios"]
+        games = list(paper_venue_coverage.game_rows(
+            report["games"], portfolios["all_venues"]["tickets"], portfolios["best_venue"]["tickets"]))
+        result["venue_coverage"] = dict(summary=paper_venue_coverage.summarize(games), games=games)
     if definition.get("designation") == mens_d1.RECONCILED and row["supersedes"]:
         prior = db.execute("SELECT payload->'report' report FROM public.research_workspace_run WHERE id=%s",
                            (row["supersedes"],)).fetchone()["report"]

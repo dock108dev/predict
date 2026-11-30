@@ -1,4 +1,5 @@
-import {count, label, node, pairs, pct, table, usd} from './workspace-ui.js';
+import {count, label, node, pairs, pct, table, time, usd} from './workspace-ui.js';
+import {venue} from './workspace-format.js';
 
 const scenarioTitles={
   quoted:'Quoted price',
@@ -22,6 +23,98 @@ const qty=value=>value == null ? '—' : value;
 const rate=value=>value == null ? '—' : pct(value);
 const money=value=>value == null ? '—' : usd(value);
 const bounds={'below_-250':'Below −250','above_+250':'Above +250','-250_to_+250':'−250 to +250'};
+
+const venueCoverageStates={
+  qualified:'Qualified',
+  below_ev:'Below EV floor',
+  eligibility_excluded:'Full-size price cleared EV, additional evidence required',
+  no_full_size:'No usable full-size offer',
+  missing:'Capture unavailable',
+  counts_unavailable:'Older receipt · coverage counts unavailable',
+  pending:'Awaiting cutoff',
+};
+const venueCoverageReasons={
+  official_occurrence_unobserved:'Official market unobserved',
+  official_depth_receipt_unavailable:'Official book receipt unavailable',
+  experiment_depth_shadow_cutoff:'Official capture missed the cutoff',
+  experiment_depth_shadow_capacity:'Original official receipt exceeded the size limit',
+  prophetx_production_affiliate_key_and_tournament_ids_required:'Production affiliate key and tournament IDs required',
+  native_odds_outside_band:'Outside the odds band',
+  net_ev_below_minimum:'Below EV floor',
+  stale:'Stale',
+  throttled:'Throttled',
+};
+const coverageVenue=id=>id==='polymarket_us' ? 'Polymarket US' : venue(id);
+const coverageReason=reason=>venueCoverageReasons[reason] || label(reason);
+const coverageCount=value=>value==null ? '—' : count(value);
+const coverageFamilies={moneyline:'Moneyline',spread:'Spread',total:'Total'};
+
+function coverageReasons(gaps={}, exclusions={}) {
+  const values=[...Object.entries(gaps).map(([key,total])=>[key,total,'games']),
+    ...Object.entries(exclusions).map(([key,total])=>[key,total,'sides'])]
+    .sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0]));
+  if (!values.length) return '—';
+  const details=node('details');
+  const display=([key,total,unit])=>`${coverageReason(key)} · ${count(total)} ${total===1 ? unit.slice(0,-1) : unit}`;
+  details.append(node('summary',values.slice(0,2).map(display).join(', ')));
+  const list=node('ul');
+  for (const value of values) {
+    list.append(node('li',display(value)));
+  }
+  details.append(list);
+  return details;
+}
+
+function coverageTable(headers,rows,title) {
+  const result=table(headers,rows);
+  result.tabIndex=0;
+  result.setAttribute('role','region');
+  result.setAttribute('aria-label',title);
+  return result;
+}
+
+export function venueCoverage(coverage) {
+  const section=node('section',undefined,'workspace-panel experiment-venue-coverage');
+  section.append(node('h3','Venue coverage'));
+  if (!coverage.elapsed_games) {
+    section.append(node('p','Venue counts will appear after tracked games reach their capture cutoff.','workspace-caption'));
+    return section;
+  }
+  const progress=`${count(coverage.replayed_games)} of ${count(coverage.elapsed_games)} tracked games have an official book replay`;
+  const pending=coverage.pending_games ? ` · ${count(coverage.pending_games)} awaiting cutoff` : '';
+  section.append(node('p',progress+pending,'workspace-caption'),coverageTable(
+    ['Venue','Games with full size','Full size in odds band','Qualified','Selected','Coverage gaps','Exclusions'],
+    coverage.venues.map(row=>[
+      coverageVenue(row.venue),count(row.games_with_full_size),row.audited_games ? count(row.full_size_in_band_candidates) : '—',
+      count(row.qualified_candidates),count(row.selected_tickets),
+      [row.missing_games && `${count(row.missing_games)} missing`,row.unknown_games && `${count(row.unknown_games)} unknown`]
+        .filter(Boolean).join(' · ') || '—',
+      coverageReasons(row.gaps,row.exclusions),
+    ]),'Venue coverage summary'),
+    node('p','Full-size counts use saved venue audits. Qualified counts use the saved candidate pool before portfolio selection.','workspace-caption'));
+  return section;
+}
+
+export function gameVenueCoverage(game) {
+  const section=node('section',undefined,'workspace-panel experiment-venue-coverage');
+  section.append(node('h3',game.title ? 'Venue coverage for '+game.title : 'Venue coverage for this game'),
+    node('p',game.target_at ? 'Decision cutoff '+time(game.target_at) : 'Decision cutoff unavailable','workspace-caption'),
+    coverageTable(['Venue','Decision','Candidates','Full size in odds band','Qualified','Selected','Exclusions'],
+      game.venues.map(row=>[
+        coverageVenue(row.venue),venueDecision(row),
+        coverageCount(row.observed_candidates),coverageCount(row.full_size_in_band_candidates),
+        count(row.qualified_candidates),count(row.selected_tickets),coverageReasons({},row.exclusions),
+      ]),'Same-game venue coverage'));
+  return section;
+}
+
+function venueDecision(row) {
+  const decision=node('div',[venueCoverageStates[row.state],row.reason && coverageReason(row.reason)].filter(Boolean).join(' · '));
+  for (const [family,reason] of Object.entries(row.family_gaps || {})) {
+    decision.append(node('small',`${coverageFamilies[family] || label(family)} · ${coverageReason(reason)}`));
+  }
+  return decision;
+}
 
 function disposition(depth) {
   const reason=depth.selection_exclusion || depth.reason;

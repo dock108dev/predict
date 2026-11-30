@@ -5,6 +5,7 @@ import json
 from collections import defaultdict
 from datetime import timedelta
 from fractions import Fraction as F
+from functools import partial
 
 from app.adapters.kalshi import REST_URL, identity
 from app.comparison import execution_contract, scanner_kalshi
@@ -28,6 +29,16 @@ DOCUMENT_BYTES = 3 * 1024 * 1024
 PAGE_SIZE = 72
 MAX_PAGES = 3
 MAX_EVENTS = 16
+
+
+def _catalog_gap(reason, *, scope='kalshi_catalog'):
+    return scope + '_' + {
+        'cutoff_passed': 'cutoff_passed',
+        'native_book_capacity': 'capacity',
+        'native_book_invalid': 'invalid',
+        'source_paused': 'source_paused',
+        'throttled': 'throttled',
+    }.get(reason, 'unavailable')
 
 
 def _compatible(event, expected):
@@ -153,11 +164,11 @@ class Catalog:
     def __init__(self):
         self.cache = {}
 
-    async def get(self, client, path, params, cutoff):
+    async def get(self, client, path, params, cutoff, *, valid_through=None):
         key = path, tuple(sorted(params.items()))
         prior = self.cache.get(key)
         at = client.now()
-        if prior and stamp(prior[1]['received_at'])+IDENTITY_AGE > at:
+        if prior and stamp(prior[1]['received_at'])+IDENTITY_AGE > max(at, valid_through or at):
             return prior
         body, evidence, reason = await client._read('kalshi', REST_URL+path, cutoff, params=params,
                                                     body_limit=DOCUMENT_BYTES)
@@ -170,52 +181,75 @@ class Catalog:
         self.cache[key] = body, evidence, reason
         return body, evidence, reason
 
-    async def read(self, client, league, events, *, cutoff, products, discover_window=None):
+    async def read(self, client, league, events, *, cutoff, products, discover_window=None,
+                   valid_through=None, participants=None, discovery_gaps=None):
+        """Bind exact markets, optionally requiring terms through the later paper cutoff."""
+        def unavailable(reason):
+            if discovery_gaps is not None:
+                discovery_gaps['kalshi'] = reason
+            return {}
+
         if discover_window is None and (not events or not any(r['quote']['venue'] == 'kalshi' for rows in events.values() for _,_,r in rows)):
             return {}
+        get = partial(self.get, client, cutoff=cutoff)
+        if valid_through is not None:
+            get = partial(get, valid_through=valid_through)
         times = {stamp(rows[0][2]['event']['scheduled_start']) for rows in events.values() if rows}
         start, end = discover_window if discover_window else (min(times), max(times))
         cursor, previous, prospects = '', None, []
         for _ in range(MAX_PAGES):
-            body, evidence, failure = await self.get(client, '/milestones', dict(category='Sports',
-                type=TYPES[league], minimum_start_date=start.isoformat(), limit=PAGE_SIZE, cursor=cursor), cutoff)
+            body, evidence, failure = await get('/milestones', dict(category='Sports',
+                type=TYPES[league], minimum_start_date=start.isoformat(), limit=PAGE_SIZE, cursor=cursor))
             if failure:
-                return {}
-            rows = body['milestones']
-            starts = [stamp(row['start_date']) for row in rows]
+                return unavailable(_catalog_gap(failure))
+            try:
+                rows = body['milestones']
+                if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                    return unavailable('kalshi_catalog_invalid')
+                starts = [stamp(row['start_date']) for row in rows]
+                cursor = body['cursor']
+            except ERRORS:
+                return unavailable('kalshi_catalog_invalid')
             if starts != sorted(starts) or starts and previous and starts[0] < previous:
-                return {}
+                return unavailable('kalshi_catalog_order_unverified')
             prospects.extend((row, evidence) for row, kickoff in zip(rows, starts, strict=True)
                 if (start <= kickoff < end or start == end == kickoff if discover_window else kickoff in times)
                 and row.get('category') == 'Sports' and row.get('type') == TYPES[league]
-                and row.get('details', {}).get('league') == NATIVE_LEAGUES.get(league, league)
+                and isinstance(row.get('details'), dict)
+                and row['details'].get('league') == NATIVE_LEAGUES.get(league, league)
                 and row['details'].get('status') == 'scheduled')
-            cursor = body['cursor']
             if not cursor or starts and starts[-1] > end:
                 break
             if starts:
                 previous = starts[-1]
         else:
-            return {}
+            return unavailable('kalshi_catalog_capacity')
 
-        if not prospects or len(prospects) > MAX_EVENTS:
-            return {}
-        candidates = await asyncio.gather(*(self._event(client, league, events, row, receipt, cutoff,
-                                                       discover=discover_window is not None)
+        if not prospects:
+            return unavailable('kalshi_catalog_occurrence_unobserved')
+        if len(prospects) > MAX_EVENTS:
+            return unavailable('kalshi_catalog_capacity')
+        candidates = await asyncio.gather(*(self._event(get, league, events, row, receipt,
+                                                       discover=discover_window is not None, participants=participants)
                                               for row, receipt in prospects))
         exact = defaultdict(list)
-        for outcome in candidates:
+        for outcome, _ in candidates:
             for cid, match in outcome.items():
                 exact[cid].extend(match)
+        if not exact:
+            return unavailable(next((failure for _, failure in candidates if failure),
+                                    'kalshi_catalog_occurrence_unobserved'))
         selected = {cid: rows[0] for cid, rows in exact.items() if len(rows) == 1}
+        if not selected:
+            return unavailable('kalshi_catalog_occurrence_ambiguous')
         by_event = defaultdict(list)
         for cid, row in selected.items():
             by_event[row[1]['event_ticker'], row[2]['series_ticker']].append((cid, row))
-        output = await asyncio.gather(*(self._bindings(client, products, entries, event, series, cutoff)
+        output = await asyncio.gather(*(self._bindings(get, client, products, entries, event, series, valid_through)
                                         for (event,series), entries in by_event.items()))
         return {cid: binding for group in output for cid, binding in group.items()}
 
-    async def _event(self, client, league, events, milestone, witness, cutoff, *, discover=False):
+    async def _event(self, get, league, events, milestone, witness, *, discover=False, participants=None):
         try:
             choices = {}
             for ticker in dict.fromkeys(milestone['related_event_tickers']):
@@ -224,18 +258,25 @@ class Catalog:
                         'moneyline', 'spread', 'total'):
                     choices[identity(ticker)] = cell
             if not 1 <= len(choices) <= 6:
-                return {}
-            body, listing, reason = await self.get(client, '/events', dict(tickers=','.join(sorted(choices)),
-                with_nested_markets='true', limit=len(choices)), cutoff)
-            if reason or body['cursor']:
-                return {}
+                return {}, 'kalshi_catalog_related_events_unverified'
+            body, listing, reason = await get('/events', dict(tickers=','.join(sorted(choices)),
+                with_nested_markets='true', limit=len(choices)))
+            if reason:
+                return {}, _catalog_gap(reason)
+            if body['cursor']:
+                return {}, 'kalshi_catalog_capacity'
             # Preserve fixed-point strikes as strings for the shared native witness hash.
             rows = json.loads(json.dumps(body['events'], default=str))
             listed = {r['event_ticker']: r for r in rows}
             if (len(listed) != len(body['events']) or set(listed)-choices.keys()
                     or any(row['series_ticker'] != choices[t]['series_ticker'] for t,row in listed.items())):
-                return {}
+                return {}, 'kalshi_catalog_related_events_unverified'
             roles, ids, labels, role_witness = _role_proof(league, milestone, listed, choices)
+            # An SGO source-local identifier may still resolve via reviewed aliases.
+            # Only compare already canonical roles here. Replay rechecks the link.
+            if participants and any(isinstance(expected, str) and expected.startswith(league + ':') and roles[side] != expected
+                                    for side, expected in zip(('home', 'away'), participants, strict=True)):
+                return {}, None
             start = stamp(milestone['start_date'])
             occurrence = league, start, roles['home'], roles['away']
             identity_rows = dict(milestone=milestone.get('id'), kickoff=milestone['start_date'],
@@ -276,15 +317,17 @@ class Catalog:
                             selections = [*selections, (expectation['contract_id'], dict(expectation, _record=row))]
                         for cid, expected in selections:
                             matches[cid].append((expected, raw, cell, native_side, listing, witness, identity_rows))
-            return matches
-        except ERRORS:
-            return {}
+            return matches, None if matches else 'kalshi_catalog_markets_unverified'
+        except ERRORS as error:
+            reason = ('kalshi_catalog_roles_unverified' if str(error) == 'native_event_roles_unverified'
+                      else 'kalshi_catalog_invalid')
+            return {}, reason
 
-    async def _bindings(self, client, products, entries, event, series, cutoff):
+    async def _bindings(self, get, client, products, entries, event, series, valid_through):
         results = await asyncio.gather(
-            self.get(client, '/series/'+identity(series), {}, cutoff),
-            self.get(client, '/series/fee_changes', dict(series_ticker=series, show_historical='true'), cutoff),
-            self.get(client, '/events/fee_changes', dict(event_ticker=event, limit=100, cursor=''), cutoff))
+            get('/series/'+identity(series), {}),
+            get('/series/fee_changes', dict(series_ticker=series, show_historical='true')),
+            get('/events/fee_changes', dict(event_ticker=event, limit=100, cursor='')))
         at = client.now()
         review = for_offer(products, dict(venue='kalshi'), at)
         output = {}
@@ -302,9 +345,14 @@ class Catalog:
                 base['_record'] = discovered
             grid = None
             try:
+                identity_until = min(stamp(listing['received_at']), stamp(witness['received_at']))+IDENTITY_AGE
+                if valid_through is not None and identity_until <= valid_through:
+                    raise ValueError('kalshi_catalog_identity_expired')
                 grid, revision = _grid(raw, event, market, side, listing)
-                if (not review or review.get('unavailable_reason') or not applies(review, at)
-                        or any(reason for _,_,reason in results)):
+                fee_failure = next((reason for _, _, reason in results if reason), None)
+                if fee_failure and valid_through is not None:
+                    raise ValueError(_catalog_gap(fee_failure, scope='kalshi_fee_catalog'))
+                if not review or review.get('unavailable_reason') or not applies(review, at) or fee_failure:
                     raise ValueError('kalshi_fee_review_unavailable')
                 (series_row, changes, history), evidence, _ = zip(*results, strict=True)
                 if series_row['series']['contract_terms_url'] != next(
@@ -313,8 +361,9 @@ class Catalog:
                     raise ValueError('kalshi_governing_terms_changed')
                 fee, expiry = _fee(series_row['series'], changes, history, review=review, event=event,
                     market=market, at=at, evidence=evidence)
-                terms_clock = min(expiry, stamp(listing['received_at'])+IDENTITY_AGE,
-                                  stamp(witness['received_at'])+IDENTITY_AGE)
+                terms_clock = min(expiry, identity_until)
+                if valid_through is not None and terms_clock <= valid_through:
+                    raise ValueError('kalshi_fee_terms_expire_before_cutoff')
                 output[cid] = dict(base, reason=None, market_revision=revision, payout_usd='1',
                     quantity_increment=grid['increment'], quantity_minimum=grid['minimum'],
                     price_bands=grid['price_ranges'], fee=fee, terms_valid_until=terms_clock.isoformat(),
@@ -325,8 +374,7 @@ class Catalog:
                     output[cid] = dict(base,reason=None,market_revision=revision,payout_usd='1',
                         quantity_increment=grid['increment'],quantity_minimum=grid['minimum'],
                         price_bands=grid['price_ranges'],fee=dict(reason=reason),
-                        terms_valid_until=min(stamp(listing['received_at'])+IDENTITY_AGE,
-                                              stamp(witness['received_at'])+IDENTITY_AGE).isoformat())
+                        terms_valid_until=identity_until.isoformat())
                 else:
                     output[cid] = dict(base, reason=reason)
         return output
