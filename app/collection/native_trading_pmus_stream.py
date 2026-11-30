@@ -27,14 +27,14 @@ def _main(binding):
 
 
 def _market_identity(binding):
-    selected, opposite = binding['outcome_id'], binding['opposite_outcome_id']
-    side = binding['native_side']
-    if side not in ('Long', 'Short') or not binding['event_id'] or not binding['market_id']:
+    selected, opposite = binding.get('outcome_id'), binding.get('opposite_outcome_id')
+    event, market, side = binding.get('event_id'), binding.get('market_id'), binding.get('native_side')
+    if side not in ('Long', 'Short') or not event or not market:
         return None
     if not selected or not opposite or selected == opposite:
         return None
     long, short = (selected, opposite) if side == 'Long' else (opposite, selected)
-    return binding['event_id'], binding['market_id'], long, short
+    return event, market, long, short
 
 
 def subscriptions(bindings, *, at, references):
@@ -200,7 +200,8 @@ class DashboardMarketStream:
             slug = binding['route']
             image = self.images.get(slug)
             identity = _market_identity(binding)
-            if not image or not identity or image['market_identity'] != identity:
+            if (not image or not identity or image['market_identity'] != identity
+                    or self.wanted_markets.get(slug) != identity):
                 continue
             book = self._book(binding, image)
             if stamp(image['received_at']) <= at <= cutoff < stamp(book['valid_until']):
