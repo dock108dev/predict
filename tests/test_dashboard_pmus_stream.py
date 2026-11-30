@@ -21,6 +21,7 @@ def binding(route, *, event="27", hours=14, main=True, side="Long", terms=None):
         market_id=route,
         route=route,
         outcome_id=side,
+        opposite_outcome_id='Short' if side == 'Long' else 'Long',
         native_side=side,
         scheduled_start=kickoff,
         reason=None,
@@ -124,7 +125,7 @@ class MarketSocket:
         self.closed = True
 
 
-async def market_stream(now, *, allowed=lambda: True):
+async def market_stream(now, *, allowed=lambda: True, may_subscribe=lambda: True):
     socket = MarketSocket()
 
     async def transport(_):
@@ -133,6 +134,7 @@ async def market_stream(now, *, allowed=lambda: True):
     stream = DashboardMarketStream(
         now=now,
         allowed=allowed,
+        may_subscribe=may_subscribe,
         transport=transport,
         credentials=lambda: SimpleNamespace(check=lambda _: None),
     )
@@ -165,6 +167,53 @@ def test_stream_preserves_venue_clock_and_never_redates_same_image_to_mask_rest(
             )
             now += timedelta(seconds=30)
             assert not await stream.read(subscribed, now + timedelta(seconds=6))
+        finally:
+            await stream.close()
+        assert socket.closed
+
+    asyncio.run(run())
+
+
+def test_checkpoint_reads_exact_existing_stream_without_retargeting_or_renewing_clocks():
+    async def run():
+        now, protected, enabled = AT, False, True
+        stream, socket = await market_stream(lambda: now, allowed=lambda: enabled,
+                                             may_subscribe=lambda: not protected)
+        route = 'exact-game-winner'
+        terms = AT + timedelta(minutes=1)
+        original = binding(route, terms=terms)
+        try:
+            watched = await stream.read({'dashboard': original}, AT+timedelta(seconds=6), new_only=True)
+            cursor = dict(stream.offered)
+            command = socket.command
+            protected = True
+            now += timedelta(seconds=2)
+            cutoff = now+timedelta(seconds=4)
+            assert await stream.read({'new-scope': binding('other')}, cutoff) == {}
+            checkpoint = stream.checkpoint_books({
+                'official:long': original,
+                'official:short': binding(route, terms=terms, side='Short'),
+                'official:wrong-event': binding(route, event='different', terms=terms),
+                'official:wrong-outcome': dict(original, opposite_outcome_id='different'),
+                'official:wrong-route': dict(original, route='other'),
+            }, cutoff)
+            assert set(checkpoint) == {'official:long', 'official:short'}
+            assert checkpoint['official:long'] == watched['dashboard']
+            assert checkpoint['official:short']['levels'] == [dict(price='1/2', quantity='185/4')]
+            assert not stream.checkpoint_books({'too-late': original}, AT+timedelta(seconds=30))
+            assert not stream.checkpoint_books({'terms-expire': dict(original, terms_valid_until=cutoff.isoformat())}, cutoff)
+            assert stream.offered == cursor and socket.command is command and not socket.closed
+
+            stream.incoming.clear()
+            await socket.images.put(json.dumps(dict(requestId=command['requestId'],
+                subscriptionType=command['subscriptionType'], marketData=dict(
+                    marketSlug=route, state='MARKET_STATE_HALTED', transactTime=now.isoformat()))))
+            await asyncio.wait_for(stream.incoming.wait(), timeout=1)
+            halted = stream.checkpoint_books({'official:long': original}, cutoff)['official:long']
+            assert halted['reason'] == 'native_market_halted' and halted['levels'] == []
+            assert halted['source_at'] == now.isoformat()
+            enabled = False
+            assert stream.checkpoint_books({'official:long': original}, cutoff) == {}
         finally:
             await stream.close()
         assert socket.closed

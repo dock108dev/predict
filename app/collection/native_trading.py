@@ -590,9 +590,12 @@ class NativeTrading:
 
     async def books(self, novig, native, venue, stream=None):
         while True:
-            if not self.enabled(venue) or self.protected():
+            if not self.enabled(venue):
                 if stream is not None:
-                    await stream.read({}, self.now())
+                    await stream.close()
+                await asyncio.sleep(1)
+                continue
+            if self.protected():
                 await asyncio.sleep(1)
                 continue
             plan, stream_pmus = self._book_plan(venue)
@@ -669,7 +672,8 @@ class NativeTrading:
 
         self.stream = stream = DashboardMarketStream(
             now=self.now,
-            allowed=lambda: self.enabled("polymarket_us") and not self.protected(),
+            allowed=lambda: self.enabled("polymarket_us"),
+            may_subscribe=lambda: not self.protected(),
         )
 
         async def supervise(name, work, *args):

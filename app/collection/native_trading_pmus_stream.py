@@ -26,6 +26,17 @@ def _main(binding):
     return (binding['_record'].get('comparison_source_metadata') or {}).get('alternate') is False
 
 
+def _market_identity(binding):
+    selected, opposite = binding['outcome_id'], binding['opposite_outcome_id']
+    side = binding['native_side']
+    if side not in ('Long', 'Short') or not binding['event_id'] or not binding['market_id']:
+        return None
+    if not selected or not opposite or selected == opposite:
+        return None
+    long, short = (selected, opposite) if side == 'Long' else (opposite, selected)
+    return binding['event_id'], binding['market_id'], long, short
+
+
 def subscriptions(bindings, *, at, references):
     """Keep proven venue prices available independently of a fair reference."""
     markets = {}
@@ -88,12 +99,14 @@ def distant_identity_scope(bindings, *, at, subscribed, attempted, lead):
 
 
 class DashboardMarketStream:
-    def __init__(self, *, now, allowed, credentials=None, transport=None):
+    def __init__(self, *, now, allowed, may_subscribe=lambda: True, credentials=None, transport=None):
         self.now, self.allowed = now, allowed
+        self.may_subscribe = may_subscribe
         self.credentials = credentials or (lambda: load_credentials(['polymarket_us'])['polymarket_us'])
         self.transport = transport or (lambda credential: AuthenticatedTransport(
             credential.signer, allow_connection=True)())
         self.wanted = frozenset()
+        self.wanted_markets = {}
         self.images = {}
         self.high_water = {}
         self.offered = {}
@@ -103,6 +116,7 @@ class DashboardMarketStream:
 
     async def close(self):
         self.wanted = frozenset()
+        self.wanted_markets = {}
         self.images.clear()
         task, self.task = self.task, None
         if task:
@@ -111,16 +125,26 @@ class DashboardMarketStream:
                 await task
 
     async def read(self, bindings, cutoff, *, new_only=False):
+        if not self.allowed():
+            await self.close()
+            return {}
+        if not self.may_subscribe():
+            return {}
         bindings = {cid: binding for cid, binding in bindings.items()
                     if binding['venue'] == 'polymarket_us' and not binding['reason']}
-        slugs = frozenset(sorted({binding['route'] for binding in bindings.values()})[:MAX_SLUGS])
-        if not slugs or not self.allowed():
+        markets = {}
+        for binding in bindings.values():
+            if identity := _market_identity(binding):
+                markets.setdefault(binding['route'], set()).add(identity)
+        slugs = frozenset(sorted(slug for slug, identities in markets.items() if len(identities) == 1)[:MAX_SLUGS])
+        if not slugs:
             await self.close()
             return {}
         floor = exact_time((self.now() - BOOK_AGE).isoformat())
         self.high_water = {slug: order for slug, order in self.high_water.items() if order[0] > floor}
         self.offered = {cid: order for cid, order in self.offered.items() if cid in bindings and order[0] > floor}
         self.wanted = slugs
+        self.wanted_markets = {slug: next(iter(markets[slug])) for slug in slugs}
         now = asyncio.get_running_loop().time
         if self.task is None or self.task.done():
             if now() < self.backoff_until:
@@ -141,22 +165,47 @@ class DashboardMarketStream:
             image = self.images.get(binding['route'])
             if image is None or binding['route'] not in slugs:
                 continue
+            if image['market_identity'] is not None and image['market_identity'] != _market_identity(binding):
+                continue
             if new_only and self.offered.get(cid) == image['source_order']:
                 # An unchanged image may still be valid, but it must not
                 # mask an update through the REST fallback on this turn.
                 continue
-            source = stamp(image['source_at'])
-            expires = min(source + BOOK_AGE, stamp(binding['scheduled_start']),
-                          stamp(binding['terms_valid_until']))
-            if not stamp(image['received_at']) <= at <= cutoff or expires <= at:
+            book = self._book(binding, image)
+            if not stamp(image['received_at']) <= at <= cutoff or stamp(book['valid_until']) <= at:
                 continue
-            result[cid] = dict(binding, complete=False, reason=image['reason'],
-                levels=image['levels'][binding['native_side']], native_book=image['native_book'],
-                source_at=image['source_at'], received_at=image['received_at'],
-                valid_until=expires.isoformat(), receipts=[image['receipt']])
+            result[cid] = book
             if new_only:
                 self.offered[cid] = image['source_order']
         return result
+
+    @staticmethod
+    def _book(binding, image):
+        expires = min(stamp(image['source_at']) + BOOK_AGE, stamp(binding['scheduled_start']),
+                      stamp(binding['terms_valid_until']))
+        return dict(binding, complete=False, reason=image['reason'],
+            levels=image['levels'][binding['native_side']], native_book=image['native_book'],
+            source_at=image['source_at'], received_at=image['received_at'],
+            valid_until=expires.isoformat(), receipts=[image['receipt']])
+
+    def checkpoint_books(self, bindings, cutoff):
+        """Read already received images without changing subscriptions or Dashboard cursors."""
+        if not self.allowed() or self.task is None or self.task.done():
+            return {}
+        at = self.now()
+        results = {}
+        for cid, binding in bindings.items():
+            if binding['venue'] != 'polymarket_us' or binding['reason']:
+                continue
+            slug = binding['route']
+            image = self.images.get(slug)
+            identity = _market_identity(binding)
+            if not image or not identity or image['market_identity'] != identity:
+                continue
+            book = self._book(binding, image)
+            if stamp(image['received_at']) <= at <= cutoff < stamp(book['valid_until']):
+                results[cid] = book
+        return results
 
     async def _run(self):
         now = asyncio.get_running_loop().time
@@ -167,10 +216,10 @@ class DashboardMarketStream:
             except RuntimeError:
                 self.backoff_until = now() + 900
                 return
-            while self.wanted and self.allowed():
+            while self.wanted and self.allowed() and self.may_subscribe():
                 if self.backoff_until > now():
                     await asyncio.sleep(self.backoff_until - now())
-                if not self.wanted or not self.allowed():
+                if not self.wanted or not self.allowed() or not self.may_subscribe():
                     break
                 socket = None
                 try:
@@ -189,9 +238,9 @@ class DashboardMarketStream:
             self.incoming.set()
 
     async def _read_connection(self, socket, credential):
-        subscribed, request = frozenset(), None
+        subscribed, request = {}, None
         while self.wanted and self.allowed():
-            if self.wanted != subscribed:
+            if self.wanted_markets != subscribed and self.may_subscribe():
                 self.images.clear()
                 if request:
                     async with asyncio.timeout(2):
@@ -200,14 +249,16 @@ class DashboardMarketStream:
                             _, data = await self._frame(socket, credential)
                             if data.get('requestId') == request and data.get('unsubscribed') is True:
                                 break
-                subscribed = self.wanted
-                if not subscribed or not self.allowed():
+                subscribed = self.wanted_markets
+                if not subscribed or not self.allowed() or not self.may_subscribe():
                     break
                 request = str(uuid4())
                 requested_at = self.now().isoformat()
                 command = subscription(sorted(subscribed), request, debounced=True)
                 async with asyncio.timeout(2):
                     await socket.send(json.dumps(command))
+            if request is None:
+                break
             try:
                 async with asyncio.timeout(.25):
                     raw, data = await self._frame(socket, credential)
@@ -221,9 +272,11 @@ class DashboardMarketStream:
                     or set(data) != {'requestId', 'subscriptionType', 'marketData'}):
                 continue
             book = data['marketData']
-            if not isinstance(book, dict) or book.get('marketSlug') not in subscribed & self.wanted:
+            if not isinstance(book, dict) or book.get('marketSlug') not in subscribed:
                 continue
-            self._image(book, raw, requested_at)
+            slug = book['marketSlug']
+            if subscribed[slug] == self.wanted_markets.get(slug):
+                self._image(book, raw, requested_at, market_identity=subscribed[slug])
 
     @staticmethod
     async def _frame(socket, credential):
@@ -232,7 +285,7 @@ class DashboardMarketStream:
         credential.check(raw)
         return raw, pmus.decode(raw)
 
-    def _image(self, book, raw, requested_at):
+    def _image(self, book, raw, requested_at, *, market_identity=None):
         slug = book['marketSlug']
         received = self.now().isoformat()
         try:
@@ -256,6 +309,7 @@ class DashboardMarketStream:
             return
         self.high_water[slug] = order
         self.images[slug] = dict(source_order=order, source_at=source, received_at=received,
+            market_identity=market_identity,
             reason=reason, levels=levels, native_book=dict(marketSlug=slug, state=book['state'],
                 transactTime=source, **original), receipt=dict(source_url=WS_URL, market_slug=slug,
                 source='polymarket_us_market_stream', sha256=sha256(raw).hexdigest(),

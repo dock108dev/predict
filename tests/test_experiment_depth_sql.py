@@ -569,9 +569,7 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
                         valid_until=depth.clock(previous+timedelta(seconds=30))),
                         catalog_committed_at=depth.clock(previous))
                 elif venue == 'polymarket_us':
-                    proof = dict(source='synchronized_native_book', received_at=depth.clock(known),
-                                 source_at=depth.clock(known), revision='fixture-pmus-book')
-                    fresh.update(receipts=[], identity_receipts=[proof])
+                    fresh['receipts'] = [dict(fresh['receipts'][0], source='polymarket_us_market_stream')]
                 if venue in ('kalshi', 'polymarket_us'):
                     books[key] = fresh
 
@@ -580,8 +578,9 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             read_native = AsyncMock(side_effect=lambda pending, *_args, **_kwargs: {
                 key: books[key] for key in pending})
             owner = collector.ExperimentDepth(object(), stage_path=self.stage_path, now=lambda: known)
-            owner.dashboard = SimpleNamespace(synchronized=lambda pending, cutoff: {
+            stream = SimpleNamespace(checkpoint_books=lambda pending, cutoff: {
                 pmus_key: books[pmus_key]} if pmus_key in pending and cutoff == task['target_at'] else {})
+            owner.dashboard = SimpleNamespace(stream=stream, synchronized=lambda *_: {})
             observed = await owner._official_exchange_books(SimpleNamespace(read_native=read_native),
                                                            bindings, planned, task['target_at'])
             self.assertEqual({key for call in read_native.await_args_list for key in call.args[0]}, {kalshi_key})

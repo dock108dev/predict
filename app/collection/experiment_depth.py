@@ -619,6 +619,8 @@ class ExperimentDepth:
         return {PREFIX+key: book for key, book in books.items()}
 
     async def _official_polymarket_books(self, client, exchanges, candidates, cutoff):
+        from app.comparison.native_observation import adopt
+
         from .native_experiment_depth import PMUS_CHECKPOINT_MARKET_LIMIT
         from . import official_experiment_depth as official
 
@@ -631,6 +633,9 @@ class ExperimentDepth:
                 pass  # The optional local lookup must leave time for the original REST cutoff.
             except Exception as exc:
                 failure(__name__, 'experiment_synchronized_books', exc)
+            if (stream := self.dashboard.stream) is not None:
+                for key, image in stream.checkpoint_books(exchanges, cutoff).items():
+                    synchronized[key] = adopt(synchronized.get(key), image)
         reused, pending = official.reuse_polymarket(exchanges, candidates, synchronized,
                                                     at=self.now(), cutoff=cutoff)
         books = await client.read_native(pending, cutoff - ASSEMBLY_RESERVE, batch=True,
