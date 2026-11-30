@@ -22,6 +22,15 @@ from tests.pregame_fixture import AT, PregameFixture, page as fixture_page
 from tests.test_native_trading_sql import native_book
 
 
+async def _applied_catalog_filters(page, apply):
+    async with page.expect_request(
+        lambda request: urlsplit(request.url).path in ("/api/research/games", "/api/research/markets")
+    ) as started:
+        await apply.click()
+    target = urlsplit((await started.value).url)
+    return target.path, parse_qs(target.query)
+
+
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DataGameSnapshot(PregameFixture):
     ingest_linked = test_research_catalog_sql.ResearchCatalogSQL.ingest_linked
@@ -157,10 +166,13 @@ class DataGameSnapshot(PregameFixture):
             await expect(page.locator("#catalog-status")).to_have_text("0 markets")
             await page.get_by_role("link", name="Market history").click()
             apply = filters.get_by_role("button", name="Apply filters")
-            await expect(apply).to_be_enabled()
+            await expect(page.locator("#catalog")).to_have_attribute("aria-busy", "false")
             await filters.get_by_label("Venue or book").fill("novig")
             await filters.get_by_label("Game", exact=True).fill("Oregon State")
-            await apply.click()
+            path, applied = await _applied_catalog_filters(page, apply)
+            assert path == "/api/research/games"
+            assert applied["original_bookmaker_id"] == ["novig"]
+            assert applied["search"] == ["Oregon State"]
             assert parse_qs(urlsplit(page.url).query).get("search") == ["Oregon State"]
             assert parse_qs(urlsplit(page.url).query).get("view") == ["history"]
             await expect(page.locator("#catalog-status")).to_have_text("1 game")
@@ -306,14 +318,17 @@ class DataGameSnapshot(PregameFixture):
             await page.get_by_role("link", name="Market history").click()
             filters = page.locator("#catalog-filters")
             apply = filters.get_by_role("button", name="Apply filters")
-            await expect(apply).to_be_enabled()
+            await expect(page.locator("#catalog")).to_have_attribute("aria-busy", "false")
             await filters.locator("#sport").select_option("NBA")
             await filters.locator("#family").select_option("moneyline")
             for city in ("Sacramento", "Chicago"):
                 await filters.get_by_label("Game", exact=True).fill(
                     f"Minnesota at {city}"
                 )
-                await apply.click()
+                path, applied = await _applied_catalog_filters(page, apply)
+                assert path == "/api/research/markets"
+                assert applied["sport"] == ["NBA"] and applied["family"] == ["moneyline"]
+                assert applied["search"] == [f"Minnesota at {city}"]
                 await expect(page.locator("#catalog-status")).to_have_text("1 market")
                 await expect(page.locator("#catalog-rows")).to_contain_text(
                     teams[city.lower()]
