@@ -5,9 +5,10 @@ from datetime import datetime, timezone
 from aiohttp import web
 
 from app.collection.activity_mode import read_status
+from app.comparison.sgo_reference import BEST_BOOKS
 from app.owned_work import joined_thread
 from app.storage.native_trading import REFERENCE_AGE
-from app.storage.store import connect, stamp
+from app.storage.store import connect, exact_time, stamp
 
 from .local_security import PublicRequestError, read_json
 
@@ -53,9 +54,6 @@ def _sportsbook_reference(current, runtime, sources, active, paused):
         state = 'ready'
     else:
         state = 'checking'
-    receipt_at = _iso(source.get('last_valid_receipt_at'))
-    if state in ('ready', 'checking') and receipt_at and datetime.now(timezone.utc) - stamp(receipt_at) > REFERENCE_AGE:
-        state, reason = 'stale', 'sgo_reference_receipt_stale'
     interval_usage = (usage.get('intervals') or {}).get(interval) or {}
     quantity = {'objects': 'objects', 'object': 'objects', 'requests': 'requests', 'request': 'requests'}.get(metric)
     return dict(source='sportsgameodds', scope='sportsbook_reference', state=state, reason_code=reason,
@@ -63,7 +61,22 @@ def _sportsbook_reference(current, runtime, sources, active, paused):
                 interval_used=interval_usage.get('used_' + quantity) if quantity else None,
                 interval_limit=interval_usage.get('max_' + quantity) if quantity else None,
                 provider_reset_at=_iso(usage.get('reset_at')),
-                last_valid_receipt_at=receipt_at)
+                last_valid_receipt_at=_iso(source.get('last_valid_receipt_at')))
+
+
+def _fresh_pregame_reference(db, at):
+    # Feed liveness needs one supported quote. Only the normal per-contract
+    # selector can verify exact settlement, lines and opposing sportsbook pairs.
+    return db.execute("""SELECT EXISTS (
+        SELECT 1 FROM public.current_sgo_reference
+        WHERE expires_at>%s AND source_order>=%s
+          AND source_order<=received_order AND received_order<=%s
+          AND bookmaker_id=ANY(%s) AND facts->>'phase'='pregame'
+          AND facts->>'period'='game' AND facts->>'partition' IS DISTINCT FROM 'three_way'
+          AND facts->'available'='true'::jsonb AND facts->>'price_american' IS NOT NULL
+          AND (facts->>'starts_at')::timestamptz>%s
+        ) fresh""", (at, exact_time((at-REFERENCE_AGE).isoformat()), exact_time(at.isoformat()),
+                     list(BEST_BOOKS), at)).fetchone()['fresh']
 
 
 def status(provider):
@@ -116,6 +129,9 @@ def status(provider):
                 WHERE state='pending' AND checkpoint IN ('early','late')
                 AND deadline_at>=%s""", (at,)).fetchone()['at']
             next_pull_at = min(next_discovery, max(at, checkpoint)) if checkpoint else next_discovery
+            if (aggregate == 'sportsgameodds' and reference and reference['state'] in ('ready', 'checking')
+                    and not _fresh_pregame_reference(db, at)):
+                reference.update(state='stale', reason_code='sgo_pregame_reference_quotes_stale')
         retry_at = source.get('metrics', {}).get('next_refresh_at')
         if problem and retry_at:
             next_pull_at = max(next_pull_at, stamp(retry_at))

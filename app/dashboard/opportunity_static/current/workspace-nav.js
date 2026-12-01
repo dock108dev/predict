@@ -45,7 +45,7 @@ const referenceReasons = {
   sgo_account_object_allowance:'The remaining account balance cannot cover this request and the local reserve.',
   sgo_account_request_limit:'The account request limit blocks collection.',
   sgo_account_reservation_pending:'A provider request is awaiting charge reconciliation.',
-  sgo_reference_receipt_stale:'The latest valid receipt is outside the reference freshness window.',
+  sgo_pregame_reference_quotes_stale:'No recent, usable pregame sportsbook quote is saved.',
   sgo_usage_unreconciled:'Provider usage and the local ledger could not be reconciled.',
   sgo_charge_unresolved:'A provider charge is awaiting reconciliation.',
   sgo_daily_pacing:'Local rolling daily object budget reached.',
