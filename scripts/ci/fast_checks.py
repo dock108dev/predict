@@ -644,6 +644,40 @@ def github(path):
     )
 
 
+def cancelled_before_release(prefix, run):
+    if run.get("conclusion") != "cancelled" or run["run_attempt"] != 1:
+        return False
+    value = json.loads(
+        github(
+            f"{prefix}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"
+        )
+    )
+    jobs = value["jobs"]
+    if len(jobs) != value["total_count"] or not 1 <= len(jobs) <= 2:
+        return False
+    candidate = [
+        job
+        for job in jobs
+        if job["name"] == "Select release checks and run affected browser tests"
+    ]
+    return (
+        len(candidate) == 1
+        and candidate[0]["conclusion"] in ("failure", "cancelled")
+        and all(
+            job["status"] == "completed"
+            and (
+                job is candidate[0]
+                or (
+                    job["name"] == "Personal beta checks and deploy"
+                    and job["conclusion"] in ("cancelled", "skipped")
+                    and job["steps"] == []
+                )
+            )
+            for job in jobs
+        )
+    )
+
+
 def installed_release(repository, run_id):
     # Environment success alone includes publish-only runs and skipped releases.
     # Only the host receipt in the matching CI attempt proves deployment.
@@ -664,6 +698,10 @@ def installed_release(repository, run_id):
             item for item in artifacts if item["name"] == name and not item["expired"]
         ]
         if len(matches) != 1:
+            if not artifacts and cancelled_before_release(prefix, run):
+                # GitHub can create a cancelled placeholder for the dependent
+                # release even though its required candidate job never passed.
+                continue
             # The newest evidence is ambiguous. An older completion might omit
             # files reverted after this release, so select the broad baseline.
             raise ValueError(f"CI run {run['id']} has no usable deployment receipt")

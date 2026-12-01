@@ -305,6 +305,116 @@ def test_manual_recovery_can_select_broad_checks_without_using_a_stale_receipt(
 
 
 @pytest.mark.parametrize(
+    ("job_history", "total_count", "expected_broad"),
+    [
+        pytest.param("candidate_only", 1, False, id="only-candidate"),
+        pytest.param("personal_empty", 2, False, id="cancelled-deploy-placeholder"),
+        pytest.param("personal_started", 2, True, id="deployment-could-have-started"),
+        pytest.param("personal_unknown", 2, True, id="missing-deploy-step-evidence"),
+        pytest.param("candidate_only", 2, True, id="incomplete-listing"),
+        pytest.param("empty", 0, True, id="empty-listing"),
+        pytest.param("rerun", 1, True, id="previous-attempt-could-have-deployed"),
+    ],
+)
+def test_cancelled_attempt_without_receipt_needs_complete_predeploy_evidence(
+    monkeypatch, job_history, total_count, expected_broad
+):
+    module = load("fast_checks")
+    base, head = "a" * 40, "b" * 40
+    changed = "app/dashboard/research_api.py"
+    attempt = 2 if job_history == "rerun" else 1
+    jobs = []
+    if job_history != "empty":
+        jobs.append(
+            dict(
+                name="Select release checks and run affected browser tests",
+                status="completed",
+                conclusion="cancelled",
+            )
+        )
+    if job_history.startswith("personal_"):
+        personal = dict(
+            name="Personal beta checks and deploy",
+            status="completed",
+            conclusion="cancelled",
+        )
+        if job_history != "personal_unknown":
+            personal["steps"] = (
+                [{"name": "Run ./.github/actions/personal-release"}]
+                if job_history == "personal_started"
+                else []
+            )
+        jobs.append(personal)
+
+    def github(path):
+        if "/workflows/ci.yml/runs?" in path:
+            return json.dumps(
+                {
+                    "workflow_runs": [
+                        dict(
+                            id=43,
+                            head_sha=head,
+                            run_attempt=attempt,
+                            conclusion="cancelled",
+                        ),
+                        dict(id=42, head_sha=base, run_attempt=1, conclusion="success"),
+                    ]
+                }
+            ).encode()
+        if "/runs/43/artifacts?" in path:
+            return b'{"artifacts":[]}'
+        if "/runs/43/attempts/" in path:
+            assert attempt == 1 and path.split("?")[0].endswith(
+                "/runs/43/attempts/1/jobs"
+            )
+            return json.dumps(
+                dict(
+                    total_count=total_count,
+                    jobs=[dict(job, run_id=43, run_attempt=1) for job in jobs],
+                )
+            ).encode()
+        assert not expected_broad, path
+        if "/runs/42/artifacts?" in path:
+            return (
+                b'{"artifacts":[{"id":99,"name":"personal-beta-42-1","expired":false}]}'
+            )
+        if path.endswith("/artifacts/99/zip"):
+            raw = BytesIO()
+            with ZipFile(raw, "w") as archive:
+                archive.writestr(
+                    "release/metrics.json",
+                    json.dumps(
+                        dict(
+                            sha=base,
+                            status="PASS",
+                            deployed=True,
+                            publish_only=False,
+                            phases={"deploy": 1},
+                        )
+                    ),
+                )
+            return raw.getvalue()
+        assert f"/compare/{base}...{head}?" in path
+        return json.dumps(
+            dict(
+                status="ahead",
+                merge_base_commit={"sha": base},
+                files=[{"filename": changed, "status": "modified"}],
+            )
+        ).encode()
+
+    monkeypatch.setattr(module, "github", github)
+    result = module.release_input("dock108dev/predict", head, "44")
+    assert result["broad"] is expected_broad
+    if expected_broad:
+        assert result["base"] is None
+        assert "receipt" in result["reason"]
+    else:
+        assert result["base"] == base and result["base_run"] == 42
+        assert result["paths"] == [changed]
+
+
+@pytest.mark.parametrize(
     "comparison,expected",
     [
         (None, "unavailable"),

@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -117,15 +116,6 @@ def main(argv=None):
             "Use an empty SQL report directory; existing evidence is preserved"
         )
     output.mkdir(parents=True, exist_ok=True)
-    scratch = Path("/tmp")
-    shared_memory = Path("/dev/shm")
-    if (
-        args.tests
-        and os.environ.get("PREDICT_CI_POSTGRES_RAM_SCRATCH") == "1"
-        and shared_memory.is_dir()
-        and shutil.disk_usage(shared_memory).free >= 2 * 1024**3
-    ):
-        scratch = shared_memory
     identity = {
         "python": sys.version.split()[0],
         "python_executable": sys.executable,
@@ -139,7 +129,6 @@ def main(argv=None):
             else "compatibility"
         ),
         "report_dir": str(output),
-        "scratch_dir": str(scratch),
         "shard_index": args.shard_index,
         "shard_count": args.shard_count,
         "suite": (
@@ -156,7 +145,7 @@ def main(argv=None):
     }
     (output / "toolchain.json").write_text(json.dumps(identity, indent=2) + "\n")
     print(json.dumps(identity, indent=2), flush=True)
-    with tempfile.TemporaryDirectory(prefix="predict-pg-", dir=scratch) as directory:
+    with tempfile.TemporaryDirectory(prefix="predict-pg-", dir="/tmp") as directory:
         root = Path(directory)
         socket = root / ".local/pgsocket"
         socket.mkdir(parents=True)

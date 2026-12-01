@@ -21,9 +21,8 @@ preserving the server rollout allowance and the two-minute job limit.
 
 Inside focused validation, lint and workflow checks pass first. The publishable
 source scan, portable tests and disposable PostgreSQL checks run concurrently.
-Larger SQL selections use two isolated clusters with separate reports. The
-release runner uses memory-backed scratch space when available. The job joins
-every selected check and stops before SSH handoff if any check fails.
+Larger SQL selections use two isolated clusters with separate reports. The job
+joins every selected check and stops before SSH handoff if any check fails.
 
 The focused contracts cover exact reference/EV/cashflow arithmetic, collection
 budget and Stop guards, checkpoint timing and persistence, lossless export, and
@@ -40,8 +39,10 @@ the newest same-workflow receipt whose successful SSH result confirms hosted
 deployment. It verifies the receipt's revision against the `main` workflow run
 and requires an ancestor comparison. A fixture-only follow-up therefore keeps
 the earlier failed application's changes and migration in the release plan.
-Publish-only runs and failures before SSH leave the prior base eligible. Later
-ambiguous deployments, missing receipts, divergent history and capped comparisons
+Publish-only runs and failures before SSH leave the prior base eligible. A
+cancelled run without a receipt also leaves it eligible if the exact attempt
+shows that the browser check blocked the release before any deploy step ran.
+Ambiguous deployments, missing receipts, divergent history and capped comparisons
 broaden the focused checks and record why. After an out-of-band host image
 rollback, manually dispatch CI with `broaden_validation=true` to qualify the
 candidate without relying on an older deployment receipt.
