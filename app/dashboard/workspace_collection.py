@@ -54,7 +54,7 @@ def _sportsbook_reference(current, runtime, sources, active, paused):
     else:
         state = 'checking'
     receipt_at = _iso(source.get('last_valid_receipt_at'))
-    if state == 'ready' and receipt_at and datetime.now(timezone.utc) - stamp(receipt_at) > REFERENCE_AGE:
+    if state in ('ready', 'checking') and receipt_at and datetime.now(timezone.utc) - stamp(receipt_at) > REFERENCE_AGE:
         state, reason = 'stale', 'sgo_reference_receipt_stale'
     interval_usage = (usage.get('intervals') or {}).get(interval) or {}
     quantity = {'objects': 'objects', 'object': 'objects', 'requests': 'requests', 'request': 'requests'}.get(metric)

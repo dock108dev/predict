@@ -68,6 +68,18 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(status['sportsbook_reference']['retry_at'])
             connect.assert_not_called()
 
+    def test_starting_collector_surfaces_stale_retained_reference(self):
+        from datetime import datetime, timedelta, timezone
+
+        from app.dashboard.workspace_collection import _sportsbook_reference
+
+        received = (datetime.now(timezone.utc) - timedelta(minutes=16)).isoformat()
+        source = dict(provider='sportsgameodds', last_valid_receipt_at=received,
+                      metrics=dict(state='waiting'))
+        reference = _sportsbook_reference({}, dict(healthy=True), [source], True, [])
+        self.assertEqual(reference['state'], 'stale')
+        self.assertEqual(reference['last_valid_receipt_at'], received)
+
     async def test_home_and_legacy_links_preserve_saved_selections(self):
         async with TestClient(TestServer(self.app())) as client:
             for path, expected, values in (
