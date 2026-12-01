@@ -148,6 +148,14 @@
 .workspace-collection dl { display: grid; grid-template-columns: auto 1fr; gap: .25rem .85rem; }
 .workspace-collection dd { margin: 0; }
 .workspace-collection a { color: var(--p-accent); text-decoration: underline; }
+.workspace-reference-collection {
+  margin: 0 0 .8rem;
+  padding: .45rem .65rem;
+  border-inline-start: 3px solid var(--p-accent);
+  background: var(--p-alternate);
+  font-size: .875rem;
+}
+.workspace-reference-collection[data-state="blocked"] { border-inline-start-color: var(--research-negative); }
 @media (max-width: 460px) {
   .workbench-page .masthead:has(.workspace-collection) nav { font-size: .875rem; }
   .workspace-collection summary { max-width: 7rem; line-height: 1.2; }

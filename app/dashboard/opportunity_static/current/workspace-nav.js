@@ -36,6 +36,60 @@ function formattedTime(value) {
   return value && Number.isFinite(Date.parse(value)) ? clock(value) : 'Unavailable';
 }
 
+const referenceReasons = {
+  sgo_provider_interval_usage_unreported:'Provider interval usage was not reported.',
+  sgo_provider_interval_usage_stale:'Provider interval usage is stale.',
+  sgo_protected_checkpoint_headroom:'Remaining capacity is reserved for scheduled checkpoints.',
+  sgo_provider_rate_limited:'The provider rate-limited the reference feed.',
+  sgo_account_usage_unreconciled:'Provider usage and the local ledger could not be reconciled.',
+  sgo_account_object_allowance:'The remaining account balance cannot cover this request and the local reserve.',
+  sgo_account_request_limit:'The account request limit blocks collection.',
+  sgo_account_reservation_pending:'A provider request is awaiting charge reconciliation.',
+  sgo_reference_receipt_stale:'The latest valid receipt is outside the reference freshness window.',
+  sgo_usage_unreconciled:'Provider usage and the local ledger could not be reconciled.',
+  sgo_charge_unresolved:'A provider charge is awaiting reconciliation.',
+  sgo_daily_pacing:'Local rolling daily object budget reached.',
+  sgo_request_rate:'Local request pacing limit reached.',
+  sgo_account_or_collection_unavailable:'The reference worker reported an account or collection failure.',
+  collection_stopped:'Collection was stopped.',
+  source_paused:'The reference source is paused.',
+  collector_unavailable:'Collector heartbeat unavailable.',
+  collection_dispatch_disabled:'Collection dispatch is disabled.',
+  source_unavailable:'The reference worker is unavailable.',
+};
+
+function referenceSummary(reference, note, includeReceipt) {
+  const state = {blocked:'blocked', ready:'ready', stale:'stale', paused:'paused',
+    stopped:'stopped', unavailable:'unavailable', checking:'checking'}[reference.state];
+  if (!state) return '';
+  const summary = [`Sportsbook references ${state} (SportsGameOdds)`];
+  const {reason_code:code, interval, metric, interval_used:used, interval_limit:limit} = reference;
+  const constraint = [interval, {objects:'object', requests:'request'}[metric]].filter(Boolean).join(' ');
+  if (code === 'sgo_provider_interval_limit') {
+    const capacity = Number.isFinite(used) && Number.isFinite(limit) ?
+      ` (${used.toLocaleString()} of ${limit.toLocaleString()} used)` : '';
+    summary.push(`Provider ${constraint || 'interval'} limit blocks collection${capacity}.`);
+  } else if (constraint && code === 'sgo_provider_interval_usage_unreported') {
+    summary.push(`Provider ${constraint} usage was not reported.`);
+  } else if (constraint && code === 'sgo_provider_interval_usage_stale') {
+    summary.push(`Provider ${constraint} usage is stale.`);
+  } else if (code && referenceReasons[code]) {
+    summary.push(referenceReasons[code]);
+  } else if (code) {
+    summary.push(code.replace(/^sgo_/, '').replaceAll('_', ' '));
+  }
+  if (includeReceipt) {
+    const last = formattedTime(reference.last_valid_receipt_at);
+    summary.push(last === 'Unavailable' ? 'Last valid receipt unavailable' : `Last valid receipt ${last}`);
+  }
+  if (state === 'blocked') {
+    const retry = formattedTime(reference.retry_at);
+    summary.push(retry === 'Unavailable' ? 'Retry time unknown' : `Next eligible retry ${retry}`);
+  }
+  if (note) summary.push(note);
+  return summary.join(' · ');
+}
+
 function mountCollectionStatus(nav) {
   const panel = document.createElement('details');
   panel.className = 'workspace-collection';
@@ -56,14 +110,27 @@ function mountCollectionStatus(nav) {
   }
   const problem = document.createElement('p');
   problem.hidden = true;
+  const banner = document.querySelector('[data-reference-collection]');
+  const referenceDetail = document.createElement('p');
+  referenceDetail.hidden = true;
   const controls = document.createElement('a');
   controls.href = '/settings#collection';
   controls.textContent = 'Collection controls';
-  tooltip.append(state, times, problem, controls);
+  tooltip.append(state, times, problem, referenceDetail, controls);
   panel.append(summary, tooltip);
   nav.after(panel);
 
-  let reading = false;
+  let reading = false, latestReference;
+  function updateReference(note) {
+    if (!banner || !latestReference) return;
+    const issue = ['blocked','stale','paused','stopped','unavailable'].includes(latestReference.state);
+    banner.hidden = !issue;
+    banner.dataset.state = latestReference.state;
+    const message = referenceSummary(latestReference, note, true);
+    if (banner.textContent !== message) banner.textContent = message;
+    referenceDetail.hidden = issue || !message;
+    referenceDetail.textContent = issue ? '' : referenceSummary(latestReference, note, false);
+  }
   async function update() {
     if (reading || document.hidden) return;
     reading = true;
@@ -79,11 +146,18 @@ function mountCollectionStatus(nav) {
       next.textContent = formattedTime(value.next_pull_at);
       problem.hidden = !value.problem;
       problem.textContent = value.problem || '';
+      const reference = value.sportsbook_reference;
+      const awaitingRecovery = latestReference?.state === 'blocked' && (reference?.state === 'checking' ||
+        reference?.state === 'ready' && latestReference.observed_at &&
+        !(Date.parse(reference.observed_at) >= Date.parse(latestReference.observed_at)));
+      if (reference && !awaitingRecovery) latestReference = reference;
+      updateReference(!reference ? 'Status refresh unavailable' : awaitingRecovery ? 'Awaiting refreshed reference status' : '');
     } catch {
       state.textContent = 'Collection status unavailable';
       summary.textContent = 'Collection status unavailable';
       last.textContent = next.textContent = 'Unavailable';
       problem.hidden = true;
+      updateReference('Status refresh unavailable');
     } finally {
       reading = false;
     }

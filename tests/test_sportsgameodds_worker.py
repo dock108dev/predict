@@ -105,7 +105,7 @@ def test_busy_storage_before_manifest_defers_without_paid_dispatch(monkeypatch):
         monkeypatch.setattr(worker, 'request_in_scope_async', AsyncMock(return_value=True))
         monkeypatch.setattr(worker, '_begin_pull', busy)
         with pytest.raises(ActivityBudgetDelayed, match='ordinary_storage_busy') as delay:
-            await worker._fetch_owned({'leagueID': 'NBA'})
+            await worker._fetch_owned({'leagueID': 'NBA', 'limit': 2})
         assert delay.value.retry_at > NOW
         worker.collector.fetch.assert_not_called()
         assert not worker.page_in_progress
@@ -554,23 +554,30 @@ def test_alias_does_not_remove_a_separately_returned_event():
     asyncio.run(scenario())
 
 
-def test_missing_reset_uses_labeled_calendar_assumption(tmp_path):
+def test_missing_reset_keeps_same_account_across_calendar_boundary(tmp_path):
     async def scenario():
+        moment = datetime(2026, 11, 30, 23, 59, 49, tzinfo=timezone.utc)
         service = SimpleNamespace(config=deepcopy(DEFAULT), dispatch=True, globally_stopped=False,
                                   paused_sources=set(), database_mode=True)
         transport = SimpleNamespace(fetch=AsyncMock(), close=AsyncMock())
         async def usage(_):
-            return {'tier':'amateur', 'limit':2500, 'used':11, 'requests_per_minute':10,
-                    'reset_at':None, 'at':NOW}
+            return {'tier':'rookie', 'limit':100000, 'used':63161, 'requests_per_minute':50,
+                    'reset_at':None, 'at':moment}
         worker = SportsGameOddsWorker(service, key_loader=lambda:'fixture-secret', usage_reader=usage,
-                                      transport=transport, ledger_path=tmp_path/'quota.sqlite', now=lambda:NOW)
+                                      transport=transport, ledger_path=tmp_path/'quota.sqlite',
+                                      study_path=tmp_path/'study.sqlite', now=lambda:moment)
         worker.state = AsyncMock()
         await worker.initialize()
+        window = worker.window_id
+        moment += timedelta(minutes=21)
+        await worker.refresh_account_if_due()
+        await worker.dispatch_usage()
         transport.fetch.assert_not_awaited()
-        assert worker.metrics['reset_basis'] == 'assumed_calendar_month'
-        assert worker.metrics['provider_usage']['used'] == 11
+        assert worker.window_id == window
+        assert worker.metrics['reset_basis'] == 'unreported'
+        assert worker.metrics['provider_usage']['used'] == 63161
         assert worker.metrics['provider_usage']['reset_at'] is None
-        assert worker.ledger.status(worker.window_id)['reset_at'] == datetime(2026, 12, 1, tzinfo=timezone.utc)
+        assert worker.ledger.status(window)['reset_at'] is None
         assert 'fixture-secret' not in str(worker.metrics)
     asyncio.run(scenario())
 

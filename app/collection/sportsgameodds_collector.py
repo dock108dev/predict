@@ -14,6 +14,7 @@ from .sportsgameodds_adapter import LEAGUES, parse_page
 from .current_policy import PregameWindowClosed
 from .sportsgameodds_schedule import daily_allowance, daily_retry_at, response_object_charge
 from .sportsgameodds_transport import TransportFailure, validate_params
+from .sportsgameodds_usage import INTERVALS, UNLIMITED
 
 
 class RejectedCursor(RuntimeError):
@@ -28,18 +29,92 @@ class DiscoveryScopeMismatch(InvalidProviderPage):
     """A billable page contained events outside the discovery query."""
 
 
-class DailyObjectPacing(RuntimeError):
-    def __init__(self, *, retry_at, requested, rolling, allowance):
-        super().__init__('daily object pacing limit')
+class AccountAdmissionDelayed(RuntimeError):
+    """An account fact or protected balance currently blocks a paid request."""
+
+    def __init__(self, reason_code, *, retry_at=None, interval=None, metric=None, message=None):
+        super().__init__(message or reason_code)
+        self.reason_code = reason_code
         self.retry_at = retry_at
+        self.interval = interval
+        self.metric = metric
+
+
+class DailyObjectPacing(AccountAdmissionDelayed):
+    def __init__(self, *, retry_at, requested, rolling, allowance):
+        super().__init__('sgo_daily_pacing', retry_at=retry_at, interval='local-rolling-day',
+                         metric='objects', message='daily object pacing limit')
         self.requested = requested
         self.rolling = rolling
         self.allowance = allowance
 
 
+USAGE_UNRECONCILED = 'current account usage evidence unavailable or changed'
+ACCOUNT_ERRORS = {
+    USAGE_UNRECONCILED: 'sgo_account_usage_unreconciled',
+    'account usage unavailable': 'sgo_account_usage_unreconciled',
+    'account usage request failed': 'sgo_account_usage_unreconciled',
+    'usage response invalid or insufficient': 'sgo_account_usage_unreconciled',
+    'account window expired; obtain fresh account evidence': 'sgo_account_usage_unreconciled',
+    'insufficient object allowance': 'sgo_account_object_allowance',
+    'request rate limit': 'sgo_account_request_limit',
+    'unresolved object reservation': 'sgo_account_reservation_pending',
+    'unresolved provider object reservation': 'sgo_account_reservation_pending',
+    'experiment_checkpoint_object_headroom': 'sgo_protected_checkpoint_headroom',
+    'experiment_checkpoint_rate_headroom': 'sgo_protected_checkpoint_headroom',
+}
+
+
+def _usage_current(observed, state, at):
+    moment = observed.get('at') if isinstance(observed, dict) else None
+    if (not isinstance(moment, datetime) or moment.tzinfo is None or moment.utcoffset() is None
+            or not timedelta(0) <= at - moment <= timedelta(seconds=60)
+            or type(observed.get('used')) is not int or observed.get('limit') != state['limit']
+            or observed.get('reset_at') != state['reset_at']
+            or state['reset_at'] is not None and state['reset_at'] <= at
+            or type(observed.get('requests_per_minute')) is not int
+            or observed['requests_per_minute'] < state['requests_per_minute']):
+        raise AccountAdmissionDelayed('sgo_account_usage_unreconciled', message=USAGE_UNRECONCILED)
+
+
+def _provider_admission(observed, *, at, objects, protected_objects, protected_requests):
+    # A legacy, injected account-usage reader can still supply the flat fields.
+    # The production parser always projects the actual limits it received.
+    if 'intervals' not in observed:
+        return
+    intervals = observed['intervals']
+    blocked, protected = [], []
+    for name in INTERVALS:
+        interval = intervals.get(name)
+        if interval is None:
+            continue
+        reset = interval['reset_at']
+        for metric, requested, reserve in (('requests', 1, protected_requests),
+                                           ('objects', objects, protected_objects)):
+            maximum, used = interval['max_'+metric], interval['used_'+metric]
+            if maximum is None or maximum == UNLIMITED:
+                continue
+            if used is None:
+                raise AccountAdmissionDelayed('sgo_provider_interval_usage_unreported', interval=name, metric=metric)
+            if reset is not None and reset <= at:
+                raise AccountAdmissionDelayed('sgo_provider_interval_usage_stale', interval=name, metric=metric)
+            if used + requested > maximum:
+                blocked.append((name, metric, reset))
+            elif used + requested + reserve > maximum:
+                protected.append((name, metric))
+    if blocked:
+        name, metric, _ = blocked[0]
+        retry = max(item[2] for item in blocked) if all(item[2] is not None for item in blocked) else None
+        raise AccountAdmissionDelayed('sgo_provider_interval_limit', retry_at=retry, interval=name, metric=metric)
+    if protected:
+        name, metric = protected[0]
+        raise AccountAdmissionDelayed('sgo_protected_checkpoint_headroom', interval=name, metric=metric)
+
+
 class GuardedPageCollector:
     def __init__(self, ledger, window_id, transport, *, controls, account_usage, eligible=None,
-                 receipt_retainer=None, eligible_after_reservation=None):
+                 receipt_retainer=None, eligible_after_reservation=None, protect_capacity=None,
+                 pace_known_window=True, account_health=None):
         self.ledger = ledger
         self.window_id = window_id
         self.transport = transport
@@ -48,6 +123,9 @@ class GuardedPageCollector:
         self.eligible = eligible
         self.receipt_retainer = receipt_retainer
         self.eligible_after_reservation = eligible_after_reservation
+        self.protect_capacity = protect_capacity
+        self.pace_known_window = pace_known_window
+        self.account_health = account_health
 
     async def _eligible(self, params, *, reserved=False):
         check = self.eligible_after_reservation if reserved and self.eligible_after_reservation else self.eligible
@@ -55,60 +133,94 @@ class GuardedPageCollector:
         return await value if inspect.isawaitable(value) else value
 
     async def fetch(self, params, api_key, *, now=None, pull_id=None):
+        try:
+            page = await self._fetch(params, api_key, now=now, pull_id=pull_id)
+        except AccountAdmissionDelayed as exc:
+            if self.account_health is not None:
+                self.account_health(exc)
+            raise
+        except (RuntimeError, ValueError) as exc:
+            if reason := ACCOUNT_ERRORS.get(str(exc)):
+                error = AccountAdmissionDelayed(reason, message=str(exc))
+                if self.account_health is not None:
+                    self.account_health(error)
+                raise error from exc
+            raise
+        if self.account_health is not None:
+            self.account_health(None)
+        return page
+
+    async def _fetch(self, params, api_key, *, now, pull_id):
         params = validate_params(params)
         pull_id = pull_id or getattr(self, 'pull_id', None)
         if self.eligible and not await self._eligible(params):
             raise PregameWindowClosed()
+        control = self.controls()
+        if control['stopped'] or control['source_paused']:
+            raise RuntimeError('collection stopped or source paused')
+        clock = (lambda: now) if now is not None else (lambda: datetime.now(timezone.utc))
         state = self.ledger.status(self.window_id)
-        if state['reset_at'] is None:
-            raise RuntimeError('account reset evidence unavailable')
         # Serialize in-flight requests and preserve provider or account pauses.
         if state['held']:
             raise RuntimeError('unresolved provider object reservation')
-        if state['paused'] or (state['retry_after'] and (now or datetime.now(timezone.utc)) < state['retry_after']):
+        if state['retry_after'] and clock() < state['retry_after']:
+            raise AccountAdmissionDelayed('sgo_provider_rate_limited', retry_at=state['retry_after'],
+                                          message='collection paused or rate limited')
+        if state['paused']:
             raise RuntimeError('collection paused or rate limited')
         observed = await self.account_usage()
-        now = now or datetime.now(timezone.utc)
-        # A higher provider count is conservatively recorded as external usage.
-        # A lower count may be lag or an actual reset; neither releases exposure.
-        if (not isinstance(observed, dict) or type(observed.get('used')) is not int
-                or observed.get('limit') != state['limit'] or observed.get('reset_at') != state['reset_at']
-                or type(observed.get('requests_per_minute')) is not int
-                or observed['requests_per_minute'] < state['requests_per_minute']
-                or not isinstance(observed.get('at'), datetime)
-                or observed['at'].tzinfo is None or observed['at'].utcoffset() is None
-                or not timedelta(0) <= now - observed['at'] <= timedelta(seconds=60)):
-            raise RuntimeError('current account usage evidence unavailable or changed')
-        self.ledger.reconcile_increase(self.window_id, used=observed['used'], now=now)
+        at = clock()
+        if state.get('managed'):
+            if self.ledger.select_account_window(observed, now=at) != self.window_id:
+                raise RuntimeError(USAGE_UNRECONCILED)
+        else:
+            _usage_current(observed, state, at)
+            # Greater provider usage is external exposure. An unexplained drop
+            # can never release a recorded charge or interrupted reservation.
+            self.ledger.reconcile_increase(self.window_id, used=observed['used'], now=at)
         state = self.ledger.status(self.window_id)
-        rolling = self.ledger.rolling_objects(self.window_id, since=now-timedelta(days=1))
-        per_day = daily_allowance(available=state['available'] + rolling, now=now, reset_at=state['reset_at'])
-        if rolling + params['limit'] > per_day:
-            retry = daily_retry_at(available=state['available'], requested=params['limit'], now=now,
-                reset_at=state['reset_at'], expirations=self.ledger.rolling_expirations(self.window_id, now=now))
-            raise DailyObjectPacing(retry_at=retry, requested=params['limit'], rolling=rolling, allowance=per_day)
-        control = self.controls()
         if self.eligible and not await self._eligible(params):
             raise PregameWindowClosed()
+        protected_objects, protected_requests = self.protect_capacity() if self.protect_capacity else (0, 0)
+        at = clock()
+        _usage_current(observed, state, at)
+        _provider_admission(observed, at=at, objects=params['limit'], protected_objects=protected_objects,
+                            protected_requests=protected_requests)
+        if self.pace_known_window and state['reset_at'] is not None:
+            rolling = self.ledger.rolling_objects(self.window_id, since=at-timedelta(days=1))
+            per_day = daily_allowance(available=state['available'] + rolling, now=at, reset_at=state['reset_at'])
+            requested = params['limit'] + protected_objects
+            if rolling + requested > per_day:
+                retry = daily_retry_at(available=state['available'], requested=requested, now=at,
+                    reset_at=state['reset_at'], expirations=self.ledger.rolling_expirations(self.window_id, now=at))
+                raise DailyObjectPacing(retry_at=retry, requested=requested, rolling=rolling, allowance=per_day)
+        control = self.controls()
         attempt = str(uuid4())
-        self.ledger.reserve(self.window_id, attempt, objects=params['limit'], now=now,
+        protected = dict(protected_objects=protected_objects, protected_requests=protected_requests) if (
+            protected_objects or protected_requests) else {}
+        self.ledger.reserve(self.window_id, attempt, objects=params['limit'], now=at,
                             stopped=control['stopped'], source_paused=control['source_paused'],
                             category='discovery' if 'leagueID' in params else 'event_refresh',
-                            league=params.get('leagueID'), request=params, usage=observed)
+                            league=params.get('leagueID'), request=params, usage=observed, **protected)
         # Eligibility can now await durable owner authority. Nothing has been
         # dispatched here: error/cancellation is provably free, and Stop/pause
         # must be read again after that await rather than using an old snapshot.
         try:
             eligible = not self.eligible or await self._eligible(params, reserved=True)
             control = self.controls()
+            if eligible and not (control['stopped'] or control['source_paused']):
+                dispatch_at = clock()
+                _usage_current(observed, state, dispatch_at)
+                _provider_admission(observed, at=dispatch_at, objects=params['limit'],
+                                    protected_objects=protected_objects, protected_requests=protected_requests)
         except BaseException:
-            self.ledger.resolve(attempt, charged=0, evidence='eligibility interrupted before transport dispatch', now=now)
+            self.ledger.resolve(attempt, charged=0, evidence='eligibility interrupted before transport dispatch', now=clock())
             raise
         if control['stopped'] or control['source_paused']:
-            self.ledger.resolve(attempt, charged=0, evidence='control revoked before dispatch', now=now)
+            self.ledger.resolve(attempt, charged=0, evidence='control revoked before dispatch', now=clock())
             raise RuntimeError('collection stopped or source paused')
         if not eligible:
-            self.ledger.resolve(attempt, charged=0, evidence='pregame window closed before dispatch', now=now)
+            self.ledger.resolve(attempt, charged=0, evidence='pregame window closed before dispatch', now=clock())
             raise PregameWindowClosed()
         try:
             response = await self.transport.fetch(params, api_key)
@@ -117,7 +229,7 @@ class GuardedPageCollector:
                 retained = self.receipt_retainer(params, response)
                 if inspect.isawaitable(retained):
                     await retained
-            page = self._accept(attempt, params, response, now)
+            page = self._accept(attempt, params, response, at)
             return replace(page, pull_id=pull_id or attempt, attempt_id=attempt,
                            request_scope=dict(params), received_at=response.received_at)
         except asyncio.CancelledError:
@@ -133,9 +245,9 @@ class GuardedPageCollector:
     def _accept(self, attempt, params, response, now):
         if response.status == 429:
             received = datetime.fromisoformat(response.received_at.replace('Z','+00:00'))
-            self.ledger.note_rate_limit(self.window_id,
-                retry_after=received + timedelta(seconds=response.retry_after_seconds or 60), now=received)
-            raise RuntimeError('provider rate limited')
+            retry = received + timedelta(seconds=response.retry_after_seconds or 60)
+            self.ledger.note_rate_limit(self.window_id, retry_after=retry, now=received)
+            raise AccountAdmissionDelayed('sgo_provider_rate_limited', retry_at=retry, message='provider rate limited')
         if response.status == 400 and response.invalid_cursor and 'cursor' in params:
             raise RejectedCursor('provider rejected cursor')
         if response.status != 200:

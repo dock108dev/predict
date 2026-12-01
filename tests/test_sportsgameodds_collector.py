@@ -9,13 +9,20 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.collection.current_policy import PregameWindowClosed
-from app.collection.sportsgameodds_collector import DailyObjectPacing, GuardedPageCollector, RejectedCursor
+from app.collection.sportsgameodds_collector import (
+    AccountAdmissionDelayed, DailyObjectPacing, GuardedPageCollector, RejectedCursor,
+)
 from app.collection.sportsgameodds_ledger import ObjectLedger
 from app.collection.sportsgameodds_transport import PageResponse, TransportFailure
 
 NOW = datetime(2026, 11, 10, 20, tzinfo=timezone.utc)
 RESET = NOW + timedelta(days=10)
 PARAMS = {'leagueID': 'NBA', 'oddID': 'points-home-game-ml-home', 'limit': 5}
+
+
+def interval(*, requests='unlimited', used_requests=None, objects='unlimited', used_objects=None, reset_at=None):
+    return dict(max_requests=requests, used_requests=used_requests,
+                max_objects=objects, used_objects=used_objects, reset_at=reset_at)
 
 
 def run_async(fn):
@@ -230,3 +237,117 @@ async def test_daily_pacing_refuses_an_oversized_page_before_dispatch(tmp_path):
     assert (blocked.value.requested, blocked.value.rolling, blocked.value.allowance) == (5, 0, 2)
     transport.fetch.assert_not_awaited()
     assert ledger.status('w')['held'] == 0
+
+
+@run_async
+async def test_unreported_reset_allows_one_object_without_releasing_rolling_exposure(tmp_path):
+    ledger = ObjectLedger(tmp_path / 'rollover.sqlite')
+    ledger.create_window('account:old', limit=100000, initial_used=0, reserve=10000,
+                         reset_at=NOW-timedelta(seconds=1), requests_per_minute=50)
+    interrupted_at = NOW-timedelta(days=2)
+    ledger.reserve('account:old', 'interrupted', objects=148, now=interrupted_at)
+    ledger.interrupt('interrupted', evidence='unresolved prior account activity')
+    previous = NOW-timedelta(minutes=15)
+    ledger.reserve('account:old', 'old-resolved', objects=1587, now=previous)
+    ledger.resolve('old-resolved', charged=1587, evidence='accepted provider page', now=previous)
+    ledger.create_window('account:current', limit=100000, initial_used=63161, reserve=10000,
+                         reset_at=None, requests_per_minute=50)
+    usage = AsyncMock(return_value=dict(used=63161, limit=100000, reset_at=None, requests_per_minute=50, at=NOW,
+        intervals={'per-minute': interval(requests=50, used_requests=0),
+                   'per-day': interval(objects=3000000, used_objects=342, requests=500000, used_requests=265),
+                   'per-month': interval(objects=100000, used_objects=63161)}))
+    transport = SimpleNamespace(fetch=AsyncMock(return_value=PageResponse(
+        200, b'{"success":true,"data":[]}', NOW.isoformat(), None)))
+    health = []
+    collector = GuardedPageCollector(ledger, 'account:current', transport, account_usage=usage,
+        controls=lambda: dict(stopped=False, source_paused=False), account_health=health.append)
+    assert ledger.status('account:current')['available'] == 26691
+    assert ledger.rolling_objects('account:current', since=NOW-timedelta(days=1)) == 1587
+    await collector.fetch(dict(PARAMS, limit=1), 'private', now=NOW)
+    transport.fetch.assert_awaited_once()
+    assert health == [None]
+    assert ledger.status('account:current')['interrupted'] == 148
+    assert ledger.status('account:current')['available'] == 26690
+    assert ledger.rolling_objects('account:current', since=NOW-timedelta(days=1)) == 1588
+
+
+@run_async
+@pytest.mark.parametrize('name, usage_bucket, metric, reason, retry', [
+    ('per-second', interval(requests=1, used_requests=1), 'requests', 'sgo_provider_interval_limit', None),
+    ('per-hour', interval(objects=20, used_objects=16, reset_at=NOW+timedelta(minutes=5)),
+     'objects', 'sgo_provider_interval_limit', NOW+timedelta(minutes=5)),
+    ('per-day', interval(requests=500, used_requests=None), 'requests', 'sgo_provider_interval_usage_unreported', None),
+    ('per-hour', interval(objects=20, used_objects=4, reset_at=NOW), 'objects', 'sgo_provider_interval_usage_stale', None),
+])
+async def test_provider_interval_guard_refuses_before_reserving_or_sending(tmp_path, name, usage_bucket, metric, reason, retry):
+    collector, ledger, usage, transport = setup(tmp_path, None)
+    usage.return_value['intervals'] = {name: usage_bucket}
+    health = []
+    collector.account_health = health.append
+    with pytest.raises(AccountAdmissionDelayed) as failed:
+        await collector.fetch(PARAMS, 'private', now=NOW)
+    assert failed.value.reason_code == reason
+    assert failed.value.interval == name and failed.value.metric == metric
+    assert failed.value.retry_at == retry
+    assert health == [failed.value]
+    assert ledger.request_capacity('w', now=NOW)['used'] == ledger.status('w')['held'] == 0
+    transport.fetch.assert_not_awaited()
+
+
+@run_async
+async def test_protected_checkpoint_capacity_cannot_be_spent_by_optional_work(tmp_path):
+    collector, ledger, usage, transport = setup(tmp_path, None)
+    usage.return_value['intervals'] = {'per-minute': interval(requests=10, used_requests=7)}
+    collector.protect_capacity = lambda: (0, 3)
+    with pytest.raises(AccountAdmissionDelayed) as failed:
+        await collector.fetch(PARAMS, 'private', now=NOW)
+    assert failed.value.reason_code == 'sgo_protected_checkpoint_headroom'
+    assert (failed.value.interval, failed.value.metric, failed.value.retry_at) == ('per-minute', 'requests', None)
+    assert ledger.request_capacity('w', now=NOW)['used'] == 0
+    transport.fetch.assert_not_awaited()
+
+
+@run_async
+async def test_optional_request_preserves_account_capacity_beyond_provider_counter(tmp_path):
+    collector, ledger, usage, transport = setup(tmp_path, None)
+    usage.return_value['intervals'] = {'per-month': interval(objects=100, used_objects=10)}
+    collector.protect_capacity = lambda: (76, 0)
+    collector.pace_known_window = False
+    # The provider shows 90 left, but this five-object page plus 76 protected
+    # objects would cross the ledger's own 10-object account reserve.
+    with pytest.raises(AccountAdmissionDelayed) as failed:
+        await collector.fetch(PARAMS, 'private', now=NOW)
+    assert failed.value.reason_code == 'sgo_protected_checkpoint_headroom'
+    assert ledger.request_capacity('w', now=NOW)['used'] == ledger.status('w')['held'] == 0
+    transport.fetch.assert_not_awaited()
+
+
+@run_async
+async def test_managed_guard_applies_fresh_provider_limit_and_request_rate_changes(tmp_path):
+    collector, _, usage, transport = setup(tmp_path, PageResponse(
+        200, b'{"success":true,"data":[]}', NOW.isoformat(), None))
+    ledger = ObjectLedger(tmp_path / 'managed.sqlite')
+    collector.ledger = ledger
+    original = dict(usage.return_value, at=NOW-timedelta(seconds=1), reset_at=None)
+    window = ledger.select_account_window(original, initialize=True, now=NOW)
+    collector.window_id = window
+    usage.return_value.update(limit=200, requests_per_minute=8, reset_at=None)
+    await collector.fetch(PARAMS, 'private', now=NOW)
+    state = ledger.status(window)
+    assert state['managed'] and (state['limit'], state['requests_per_minute'], state['charged']) == (200, 8, 1)
+    transport.fetch.assert_awaited_once()
+
+
+@run_async
+async def test_live_checkpoint_can_use_verified_known_window_headroom_without_local_pacing(tmp_path):
+    collector, _, usage, transport = setup(tmp_path, PageResponse(
+        200, b'{"success":true,"data":[]}', NOW.isoformat(), None))
+    ledger = ObjectLedger(tmp_path / 'protected-window.sqlite')
+    ledger.create_window('w', limit=100, initial_used=10, reserve=10,
+                         reset_at=NOW+timedelta(days=30), requests_per_minute=10)
+    collector.ledger = ledger
+    usage.return_value['reset_at'] = NOW+timedelta(days=30)
+    collector.pace_known_window = False
+    await collector.fetch(PARAMS, 'private', now=NOW)
+    transport.fetch.assert_awaited_once()
+    assert ledger.status('w')['charged'] == 1

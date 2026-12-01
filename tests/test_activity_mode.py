@@ -557,7 +557,7 @@ def test_monitor_keeps_safe_capacity_refusal_in_the_run_record(
     asyncio.run(scenario())
 
 
-def test_dashboard_reference_refresh_keeps_due_monitor_and_protected_headroom(monkeypatch):
+def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_checkpoint(monkeypatch):
     from contextlib import nullcontext
     from app.collection import native_reference_refresh as refresh
     from app.collection.sportsgameodds_worker import SportsGameOddsWorker
@@ -600,22 +600,23 @@ def test_dashboard_reference_refresh_keeps_due_monitor_and_protected_headroom(mo
             worker, connector=nullcontext))
         worker.event_in_scope = lambda event, at: event["phase"] == "pregame"
         await owner.tick()
-        assert not requests
-        assert len(worker.calls) == 1 and store.updates[-1][1]["state"] == "complete"
+        assert [request["eventIDs"] for request in requests] == ["near"]
+        assert not worker.calls and owner.monitor is not None
         controls["available"] = 3
         worker.at += timedelta(seconds=16)
         worker.experiment_late_windows = [(worker.at, worker.at + timedelta(seconds=1))]
         await owner.tick()
-        assert not requests
+        assert len(requests) == 1
         worker.at += timedelta(seconds=16)
         await owner.tick()
-        request, = requests
+        request, second = requests
         assert request["eventIDs"] == "near" and request["includeAltLines"] is True
         assert request["limit"] == 1 and request["bookmakerID"].split(",") == list(REQUEST_BOOKS)
+        assert second["eventIDs"] == "cold"
         assert len(store.runs) == 1 and worker.collection_run is None
         worker.at += timedelta(seconds=1)
         await owner.tick()
-        assert len(requests) == 1
+        assert len(requests) == 2
 
     asyncio.run(scenario())
 

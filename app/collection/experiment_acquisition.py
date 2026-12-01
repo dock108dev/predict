@@ -42,6 +42,18 @@ def late_protection_active(worker):
     return late_protection_until(worker) is not None
 
 
+def checkpoint_pressure(db, at):
+    from app.research import experiment
+
+    through = at + timedelta(minutes=15)
+    result = experiment.late_schedule_pressure(db, at=at, through=through)
+    # Count pending late games even if their early prerequisites are unfinished.
+    result['objects'] = experiment.reserved_late_objects(db, at=at, through=through)
+    result['requests'] = experiment.reserved_late_objects(
+        db, at=at, through=at + timedelta(seconds=REQUEST_RESERVATION_SECONDS))
+    return result
+
+
 class CheckpointUnavailable(RuntimeError):
     def __init__(self, reason, *, details=None, dispatched=False):
         super().__init__(reason)
@@ -292,10 +304,12 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
     async def reserved_check(params):
         return await check(params, own_reserved=True)
 
+    late = task['checkpoint'] == 'late'
     collector = GuardedPageCollector(worker.ledger, worker.window_id, TimedTransport(),
         controls=worker.controls, account_usage=usage,
-        eligible=check, eligible_after_reservation=reserved_check, receipt_retainer=retain)
-    late = task['checkpoint'] == 'late'
+        eligible=check, eligible_after_reservation=reserved_check, receipt_retainer=retain,
+        protect_capacity=None if late else getattr(worker, 'checkpoint_capacity', None),
+        account_health=getattr(worker, 'record_account_admission', None), pace_known_window=not late)
     if late and not request_locked:
         worker.experiment_late_waiting = True
     try:
@@ -441,15 +455,8 @@ class ExperimentAcquisition:
             return dict(discovered=discovered, status=experiment.status(db))
 
     def _pressure(self, at):
-        from app.research import experiment
         with self.connector() as db:
-            result = experiment.late_schedule_pressure(db, at=at, through=at + timedelta(minutes=15))
-            # Keep quota reservations for all scheduled tasks, including games
-            # whose prerequisite early turn still needs to run.
-            result['objects'] = experiment.reserved_late_objects(db, at=at, through=at + timedelta(minutes=15))
-            result['requests'] = experiment.reserved_late_objects(
-                db, at=at, through=at + timedelta(seconds=REQUEST_RESERVATION_SECONDS))
-            return result
+            return checkpoint_pressure(db, at)
 
     def _claim(self, at, *, protected=False):
         from app.research import experiment
@@ -606,7 +613,7 @@ class ExperimentAcquisition:
                                  last_completed_at=worker.now().isoformat())
 
     async def _capture_batch(self, worker, tasks):
-        from .sportsgameodds_collector import DailyObjectPacing
+        from .sportsgameodds_collector import AccountAdmissionDelayed, DailyObjectPacing
 
         members = []
         started_at = worker.now().isoformat()
@@ -638,8 +645,11 @@ class ExperimentAcquisition:
                 # Smaller groups can fit the same storage or object allowance.
                 # Reuse the original claims and manifests and recheck their deadlines.
                 cause = exc.__cause__
+                object_limit = (isinstance(cause, AccountAdmissionDelayed)
+                                and cause.reason_code == 'sgo_provider_interval_limit'
+                                and cause.metric == 'objects')
                 if (len(members) > 1 and isinstance(exc, CheckpointUnavailable) and not exc.dispatched and
-                        (isinstance(exc, CheckpointStorageUnavailable) or isinstance(cause, DailyObjectPacing) or
+                        (isinstance(exc, CheckpointStorageUnavailable) or isinstance(cause, DailyObjectPacing) or object_limit or
                          str(cause) in ('insufficient object allowance', 'operational_object_budget'))):
                     half = len(members) // 2
                     await self._capture_batch(worker, members[:half])

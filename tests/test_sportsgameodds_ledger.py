@@ -238,6 +238,136 @@ def test_daily_exposure_survives_pacing_boundary(tmp_path):
     assert book.rolling_objects('account:new', since=NOW-timedelta(hours=1)) == 2
 
 
+def usage(at, *, used=0, limit=100, rate=50, reset=None):
+    return dict(at=at, used=used, limit=limit, requests_per_minute=rate, reset_at=reset)
+
+
+def test_unreported_reset_uses_legacy_high_water_without_resetting_exposure(tmp_path):
+    book = ObjectLedger(tmp_path / 'november.sqlite')
+    midnight = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    old = 'account:' + midnight.isoformat()
+    book.create_window(old, limit=100_000, initial_used=63_159, reserve=10_000,
+                       reset_at=midnight, requests_per_minute=50)
+    book.reserve(old, 'interrupted', objects=148, now=midnight - timedelta(hours=1))
+    book.interrupt('interrupted', evidence='unresolved earlier charge')
+    last = midnight - timedelta(seconds=11)
+    book.reserve(old, 'paid', objects=2, now=last)
+    book.resolve('paid', charged=2, evidence='two events returned', now=last)
+    book.note_rate_limit(old, retry_after=midnight+timedelta(seconds=30), now=last)
+    balance = usage(midnight, used=63_161, limit=100_000)
+    with pytest.raises(RuntimeError, match='usage evidence'):
+        book.select_account_window(balance, now=midnight)
+    with pytest.raises(RuntimeError, match='usage evidence'):
+        book.select_account_window(dict(balance, used=63_160), now=midnight, initialize=True)
+    active = book.select_account_window(balance, now=midnight, initialize=True)
+    assert active == 'account:unreported'
+    assert book.status(active)['available'] == 26_691
+    assert book.status(active)['reset_at'] is None
+    assert book.status(active)['interrupted'] == 148
+    assert book.request_capacity(active, now=midnight)['used'] == 1
+    assert book.rolling_objects(active, since=last-timedelta(seconds=1)) == 2
+    assert book.status(old)['charged'] == 2
+    with pytest.raises(RuntimeError, match='paused or rate limited'):
+        book.reserve(active, 'premature', objects=1, now=midnight+timedelta(seconds=29), usage=balance)
+    book = ObjectLedger(book.path)
+    later = midnight + timedelta(minutes=20)
+    balance = dict(balance, at=later)
+    assert book.select_account_window(balance, now=later, initialize=True) == active
+    book.reserve(active, 'next', objects=1, now=later, usage=balance)
+
+
+def test_management_checks_observation_order_and_updates_provider_limits(tmp_path):
+    book = ObjectLedger(tmp_path / 'limits.sqlite')
+    initial = usage(NOW, used=80, rate=50)
+    window = book.select_account_window(initial, now=NOW, initialize=True)
+    moment = NOW + timedelta(seconds=2)
+    lowered = usage(moment, used=82, limit=95, rate=2)
+    assert book.select_account_window(lowered, now=moment) == window
+    assert book.status(window)['available'] == 4
+    assert book.request_capacity(window, now=moment)['limit'] == 2
+    for contradictory in (initial, dict(lowered, limit=96), dict(lowered, used=81), dict(lowered, requests_per_minute=3)):
+        with pytest.raises(RuntimeError, match='usage evidence'):
+            book.select_account_window(contradictory, now=moment)
+    with pytest.raises(RuntimeError, match='usage evidence'):
+        book.reserve(window, 'obsolete', objects=1, now=moment, usage=initial)
+    assert book.request_capacity(window, now=moment)['used'] == 0
+    with pytest.raises(RuntimeError, match='insufficient'):
+        book.reserve(window, 'over-limit', objects=5, now=moment, usage=lowered)
+    for invalid in (dict(lowered, at=moment+timedelta(seconds=1)),
+                    dict(lowered, at=moment-timedelta(seconds=61)), dict(lowered, reset_at=moment)):
+        with pytest.raises(RuntimeError, match='usage evidence'):
+            book.select_account_window(invalid, now=moment, initialize=True)
+
+
+def test_provider_rate_downgrade_preserves_request_history_and_waits_for_enough_slots(tmp_path):
+    book = ObjectLedger(tmp_path / 'rate-downgrade.sqlite')
+    window = book.select_account_window(usage(NOW, rate=3), now=NOW, initialize=True)
+    for offset in range(3):
+        at = NOW + timedelta(seconds=offset)
+        observed = usage(at, used=offset, rate=3)
+        book.select_account_window(observed, now=at)
+        book.reserve(window, str(offset), objects=1, now=at, usage=observed)
+        book.resolve(str(offset), charged=1, evidence='one object', now=at)
+    at = NOW + timedelta(seconds=3)
+    observed = usage(at, used=3, rate=1)
+    book.select_account_window(observed, now=at)
+    assert book.request_capacity(window, now=at) == dict(limit=1, used=3, available=0,
+                                                         next_at=NOW+timedelta(seconds=62))
+    with pytest.raises(RuntimeError, match='request rate limit'):
+        book.reserve(window, 'request-four', objects=1, now=at, usage=observed)
+
+
+def test_only_expired_reported_epoch_can_adopt_a_lower_balance(tmp_path):
+    book = ObjectLedger(tmp_path / 'epochs.sqlite')
+    first = book.select_account_window(usage(NOW, used=80), now=NOW, initialize=True)
+    reset = NOW + timedelta(minutes=1)
+    moment = NOW + timedelta(seconds=5)
+    with pytest.raises(RuntimeError, match='usage evidence'):
+        book.select_account_window(usage(moment, used=2, reset=reset), now=moment, initialize=True)
+    reported = book.select_account_window(usage(moment, used=80, reset=reset), now=moment, initialize=True)
+    assert reported != first
+    with pytest.raises(RuntimeError, match='usage evidence'):
+        book.reserve(first, 'inactive', objects=1, now=moment)
+    moment += timedelta(seconds=1)
+    with pytest.raises(RuntimeError, match='usage evidence'):
+        book.select_account_window(usage(moment, used=80), now=moment, initialize=True)
+    with pytest.raises(RuntimeError, match='usage evidence'):
+        book.select_account_window(usage(moment, used=80, reset=reset+timedelta(days=1)), now=moment, initialize=True)
+    book.reserve(reported, 'pending', objects=1, now=moment)
+    later = reset + timedelta(seconds=1)
+    new = usage(later, used=3, reset=reset + timedelta(days=30))
+    with pytest.raises(RuntimeError, match='usage evidence'):
+        book.select_account_window(new, now=later)
+    with pytest.raises(RuntimeError, match='unresolved'):
+        book.select_account_window(new, now=later, initialize=True)
+    book.interrupt('pending', evidence='prior request needs reconciliation')
+    book.note_rate_limit(reported, retry_after=later+timedelta(seconds=10), now=moment)
+    next_window = book.select_account_window(new, now=later, initialize=True)
+    assert next_window not in (first, reported)
+    assert book.status(next_window)['initial_used'] == 3
+    assert book.status(next_window)['interrupted'] == 1
+    with pytest.raises(RuntimeError, match='paused or rate limited'):
+        book.reserve(next_window, 'early', objects=1, now=later, usage=new)
+
+
+def test_protected_account_objects_and_rate_slots_are_reserved_atomically(tmp_path):
+    book = ObjectLedger(tmp_path / 'headroom.sqlite')
+    observed = usage(NOW, used=88, rate=2)
+    active = book.select_account_window(observed, now=NOW, initialize=True)
+    with pytest.raises(RuntimeError, match='experiment_checkpoint_object_headroom'):
+        book.reserve(active, 'background', objects=1, now=NOW, usage=observed, protected_objects=2)
+    assert book.request_capacity(active, now=NOW)['used'] == 0
+    book.reserve(active, 'background', objects=1, now=NOW, usage=observed, protected_objects=1, protected_requests=1)
+    book.resolve('background', charged=1, evidence='one actual object', now=NOW)
+    then = NOW + timedelta(seconds=1)
+    next_usage = usage(then, used=89, rate=2)
+    book.select_account_window(next_usage, now=then)
+    with pytest.raises(RuntimeError, match='experiment_checkpoint_rate_headroom'):
+        book.reserve(active, 'extra-background', objects=1, now=then, usage=next_usage, protected_requests=1)
+    assert book.request_capacity(active, now=then)['used'] == 1
+    book.reserve(active, 'checkpoint', objects=1, now=then, usage=next_usage)
+
+
 def test_discovery_schedule_survives_restart_without_clock_regression(tmp_path):
     path = tmp_path / 'ledger.sqlite'
     ledger = ObjectLedger(path)

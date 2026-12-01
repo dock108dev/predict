@@ -3,7 +3,6 @@
 import asyncio
 from copy import deepcopy
 from datetime import timedelta
-from functools import partial
 from hashlib import sha256
 import json
 import sqlite3
@@ -301,7 +300,7 @@ def test_wrong_league_page_is_billed_without_advancing_discovery(tmp_path):
         transport = SimpleNamespace(fetch=AsyncMock())
         usage = dict(tier='fixture', limit=1000, used=10, requests_per_minute=10,
                      reset_at=NOW + timedelta(days=10), at=NOW)
-        worker = SportsGameOddsWorker(service, transport=transport, now=lambda: NOW,
+        worker = SportsGameOddsWorker(service, transport=transport, now=lambda: usage['at'],
                                       key_loader=lambda: 'fixture', usage_reader=AsyncMock(return_value=usage),
                                       ledger_path=tmp_path / 'ledger.sqlite')
         worker._publish = AsyncMock()
@@ -309,7 +308,12 @@ def test_wrong_league_page_is_billed_without_advancing_discovery(tmp_path):
         worker.refresh = AsyncMock()
         worker.max_pages = 1
         await worker.initialize()
-        worker.collector.fetch = partial(worker.collector.fetch, now=NOW)
+        fetch_page = worker.collector.fetch
+
+        async def fetch_at_observation(*args, **kwargs):
+            return await fetch_page(*args, now=usage['at'], **kwargs)
+
+        worker.collector.fetch = fetch_at_observation
 
         wrong = response()['data'][0]
         first = dict(wrong, eventID='nfl-event', leagueID='NFL')
@@ -326,11 +330,12 @@ def test_wrong_league_page_is_billed_without_advancing_discovery(tmp_path):
         async def fetch(*_):
             observed, charge = next(responses)
             usage['used'] += charge
+            usage['at'] += timedelta(microseconds=1)
             return observed
 
         transport.fetch.side_effect = fetch
         await worker.cycle()
-        prior = worker.ledger.load_discovery_progress(now=NOW)['NFL']
+        prior = worker.ledger.load_discovery_progress(now=worker.now())['NFL']
         assert prior['next_cursor'] == 'nfl-next'
         worker._publish.reset_mock()
 
@@ -339,8 +344,8 @@ def test_wrong_league_page_is_billed_without_advancing_discovery(tmp_path):
         assert transport.fetch.await_args.args[0]['cursor'] == 'nfl-next'
         worker._publish.assert_not_awaited()
         assert set(worker.events) == {'nfl-event'}
-        assert worker.ledger.load_discovery_progress(now=NOW)['NFL'] == prior
-        assert 'NFL' not in worker.ledger.discovery_schedule(now=NOW)
+        assert worker.ledger.load_discovery_progress(now=worker.now())['NFL'] == prior
+        assert 'NFL' not in worker.ledger.discovery_schedule(now=worker.now())
         assert worker.metrics['discovery_complete']['NFL'] is False
         assert await worker.wait_for_dispatch(rejected.value, retry_at=NOW + timedelta(minutes=15))
         assert worker.state.await_args.args[:2] == ('budget_delayed', 'sgo_discovery_league_mismatch')
@@ -354,6 +359,6 @@ def test_wrong_league_page_is_billed_without_advancing_discovery(tmp_path):
         await worker.cycle()
         assert transport.fetch.await_args.args[0]['cursor'] == 'nfl-next'
         assert worker.metrics['discovery_complete']['NFL'] is True
-        assert 'NFL' in worker.ledger.discovery_schedule(now=NOW)
+        assert 'NFL' in worker.ledger.discovery_schedule(now=worker.now())
 
     asyncio.run(scenario())

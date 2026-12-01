@@ -23,6 +23,51 @@ class Assets(unittest.IsolatedAsyncioTestCase):
         provider.database_mode = True
         return create_app(owner=owner(), sessions={}, current_provider=provider)
 
+    async def test_compact_collection_retains_reference_block_and_receipt_without_promising_a_pull(self):
+        provider = InjectedTestProvider()
+        provider.database_mode = True
+        observed, receipt = '2026-11-30T20:30:00+00:00', '2026-11-30T20:10:00+00:00'
+        reset = '2026-12-01T00:00:00+00:00'
+        admission = dict(state='blocked', reason_code='sgo_provider_interval_limit',
+                         interval='per-hour', metric='objects', at=observed)
+        raw = dict(dispatch_enabled=True, config=dict(aggregate_provider='sportsgameodds'),
+                   data_runtime=dict(healthy=True), sources=[
+                       dict(provider='sportsgameodds', last_valid_receipt_at=receipt,
+                            metrics=dict(account_admission=admission, next_refresh_at=reset,
+                                         provider_usage=dict(reset_at=reset, intervals={
+                                             'per-hour': dict(used_objects=1000, max_objects=1000),
+                                         }))),
+                       dict(provider='kalshi', last_valid_receipt_at=observed),
+                   ])
+        provider.status = lambda: raw
+        app = create_app(owner=owner(), sessions={}, current_provider=provider)
+        with patch('app.dashboard.workspace_collection.connect') as connect:
+            async with TestClient(TestServer(app)) as client:
+                response = await client.get('/api/workspace/collection')
+                self.assertEqual(response.status, 200)
+                status = await response.json()
+                scope = status['sportsbook_reference']
+                self.assertEqual(status['state'], 'Collecting')
+                self.assertIsNone(status['next_pull_at'])
+                self.assertEqual(status['provider_requests'], 0)
+                self.assertEqual(scope, dict(source='sportsgameodds', scope='sportsbook_reference',
+                    state='blocked', reason_code='sgo_provider_interval_limit', observed_at=observed,
+                    interval='per-hour', metric='objects', interval_used=1000, interval_limit=1000,
+                    provider_reset_at=reset, last_valid_receipt_at=receipt, retry_at=None))
+
+                retry = '2026-11-30T21:00:00+00:00'
+                admission['retry_at'] = retry
+                status = await (await client.get('/api/workspace/collection')).json()
+                self.assertEqual(status['sportsbook_reference']['retry_at'], retry)
+                self.assertIsNone(status['next_pull_at'])
+
+                raw['data_runtime']['paused_sources'] = ['sportsgameodds']
+                status = await (await client.get('/api/workspace/collection')).json()
+                self.assertEqual(status['sportsbook_reference']['state'], 'paused')
+                self.assertEqual(status['sportsbook_reference']['last_valid_receipt_at'], receipt)
+                self.assertIsNone(status['sportsbook_reference']['retry_at'])
+            connect.assert_not_called()
+
     async def test_home_and_legacy_links_preserve_saved_selections(self):
         async with TestClient(TestServer(self.app())) as client:
             for path, expected, values in (

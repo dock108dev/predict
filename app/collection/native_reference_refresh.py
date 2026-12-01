@@ -8,7 +8,7 @@ from .activity_collector import ActivityBudgetDelayed, admit_dispatch, bounded_f
 from .bulk_checkpoint import owned_thread
 from .current_policy import PregameWindowClosed
 from .experiment_acquisition import late_protection_until
-from .sportsgameodds_collector import DailyObjectPacing
+from .sportsgameodds_collector import AccountAdmissionDelayed
 
 REQUEST_SPACING = timedelta(seconds=15)
 # Leave one third of the source-age window for provider quote lag, queueing,
@@ -79,7 +79,7 @@ class NativeReferenceRefresh:
         return min(ranked)[-1] if ranked else None
 
     async def __call__(self, status):
-        """Use one ordinary request turn while preserving the next monitor page."""
+        """Refresh one exact fixture before lower-priority discovery."""
         worker = self.worker
         at = worker.now()
         controls = worker.controls()
@@ -101,9 +101,7 @@ class NativeReferenceRefresh:
             )
             if eid is None:
                 return False
-            admit_dispatch(
-                worker, status, 1, extra_objects=worker.page_limit, extra_requests=1
-            )
+            admit_dispatch(worker, status, 1)
         except ActivityBudgetDelayed as exc:
             self.next_scan = max(self.next_scan, exc.retry_at)
             worker.metrics["dashboard_reference_refresh"] = dict(
@@ -120,9 +118,9 @@ class NativeReferenceRefresh:
         params = worker.params(event_ids=[eid], include_alternates=True)
         try:
             page = await worker._fetch(params)
-        except (ActivityBudgetDelayed, DailyObjectPacing) as exc:
+        except (ActivityBudgetDelayed, AccountAdmissionDelayed) as exc:
             self.attempted.pop(eid, None)
-            self.next_scan = max(self.next_scan, exc.retry_at)
+            self.next_scan = max(self.next_scan, exc.retry_at or at + timedelta(minutes=1))
             worker.metrics["dashboard_reference_refresh"] = dict(
                 state="deferred", reason=str(exc)
             )

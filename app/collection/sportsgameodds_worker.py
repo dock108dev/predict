@@ -1,6 +1,6 @@
 """Runtime owner for bounded SGO discovery and current-row ingestion.
 
-Paid dispatch requires explicit fresh provider account limits and reset. This
+Paid dispatch requires fresh provider account limits and durable admission. This
 worker does not infer absent events from pagination and never withdraws rows
 from an incomplete, moving, or successful-but-not-snapshot traversal.
 """
@@ -17,7 +17,8 @@ from .current_ingress import call, operation
 from .current_policy import ROOT, PregameWindowClosed, aggregate_scope, live_enabled
 from .sportsgameodds_adapter import PROPHETX_BOOKMAKER_ID, Traversal, clock_sample
 from .sportsgameodds_collector import (
-    DailyObjectPacing, DiscoveryScopeMismatch, GuardedPageCollector, InvalidProviderPage, RejectedCursor,
+    AccountAdmissionDelayed, DailyObjectPacing, DiscoveryScopeMismatch, GuardedPageCollector,
+    InvalidProviderPage, RejectedCursor,
 )
 from .sportsgameodds_current_rows import current_rows
 from .sportsgameodds_ledger import ObjectLedger
@@ -78,15 +79,6 @@ def credential():
 
 def clock():
     return datetime.now(timezone.utc)
-
-
-def pacing_reset(observed, now):
-    """Use provider evidence when present; otherwise use the owner's pacing assumption."""
-    if observed.get('reset_at') is not None:
-        return observed['reset_at'], 'provider_reported'
-    now = now.astimezone(timezone.utc)
-    year, month = (now.year + 1, 1) if now.month == 12 else (now.year, now.month + 1)
-    return datetime(year, month, 1, tzinfo=timezone.utc), 'assumed_calendar_month'
 
 
 def retained_schedule(scope, now, limit, *, include_live=False):
@@ -153,6 +145,8 @@ class SportsGameOddsWorker:
         self.storage_interval_requested = False
         self.ledger = None
         self.window_id = None
+        self.account_reset_at = None
+        self.account_rebind = False
         self.study_path = Path(study_path or ROOT / '.local/predict-odds/diagnostics/sgo-refresh-study.sqlite3')
         self.collector = None
         self.events = {}
@@ -219,12 +213,14 @@ class SportsGameOddsWorker:
     async def dispatch_in_scope(self, params):
         from psycopg.errors import LockNotAvailable, QueryCanceled
 
-        from .activity_collector import ActivityBudgetDelayed
+        from .activity_collector import ActivityBudgetDelayed, budget_admit
         from .bulk_checkpoint import owned_thread
         from .experiment_acquisition import late_protection_until
 
         if not await self.request_in_scope_async(params):
             return False
+        # The current request's hold is already part of rolling exposure.
+        budget_admit(self.ledger, self.window_id, self.experiment_reserved_objects, self.now())
         try:
             renewed = await owned_thread(self._renew_pull, self.collector.pull_id)
         except (LockNotAvailable, QueryCanceled) as exc:
@@ -266,35 +262,68 @@ class SportsGameOddsWorker:
         self.ledger_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.ledger = ObjectLedger(self.ledger_path)
         self.account_id = self.ledger.account_identity()
-        observed = await self.usage()
-        self._usage_status(observed)
-        self.request_limit = observed['requests_per_minute']
-        reset, reset_basis = pacing_reset(observed, self.now())
-        if reset <= self.now():
-            raise RuntimeError('account reset evidence expired')
-        # A credential change cannot create a new accounting partition.
-        self.window_id = self.account_id + ':' + reset.isoformat()
-        try:
-            self.ledger.status(self.window_id)
-        except KeyError:
-            self.ledger.create_window(self.window_id, limit=observed['limit'], initial_used=observed['used'],
-                reserve=max(1, observed['limit']//10), reset_at=reset,
-                requests_per_minute=observed['requests_per_minute'])
-        async def pacing_usage():
-            current = await self.usage()
-            self._usage_status(current)
-            current_reset, basis = pacing_reset(current, self.now())
-            if basis != reset_basis:
-                raise RuntimeError('current account usage evidence unavailable or changed')
-            return dict(current, reset_at=current_reset)
+        observed, self.window_id = await self.observe_account()
+        self.account_reset_at = observed['reset_at']
+        self.account_rebind = False
         self.collector = GuardedPageCollector(self.ledger, self.window_id, self.transport,
-                                              controls=self.controls, account_usage=pacing_usage,
+                                              controls=self.controls, account_usage=self.dispatch_usage,
                                               eligible=self.request_in_scope_async,
                                               eligible_after_reservation=self.dispatch_in_scope,
-                                              receipt_retainer=self.retain_original)
-        self.metrics.update(state='waiting', account_tier=observed.get('tier'), reset_basis=reset_basis)
+                                              receipt_retainer=self.retain_original,
+                                              protect_capacity=self.checkpoint_capacity,
+                                              account_health=self.record_account_admission)
+        self.metrics.update(state='waiting', account_tier=observed.get('tier'),
+                            reset_basis='provider_reported' if observed['reset_at'] else 'unreported')
         self._account_status()
         await self.update_study()
+
+    async def observe_account(self):
+        try:
+            observed = await self.usage()
+            self._usage_status(observed)
+            window = self.ledger.select_account_window(observed, initialize=True, now=self.now())
+        except (RuntimeError, ValueError) as exc:
+            delayed = AccountAdmissionDelayed('sgo_account_usage_unreconciled')
+            self.record_account_admission(delayed)
+            raise delayed from exc
+        self.request_limit = observed['requests_per_minute']
+        return observed, window
+
+    async def dispatch_usage(self):
+        observed = await self.usage()
+        self._usage_status(observed)
+        if observed['reset_at'] != self.account_reset_at:
+            self.account_rebind = True
+            raise AccountAdmissionDelayed('sgo_account_usage_unreconciled')
+        self.request_limit = observed['requests_per_minute']
+        return observed
+
+    async def refresh_account_if_due(self):
+        if self.ledger is None or self.window_id is None:
+            return
+        reset = self.account_reset_at
+        if self.account_rebind or (reset is not None and self.now() >= reset):
+            async with self.request_lock:
+                await self.initialize()
+
+    def checkpoint_capacity(self):
+        return self.experiment_reserved_objects, self.experiment_reserved_requests
+
+    def record_account_admission(self, error):
+        if getattr(error, 'reason_code', None) == 'sgo_protected_checkpoint_headroom':
+            # An optional request yielding capacity is normal priority behavior.
+            return
+        metrics = dict(state='blocked' if error else 'ready', at=self.now().isoformat())
+        if error:
+            metrics['reason_code'] = getattr(error, 'reason_code', 'sgo_daily_pacing')
+            retry = getattr(error, 'retry_at', None)
+            if retry is not None:
+                metrics['retry_at'] = retry.isoformat()
+            for field in ('interval', 'metric'):
+                value = getattr(error, field, None)
+                if value is not None:
+                    metrics[field] = value
+        self.metrics['account_admission'] = metrics
 
     async def update_study(self, page=None, admitted_at=None):
         from .bulk_checkpoint import owned_thread
@@ -309,12 +338,16 @@ class SportsGameOddsWorker:
             self.metrics['late_pregame_study'] = dict(state='measurement_unavailable')
 
     def _usage_status(self, observed):
-        # Nonsecret, point-in-time provider facts; a calendar boundary remains
-        # separately labeled as an assumption rather than a provider reset.
+        # Only publish normalized, nonsecret, point-in-time account facts.
         self.metrics['provider_usage'] = {
             key: value.isoformat() if isinstance(value, datetime) else value
             for key, value in observed.items() if key in ('tier', 'limit', 'used', 'requests_per_minute', 'reset_at', 'at')
         }
+        if 'intervals' in observed:
+            self.metrics['provider_usage']['intervals'] = {
+                name: {k: v.isoformat() if isinstance(v, datetime) else v for k, v in interval.items()}
+                for name, interval in observed['intervals'].items()
+            }
 
     def _account_status(self):
         if self.ledger is None or self.window_id is None:
@@ -444,7 +477,7 @@ class SportsGameOddsWorker:
         from psycopg import OperationalError
         from psycopg.errors import LockNotAvailable, QueryCanceled
 
-        from .activity_collector import ActivityBudgetDelayed
+        from .activity_collector import ActivityBudgetDelayed, budget_admit
 
         if not await self.request_in_scope_async(params):
             raise PregameWindowClosed()
@@ -453,6 +486,7 @@ class SportsGameOddsWorker:
         from .bulk_checkpoint import owned_thread
         pull_id = None
         try:
+            budget_admit(self.ledger, self.window_id, params['limit'] + self.experiment_reserved_objects, self.now())
             try:
                 pull_id = await owned_thread(self._begin_pull, params)
             except (LockNotAvailable, QueryCanceled) as exc:
@@ -710,6 +744,7 @@ class SportsGameOddsWorker:
                 tally['max_schedule_delay_seconds'] = max(tally['max_schedule_delay_seconds'], delay)
 
     async def cycle(self):
+        from .activity_mode import OBJECTS_PER_DAY
         from .bulk_checkpoint import owned_thread
 
         now = self.now()
@@ -727,7 +762,11 @@ class SportsGameOddsWorker:
                 self._account_status()
             account = self.ledger.status(self.window_id)
             rolling = self.ledger.rolling_objects(self.window_id, since=now-timedelta(days=1))
-            allowance = daily_allowance(available=account['available'] + rolling, now=now, reset_at=account['reset_at'])
+            reset = account['reset_at']
+            allowance = account['available'] + rolling
+            if reset is not None:
+                allowance = daily_allowance(available=allowance, now=now, reset_at=reset)
+            allowance = min(allowance, OBJECTS_PER_DAY)
             by_league = Counter(event['league'] for event in self.events.values())
             prior_cost = self.ledger.discovery_cost(now=now)
             walk_objects = sum(max(1, by_league[league], prior_cost.get(league, 0)) for league in leagues)
@@ -739,6 +778,7 @@ class SportsGameOddsWorker:
             combined = projected + discovery_per_day
             target = scheduling.PREGAME_TARGET
             self.metrics['schedule_budget'] = dict(daily_allowance=allowance,
+                allowance_basis='provider_period_projection' if reset else 'operating_cap_and_reported_balance',
                 projected_refresh_objects=projected, refresh_fraction=REFRESH_TARGET,
                 discovery_hours=discovery_cadence.total_seconds()/3600,
                 discovery_walk_objects=walk_objects, last_completed_walk_objects=prior_cost,
@@ -930,9 +970,7 @@ class SportsGameOddsWorker:
                 if scanning:
                     next_scan = now + SCAN_INTERVAL
                 try:
-                    if self.ledger is not None and self.now() >= self.ledger.status(self.window_id)['reset_at']:
-                        # Start each pacing window from fresh provider usage.
-                        await self.initialize()
+                    await self.refresh_account_if_due()
                     if scanning:
                         policy = await self.cycle()
                     else:
@@ -993,7 +1031,11 @@ class SportsGameOddsWorker:
     async def wait_for_dispatch(self, exc, *, retry_at):
         # Retry read-only balance checks. Paid dispatch still requires a fresh
         # agreeing balance, with every unresolved reservation left in place.
-        if str(exc) == 'request rate limit':
+        if isinstance(exc, AccountAdmissionDelayed):
+            self.phase, code = 'waiting_for_usage', exc.reason_code
+            retry_at = exc.retry_at or retry_at
+            reason = 'SportsGameOdds account limits or usage evidence are delaying requests.'
+        elif str(exc) == 'request rate limit':
             self.phase, code = 'waiting_for_rate', 'sgo_request_rate'
             reason = 'SportsGameOdds is waiting for its request limit to reset.'
         elif isinstance(exc, DiscoveryScopeMismatch):

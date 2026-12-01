@@ -26,10 +26,20 @@ rate slot and object allowance before dispatch. Existing request history and
 unresolved exposure are preserved.
 [Provider usage FAQ](https://sportsgameodds.com/docs/faq)
 
-The worker uses a first-of-month UTC pacing boundary when the provider reports
-no reset. Treat this as a scheduling assumption. It does not establish actual
-replenishment or resolve prior exposure. A due date shown during rolling
-pacing is an estimate and the worker checks the budget again before dispatch.
+The collector uses the finite request and object limits and current counts from
+the account response for every reported interval. A missing reset time stays
+unreported. The ledger carries the same exposure across calendar dates, and
+an unexplained lower count requires reconciliation before dispatch. A reported
+interval end can guide local pacing, while a new period requires fresh account
+evidence. The provider's published quota period starts at first use.
+[Provider quota FAQ](https://sportsgameodds.com/docs/faq)
+
+Local controls include a 10% account reserve and rolling operating ceilings
+of 300 objects per 15 minutes and 16,800 per day. Pending T−10 work reserves
+headroom ahead of other requests. Exact near-start Dashboard refreshes run
+ahead of discovery when due. The Dashboard and Experiments show the latest
+sportsbook receipt and any account constraint separately from native venue
+availability. A retry clock is shown when the applicable guard supplies one.
 
 ## Discovery and refresh
 

@@ -6,9 +6,64 @@ from aiohttp import web
 
 from app.collection.activity_mode import read_status
 from app.owned_work import joined_thread
+from app.storage.native_trading import REFERENCE_AGE
 from app.storage.store import connect, stamp
 
 from .local_security import PublicRequestError, read_json
+
+
+def _iso(value):
+    try:
+        return stamp(value).isoformat() if value else None
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _sportsbook_reference(current, runtime, sources, active, paused):
+    source = next((row for row in sources if row.get('provider') == 'sportsgameodds'), None)
+    if source is None and current.get('config', {}).get('aggregate_provider') != 'sportsgameodds':
+        return None
+    source = source or {}
+    metrics = source.get('metrics') or {}
+    admission = metrics.get('account_admission') or {}
+    usage = metrics.get('provider_usage') or {}
+    source_status = list((source.get('status') or {}).values())
+    delayed = next((row['reason_code'] for row in [metrics, *source_status] if row.get('state') == 'budget_delayed'
+                    and (row.get('reason_code') or '').startswith('sgo_')), None)
+    reason = retry_at = observed_at = interval = metric = None
+    if runtime.get('global_stopped'):
+        state, reason = 'stopped', 'collection_stopped'
+    elif 'sportsgameodds' in paused:
+        state, reason = 'paused', 'source_paused'
+    elif runtime.get('healthy') is False or current.get('service_state') == 'unavailable':
+        state, reason = 'unavailable', 'collector_unavailable'
+    elif not active:
+        state, reason = 'unavailable', 'collection_dispatch_disabled'
+    elif admission.get('state') == 'blocked':
+        state, reason = 'blocked', admission.get('reason_code')
+        retry_at, observed_at = _iso(admission.get('retry_at')), _iso(admission.get('at'))
+        interval, metric = admission.get('interval'), admission.get('metric')
+    elif source.get('worker_behavior') in ('terminal_failure', 'unavailable'):
+        state, reason = 'unavailable', 'source_unavailable'
+    elif admission.get('state') == 'ready':
+        state, observed_at = 'ready', _iso(admission.get('at'))
+    elif delayed:
+        state, reason = 'blocked', delayed
+    elif metrics.get('state') == 'available' or any(row.get('state') == 'available' for row in source_status):
+        state = 'ready'
+    else:
+        state = 'checking'
+    receipt_at = _iso(source.get('last_valid_receipt_at'))
+    if state == 'ready' and receipt_at and datetime.now(timezone.utc) - stamp(receipt_at) > REFERENCE_AGE:
+        state, reason = 'stale', 'sgo_reference_receipt_stale'
+    interval_usage = (usage.get('intervals') or {}).get(interval) or {}
+    quantity = {'objects': 'objects', 'object': 'objects', 'requests': 'requests', 'request': 'requests'}.get(metric)
+    return dict(source='sportsgameodds', scope='sportsbook_reference', state=state, reason_code=reason,
+                observed_at=observed_at, retry_at=retry_at, interval=interval, metric=quantity,
+                interval_used=interval_usage.get('used_' + quantity) if quantity else None,
+                interval_limit=interval_usage.get('max_' + quantity) if quantity else None,
+                provider_reset_at=_iso(usage.get('reset_at')),
+                last_valid_receipt_at=receipt_at)
 
 
 def status(provider):
@@ -20,6 +75,7 @@ def status(provider):
     last_pull_at = source.get('last_valid_receipt_at')
     active = bool(current.get('dispatch_enabled'))
     paused = runtime.get('paused_sources') or []
+    reference = _sportsbook_reference(current, runtime, sources, active, paused)
     state = 'Collecting'
     problem = None
     if runtime.get('healthy') is False or current.get('service_state') == 'unavailable':
@@ -46,7 +102,8 @@ def status(provider):
             problem = 'Odds pull delayed by the collection budget'
 
     next_pull_at = None
-    if active and aggregate not in paused and problem not in (
+    reference_blocked = aggregate == 'sportsgameodds' and reference and reference['state'] == 'blocked'
+    if active and not reference_blocked and aggregate not in paused and problem not in (
             'Odds worker stopped', 'Odds source unavailable', 'Waiting on a credit hold'):
         at = datetime.now(timezone.utc)
         with connect() as db, db.transaction():
@@ -64,7 +121,7 @@ def status(provider):
             next_pull_at = max(next_pull_at, stamp(retry_at))
         next_pull_at = next_pull_at.isoformat()
     return dict(state=state, last_pull_at=last_pull_at, next_pull_at=next_pull_at,
-                problem=problem, provider_requests=0)
+                problem=problem, sportsbook_reference=reference, provider_requests=0)
 
 
 def mount(app, provider):

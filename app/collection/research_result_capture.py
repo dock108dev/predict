@@ -5,7 +5,7 @@ account partition, operational budget, reservations, rate/hold and Stop guards.
 """
 import argparse
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 
 from app.storage.store import ROOT, connect, stamp
@@ -34,28 +34,30 @@ async def collect(event_ids, *, connector=connect):
     from .sportsgameodds_collector import GuardedPageCollector
     from .sportsgameodds_ledger import ObjectLedger
     from .sportsgameodds_transport import SportsgameoddsTransport, ODD_IDS
-    from .sportsgameodds_worker import credential, pacing_reset
+    from .sportsgameodds_worker import credential
     from .sportsgameodds_usage import read_usage
     from .sportsgameodds_schedule import response_object_charge
     from .activity_collector import budget_admit
+    from .experiment_acquisition import REQUEST_RESERVATION_SECONDS, checkpoint_pressure
     from .current_storage_policy import require_disk_space, SQL_BYTE_CAP, sql_usage
     from .original_receipts import capture
     from .sgo_game_results import observations
     from .bulk_checkpoint import owned_thread
 
-    def authority():
+    def authority(at):
         with connector() as db, db.transaction():
             db.execute('SET TRANSACTION READ ONLY')
             db.execute("SET LOCAL statement_timeout='5s'")
             owner = read_runtime(db)
             cases = [case for cohort in list_cohorts(db, limit=100) for case in cohort['population']]
+            pressure = checkpoint_pressure(db, at)
             if sql_usage(db) >= SQL_BYTE_CAP:
                 raise ValueError('research_result_sql_storage_guard')
         require_disk_space(ROOT / '.local/postgres')
-        return owner, cases
+        return owner, cases, pressure
 
-    owner, cases = await owned_thread(authority)
     now = datetime.now(timezone.utc)
+    owner, cases, pressure = await owned_thread(authority, now)
     if not eligible(owner, cases, event_ids, at=now):
         raise ValueError('research_results_not_declared_started_or_source_authorized')
     key = credential()
@@ -64,25 +66,25 @@ async def collect(event_ids, *, connector=connect):
         raise ValueError('existing_sgo_account_ledger_required')
     ledger = ObjectLedger(ledger_path)
     initial = await read_usage(key)
-    reset, basis = pacing_reset(initial, now)
-    window = ledger.account_identity() + ':' + reset.isoformat()
     # An explicit research action cannot manufacture a new account window.
+    window = ledger.select_account_window(initial)
     before = ledger.status(window)
-    budget_admit(ledger, window, len(event_ids), now)
 
     async def usage():
-        value = await read_usage(key)
-        current_reset, current_basis = pacing_reset(value, datetime.now(timezone.utc))
-        if current_basis != basis or current_reset != reset:
-            raise ValueError('sgo_account_reset_evidence_changed')
-        return dict(value, reset_at=current_reset)
+        return await read_usage(key)
 
-    async def check(params):
-        current, population = await owned_thread(authority)
-        # Recheck the same recorded operating limits immediately before dispatch;
-        # an in-flight reservation is counted conservatively by the existing owner.
-        budget_admit(ledger, window, len(event_ids), datetime.now(timezone.utc))
-        return eligible(current, population, event_ids, at=datetime.now(timezone.utc))
+    async def check(_params, *, reserved=False):
+        nonlocal pressure
+        at = datetime.now(timezone.utc)
+        current, population, pressure = await owned_thread(authority, at)
+        if any(target - timedelta(seconds=REQUEST_RESERVATION_SECONDS) <= at <= deadline
+               for target, deadline in pressure['windows']):
+            return False
+        budget_admit(ledger, window, pressure['objects'] + (0 if reserved else len(event_ids)), at)
+        return eligible(current, population, event_ids, at=at)
+
+    async def reserved_check(params):
+        return await check(params, reserved=True)
 
     def controls():
         # GuardedPageCollector invokes this again after awaited eligibility.
@@ -96,7 +98,9 @@ async def collect(event_ids, *, connector=connect):
 
     transport = SportsgameoddsTransport()
     collector = GuardedPageCollector(ledger, window, transport, controls=controls,
-                                    account_usage=usage, eligible=check, receipt_retainer=retain)
+                                    account_usage=usage, eligible=check, receipt_retainer=retain,
+                                    eligible_after_reservation=reserved_check,
+                                    protect_capacity=lambda: (pressure['objects'], pressure['requests']))
     try:
         page = await collector.fetch(dict(eventIDs=','.join(event_ids), oddID=','.join(sorted(ODD_IDS)),
                                           limit=len(event_ids), includeOpposingOdds=True), key)

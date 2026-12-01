@@ -11,7 +11,7 @@ from . import activity_mode
 from .bulk_checkpoint import owned_thread
 from .current_policy import aggregate_scope
 from .sportsgameodds_adapter import Traversal
-from .sportsgameodds_collector import DailyObjectPacing, RejectedCursor
+from .sportsgameodds_collector import AccountAdmissionDelayed, RejectedCursor
 
 
 class ActivityBudgetDelayed(RuntimeError):
@@ -55,12 +55,12 @@ def budget_admit(ledger, window_id, requested, at):
             )
 
 
-def admit_dispatch(worker, status, objects, *, extra_objects=0, extra_requests=0):
+def admit_dispatch(worker, status, objects):
     if status.get("retention", {}).get("staged_bytes", 0) >= 32 * 1024 * 1024:
         raise ActivityBudgetDelayed("archive_backlog", worker.now() + timedelta(seconds=30))
-    budget_admit(worker.ledger, worker.window_id, objects + extra_objects
+    budget_admit(worker.ledger, worker.window_id, objects
                  + max(0, getattr(worker, "experiment_reserved_objects", 0)), worker.now())
-    reserved_requests = extra_requests + max(0, getattr(worker, "experiment_reserved_requests", 0))
+    reserved_requests = max(0, getattr(worker, "experiment_reserved_requests", 0))
     if reserved_requests and worker.ledger is not None and worker.window_id is not None:
         rate = worker.ledger.request_capacity(worker.window_id, now=worker.now())
         if rate['available'] <= reserved_requests:
@@ -231,8 +231,6 @@ class ActivityCollector:
                 self.monitor = None
         self.previous_settings = dict(status["settings"])
         self.worker.metrics["activity_mode"] = status
-        if self.retry_at and at < self.retry_at:
-            return
         if self.worker.controls()["stopped"] or self.worker.controls()["source_paused"]:
             return
         settings = status["settings"]
@@ -250,11 +248,13 @@ class ActivityCollector:
         job = self.monitor
         if self.refresh_references is not None and await self.refresh_references(status):
             return
+        if self.retry_at and at < self.retry_at:
+            return
         if job is not None:
             try:
                 await self.monitor_turn(status)
-            except (ActivityBudgetDelayed, DailyObjectPacing) as exc:
-                self.retry_at = max(at + timedelta(seconds=1), exc.retry_at)
+            except (ActivityBudgetDelayed, AccountAdmissionDelayed) as exc:
+                self.retry_at = max(at + timedelta(seconds=1), exc.retry_at or at + timedelta(minutes=1))
                 await self.save(job, state="budget_delayed", reason=str(exc))
                 self.worker.metrics["activity_budget"] = dict(
                     activity_mode.operating_budget(),
@@ -307,12 +307,11 @@ class ActivityCollector:
                 not self.worker.controls()["stopped"]
                 and not self.worker.controls()["source_paused"]
             ):
-                if (
-                    self.worker.ledger is not None
-                    and self.worker.now()
-                    >= self.worker.ledger.status(self.worker.window_id)["reset_at"]
-                ):
-                    await self.worker.initialize()
+                try:
+                    await self.worker.refresh_account_if_due()
+                except AccountAdmissionDelayed:
+                    await asyncio.sleep(60)
+                    continue
                 await self.tick()
                 await asyncio.sleep(1)
         finally:

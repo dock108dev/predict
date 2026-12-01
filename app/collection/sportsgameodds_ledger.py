@@ -1,8 +1,7 @@
 """Durable conservative SGO object reservations, separate from Odds API records.
 
-One ledger represents one explicitly identified provider account window. The
-caller supplies its observed starting use and optional reset; this module never
-invents a reset or automatically opens a new window. Dispatch must occur only
+One ledger represents one provider account with durable accounting epochs. The
+caller supplies observed usage and any reported reset. Dispatch must occur only
 after reserve() succeeds, and the provider request must be bounded to that
 reservation. An interrupted request retains its full budget exposure without
 blocking later scans.
@@ -17,6 +16,8 @@ from uuid import uuid4
 
 from .sportsgameodds_adapter import LEAGUES
 
+USAGE_ERROR = 'current account usage evidence unavailable or changed'
+
 
 def _integer(value: int, name: str, *, positive: bool = False) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < (1 if positive else 0):
@@ -28,6 +29,20 @@ def _time(value: datetime) -> float:
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
         raise ValueError('time must be timezone-aware')
     return value.timestamp()
+
+
+def _usage_observation(observed, current):
+    try:
+        seen = _time(observed['at'])
+        limit = _integer(observed['limit'], 'provider object limit', positive=True)
+        used = _integer(observed['used'], 'provider usage')
+        rate = _integer(observed['requests_per_minute'], 'provider request limit', positive=True)
+        reset = _time(observed['reset_at']) if observed.get('reset_at') is not None else None
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(USAGE_ERROR) from exc
+    if not 0 <= current - seen <= 60 or used > limit or (reset is not None and reset <= current):
+        raise RuntimeError(USAGE_ERROR)
+    return seen, limit, used, rate, reset
 
 
 class ObjectLedger:
@@ -56,6 +71,11 @@ class ObjectLedger:
                     previous_used INTEGER NOT NULL, observed_used INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS sgo_ledger_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), account TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS sgo_active_account_window (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    window_id TEXT NOT NULL REFERENCES sgo_object_window(id),
+                    observed_at REAL NOT NULL, observed_used INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS sgo_reservation_context (
                     reservation_id TEXT PRIMARY KEY REFERENCES sgo_object_reservation(id),
                     category TEXT NOT NULL, league TEXT
@@ -95,22 +115,103 @@ class ObjectLedger:
         """
         with self._connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT account FROM sgo_ledger_identity WHERE singleton=1').fetchone()
-            if row:
-                db.execute('COMMIT')
-                return row[0]
-            accounts = {row[0] for row in db.execute('SELECT DISTINCT account FROM sgo_http_request')}
-            accounts.update(row[0] for row in db.execute('SELECT account FROM sgo_http_clock'))
-            for (window,) in db.execute('SELECT id FROM sgo_object_window'):
-                if ':' not in window:
-                    raise RuntimeError('legacy ledger identity ambiguous; reconciliation required')
-                accounts.add(window.split(':', 1)[0])
-            if len(accounts) > 1 or '' in accounts:
-                raise RuntimeError('legacy ledger identity ambiguous; reconciliation required')
-            account = next(iter(accounts)) if accounts else uuid4().hex
-            db.execute('INSERT INTO sgo_ledger_identity VALUES(1,?)', (account,))
+            account = self._account_identity(db)
             db.execute('COMMIT')
-            return account
+        return account
+
+    @staticmethod
+    def _account_identity(db):
+        row = db.execute('SELECT account FROM sgo_ledger_identity WHERE singleton=1').fetchone()
+        if row:
+            return row[0]
+        accounts = {row[0] for row in db.execute('SELECT DISTINCT account FROM sgo_http_request')}
+        accounts.update(row[0] for row in db.execute('SELECT account FROM sgo_http_clock'))
+        for (window,) in db.execute('SELECT id FROM sgo_object_window'):
+            if ':' not in window:
+                raise RuntimeError('legacy ledger identity ambiguous; reconciliation required')
+            accounts.add(window.split(':', 1)[0])
+        if len(accounts) > 1 or '' in accounts:
+            raise RuntimeError('legacy ledger identity ambiguous; reconciliation required')
+        account = next(iter(accounts)) if accounts else uuid4().hex
+        db.execute('INSERT INTO sgo_ledger_identity VALUES(1,?)', (account,))
+        return account
+
+    @staticmethod
+    def _active_window(db):
+        return db.execute('''SELECT w.id,w.limit_objects,w.initial_used,w.reserve_objects,w.reset_at,
+                w.requests_per_minute,w.paused,w.retry_after,a.observed_at,a.observed_used
+            FROM sgo_active_account_window a JOIN sgo_object_window w ON w.id=a.window_id
+            WHERE a.singleton=1''').fetchone()
+
+    @staticmethod
+    def _usage_floor(db, account):
+        prefix = account + ':'
+        return db.execute('''SELECT COALESCE(max(w.initial_used+COALESCE(r.charged,0)),0),
+                COALESCE(max(w.paused),0),max(w.retry_after)
+            FROM sgo_object_window w LEFT JOIN (
+                SELECT window_id,sum(charged) charged FROM sgo_object_reservation
+                WHERE status='resolved' GROUP BY window_id
+            ) r ON r.window_id=w.id WHERE w.id=? OR substr(w.id,1,?)=?''',
+            (account, len(prefix), prefix)).fetchone()
+
+    @staticmethod
+    def _usage_counts(db, window_id):
+        return db.execute('''SELECT COALESCE(SUM(CASE WHEN status IN ('held','overrun')
+                THEN MAX(reserved,COALESCE(charged,0)) ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN status='resolved' THEN charged ELSE 0 END),0)
+            FROM sgo_object_reservation WHERE window_id=?''', (window_id,)).fetchone()
+
+    def select_account_window(self, observed, *, initialize=False, now=None):
+        """Reconcile a provider observation, with epoch creation restricted to the owner."""
+        current = _time(now or datetime.now(timezone.utc))
+        seen, limit, used, rate, reset = _usage_observation(observed, current)
+        with self._connect() as db:
+            db.row_factory = sqlite3.Row
+            db.execute('BEGIN IMMEDIATE')
+            active = self._active_window(db)
+            if active and active['reset_at'] == reset:
+                window = active['id']
+                held, charged = self._usage_counts(db, window)
+                expected = active['initial_used'] + charged
+                same_observation = (active['limit_objects'], active['observed_used'], active['requests_per_minute']) == (limit, used, rate)
+                if (held or used < expected or seen < active['observed_at']
+                        or (seen == active['observed_at'] and not same_observation)):
+                    raise RuntimeError(USAGE_ERROR)
+                reserve = active['reserve_objects'] if limit == active['limit_objects'] else max(1, limit // 10)
+                db.execute('''UPDATE sgo_object_window SET limit_objects=?,initial_used=?,reserve_objects=?,
+                    requests_per_minute=? WHERE id=?''', (limit, used - charged, reserve, rate, window))
+                if used > expected:
+                    db.execute('INSERT INTO sgo_external_usage VALUES(?,?,?,?)', (window, seen, expected, used))
+            else:
+                if not initialize:
+                    raise RuntimeError(USAGE_ERROR)
+                account = self._account_identity(db)
+                if active:
+                    prior_reset = active['reset_at']
+                    if seen <= active['observed_at'] or (
+                            prior_reset is not None and (reset is None or seen < prior_reset)):
+                        raise RuntimeError(USAGE_ERROR)
+                    held, charged = self._usage_counts(db, active['id'])
+                    if held:
+                        raise RuntimeError('unresolved object reservation')
+                    # Earlier legacy calendar boundaries carry no authority. A
+                    # previous managed reset may release only its settled usage.
+                    expected = active['initial_used'] + charged if prior_reset is None else 0
+                    paused, retry = active['paused'], active['retry_after']
+                else:
+                    expected, paused, retry = self._usage_floor(db, account)
+                if used < expected:
+                    raise RuntimeError(USAGE_ERROR)
+                period = 'unreported' if reset is None else 'reported:' + datetime.fromtimestamp(reset, timezone.utc).isoformat()
+                window = account + ':' + period
+                db.execute('''INSERT INTO sgo_object_window
+                    (id,limit_objects,initial_used,reserve_objects,reset_at,requests_per_minute,paused,retry_after)
+                    VALUES(?,?,?,?,?,?,?,?)''', (window, limit, used, max(1, limit // 10), reset, rate, paused, retry))
+            db.execute('''INSERT INTO sgo_active_account_window VALUES(1,?,?,?)
+                ON CONFLICT(singleton) DO UPDATE SET window_id=excluded.window_id,
+                    observed_at=excluded.observed_at, observed_used=excluded.observed_used''', (window, seen, used))
+            db.execute('COMMIT')
+        return window
 
     @contextmanager
     def _connect(self):
@@ -153,13 +254,19 @@ class ObjectLedger:
         if deadline <= current:
             raise ValueError('retry time must be in the future')
         with self._connect() as db:
+            db.execute('BEGIN IMMEDIATE')
             # Never shorten an existing backoff.
             if db.execute('UPDATE sgo_object_window SET retry_after=MAX(COALESCE(retry_after, ?), ?) WHERE id=?',
                           (deadline, deadline, window_id)).rowcount != 1:
                 raise KeyError(window_id)
+            active = self._active_window(db)
+            if active and active[0] != window_id and active[0].split(':',1)[0] == window_id.split(':',1)[0]:
+                db.execute('UPDATE sgo_object_window SET retry_after=MAX(COALESCE(retry_after, ?), ?) WHERE id=?',
+                           (deadline, deadline, active[0]))
+            db.execute('COMMIT')
 
     @staticmethod
-    def _rate_admit(db, account, request_limit, current):
+    def _rate_admit(db, account, request_limit, current, *, protected_requests=0):
         previous = db.execute('SELECT last_at FROM sgo_http_clock WHERE account=?', (account,)).fetchone()
         if previous and current < previous[0]:
             raise RuntimeError('request clock regressed')
@@ -168,6 +275,8 @@ class ObjectLedger:
         recent = db.execute('SELECT COUNT(*) FROM sgo_http_request WHERE account=?', (account,)).fetchone()[0]
         if recent >= request_limit:
             raise RuntimeError('request rate limit')
+        if recent + 1 + protected_requests > request_limit:
+            raise RuntimeError('experiment_checkpoint_rate_headroom')
         db.execute('INSERT INTO sgo_http_request(account,requested_at) VALUES(?,?)', (account,current))
 
     def reserve_request(self, account: str, *, requests_per_minute: int, now: datetime) -> None:
@@ -186,20 +295,26 @@ class ObjectLedger:
         account = window_id.split(':', 1)[0]
         current = _time(now)
         with self._connect() as db:
+            db.execute('BEGIN')
             row = db.execute('SELECT requests_per_minute FROM sgo_object_window WHERE id=?',
                              (window_id,)).fetchone()
             if row is None:
                 raise KeyError(window_id)
             count, oldest = db.execute('SELECT count(*),min(requested_at) FROM sgo_http_request '
                                       'WHERE account=? AND requested_at>?', (account, current-60)).fetchone()
+            if count > row[0]:
+                oldest, = db.execute('''SELECT requested_at FROM sgo_http_request WHERE account=? AND requested_at>?
+                    ORDER BY requested_at LIMIT 1 OFFSET ?''', (account, current-60, count-row[0])).fetchone()
         return dict(limit=row[0], used=count, available=max(0, row[0]-count),
                     next_at=datetime.fromtimestamp(oldest+60, timezone.utc) if oldest is not None else now)
 
     def reserve(self, window_id: str, reservation_id: str, *, objects: int,
                 now: datetime, stopped: bool = False, source_paused: bool = False,
                 category: str | None = None, league: str | None = None,
-                request=None, usage=None) -> None:
+                request=None, usage=None, protected_objects=0, protected_requests=0) -> None:
         _integer(objects, 'objects', positive=True)
+        _integer(protected_objects, 'protected objects')
+        _integer(protected_requests, 'protected requests')
         current = _time(now)
         if not reservation_id:
             raise ValueError('reservation id required')
@@ -217,6 +332,7 @@ class ObjectLedger:
         if stopped or source_paused:
             raise RuntimeError('collection stopped or source paused')
         with self._connect() as db:
+            db.row_factory = sqlite3.Row
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT limit_objects, initial_used, reserve_objects, reset_at, paused, retry_after, requests_per_minute FROM sgo_object_window WHERE id=?', (window_id,)).fetchone()
             if row is None:
@@ -227,17 +343,27 @@ class ObjectLedger:
             if reset is not None and current >= reset:
                 raise RuntimeError('account window expired; obtain fresh account evidence')
             account = window_id.split(':',1)[0]
-            self._rate_admit(db, account, request_limit, current)
-            held, charged = db.execute('''SELECT COALESCE(SUM(CASE WHEN status IN ('held','overrun') THEN MAX(reserved,COALESCE(charged,0)) ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN status='resolved' THEN charged ELSE 0 END), 0)
-                FROM sgo_object_reservation WHERE window_id=?''', (window_id,)).fetchone()
+            active = self._active_window(db)
+            if active and active['id'].split(':',1)[0] == account:
+                if window_id != active['id'] or not 0 <= current - active['observed_at'] <= 60:
+                    raise RuntimeError(USAGE_ERROR)
+                if usage is not None and _usage_observation(usage, current) != (
+                        active['observed_at'], limit, active['observed_used'], request_limit, reset):
+                    raise RuntimeError(USAGE_ERROR)
+            self._rate_admit(db, account, request_limit, current, protected_requests=protected_requests)
+            held, charged = self._usage_counts(db, window_id)
+            if active and window_id == active['id'] and initial + charged != active['observed_used']:
+                raise RuntimeError(USAGE_ERROR)
             prefix = account + ':'
             other = db.execute("SELECT COUNT(*) FROM sgo_object_reservation WHERE window_id<>? AND (window_id=? OR substr(window_id,1,?)=?) AND status IN ('held','overrun')", (window_id,account,len(prefix),prefix)).fetchone()[0]
             if held or other:
                 raise RuntimeError('unresolved object reservation')
             interrupted = self._interrupted_objects(db, window_id)
-            if initial + held + charged + interrupted + objects + reserve > limit:
+            exposure = initial + held + charged + interrupted + objects + reserve
+            if exposure > limit:
                 raise RuntimeError('insufficient object allowance')
+            if exposure + protected_objects > limit:
+                raise RuntimeError('experiment_checkpoint_object_headroom')
             db.execute("INSERT INTO sgo_object_reservation(id,window_id,reserved,status,created_at) VALUES(?,?,?,'held',?)",
                        (reservation_id, window_id, objects, current))
             if category is not None:
@@ -474,16 +600,26 @@ class ObjectLedger:
 
     def status(self, window_id: str) -> dict:
         with self._connect() as db:
+            db.execute('BEGIN')
             row = db.execute('SELECT limit_objects,initial_used,reserve_objects,reset_at,paused,retry_after,requests_per_minute FROM sgo_object_window WHERE id=?', (window_id,)).fetchone()
             if row is None:
                 raise KeyError(window_id)
-            held, charged = db.execute('''SELECT COALESCE(SUM(CASE WHEN status IN ('held','overrun') THEN MAX(reserved,COALESCE(charged,0)) ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN status='resolved' THEN charged ELSE 0 END), 0)
-                FROM sgo_object_reservation WHERE window_id=?''', (window_id,)).fetchone()
+            held, charged = self._usage_counts(db, window_id)
             interrupted = self._interrupted_objects(db, window_id)
+            active = self._active_window(db)
+            managed = bool(active and active[0] == window_id)
+            if managed:
+                account = window_id.split(':',1)[0]
+                prefix = account + ':'
+                held += db.execute('''SELECT COALESCE(sum(max(reserved,COALESCE(charged,0))),0)
+                    FROM sgo_object_reservation WHERE window_id<>? AND (window_id=? OR substr(window_id,1,?)=?)
+                    AND status IN ('held','overrun')''', (window_id, account, len(prefix), prefix)).fetchone()[0]
         limit, initial, reserve, reset, paused, retry, request_limit = row
-        return {'limit': limit, 'initial_used': initial, 'held': held, 'charged': charged, 'interrupted': interrupted,
+        result = {'limit': limit, 'initial_used': initial, 'held': held, 'charged': charged, 'interrupted': interrupted,
                 'reserve': reserve, 'requests_per_minute': request_limit, 'available': max(0, limit - initial - held - charged - interrupted - reserve),
                 'paused': bool(paused),
                 'reset_at': datetime.fromtimestamp(reset, timezone.utc) if reset is not None else None,
                 'retry_after': datetime.fromtimestamp(retry, timezone.utc) if retry is not None else None}
+        if managed:
+            result['managed'] = True
+        return result

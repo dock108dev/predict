@@ -5,6 +5,47 @@ import json
 import aiohttp
 
 URL = 'https://api.sportsgameodds.com/v2/account/usage'
+INTERVALS = ('per-second', 'per-minute', 'per-hour', 'per-day', 'per-month')
+UNLIMITED = 'unlimited'
+
+
+def _field(bucket, *names):
+    values = [bucket[name] for name in names if name in bucket]
+    if not values:
+        return None
+    value = values[0]
+    if any(type(other) is not type(value) or other != value for other in values[1:]):
+        raise ValueError('usage field aliases conflict')
+    return value
+
+
+def _count_pair(maximum, current):
+    count = current if current != 'n/a' else None
+    if (maximum is not None and maximum != UNLIMITED and (type(maximum) is not int or maximum <= 0)
+            or count is not None and (type(count) is not int or count < 0 or maximum is None)
+            or type(maximum) is int and count is not None and count > maximum):
+        raise ValueError('usage interval counts invalid')
+    return maximum, count
+
+
+def _interval(bucket):
+    if not isinstance(bucket, dict):
+        raise ValueError('usage interval invalid')
+    max_requests, used_requests = _count_pair(_field(bucket, 'max-requests', 'maxRequestsPerInterval'),
+                                             _field(bucket, 'current-requests', 'currentIntervalRequests'))
+    max_objects, used_objects = _count_pair(_field(bucket, 'max-entities', 'maxEntitiesPerInterval'),
+                                           _field(bucket, 'current-entities', 'currentIntervalEntities'))
+    end = _field(bucket, 'currentIntervalEndTime', 'current-interval-end-time')
+    reset = None
+    if end not in (None, 'n/a'):
+        if not isinstance(end, str):
+            raise ValueError('usage interval end invalid')
+        reset = datetime.fromisoformat(end.replace('Z', '+00:00'))
+        if reset.tzinfo is None or reset.utcoffset() is None:
+            raise ValueError('usage interval end invalid')
+        reset = reset.astimezone(timezone.utc)
+    return dict(max_requests=max_requests, used_requests=used_requests,
+                max_objects=max_objects, used_objects=used_objects, reset_at=reset)
 
 
 def parse_usage(body: bytes, received_at: datetime) -> dict:
@@ -17,22 +58,21 @@ def parse_usage(body: bytes, received_at: datetime) -> dict:
         data = value['data']
         if value['success'] is not True or data['isActive'] is not True:
             raise ValueError('account inactive')
-        monthly = data['rateLimits']['per-month']
-        minute = data['rateLimits']['per-minute']
-        limit, used = monthly['max-entities'], monthly['current-entities']
-        requests = minute['max-requests']
-        if any(type(v) is not int or v < 0 for v in (limit, used, requests)) or not limit or not requests or used > limit:
+        buckets = data['rateLimits']
+        if not isinstance(buckets, dict):
+            raise ValueError('usage intervals invalid')
+        intervals = {key: _interval(buckets[key]) for key in INTERVALS if key in buckets}
+        monthly = intervals['per-month']
+        limit, used = monthly['max_objects'], monthly['used_objects']
+        requests = intervals['per-minute']['max_requests']
+        if any(type(v) is not int for v in (limit, used, requests)):
             raise ValueError('account limits unavailable')
-        reset_text = monthly.get('currentIntervalEndTime') or monthly.get('current-interval-end-time')
-        reset = datetime.fromisoformat(reset_text.replace('Z', '+00:00')) if reset_text else None
-        if reset is not None and (reset.tzinfo is None or reset.utcoffset() is None):
-            raise ValueError('account reset time invalid')
         tier = data.get('tier')
         if tier not in ('amateur', 'rookie', 'pro', 'all-star', 'allstar', None):
             tier = None
         return {'tier': tier, 'limit': limit, 'used': used, 'requests_per_minute': requests,
-                'reset_at': reset, 'at': received_at}
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError, UnicodeDecodeError):
+                'reset_at': monthly['reset_at'], 'at': received_at, 'intervals': intervals}
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
         raise ValueError('usage response invalid or insufficient') from None
 
 
