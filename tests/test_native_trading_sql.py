@@ -440,6 +440,28 @@ class NativeTradingSQL(PregameFixture):
                     self.assertNotIn("dashboard_depth", retained)
                     self.assertNotIn("available_purchase_usd", retained["liquidity"])
 
+            upcoming = native_trading.dashboard(
+                db, at=later, until=later + native_trading.HORIZON, view="upcoming",
+                live_projection=True, pins=[first["id"]],
+            )
+            quotes = {quote["id"]: quote for row in upcoming["rows"]
+                      for quote in (row, *row["other_quotes"])}
+            self.assertFalse(upcoming["positive_offers"])
+            self.assertEqual(upcoming["valuation_coverage"]["modeled"], 0)
+            self.assertEqual({quote["id"] for quote in quotes.values() if "last_calculation" in quote},
+                             {first["id"], last["id"]})
+            for live in (first, last):
+                expired_offer = quotes[live["id"]]
+                previous = expired_offer["last_calculation"]
+                self.assertEqual(previous["net_ev_percent"], live["calculation"]["net_ev_percent"])
+                self.assertEqual(previous["basis_usd"], "25")
+                self.assertEqual(stamp(previous["calculated_at"]), at)
+                for field in ("id", "market_id", "pull_id", "revision", "venue"):
+                    self.assertEqual(previous[field], live[field])
+                self.assertIsNone(expired_offer["calculation"]["net_ev_percent"])
+            self.assertEqual(upcoming["tracked_offers"][0]["last_calculation"],
+                             quotes[first["id"]]["last_calculation"])
+
     async def test_ranked_retains_exact_venue_slots_through_replacement_and_withdrawal(
         self,
     ):

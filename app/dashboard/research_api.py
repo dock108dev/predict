@@ -294,6 +294,7 @@ def mount(app, *, campaigns_only=False):
         return web.json_response(value, headers=HEADERS)
 
     async def dashboard(request):
+        request_started = monotonic()
         from app.collection.current_aggregate_policy import MARKET_FAMILIES
         from app.collection.current_policy import SPORTS
         from app.comparison.trade_preview import parse_amount
@@ -359,6 +360,7 @@ def mount(app, *, campaigns_only=False):
             selection = {
                 name: query.get(name) or None for name in ("sport", "family", "venue")
             }
+            pre_read_ms = int((monotonic() - request_started) * 1000)
             with reads.connector() as db, db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 db.execute("SET LOCAL statement_timeout='10s'")
@@ -386,6 +388,7 @@ def mount(app, *, campaigns_only=False):
                     packet,
                     schema="predict-dashboard-1",
                     read_at=at.isoformat(),
+                    pre_read_ms=pre_read_ms,
                     venue_books=fresh_books(
                         db,
                         at=at,

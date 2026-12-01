@@ -115,14 +115,16 @@ const dashboardClock = Object.assign(new EventTarget(), {
     latestDisplayTime = Math.max(latestDisplayTime, serverOffset + performance.now());
     return latestDisplayTime;
   },
-  observe(readAt, requestStarted) {
+  observe(readAt, requestStarted, preReadMs = 0) {
     const observed = Date.parse(readAt);
     if (!Number.isFinite(observed) || !Number.isFinite(requestStarted) || observed <= latestRead) return false;
     latestRead = observed;
-    // The SQL read happened between sending the request and receiving its body.
-    // Use the earliest possible read instant to account for time spent in transit.
-    const upper = observed - requestStarted;
-    const lower = observed - performance.now();
+    // Server-measured work before BEGIN is a lower bound on how long the
+    // transaction could have taken to start after the browser sent the request.
+    const received = performance.now();
+    const knownDelay = Number.isFinite(preReadMs) && preReadMs >= 0 && preReadMs <= received - requestStarted ? preReadMs : 0;
+    const upper = observed - requestStarted - knownDelay;
+    const lower = observed - received;
     if (upper < earliestServerOffset) return false;
     earliestServerOffset = Math.max(earliestServerOffset, lower);
     const offset = serverOffset === undefined || lower > serverOffset ? upper : Math.min(upper, serverOffset);
@@ -265,6 +267,28 @@ const current = row => Date.parse(row.eligible_until) > dashboardClock.now() &&
 const ev = row => percent(row.calculation.net_ev_percent) || row.display.net_ev || 'EV unavailable';
 const cash = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
 
+function retainedCalculation(row, prior) {
+  const valuation = row.calculation;
+  const net = number(valuation.net_ev_percent) ?? number(row.display.net_ev?.replace('%', ''));
+  const own = ['positive', 'negative', 'zero'].includes(valuation.status) && net !== null ? {
+    id: row.id, market_id: row.market_id, pull_id: row.pull_id, venue: row.venue, revision: row.revision,
+    net_ev_percent: net, calculated_at: valuation.as_of || row.times?.calculated_at,
+    posted_odds: row.display.posted_odds, basis_usd: valuation.basis_usd,
+  } : null;
+  let latest;
+  let latestTime = -Infinity;
+  for (const value of [own, row.last_calculation, prior?.last_calculation]) {
+    if (!value || value.id !== row.id || value.market_id !== row.market_id || value.venue !== row.venue ||
+        !value.pull_id || !value.revision || number(value.net_ev_percent) === null) continue;
+    const calculated = Date.parse(value.calculated_at);
+    if (!latest || calculated > latestTime) {
+      latest = value;
+      latestTime = Number.isFinite(calculated) ? calculated : -Infinity;
+    }
+  }
+  return latest ? {...row, last_calculation: latest} : row;
+}
+
 function rankedDeadline(row) {
   const clocks = [row.ranked_until, row.eligible_until, row.dashboard_depth?.valid_until, row.liquidity?.reference_valid_until]
     .map(Date.parse).filter(Number.isFinite);
@@ -291,6 +315,7 @@ function visibleQuote(row, now) {
       posted: saved.posted || {}, display: saved.display || {}, calculation: saved.calculation || {},
       times: saved.times, savedLiquidity: saved.liquidity};
   }
+  row = retainedCalculation(row);
   if (upcomingView() && row.upcoming) {
     if (!(Date.parse(row.kickoff) > now)) return null;
     if (!row.upcoming_unranked && rankedDeadline(row) > now) return row;
@@ -555,12 +580,16 @@ function otherVenues(row, expanded) {
     if (quote.last_seen) item.dataset.lastSeen = focusKey(quote);
     const price = venuePrice(quote);
     const label = quote.savedSnapshot ? `${price} saved · ${ev(quote)} saved EV`
-      : quote.last_seen ? `${price} · ${ev(quote)} Last seen EV`
+      : quote.last_seen ? `${price} saved`
       : quote.price_is_saved ? `${price} saved`
       : !quote.native_source ? `${price} · ${ev(quote)} quote EV` : price;
     item.append(evidenceButton(quote, bookName(quote.venue)), node('span', label),
       node('small', `${quote.savedSnapshot ? 'Saved fair' : 'Fair'} ${quote.display.fair_odds || 'odds unavailable'} · `));
     item.lastChild.append(quoteAge(quote));
+    if (!quote.savedSnapshot && (quote.last_seen || quote.upcoming_unranked || quote.calculation.status === 'unavailable')) {
+      const history = lastCalculatedEV(quote);
+      if (history) item.append(history);
+    }
     if (quote.last_seen || quote.liquidity || quote.savedSnapshot) item.append(bookCue(quote));
     if (quote.native_source && !quote.savedSnapshot) item.append(followButton(quote));
     list.append(item);
@@ -569,6 +598,27 @@ function otherVenues(row, expanded) {
   details.open = expanded;
   details.append(node('summary', `${quotes.length} other ${quotes.length === 1 ? 'quote' : 'quotes'}`), list);
   return details;
+}
+
+function lastCalculatedEV(row) {
+  const calculation = row.last_calculation;
+  if (!calculation) return null;
+  const history = node('span', undefined, 'dashboard-last-calculated');
+  history.append(node('strong', percent(calculation.net_ev_percent)), node('small', 'Last calculated EV'));
+  if (calculation.posted_odds && calculation.posted_odds !== row.display.posted_odds) {
+    history.append(node('small', `at ${calculation.posted_odds}`));
+  }
+  const at = evidenceClock(calculation.calculated_at);
+  const timing = node('small', at || 'Time not recorded', 'dashboard-calculation-time');
+  if (row.native_source) {
+    const equivalent = link(timing.textContent, nativeHistoryUrl(row, calculation));
+    equivalent.setAttribute('aria-label', `Open evidence for last calculated EV · ${bet(row)} · ${bookName(calculation.venue)} · ${timing.textContent}`);
+    timing.replaceChildren(equivalent);
+  }
+  const basis = number(calculation.basis_usd);
+  if (basis !== null) history.title = `${cash.format(basis)} calculation`;
+  history.append(timing);
+  return history;
 }
 
 function offerRow(row, expanded) {
@@ -590,13 +640,15 @@ function offerRow(row, expanded) {
     ...(row.price_is_saved ? [node('small', 'Saved price')] : []));
   cell(tr, row.savedSnapshot ? 'Saved fair odds' : 'Fair odds', row.display.fair_odds || 'Unavailable');
   const value = ev(row);
-  const quoted = node('span', row.last_seen ? 'EV unavailable' : value, 'dashboard-quoted-ev');
-  quoted.dataset.sign = row.last_seen || value === 'EV unavailable' ? 'unavailable' : row.calculation.status;
+  const unavailable = !row.savedSnapshot && (row.last_seen || row.upcoming_unranked || value === 'EV unavailable');
+  const history = unavailable ? lastCalculatedEV(row) : null;
+  const quoted = node('span', unavailable ? 'EV unavailable' : value, 'dashboard-quoted-ev');
+  quoted.dataset.sign = unavailable || value === 'EV unavailable' ? 'unavailable' : row.calculation.status;
   const fee = row.savedSnapshot && row.savedLiquidity?.fee_mode && value !== 'EV unavailable'
     ? [node('small', row.savedLiquidity.fee_mode.enabled ? 'Fees included' : 'Fees excluded')] : [];
-  const state = row.last_seen ? (value === 'EV unavailable' ? 'Last seen' : `${value} Last seen EV`)
-    : row.upcoming_unranked ? 'Unranked' : null;
-  cell(tr, row.savedSnapshot ? 'Saved EV' : 'EV', quoted, ...(state ? [node('small', state)] : []), ...fee);
+  const state = !history && (row.last_seen ? 'Last seen' : row.upcoming_unranked ? 'Unranked' : null);
+  cell(tr, row.savedSnapshot ? 'Saved EV' : 'EV', ...(history ? [history, node('small', 'Live EV unavailable')] : [quoted]),
+    ...(state ? [node('small', state)] : []), ...fee);
   cell(tr, row.savedSnapshot ? 'Book status' : 'Executable size', bookCue(row));
   cell(tr, 'Quote age', quoteAge(row));
   return tr;
@@ -1049,7 +1101,7 @@ function resolvePinned(prior, matching, now) {
       dashboard_depth: undefined,
     };
   }
-  return quote;
+  return retainedCalculation(quote, prior);
 }
 
 function retainedPosition(prior, candidate, tracked, now) {
@@ -1060,7 +1112,9 @@ function retainedPosition(prior, candidate, tracked, now) {
   available.delete(identity);
   for (const earlier of prior.other_quotes || []) {
     const key = venueOfferKey(earlier);
-    if (!available.has(key) && tracked.has(key)) {
+    if (available.has(key)) {
+      available.set(key, retainedCalculation(available.get(key), earlier));
+    } else if (tracked.has(key)) {
       available.set(key, resolvePinned(earlier, tracked.get(key), now));
     }
   }
@@ -1189,7 +1243,7 @@ async function refreshFollow() {
   state.reading = true;
   state.pending = false;
   const signal = AbortSignal.any([state.controller.signal, AbortSignal.timeout(12000)]);
-  const started = performance.now();
+  let started = performance.now();
   const read = (query, anchor) => fetch('/api/research/dashboard-liquidity', {
     method: 'POST', headers: {'Content-Type': 'application/json'}, cache: 'no-store', signal,
     body: JSON.stringify({...query, amount: state.thresholds.min_depth_usd, ...(anchor && {follow_anchor: anchor})}),
@@ -1201,6 +1255,7 @@ async function refreshFollow() {
       const latest = state.verified;
       state.query = latest ? quoteQuery(latest) : state.originalQuery;
       state.anchor = undefined;
+      started = performance.now();
       response = await read(state.query);
       packet = await response.json();
     }
@@ -1211,7 +1266,7 @@ async function refreshFollow() {
     state.result = packet.result;
     state.verified = packet.result.preview_offer || state.verified;
     state.anchor = packet.follow_anchor || state.anchor;
-    dashboardClock.observe(packet.read_at, started);
+    dashboardClock.observe(packet.read_at, started, packet.pre_read_ms);
     renderFollow();
   } catch {
     if (followed !== state || state.controller.signal.aborted) return;
@@ -1631,7 +1686,7 @@ async function refresh(resetOrder = false, manual = false) {
     snapshot = packet;
     snapshotPins = pins;
     snapshotKey = JSON.stringify(params);
-    if (!dashboardClock.observe(packet.read_at, requestStarted)) render(packet);
+    if (!dashboardClock.observe(packet.read_at, requestStarted, packet.pre_read_ms)) render(packet);
     scheduleDisplay();
   } catch (error) {
     if (read !== controller || closed) return;

@@ -132,9 +132,8 @@ class DashboardUpcoming(PregameFixture):
                 )
             await tab.get_by_label("Show", exact=True).select_option("")
             await expect(offers).to_have_count(4)
-            await expect(offers.locator('td[data-label="EV"]')).to_have_text(
-                ["EV unavailableUnranked"] * 4,
-            )
+            await expect(offers.locator('.dashboard-quoted-ev[data-sign="positive"]')).to_have_count(0)
+            await expect(offers.locator('td[data-label="EV"]').filter(has_text="EV unavailable")).to_have_count(4)
             await expect(tab.locator("#dashboard-status")).to_contain_text(
                 "lack a current sportsbook reference for the exact line. Showing upcoming markets."
             )
@@ -850,6 +849,58 @@ def test_dashboard_rejects_a_late_first_body_and_batches_update_notices():
                 await browser.close()
 
     asyncio.run(journey())
+
+
+def test_dashboard_uses_measured_admission_without_extending_a_quote():
+    from playwright.sync_api import expect, sync_playwright
+
+    now = datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc)
+    local = now - timedelta(hours=4)
+    row = dict(
+        offer(),
+        book_status="fresh",
+        eligible_until=(now + timedelta(seconds=1)).isoformat(),
+        times=dict(calculated_at=now.isoformat()),
+        native_source=dict(provider="novig"),
+        venue="novig",
+        market_id="native-market",
+        pull_id="native:calculated-revision",
+        revision="calculated-revision",
+        calculation=dict(status="positive", net_ev_percent="8.80"),
+    )
+    held = []
+
+    def serve(route):
+        path = urlparse(route.request.url).path
+        if path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif path == "/api/research/dashboard":
+            held.append(route)
+        elif (asset := ASSETS / Path(path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page()
+        page.clock.install(time=local)
+        page.clock.pause_at(local + timedelta(seconds=1))
+        page.route("**/*", serve)
+        with page.expect_request("**/api/research/dashboard?*"):
+            page.goto("http://predict.fixture/")
+        page.clock.run_for(4000)
+        held[0].fulfill(json=dict(rows=[row], total=1, offset=0, read_at=now.isoformat(), pre_read_ms=3250))
+        live = page.locator('.dashboard-quoted-ev[data-sign="positive"]')
+        expect(live).to_have_text("+8.80%")
+        page.clock.run_for(250)
+        expect(live).to_have_count(0)
+        previous = page.locator(".dashboard-last-calculated")
+        expect(previous).to_contain_text("+8.80%")
+        expect(previous).to_contain_text("Last calculated EV")
+        expect(previous.get_by_role("link")).to_have_attribute("href", re.compile("revision=calculated-revision"))
+        expect(page.locator("#dashboard-new-offers").get_by_role("button")).to_have_count(0)
+        browser.close()
 
 
 @pytest.mark.parametrize("venue", ["novig", "kalshi", "polymarket_us", "prophetx", ""])
@@ -2191,7 +2242,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         posted=dict(native_price_probability=".48"),
         display=dict(posted_odds="+108", fair_odds="+100", net_ev="+0.28%"),
         calculation=dict(status="positive", net_ev_percent=".28"),
-        times=dict(source_at=now.isoformat(), received_at=now.isoformat()),
+        times=dict(source_at=now.isoformat(), received_at=now.isoformat(), calculated_at=now.isoformat()),
     )
     book = dict(
         event_id="saved-event",
@@ -2331,12 +2382,17 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         expect(table).to_contain_text("Last seen")
         expect(table).to_contain_text(last_status)
         expect(table).to_contain_text(posted)
-        expect(table).to_contain_text("+0.28%")
+        previous = table.locator(".dashboard-last-calculated")
+        expect(previous).to_contain_text("+0.28%")
+        expect(previous).to_contain_text("Last calculated EV")
+        expect(previous.get_by_role("link")).to_have_attribute("href", re.compile("revision=original-revision"))
+        expect(table.locator('.dashboard-quoted-ev[data-sign="positive"]')).to_have_count(0)
         expect(table).not_to_contain_text("$99.63 supported")
         assert (
             table.evaluate("el => el.getBoundingClientRect().top + scrollY")
             == table_top
         )
+
         if expires:
             expect(live).to_be_focused()
         expect(live).to_contain_text(f"{side} {line}")
@@ -2387,6 +2443,27 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
             table.evaluate("el => el.getBoundingClientRect().top + scrollY")
             == table_top
         )
+
+        # A cold read can carry a saved calculation from a different revision
+        # of this exact offer, alongside the newer unranked offer evidence.
+        state.update(read_at=cutoff + timedelta(seconds=1), rows=[dict(
+            row, upcoming=True, upcoming_unranked=True, book_status="fresh",
+            eligible_until=(cutoff + timedelta(seconds=30)).isoformat(),
+            pull_id="native:unranked-revision", revision="unranked-revision",
+            posted=dict(native_price_probability=".25"),
+            display=dict(posted_odds="+300", fair_odds=None, net_ev=None),
+            calculation=dict(status="unavailable"),
+            last_calculation=dict(
+                id=row["id"], venue=venue, market_id=row["market_id"], pull_id=row["pull_id"],
+                revision=row["revision"], net_ev_percent="-.18", calculated_at=now.isoformat(), posted_odds="+108",
+            ),
+        )])
+        reconnect()
+        expect(previous).to_contain_text("-0.18%")
+        expect(previous).to_contain_text("at +108")
+        expect(table.locator('[data-label="Posted odds"]')).to_contain_text("+300")
+        expect(previous.get_by_role("link")).to_have_attribute("href", re.compile("revision=original-revision"))
+        expect(live).to_have_attribute("data-exact-quote", re.compile("unranked-revision"))
 
 
 def test_norfolk_polymarket_deadline_and_live_replacement_rank():

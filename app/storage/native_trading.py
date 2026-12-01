@@ -904,7 +904,7 @@ def _dashboard_exclusion(row, *, stake, shortest, longest):
 
 
 def _retained_dashboard_depth(
-    db, live, *, parameters, search_filter, stake, shortest, longest
+    db, live, *, parameters, search_filter, stake, shortest, longest, offer_ids=None
 ):
     at = parameters["at"]
     floor = at - DASHBOARD_LAST_SEEN
@@ -922,10 +922,12 @@ def _retained_dashboard_depth(
               AND (%(sport)s::text IS NULL OR o.league=%(sport)s)
               AND (%(family)s::text IS NULL OR o.family=%(family)s)
               AND (%(venue)s::text IS NULL OR o.venue=%(venue)s)
+              AND (%(retained_offer_ids)s::text[] IS NULL OR s.offer_id=ANY(%(retained_offer_ids)s))
             WINDOW revision_order AS (PARTITION BY s.offer_id
               ORDER BY s.created_at,(s.id=o.snapshot_id),s.id)
         ) SELECT o.offer_id id,o.snapshot_id,o.created_at,ended.stopped_at,ended.reason,
-            rank.bet_id,rank.kickoff,snap.fee_mode,
+            rank.bet_id,rank.kickoff,rank.market_id,rank.venue,snap.fee_mode,
+            rank.display->>'posted_odds' posted_odds,
             rank.posted->>'native_price_probability' posted_probability,
             rank.liquidity->>'best_level_purchase_usd' best_level_purchase_usd,
             deadlines.reference_valid_until,deadlines.occurrence_start,
@@ -934,7 +936,8 @@ def _retained_dashboard_depth(
         CROSS JOIN LATERAL jsonb_to_record(o.payload)
             snap("row" jsonb, game_link jsonb, fee_mode jsonb, reference jsonb)
         CROSS JOIN LATERAL jsonb_to_record(snap."row")
-            rank(bet_id text,kickoff text,game text,times jsonb,posted jsonb,liquidity jsonb)
+            rank(bet_id text,kickoff text,market_id text,venue text,game text,times jsonb,
+                 posted jsonb,display jsonb,liquidity jsonb)
         """
         + _source_event("snap.game_link")
         + """ CROSS JOIN LATERAL (
@@ -988,6 +991,7 @@ def _retained_dashboard_depth(
             parameters,
             floor=floor,
             evidence_floor=at - DASHBOARD_EVIDENCE_AGE,
+            retained_offer_ids=offer_ids,
             live_ids=[row["id"] for row in live],
             live_bets=[row["bet_id"] for row in live],
             live_starts=[row["occurrence_start"] for row in live],
@@ -1267,6 +1271,7 @@ def dashboard(
         key = _dashboard_bet_key(row) if parameters["qualified"] else row["bet_id"]
         grouped.setdefault(key, []).append(row)
     live_total = len(grouped)
+    retained = []
     if parameters["qualified"] and not upcoming:
         retained = _retained_dashboard_depth(
             db,
@@ -1307,6 +1312,28 @@ def dashboard(
             )
         )
     page = groups[offset : offset + limit]
+    last_calculations = {}
+    if live_projection and parameters["qualified"]:
+        if upcoming:
+            # Only look up estimates for displayed or pinned exact offers.
+            # The existing snapshot retention and eligibility guards still apply.
+            visible = [row for group in page for row in group]
+            history_ids = sorted({row["id"] for row in (*visible, *tracked.values())
+                                  if not row.get("dashboard_depth") and not row["game_closed"]
+                                  and not row["outside_window"]})
+            if history_ids:
+                retained = _retained_dashboard_depth(
+                    db, current, parameters=parameters, search_filter=search_filter,
+                    stake=stake, shortest=shortest, longest=longest, offer_ids=history_ids,
+                )
+        for row in retained:
+            last_calculations[row["id"], _dashboard_bet_key(row)] = dict(
+                id=row["id"], market_id=row["market_id"], venue=row["venue"],
+                pull_id="native:" + row["snapshot_id"], revision=row["snapshot_id"],
+                net_ev_percent=wire(row["net_ev"] * 100), calculated_at=row["created_at"].isoformat(),
+                basis_usd=wire(stake), fee_enabled=row["fee_mode"]["enabled"],
+                posted_odds=row["posted_odds"],
+            )
     positive = [row for row in current if row["net_ev"] > 0] if live_projection and parameters["qualified"] else []
     ids = {row["snapshot_id"] for group in page for row in group}
     ids.update(row["snapshot_id"] for row in (*tracked.values(), *positive))
@@ -1335,6 +1362,8 @@ def dashboard(
                 quote["ranked_bet_id"] = hashed(_dashboard_bet_key(row))
                 if not row.get("last_seen") and not row.get("upcoming_unranked"):
                     quote["ranked_until"] = row["ranked_until"].isoformat()
+                if previous := last_calculations.get((row["id"], _dashboard_bet_key(row))):
+                    quote["last_calculation"] = previous
             quotes.append(quote)
         best, *others = quotes
         best["other_quotes"] = others
@@ -1377,6 +1406,8 @@ def dashboard(
                 offer["ranked_until"] = row["ranked_until"].isoformat()
             else:
                 offer["eligibility_reason"] = row["eligibility_reason"]
+                if previous := last_calculations.get((row["id"], _dashboard_bet_key(row))):
+                    offer["last_calculation"] = previous
             return offer
 
         packet["tracked_offers"] = [exact(row) for row in tracked.values()]
