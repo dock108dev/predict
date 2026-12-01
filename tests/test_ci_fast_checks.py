@@ -246,7 +246,10 @@ def test_guarded_dispatch_includes_failed_application_commit_and_test_followup(
     assert set(first["paths"]) == original
     assert set(second["paths"]) == original | {followup_path}
     plan = module.plan(ROOT, second["paths"])
-    assert plan["browser"] == [module.DASHBOARD_PAIR_BROWSER, "browser_tests/test_dashboard_workspace.py"]
+    assert plan["browser"] == [
+        module.DASHBOARD_PAIR_BROWSER,
+        "browser_tests/test_dashboard_workspace.py",
+    ]
     assert followup_path in command(plan, "portable")
     assert "tests/test_experiment_depth_stage.py" in command(plan, "portable")
     assert "tests/test_experiment_acquisition_sql.py" in command(plan, "postgres")
@@ -375,7 +378,8 @@ def test_exact_audit_path_mappings_run_in_the_owning_lane():
     } <= set(command(identity, "postgres"))
     dashboard = selected("app/dashboard/opportunity_static/current/dashboard.js")
     assert dashboard["browser"] == [
-        module.DASHBOARD_PAIR_BROWSER, "browser_tests/test_dashboard_workspace.py"
+        module.DASHBOARD_PAIR_BROWSER,
+        "browser_tests/test_dashboard_workspace.py",
     ]
     assert module.DASHBOARD_PAIR_SQL in command(dashboard, "postgres")
 
@@ -537,6 +541,61 @@ def test_failed_secret_scan_waits_for_sql_and_keeps_both_reports(monkeypatch):
     assert [(row["name"], row["status"], row["returncode"]) for row in checks] == [
         ("secrets", "FAIL", 7),
         ("postgres", "PASS", 0),
+    ]
+
+
+def test_sql_shards_keep_all_targets_and_join_after_failure(monkeypatch, tmp_path):
+    from threading import Event, Thread
+    from types import SimpleNamespace
+
+    module = load("fast_checks")
+    sql = command(module.plan(ROOT, ["tests/latest_board_fixture.py"]), "postgres")
+    report_index = sql.index("--report-dir") + 1
+    tests_index = sql.index("--tests") + 1
+    sql[report_index] = str(tmp_path / "postgres")
+    targets = sql[tests_index:].copy()
+    reports = {tmp_path / "postgres" / name for name in ("shard-1", "shard-2")}
+    started, failed, release, returned = (Event() for _ in range(4))
+    observed = {}
+    result = []
+
+    def run(args, *, cwd):
+        report = Path(args[report_index])
+        observed[report] = args[tests_index:]
+        assert "--fail-fast" in args
+        if report.name == "shard-1":
+            failed.set()
+            return SimpleNamespace(returncode=7)
+        started.set()
+        assert release.wait(timeout=5)
+        return SimpleNamespace(returncode=0)
+
+    def execute():
+        result.append(module.run_checks([("postgres", sql)]))
+        returned.set()
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    thread = Thread(target=execute)
+    thread.start()
+    try:
+        assert failed.wait(timeout=5)
+        assert started.wait(timeout=5)
+        assert not returned.is_set()
+    finally:
+        release.set()
+        thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert set(observed) == reports
+    assert all(observed.values())
+    assert sorted(target for shard in observed.values() for target in shard) == sorted(
+        targets
+    )
+    assert sql[tests_index:] == targets
+    checks, code = result[0]
+    assert code == 7
+    assert [(row["name"], row["status"]) for row in checks] == [
+        ("postgres-1", "FAIL"),
+        ("postgres-2", "PASS"),
     ]
 
 

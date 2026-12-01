@@ -425,7 +425,11 @@ def plan(root, paths, *, broad=False):
             OFFER_EXPORT,
         ):
             pure.add(OFFER_EXPORT)
-        if path in ("app/research/records.py", "app/research/workspace.py", "tests/test_paper_experiments_sql.py"):
+        if path in (
+            "app/research/records.py",
+            "app/research/workspace.py",
+            "tests/test_paper_experiments_sql.py",
+        ):
             sql.add("tests/test_paper_experiments_sql.py::ResearchWorkspaceSQL")
         if (
             path.startswith(
@@ -720,6 +724,40 @@ def release_input(repository, head, run_id, *, force_broad=False):
     return selection
 
 
+def postgres_shards(command):
+    """Keep the selected SQL targets and split the larger releases by cost."""
+    if "--tests" not in command or "--report-dir" not in command:
+        return [command]
+    start = command.index("--tests") + 1
+    targets = command[start:]
+    if len(targets) < 8:
+        return [command]
+    # Relative costs from hosted fixture timings. Single selected methods
+    # remain light even when their entire module would be expensive.
+    weights = {
+        "tests/test_experiment_acquisition_sql.py": 21,
+        "tests/test_data_workspace_sql.py": 8,
+        "tests/test_native_trading_sql.py": 5,
+        "tests/test_market_board_sql.py": 4,
+        "tests/test_dashboard_pair_sql.py": 4,
+        "tests/test_research_catalog_sql.py": 4,
+    }
+    shards = [[], []]
+    costs = [0, 0]
+    for target in sorted(targets, key=lambda item: -weights.get(item, 1)):
+        index = min(range(len(shards)), key=costs.__getitem__)
+        shards[index].append(target)
+        costs[index] += weights.get(target, 1)
+    prefix = command[:start]
+    report_index = prefix.index("--report-dir") + 1
+    commands = []
+    for index, shard in enumerate(shards, 1):
+        shard_command = prefix.copy()
+        shard_command[report_index] = str(Path(prefix[report_index]) / f"shard-{index}")
+        commands.append([*shard_command, *shard])
+    return commands
+
+
 def run_checks(commands, *, root=ROOT):
     """Pass lint and workflow checks, then join independent validation.
 
@@ -758,8 +796,15 @@ def run_checks(commands, *, root=ROOT):
 
     independent = [item for item in commands if item[0] in validation_names]
     if independent:
-        with ThreadPoolExecutor(max_workers=len(independent)) as pool:
-            futures = [pool.submit(measured, item) for item in independent]
+        jobs = []
+        for name, command in independent:
+            shards = postgres_shards(command) if name == "postgres" else [command]
+            jobs.extend(
+                (name if len(shards) == 1 else f"{name}-{index}", shard)
+                for index, shard in enumerate(shards, 1)
+            )
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            futures = [pool.submit(measured, item) for item in jobs]
             # Keep report order deterministic and await every submitted owner.
             checks.extend(future.result() for future in futures)
     return checks, next((row["returncode"] for row in checks if row["returncode"]), 0)
@@ -872,7 +917,7 @@ def main(argv=None):
     text += "\n".join(
         f"- {row['name']}: {row['status']} ({row['seconds']}s)" for row in checks
     )
-    text += "\n\nLint, workflow and secret checks pass before portable and PostgreSQL validation run concurrently; both validation processes are joined."
+    text += "\n\nAfter lint and workflow checks, secrets, portable tests and PostgreSQL fixtures run concurrently. Every selected validation process is joined."
     text += f"\n\nFocused checks took {metrics['seconds']}s. Setup, build, deployment and runner queue are measured separately.\n"
     if selected["notes"]:
         text += "\n" + "\n".join(selected["notes"]) + "\n"
