@@ -773,11 +773,11 @@ def postgres_shards(command):
     # Relative costs from hosted fixture timings. Single selected methods
     # remain light even when their entire module would be expensive.
     weights = {
-        "tests/test_experiment_acquisition_sql.py": 21,
-        "tests/test_data_workspace_sql.py": 8,
-        "tests/test_native_trading_sql.py": 5,
-        "tests/test_market_board_sql.py": 4,
-        "tests/test_dashboard_pair_sql.py": 4,
+        "tests/test_experiment_acquisition_sql.py": 28,
+        "tests/test_data_workspace_sql.py": 14,
+        "tests/test_native_trading_sql.py": 7,
+        "tests/test_market_board_sql.py": 2,
+        "tests/test_dashboard_pair_sql.py": 3,
         "tests/test_research_catalog_sql.py": 4,
     }
     shards = [[], []]

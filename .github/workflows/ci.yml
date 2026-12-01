@@ -99,6 +99,7 @@ jobs:
         env:
           RELEASE_SHA: ${{ github.sha }}
           RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}
+          PREDICT_CI_POSTGRES_RAM_WAL: '1'
           GH_TOKEN: ${{ github.token }}
           SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
           SSH_KNOWN_HOSTS: ${{ vars.HETZNER_KNOWN_HOSTS }}

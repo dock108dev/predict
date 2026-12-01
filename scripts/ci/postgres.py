@@ -1,10 +1,12 @@
 """Storage qualification against an isolated, temporary PostgreSQL 16 cluster."""
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -145,10 +147,25 @@ def main(argv=None):
     }
     (output / "toolchain.json").write_text(json.dumps(identity, indent=2) + "\n")
     print(json.dumps(identity, indent=2), flush=True)
-    with tempfile.TemporaryDirectory(prefix="predict-pg-", dir="/tmp") as directory:
+    with ExitStack() as temporary:
+        directory = temporary.enter_context(
+            tempfile.TemporaryDirectory(prefix="predict-pg-", dir="/tmp")
+        )
         root = Path(directory)
         socket = root / ".local/pgsocket"
         socket.mkdir(parents=True)
+        init_options = []
+        memory = Path("/dev/shm")
+        if (
+            args.tests
+            and os.environ.get("PREDICT_CI_POSTGRES_RAM_WAL") == "1"
+            and memory.is_dir()
+            and shutil.disk_usage(memory).free >= 512 * 1024**2
+        ):
+            wal_root = temporary.enter_context(
+                tempfile.TemporaryDirectory(prefix="predict-pg-wal-", dir=memory)
+            )
+            init_options = ["--no-sync", "--waldir", str(Path(wal_root) / "wal")]
         # libpq can pick up service definitions, host addresses and connection
         # options even when a command supplies a host. Keep every child on
         # this cluster, including tests that use Store.connect() directly.
@@ -167,6 +184,7 @@ def main(argv=None):
                 "--auth=trust",
                 "--no-locale",
                 "--encoding=UTF8",
+                *init_options,
             ],
             check=True,
             timeout=60,
@@ -325,7 +343,8 @@ def main(argv=None):
                 's.ROOT=Path(__import__("sys").argv[1]); import pytest; '
                 'raise SystemExit(pytest.main(["-v","--durations=20","-o","faulthandler_timeout=120",*'
                 + repr(tests)
-                + ',"--junitxml="+__import__("sys").argv[2]]))'
+                + ',"--basetemp="+str(Path(__import__("sys").argv[1])/"pytest"),'
+                '"--junitxml="+__import__("sys").argv[2]]))'
             )
             environment["PREDICT_DB_SOCKET"] = str(socket)
             environment["PGHOST"] = str(socket)

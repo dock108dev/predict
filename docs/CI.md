@@ -21,8 +21,10 @@ preserving the server rollout allowance and the two-minute job limit.
 
 Inside focused validation, lint and workflow checks pass first. The publishable
 source scan, portable tests and disposable PostgreSQL checks run concurrently.
-Larger SQL selections use two isolated clusters with separate reports. The job
-joins every selected check and stops before SSH handoff if any check fails.
+Larger SQL selections use two isolated clusters with separate reports. On the
+release runner, the disposable clusters put their write-ahead logs in memory
+when space permits. The job joins every selected check and stops before SSH
+handoff if any check fails.
 
 The focused contracts cover exact reference/EV/cashflow arithmetic, collection
 budget and Stop guards, checkpoint timing and persistence, lossless export, and
