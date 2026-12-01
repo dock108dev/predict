@@ -5,7 +5,6 @@ explicit candidate-bound authorization file and hidden manual credential input.
 """
 import argparse
 import asyncio
-import getpass
 from hashlib import sha256
 import json
 import logging
@@ -230,11 +229,9 @@ def main():
         elif args.import_retained:
             print(import_retained())
         else:
-            authorization = json.loads(args.authorization.read_text())
-            authorize(authorization, OUTPUT)  # reject before credential prompt
-            key = getpass.getpass('Separately authorized Odds API key (hidden): ')
-            result = asyncio.run(capture(OUTPUT, key, authorization))
-            print(json.dumps(dict(outcome=result['outcome'], evidence=str(OUTPUT))))
+            from app.collection.current_policy import RETIRED_ODDS_REASON
+
+            raise SystemExit(RETIRED_ODDS_REASON)
     except (Exception, KeyboardInterrupt):
         raise SystemExit('Stopped. Inspect retained evidence; never retry this attempt.') from None
 

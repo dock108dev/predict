@@ -51,7 +51,7 @@ def next_deadline(state):
                 for quote in quotes_of(outcome):
                     basis=quote.get('book_confirmation',{}).get('confirmed_at') or quote['times']['source_at']
                     maximum=quote.get('freshness_policy',{}).get('maximum_age_seconds')
-                    if maximum is not None:add(basis,maximum+.000001)
+                    if maximum is not None:add(basis,maximum)
                     phase=quote.get('comparison_input_refs',{}).get('phase')
                     if phase=='live':
                         add(quote['times']['source_at'],15.000001)

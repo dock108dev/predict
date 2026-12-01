@@ -8,7 +8,8 @@ import json
 import os
 import time
 from uuid import uuid4
-from .current_policy import load, validate, candidate, consume, ROOT, VERSION, APP_RUNNING_DURATION, aggregate_scope, live_enabled, native_scope, native_markets
+from .current_policy import (load, validate, candidate, consume, ROOT, VERSION, APP_RUNNING_DURATION,
+    aggregate_scope, live_enabled, native_scope, native_markets, source_paused, RETIRED_ODDS_SOURCE, RETIRED_ODDS_REASON)
 from .local_ownership import LocalOwnership
 from .current_sink import LatestStateSink, utc
 from app.dashboard.current_state import unavailable
@@ -18,12 +19,12 @@ from app.dashboard.current_contract import packed, stamp
 class CurrentService:
     allow_synthetic = False
 
-    def __init__(self, config=None, *, directory=None, ownership=None, worker_factory=None, evidence=None, aggregate_factory=None, sgo_factory=None, config_loader=None, retained_directory=None, database_mode=False, paused_sources=(), globally_stopped=False):
+    def __init__(self, config=None, *, directory=None, ownership=None, worker_factory=None, evidence=None, sgo_factory=None, config_loader=None, retained_directory=None, database_mode=False, paused_sources=(), globally_stopped=False):
         self.config = load() if config is None else validate(config)
         self.activity_mode_enabled = database_mode
         from app.comparison.coverage import CoverageLedger
         self.coverage = CoverageLedger({v: native_scope(self.config) if v in ('kalshi','polymarket_us') else
-            aggregate_scope(self.config) if self.config['aggregate_enabled'] else []
+            aggregate_scope(self.config) if self.config['aggregate_enabled'] and self.config['aggregate_provider']=='sportsgameodds' else []
             for v in ('kalshi','polymarket_us','novig','prophetx','pinnacle')},
             {v:native_markets(self.config) if v in ('kalshi','polymarket_us') else self.config['families']
              for v in ('kalshi','polymarket_us','novig','prophetx','pinnacle')})
@@ -31,7 +32,6 @@ class CurrentService:
         self.ownership = ownership or LocalOwnership()
         self.worker_factory = worker_factory
         self.evidence = evidence
-        self.aggregate_factory = aggregate_factory
         self.sgo_factory = sgo_factory
         self.config_loader = config_loader
         self.retained_directory = retained_directory
@@ -81,8 +81,13 @@ class CurrentService:
         for venue in ('kalshi','polymarket_us'):
             raw['source_status'][venue] = dict(state='connecting', reason_code='native_connecting', reason='Connecting to the native feed.', next_due_at=None)
         for venue in ('novig','prophetx'):
-            description = ('SportsGameOdds acquisition is awaiting configuration and account evidence.' if self.config['aggregate_provider']=='sportsgameodds' else 'Shared aggregate cycle: ' + ', '.join(aggregate_scope(self.config)) + '; every 15 minutes, 09:00–23:00 Eastern, with evidenced quota.')
-            raw['source_status'][venue] = dict(state='budget_delayed', reason_code='aggregate_connecting', reason=description, next_due_at=None) if self.config['aggregate_enabled'] else dict(state='stopped', reason_code='aggregate_disabled', reason='Aggregate acquisition is disabled in startup configuration.', next_due_at=None)
+            if self.config['aggregate_enabled'] and self.config['aggregate_provider']=='sportsgameodds':
+                state, code, reason = 'budget_delayed', 'aggregate_connecting', 'SportsGameOdds acquisition is awaiting configuration and account evidence.'
+            elif self.config['aggregate_provider']==RETIRED_ODDS_SOURCE:
+                state, code, reason = 'stopped', 'provider_retired', RETIRED_ODDS_REASON
+            else:
+                state, code, reason = 'stopped', 'aggregate_disabled', 'Shared sportsbook acquisition is disabled in startup configuration.'
+            raw['source_status'][venue] = dict(state=state, reason_code=code, reason=reason, next_due_at=None)
         return raw
 
     async def start(self, store):
@@ -154,15 +159,10 @@ class CurrentService:
                 self.workers['public_sportsbook'] = PublicSportsbookWorker(self)
                 self.tasks['public_sportsbook'] = asyncio.create_task(
                     self.run_worker('public_sportsbook'), name='predict-public-sportsbook')
-        elif self.config['aggregate_enabled'] and provider=='the_odds_api' and 'the_odds_api' not in self.paused_sources:
-            from .current_aggregate import AggregateScheduler
-            self.workers['the_odds_api']=(self.aggregate_factory or AggregateScheduler)(self)
-            self.tasks['the_odds_api']=asyncio.create_task(self.run_worker('the_odds_api'),name='predict-current-aggregate')
-        elif provider in self.paused_sources:
+        elif provider=='sportsgameodds' and provider in self.paused_sources:
             for venue in ('novig','prophetx'):
                 await call(self, self.source_state, venue, 'stopped', 'Shared aggregate acquisition explicitly paused. Accounting and due times are preserved.')
-        direct_novig = (self.config.get('direct_novig_enabled', True)
-                        and not {'novig', 'the_odds_api'} & self.paused_sources)
+        direct_novig = self.config.get('direct_novig_enabled', True) and not source_paused('novig', self.paused_sources)
         catalog_novig = provider == 'sportsgameodds' and not {'novig', 'sportsgameodds'} & self.paused_sources
         if self.database_mode and self.config['aggregate_enabled'] and (direct_novig or catalog_novig):
             from .novig_v3_public import NovigPublicDiscovery
@@ -186,7 +186,7 @@ class CurrentService:
                 self.workers[venue].metrics.update(state='unavailable', gap='novig_public_source_unavailable')
             elif venue == 'public_sportsbook':
                 self.workers[venue].metrics.update(state='unavailable', reason=type(exc).__name__)
-            elif venue in ('the_odds_api','sportsgameodds'):
+            elif venue == 'sportsgameodds':
                 try:await call(self, self.workers[venue].state, 'error', 'aggregate_worker_failed', 'Shared aggregate worker failed. Inspect each native worker status.')
                 except Exception:self.cleanup_errors.append('aggregate_status_failed')
             else:await call(self, self.source_state, venue, 'error', 'Native worker failed; this source is paused.')
@@ -228,7 +228,7 @@ class CurrentService:
 
     @operation
     def novig_quotes(self, venue, records, withdrawn):
-        if not self.dispatch or {'novig', 'the_odds_api'} & self.paused_sources:
+        if not self.dispatch or source_paused('novig', self.paused_sources):
             raise asyncio.CancelledError()
         return (yield self.row('novig_native_records', venue, records=records, withdrawn=withdrawn), self.states)
 
@@ -421,28 +421,30 @@ class CurrentService:
                 self.cleanup_errors = list(dict.fromkeys([*self.cleanup_errors, *errors]))
 
     async def _pause(self, venue, errors):
+        if venue == 'novig':
+            self.ingress.revoke(venue)
+            workers = [key for key in ('novig_native', 'novig_public') if key in self.workers]
+            tasks = {self.tasks[key] for key in workers}
+            for key in workers:
+                self.workers[key].closed = True
+                self.tasks[key].cancel()
+            if tasks:
+                _, pending = await asyncio.wait(tasks, timeout=self.config['cleanup_seconds'])
+                if pending:
+                    errors.append('novig:cleanup_timeout')
+                    return
+            if not await self.cleanup_clients(workers, errors=errors):
+                errors.append('novig:cleanup_failure')
+                return
+            if not await self.ingress.drain(self.config['cleanup_seconds'], venue):
+                errors.append('novig:ingress_cleanup_timeout')
+                return
+            await call(self, self.source_state, venue, 'stopped', 'Novig is paused. This pause survives app and data restarts.')
+            return
         if venue == 'sportsgameodds' and (worker := self.workers.get('public_sportsbook')):
             self.ingress.revoke(worker.ingress_source)
             worker.closed = True
             self.tasks['public_sportsbook'].cancel()
-        if venue in ('novig','prophetx','the_odds_api') and 'novig_native' in self.workers:
-            self.ingress.revoke('novig')
-            self.workers['novig_native'].closed=True
-            task=self.tasks['novig_native'];task.cancel()
-            _, pending=await asyncio.wait({task},timeout=self.config['cleanup_seconds'])
-            if pending or not await self.ingress.drain(self.config['cleanup_seconds'],'novig'):
-                errors.append('novig_native:cleanup_timeout')
-                return
-            await self.workers['novig_native'].close()
-        if venue in ('novig','prophetx','the_odds_api') and 'novig_public' in self.workers:
-            worker=self.workers['novig_public'];worker.closed=True
-            task=self.tasks['novig_public'];task.cancel()
-            done,pending=await asyncio.wait({task},timeout=self.config['cleanup_seconds'])
-            if pending:
-                errors.append('novig_public:cleanup_timeout')
-                return
-            await worker.close()
-        if venue in ('novig','prophetx'):venue='the_odds_api'
         if venue not in self.workers: raise ValueError('Source is not running')
         self.ingress.revoke(venue)
         self.workers[venue].closed=True
@@ -460,7 +462,7 @@ class CurrentService:
         if not await self.ingress.drain(self.config['cleanup_seconds'],venue):
             errors.append(venue+':ingress_cleanup_timeout')
             return
-        if venue in ('the_odds_api','sportsgameodds'):
+        if venue == 'sportsgameodds':
             await call(self, self.workers[venue].state, 'stopped', 'aggregate_paused', 'Shared aggregate acquisition paused. Persisted quota and next-due survive reopening.')
         else:await call(self, self.source_state, venue, 'stopped', 'Native source paused. This pause survives app and data restarts.')
 
@@ -570,19 +572,13 @@ class CurrentService:
         """Read-only display facts, prepared away from the acquisition loop."""
         from .quota_status import projection
         with projection():
-            ledger=self.workers['the_odds_api'].ledger if 'the_odds_api' in self.workers else self.retained_quota
-            return dict(quota=ledger.snapshot() if ledger is not None else None,
+            return dict(quota=self.retained_quota.snapshot() if self.retained_quota is not None else None,
                         recovery_reason=self.recovery_reason())
 
     async def status_accounting_async(self, projector):
-        worker=self.workers.get('the_odds_api')
-        ledger=worker.ledger if worker and hasattr(worker,'ledger') else self.retained_quota
-        try:evidence=worker.window_loader() if worker else None
-        except (ValueError,OSError):evidence=None
-        prepared=await projector.read(str(ledger.directory) if ledger else None,
-            ledger.failed if ledger else None,
-            str(self.retained_quota.directory) if self.retained_quota else None,evidence)
-        return dict(quota=prepared['quota'],recovery_reason=self.recovery_reason(prepared=prepared))
+        ledger = self.retained_quota
+        prepared = await projector.read(str(ledger.directory) if ledger else None)
+        return dict(quota=prepared, recovery_reason=self.recovery_reason())
 
     def status(self, *, accounting=None):
         from .quota_status import projection
@@ -626,48 +622,24 @@ class CurrentService:
             ingress=dict(owned=len(self.ingress.tasks),maximum=self.ingress.maximum,native_service=deepcopy(self.ingress.native_service),records=list(self.ingress.records)),
             sink=None if self.sink is None else dict(sequence=self.sink.sequence,**self.sink.metrics),
             exclusions=[] if self.sink is None else self.sink.exclusions,issues=deepcopy(self.issues),
-            odds_api_requests=self.workers['the_odds_api'].metrics['requests'] if 'the_odds_api' in self.workers else 0,
+            odds_api_requests=0,
             quota=accounting['quota'])
 
         result=project(self, raw, accounting=accounting)
         if self.database:result['database']=self.database.status()
         return result
 
-    def recovery_reason(self, *, prepared=None):
+    def recovery_reason(self):
         if self.closing:return 'cleanup_in_progress'
         if self.cleanup_errors:return 'cleanup_safety_unresolved'
         if self.store is None or self.store.closed:return 'store_closed'
-        if prepared is not None and prepared['pending']:return prepared['pending']
-        if self.retained_quota is not None and prepared is None:
-            from .current_conservative import pending_reason
-            from .quota_status import read
-            try:reason=pending_reason(read(self.retained_quota))
-            except (ValueError,OSError):return 'quota_ledger_unavailable'
-            if reason:return reason
         if not self.config['enabled']:return 'configuration_disabled'
         if self.config_loader:
             try:
                 if self.config_loader()!=self.config:return 'configuration_changed'
             except (ValueError,OSError):return 'configuration_invalid'
         if abs((time.time()-self.clock_wall)-(__import__('app.collection.current_clock',fromlist=['continuous']).continuous()-self.clock_mono))>120:return 'clock_continuity_unknown'
-        worker=self.workers.get('the_odds_api')
-        if worker and hasattr(worker,'ledger'):
-            if prepared is not None:return prepared['ledger_reason']
-            try:reason=worker.ledger.recovery_reason(worker.window_loader())
-            except (ValueError,OSError):return 'reset_window_evidence_unverified'
-            if reason:return reason
         return None
-
-    async def refresh_aggregate(self,sports,identity,reference=False):
-        from app.dashboard.current_state import SelectionError
-        from .current_policy import SPORTS
-        from .current_quota import QuotaStop
-        if not isinstance(sports,list) or not sports or len(sports)!=len(set(sports)) or set(sports)-set(SPORTS):raise SelectionError(400,'scope_invalid','Choose supported sports for this refresh.')
-        worker=self.workers.get('the_odds_api')
-        if not self.dispatch or worker is None or worker.closed:raise SelectionError(409,'aggregate_stopped','Start a fresh runtime before refreshing a stopped source.')
-        if candidate()[0]!=self.digest:raise SelectionError(409,'candidate_changed','Reopen Predict to load the current revision.')
-        try:await worker.refresh(sports,identity,reference=reference)
-        except QuotaStop as exc:raise SelectionError(409,str(exc),'Refresh blocked: '+str(exc).replace('_',' ')+'.') from None
 
     async def recover(self, runtime, digest):
         from app.dashboard.current_state import SelectionError
@@ -696,61 +668,6 @@ class CurrentService:
             self.store.commit(self.initial_state())
             await self.start(self.store)
             if not self.dispatch:raise SelectionError(409,'ownership_or_authority_unavailable','Fresh runtime could not obtain exclusive ownership or authority.')
-            return self.status()
-
-    async def recover_accounting(self, runtime, digest, recovery_id, covered_attempts):
-        """Explicit owned accounting control; native workers keep running."""
-        from app.dashboard.current_state import SelectionError
-        from .current_quota import QuotaStop
-        from .current_account_recovery import observe_and_activate
-        async with self._control_lock:
-            if runtime!=self.runtime_id or digest!=self.digest:
-                raise SelectionError(409,'runtime_conflict','Inspect the current runtime before accounting recovery.')
-            if candidate()[0]!=digest:raise SelectionError(409,'candidate_changed','Reopen the current application revision.')
-            if self.closing or self.closed or self.cleanup_errors or not self.dispatch or self.ownership.file is None:
-                raise SelectionError(409,'cleanup_safety_unresolved','Accounting recovery requires a running owned service with safe cleanup.')
-            if self.sampled_rss is not None and self.sampled_rss>=self.config['rss_bytes']:
-                raise SelectionError(409,'rss_cap','The service reached its memory limit.')
-            if self.config_loader and self.config_loader()!=self.config:
-                raise SelectionError(409,'configuration_changed','Source configuration changed.')
-            worker=self.workers.get('the_odds_api')
-            task=self.tasks.get('the_odds_api')
-            if worker is None or worker.closed or worker.acquisition_lock.locked() or task and not task.done():
-                raise SelectionError(409,'recovery_active_transport','Wait for affected aggregate transport cleanup.')
-            if self.states['novig'].get('reason_code')=='aggregate_paused':
-                raise SelectionError(409,'aggregate_explicitly_paused','The owner paused this source.')
-            if abs((time.time()-self.clock_wall)-(__import__('app.collection.current_clock',fromlist=['continuous']).continuous()-self.clock_mono))>120:
-                raise SelectionError(409,'clock_continuity_unknown','Inspect the clock discontinuity.')
-            async with worker.acquisition_lock:
-                try:
-                    # Only the owning service can attest completion, while the
-                    # scheduler is finished and its dispatch lock is held. A
-                    # supplied request body or balance file cannot grant this.
-                    completed = {}
-                    aid = worker.issue_context.get('attempt_id')
-                    receipt = getattr(worker.transport, 'response_receipt', None) or {}
-                    if task is not None and task.done() and getattr(worker.transport, 'phase', None) == 'complete' and aid:
-                        from .bulk_checkpoint import owned_thread
-                        from .current_conservative import digest as record_digest
-                        value = await owned_thread(worker.ledger._read)
-                        attempt = value['attempts'].get(aid, {})
-                        retained = attempt.get('response_receipt') or {}
-                        if (attempt.get('runtime_id') == self.runtime_id
-                                and attempt.get('state') == 'uncertain'
-                                and attempt.get('quota_failure') == 'quota_missing_duplicate_or_malformed'
-                                and type(receipt.get('status')) is int and 500 <= receipt['status'] <= 599
-                                and receipt.get('status') == retained.get('status')
-                                and receipt.get('headers') == retained.get('headers') == []
-                                and retained.get('received_at') == worker.metrics.get('last_received_at')
-                                and receipt.get('received_at') and retained.get('received_at')
-                                and stamp(receipt['received_at']) <= stamp(retained['received_at'])):
-                            completed[aid] = record_digest(attempt)
-                    await observe_and_activate(worker.ledger,self.ownership,digest,covered_attempts,recovery_id,
-                                               window_loader=worker.window_loader,completed_attempts=completed)
-                except QuotaStop as exc:
-                    raise SelectionError(409,str(exc),'Accounting recovery blocked: '+str(exc).replace('_',' ')+'.') from None
-                worker.prepared=False;worker.bootstrapped=False
-            self.tasks['the_odds_api']=asyncio.create_task(worker.run(),name='predict-aggregate-recovered')
             return self.status()
 
 

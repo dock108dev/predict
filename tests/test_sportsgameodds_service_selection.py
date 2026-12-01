@@ -29,10 +29,10 @@ class AggregateSelection(unittest.IsolatedAsyncioTestCase):
                 await service.close()
                 await store.close()
 
-    async def test_legacy_config_defaults_to_existing_provider(self):
+    async def test_legacy_config_leaves_paid_acquisition_disabled(self):
         old = dict(DEFAULT)
         old.pop('aggregate_provider')
-        self.assertEqual(validate(old)['aggregate_provider'], 'the_odds_api')
+        self.assertEqual(validate(old)['aggregate_provider'], 'disabled')
 
     async def test_unconfigured_sgo_does_not_fall_back_to_paid_provider(self):
         with tempfile.TemporaryDirectory() as directory:

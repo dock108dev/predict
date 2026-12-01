@@ -10,6 +10,7 @@ from uuid import uuid4
 from app.adapters import polymarket_us as pmus
 from app.adapters.polymarket_us_stream import AuthenticatedTransport, WS_URL, subscription
 from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
+from app.comparison.native_observation import PMUS_STREAM
 from app.storage.store import exact_time, stamp
 
 from .native_experiment_depth import ERRORS, polymarket_ladders
@@ -108,16 +109,30 @@ class DashboardMarketStream:
         self.wanted = frozenset()
         self.wanted_markets = {}
         self.images = {}
+        self.runtime_id = uuid4().hex
+        self.gaps = {}
+        self.pending_gaps = set()
+        self.gap_signal = asyncio.Event()
         self.high_water = {}
         self.offered = {}
         self.incoming = asyncio.Event()
         self.task = None
         self.backoff_until = 0
 
+    def _lose_images(self):
+        at = self.now()
+        for image in self.images.values():
+            if subscription := image['receipt'].get('subscription_id'):
+                self.gaps.setdefault(subscription, at)
+                self.pending_gaps.add(subscription)
+        self.images.clear()
+        if self.pending_gaps:
+            self.gap_signal.set()
+
     async def close(self):
         self.wanted = frozenset()
         self.wanted_markets = {}
-        self.images.clear()
+        self._lose_images()
         task, self.task = self.task, None
         if task:
             task.cancel()
@@ -141,6 +156,9 @@ class DashboardMarketStream:
             await self.close()
             return {}
         floor = exact_time((self.now() - BOOK_AGE).isoformat())
+        gap_floor = self.now() - BOOK_AGE
+        self.gaps = {subscription: at for subscription, at in self.gaps.items() if at > gap_floor}
+        self.pending_gaps.intersection_update(self.gaps)
         self.high_water = {slug: order for slug, order in self.high_water.items() if order[0] > floor}
         self.offered = {cid: order for cid, order in self.offered.items() if cid in bindings and order[0] > floor}
         self.wanted = slugs
@@ -231,7 +249,7 @@ class DashboardMarketStream:
                     failures += 1
                     self.backoff_until = now() + min(60, 2 ** min(failures, 6))
                 finally:
-                    self.images.clear()
+                    self._lose_images()
                     if socket is not None:
                         with suppress(Exception):
                             await socket.close()
@@ -242,7 +260,7 @@ class DashboardMarketStream:
         subscribed, request = {}, None
         while self.wanted and self.allowed():
             if self.wanted_markets != subscribed and self.may_subscribe():
-                self.images.clear()
+                self._lose_images()
                 if request:
                     async with asyncio.timeout(2):
                         await socket.send(json.dumps({'unsubscribe': {'requestId': request}}))
@@ -277,7 +295,8 @@ class DashboardMarketStream:
                 continue
             slug = book['marketSlug']
             if subscribed[slug] == self.wanted_markets.get(slug):
-                self._image(book, raw, requested_at, market_identity=subscribed[slug])
+                self._image(book, raw, requested_at, market_identity=subscribed[slug],
+                            subscription_id=request)
 
     @staticmethod
     async def _frame(socket, credential):
@@ -286,7 +305,7 @@ class DashboardMarketStream:
         credential.check(raw)
         return raw, pmus.decode(raw)
 
-    def _image(self, book, raw, requested_at, *, market_identity=None):
+    def _image(self, book, raw, requested_at, *, market_identity=None, subscription_id=None):
         slug = book['marketSlug']
         received = self.now().isoformat()
         try:
@@ -313,6 +332,6 @@ class DashboardMarketStream:
             market_identity=market_identity,
             reason=reason, levels=levels, native_book=dict(marketSlug=slug, state=book['state'],
                 transactTime=source, **original), receipt=dict(source_url=WS_URL, market_slug=slug,
-                source='polymarket_us_market_stream', sha256=sha256(raw).hexdigest(),
-                requested_at=requested_at, received_at=received))
+                source=PMUS_STREAM, sha256=sha256(raw).hexdigest(), subscription_id=subscription_id,
+                runtime_id=self.runtime_id, requested_at=requested_at, received_at=received))
         self.incoming.set()

@@ -67,19 +67,15 @@ class RetainedDeliveryRepairs(unittest.TestCase):
         updated=deepcopy(market);updated['updatedAt']='not-a-time';self.assertFalse(matches('polymarket_us',policy,refreshed,updated))
         refreshed['tags'][0]['id']='changed-scope';self.assertFalse(matches('polymarket_us',policy,refreshed,market))
 
-    def test_existing_ignored_credential_is_read_only_and_still_start_gated(self):
-        from app.collection.credential_handoff import existing_key
+class RetiredProvider(unittest.TestCase):
+    def test_legacy_source_session_refuses_real_aggregate_workers(self):
         from app.collection.source_session import AggregateWorker
         from tests.test_source_session import settings
-        with tempfile.TemporaryDirectory() as directory:
-            root=Path(directory);subprocess.run(['git','init','-q',directory],check=True)
-            (root/'.gitignore').write_text('.env\n');path=root/'.env';body=b'UNCHANGED=yes\nODDS_API_KEY=dummy-existing-key\n';path.write_bytes(body)
-            before=path.stat().st_mtime_ns
-            self.assertEqual(existing_key(root),'dummy-existing-key');self.assertEqual(path.read_bytes(),body);self.assertEqual(path.stat().st_mtime_ns,before)
-            path.write_text('ODDS_API_KEY=one\nODDS_API_KEY=two\n')
-            with self.assertRaises(ValueError):existing_key(root)
-        session=SimpleNamespace(spec=dict(mode='real',source_session=settings()),native_authorized=False)
-        with patch('app.collection.credential_handoff.existing_key',side_effect=AssertionError('Unapproved credential access')):
-            with self.assertRaisesRegex(ValueError,'approval'):AggregateWorker(session)
+
+        session = SimpleNamespace(spec=dict(mode='real', source_session=settings()), native_authorized=True)
+        with patch('pathlib.Path.read_text', side_effect=AssertionError('credential read')):
+            with self.assertRaisesRegex(ValueError, 'Odds API is retired'):
+                AggregateWorker(session)
+
 
 if __name__=='__main__':unittest.main()

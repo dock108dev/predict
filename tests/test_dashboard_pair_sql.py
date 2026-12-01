@@ -1,6 +1,7 @@
 """Exact passive native pairing through the same Dashboard read route."""
 
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from fractions import Fraction as F
 from unittest import skipUnless
 from unittest.mock import MagicMock, patch
@@ -61,6 +62,7 @@ class DashboardPairSQL(LatestBoardFixture):
                 coefficient=".03",
                 equality="not_feasible",
             )
+            received = at - timedelta(seconds=1)
             book.update(
                 event_id=event["id"],
                 market_id=market,
@@ -69,7 +71,10 @@ class DashboardPairSQL(LatestBoardFixture):
                 native_side="buy",
                 _record=selection,
                 source_at=None,
-                received_at=(at - timedelta(seconds=1)).isoformat(),
+                received_at=received.isoformat(),
+                receipts=[dict(status=200, received_at=received.isoformat(),
+                               path=f"/v3/public/catalog/markets/{market}/book",
+                               sequence=1, date=format_datetime(received, usegmt=True))],
                 valid_until=(at + timedelta(seconds=ttl)).isoformat(),
                 sequence=1,
             )

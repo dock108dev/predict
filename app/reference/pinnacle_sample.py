@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 import os
 import httpx
-from app.reference.odds_credentials import SERVICE,ACCOUNT,REFERENCE
+from app.reference.odds_credentials import REFERENCE
 
 ENDPOINT='https://api.the-odds-api.com/v4/sports/americanfootball_nfl/odds'
 PARAMS=dict(bookmakers='pinnacle',markets='h2h',oddsFormat='decimal',dateFormat='iso')
@@ -36,10 +36,7 @@ async def capture(folder,key,*,transport=None):
     try:
         async with asyncio.timeout(20):
             async with httpx.AsyncClient(transport=transport,trust_env=False,follow_redirects=False,timeout=20) as client:
-                from app.collection.shared_odds_guard import before_request, reconcile
-                shared=before_request(ENDPOINT,PARAMS,1,client)
                 async with client.stream('GET',ENDPOINT,params=dict(PARAMS,apiKey=key),headers={'Accept-Encoding':'identity'}) as response:
-                    reconcile(shared,list(response.headers.multi_items()))
                     result.update(status=response.status_code,headers={k:v for k,v in response.headers.items() if k in ('x-requests-last','x-requests-used','x-requests-remaining','date')})
                     async for chunk in response.aiter_bytes():
                         remaining=LIMIT-len(body)
@@ -66,19 +63,9 @@ async def capture(folder,key,*,transport=None):
     return result
 
 def main():
-    os.umask(0o077)
-    if OUTPUT.exists():raise SystemExit('Sample directory already exists. Stop: do not repeat this allowance.')
-    from keyring.backends.macOS import Keyring
-    raw=Keyring().get_password(SERVICE,ACCOUNT)
-    if not raw:raise SystemExit('Local key is not configured. No request made.')
-    try:
-        value=json.loads(raw);key=value['api_key']
-        if value.get('plan')!='free' or value.get('monthly_credits')!=500 or value.get('confirmation')!='owner-local account-plan check' or not isinstance(key,str) or not key:raise ValueError()
-    except (ValueError,KeyError,TypeError):raise SystemExit('Free-plan local preflight failed. No request made.')
-    OUTPUT.mkdir() # exclusive claim: even failure/crash cannot be restarted automatically
-    save(OUTPUT,'preflight.json',dict(at=now(),credential_reference=REFERENCE,plan='free',monthly_credits=500,plan_evidence='owner-local confirmation; not independently inferred from API',kenpom='deferred',prediction_collection=False))
-    try:result=asyncio.run(capture(OUTPUT,key))
-    except Exception:raise SystemExit('Sample stopped; inspect sanitized local evidence. Do not retry.') from None
-    print(json.dumps(dict(outcome=result['outcome'],status=result['status'],quota=result['headers'],evidence=str(OUTPUT))))
+    from app.collection.current_policy import RETIRED_ODDS_REASON
+
+    raise SystemExit(RETIRED_ODDS_REASON)
+
 
 if __name__=='__main__':main()

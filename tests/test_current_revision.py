@@ -162,23 +162,13 @@ class Cycles(unittest.IsolatedAsyncioTestCase):
         replay=json.dumps(retained['replay']).encode();self.assertEqual(admit_venues(replay,'MLB',self.clock())[1],rejected)
 
 class Credentials(unittest.TestCase):
-    def test_hidden_local_handoff_preserves_unrelated_settings_and_minimal_launch(self):
-        from app.collection.credential_handoff import handoff,existing_key,git_executable
+    def test_retired_live_credential_does_not_access_local_files(self):
         from app.collection.current_aggregate import credential
-        import subprocess,os
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp)
-            subprocess.run([git_executable(),'init','-q',str(root)],check=True)
-            (root/'.gitignore').write_text('.env\n.local/\n')
-            (root/'.env').write_text('UNRELATED=preserve\nODDS_API_KEY=CONTROLLED-old\n# preserve comment\n')
-            handoff(root,'CONTROLLED-paid')
-            self.assertEqual((root/'.env').read_text(),'UNRELATED=preserve\nODDS_API_KEY=CONTROLLED-paid\n# preserve comment\n')
-            self.assertEqual((root/'.env').stat().st_mode&0o777,0o600)
-            (root/'.local').mkdir();(root/'.local/predict-odds-account.json').write_text('{"plan":"paid"}')
-            with patch('app.collection.current_aggregate.ROOT',root),patch.dict(os.environ,{'PATH':'/usr/bin:/bin','ODDS_API_KEY':'CONTROLLED-wrong'},clear=True):
-                self.assertEqual(credential(),'CONTROLLED-paid')
-            with patch('app.collection.current_aggregate.ROOT',root),patch('app.collection.credential_handoff.existing_key',side_effect=ValueError('controlled')):
-                with self.assertRaisesRegex(QuotaStop,'paid_credential_selection_failed'):credential()
+
+        with patch('pathlib.Path.read_text', side_effect=AssertionError('credential read')):
+            with self.assertRaisesRegex(QuotaStop, 'provider_retired'):
+                credential()
+
     def test_paid_headers_and_precise_failed_attempt_retention(self):
         from app.collection.current_quota import headers
         self.assertEqual(headers([('x-requests-used','0'),('x-requests-remaining','100000'),('x-requests-last','0')],100000)['remaining'],100000)

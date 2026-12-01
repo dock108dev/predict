@@ -2,6 +2,7 @@ import asyncio
 from copy import deepcopy
 from datetime import timedelta
 from fractions import Fraction as F
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -93,20 +94,37 @@ def test_native_dashboard_advances_publication_time_only_for_committed_rows(monk
         assert "last_publication" not in worker.progress
 
         result.update(state="deferred", reason="native_snapshot_capacity", published=1)
-        assert not await worker.save({"one": {}, "two": {}})
+        assert not await worker.save({"one": {"venue": "kalshi"}, "two": {"venue": "novig"}})
         assert worker.progress["last_publication"] == AT.isoformat()
         assert worker.progress["reason"] == "native_snapshot_capacity"
 
         now[0] += timedelta(seconds=1)
         result.update(state="ready", published=0)
-        assert await worker.save({"one": {}})
+        assert await worker.save({"one": {"venue": "kalshi"}})
         assert worker.progress["last_publication"] == AT.isoformat()
 
         result.update(published=1)
-        assert await worker.save({"one": {}})
+        assert await worker.save({"one": {"venue": "kalshi"}})
         assert worker.progress["last_publication"] == now[0].isoformat()
 
     asyncio.run(exercise())
+
+
+def test_sportsbook_invalidation_reaches_filtered_native_venues():
+    from app.dashboard.dashboard_updates import DashboardUpdates
+
+    listeners = DashboardUpdates(None)
+    kalshi, novig, other_sport = (asyncio.Queue() for _ in range(3))
+    listeners.clients = {
+        kalshi: (None, dict(sport="NBA", family="spread", venue="kalshi")),
+        novig: (None, dict(sport="NBA", family="moneyline", venue="novig")),
+        other_sport: (None, dict(sport="NFL")),
+    }
+    notice = dict(sport="NBA", family=None, venue=None, revision="1" * 64)
+    listeners.publish([json.dumps(notice)])
+    assert not other_sport.qsize()
+    for queue in (kalshi, novig):
+        assert json.loads(queue.get_nowait().removeprefix(b"data: "))["revision"] == notice["revision"]
 
 
 def test_native_alternate_without_any_sgo_trading_quote_has_its_own_price_and_size():
@@ -580,7 +598,13 @@ def test_exact_reference_pair_is_independent_of_trading_quote_and_expires_on_its
             )
     ref, expires, reason = native_trading.reference(row, game, observations, at=AT)
     assert reason is None and F(ref["probability"]) == F(1, 2)
+    assert expires == native_trading.stamp(KICKOFF)
+    later = AT + timedelta(hours=1)
+    row["event"]["scheduled_start"] = later.isoformat()
+    _, expires, reason = native_trading.reference(row, game, observations, at=AT)
+    assert reason is None
     assert expires == AT + native_trading.REFERENCE_AGE
+    assert native_trading.reference(row, game, observations, at=expires)[0] is None
     # A different line is not an exact reference, even when price is identical.
     row["selection"]["signed_line"] = "-4.5"
     assert native_trading.reference(row, game, observations, at=AT)[0] is None
@@ -591,6 +615,56 @@ def test_exact_reference_pair_is_independent_of_trading_quote_and_expires_on_its
         )[0]
         is None
     )
+
+
+def test_book_proof_separates_confirmation_receipt_admission_and_limit():
+    from email.utils import format_datetime
+
+    from app.comparison.native_evidence import native_book
+
+    received = AT + timedelta(seconds=3)
+    limit = AT + timedelta(seconds=8)
+    admitted = AT + timedelta(seconds=4)
+    receipt = dict(
+        venue="kalshi", event_id="game", market_id="market", outcome_id="yes",
+        contract=dict(family="moneyline", phase="pregame", period="full_game",
+                      selected_side="home", signed_line=None, starts_at=KICKOFF),
+        levels=[dict(price=".48", quantity="100")],
+        valid_until=limit.isoformat(), identity_valid_until=limit.isoformat(),
+        received_at=received.isoformat(), receipts=[dict(
+            status=200, received_at=received.isoformat(),
+            headers={"date": format_datetime(AT, usegmt=True), "age": "1"},
+        )],
+    )
+    pending = native_book(receipt, at=received, known_at=admitted)
+    assert pending["reason"] == "evidence_not_yet_known"
+    live = native_book(receipt, at=admitted, known_at=admitted)
+    assert live["eligible"]
+    assert live["provider_source_at"] is None
+    assert live["confirmed_at"] == AT.isoformat()
+    assert live["confirmation_basis"] == "http_origin"
+    assert live["received_at"] == received.isoformat()
+    assert live["admitted_at"] == admitted.isoformat()
+    assert live["scope"]["outcome_id"] == "yes"
+    assert live["limiting_dependency"] == "market_identity"
+    assert live["current_until"] == limit.isoformat()
+    expired = native_book(receipt, at=limit, known_at=admitted)
+    assert not expired["eligible"] and expired["reason"] == "stale_book"
+    assert expired["state_revision"] == live["state_revision"]
+    assert expired["witness_sha256"] == live["witness_sha256"]
+
+
+def test_earlier_price_age_wins_over_future_kickoff():
+    from app.comparison.source_clock import assess
+
+    expires = AT + timedelta(seconds=8)
+    quote = dict(times=dict(source_at=AT.isoformat(), received_at=AT.isoformat()))
+    live = assess(quote, expires - timedelta(microseconds=1), maximum_age=8,
+                  pregame_until=KICKOFF)
+    assert live["reasons"] == []
+    assert live["current_until"] == expires.isoformat()
+    assert live["limiting_dependency"] == "price_age"
+    assert assess(quote, expires, maximum_age=8, pregame_until=KICKOFF)["reasons"] == ["source_expired"]
 
 
 def test_native_price_disagreement_retains_both_prices_and_observation_skew():

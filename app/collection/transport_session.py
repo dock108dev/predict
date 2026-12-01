@@ -274,6 +274,10 @@ class TransportSession:
         return ObservationJournal(self.output/(self.sid+'.jsonl'),**options)
 
     async def start(self):
+        if self.spec.get('mode') == 'real' and (self.spec.get('source_session') or reference_enabled(self.spec)):
+            from .current_policy import RETIRED_ODDS_REASON
+
+            raise ValueError(RETIRED_ODDS_REASON)
         # Current and all retained real collectors share one local ownership
         # boundary. Finite deadlines, seals and durable admission are unchanged.
         if self.spec.get('mode')=='real':
@@ -308,13 +312,7 @@ class TransportSession:
         if reference_enabled(self.spec):
             p=dict(self.spec['http'])
             for key in ('dollars','dollars_per_credit'):p[key]=Decimal(p[key])
-            key_options={}
-            if self.spec['mode']=='real':
-                import os
-                key_options=dict(real_key=os.environ.get('ODDS_API_KEY'))
-                if not key_options['real_key']:raise ValueError('optional ODDS_API_KEY unavailable')
-            self.reference=OddsHTTP(self.endpoints['reference'],self.spec['sources']['the_odds_api']['event_id'],HTTPPolicy(**p),ref_sink,**key_options)
-        if self.reference and self.spec['mode']=='real':self.reference.shared_owner=getattr(self,'acquisition_ownership',None)
+            self.reference=OddsHTTP(self.endpoints['reference'],self.spec['sources']['the_odds_api']['event_id'],HTTPPolicy(**p),ref_sink)
         if self.spec.get('native_discovery'):
             self.credentials={}  # Public listing probe: no account or stream access.
         if self.spec['mode']=='real' and self.credentials is None:

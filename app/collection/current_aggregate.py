@@ -1,4 +1,4 @@
-"""One running-app aggregate scheduler under CurrentService ownership."""
+"""Historical Odds API scheduler exercised against injected fixtures."""
 import asyncio
 from .current_ingress import operation, call
 from .bulk_checkpoint import owned_thread
@@ -6,10 +6,8 @@ import base64
 import json
 from copy import deepcopy
 from hashlib import sha256
-import os
 import time
 from urllib.parse import quote
-import aiohttp
 from app.dashboard.current_contract import stamp
 from app.reference.product import SPORT_KEYS
 from .current_policy import ROOT, PregameWindowClosed, aggregate_scope, aggregate_requests, live_enabled, odds_api_cutoff
@@ -21,24 +19,7 @@ PARAMS=dict(bookmakers=','.join(POLICY.bookmakers),markets=','.join(POLICY.marke
 
 
 def credential():
-    from .credential_handoff import existing_key
-    try:
-        metadata=ROOT/'.local/predict-odds-account.json'
-        if metadata.exists():
-            # Paid selection is .env only; never downgrade to a legacy Keychain account.
-            return existing_key(ROOT)
-        return existing_key(ROOT,os.environ.get('ODDS_API_KEY'))
-    except (OSError,ValueError):
-        if (ROOT/'.local/predict-odds-account.json').exists():raise QuotaStop('aggregate_paid_credential_selection_failed') from None
-        from app.reference.odds_credentials import SERVICE,ACCOUNT
-        try:
-            from keyring.backends.macOS import Keyring
-            import json
-            value=json.loads(Keyring().get_password(SERVICE,ACCOUNT) or '{}')
-            if (value.get('plan'),value.get('monthly_credits')) not in (('free',500),('paid',POLICY.monthly_ceiling)) or value.get('confirmation')!='owner-local account-plan check':raise ValueError()
-            return existing_key(ROOT,value['api_key'])
-        except Exception:
-            raise QuotaStop('aggregate_credentials_unavailable') from None
+    raise QuotaStop('provider_retired')
 
 
 class CurrentOddsTransport:
@@ -54,18 +35,7 @@ class CurrentOddsTransport:
         self.response_receipt=None
         self.phase='request_start'
         if self.client is None:
-            trace=aiohttp.TraceConfig()
-            def phase(name):
-                async def record(*args):self.phase=name
-                return record
-            trace.on_connection_create_start.append(phase('connection'))
-            trace.on_dns_resolvehost_start.append(phase('dns'))
-            trace.on_dns_resolvehost_end.append(phase('connection'))
-            trace.on_connection_create_end.append(phase('awaiting_headers'))
-            self.client=aiohttp.ClientSession(auto_decompress=False,trust_env=False,
-                trace_configs=[trace],connector=aiohttp.TCPConnector(limit=1,force_close=True),timeout=aiohttp.ClientTimeout(total=POLICY.timeout_seconds),
-                read_bufsize=4096,max_line_size=4096,max_field_size=4096)
-            self.client._retry_connection=False
+            raise QuotaStop('provider_retired')
         async with self.client.get(BASE+request['path'],params={**request['params'],'apiKey':key},
                 allow_redirects=False,headers={'Accept-Encoding':'identity'}) as response:
             headers=[(k.lower(),v) for k,v in response.headers.items() if k.lower() in ('x-requests-used','x-requests-remaining','x-requests-last')]

@@ -3,11 +3,14 @@
 from datetime import timedelta
 
 from app.comparison.game_phase import scheduled_phase, sporting_clock
-from app.comparison.source_clock import CURRENT_DESK_MAX_AGE_SECONDS
+from app.comparison.source_clock import CURRENT_DESK_MAX_AGE_SECONDS, eligibility_window
 from app.fees import product_schedules, schedule_lifecycle
 from app.fees.evidence import applies
 from app.storage.store import hashed, stamp
-from .ordinary_projection import event_owners, event_signature, publication_runtime, source_allowed
+from .ordinary_projection import (
+    authority_deadline, event_owners, event_signature, publication_runtime, source_allowed,
+    without_finance,
+)
 
 
 def occurrence_rows(rows, selected, *, possible_peers=False):
@@ -36,7 +39,7 @@ def quote_freshness(row, price, owner, states, provider, at):
     clock = price.get('clock_at') or times.get('source_at')
     if not clock:
         return 'retained' if not feed_available(owner, states, provider, row['venue'], row['league']) else 'unknown'
-    fresh = at - timedelta(seconds=CURRENT_DESK_MAX_AGE_SECONDS) <= stamp(clock) <= at
+    fresh = at - timedelta(seconds=CURRENT_DESK_MAX_AGE_SECONDS) < stamp(clock) <= at
     return 'fresh' if fresh and feed_available(owner, states, provider, row['venue'], row['league']) else 'retained'
 
 
@@ -99,12 +102,21 @@ def project(db, result, owner, states, *, at, epoch, withdrawn, families=()):
         if (start_clock <= at or phase.get('state') != 'scheduled' or phase.get('reason')
                 or set(price.get('reasons', ())) - {'source_expired'} or not price.get('expected')):
             continue
-        row = dict(original, start_at=start, price_current=True, posted_price=True, game_state='scheduled',
-                   game_state_reason=None, game_state_basis=phase.get('basis'), current_reasons=[],
+        price_window = eligibility_window(at, deadlines=(
+            ('price_evidence', authority_deadline(price)), ('kickoff', start),
+        ))
+        price_current = not price_window['expired']
+        references = [dict(ref, current_until=eligibility_window(at, deadlines=(
+            ('reference_evidence', authority_deadline(ref)), ('kickoff', start),
+        ))['current_until']) for ref in authority['references']]
+        references_current = all(stamp(ref['current_until']) > at for ref in references)
+        current_reasons = [] if price_current else ['source_expired']
+        row = dict(original, start_at=start, price_current=price_current, posted_price=True, game_state='scheduled',
+                   game_state_reason=None, game_state_basis=phase.get('basis'), current_reasons=current_reasons,
                    quote_freshness=quote_freshness(original, price, owner, states, key[0], at))
         row['current_authority'] = dict(authority, start_at=start,
-            price=dict(price, current_until=start, lifecycle=phase),
-            references=[dict(ref, current_until=start) for ref in authority['references']])
+            price=dict(price, current_until=price_window['current_until'], lifecycle=phase),
+            references=references)
         if original['start_at'] not in start_clocks:
             start_clocks[original['start_at']] = stamp(original['start_at'])
         if start_clock != start_clocks[original['start_at']] and (
@@ -118,8 +130,17 @@ def project(db, result, owner, states, *, at, epoch, withdrawn, families=()):
         if baseline:
             provider = baseline.get('source') or 'sportsgameodds'
             row['reference_feed_available'] = bool(feed_available(owner, states, provider, provider, row['league']))
-            row['sportsbook_baseline'] = dict(baseline, current_until=start)
+            baseline_window = eligibility_window(at, deadlines=(
+                ('reference_evidence', baseline.get('current_until')), ('kickoff', start),
+            ))
+            references_current = references_current and not baseline_window['expired']
+            row['sportsbook_baseline'] = dict(baseline, current_until=baseline_window['current_until'])
             row['sportsbook_return_percent'] = baseline['return_percent']
+        if not price_current or not references_current:
+            reason = 'source_expired' if not price_current else 'reference_expired'
+            without_finance(row, reason, copy_row=False)
+            row.update(sportsbook_baseline=None, sportsbook_return_percent=None,
+                       sportsbook_after_fee_percent=None, sportsbook_reference_reason=reason)
         starts.setdefault(row['game_key'], set()).add(start)
         rows.append(row)
     by_id = {row['id']: row for row in rows}
@@ -127,7 +148,7 @@ def project(db, result, owner, states, *, at, epoch, withdrawn, families=()):
     for pair in result['pairs']:
         if all(leg in by_id for leg in pair['legs']):
             first, second = (by_id[leg] for leg in pair['legs'])
-            if stamp(first['start_at']) == stamp(second['start_at']):
+            if first['price_current'] and second['price_current'] and stamp(first['start_at']) == stamp(second['start_at']):
                 pairs.append(dict(pair, start_at=first['start_at']))
     games = [dict(game, start_at=next(iter(times))) if len(times) == 1 else game
              for game in result['games'] if (times := starts.get(game['game_key']))]

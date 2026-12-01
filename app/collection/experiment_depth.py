@@ -234,7 +234,9 @@ class ExperimentDepth:
                 and not any(worker.controls().values()))
 
     def venue_enabled(self, venue):
-        return self.enabled() and venue not in self.service.paused_sources
+        from .current_policy import source_paused
+
+        return self.enabled() and not source_paused(venue, self.service.paused_sources)
 
     def _near_checkpoint(self):
         from .experiment_acquisition import late_protection_active
@@ -862,6 +864,7 @@ class ExperimentDepth:
         self.progress = dict(self.progress, active=len(self.running), pending=len(staged))
 
     async def run(self):
+        from .current_policy import source_paused
         from .native_trading import NativeTrading
         from .native_experiment_depth import NativeExperimentDepth
         from .novig_experiment_depth import NovigExperimentDepth
@@ -870,7 +873,7 @@ class ExperimentDepth:
             async with ((self.client_factory or NovigExperimentDepth)() as novig,
                         NativeExperimentDepth(now=self.now, allowed=lambda venue:
                             self.service.dispatch and not self.service.globally_stopped
-                            and venue not in self.service.paused_sources) as native):
+                            and not source_paused(venue, self.service.paused_sources)) as native):
                 dashboard = NativeTrading(self, connector=self.connector, now=self.now)
                 self.dashboard = dashboard
                 self.dashboard_progress = dashboard.progress

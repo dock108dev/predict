@@ -235,25 +235,6 @@ def published_dependencies(db, result, *, provider, at):
         reference_dependencies=sportsbook_dependencies)
 
 
-def owned_refresh(owner, quota):
-    """Exact live-task + ledger witness; never grants acquisition authority."""
-    if (quota.get('blocking_reason')!='ambiguous_dispatch_unresolved' or quota.get('pause')
-            or not owner.get('healthy') or not owner.get('active') or owner.get('global_stopped')
-            or 'the_odds_api' in owner.get('paused_sources',[])):
-        return False
-    pending=quota.get('publication_pending')
-    panel=next((p for p in owner.get('status',{}).get('sources',[]) if p.get('provider')=='the_odds_api'),{})
-    progress=panel.get('publication_progress')
-    if pending and (not progress or progress.get('id')!=pending.get('id')):
-        progress=next((p for p in panel.get('publication_completions',[]) if p.get('id')==pending.get('id')),None)
-    return bool(pending and progress and pending.get('id')
-        and pending.get('runtime_id')==owner.get('runtime_id')
-        and all(pending.get(k)==progress.get(k) for k in ('id','runtime_id','candidate_digest'))
-        and pending.get('state') in ('reserved','uncertain')
-        and progress.get('stage') in ('reserved','transport','received','accounted')
-        and not panel.get('worker_done'))
-
-
 def authority(db, *, at=None, include_diagnostics=True):
     from app.collection.runtime_status import read_runtime, source_states
     owner = dict(read_runtime(db, at=at, ordinary_authority=not include_diagnostics),
@@ -268,19 +249,7 @@ def authority(db, *, at=None, include_diagnostics=True):
     states=source_states(committed,owner)
     if 'sportsgameodds' in owner.get('paused_sources', []) or owner.get('global_stopped'):
         states['sportsgameodds']=dict(state='stopped',reason_code='sgo_paused_or_stopped')
-    odds_active = configured_aggregate_provider(owner.get('config')) == 'the_odds_api'
-    if odds_active and 'the_odds_api' in owner.get('paused_sources', []):
-        for venue in ('novig', 'prophetx', 'pinnacle'):
-            states[venue] = dict(state='stopped', reason_code='aggregate_paused')
-    quota = owner.get('status', {}).get('quota', {})
-    block = quota.get('blocking_reason')
-    if odds_active and block and not owned_refresh(owner,quota):
-        for venue in ('novig', 'prophetx', 'pinnacle'):
-            states[venue] = dict(state='held', reason_code=block)
-    # Pinnacle has no separate transport; all three share the aggregate owner.
-    if 'pinnacle' not in states:
-        states['pinnacle'] = (states.get('novig', dict(state='initializing')) if odds_active else
-                              dict(state='unavailable', reason_code='pinnacle_source_not_established'))
+    states.setdefault('pinnacle', dict(state='unavailable', reason_code='pinnacle_source_not_established'))
     return owner, states
 
 
@@ -967,16 +936,13 @@ def turn(db, *, turn_seconds=8, capture_cache=None):
                         future = [v for v in [facts.get('next_fee_boundary')] if v and stamp(v) > now]
                         for row in result['rows']:
                             a=row['current_authority']
-                            if a['price']['lifecycle']['state'] == 'scheduled':
-                                if stamp(a['start_at']) > now:
-                                    future.append(a['start_at'])
-                            else:
+                            future.extend(v for v in [a['start_at'], a['price'].get('current_until'),
+                                (row.get('sportsbook_baseline') or {}).get('current_until'),
+                                *(w.get('current_until') for w in a['references'])] if v and stamp(v)>now)
+                            if a['price']['lifecycle']['state'] != 'scheduled':
                                 future.extend(v for v in [a.get('fee_until'),a.get('conservative_fee_until'),
                                     (row.get('trade_fee',{}).get('evidence') or {}).get('review_before'),
-                                    (a.get('sgo_native_contract') or {}).get('current_until'),
-                                    a['start_at'],a['price'].get('current_until'),
-                                    (row.get('sportsbook_baseline') or {}).get('current_until'),
-                                    *(w.get('current_until') for w in a['references'])] if v and stamp(v)>now)
+                                    (a.get('sgo_native_contract') or {}).get('current_until')] if v and stamp(v)>now)
                         renewed=dict(facts,finance='ready',next_boundary=min(future,key=stamp) if future else None,visited_at=utc())
                         renewed.pop('error',None)
                         renewed.pop('recapture_input',None)

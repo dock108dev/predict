@@ -30,6 +30,10 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--serve',action='store_true')
     args=parser.parse_args()
+    if args.serve:
+        from app.collection.current_policy import RETIRED_ODDS_REASON
+
+        raise SystemExit(RETIRED_ODDS_REASON)
     try:spec,endpoints,approval,output=prepared(approval_required=args.serve)
     except (ValueError,KeyError,TypeError,OSError) as exc:
         raise SystemExit('BLOCKED: '+str(exc)) from None
@@ -38,16 +42,5 @@ def main():
             approved=approval.exists(),startup_obtains=['quota','native catalog IDs','aggregate event IDs'],
             activation='Separate exact approval and ordinary Start required; no credentials or network used')))
         return
-    # Explicit approved launch only; never touched by static preflight or imports.
-    import os
-    from .credential_handoff import handoff
-    os.environ['ODDS_API_KEY']=handoff(ROOT,os.environ.get('ODDS_API_KEY'))
-    from aiohttp import web
-    from app.dashboard.coverage_owner import CoverageOwner
-    from app.dashboard.multi_game_server import create_app
-    owner=CoverageOwner(output/'unused-saved',pilot_output=output,endpoints=endpoints,
-        spec_factory=lambda:deepcopy(spec),product_mode=True,native_approval_path=approval)
-    owner.start_controls=frozenset({'duration'})
-    web.run_app(create_app(owner=owner,sessions={},watch_path=output/'watches.json'),host='127.0.0.1',port=8831)
 
 if __name__=='__main__':main()

@@ -13,15 +13,11 @@ from app.collection.current_service import CurrentService
 from app.collection.current_policy import DEFAULT
 from app.collection.local_ownership import LocalOwnership
 from app.collection.current_quota import QuotaLedger
-from app.collection.current_aggregate import AggregateScheduler
 from app.dashboard.current_state import CurrentStore, SelectionError
 from app.dashboard.multi_game_server import create_app
 from tests.test_current_service import FakeWorker, native_fixture
 from tests.test_current_state import owner, request
 from tests.test_current_quota import WINDOW, quota
-
-class IdleAggregate(AggregateScheduler):
-    async def run(self):await asyncio.Event().wait()
 
 class AdminTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -29,8 +25,8 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         now=datetime.now(timezone.utc)
         self.window=dict(WINDOW,starts_at=now.replace(day=1,hour=0,minute=0,second=0,microsecond=0).isoformat(),ends_at=(now.replace(day=28)+timedelta(days=4)).replace(day=1,hour=0,minute=0,second=0,microsecond=0).isoformat())
         self.q=QuotaLedger(self.root/'quota')
-        self.service=CurrentService(config=deepcopy(DEFAULT),directory=self.root/'authority',ownership=LocalOwnership(self.root/'owner'),worker_factory=FakeWorker,
-            aggregate_factory=lambda svc:IdleAggregate(svc,ledger=self.q,window_loader=lambda:self.window))
+        self.service=CurrentService(config=dict(DEFAULT, aggregate_provider='the_odds_api'),directory=self.root/'authority',ownership=LocalOwnership(self.root/'owner'),worker_factory=FakeWorker,
+            retained_directory=self.q.directory/'diagnostics')
         self.store=CurrentStore(self.service)
         await self.service.start(self.store);await asyncio.sleep(0)
         self.queue=asyncio.Queue(maxsize=1);self.store.subscribers.add(self.queue)
@@ -46,7 +42,8 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(s['quota']['observation_age_seconds'],0)
         self.assertIsNone(s['sources'][0]['source_age_seconds']);self.assertGreater(s['resources']['sampled_rss_bytes'],0)
         self.assertEqual((self.root/'quota/quota.json').read_bytes(),before)
-        self.assertEqual(self.service.workers['the_odds_api'].metrics['requests'],0)
+        self.assertEqual(s['odds_api_requests'],0)
+        self.assertNotIn('the_odds_api',self.service.workers)
     async def test_issue_dedup_secret_bounds_and_distinct_scope(self):
         for _ in range(10):self.service.issue('kalshi','authentication','http_401')
         self.assertEqual(len(self.service.issues),1);self.assertEqual(self.service.issues[0]['occurrences'],10)
@@ -59,22 +56,22 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.service.issue('kalshi','local_defect','ValueError');self.assertEqual(self.service.issues,[])
         self.assertLessEqual((self.root/'authority/issues.json').stat().st_size,10)
 
-    async def test_active_accounting_gate_is_distinct_from_abandoned_hold(self):
+    async def test_retired_liability_is_visible_and_does_not_gate_active_sources(self):
         self.q.transact(lambda v,at:v.update(next_due_at=None))
         aid=self.q.reserve(self.service.ownership,self.service.digest,dict(path='/v4/sports/baseball_mlb/odds',params={}),3)
         self.q.dispatched(aid,self.service.ownership)
-        worker=self.service.workers['the_odds_api']
-        for phase,pending,behavior in [('reservation',True,'running'),('transport',True,'running'),
-                                        ('accounting',True,'running'),('scheduled_admission',False,'accounting_hold')]:
-            worker.phase=phase
-            status=self.service.status()
-            panel=next(p for p in status['sources'] if p['provider']=='the_odds_api')
-            self.assertEqual(status['quota']['blocking_reason'],'ambiguous_dispatch_unresolved')
-            self.assertEqual(panel['accounting_pending'],pending)
-            self.assertEqual(panel['worker_behavior'],behavior)
-        worker.phase='transport';worker.closed=True
-        panel=next(p for p in self.service.status()['sources'] if p['provider']=='the_odds_api')
-        self.assertFalse(panel['accounting_pending'])
+        ledger = self.q.directory/'quota.json'
+        before = ledger.read_bytes()
+        status = self.service.status()
+        panel = next(p for p in status['sources'] if p['provider']=='the_odds_api')
+        self.assertEqual(status['quota']['blocking_reason'],'ambiguous_dispatch_unresolved')
+        self.assertEqual(status['quota']['reserved'],3)
+        self.assertEqual(panel['worker_behavior'],'retired')
+        self.assertIsNone(status['recovery']['reason'])
+        await self.service.recover(self.service.runtime_id, self.service.digest)
+        self.assertEqual(ledger.read_bytes(), before)
+        self.assertIn('kalshi', self.service.workers)
+
     async def test_fresh_recovery_preserves_due_authority_and_expires_review(self):
         cat,book=native_fixture();self.service.catalog('kalshi',cat);self.service.book('kalshi',book)
         held=self.store.create(request(self.store));runtime=self.service.runtime_id
@@ -104,7 +101,7 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p['quotes'],2);self.assertIsNotNone(p['source_at']);self.assertEqual(p['identity_verified'],2)
         with self.assertRaises(ValueError):self.service.sink.commit(self.service.row('coverage_inventory','kalshi',inventory={},generation=2,previous_generation=-1),self.service.states)
         self.assertEqual(self.service.sink.metrics['rejected_observations'],1)
-    async def test_attendance_config_candidate_quota_clock_gates(self):
+    async def test_attendance_config_candidate_and_clock_gates(self):
         runtime=self.service.runtime_id;digest=self.service.digest
         self.store.subscribers.clear();self.assertIsNone(self.service.recovery_reason())
         self.store.subscribers.add(self.queue)
@@ -115,13 +112,16 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.service.clock_wall-=180;self.assertEqual(self.service.recovery_reason(),'clock_continuity_unknown');self.service.clock_wall+=180
         aid=self.q.reserve(self.service.ownership,digest,{},3)
         self.q.dispatched(aid,self.service.ownership)
-        self.assertEqual(self.service.recovery_reason(),'ambiguous_dispatch_unresolved')
+        self.assertIsNone(self.service.recovery_reason())
         self.assertEqual(self.q.snapshot()['reserved'],3)
-    async def test_shared_pause_independent_native_and_idempotent_stop(self):
-        await self.service.pause('the_odds_api');await self.service.pause('the_odds_api')
-        self.assertEqual(self.service.states['novig']['state'],'stopped');self.assertEqual(self.service.states['prophetx']['state'],'stopped')
-        self.assertFalse(self.service.workers['kalshi'].closed)
-        await self.service.close();await self.service.close();self.assertTrue(self.service.cleanup_complete)
+    async def test_native_pause_and_idempotent_stop(self):
+        await self.service.pause('kalshi')
+        self.assertEqual(self.service.states['kalshi']['state'],'stopped')
+        self.assertFalse(self.service.workers['polymarket_us'].closed)
+        await self.service.close()
+        await self.service.close()
+        self.assertTrue(self.service.cleanup_complete)
+
     async def test_cancellation_resistant_cleanup_returns_bounded_conflict(self):
         release=asyncio.Event()
         async def resistant():
@@ -147,88 +147,31 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(sanitized),1);self.assertNotIn('SECRET',json.dumps(sanitized))
         self.assertEqual(sanitized[0]['first_at'],rows[0]['first_at'])
         self.assertEqual(sanitized[0]['runtime_id'],rows[0]['runtime_id'])
-    async def test_corrupt_unknown_expired_window_block_without_mutation(self):
-        old=self.window;self.window=None
-        self.assertEqual(self.service.recovery_reason(),'reset_window_evidence_unverified');self.window=old
-        self.q.failed='quota_missing_duplicate_or_malformed'
-        self.assertEqual(self.service.recovery_reason(),'quota_missing_duplicate_or_malformed');self.q.failed=None
-        path=self.root/'quota/quota.json';path.write_text('corrupt')
+    async def test_retired_corrupt_ledger_is_visible_without_blocking_recovery(self):
+        path=self.root/'quota/quota.json'
+        path.write_text('corrupt')
         status=self.service.status()
-        self.assertIsNone(status['quota']['used']);self.assertEqual(status['quota']['ceiling'],500)
-        self.assertEqual(self.service.recovery_reason(),'quota_ledger_unavailable');self.assertEqual(path.read_text(),'corrupt')
+        self.assertIsNone(status['quota']['used'])
+        self.assertEqual(status['quota']['pause'],'quota_ledger_unavailable')
+        self.assertIsNone(self.service.recovery_reason())
+        self.assertEqual(path.read_text(),'corrupt')
 
-    async def test_owned_accounting_action_and_honest_acquisition_free_admin(self):
-        from app.collection.current_conservative import digest, POLICY
-        from unittest.mock import AsyncMock
-        task=self.service.tasks['the_odds_api'];task.cancel();await asyncio.gather(task,return_exceptions=True)
-        self.q.transact(lambda v,at:v.update(account_id='CONTROLLED-account'))
-        aid=self.q.reserve(self.service.ownership,self.service.digest,{},3);self.q.dispatched(aid,self.service.ownership)
-        v=self.q._read();a=v['attempts'][aid];old_at=(datetime.now(timezone.utc)-timedelta(minutes=3)).isoformat()
-        a.update(runtime_id='CONTROLLED-old',dispatch_at=old_at,at=old_at,interruption='aggregate_cancelled_after_dispatch',response_receipt=None)
-        self.q._write(v);original=deepcopy(a);covered={aid:digest(a)}
-        async def activate(ledger,ownership,candidate,coverage,identity,**kwargs):
-            e=dict(schema='predict-independent-balance-1',id='CONTROLLED-observation',purpose=POLICY,recovery_id=identity,
-                runtime_id=self.service.runtime_id,candidate_digest=candidate,account_id='CONTROLLED-account',window=self.window,
-                endpoint='https://api.the-odds-api.com/v4/sports',method='GET',params={},status=200,headers=quota(251),
-                received_at=datetime.now(timezone.utc).isoformat(),retries=0,documented_cost=0,credential_reference='.env',
-                credential_binding={'CONTROLLED':'file'},credential_unchanged_since_snapshot=True)
-            ledger.activate_conservative(ownership,candidate,coverage,e,identity,e['credential_binding'])
-        operation=AsyncMock(side_effect=activate)
+    async def test_retired_routes_never_call_account_recovery(self):
         async with TestClient(TestServer(create_app(owner=owner(),sessions={},current_provider=self.service))) as c:
-            origin=str(c.make_url('/')).rstrip('/')
-            body=dict(action='recover_accounting',runtime_id=self.service.runtime_id,candidate_digest=self.service.digest,
-                      recovery_id='CONTROLLED-recovery',covered_attempts=covered)
-            with patch('app.collection.current_account_recovery.observe_and_activate',operation):
-                r=await c.post('/api/admin/current',headers={'Origin':origin},json=body)
-                self.assertEqual(r.status,200);status=await r.json()
-                self.assertEqual(status['quota']['held_uncertain_credits'],3)
-                self.assertEqual(status['quota']['covered_uncertain_attempts'],1)
-                self.assertEqual(status['quota']['independent_balance']['remaining'],249)
-                self.assertEqual(self.q._read()['attempts'][aid],original)
-                self.assertFalse(self.service.workers['kalshi'].closed)
-                before=(self.q.directory/'quota.json').read_bytes()
-                for _ in range(3):self.assertEqual((await c.get('/api/admin/status')).status,200)
-                self.assertEqual((self.q.directory/'quota.json').read_bytes(),before)
-                operation.assert_awaited_once();self.assertEqual(self.service.status()['odds_api_requests'],0)
-
-    async def test_recovery_attests_only_finished_matching_server_error(self):
-        from unittest.mock import AsyncMock
-        from app.collection.current_conservative import digest
-        worker=self.service.workers['the_odds_api']
-        task=self.service.tasks['the_odds_api']
-        aid=self.q.reserve(self.service.ownership,self.service.digest,{},3)
-        self.q.dispatched(aid,self.service.ownership)
-        at=(datetime.now(timezone.utc)-timedelta(minutes=3)).isoformat()
-        receipt=dict(status=502,headers=[],received_at=at)
-        self.q.transact(lambda v,now:v['attempts'][aid].update(dispatch_at=at,at=at))
-        self.q.reconcile(aid,[],received_at=at)
-        self.q.record_response(aid,receipt)
-        covered={aid:digest(self.q._read()['attempts'][aid])}
-        worker.issue_context['attempt_id']=aid
-        worker.metrics['last_received_at']=at
-        worker.transport.response_receipt=receipt
-        worker.transport.phase='complete'
-        operation=AsyncMock()
-        with patch('app.collection.current_account_recovery.observe_and_activate',operation):
-            with self.assertRaisesRegex(SelectionError,'transport cleanup'):
-                await self.service.recover_accounting(self.service.runtime_id,self.service.digest,'CONTROLLED',covered)
-            operation.assert_not_awaited()
-            task.cancel();await asyncio.gather(task,return_exceptions=True)
-            await worker.acquisition_lock.acquire()
-            try:
-                with self.assertRaisesRegex(SelectionError,'transport cleanup'):
-                    await self.service.recover_accounting(self.service.runtime_id,self.service.digest,'CONTROLLED',covered)
-            finally:worker.acquisition_lock.release()
-            operation.assert_not_awaited()
-            await self.service.recover_accounting(self.service.runtime_id,self.service.digest,'CONTROLLED',covered)
-            self.assertEqual(operation.await_args.kwargs['completed_attempts'],covered)
-            new_task=self.service.tasks['the_odds_api'];new_task.cancel()
-            await asyncio.gather(new_task,return_exceptions=True)
-            # A header receipt before body completion is not a completed request.
-            worker.transport.phase='body'
-            await self.service.recover_accounting(self.service.runtime_id,self.service.digest,'CONTROLLED-2',covered)
-            self.assertEqual(operation.await_args.kwargs['completed_attempts'],{})
-            self.assertEqual(self.q._read()['attempts'][aid]['state'],'uncertain')
+            origin = str(c.make_url('/')).rstrip('/')
+            quota = self.q.directory/'quota.json'
+            before = quota.read_bytes()
+            for body in (
+                dict(action='recover_accounting', runtime_id=self.service.runtime_id,
+                     candidate_digest=self.service.digest, recovery_id='CONTROLLED-recovery', covered_attempts={}),
+                dict(action='refresh',sports=['NBA'],request_id='CONTROLLED-refresh',reference=False),
+                dict(action='pause',source='the_odds_api'),
+            ):
+                reply = await c.post('/api/admin/current', headers={'Origin':origin}, json=body)
+                self.assertEqual(reply.status, 409)
+                self.assertEqual((await reply.json())['error'], 'provider_retired')
+            self.assertEqual(quota.read_bytes(), before)
+            self.assertEqual(self.service.status()['odds_api_requests'],0)
 
     async def test_routes_assets_security_status_and_conflict(self):
         # App starts the already-started service without a duplicate worker.

@@ -231,6 +231,18 @@ def upsert_rows(db, rows):
     return advance_quotes(db, rows, previous)
 
 
+def notify_dashboard_reference_change(db, sports, revision):
+    """Wake all native venues in the affected sport after source commit."""
+    if not sports:
+        return
+    from .native_trading import DASHBOARD_UPDATES_CHANNEL
+
+    notices = [encoded(dict(sport=sport, family=None, venue=None, revision=revision)).decode()
+               for sport in sorted(sports)]
+    db.execute("SELECT pg_notify(%s,payload) FROM unnest(%s::text[]) payload",
+               (DASHBOARD_UPDATES_CHANNEL, notices))
+
+
 QUOTE_COLUMNS = 'id,event_id,bookmaker_id,source_order,received_order,expires_at,revision,facts'
 QUOTE_INPUT = '''jsonb_to_recordset(%s) AS i(id text,event_id text,bookmaker_id text,
     source_order numeric,received_order numeric,expires_at timestamptz,revision text,facts jsonb)'''
@@ -257,21 +269,29 @@ def advance_quotes(db, rows, previous):
     from app.collection.sportsgameodds_current_rows import CURRENT_VENUES
 
     retain_repeated_closure_receipts(db, rows)
-    # Preserve the old comparison rules, including availability closing at the
-    # same source clock. Offer ordering remains a separate consumer of this data.
+    # The side's provider clock qualifies its price. A receipt supplies
+    # acquisition membership and can establish a same-clock explicit closure.
     eligible = db.execute(f'''SELECT i.id,i.revision
         FROM {QUOTE_INPUT}
         LEFT JOIN sgo_quote_revision q ON q.id=i.id AND q.is_current
-        WHERE q.id IS NULL OR (q.revision<>i.revision AND (
-              (i.source_order IS NOT NULL AND q.source_order IS NULL)
+        WHERE (i.source_order IS NULL OR i.source_order<=i.received_order)
+          AND i.facts->>'unavailable_reason' IS DISTINCT FROM 'conflicting observations at exact line'
+          AND (q.id IS NULL OR (q.revision<>i.revision AND (
+              (i.source_order IS NOT NULL AND (q.source_order>q.received_order OR
+                  (q.source_order IS NULL AND (q.facts->'provider_available' IS DISTINCT FROM 'false'::jsonb
+                                               OR i.source_order>q.received_order))))
               OR i.source_order>q.source_order
               OR (i.source_order IS NULL AND q.source_order IS NULL AND i.received_order>q.received_order)
+              OR (i.source_order IS NULL AND i.facts->'provider_available'='false'::jsonb
+                  AND q.facts->'available'='true'::jsonb AND i.received_order>=q.received_order)
               OR (i.source_order IS NOT DISTINCT FROM q.source_order
                   AND i.received_order>=q.received_order AND i.facts#>>'{{acquisition,pull_id}}' IS NOT NULL
                   AND (i.facts-'acquisition'-'received_at'-'receipt_sha256')=
                       (q.facts-'acquisition'-'received_at'-'receipt_sha256'))
               OR (i.source_order=q.source_order AND i.received_order>=q.received_order
-                  AND i.facts->>'available'='false' AND q.facts->>'available'='true')
+                  AND i.facts->>'available'='false' AND q.facts->>'available'='true'
+                  AND (i.facts->'provider_available'='false'::jsonb
+                       OR i.facts->>'unavailable_reason'='event or market ended'))
               OR (i.source_order=q.source_order AND i.received_order>=q.received_order
                   AND i.facts->'alternate'='true'::jsonb AND q.facts->'alternate'='false'::jsonb
                   AND (i.facts->'price_american',i.facts->'available',i.facts->'provider_available')
@@ -279,7 +299,7 @@ def advance_quotes(db, rows, previous):
                       (q.facts->'price_american',q.facts->'available',q.facts->'provider_available'))
         )) OR (q.revision=i.revision AND i.received_order>=q.received_order
               AND ((i.expires_at>q.expires_at AND q.expires_at<to_timestamp(i.received_order)+interval '2 days')
-                   OR i.expires_at<q.expires_at-interval '1 day'))''',
+                   OR i.expires_at<q.expires_at-interval '1 day')))''',
         (Jsonb(rows),)).fetchall()
     if not eligible:
         return 0
@@ -313,18 +333,24 @@ def advance_quotes(db, rows, previous):
         with odds_archive.capture(db) as archive:
             archive.extend(('sportsgameodds', odds_archive.sgo_quote, (row,previous.get(row['id'])), {})
                            for row in selected)
+    from app.comparison.sgo_reference import BEST_BOOKS
+
+    transitions = {row['facts']['league'] for row in selected
+                   if row['bookmaker_id'] in BEST_BOOKS and row['id'] in previous
+                   and row['facts']['available'] != previous[row['id']]['facts']['available']}
+    notify_dashboard_reference_change(db, transitions, selected[0]['facts']['receipt_sha256'])
     return len(selected)
 
 
-def stage_offer_quotes(db, rows, links):
-    """Persist offer-selected revisions that are not the reference winner."""
+def current_offer_quote_links(db, links):
+    """Attach normalized offers only to the accepted exact-side price head."""
     if not links:
-        return
-    ids = {identity for identity, _ in links.values()}
-    selected = [row for row in rows if row['id'] in ids]
-    db.execute(f'''INSERT INTO sgo_quote_revision({QUOTE_COLUMNS},is_current)
-        SELECT i.*,false FROM {QUOTE_INPUT}
-        ON CONFLICT(id,revision) DO NOTHING''', (Jsonb(selected),))
+        return {}
+    ids = sorted({identity for identity, _ in links.values()})
+    current = {(row['id'], row['revision']) for row in db.execute('''SELECT id,revision
+        FROM sgo_quote_revision WHERE is_current AND id=ANY(%s)
+          AND (source_order IS NULL OR source_order<=received_order)''', (ids,)).fetchall()}
+    return {contract: link for contract, link in links.items() if link in current}
 
 
 def withdraw_current_offers(db, rows, links):
@@ -343,10 +369,11 @@ def withdraw_current_offers(db, rows, links):
           AND o.facts->>'state'='available' AND closure.facts->'available'='false'::jsonb
           AND (closure.facts->'provider_available'='false'::jsonb
                OR closure.facts->>'price_american' IS NOT NULL)
-          AND closure.source_order<=COALESCE(closure.closure_received_order,closure.received_order)
-          AND (closure.source_order>o.source_order OR
-               (closure.source_order=o.source_order
-                AND COALESCE(closure.closure_received_order,closure.received_order)>=o.received_order))''',
+          AND ((closure.source_order IS NULL AND closure.facts->'provider_available'='false'::jsonb
+                AND closure.received_order>=o.received_order)
+            OR (closure.source_order<=COALESCE(closure.closure_received_order,closure.received_order)
+                AND (closure.source_order>o.source_order OR (closure.source_order=o.source_order
+                  AND COALESCE(closure.closure_received_order,closure.received_order)>=o.received_order))))''',
         (sorted(ids),)).rowcount
 
 
@@ -706,6 +733,13 @@ def prepare_frames(page, rows):
         for field in ('bookmaker_event_links', 'previous_starts_at', 'starts_at_original'):
             if event.get(field):
                 facts['event_context'][field] = event[field]
+        if page.request_scope:
+            scope = {key: value for key, value in page.request_scope.items() if key != 'cursor'}
+            if 'eventIDs' in scope:
+                if event_id not in scope['eventIDs'].split(','):
+                    raise ValueError('SGO frame event outside request scope')
+                scope['eventIDs'] = event_id
+            facts['request_scope'] = scope
         frames.append(dict(event_id=event_id, received_order=str(exact_time(event['received_at'])),
                            expires_at=sgo_working_expiry(event['starts_at'], event['received_at']).isoformat(),
                            facts=facts))
@@ -724,8 +758,12 @@ def upsert_frames(db, frames):
             raise ValueError('sgo frame shape')
         facts = frame['facts']
         required = {'provider', 'event_id', 'receipt_sha256', 'received_at', 'starts_at', 'members'}
-        if not isinstance(facts, dict) or not required <= set(facts) or set(facts) - required - {'event_context'}:
+        if not isinstance(facts, dict) or not required <= set(facts) or set(facts) - required - {'event_context', 'request_scope'}:
             raise ValueError('sgo frame facts')
+        if 'request_scope' in facts:
+            from app.collection.sportsgameodds_transport import validate_params
+
+            validate_params(facts['request_scope'])
         context = facts.get('event_context')
         context_required = {'league', 'phase', 'teams', 'status', 'scores', 'game_results'}
         if context is not None and (not isinstance(context, dict) or not context_required <= set(context)

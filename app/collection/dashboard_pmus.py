@@ -387,6 +387,8 @@ async def read(client, league, events, *, at, cutoff, products, discover_window=
                                 family_proof=evidence, expiry=min(expires, listing_expiry, fee_until, occurrence[0]))
                             if discovered is not None and cid == expectation['contract_id']:
                                 binding['_record'] = discovered
+                                binding.update(identity_valid_until=min(expires, listing_expiry).isoformat(),
+                                               fee_valid_until=fee_until.isoformat())
                             matches[cid].append(binding)
                 except ERRORS:
                     continue

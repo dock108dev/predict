@@ -2,7 +2,6 @@
 import unittest
 import asyncio
 from multidict import CIMultiDict
-from unittest.mock import patch
 from app.collection.current_aggregate import CurrentOddsTransport
 from app.collection.current_quota import QuotaStop
 
@@ -23,15 +22,21 @@ class Client:
 class WireSafety(unittest.IsolatedAsyncioTestCase):
     async def wire(self,response):
         transport=CurrentOddsTransport();client=Client(response)
-        with patch('app.collection.current_aggregate.aiohttp.ClientSession',return_value=client):
-            try:
-                result=await transport.request(dict(path='/v4/sports',params={}), 'CONTROLLED-dummy-key')
-                return result,client
-            finally:await transport.close()
-    async def test_fixed_destination_no_redirect_retry_or_proxy_and_sanitized_headers(self):
+        transport.client = client
+        try:
+            result=await transport.request(dict(path='/v4/sports',params={}), 'CONTROLLED-dummy-key')
+            return result,client
+        finally:await transport.close()
+    async def test_retired_transport_never_constructs_a_client(self):
+        transport = CurrentOddsTransport()
+        with self.assertRaisesRegex(QuotaStop, 'provider_retired'):
+            await transport.request(dict(path='/v4/sports', params={}), 'CONTROLLED-dummy-key')
+        self.assertIsNone(transport.client)
+
+    async def test_fixture_request_has_fixed_destination_and_sanitized_headers(self):
         result,client=await self.wire(Response(headers={'x-requests-used':'not-a-number','x-requests-remaining':'480','x-requests-last':'0'}))
         self.assertEqual(client.calls[0][0],'https://api.the-odds-api.com/v4/sports')
-        self.assertFalse(client.calls[0][1]['allow_redirects']);self.assertFalse(client._retry_connection)
+        self.assertFalse(client.calls[0][1]['allow_redirects'])
         self.assertEqual(result['headers'][0][1],'invalid');self.assertTrue(client.closed)
     async def test_secret_echo_raw_and_base64_are_suppressed(self):
         import base64
@@ -51,8 +56,8 @@ class WireSafety(unittest.IsolatedAsyncioTestCase):
                 raise asyncio.CancelledError()
                 yield b''
         response.content=CancelledContent();transport=CurrentOddsTransport();client=Client(response)
-        with patch('app.collection.current_aggregate.aiohttp.ClientSession',return_value=client):
-            with self.assertRaises(asyncio.CancelledError):await transport.request(dict(path='/v4/sports',params={}), 'CONTROLLED-dummy-key')
+        transport.client = client
+        with self.assertRaises(asyncio.CancelledError):await transport.request(dict(path='/v4/sports',params={}), 'CONTROLLED-dummy-key')
         self.assertEqual(transport.response_receipt['status'],200)
         from app.collection.current_quota import headers,QuotaStop
         with self.assertRaisesRegex(QuotaStop,'missing_duplicate'):headers(transport.response_receipt['headers'])

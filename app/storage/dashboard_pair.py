@@ -12,7 +12,7 @@ def read(db, identities, *, at, payout_target):
         if key["pull_id"].startswith("native:")
     )
     saved = db.execute(
-        "SELECT s.id,s.offer_id,s.payload,s.created_at,o.active,"
+        "SELECT s.id,s.offer_id,s.payload,s.created_at,o.active,o.book_valid_until,"
         " o.book=s.payload->'book' AND o.record=s.payload->'record'"
         " AND o.canonical_game_id=s.payload#>>'{game_link,canonical_game_id}' exact_current_book, "
         + native_trading.GAME_CLOSED
@@ -74,7 +74,7 @@ def _reason(row, book, at):
         return "book_not_yet_published"
     if book.get("reason"):
         return book["reason"]
-    if not book.get("valid_until") or stamp(book["valid_until"]) <= at:
+    if not row["book_valid_until"] or row["book_valid_until"] <= at:
         return "stale_book"
     if row["active"] is False:
         return "native_offer_withdrawn"

@@ -70,8 +70,7 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
             ends_at=(now.replace(day=28)+timedelta(days=4)).replace(day=1,hour=0,minute=0,second=0,microsecond=0).isoformat())
         self.scheduler=AggregateScheduler(self.service,ledger=self.q,transport=self.wire,key_loader=lambda:'CONTROLLED-dummy-key',window_loader=lambda:self.window)
     async def asyncTearDown(self):self.schedule_patch.stop();await self.scheduler.close();await self.store.close();self.service.ownership.release();self.temp.cleanup()
-    async def test_live_request_witness_clears_on_completion_and_failure(self):
-        from app.storage.ordinary_publication import owned_refresh
+    async def test_fixture_request_witness_clears_on_completion_and_failure(self):
         await self.scheduler.step()
         for failure in (None,ConnectionError('controlled')):
             self.q.transact(lambda v,at:v.update(next_due_at=None))
@@ -81,16 +80,13 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
             q=self.q.snapshot()
             self.assertEqual(q['blocking_reason'],'ambiguous_dispatch_unresolved')
             p=self.scheduler.publication_progress()
-            owner=dict(healthy=True,active=True,runtime_id=self.service.runtime_id,
-                status=dict(sources=[dict(provider='the_odds_api',publication_progress=p)]))
-            self.assertTrue(owned_refresh(owner,q))
+            self.assertEqual(p['runtime_id'], self.service.runtime_id)
+            self.assertEqual(p['stage'], 'transport')
             self.wire.hold.set()
             if failure:
                 with self.assertRaisesRegex(QuotaStop,'transport_uncertain'):await task
             else:await task
             self.assertIsNone(self.scheduler.publication_progress())
-            owner['status']['sources'][0]['publication_progress']=None
-            self.assertFalse(owned_refresh(owner,self.q.snapshot()))
 
     async def test_stop_during_reservation_or_marker_never_enters_transport(self):
         import threading
@@ -504,28 +500,32 @@ class AggregateAdmission(SchedulerTests):
 
 
 class BrowserLifecycle(unittest.IsolatedAsyncioTestCase):
-    @patch('app.collection.current_aggregate.now',return_value='2026-10-07T14:00:00+00:00')
-    async def test_two_tabs_one_scheduler_admin_pause_and_safe_shutdown(self,_clock):
+    async def test_legacy_app_two_tabs_leave_retired_worker_unstarted(self):
         with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp);wire=Wire();q=QuotaLedger(root/'quota')
-            def factory(s):return AggregateScheduler(s,ledger=q,transport=wire,key_loader=lambda:'CONTROLLED',window_loader=lambda:None)
-            service=CurrentService(config=deepcopy(DEFAULT),directory=root/'service',ownership=LocalOwnership(root/'owner'),worker_factory=FakeWorker,aggregate_factory=factory)
+            root=Path(temp)
+            service=CurrentService(config=dict(DEFAULT, aggregate_provider='the_odds_api'),
+                directory=root/'service', ownership=LocalOwnership(root/'owner'), worker_factory=FakeWorker)
             async with TestClient(TestServer(create_app(owner=owner(),sessions={},current_provider=service))) as c:
-                a=await c.get('/api/current/updates');b=await c.get('/api/current/updates')
-                await a.content.readline();await b.content.readline();await asyncio.sleep(1.1)
-                for i in range(3):await c.get('/api/current');await c.get('/');await c.get('/admin')
-                self.assertEqual(len(wire.calls),1);self.assertEqual(service.status()['odds_api_requests'],1)
-                origin=str(c.make_url('/')).rstrip('/')
-                result=await c.post('/api/admin/current',json=dict(action='pause',source='the_odds_api'),headers={'Origin':origin})
-                self.assertEqual(result.status,200);self.assertFalse(service.workers['kalshi'].closed);self.assertTrue(wire.closed)
-                a.close();b.close()
-            self.assertTrue(service.cleanup_complete);self.assertIsNone(service.ownership.file)
+                a=await c.get('/api/current/updates')
+                b=await c.get('/api/current/updates')
+                await a.content.readline()
+                await b.content.readline()
+                for path in ('/api/current', '/', '/admin'):
+                    self.assertEqual((await c.get(path)).status, 200)
+                self.assertNotIn('the_odds_api', service.workers)
+                self.assertEqual(service.status()['odds_api_requests'], 0)
+                a.close()
+                b.close()
+            self.assertTrue(service.cleanup_complete)
+            self.assertIsNone(service.ownership.file)
 
 class RestartScheduler(unittest.IsolatedAsyncioTestCase):
     asyncSetUp=SchedulerTests.asyncSetUp
     asyncTearDown=SchedulerTests.asyncTearDown
     async def test_evidenced_restart_holds_paid_until_free_receipt(self):
-        at=[datetime.now(timezone.utc)-timedelta(days=1)];mono=[100.0]
+        at=[max(datetime.now(timezone.utc)-timedelta(days=1),
+                datetime.fromisoformat(self.window['starts_at'])+timedelta(seconds=1))]
+        mono=[100.0]
         boot=[dict(id='CONTROLLED-old',started_at=(at[0]-timedelta(seconds=100)).isoformat(),uptime=100)]
         self.q=QuotaLedger(self.root/'restart',clock=lambda:at[0].isoformat(),monotonic=lambda:mono[0],boot_loader=lambda:deepcopy(boot[0]))
         self.scheduler.ledger=self.q;self.q.bind_window(self.window)

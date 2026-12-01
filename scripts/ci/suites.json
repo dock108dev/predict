@@ -496,7 +496,6 @@
       "tests/test_oddslink_prophetx.py",
       "tests/test_live_data_followup.py",
       "tests/test_odds_replay.py",
-      "tests/test_owned_refresh.py",
       "tests/test_ev09_asset_delivery.py",
       "tests/test_ev09_calculation_stop.py",
       "tests/test_ev09_ingress_isolation.py",

@@ -335,6 +335,53 @@ class PersistedStopGates(unittest.IsolatedAsyncioTestCase):
                 service.ownership.release()
                 runtime.owner.release()
 
+    async def test_retired_commands_do_not_change_controls_or_start_workers(self):
+        from app.collection.data_runtime import DataRuntime
+        from app.dashboard.current_state import SelectionError
+
+        runtime = DataRuntime()
+        runtime.paused_sources = {'the_odds_api'}
+        for action, body in (
+            ('refresh', {'sports':['NBA'], 'request_id':'fixture', 'reference':False}),
+            ('recover_accounting', {'recovery_id':'fixture'}),
+            ('pause', {'source':'the_odds_api'}),
+        ):
+            with self.assertRaises(SelectionError) as refused:
+                await runtime.control(action, body)
+            self.assertEqual(refused.exception.body['error'], 'provider_retired')
+        self.assertEqual(runtime.paused_sources, {'the_odds_api'})
+        self.assertFalse(runtime.global_stopped)
+
+    async def test_explicit_novig_pause_drains_workers_and_preserves_other_sources(self):
+        import asyncio
+
+        from app.collection.current_policy import source_paused
+        from app.collection.data_runtime import DataRuntime
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            service = CurrentService(config=dict(DEFAULT, aggregate_enabled=False),
+                directory=root/'state', ownership=LocalOwnership(root/'owner'), worker_factory=FakeWorker)
+            store = CurrentStore(service)
+            runtime = DataRuntime(service=service)
+            runtime.persist_control = unittest.mock.AsyncMock()
+            try:
+                await service.start(store)
+                workers = ('novig_native', 'novig_public')
+                for name in workers:
+                    service.workers[name] = FakeWorker(service, name)
+                    service.tasks[name] = asyncio.create_task(service.workers[name].run())
+                await runtime.control('pause', {'source': 'novig'})
+                self.assertEqual(runtime.paused_sources, {'novig'})
+                self.assertEqual(service.paused_sources, {'novig'})
+                runtime.persist_control.assert_awaited_once()
+                self.assertTrue(all(service.tasks[name].done() and service.workers[name].closed for name in workers))
+                self.assertFalse(service.workers['kalshi'].closed)
+                self.assertTrue(source_paused('novig', {'the_odds_api'}))
+                self.assertFalse(source_paused('sportsgameodds', {'the_odds_api'}))
+            finally:
+                await store.close()
+
     async def test_source_pause_survives_new_service(self):
         FakeWorker.starts = []
         with tempfile.TemporaryDirectory() as temp:

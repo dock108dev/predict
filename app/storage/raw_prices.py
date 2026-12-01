@@ -1,7 +1,6 @@
 """Selective raw acquisition reads. No normalization, matching or calculation owner."""
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from app.collection.current_policy import aggregate_provider
 from app.storage.store import hashed
 from .native_authority import stream_ready
 from .native_market_metadata import census_body
@@ -38,7 +37,7 @@ def where(filters):
 
 
 def state_expression(owner):
-    cases=[];args=['aggregate' if source_information(owner,'novig')['refresh_status']=='scheduled' else 'last_known']
+    cases=[];args=['last_known']
     for panel in owner.get('status',{}).get('sources',[]):
         venue=panel.get('provider');metrics=panel.get('metrics',{});sync=metrics.get('synchronization',{})
         if (owner.get('active') and owner.get('healthy') and not owner.get('global_stopped')
@@ -79,22 +78,12 @@ def source_information(owner,venue):
     provider=venue if native else 'the_odds_api'
     panel=next((p for p in owner.get('status',{}).get('sources',[]) if p.get('provider')==provider),{})
     if native:return dict(synchronization=panel.get('metrics',{}).get('synchronization',{}))
-    if aggregate_provider(owner.get('config')) != 'the_odds_api':
-        return dict(refresh_status='last_known',source_age_is_receipt_age=False,reason='The Odds API is no longer the active aggregate source.')
-    quota=owner.get('status',{}).get('quota',{})
-    stopped=(not owner.get('active') or not owner.get('healthy') or owner.get('global_stopped') or provider in owner.get('paused_sources',[]))
-    from app.collection.current_aggregate_policy import POLICY
-    from zoneinfo import ZoneInfo
-    hour=datetime.now(ZoneInfo(POLICY.timezone)).hour
-    operating=POLICY.opens_at_hour<=hour<POLICY.closes_at_hour
-    return dict(refresh_seconds=900,next_due_at=quota.get('next_due_at'),
-        operating_window=f'{POLICY.opens_at_hour:02}:00–{POLICY.closes_at_hour:02}:00 {POLICY.timezone}',
-        refresh_status='stopped' if stopped else 'paused' if quota.get('pause') else 'scheduled' if operating else 'outside_operating_hours',
-        source_age_is_receipt_age=False)
+    return dict(refresh_status='last_known',source_age_is_receipt_age=False,
+                reason='The Odds API is retired. This is a retained observation.')
 
 
 def status(row,owner):
-    if row['kind']!='native':return 'aggregate' if source_information(owner,row['venue'])['refresh_status']=='scheduled' else 'last_known'
+    if row['kind']!='native':return 'last_known'
     panel=next((p for p in owner.get('status',{}).get('sources',[]) if p.get('provider')==row['venue']),{})
     metrics=panel.get('metrics',{});sync=metrics.get('synchronization',{})
     bound=(owner.get('active') and owner.get('healthy') and not owner.get('global_stopped')

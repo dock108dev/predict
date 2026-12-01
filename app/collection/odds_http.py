@@ -1,7 +1,7 @@
 """Bounded event-odds wire path. This package permits loopback mocks only."""
 import asyncio
 import base64
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -119,16 +119,9 @@ class OddsHTTP:
     Every dispatched attempt emits a capture, including partial bytes on cancellation.
     The injected sink must durably retain it before returning.
     """
-    def __init__(self, endpoint, event_id, policy, sink, *, dummy_key='e6-dummy-key', real_key=None, aggregate_authorized=False):
-        self.real=real_key is not None
-        if self.real:
-            if endpoint!='https://api.the-odds-api.com' or not isinstance(real_key,str) or not real_key:
-                raise ValueError('invalid optional reference configuration')
-            if (policy.credits>5 and not aggregate_authorized) or policy.dollars!=0 or policy.dollars_per_credit!=0:
-                raise ValueError('optional reference limited to five free credits')
-            self.endpoint=endpoint
-        else:self.endpoint = mock_endpoint(endpoint)
-        self._key=real_key if self.real else dummy_key
+    def __init__(self, endpoint, event_id, policy, sink, *, dummy_key='e6-dummy-key'):
+        self.endpoint = mock_endpoint(endpoint)
+        self._key = dummy_key
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,160}', event_id):
             raise ValueError('invalid native event ID')
         if dummy_key != 'e6-dummy-key':
@@ -161,14 +154,6 @@ class OddsHTTP:
             raise BudgetStop('session_byte_cap')
         cost=self.reservation_cost() if hasattr(self,'reservation_cost') else self.policy.reserve_per_request
         self.budget.reserve(cost)
-        shared=None; shared_attempt=None
-        if self.real:
-            from .current_quota import QuotaLedger, load_window
-            from .current_policy import candidate
-            shared=QuotaLedger()
-            shared.bind_window(load_window())
-            shared_attempt=shared.reserve(getattr(self,'shared_owner',None),candidate()[0],self.metadata(),cost)
-            shared.dispatched(shared_attempt,self.shared_owner)
         before_dispatch=getattr(self,'before_dispatch',None)
         if before_dispatch:before_dispatch(self.metadata(),self.budget.snapshot())
         started = utc()
@@ -191,9 +176,6 @@ class OddsHTTP:
                     if key in ('x-requests-used','x-requests-remaining','x-requests-last','retry-after'):
                         headers.append((key, value if re.fullmatch(r'[0-9]{1,12}', value) else 'invalid'))
                 self.budget.reconcile(headers)
-                if shared:
-                    shared.reconcile(shared_attempt,headers)
-                    if shared.snapshot()['pause']:self.budget.reason=shared.snapshot()['pause']
                 cap = min(self.policy.response_bytes, self.policy.session_bytes-self.total_bytes)
                 while True:
                     room = cap-len(body)
@@ -230,7 +212,7 @@ class OddsHTTP:
                           received_at=utc(), status=status, headers=headers,
                           complete=reason is None, reason=reason, body_b64=base64.b64encode(raw).decode(),
                           body_sha256=sha256(raw).hexdigest(), accounting=self.budget.snapshot(),
-                          provenance='real optional provider response; pairing/lineage/settlement unqualified' if self.real else 'fabricated/local-mock protocol; not provider observation')
+                          provenance='fabricated/local-mock protocol; not provider observation')
             self.sink(record)
         if cancelled:
             raise asyncio.CancelledError()

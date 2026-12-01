@@ -137,6 +137,24 @@ class SportsGameOddsReferenceSQL(unittest.TestCase):
         protected = self.db.execute('SELECT runtime_id,paused_sources,global_stopped FROM data_runtime').fetchone()
         self.assertEqual(protected, {'runtime_id': 'protected', 'paused_sources': ['kalshi'], 'global_stopped': True})
 
+    def test_same_price_with_later_receipt_needs_a_later_provider_clock(self):
+        initial = prepare_page(self.page())
+        repeated = prepare_page(self.page(received='2026-11-10T20:01:00Z'))
+        future = prepare_page(self.page(source='2026-11-10T20:02:00Z',
+                                        received='2026-11-10T20:01:00Z', odds='+100'))
+        renewal = prepare_page(self.page(source='2026-11-10T19:59:30Z',
+                                          received='2026-11-10T20:02:00Z'))
+        with self.db.transaction():
+            self.assertEqual(upsert_rows(self.db, initial), 2)
+            self.assertEqual(upsert_rows(self.db, repeated), 0)
+            self.assertEqual(upsert_rows(self.db, future), 0)
+            self.assertEqual(upsert_rows(self.db, renewal), 2)
+            self.assertEqual(upsert_rows(self.db, repeated), 0)
+        current = [row['facts'] for row in read_event(self.db, 'event')]
+        self.assertEqual({row['price_american'] for row in current}, {'-110'})
+        self.assertEqual({row['source_at_original'] for row in current}, {'2026-11-10T19:59:30Z'})
+        self.assertEqual({row['received_at'] for row in current}, {'2026-11-10T20:02:00Z'})
+
     def test_retention_capacity_and_unavailable_current_facts(self):
         from unittest.mock import patch
         from app.storage.sportsgameodds_reference import prune

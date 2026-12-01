@@ -187,23 +187,22 @@ class PolicyOwnership(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             attempt = current_policy.consume(temp, 'controlled', config, 'synthetic-candidate')
             retained = json.loads((Path(temp)/'attempt-controlled.json').read_text())
-        from app.collection.current_policy import aggregate_scope
-        self.assertEqual(attempt['aggregate_policy'], POLICY.record(aggregate_scope(config)))
+        self.assertEqual(attempt['aggregate_policy'], dict(provider='disabled', scope=['NFL','MLB'], status='disabled'))
         self.assertEqual(retained, attempt)
         attempt['aggregate_policy']['scope'].append('MLB')
-        attempt['aggregate_policy']['bookmakers'].clear()
         self.assertEqual(config['sports'], ['NFL'])
         self.assertEqual(POLICY.bookmakers, ('novig', 'prophetx', 'pinnacle'))
 
-    def test_narrowed_attempt_declares_actual_markets_without_raising_policy(self):
-        config=dict(current_policy.DEFAULT,aggregate_sports=['NFL'],families=['moneyline'])
+    def test_retired_attempt_declares_status_while_legacy_policy_stays_readable(self):
+        config=dict(current_policy.DEFAULT,aggregate_provider='the_odds_api',aggregate_sports=['NFL'],families=['moneyline'])
         with tempfile.TemporaryDirectory() as temp:
             attempt=current_policy.consume(temp,'controlled-winners',config,'synthetic-candidate')
             retained=json.loads((Path(temp)/'attempt-controlled-winners.json').read_text())
         self.assertEqual(retained,attempt)
-        self.assertEqual(attempt['aggregate_policy']['markets'],['h2h'])
-        self.assertEqual(attempt['aggregate_policy']['scope'],['NFL'])
-        self.assertEqual(attempt['aggregate_policy']['worst_case_credits_per_cycle'],18)
+        self.assertEqual(attempt['aggregate_policy'],dict(provider='the_odds_api',scope=['NFL'],status='retired'))
+        legacy = POLICY.record(['NFL'], markets=current_policy.aggregate_markets(config))
+        self.assertEqual(legacy['markets'],['h2h'])
+        self.assertEqual(legacy['worst_case_credits_per_cycle'],18)
         self.assertEqual(POLICY.markets,('h2h','spreads','totals'))
         for families in ([],['winner'],['moneyline','moneyline']):
             with self.assertRaises(ValueError):current_policy.aggregate_markets(dict(config,families=families))
@@ -252,8 +251,8 @@ class TransportPolicy(unittest.IsolatedAsyncioTestCase):
     async def test_transport_enforces_shared_bound_instead_of_literal_copy(self):
         transport = current_aggregate.CurrentOddsTransport()
         client = Client(Response(body=b'[0,0]'))
-        with patch.object(current_aggregate, 'POLICY', replace(POLICY, response_bytes=4)), \
-                patch.object(current_aggregate.aiohttp, 'ClientSession', return_value=client):
+        transport.client = client
+        with patch.object(current_aggregate, 'POLICY', replace(POLICY, response_bytes=4)):
             with self.assertRaisesRegex(current_quota.QuotaStop, 'aggregate_response_byte_cap'):
                 await transport.request(dict(path='/v4/sports', params={}), 'synthetic-key')
             await transport.close()

@@ -5,7 +5,6 @@ startup hook, credential discovery, recurring collection or native-feed mutation
 """
 import asyncio
 from decimal import Decimal
-import getpass
 from hashlib import sha256
 import json
 import logging
@@ -94,6 +93,9 @@ async def bounded_request(client, folder, key, endpoint, params, *,
     A durable reservation precedes transport. An absent result means uncertain
     consumption, never permission to retry. Exceptions are retained by type only.
     """
+    from app.collection.shared_odds_guard import require_mock_transport
+
+    require_mock_transport(client._transport)
     from urllib.parse import unquote
     folder.mkdir()
     save(folder, 'attempt.json', dict(started_at=clock(), endpoint=endpoint, params=params,
@@ -113,11 +115,8 @@ async def bounded_request(client, folder, key, endpoint, params, *,
         async with asyncio.timeout(timeout_seconds):
             if before_dispatch is not None:
                 before_dispatch()
-            from app.collection.shared_odds_guard import before_request, reconcile
-            shared=before_request(endpoint,params,reserved_credits,client)
             async with client.stream('GET', endpoint, params=dict(params, apiKey=key),
                                      headers={'Accept-Encoding':'identity'}) as response:
-                reconcile(shared,list(response.headers.multi_items()))
                 result.update(status=response.status_code, headers={k:v for k,v in response.headers.items()
                               if k in ('x-requests-last','x-requests-used','x-requests-remaining','date')})
                 async for chunk in response.aiter_bytes():
@@ -215,14 +214,9 @@ async def capture(folder, key, *, transport=None, sports=None):
 
 
 def main():
-    os.umask(0o077)
-    key = getpass.getpass('Odds API key (hidden, used only for this sample): ')
-    try:
-        results = asyncio.run(capture(OUTPUT, key))
-    except Exception:
-        raise SystemExit('Sample stopped. Inspect retained evidence; do not retry.') from None
-    print(json.dumps({s:dict(outcome=r['outcome'], events=r['events'], books=r['book_counts'], quota=r['headers'])
-                      for s,r in results.items()}, indent=2))
+    from app.collection.current_policy import RETIRED_ODDS_REASON
+
+    raise SystemExit(RETIRED_ODDS_REASON)
 
 
 if __name__ == '__main__':

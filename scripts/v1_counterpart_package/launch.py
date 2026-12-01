@@ -57,24 +57,13 @@ def install_diagnostics():
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--serve',action='store_true');args=parser.parse_args()
+    if args.serve:
+        from app.collection.current_policy import RETIRED_ODDS_REASON
+
+        raise SystemExit(RETIRED_ODDS_REASON)
     try:spec,output=prepared(args.serve)
     except (OSError,ValueError,KeyError,TypeError) as exc:raise SystemExit('BLOCKED: '+str(exc)) from None
     if not args.serve:
         print(json.dumps(dict(static_checks='PASS',approved=False,activation='Separate exact approval required',provider_requests=0,credential_access=0)));return
-    install_diagnostics()
-    from aiohttp import web
-    from app.dashboard.coverage_owner import CoverageOwner
-    from app.dashboard.multi_game_server import create_app
-    with (PACKAGE/'activation.json').open('x') as f:
-        json.dump(dict(attempt_id=json.loads((PACKAGE/'attempt.json').read_text())['attempt_id'],output=str(output)),f)
-    owner=CoverageOwner(output/'unused-saved',pilot_output=output,endpoints=ENDPOINTS,spec_factory=lambda:deepcopy(spec),product_mode=True,native_approval_path=PACKAGE/'approval.json')
-    owner.start_controls=frozenset({'duration'})
-    app=create_app(owner=owner,sessions={},watch_path=output/'watches.json')
-    async def binding(request):
-        return web.json_response(json.loads((PACKAGE/'identity.json').read_text()))
-    app.router.add_get('/probe-binding',binding)
-    async def ready(app):
-        with (PACKAGE/'server-ready.json').open('x') as f:json.dump(dict(attempt_id=json.loads((PACKAGE/'attempt.json').read_text())['attempt_id']),f)
-    app.on_startup.append(ready)
-    web.run_app(app,host='127.0.0.1',port=8831)
+
 if __name__=='__main__':main()

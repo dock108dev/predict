@@ -143,7 +143,8 @@ def start_role(role, folder, args):
 
 def check_configuration(path):
     sys.path.insert(0, str(ROOT))
-    from app.collection.current_policy import aggregate_scope, live_enabled, load, native_markets, native_scope
+    from app.collection.current_policy import (RETIRED_ODDS_SOURCE, aggregate_provider,
+        aggregate_scope, live_enabled, load, native_markets, native_scope)
 
     config_path = Path(path) if path else ROOT / '.local/predict-current-config.json'
     try:
@@ -156,7 +157,9 @@ def check_configuration(path):
         raise SystemExit('Invalid configuration. Check the fields and allowed values in docs/configuration.md.') from None
 
     native_enabled = 'enabled' if config['enabled'] else 'disabled'
-    aggregate_enabled = 'enabled' if config['enabled'] and config['aggregate_enabled'] else 'disabled'
+    aggregate_enabled = ('retired' if config['aggregate_provider'] == RETIRED_ODDS_SOURCE
+                         else 'enabled' if config['enabled'] and aggregate_provider(config) == 'sportsgameodds'
+                         else 'disabled')
     print(f"Valid configuration. Native acquisition {native_enabled} · "
           f"{', '.join(native_scope(config))} · {', '.join(native_markets(config))}.")
     print(f"Aggregate acquisition {aggregate_enabled} · {config['aggregate_provider']} · "

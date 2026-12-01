@@ -141,7 +141,7 @@ def counts(result):
 def authority_deadline(witness):
     deadline = witness.get('current_until')
     source = witness.get('clock_at')
-    if deadline and source and (witness.get('lifecycle') or {}).get('state') != 'scheduled':
+    if deadline and source:
         # Older committed publications can predate the board cap.
         return min(stamp(deadline), stamp(source) + timedelta(seconds=CURRENT_DESK_MAX_AGE_SECONDS)).isoformat()
     return deadline

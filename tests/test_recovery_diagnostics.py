@@ -71,32 +71,33 @@ class DiagnosticRecovery(RecoveryTransport):
             return await old(req,key)
         wire.request=request;await self.observe(wire)
         self.assertGreater(self.q._read()['recovery_probes'][-1]['diagnostics']['max_callback_delay_seconds'],.1)
-    async def test_real_transport_partial_body_receipt_and_secret_suppression(self):
+    async def test_loopback_fixture_partial_body_receipt_and_secret_suppression(self):
         async def handler(req):
             r=web.StreamResponse(headers=dict(counters(650)));r.enable_chunked_encoding();await r.prepare(req)
             await r.write(b'[');req.transport.close();return r
         app=web.Application();app.router.add_get('/v4/sports',handler)
         async with TestServer(app) as server:
             wire=CurrentOddsTransport()
+            wire.client = aiohttp.ClientSession()
             with patch('app.collection.current_aggregate.BASE',str(server.make_url('')).rstrip('/')):
                 with self.assertRaises(aiohttp.ClientPayloadError):await wire.request(dict(path='/v4/sports',params={}), 'CONTROLLED-key')
             self.assertEqual(wire.response_receipt['status'],200);self.assertEqual(wire.phase,'body');await wire.close()
-    async def test_real_timeout_before_headers_retains_no_receipt(self):
-        from dataclasses import replace
-        from app.collection.current_aggregate import POLICY
+    async def test_loopback_timeout_before_headers_retains_no_receipt(self):
         async def handler(req):
             await asyncio.sleep(.2);return web.json_response([])
         app=web.Application();app.router.add_get('/v4/sports',handler)
         async with TestServer(app) as server:
             wire=CurrentOddsTransport()
-            with patch('app.collection.current_aggregate.BASE',str(server.make_url('')).rstrip('/')),patch('app.collection.current_aggregate.POLICY',replace(POLICY,timeout_seconds=.05)):
+            wire.client = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=.05))
+            with patch('app.collection.current_aggregate.BASE',str(server.make_url('')).rstrip('/')):
                 with self.assertRaises(TimeoutError):await wire.request(dict(path='/v4/sports',params={}), 'CONTROLLED-key')
-            self.assertIsNone(wire.response_receipt);self.assertEqual(wire.phase,'awaiting_headers');await wire.close()
-    async def test_real_transport_suppresses_secret_echo(self):
+            self.assertIsNone(wire.response_receipt);self.assertEqual(wire.phase,'request_start');await wire.close()
+    async def test_loopback_fixture_suppresses_secret_echo(self):
         async def handler(req):return web.json_response({'apiKey':'CONTROLLED-key'},headers=dict(counters(650)))
         app=web.Application();app.router.add_get('/v4/sports',handler)
         async with TestServer(app) as server:
             wire=CurrentOddsTransport()
+            wire.client = aiohttp.ClientSession()
             with patch('app.collection.current_aggregate.BASE',str(server.make_url('')).rstrip('/')):
                 with self.assertRaisesRegex(QuotaStop,'secret_echo'):await wire.request(dict(path='/v4/sports',params={}), 'CONTROLLED-key')
             self.assertEqual(wire.response_receipt['status'],200);await wire.close()

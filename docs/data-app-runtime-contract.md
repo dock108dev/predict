@@ -333,9 +333,7 @@ Cancellation after the durable dispatch marker but before the request task enter
 transport records positive local non-dispatch evidence. A transport receipt from
 an earlier request is never used for this boundary.
 
-Admin distinguishes a live reservation/transport/accounting phase from an
-inactive uncertain charge. Both still retain the ordinary quota gates. An expired
-rejected-identity attempt with no attached receipt/header/failure evidence may be
-covered only by the existing exact-account independent-balance recovery process;
-its full hold and original record remain intact. Conflicting receipt evidence
-and active transport are not eligible for this exception.
+Admin shows SportsGameOdds reservations and usage independently of The Odds
+API’s historical accounting. Retired reservations, uncertain charges and prior
+recovery records remain readable. Active source recovery uses the applicable
+active account, ownership, configuration and cleanup guards.

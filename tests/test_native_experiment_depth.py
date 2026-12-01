@@ -372,6 +372,56 @@ def test_pmus_cutover_requires_new_public_document_receipt_before_the_decision()
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class NativeReplacementSQL(ResearchWorkspaceFixture):
+    async def test_quiet_direct_kalshi_book_uses_qualified_proof_until_terms_or_a_gap(self):
+        from app.collection.current_confirmation import Confirmations
+        from app.research.experiment import utc
+        from app.storage.current_rows import CurrentRowStore
+        from tests.broad_pipeline_fixtures import captured_core_matrix
+
+        self.at = at = utc().replace(microsecond=0)
+        records, books = await captured_core_matrix(at)
+        raw_book = next(book for book in books if book['raw']['ref']['venue'] == 'kalshi')
+        native = raw_book['raw']['ref']
+        record = next(r for r in records if r['quote']['source']['native_market_id'] == native['market_id'])
+        source_at = (at - timedelta(minutes=1)).isoformat()
+        raw_book['raw']['exchange_at'] = source_at
+        confirmed_at = at - timedelta(milliseconds=500)
+        message = dict(type='orderbook_snapshot', sending_ts_ms=int(confirmed_at.timestamp() * 1000),
+                       sid=1, seq=1, msg=dict(market_ticker=native['market_id']))
+        confirmations = Confirmations('kalshi')
+        confirmations.begin(1)
+        proof = confirmations.observe(raw_book, message, json.dumps(message).encode(),
+            generation=1, request_id='quiet-book', requested_at=(at - timedelta(seconds=1)).isoformat(), sid=1, sequence=1)
+        raw_book['book_confirmation'] = proof
+        source = record['quote']['source']
+        opposite = 'no' if source['native_outcome_id'] == 'yes' else 'yes'
+        terms_deadline = at + timedelta(seconds=4)
+        selected = dict(binding('kalshi', native['market_id'], source['native_outcome_id'], opposite),
+                        event_id=native['event_id'], contract={'phase': 'pregame'},
+                        scheduled_start=record['event']['scheduled_start'], identity_receipts=[],
+                        terms_valid_until=terms_deadline.isoformat())
+        with self.connect() as db:
+            current = CurrentRowStore(db)
+            current.upsert_records(records, now=at.isoformat())
+            current.replace_native_books([raw_book])
+            bindings = {'exact': selected, 'different-side': dict(selected, outcome_id='different')}
+            assert synchronized_native(db, bindings, at=at, cutoff=at) == {}
+            ((key, result),) = synchronized_native(db, bindings, at=at, cutoff=at,
+                                                   dashboard_confirmation=True).items()
+            assert key == 'exact' and result['book_confirmation'] == proof
+            assert result['source_at'] == source_at and result['received_at'] == raw_book['raw']['received_at']
+            assert stamp(result['valid_until']) == terms_deadline
+            assert synchronized_native(db, bindings, at=terms_deadline, cutoff=terms_deadline,
+                                       dashboard_confirmation=True) == {}
+
+            # A healthy image elsewhere does not revalidate an earlier book.
+            loss = at + timedelta(seconds=1)
+            checked = at + timedelta(seconds=2)
+            current.upsert_records([], now=loss.isoformat(), source_status={'kalshi': {'state': 'resyncing'}})
+            current.upsert_records([], now=checked.isoformat(), source_status={'kalshi': {'state': 'available'}})
+            assert synchronized_native(db, bindings, at=checked, cutoff=checked,
+                                       dashboard_confirmation=True) == {}
+
     async def test_retained_native_book_replaces_partial_quoted_winner_in_replay(self):
         from app.comparison import scanner_kalshi
         from app.research import experiment, paper, paper_depth

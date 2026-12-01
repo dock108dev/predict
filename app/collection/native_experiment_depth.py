@@ -14,6 +14,7 @@ import httpx
 from app.adapters import kalshi, polymarket_us
 from app.comparison import current_pregame, scanner_kalshi, scanner_polymarket
 from app.comparison.game_phase import original_price_phase
+from app.comparison.native_observation import direct_confirmation
 from app.comparison.sgo_reference import OPPOSITE
 from app.comparison.snapshot_fee_outcome import reviews
 from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
@@ -251,7 +252,8 @@ def synchronized_kalshi(db, bindings, *, at, cutoff):
     return synchronized_native(db, bindings, at=at, cutoff=cutoff, venues=('kalshi',))
 
 
-def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymarket_us')):
+def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymarket_us'),
+                        dashboard_confirmation=False):
     """Reuse a fresh exchange image from the current, exact native subscription."""
     selected = {key: binding for key, binding in bindings.items()
                 if binding['venue'] in venues and binding.get('contract') and not binding['reason']}
@@ -262,17 +264,22 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
     venues, events, markets, sides = [list(values) for values in zip(*keys, strict=True)]
     floor = cutoff-timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS)
     rows = db.execute('''SELECT b.id,b.venue,b.event_id,b.native_market_id,b.source_at,b.received_at,b.revision,
-               b.sequence,b.state,b.outcomes,wanted.side,e.scheduled_start,d.levels
+               b.sequence,b.state,b.outcomes,b.confirmation,wanted.side,e.scheduled_start,d.levels,
+               h.state->>'state' AS feed_state,h.state->>'book_continuity_lost_at' AS continuity_lost_at
         FROM unnest(%s::text[],%s::text[],%s::text[],%s::text[]) wanted(venue,event_id,market_id,side)
         JOIN native_book_revision b ON (b.venue,b.event_id,b.native_market_id)=
             (wanted.venue,wanted.event_id,wanted.market_id)
         JOIN current_event e ON e.id=b.event_id AND e.provider=b.venue
         LEFT JOIN native_ladder_revision d ON d.id=b.ladder_refs#>>ARRAY[wanted.side,'asks']
+        LEFT JOIN current_source_status h ON h.venue=b.venue
         WHERE b.is_current AND b.state IN ('active','suspended') AND b.sync='synchronized'
           AND (b.state='suspended' OR d.id IS NOT NULL OR b.outcomes @>
                jsonb_build_array(jsonb_build_object('outcome_id',wanted.side,'asks',true)))
-          AND b.quantity_units='contracts' AND b.source_order>=extract(epoch FROM %s::timestamptz)
-          AND b.received_order<=extract(epoch FROM %s::timestamptz)''', (venues,events,markets,sides,floor,at))
+          AND b.quantity_units='contracts'
+          AND (b.source_order>=extract(epoch FROM %s::timestamptz)
+            OR (%s AND b.venue='kalshi' AND b.confirmation IS NOT NULL))
+          AND b.received_order<=extract(epoch FROM %s::timestamptz)''',
+        (venues,events,markets,sides,floor,dashboard_confirmation,at))
     exact = {(row['venue'],row['event_id'],row['native_market_id'],row['side']):row for row in rows}
     results = {}
     for key,b in selected.items():
@@ -284,10 +291,30 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
             b['outcome_id'], b['opposite_outcome_id'],
         }:
             continue
-        source, received = stamp(row['source_at']), stamp(row['received_at'])
-        expires = min(source+timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS),
+        source = stamp(row['source_at']) if row['source_at'] is not None else None
+        received = stamp(row['received_at'])
+        proof = None
+        if dashboard_confirmation and venue == 'kalshi':
+            if row.get('feed_state') not in (None, 'available', 'budget_delayed'):
+                continue
+            lost = row.get('continuity_lost_at')
+            if lost and received <= stamp(lost):
+                continue
+            if row.get('confirmation') is not None:
+                try:
+                    proof = direct_confirmation(dict(b, book_confirmation=row['confirmation'],
+                                                     received_at=row['received_at']))
+                except ValueError:
+                    continue
+                if lost and stamp(proof['received_at']) <= stamp(lost):
+                    continue
+        clocks = [value for value in (source, stamp(proof['confirmed_at']) if proof else None) if value is not None]
+        if not clocks:
+            continue
+        confirmed = max(clocks)
+        expires = min(confirmed+timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS),
                       stamp(b['scheduled_start']), stamp(b['terms_valid_until']))
-        if not floor <= source <= received <= at <= cutoff < expires:
+        if not floor <= confirmed <= received <= at <= cutoff < expires:
             continue
         ladder = row['levels'] or []
         if not all(price_unit == 'usd_per_contract' and size_unit == 'contracts'
@@ -299,10 +326,12 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
                         sequence=sequence)
         halted = row['state'] == 'suspended'
         results[key] = dict(b, levels=[] if halted else [dict(price=p,quantity=q) for p,_,q,_ in ladder[:DEPTH]],
-            complete=venue == 'polymarket_us' and not halted and not ladder,
+            complete=(venue == 'polymarket_us' or proof is not None) and not halted and not ladder,
             source_at=row['source_at'], received_at=row['received_at'],
             reason='native_market_halted' if halted else None,
             valid_until=expires.isoformat(), receipts=[evidence], identity_receipts=[*b['identity_receipts'],evidence])
+        if proof is not None:
+            results[key]['book_confirmation'] = proof
         if venue == 'polymarket_us':
             results[key]['sequence'] = sequence
     return results

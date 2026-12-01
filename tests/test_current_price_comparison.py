@@ -105,7 +105,7 @@ class CurrentPriceComparison(TestCase):
         self.current['freshness_policy']=dict(maximum_age_seconds=15)
         boundary=self.at+timedelta(seconds=15)
         for at,available in ((boundary-timedelta(microseconds=1),True),
-                             (boundary,True),(boundary+timedelta(microseconds=1),False)):
+                             (boundary,False),(boundary+timedelta(microseconds=1),False)):
             with self.subTest(at=at.isoformat()):
                 actual=gross_comparison(self.selected,self.group,self.event,self.state,at,current_only=True)
                 self.assertEqual(actual['available'],available)

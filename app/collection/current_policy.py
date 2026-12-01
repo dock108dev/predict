@@ -11,7 +11,7 @@ GRANT = 'predict-standing-native-20261002'
 MIB = 1024 * 1024
 APP_RUNNING_DURATION = 31536000  # Existing configuration sentinel for process lifetime.
 SPORTS = ['NFL', 'NCAAF', 'NBA', 'NCAAB', 'MLB', 'NHL']
-DEFAULT = dict(schema=VERSION, authority=GRANT, enabled=True, aggregate_enabled=True, aggregate_provider='the_odds_api',
+DEFAULT = dict(schema=VERSION, authority=GRANT, enabled=True, aggregate_enabled=True, aggregate_provider='disabled',
     sports=['NFL'], aggregate_sports=[], native_sports=[], native_families=[],
     families=['moneyline', 'spread', 'total'], duration_seconds=APP_RUNNING_DURATION,
     rediscovery_seconds=120, markets_per_source=20, events_per_source=24,
@@ -21,7 +21,11 @@ DEFAULT = dict(schema=VERSION, authority=GRANT, enabled=True, aggregate_enabled=
     ingress_records=16000, ingress_bytes=8*MIB, issue_records=200,
     issue_bytes=MIB, discovery_pages=36)
 OPTIONAL_FLAGS = ('direct_novig_enabled', 'direct_kalshi_enabled', 'direct_polymarket_us_enabled', 'live_enabled')
-AGGREGATE_PROVIDERS = ('the_odds_api', 'sportsgameodds')
+AGGREGATE_PROVIDERS = ('disabled', 'the_odds_api', 'sportsgameodds')
+
+RETIRED_ODDS_SOURCE = 'the_odds_api'
+RETIRED_ODDS_REASON = 'The Odds API is retired. Retained prices and accounting remain available.'
+PAUSABLE_SOURCES = ('kalshi', 'polymarket_us', 'novig', 'sportsgameodds')
 
 
 class PregameWindowClosed(Exception):
@@ -29,8 +33,16 @@ class PregameWindowClosed(Exception):
 
 
 def aggregate_provider(config):
-    """Resolve the provider for present and older native configurations."""
-    return (config or {}).get('aggregate_provider') or DEFAULT['aggregate_provider']
+    """Resolve active sportsbook authority for current readers and collectors."""
+    config = config or {}
+    if config.get('aggregate_enabled', True) and config.get('aggregate_provider') == 'sportsgameodds':
+        return 'sportsgameodds'
+    return DEFAULT['aggregate_provider']
+
+
+def source_paused(venue, paused_sources):
+    """Carry forward the persisted legacy Novig pause without rewriting controls."""
+    return venue in paused_sources or (venue == 'novig' and RETIRED_ODDS_SOURCE in paused_sources)
 
 
 def price_routes(config):
@@ -43,7 +55,7 @@ def price_routes(config):
 def validate(value):
     if isinstance(value,dict):
         value=dict(value)
-        value.setdefault('aggregate_provider', aggregate_provider(value))
+        value.setdefault('aggregate_provider', DEFAULT['aggregate_provider'])
         for key in ('aggregate_sports','native_sports','native_families'):
             value.setdefault(key,[])
     if not isinstance(value, dict) or set(value) - set(OPTIONAL_FLAGS) != set(DEFAULT):
@@ -162,8 +174,9 @@ def consume(directory, runtime, config, digest):
         candidate_digest=digest, at=datetime.now(timezone.utc).isoformat(),
         endpoints=ENDPOINTS, config=config, consumed=True, odds_api_requests=0,
         grant='Owner approves necessary live-data attempts and retries; bounded native and shared aggregate read-only scope',
-        aggregate_policy=(AGGREGATE_POLICY.record(aggregate_scope(config),markets=aggregate_markets(config))
-            if config['aggregate_provider']=='the_odds_api' else dict(provider='sportsgameodds', scope=aggregate_scope(config), status='awaiting_account_and_integration')))
+        aggregate_policy=dict(provider=config['aggregate_provider'], scope=aggregate_scope(config),
+            status=('awaiting_account_and_integration' if config['aggregate_enabled'] and config['aggregate_provider']=='sportsgameodds'
+                    else 'retired' if config['aggregate_provider']==RETIRED_ODDS_SOURCE else 'disabled')))
     import os
     # Standing operation can accumulate startup receipts indefinitely. Keep
     # every prior receipt and apply the disk floor to this append only. Provider

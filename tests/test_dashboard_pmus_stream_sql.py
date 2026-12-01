@@ -6,6 +6,7 @@ from unittest import skipUnless
 
 from app.collection.native_trading import NativeTrading
 from app.collection.native_trading_identity import expected, native_event, record
+from app.comparison.native_observation import STREAM_GAP
 from app.storage import native_trading
 from app.storage.store import stamp
 from tests.latest_board_fixture import LatestBoardFixture, SOCKET
@@ -37,13 +38,14 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
         service = SimpleNamespace(
             dispatch=True, globally_stopped=False, paused_sources=set()
         )
+        now = [AT]
         with self.connect() as db:
             snapshot = db.execute('SELECT runtime_id FROM public.data_runtime WHERE singleton').fetchone()
             service.runtime_id = str(snapshot['runtime_id'])
         trader = NativeTrading(
             SimpleNamespace(service=service, _near_checkpoint=lambda: False),
             connector=self.connect,
-            now=lambda: AT,
+            now=lambda: now[0],
         )
         for side, direction, opposite in (
             ("away", "Long", "Short"),
@@ -86,7 +88,7 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
                 terms_valid_until=(AT + timedelta(seconds=23)).isoformat(),
             )
         self.assertEqual(trader.references, {})
-        trader.stream, socket = await market_stream(lambda: AT)
+        trader.stream, socket = await market_stream(lambda: now[0])
 
         async def no_fallback(needed, cutoff, *, batch):
             self.assertFalse(needed)
@@ -105,6 +107,7 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
             self.assertEqual(socket.command["marketSlugs"], [slug])
             self.assertEqual(trader.write(observations)["published"], 2)
         finally:
+            now[0] += timedelta(seconds=1)
             await trader.stream.close()
 
         with self.connect() as db, db.transaction():
@@ -152,3 +155,24 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
                 db, at=later, until=later + timedelta(days=1), view="all"
             )
             self.assertEqual({row["book_status"] for row in scoped["rows"]}, {"stale"})
+
+        gaps = trader._stream_gap_rows(trader.stream.gaps, startup=False, runtime_id=None)
+        self.assertEqual(set(gaps), set(observations))
+        self.assertEqual(trader.write(gaps)["published"], 2)
+        self.assertEqual(trader.write(observations)["state"], "deferred")
+        with self.connect() as db:
+            current = native_trading.dashboard(db, at=now[0], until=now[0] + timedelta(days=1), view="all")
+            self.assertTrue(all(row["posted"]["value"] is None for row in current["rows"]))
+            self.assertEqual({row["reason"] for row in (saved["book"] for saved in db.execute(
+                "SELECT book FROM public.native_trading_offer WHERE venue='polymarket_us'"))}, {STREAM_GAP})
+
+        now[0] += timedelta(seconds=1)
+        original = observations[row["id"]]
+        rest = dict(original, source_at=now[0].isoformat(), received_at=now[0].isoformat(),
+                    receipts=[dict(status=200, received_at=now[0].isoformat())])
+        self.assertEqual(trader.write({row["id"]: rest})["published"], 1)
+        self.assertEqual(trader.write(gaps)["published"], 0)
+        with self.connect() as db:
+            result = db.execute("SELECT book FROM public.native_trading_offer WHERE id=%s", (row["id"],)).fetchone()
+            self.assertEqual(result["book"]["source_at"], rest["source_at"])
+            self.assertIsNone(result["book"]["reason"])

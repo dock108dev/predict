@@ -24,7 +24,7 @@
       <button id="dashboard-reload" type="button">Reload Dashboard</button>
     </header>
     <section id="dashboard-venue-books" class="dashboard-venue-books" aria-labelledby="dashboard-venue-books-title" hidden>
-      <h2 id="dashboard-venue-books-title">Fresh priced books</h2>
+      <h2 id="dashboard-venue-books-title">Venue markets</h2>
       <ul id="dashboard-venue-list"></ul>
     </section>
     <p class="workspace-reference-collection" data-reference-collection role="status" hidden></p>
@@ -50,6 +50,10 @@
           <button id="dashboard-apply-thresholds" form="dashboard-filters" type="submit">Apply thresholds</button>
         </div>
       </details>
+      <section id="dashboard-new-offers" class="dashboard-new-offers" aria-labelledby="dashboard-new-title">
+        <h3 id="dashboard-new-title">New +EV</h3>
+        <div id="dashboard-new-list" aria-live="polite"></div>
+      </section>
       <div class="dashboard-read-status">
         <p id="dashboard-status" role="status" aria-live="polite">Reading stored calculations…</p>
         <nav id="dashboard-pages" class="dashboard-pages" aria-label="Opportunity pages" hidden>
@@ -95,9 +99,19 @@
       </ul>
     </details>
   </main>
+  <aside id="dashboard-followed" class="dashboard-followed" aria-labelledby="dashboard-followed-title" hidden>
+    <div class="dashboard-followed-heading">
+      <h2 id="dashboard-followed-title">Followed offer</h2>
+      <button id="dashboard-unfollow" type="button">Unfollow</button>
+    </div>
+    <div id="dashboard-followed-original"></div>
+    <div id="dashboard-followed-current" role="status"></div>
+    <a id="dashboard-followed-export" download="predict-market-evidence.json">Export original quote</a>
+  </aside>
   <dialog id="dashboard-inspector" class="dashboard-inspector" aria-labelledby="dashboard-inspector-title">
     <div class="dashboard-inspector-head">
       <h2 id="dashboard-inspector-title">Opportunity evidence</h2>
+      <button id="dashboard-inspector-follow" type="button" hidden>Follow exact offer</button>
       <form method="dialog"><button autofocus>Close</button></form>
     </div>
     <p id="dashboard-inspector-status" class="research-muted" role="status" hidden></p>

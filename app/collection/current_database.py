@@ -497,10 +497,15 @@ class DatabaseIngressSink:
                         save(db,kind='featured',sport=row['sport'],received_at=row['received_at'],
                              receipt_sha256=row.get('receipt_sha256'),payload=raw_batch)
                     if sgo_links is not None:
-                        from app.storage.sportsgameodds_reference import upsert_rows, upsert_frames, stage_offer_quotes, withdraw_current_offers, apply_event_lifecycle
+                        from app.storage.current_rows import contract_id
+                        from app.storage.sportsgameodds_reference import (
+                            apply_event_lifecycle, current_offer_quote_links, notify_dashboard_reference_change,
+                            upsert_frames, upsert_rows, withdraw_current_offers,
+                        )
                         phase('sgo_reference')
                         upsert_rows(db, row['sgo_reference_rows'])
-                        stage_offer_quotes(db, row['sgo_reference_rows'], sgo_links)
+                        sgo_links = current_offer_quote_links(db, sgo_links)
+                        records = [record for record in records if contract_id(record) in sgo_links]
                         phase('sgo_frames')
                         upsert_frames(db, row['sgo_event_frames'])
                         lifecycle_changes, records = apply_event_lifecycle(
@@ -520,7 +525,10 @@ class DatabaseIngressSink:
                     if sgo_links is not None:
                         changed += lifecycle_changes + withdraw_current_offers(db, row['sgo_reference_rows'], sgo_links)
                         from app.storage.sgo_line_presence import observe
-                        changed += observe(db, row['sgo_reference_rows'], include_alternates=row.get('sgo_include_alt_lines') is True, events=row['event_scopes'], received_at=row['received_at'])
+                        line_changes = observe(db, row['sgo_reference_rows'], include_alternates=row.get('sgo_include_alt_lines') is True, events=row['event_scopes'], received_at=row['received_at'])
+                        changed += line_changes
+                        if lifecycle_changes or line_changes:
+                            notify_dashboard_reference_change(db, set(row['event_scopes'].values()), row['receipt_sha256'])
                     phase('native_depth')
                     if row['type'] in ('prediction_book','prediction_books'):rows.replace_native_books([o['book'] for o in observations])
                     if row['type']=='coverage_inventory':

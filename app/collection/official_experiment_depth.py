@@ -1,8 +1,11 @@
 """Official market evidence for the cutoff-bound paper decision."""
 
+from datetime import timedelta
+
 from app.collection.native_trading_identity import link as link_game
-from app.comparison.native_observation import WITHDRAWALS, adopt, clock, identity, revision
+from app.comparison.native_observation import PMUS_STREAM, STREAM_GAP, WITHDRAWALS, adopt, clock, identity, revision
 from app.comparison.reference_scope import REQUEST_BOOKS
+from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
 from app.storage import native_trading
 from app.storage.sportsgameodds_reference import read_event
 from app.storage.store import stamp
@@ -37,7 +40,7 @@ def match(rows, discovered, anchors, quotes, task, at):
     starts = stamp(event['starts_at'])
     records = {row['id']: dict(row, game_link=link_game(row['record']['event'], anchors, prior=row['game_link']))
                for row in rows}
-    references = native_trading.reference_inputs(source, quotes, at)
+    references = native_trading.reference_inputs(source, quotes, at, paper=True)
     for cid, binding in discovered.items():
         record = binding['_record']
         prior = records.get(cid)
@@ -63,13 +66,14 @@ def match(rows, discovered, anchors, quotes, task, at):
         ref, valid_until, reason = None, None, None
         if exact:
             reference_record = dict(record, event=dict(record['event'], scheduled_start=event['starts_at']))
-            ref, valid_until, reason = native_trading.reference(reference_record, link, references, at=at)
-        candidates[PREFIX + row['id']] = dict(record=record, game_link=link, book=row['book'],
+            ref, valid_until, reason = native_trading.reference(reference_record, link, references, at=at, paper=True)
+        book = _retained_paper_book(row['book'])
+        candidates[PREFIX + row['id']] = dict(record=record, game_link=link, book=book,
             reason=None if exact else link.get('reason') or 'sgo_schedule_revision_mismatch',
             reference=ref, reference_reason=reason, reference_valid_until=(valid_until.isoformat() if valid_until else None),
             catalog_snapshot_id=row['snapshot_id'],
             catalog_committed_at=(row['published_at'].isoformat() if row['published_at'] is not None else None),
-            terms=row.get('terms', row['book']))
+            terms=row.get('terms', book))
     return candidates
 
 
@@ -181,15 +185,39 @@ def _adopt_cutoff_book(prior, incoming, cutoff):
     return book
 
 
+def _retained_paper_book(book):
+    """Keep Dashboard-only confirmation from extending the current paper policy."""
+    dashboard_fields = ('book_confirmation', 'identity_valid_until', 'fee_valid_until', 'depth_valid_until',
+                        'phase_valid_until', 'continuity_lost_at', 'continuity_prior_valid_until')
+    receipts = book.get('receipts') or ()
+    tagged = any('subscription_id' in proof and proof.get('source') == PMUS_STREAM
+                 for proof in receipts)
+    if not tagged and not any(key in book for key in dashboard_fields):
+        return book
+    retained = {key: value for key, value in book.items() if key not in dashboard_fields}
+    if tagged:
+        retained['receipts'] = [
+            {key: value for key, value in proof.items() if key not in ('subscription_id', 'runtime_id')}
+            if proof.get('source') == PMUS_STREAM else proof for proof in receipts]
+    if book.get('reason') == STREAM_GAP:
+        retained.update(reason=None, valid_until=book['continuity_prior_valid_until'])
+    if book.get('book_confirmation') and book.get('reason') not in WITHDRAWALS:
+        original = book.get('source_at')
+        expires = (stamp(original) + timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS)
+                   if original else stamp(book['received_at']))
+        retained['valid_until'] = min(expires, stamp(book['valid_until'])).isoformat()
+    return retained
+
+
 def freeze(candidates, books, quotes, *, cutoff, gaps, enabled):
     """Keep the original observed book and clocks alongside its exact SGO audit."""
     output = {}
     for key, candidate in candidates.items():
-        prior = candidate['book']
+        prior = _retained_paper_book(candidate['book'])
         venue = prior['venue']
         incoming = books.get(key)
         if incoming:
-            incoming = {field: value for field, value in incoming.items() if not field.startswith('_')}
+            incoming = _retained_paper_book({field: value for field, value in incoming.items() if not field.startswith('_')})
             if venue == 'novig':
                 incoming.update(native_side=prior.get('native_side'), contract_id=key.removeprefix(PREFIX))
             book = _adopt_cutoff_book(prior, incoming, cutoff)

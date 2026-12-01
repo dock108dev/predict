@@ -305,8 +305,9 @@ class OrdinarySQL(LatestBoardFixture):
         with self.connect() as db:
             db.execute('DELETE FROM public_fee_schedule WHERE venue=%s', (key,))
 
-    async def test_owned_refresh_preserves_prices_but_failure_and_controls_withdraw(self):
+    async def test_retired_refresh_hold_does_not_withdraw_unrelated_prices(self):
         from app.collection.runtime_status import read_runtime
+        self.fresh_sources()
         with self.connect() as db:
             live.turn(db);result=self.result(db);deps=live.dependencies(db)
             original=read_runtime(db)
@@ -327,16 +328,19 @@ class OrdinarySQL(LatestBoardFixture):
             current=projected(owner)
             self.assertEqual([(r['id'],r['price_current']) for r in before['rows']],
                 [(r['id'],r['price_current']) for r in current['rows']])
-            self.assertTrue(any(r['price_current'] for r in current['rows'] if r['venue']=='novig'))
-            for change in ('failure','ownership','pause','stop'):
+            active = next(row['venue'] for row in current['rows'] if row['price_current'])
+            failed = deepcopy(owner)
+            failed['status']['sources'][0]['publication_progress'] = None
+            self.assertEqual([(r['id'],r['price_current']) for r in current['rows']],
+                             [(r['id'],r['price_current']) for r in projected(failed)['rows']])
+            for change in ('ownership','pause','stop'):
                 o=deepcopy(owner)
-                if change=='failure':o['status']['sources'][0]['publication_progress']=None
                 if change=='ownership':o['healthy']=False
-                if change=='pause':o['paused_sources']=['the_odds_api']
+                if change=='pause':o['paused_sources']=[active]
                 if change=='stop':o['global_stopped']=True;o['active']=False
                 with self.subTest(change=change):
                     rows=projected(o)['rows']
-                    self.assertTrue(all(not r['price_current'] for r in rows if r['venue']=='novig'))
+                    self.assertTrue(all(not r['price_current'] for r in rows if r['venue']==active))
 
     async def test_new_root_reuses_only_present_exact_members_and_rechecks_authority(self):
         from time import monotonic
@@ -413,7 +417,7 @@ class OrdinarySQL(LatestBoardFixture):
             self.assertEqual(retained['publication']['finance'],'ready')
             self.assertTrue(all(row.get('gross_return_percent') is None for row in retained['rows']))
             boundary=min(v for row in retained['rows'] for v in
-                (row['current_authority']['price'].get('current_until'),row['start_at']) if v)
+                (row['current_authority']['price'].get('current_until'),row['start_at']) if v and stamp(v)>self.at)
             self.assertEqual(live.status(db)['facts']['next_boundary'],boundary)
             self.assertTrue(live.turn(db)['unchanged'])
             self.state.write(self.service)
@@ -498,7 +502,7 @@ class OrdinarySQL(LatestBoardFixture):
             db.execute('TRUNCATE comparison_policy_revision,comparison_snapshot_result,comparison_snapshot CASCADE')
             db.execute("INSERT INTO comparison_publication(kind,id,generation,facts) VALUES('live','',0,'{}')")
 
-    def test_reference_only_sport_respects_transport_controls(self):
+    def test_retained_reference_status_and_live_controls_are_independent(self):
         from app.storage.current_row_state import source_status
         state=dict(state='not_offered',reason_code='aggregate_offering_unobserved',
             observed_sports={'NBA':'aggregate_offering_unobserved'},reference_sports={'NBA':'aggregate_observed'})
@@ -511,8 +515,10 @@ class OrdinarySQL(LatestBoardFixture):
                 self.assertTrue(live.source_allowed(states['pinnacle'],'NBA'))
                 self.assertFalse(live.source_allowed(states['pinnacle'],'NFL'))
                 owner['paused_sources']=['the_odds_api']
-                self.assertFalse(live.source_allowed(live.authority(db)[1]['pinnacle'],'NBA'))
+                self.assertTrue(live.source_allowed(live.authority(db)[1]['pinnacle'],'NBA'))
                 owner.update(paused_sources=[],status={'quota':{'blocking_reason':'held'}})
+                self.assertTrue(live.source_allowed(live.authority(db)[1]['pinnacle'],'NBA'))
+                owner.update(global_stopped=True)
                 self.assertFalse(live.source_allowed(live.authority(db)[1]['pinnacle'],'NBA'))
 
     def result(self, db):
@@ -532,6 +538,7 @@ class OrdinarySQL(LatestBoardFixture):
         self.fresh_sources()
 
     async def test_replace_confirmation_evidence_and_exclude_legacy_reference(self):
+        self.fresh_sources()
         with self.connect() as db:
             first=live.turn(db);self.assertTrue(first['published'])
             old=self.result(db);self.assertGreater(len(old['rows']),0)
@@ -546,7 +553,7 @@ class OrdinarySQL(LatestBoardFixture):
             unchanged=self.project(db,old)
             previous=next(q for q in old['rows'] if q['source']==r['quote']['source'])
             still=next(q for q in unchanged['rows'] if q['id']==previous['id'])
-            self.assertTrue(still['price_current'])
+            self.assertFalse(still['price_current'])
             self.assertEqual(still['times'],previous['times'])
             live.turn(db);confirmed=self.result(db)
             by_source=lambda result: next(row for row in result['rows'] if row['source']==r['quote']['source'])
@@ -561,9 +568,9 @@ class OrdinarySQL(LatestBoardFixture):
             db.execute("UPDATE current_offer SET revision='reference-only-change',facts=jsonb_set(facts,'{original,value}','\"2.99\"') WHERE contract_id=%s",(ref,))
             gated=self.project(db,new)
             row=next(r for r in gated['rows'] if r['id']==updated['id'])
-            self.assertTrue(row['price_current'])
+            self.assertFalse(row['price_current'])
             self.assertIsNone(row['gross_return_percent'])
-            self.assertNotIn('input_replaced_or_removed',row['current_reasons'])
+            self.assertIn('aggregate_provider_replaced',row['current_reasons'])
 
     async def test_prices_survive_finance_failure_and_retry(self):
         with self.connect() as db:
@@ -670,8 +677,8 @@ class OrdinarySQL(LatestBoardFixture):
             self.assertTrue(all(r['gross_return_percent'] is None for r in changed['rows']))
             self.at+=timedelta(hours=2);self.state.write(self.service)
             retained=self.project(db,result)
-            self.assertTrue(any(r['price_current'] for r in retained['rows']))
-            self.assertTrue(all(stamp(r['start_at']) > self.at for r in retained['rows'] if r['price_current']))
+            self.assertFalse(any(r['price_current'] for r in retained['rows']))
+            self.assertTrue(any(stamp(r['start_at']) > self.at for r in retained['rows']))
 
     async def test_http_reads_notify_without_collection_or_recalculation(self):
         with self.connect() as db:live.turn(db)

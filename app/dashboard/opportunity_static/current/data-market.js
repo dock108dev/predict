@@ -142,8 +142,14 @@ export function renderNativeObservation(root, evidence, exact){
  quote.append(quoteTitle);
  quote.append(node('p',`${venue(row.venue)} · ${nativeVenuePrice(row)} · ${row.league} · ${dateTime(row.kickoff)}`));
  const clocks=node('dl',undefined,'market-inspector-summary');
+ const proof=saved.book_evidence;
  for(const [name,value]of [
   ['Venue price time',dateTime(book.source_at)],['Receipt time',dateTime(book.received_at)],
+  ...(proof?[
+   ['Qualified confirmation',dateTime(proof.confirmed_at)],['Confirmation basis',readable(proof.confirmation_basis)],
+   ['Evidence admitted',dateTime(proof.admitted_at)],['Valid through at capture',dateTime(proof.current_until)],
+   ['Validity limited by',readable(proof.limiting_dependency)],
+  ]:[]),
   ['Published in Predict',dateTime(saved.calculated_at)],['Saved EV',percent(row.calculation?.net_ev_percent)||'Unavailable'],
   ['Captured fee treatment',saved.fee_mode?(saved.fee_mode.enabled?'Fees enabled':'Fees excluded'):'Unrecorded'],
  ])clocks.append(node('dt',name),node('dd',value));

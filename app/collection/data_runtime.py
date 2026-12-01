@@ -7,7 +7,7 @@ import signal
 from app.diagnostics import failure
 from app.storage.store import connect, Store
 from app.dashboard.current_state import CurrentStore, SelectionError
-from .current_policy import ROOT, load, candidate
+from .current_policy import PAUSABLE_SOURCES, ROOT, load, candidate
 from .current_service import CurrentService
 from .local_ownership import LocalOwnership
 from .runtime_status import RuntimeState, RUNTIME_LOCK
@@ -268,8 +268,7 @@ class DataRuntime:
         worker = self.service.workers.get('sportsgameodds')
         if worker is not None:
             return worker.request_storage_interval() and daily_idle
-        worker = self.service.workers.get('the_odds_api')
-        return daily_idle and getattr(worker, 'phase', None) not in ('reservation', 'transport', 'accounting')
+        return daily_idle
 
     async def commands(self):
         # Keep one session for the command poll instead of opening ten database
@@ -323,12 +322,19 @@ class DataRuntime:
                 raise SelectionError(409, 'cleanup_safety_unresolved', 'Acquisition is withdrawn. Retry Stop to confirm cleanup.')
             if not persisted:
                 raise SelectionError(409, persistence_error, 'Acquisition is withdrawn. Retry Stop to confirm it is saved.')
-        elif action == 'pause' and set(body) == {'source'} and body['source'] in ('kalshi', 'polymarket_us', 'the_odds_api', 'sportsgameodds'):
+        elif (action in ('refresh', 'recover_accounting')
+                or action == 'pause' and body == {'source': 'the_odds_api'}):
+            from .current_policy import RETIRED_ODDS_REASON
+            raise SelectionError(409, 'provider_retired', RETIRED_ODDS_REASON)
+        elif action == 'pause' and set(body) == {'source'} and body['source'] in PAUSABLE_SOURCES:
             venue = body['source']
-            if venue not in self.service.workers:
+            worker = self.service.workers.get(venue)
+            if worker is None and (venue != 'novig' or not self.service.dispatch):
                 raise SelectionError(409, 'source_not_running', 'This source is not running.')
-            self.service.workers[venue].closed=True
-            if hasattr(self.service.workers[venue],'lifecycle'):self.service.workers[venue].lifecycle.revoke()
+            if worker is not None:
+                worker.closed = True
+                if hasattr(worker, 'lifecycle'):
+                    worker.lifecycle.revoke()
             self.service.ingress.revoke(venue)
             self.paused_sources.add(venue)
             self.service.paused_sources = set(self.paused_sources)
@@ -344,8 +350,6 @@ class DataRuntime:
                 failure(__name__, 'selected_fee_control_refused', exc)
                 raise SelectionError(409,'selected_fee_control_refused',
                     'The selected fee operation was refused; inspect the data runtime log and Admin status.') from None
-        elif action == 'refresh' and set(body) == {'sports', 'request_id', 'reference'}:
-            await self.service.refresh_aggregate(body['sports'], body['request_id'], reference=body['reference'])
         elif action == 'recover' and set(body) == {'runtime_id', 'candidate_digest'}:
             # Do not clear a persisted Stop unless recovery actually succeeds.
             old_stop = self.global_stopped
@@ -356,8 +360,6 @@ class DataRuntime:
                 self.service.globally_stopped = old_stop
                 raise
             self.global_stopped = False
-        elif action == 'recover_accounting' and set(body) == {'runtime_id', 'candidate_digest', 'recovery_id', 'covered_attempts'}:
-            await self.service.recover_accounting(body['runtime_id'], body['candidate_digest'], body['recovery_id'], body['covered_attempts'])
         else:
             raise SelectionError(400, 'data_runtime_control_invalid', 'Exact supported data runtime control required.')
         if action in ('stop', 'pause') and self.service.cleanup_errors:

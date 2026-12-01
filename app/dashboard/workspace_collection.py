@@ -3,8 +3,10 @@
 from datetime import datetime, timezone
 
 from aiohttp import web
+from .current_state import SelectionError
 
 from app.collection.activity_mode import read_status
+from app.collection.current_policy import PAUSABLE_SOURCES
 from app.comparison.sgo_reference import BEST_BOOKS
 from app.owned_work import joined_thread
 from app.storage.native_trading import REFERENCE_AGE
@@ -69,7 +71,7 @@ def _fresh_pregame_reference(db, at):
     # selector can verify exact settlement, lines and opposing sportsbook pairs.
     return db.execute("""SELECT EXISTS (
         SELECT 1 FROM public.current_sgo_reference
-        WHERE expires_at>%s AND source_order>=%s
+        WHERE expires_at>%s AND source_order>%s
           AND source_order<=received_order AND received_order<=%s
           AND bookmaker_id=ANY(%s) AND facts->>'phase'='pregame'
           AND facts->>'period'='game' AND facts->>'partition' IS DISTINCT FROM 'three_way'
@@ -162,17 +164,18 @@ def mount(app, provider):
         body = await read_json(request)
         if not isinstance(body, dict):
             raise PublicRequestError('Exact collection control required.')
+        if (body.get('action') in ('refresh', 'recover_accounting')
+                or body == {'action': 'pause', 'source': 'the_odds_api'}):
+            from app.collection.current_policy import RETIRED_ODDS_REASON
+
+            raise SelectionError(409, 'provider_retired', RETIRED_ODDS_REASON)
         if body == {'action': 'stop'}:
             await provider.stop()
         elif (set(body) == {'action', 'source'} and body['action'] == 'pause'
-                and body['source'] in ('kalshi', 'polymarket_us', 'the_odds_api', 'sportsgameodds')):
+                and body['source'] in PAUSABLE_SOURCES):
             await provider.pause(body['source'])
         elif set(body) == {'action', 'runtime_id', 'candidate_digest'} and body['action'] == 'recover':
             await provider.recover(body['runtime_id'], body['candidate_digest'])
-        elif (set(body) == {'action', 'runtime_id', 'candidate_digest', 'recovery_id', 'covered_attempts'}
-                and body['action'] == 'recover_accounting'):
-            await provider.recover_accounting(
-                body['runtime_id'], body['candidate_digest'], body['recovery_id'], body['covered_attempts'])
         else:
             raise PublicRequestError('Unsupported collection control.')
         value = await joined_thread(__name__, 'owner_status_after_control', provider.status)

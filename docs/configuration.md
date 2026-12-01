@@ -27,7 +27,7 @@ selects internal defaults that enable acquisition, so create the file first.
 | --- | --- |
 | `enabled` | Enables acquisition. The sample leaves it off. |
 | `aggregate_enabled` | Enables the selected metered route when acquisition is enabled. The sample leaves it off. |
-| `aggregate_provider` | Selects `sportsgameodds` or `the_odds_api`. The sample selects SportsGameOdds. An older configuration that omits this setting uses The Odds API. |
+| `aggregate_provider` | Set `sportsgameodds` to select SportsGameOdds. Omission or `disabled` leaves paid sportsbook acquisition off. A retained `the_odds_api` selection reports that source as retired. |
 | `sports`, `families` | Base scope. Supported sports are NFL, NCAAF, NBA, NCAAB, MLB and NHL. Families are `moneyline`, `spread` and `total`. Listings vary by source. |
 | `native_sports`, `native_families` | Optional native-source overrides. Absent or empty overrides inherit the base scope. |
 | `aggregate_sports` | Optional aggregate sport override. An absent or empty list inherits `sports`. |
@@ -91,8 +91,8 @@ Discovery still bills saved games returned by SGO. Removing separate per-game
 requests saves their credits; changing the already-active clock alone saves none.
 See [discovery and saved-game collection](monitor-live.md).
 **Admin → Spending** shows account usage, holds, reserves, and pacing.
-The Odds API uses its own ledger and a 15-minute schedule from 09:00 to
-23:00 Eastern. [SportsGameOdds operations](sportsgameodds-operations.md)
+Its accounting is separate from The Odds API’s retained reservations and
+unresolved charges. [SportsGameOdds operations](sportsgameodds-operations.md)
 
 ## Start and stop
 
@@ -156,9 +156,8 @@ Check each feed independently in **Admin → Sources**.
 For SportsGameOdds, place one `SPORTSGAMEODDS_API_KEY` assignment in a private
 `.env` at the repository root. Use [.env.example](../.env.example) as a template.
 Keep the file untracked, owned by the user running the collector, and set
-`chmod 600 .env`. For The Odds API, run
-`.venv/bin/python scripts/predict-paid-key` to enter the key at a private prompt
-and record the account transition without a provider request.
+`chmod 600 .env`. The retired provider’s recorded credentials and ledger stay in
+local storage for continuity of the historical record.
 
 Stop the data role before changing credentials, then restart it with the
 same source config. Keep provider keys out of command arguments and logs.

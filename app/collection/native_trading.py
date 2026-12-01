@@ -5,17 +5,17 @@ from collections import Counter, defaultdict
 from datetime import timedelta
 from itertools import islice
 
-from app.comparison.native_observation import adopt
+from app.comparison.native_observation import PMUS_STREAM, STREAM_GAP, adopt, stream_witness
 from app.comparison.source_clock import native_dashboard_refresh_lead
 from app.research.experiment import utc
 from app.storage.store import connect, stamp
 
-from .current_policy import aggregate_scope, native_markets
+from .current_policy import aggregate_scope, native_markets, source_paused
 from .dashboard_kalshi import Catalog
 from .dashboard_pmus import read as pmus
 from .native_trading_novig import discover as novig_discover, bindings as novig_bindings
 from .native_trading_pmus_stream import distant_identity_scope as pmus_distant_scope, subscriptions as pmus_subscriptions
-from .novig_experiment_depth import book_depth
+from .novig_experiment_depth import BOOK_FRESH_SECONDS, _expiry, book_depth
 
 DISCOVERY_SECONDS = 45
 READ_SECONDS = 6
@@ -70,6 +70,7 @@ class NativeTrading:
             source_authority="official_venue_apis",
             access_gaps={"prophetx": "production_market_data_key_required"},
             league_access_gaps={"prophetx": {}},
+            feed_activity={},
         )
 
     def enabled(self, venue=None):
@@ -77,7 +78,7 @@ class NativeTrading:
         return (
             service.dispatch
             and not service.globally_stopped
-            and (venue is None or venue not in service.paused_sources)
+            and (venue is None or not source_paused(venue, service.paused_sources))
         )
 
     def protected(self):
@@ -135,7 +136,8 @@ class NativeTrading:
                 accepted = {
                     key: value
                     for key, value in observations.items()
-                    if self.enabled(value["venue"]) and value["venue"] not in paused
+                    if self.enabled(value["venue"]) and not source_paused(value["venue"], paused)
+                    and self._stream_valid(value)
                 }
                 if observations and not accepted:
                     return dict(state="deferred", reason="native_source_paused")
@@ -149,6 +151,9 @@ class NativeTrading:
             return result
 
     async def save(self, observations):
+        for book in observations.values():
+            self._note_feed_responses(book["venue"], book.get("receipts") or ())
+
         from .bulk_checkpoint import owned_thread
 
         values = list(observations.items())
@@ -169,6 +174,73 @@ class NativeTrading:
                 return False
         self.progress.update(state="ready", reason=None)
         return True
+
+    def _note_feed_time(self, venue, field, observed):
+        activity = self.progress["feed_activity"].setdefault(venue, {})
+        if field not in activity or stamp(activity[field]) < stamp(observed):
+            activity[field] = stamp(observed).isoformat()
+
+    def _note_feed_responses(self, venue, receipts):
+        for proof in receipts:
+            received = proof.get("received_at")
+            stream = proof.get("source") == PMUS_STREAM
+            if received and (proof.get("status") == 200 or stream):
+                self._note_feed_time(venue, "last_response_at", received)
+                if stream:
+                    self._note_feed_time(venue, "last_stream_response_at", received)
+
+    def _stream_valid(self, book):
+        witness = stream_witness(book)
+        return (not witness or book.get("reason") == STREAM_GAP
+                or self.stream is not None
+                and witness.get("runtime_id") == self.stream.runtime_id
+                and witness.get("subscription_id") not in self.stream.gaps)
+
+    def _stream_gap_rows(self, subscriptions, *, startup, runtime_id):
+        from app.storage.native_trading import PUBLICATION_LOCK
+
+        with self.connector() as db:
+            # A frame already entering the writer commits ahead of this read.
+            # Later submissions from a lost subscription are fenced in write().
+            if not db.execute("SELECT pg_try_advisory_lock_shared(%s) acquired", (PUBLICATION_LOCK,)).fetchone()["acquired"]:
+                return None
+            at = self.now()
+            rows = db.execute(
+                """SELECT id,book,record FROM public.native_trading_offer
+                WHERE venue='polymarket_us' AND active AND book_valid_until>%s
+                  AND book#>>'{receipts,0,source}'=%s
+                  AND (book#>>'{receipts,0,subscription_id}'=ANY(%s::text[])
+                    OR (%s AND book#>>'{receipts,0,runtime_id}' IS DISTINCT FROM %s))""",
+                (at, PMUS_STREAM, sorted(subscriptions), startup, runtime_id),
+            )
+            return {
+                row["id"]: dict(row["book"], reason=STREAM_GAP,
+                    valid_until=(lost := subscriptions.get(
+                        stream_witness(row["book"]).get("subscription_id"), at)).isoformat(),
+                    continuity_lost_at=lost.isoformat(), continuity_prior_valid_until=row["book"]["valid_until"],
+                    _record=row["record"])
+                for row in rows
+            }
+
+    async def stream_gaps(self, stream):
+        startup = True
+        while True:
+            if not startup and not stream.pending_gaps:
+                await stream.gap_signal.wait()
+                stream.gap_signal.clear()
+            pending = {key: stream.gaps[key] for key in stream.pending_gaps}
+            if pending:
+                self._note_feed_time("polymarket_us", "last_stream_gap_at", max(pending.values()))
+            if not self.enabled("polymarket_us") or self.protected():
+                await asyncio.sleep(1)
+                continue
+            rows = await asyncio.to_thread(self._stream_gap_rows, pending, startup=startup,
+                                            runtime_id=stream.runtime_id)
+            if rows is None or (rows and not await self.save(rows)):
+                await asyncio.sleep(1)
+                continue
+            startup = False
+            stream.pending_gaps.difference_update(pending)
 
     async def discovery(self, novig, native):
         leagues = aggregate_scope(self.owner.service.config)
@@ -407,11 +479,17 @@ class NativeTrading:
             if key in attempted and at - attempted[key] < IDENTITY_RETRY_WAIT:
                 continue
             exact = bool(self.references.get(cid) and self.references[cid] > at)
-            scopes[key] = exact or scopes.get(key, False)
+            priced_until = self.priced_expiries.get(cid)
+            priced = bool(venue == "kalshi" and priced_until and priced_until > at - COLD_BOOK_INTERVAL)
+            expires = stamp(deadline) if priced and deadline else at
+            # Preserve an in-window priced book before refreshing an
+            # unpriced identity. This only reorders already-due scopes.
+            priority = (not priced, not exact, priced and expires <= at, expires)
+            scopes[key] = min(priority, scopes.get(key, priority))
         near = min(
             scopes,
             key=lambda key: (
-                not scopes[key],
+                scopes[key],
                 attempted.get(key, at - timedelta(days=1)),
                 key[1],
             ),
@@ -471,11 +549,12 @@ class NativeTrading:
                             self.bindings[cid] = binding
             await asyncio.sleep(1)
 
-    def synchronized(self, bindings, cutoff):
+    def synchronized(self, bindings, cutoff, *, dashboard_confirmation=False):
         from .native_experiment_depth import synchronized_native
 
         with self.connector() as db:
-            return synchronized_native(db, bindings, at=self.now(), cutoff=cutoff)
+            return synchronized_native(db, bindings, at=self.now(), cutoff=cutoff,
+                                       dashboard_confirmation=dashboard_confirmation)
 
     async def read_exchanges(self, native, stream, plan, stream_pmus, cutoff):
         bindings = {
@@ -484,7 +563,7 @@ class NativeTrading:
             if b["venue"] in ("kalshi", "polymarket_us")
         }
         results = (
-            await asyncio.to_thread(self.synchronized, bindings, cutoff)
+            await asyncio.to_thread(self.synchronized, bindings, cutoff, dashboard_confirmation=True)
             if bindings
             else {}
         )
@@ -573,7 +652,7 @@ class NativeTrading:
                 continue
             if inventory.reason:
                 continue
-            refreshed = novig_bindings(event, inventory.markets, proof, at=self.now())
+            refreshed = novig_bindings(event, inventory.markets, proof, at=self.now(), dashboard=True)
             for cid, binding in refreshed.items():
                 if cid in self.bindings or len(self.bindings) < MAX_BINDINGS:
                     self.bindings[cid] = binding
@@ -608,12 +687,15 @@ class NativeTrading:
                         )
                     continue
                 detail = await novig.read_book(mid, cutoff)
+                if detail.receipt:
+                    self._note_feed_responses("novig", (detail.receipt,))
                 for cid, base in sides.items():
                     book = book_depth(
                         base["_binding"], detail, self.now(), catalog=base
                     )
                     if not book.get("reason"):
-                        results[cid] = dict(book, _record=base["_record"])
+                        results[cid] = dict(book, _record=base["_record"],
+                            depth_valid_until=_expiry(detail.receipt, BOOK_FRESH_SECONDS).isoformat())
             if results:
                 yield results
 
@@ -734,6 +816,8 @@ class NativeTrading:
 
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(supervise("native_discovery", self.discovery))
+                tasks.create_task(supervise("native_stream_continuity",
+                    lambda _novig, _native: self.stream_gaps(stream)))
                 for venue in BOOKS_PER_TURN:
                     tasks.create_task(
                         supervise(

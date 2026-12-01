@@ -620,7 +620,7 @@ class SportsGameOddsAtomicIngress(LatestBoardFixture):
             self.assertEqual(db.execute('SELECT id,xmin::text AS version FROM sgo_quote_revision ORDER BY id,revision').fetchall(),first)
             self.assertEqual(db.execute('SELECT amount FROM protected_test_hold').fetchone()['amount'],34)
 
-    async def test_offer_and_reference_can_keep_different_revisions_without_duplicating_price(self):
+    async def test_offer_and_reference_share_a_head_after_equal_clock_conflict(self):
         raw = response()
         event_id = 'divergent-source-offer'
         raw['data'][0]['eventID'] = event_id
@@ -648,21 +648,21 @@ class SportsGameOddsAtomicIngress(LatestBoardFixture):
                 patch('app.collection.current_database.utc', return_value=AT),
             ):
                 reference_receipt = admit('2026-11-10T20:00:00Z')
-                # The offer owner accepts a later receipt with the same known source
-                # time. The reference owner conservatively keeps the earlier value.
+                # A newer receipt with the same provider clock cannot publish a
+                # conflicting price through the normalized offer path.
                 book['odds'] = '+105'
-                offer_receipt = admit('2026-11-10T20:01:00Z')
+                admit('2026-11-10T20:01:00Z')
             state = db.execute('''SELECT o.price_value,q.price_value AS displayed,
                 q.facts#>>'{provenance,sha256}' AS offer_receipt,
                 r.facts->>'price_american' AS reference,r.facts->>'receipt_sha256' AS reference_receipt
                 FROM current_offer_storage o JOIN current_offer q USING (contract_id)
                 JOIN current_sgo_reference r ON r.id=o.sgo_quote_id WHERE r.event_id=%s''',(event_id,)).fetchone()
-            self.assertEqual(state,dict(price_value=None,displayed='+105',offer_receipt=offer_receipt,
+            self.assertEqual(state,dict(price_value=None,displayed='-110',offer_receipt=reference_receipt,
                                         reference='-110',reference_receipt=reference_receipt))
             from app.storage.sportsgameodds_reference import prune
             prune(db, at='2026-11-11T12:00:00Z')
             self.assertEqual(db.execute("SELECT count(*) n FROM sgo_quote_revision WHERE NOT is_current AND event_id=%s",
-                                        (event_id,)).fetchone()['n'], 1)
+                                        (event_id,)).fetchone()['n'], 0)
 
     async def test_sql_timeout_after_frame_retries_the_settled_page_without_another_request(self):
         from datetime import timedelta
@@ -793,10 +793,9 @@ class SportsGameOddsAtomicIngress(LatestBoardFixture):
         closed, original = admit(closed_book, receipt(1))
         self.assertEqual(closed['state'], 'unavailable')
         self.assertIsNone(original['closure_received_order'])
-        reopened, _ = admit(open_book, receipt(2))
-        self.assertEqual(reopened['state'], 'available')
-        closed, renewed = admit(closed_book, receipt(3))
-        self.assertEqual(closed, dict(reopened, state='unavailable'))
+        self.assertEqual(admit(open_book, receipt(2)), (closed, original))
+        still_closed, renewed = admit(closed_book, receipt(3))
+        self.assertEqual(still_closed, closed)
         self.assertEqual(renewed, dict(original, closure_received_order=exact_time(receipt(3))))
         # Frame membership may rotate even while the exact quote's last
         # closure remains authoritative over an older, delayed replay.
@@ -811,6 +810,13 @@ class SportsGameOddsAtomicIngress(LatestBoardFixture):
         self.assertEqual(latest['state'], 'available')
         self.assertEqual(latest['source_at'], receipt(5))
         self.assertIsNone(ref['closure_received_order'])
+        no_source_clock = {key: value for key, value in closed_book.items() if key != 'lastUpdatedAt'}
+        closed, no_clock_ref = admit(no_source_clock, receipt(6))
+        self.assertEqual(closed['state'], 'unavailable')
+        self.assertIsNone(no_clock_ref['source_order'])
+        self.assertEqual(admit(dict(open_book, lastUpdatedAt=receipt(5)), receipt(7)), (closed, no_clock_ref))
+        latest, _ = admit(dict(open_book, lastUpdatedAt=receipt(8)), receipt(8))
+        self.assertEqual(latest['state'], 'available')
 
     async def test_switch_marks_old_aggregate_historical_but_preserves_native(self):
         from copy import deepcopy

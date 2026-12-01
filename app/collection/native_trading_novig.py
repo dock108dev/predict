@@ -13,6 +13,7 @@ from .native_trading_identity import native_event, record, expected
 from .novig_experiment_depth import (
     catalog_depth,
     EVENT_FRESH_SECONDS,
+    _expiry,
     _fresh,
     PublicEventDepth,
 )
@@ -63,7 +64,7 @@ def roles(markets, league):
     return canonical, labels, subjects
 
 
-def bindings(event, markets, event_proof, *, at):
+def bindings(event, markets, event_proof, *, at, dashboard=False):
     league, eid = event["league"], event["eventId"]
     if event.get("status") != "OPEN_PREGAME" or _fresh(
         event_proof, at, EVENT_FRESH_SECONDS
@@ -181,6 +182,9 @@ def bindings(event, markets, event_proof, *, at):
                     _binding=binding,
                     binding_method="native_catalog_subjects_and_home_handicap",
                 )
+                if dashboard:
+                    depth.update(identity_valid_until=depth.get("valid_until"),
+                                 phase_valid_until=_expiry(event_proof, EVENT_FRESH_SECONDS).isoformat())
                 output[contract["contract_id"]] = depth
     return output
 
@@ -209,7 +213,7 @@ async def discover(client, league, start, end, *, cutoff):
             reasons.append(reason)
             continue
         try:
-            output.update(bindings(event, markets, receipt, at=client.clock()))
+            output.update(bindings(event, markets, receipt, at=client.clock(), dashboard=True))
         except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
             reasons.append(str(exc))
     return output, [inventory.reason, metadata_reason, *reasons]

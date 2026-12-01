@@ -109,33 +109,21 @@ class Retained(unittest.TestCase):
         self.assertEqual((len(accepted),state['state']),(1,'failed'))
 
 class Credential(unittest.TestCase):
-    def test_dummy_save_reuse_permissions_preservation_archive_and_no_logging(self):
-        from app.collection.credential_handoff import handoff,candidate_files
+    def test_source_archive_excludes_private_settings(self):
+        from app.collection.credential_handoff import candidate_files
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);subprocess.run(['git','init','-q',tmp],check=True)
-            (root/'.gitignore').write_text('.env\n.env.*\n')
-            (root/'.env').write_text('OTHER=value\n# keep comment\n')
-            (root/'.env').chmod(0o644)
-            log=io.StringIO()
-            with redirect_stdout(log),redirect_stderr(log):
-                self.assertEqual(handoff(root,'DUMMY_ONLY_123'),'DUMMY_ONLY_123')
-                self.assertEqual(handoff(root),'DUMMY_ONLY_123')
-            self.assertNotIn('DUMMY',log.getvalue())
-            self.assertEqual((root/'.env').stat().st_mode&0o777,0o600)
-            self.assertEqual((root/'.env').read_text(),'OTHER=value\n# keep comment\nODDS_API_KEY=DUMMY_ONLY_123\n')
-            (root/'app').mkdir();(root/'app'/'ok.py').write_text('# public\n')
-            (root/'app'/'.env.json').write_text('DUMMY_ONLY_123')
-            files=list(candidate_files(root));self.assertEqual(files,[root/'app'/'ok.py'])
-            with zipfile.ZipFile(root/'source.zip','w') as archive:
-                for f in files:archive.write(f,f.relative_to(root))
+            root = Path(tmp)
+            (root/'.env').write_text('ODDS_API_KEY=fixture\n')
+            (root/'app').mkdir()
+            (root/'app'/'ok.py').write_text('# public\n')
+            (root/'app'/'.env.json').write_text('fixture')
+            files = list(candidate_files(root))
+            self.assertEqual(files, [root/'app'/'ok.py'])
+            with zipfile.ZipFile(root/'source.zip', 'w') as archive:
+                for f in files:
+                    archive.write(f, f.relative_to(root))
             with zipfile.ZipFile(root/'source.zip') as archive:
-                self.assertEqual(archive.namelist(),['app/ok.py'])
-            self.assertFalse(list(root.glob('.env.*')))
-            original=(root/'.env').read_bytes()
-            with self.assertRaises(ValueError):handoff(root,'bad\nINJECTION=value')
-            self.assertEqual((root/'.env').read_bytes(),original)
-            (root/'.env').write_text('ODDS_API_KEY=DUMMY_A\nODDS_API_KEY=DUMMY_B\n')
-            with self.assertRaises(ValueError):handoff(root)
+                self.assertEqual(archive.namelist(), ['app/ok.py'])
 
 class Runtime(unittest.IsolatedAsyncioTestCase):
     async def test_source_failure_peers_continue_no_retry_and_reopen(self):

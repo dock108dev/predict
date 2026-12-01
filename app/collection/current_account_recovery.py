@@ -1,8 +1,4 @@
-"""Supported one-shot independent balance observation under acquisition ownership.
-
-Use from the owned service control or CLI after safe cleanup. No paid request,
-retry, missing-receipt search, credential write, or scheduler catch-up occurs here.
-"""
+"""Retained Odds API recovery evidence and offline verification."""
 import asyncio
 from copy import deepcopy
 import json
@@ -11,9 +7,9 @@ import time
 from pathlib import Path
 from uuid import uuid4
 from app.dashboard.current_contract import packed, stamp
-from .current_policy import ROOT, candidate
+from .current_policy import ROOT, RETIRED_ODDS_REASON
 from .current_conservative import POLICY, AUTHORITY, digest, recovery_preflight
-from .current_quota import QuotaLedger, QuotaStop, load_window, owner_runtime
+from .current_quota import QuotaStop, load_window, owner_runtime
 
 
 def credential_binding(root=ROOT):
@@ -38,7 +34,8 @@ def context(ledger, covered, binding, *, root=ROOT, window_loader=load_window, n
 async def observe_and_activate(ledger, owner, candidate_digest, covered, recovery_id,
                                *, root=ROOT, transport=None, key_loader=None, window_loader=load_window, rollover=False,
                                completed_attempts=None):
-    from .current_aggregate import CurrentOddsTransport, credential
+    if transport is None or key_loader is None:
+        raise QuotaStop('provider_retired')
     if owner is None or owner.file is None:raise QuotaStop('acquisition_ownership_required')
     runtime=owner_runtime(owner)
     binding=credential_binding(root)
@@ -61,7 +58,6 @@ async def observe_and_activate(ledger, owner, candidate_digest, covered, recover
         probes.append(dict(id=recovery_id,at=at,state='observing',runtime_id=runtime,candidate_digest=candidate_digest,
                            authority=AUTHORITY,covered=deepcopy(covered),credential_binding=binding))
     ledger.transact(begin)
-    transport=transport or CurrentOddsTransport()
     from .current_transport_diagnostics import exception_kind, receipt
     started=time.monotonic();phase='credential';primary=None;cleanup=None
     lag=[0.0];last=[started]
@@ -90,7 +86,7 @@ async def observe_and_activate(ledger, owner, candidate_digest, covered, recover
             if isinstance(exc,asyncio.CancelledError):raise
             raise QuotaStop('cleanup_safety_unresolved') from None
     try:
-        key=(key_loader or credential)()
+        key=key_loader()
         context(ledger,covered,binding,root=root,window_loader=window_loader,new_window=new_window)
         phase='observation'
         response=await asyncio.wait_for(transport.request(dict(path='/v4/sports',params={}),key),timeout=22)
@@ -164,22 +160,7 @@ async def observe_and_activate(ledger, owner, candidate_digest, covered, recover
 
 
 def main():
-    import argparse
-    from .local_ownership import LocalOwnership
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--request',required=True,help='Local JSON with recovery_id, candidate_digest and exact covered attempt hashes')
-    p.add_argument('--rollover',action='store_true',help='Require authenticated new-window account evidence; retain historical holds')
-    args=p.parse_args()
-    request_path=Path(args.request)
-    if request_path.is_symlink() or request_path.stat().st_size>8192:raise QuotaStop('recovery_evidence_invalid')
-    request=json.loads(request_path.read_text())
-    if set(request)!={'recovery_id','candidate_digest','covered_attempts'} or request['candidate_digest']!=candidate()[0]:
-        raise QuotaStop('candidate_changed')
-    owner=LocalOwnership();owner.acquire('conservative-recovery-'+str(uuid4()))
-    try:
-        q=asyncio.run(observe_and_activate(QuotaLedger(),owner,request['candidate_digest'],request['covered_attempts'],request['recovery_id'],rollover=args.rollover))
-        print(json.dumps(dict(status='activated',remaining=q['remaining'],available=q['available'],held=q['reserved'],next_due_at=q['next_due_at'])))
-    finally:owner.release()
+    raise SystemExit(RETIRED_ODDS_REASON)
 
 
 if __name__=='__main__':main()

@@ -286,6 +286,7 @@ def plan(root, paths, *, broad=False):
                 "app/collection/native_trading",
                 "app/collection/native_reference_refresh",
                 "app/storage/native_trading",
+                "app/comparison/native_evidence",
                 "app/comparison/native_observation",
                 "tests/test_native_trading",
                 "tests/test_native_observation",

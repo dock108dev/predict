@@ -117,11 +117,16 @@ class NativeTradingSQL(PregameFixture):
                 return dict(book, source_at=None, received_at=received.isoformat(),
                             valid_until=(origin + timedelta(seconds=5)).isoformat(),
                             receipts=[dict(status=200, received_at=received.isoformat(),
+                                path=f"/v3/public/catalog/markets/{book['market_id']}/book",
+                                sequence=book["sequence"],
                                 headers={"date": format_datetime(origin, usegmt=True),
                                          "age": str(int((received-origin).total_seconds()))})])
 
             first = observation(at, at)
             native_trading.publish(db, {"one": first}, at=at)
+            evidence_query = """SELECT s.payload->'book_evidence' evidence FROM native_trading_offer o
+                              JOIN native_trading_snapshot s ON s.id=o.snapshot_id"""
+            original = db.execute(evidence_query).fetchone()["evidence"]
             later = at + timedelta(seconds=3)
             cached = observation(at, later)
             self.assertEqual(native_trading.publish(db, {"one": cached}, at=later)["published"], 0)
@@ -129,6 +134,11 @@ class NativeTradingSQL(PregameFixture):
             admitted = native_trading.publish(db, {"one": renewed}, at=later)
             self.assertEqual(admitted["published"], 1)
             self.assertEqual(list(admitted["priced_expiries"].values()), [stamp(renewed["valid_until"])])
+            current = db.execute(evidence_query).fetchone()["evidence"]
+            self.assertEqual(current["state_revision"], original["state_revision"])
+            self.assertNotEqual(current["witness_sha256"], original["witness_sha256"])
+            self.assertEqual(current["confirmed_at"], later.isoformat())
+            self.assertEqual(current["admitted_at"], later.isoformat())
 
             deadline = stamp(first["valid_until"])
             (novig,) = [venue for venue in native_trading.fresh_books(
@@ -142,6 +152,8 @@ class NativeTradingSQL(PregameFixture):
             )))
 
     async def test_posted_price_amount_follows_compatible_book_after_original_prunes(self):
+        from email.utils import format_datetime
+
         at = datetime.now(timezone.utc)
         event = native_event(
             "novig", "amount-regression", "NCAAB", at + timedelta(hours=1),
@@ -153,10 +165,14 @@ class NativeTradingSQL(PregameFixture):
             settlement={}, main=True,
         )
         book = admitted((".25", 10000), (".30", 50000))
+        received = at - timedelta(seconds=1)
         book.update(
             event_id=event["id"], market_id="amount-market", outcome_id="amount-home",
             opposite_outcome_id="amount-away", native_side="buy", _record=selection,
-            source_at=None, received_at=(at - timedelta(seconds=1)).isoformat(),
+            source_at=None, received_at=received.isoformat(),
+            receipts=[dict(status=200, received_at=received.isoformat(),
+                           path="/v3/public/catalog/markets/amount-market/book", sequence=1,
+                           date=format_datetime(received, usegmt=True))],
             valid_until=(at + timedelta(minutes=1)).isoformat(), sequence=1,
         )
         book["contract"].update(expected(selection))
@@ -678,6 +694,7 @@ class NativeTradingSQL(PregameFixture):
             status = dict(background_work=dict(progress=dict(dashboard_depth=dict(
                 access_gaps={"prophetx": "prophetx_market_data_entitlement_denied"},
                 league_access_gaps={"prophetx": {"NBA": "prophetx_tournament_id_unverified"}},
+                feed_activity={"kalshi": {"last_success_at": at.isoformat()}},
             ))))
             with db.transaction(force_rollback=True):
                 db.execute("DELETE FROM data_runtime")
@@ -691,6 +708,7 @@ class NativeTradingSQL(PregameFixture):
                 self.assertTrue(all(row["opportunities"] == 0 and row["ev_eligible"] == 0
                                     for row in all_venues["coverage"]))
                 self.assertEqual(all_venues["access"]["kalshi"]["collection"], "source_paused")
+                self.assertEqual(all_venues["access"]["kalshi"]["activity"], {"last_success_at": at.isoformat()})
                 self.assertEqual(all_venues["access"]["prophetx"], dict(
                     reason="prophetx_market_data_entitlement_denied", collection=None,
                     leagues={"NBA": "prophetx_tournament_id_unverified"},

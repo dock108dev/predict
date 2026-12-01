@@ -69,26 +69,16 @@ def prepare(ledgers):
         return cache
 
 
-def account_projection(directory, failed, retained_directory, evidence):
-    """Read-only child projection. No lock authority, transport or ledger writes."""
+def account_projection(directory):
+    """Read historical liabilities without gating or changing active sources."""
     from .current_quota import QuotaLedger
-    from .current_conservative import pending_reason
     from pathlib import Path
-    keys = {str(Path(p).absolute()) for p in (directory, retained_directory) if p is not None}
-    for key in tuple(_account_reads):
-        if key not in keys:
-            _account_reads.pop(key)
+    key = str(Path(directory).absolute()) if directory is not None else None
+    for previous in tuple(_account_reads):
+        if previous != key:
+            _account_reads.pop(previous)
     with projection(_account_reads):
-        ledger=QuotaLedger(directory) if directory is not None else None
-        if ledger is not None:ledger.failed=failed
-        quota=ledger.snapshot() if ledger is not None else None
-        pending=None
-        if retained_directory is not None:
-            try:pending=pending_reason(read(QuotaLedger(retained_directory)))
-            except (ValueError,OSError):pending='quota_ledger_unavailable'
-        try:reason=ledger.recovery_reason(evidence) if ledger is not None else None
-        except (ValueError,OSError):reason='reset_window_evidence_unverified'
-        return dict(quota=quota,pending=pending,ledger_reason=reason)
+        return QuotaLedger(directory).snapshot() if directory is not None else None
 
 
 def status_priority():

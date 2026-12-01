@@ -3,11 +3,11 @@ from copy import deepcopy
 import re
 import time
 from app.dashboard.current_contract import packed, stamp
-from .current_policy import SPORTS, aggregate_provider
+from .current_policy import SPORTS, aggregate_provider, RETIRED_ODDS_SOURCE
 from .current_sink import utc
 
 VENUES = ('kalshi','polymarket_us','novig','prophetx')
-SITES = {'kalshi':'https://docs.kalshi.com','polymarket_us':'https://docs.polymarket.us','the_odds_api':'https://the-odds-api.com','sportsgameodds':'https://sportsgameodds.com','service':'local'}
+SITES = {'novig':'https://novig.com','prophetx':'https://prophetx.co','kalshi':'https://docs.kalshi.com','polymarket_us':'https://docs.polymarket.us','the_odds_api':'https://the-odds-api.com','sportsgameodds':'https://sportsgameodds.com','service':'local'}
 # Only developer-owned codes enter persistence. Unknown exception/provider text
 # is suppressed even when it consists entirely of letters and numbers.
 CODES = {'native_http_framing_error','native_http_length_mismatch','native_http_timeout','native_http_transport_error','http_429','http_500','http_502','http_503','http_504'} | {'issue_retention_invalid','native_identity_exclusion'} | set('''sanitized_failure ValueError OSError RuntimeError TimeoutError ConnectionError ClientError InvalidStatus KeyError TypeError BudgetStop rss_cap ownership_or_authority_unavailable worker_cleanup_timeout source_cleanup_unresolved cleanup_safety_unresolved attended_runtime_deadline retry_after_outside_operational_envelope current_discovery_retained_cap provider_backoff_pending native_source_inventory_cap current_connection_cap websocket_retry_after_outside_envelope dedicated_credential_missing_or_invalid aggregate_offering_unobserved aggregate_credentials_unavailable aggregate_transport_closed aggregate_response_byte_cap aggregate_encoding_unsupported aggregate_secret_echo_suppressed aggregate_dispatch_revoked aggregate_idle clock_jump aggregate_runtime_envelope_consumed aggregate_transport_uncertain aggregate_rate_limit aggregate_authentication aggregate_http_failure aggregate_bootstrap_schema reset_window_unknown aggregate_common_sport_unobserved aggregate_admission_failed bootstrap_budget_delayed aggregate_budget_delayed reset_window_evidence_invalid reset_window_evidence_unverified quota_missing_duplicate_or_malformed quota_ceiling_or_headers_contradictory quota_ledger_missing quota_ledger_corrupt_or_oversize quota_record_capacity clock_continuity_unknown clock_regression quota_persistence_failed quota_ledger_unavailable reset_window_not_current reset_transition_unresolved acquisition_ownership_required invalid_reservation qualification_envelope_invalid qualification_envelope_expired qualification_envelope_consumed qualification_scope_invalid reset_window_expired quota_unknown ambiguous_dispatch_unresolved quota_reserve_or_exhausted dispatch_not_reserved response_without_dispatch quota_counter_or_charge_contradictory bootstrap_unexpected_charge'''.split())
@@ -45,7 +45,7 @@ def issue(service, venue, category, failure):
     venue=venue if venue in (*VENUES,'the_odds_api','sportsgameodds','service') else 'service'
     category=category if category in CATEGORIES else 'local_defect'
     failure=code(failure)
-    provider='the_odds_api' if venue in ('novig','prophetx') else venue
+    provider=venue
     affected=[venue] if venue in VENUES else ['novig','prophetx'] if venue in ('the_odds_api','sportsgameodds') else list(VENUES)
     kind,impact,action=advice(category,failure)
     worker=service.workers.get(provider)
@@ -120,7 +120,13 @@ def project(service, raw, *, accounting=None):
                     encountered.add((sport,source,str(family)[:100],str(period)[:100]))
         raw['coverage']['encountered_types']=[dict(league=s,source=v,family=f,period=p) for s,v,f,p in sorted(encountered)[:256]]
     panels=[]
-    for provider,venues in (('kalshi',['kalshi']),('polymarket_us',['polymarket_us']),(aggregate_provider(service.config),['novig','prophetx'])):
+    provider = aggregate_provider(service.config)
+    if service.config.get('aggregate_provider') == RETIRED_ODDS_SOURCE:
+        provider = RETIRED_ODDS_SOURCE
+    active_sources = [('kalshi', ['kalshi']), ('polymarket_us', ['polymarket_us'])]
+    if provider != 'disabled':
+        active_sources.append((provider, ['novig', 'prophetx']))
+    for provider, venues in active_sources:
         worker=service.workers.get(provider)
         metrics=deepcopy(getattr(worker,'metrics',{}))
         quotes=[x['quote'] for x in index.values() if x['quote']['venue'] in venues]
@@ -137,17 +143,12 @@ def project(service, raw, *, accounting=None):
         latest_issue=next((i for i in reversed(service.issues) if i['runtime_id']==service.runtime_id and any(v in i['affected_venues'] for v in venues)),None)
         done=service.tasks[provider].done() if provider in service.tasks else None
         state_values={v['state'] for v in summaries.values()}
-        accounting_pending=bool(provider=='the_odds_api' and service.dispatch and not done
-            and not getattr(worker,'closed',True)
-            and getattr(worker,'phase',None) in ('reservation','transport','accounting')
-            and (raw.get('quota') or {}).get('blocking_reason')=='ambiguous_dispatch_unresolved')
-        behavior=('owner_stop' if provider in getattr(service,'paused_sources',()) or getattr(service,'globally_stopped',False)
-            else 'running' if accounting_pending
-            else 'accounting_hold' if provider=='the_odds_api' and (raw.get('quota') or {}).get('blocking_reason')
-            else 'unavailable' if provider=='sportsgameodds' and worker is None else 'terminal_failure' if done else 'retrying' if backoff or (provider=='the_odds_api' and getattr(worker,'phase',None)=='database_ingress' and (raw.get('sink') or {}).get('admission_state')=='retrying')
-            else 'running' if provider in ('the_odds_api','sportsgameodds') and worker is not None and getattr(worker,'phase','idle') not in ('idle','waiting_for_cycle')
+        behavior=('retired' if provider=='the_odds_api'
+            else 'owner_stop' if provider in getattr(service,'paused_sources',()) or getattr(service,'globally_stopped',False)
+            else 'unavailable' if provider=='sportsgameodds' and worker is None else 'terminal_failure' if done else 'retrying' if backoff
+            else 'running' if provider=='sportsgameodds' and worker is not None and getattr(worker,'phase','idle') not in ('idle','waiting_for_cycle')
             else 'receiving' if 'available' in state_values else 'waiting_for_cycle' if 'budget_delayed' in state_values else 'running')
-        panels.append(dict(worker_behavior=behavior,accounting_pending=accounting_pending,
+        panels.append(dict(worker_behavior=behavior,
             publication_progress=worker.publication_progress() if hasattr(worker,'publication_progress') else None,
             league_collection=deepcopy(getattr(worker,'sport_states',{})),
             publication_completions=deepcopy(getattr(worker,'publication_completions',[])),
@@ -181,7 +182,7 @@ def project(service, raw, *, accounting=None):
             impact='No Novig rows in this exact retained response. ProphetX supplied 322 quotes across 53 events.',credits=3,
             candidate_digest='ad5ffbe226db5f7593c4918fd1a37babb0a4821334b2a636338e9a6e0e34bd23',
             attempt_id='08bb72c1-9396-4eb5-a177-6d25a3b3f72a',provenance='/api/admin/u4-issue',
-            next_action='Investigate at a normally due affordable slot. No universal non-support conclusion.')])
+            next_action='Inspect the retained capture under Data.')])
     return raw
 
 

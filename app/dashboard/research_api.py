@@ -322,7 +322,7 @@ def mount(app, *, campaigns_only=False):
             set(query)
             - paging
             - filters.keys()
-            - {"search", "min_depth_usd", "odds_min", "odds_max"}
+            - {"search", "min_depth_usd", "odds_min", "odds_max", "live", "pins"}
         ):
             raise PublicRequestError("Invalid Dashboard filters.")
         if any(
@@ -334,6 +334,11 @@ def mount(app, *, campaigns_only=False):
         if len(search) > 120:
             raise PublicRequestError("Dashboard game search is too long.")
         validate({key: query[key] for key in paging if key in query})
+        live = query.get("live") == "1"
+        pins = query.get("pins", "").split(",") if query.get("pins") else []
+        if (query.get("live") not in (None, "1") or (pins and not live)
+                or len(pins) > 100 or any(not re.fullmatch(r"[0-9a-f]{64}", pin) for pin in pins)):
+            raise PublicRequestError("Invalid Dashboard live offer identities.")
         try:
             stake = parse_amount(query.get("min_depth_usd", DASHBOARD_MIN_DEPTH_USD))
         except ValueError as error:
@@ -373,6 +378,8 @@ def mount(app, *, campaigns_only=False):
                     min_depth_usd=stake,
                     odds_min=odds_min,
                     odds_max=odds_max,
+                    live_projection=live,
+                    pins=pins,
                     **selection,
                 )
                 return dict(

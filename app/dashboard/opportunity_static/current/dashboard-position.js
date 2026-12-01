@@ -30,12 +30,13 @@ export function adjustViewport(top, element, fallback) {
 }
 
 export function visibleRowPosition(rows) {
-  if (!phone() || rows.getBoundingClientRect().top > 0) return null;
-  for (const [index, row] of Array.from(rows.children).entries()) {
-    const {top, bottom} = row.getBoundingClientRect();
-    if (bottom > 0 && top < window.innerHeight) return {bet: row.dataset.bet, index, top, y: window.scrollY};
-  }
-  return null;
+  const row = Array.from(rows.children).find(visibleDashboardRow);
+  return row ? {bet: row.dataset.bet, top: row.getBoundingClientRect().top, y: window.scrollY} : null;
+}
+
+export function visibleDashboardRow(row) {
+  const {top, bottom} = row.getBoundingClientRect();
+  return bottom > 0 && top < window.innerHeight;
 }
 
 export function showPhoneResults(element) {

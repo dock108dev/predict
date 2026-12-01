@@ -368,6 +368,9 @@ class Catalog:
                     quantity_increment=grid['increment'], quantity_minimum=grid['minimum'],
                     price_bands=grid['price_ranges'], fee=fee, terms_valid_until=terms_clock.isoformat(),
                     identity_receipts=[*base['identity_receipts'],*evidence])
+                if discovered is not None and valid_through is None:
+                    output[cid].update(identity_valid_until=identity_until.isoformat(),
+                                       fee_valid_until=expiry.isoformat())
             except ERRORS as error:
                 reason = str(error) if isinstance(error, ValueError) and str(error).startswith('kalshi_') else 'kalshi_market_terms_unavailable'
                 if discovered is not None and grid is not None:
@@ -375,6 +378,8 @@ class Catalog:
                         quantity_increment=grid['increment'],quantity_minimum=grid['minimum'],
                         price_bands=grid['price_ranges'],fee=dict(reason=reason),
                         terms_valid_until=identity_until.isoformat())
+                    if valid_through is None:
+                        output[cid]['identity_valid_until'] = identity_until.isoformat()
                 else:
                     output[cid] = dict(base, reason=reason)
         return output

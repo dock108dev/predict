@@ -126,8 +126,8 @@ def decode(receipt):
 
 class AggregateHTTP(OddsHTTP):
     """Reuse bounded capture, quota reconciliation and cancellation; no key loader."""
-    def __init__(self, endpoint, policy, sink, *, real_key=None):
-        super().__init__(endpoint,'pending',policy,sink,real_key=real_key,aggregate_authorized=real_key is not None)
+    def __init__(self, endpoint, policy, sink):
+        super().__init__(endpoint,'pending',policy,sink)
         self.target=None
     def metadata(self):
         return deepcopy(self.target)
@@ -141,28 +141,19 @@ class AggregateWorker:
     def __init__(self, session):
         self.session=session;self.settings=validate(session.spec['source_session'])
         from .acquisition_policy import policy as http_policy, StartupBudget
-        key=None;self.startup_error=None
-        if session.spec['mode']=='real':
-            if not getattr(session,'native_authorized',False):raise ValueError('Exact source approval required before credential resolution')
-            # Reuse the existing optional Odds API environment handoff, at Start only.
-            import os
-            key=os.environ.get('ODDS_API_KEY')
-            if not key:
-                from .credential_handoff import existing_key
-                from pathlib import Path
-                try:key=existing_key(Path(__file__).resolve().parents[2])
-                except (ValueError,OSError):key=None
-            if not key:self.startup_error='Approved aggregate source credential unavailable'
-        policy=http_policy(self.settings);self._budget=Budget(policy)
-        self.http=None if self.startup_error else AggregateHTTP(session.endpoints['aggregate'],policy,self.capture,real_key=key)
-        if self.http and session.spec['mode']=='real':self.http.shared_owner=getattr(session,'acquisition_ownership',None)
-        if self.http and self.settings.get('quota_startup'):
+        if session.spec['mode'] != 'mock':
+            from .current_policy import RETIRED_ODDS_REASON
+
+            raise ValueError(RETIRED_ODDS_REASON)
+        policy = http_policy(self.settings)
+        self.http = AggregateHTTP(session.endpoints['aggregate'], policy, self.capture)
+        if self.settings.get('quota_startup'):
             self.http.budget=StartupBudget(policy)
             self.http.acquisition_settings=self.settings
-        if self.http:self.http.before_dispatch=lambda request,accounting:self.emit('aggregate_dispatch',request=request,decision='reserved_dispatch_uncertain',attempt_consumed=True,accounting=accounting)
+        self.http.before_dispatch=lambda request,accounting:self.emit('aggregate_dispatch',request=request,decision='reserved_dispatch_uncertain',attempt_consumed=True,accounting=accounting)
         self.health='idle';self.poll=0;self.failures={};self.unavailable_scopes=set();self.selected_events={};self.last_dispatch=None;self.counterpart_empty=set();self.counterpart_markets={}
     @property
-    def budget(self):return self.http.budget if self.http else self._budget
+    def budget(self):return self.http.budget
     def emit(self,typ,**data):return self.session.emit('the_odds_api',dict(type=typ,**data))
     def capture(self,row):
         # Capture cancellation even after Stop; it is an audit receipt, never a price.
@@ -276,10 +267,6 @@ class AggregateWorker:
         self.status('connected')
 
     async def run(self):
-        if self.startup_error:
-            self.status('unavailable',self.startup_error)
-            await self.session.stop_event.wait()
-            return
         try:
             if self.settings.get('quota_startup'):
                 self.status('quota_preflight')

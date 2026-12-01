@@ -68,11 +68,12 @@ class DashboardUpdates:
                 continue
             if (not isinstance(notice, dict) or set(notice) != {"sport", "family", "venue", "revision"}
                     or notice["sport"] not in SPORTS
-                    or notice["family"] not in MARKET_FAMILIES.values() or notice["venue"] not in VENUES
+                    or not ((notice["family"] is None and notice["venue"] is None)
+                            or (notice["family"] in MARKET_FAMILIES.values() and notice["venue"] in VENUES))
                     or not isinstance(notice["revision"], str) or len(notice["revision"]) != 64):
                 continue
             for queue, (_, filters) in self.clients.items():
-                if all(notice[key] == value for key, value in filters.items()):
+                if all(notice[key] is None or notice[key] == value for key, value in filters.items()):
                     pending[queue] = b"data: " + json.dumps(dict(notice, commit_observed_at=observed)).encode() + b"\n\n"
         for queue, event in pending.items():
             self.offer(queue, event)

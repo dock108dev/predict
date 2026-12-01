@@ -5,8 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.comparison.native_observation import adopt, clock, revision
+from app.comparison.native_observation import PMUS_STREAM, STREAM_GAP, adopt, clock, dashboard_http_clock, revision
 from app.collection.native_trading import NativeTrading
+from app.collection.novig_experiment_depth import PublicBookDepth
+from app.collection.official_experiment_depth import _adopt_cutoff_book
 from app.storage.store import stamp
 from tests.test_liquidity_execution import admitted
 
@@ -54,9 +56,95 @@ def test_dashboard_can_reconfirm_unchanged_http_book_with_a_new_cache_origin():
     cached["received_at"] = cached["receipts"][0]["received_at"] = "2026-11-27T23:50:21.100Z"
     assert clock(cached) > clock(previous)
     assert adopt(previous, cached, confirm_http=True) is previous
-    assert adopt(dict(previous, sequence=10), dict(later, sequence=10), confirm_http=True) == dict(later, sequence=10)
+    catalog = dict(previous["receipts"][0], path="/v3/public/catalog/markets")
+    path = f"/v3/public/catalog/markets/{previous['market_id']}/book"
+    prior_depth = dict(previous, sequence=10,
+                       receipts=[catalog, dict(previous["receipts"][0], path=path, sequence=10)])
+    renewed_depth = dict(later, sequence=10, valid_until=prior_depth["valid_until"],
+                         receipts=[catalog, dict(later["receipts"][0], path=path, sequence=10)])
+    assert clock(renewed_depth) == clock(prior_depth)
+    assert dashboard_http_clock(renewed_depth) > dashboard_http_clock(prior_depth)
+    assert adopt(prior_depth, renewed_depth, confirm_http=True) is renewed_depth
+    expires_at_receipt = dict(renewed_depth, identity_valid_until=renewed_depth["received_at"])
+    assert adopt(prior_depth, expires_at_receipt, confirm_http=True) is prior_depth
+    assert adopt(prior_depth, dict(renewed_depth, receipts=[catalog]), confirm_http=True) is prior_depth
     source_time = dict(source_at=previous["received_at"])
     assert adopt(dict(previous, **source_time), dict(later, **source_time), confirm_http=True) == dict(previous, **source_time)
+
+
+@pytest.mark.parametrize("venue,renews", [("kalshi", True), ("novig", False)])
+def test_current_paper_cutoff_preserves_venue_specific_same_image_reuse(venue, renews):
+    cutoff = stamp("2026-11-27T23:50:00Z")
+    prior = dict(book(), venue=venue, source_at=None, received_at="2026-11-27T23:49:30Z",
+                 valid_until=cutoff.isoformat(),
+                 receipts=[dict(status=200, received_at="2026-11-27T23:49:30Z",
+                                headers={"date": "Fri, 27 Nov 2026 23:49:30 GMT"})])
+    later = dict(prior, received_at="2026-11-27T23:49:59Z",
+                 valid_until="2026-11-27T23:50:29Z",
+                 receipts=[dict(status=200, received_at="2026-11-27T23:49:59Z",
+                                headers={"date": "Fri, 27 Nov 2026 23:49:59 GMT"})])
+    assert revision(prior) == revision(later)
+    assert _adopt_cutoff_book(prior, later, cutoff) is (later if renews else prior)
+    assert _adopt_cutoff_book(prior, dict(later, received_at="2026-11-27T23:50:01Z"), cutoff) is prior
+    cached = deepcopy(later)
+    cached["receipts"][0]["headers"]["age"] = "29"
+    assert _adopt_cutoff_book(prior, cached, cutoff) is prior
+
+
+def test_stream_gap_withdraws_only_the_matching_frame_and_requires_ordered_recovery():
+    previous = dict(book(), venue="polymarket_us",
+                    receipts=[dict(source=PMUS_STREAM, sha256="stream-body", subscription_id="subscription")])
+    at = "2026-11-27T23:49:59Z"
+    gap = dict(previous, reason=STREAM_GAP, levels=[], complete=False, valid_until=at,
+               continuity_lost_at=at)
+    assert adopt(None, gap) is None
+    assert adopt(previous, gap) is gap
+    assert adopt(gap, gap) is gap
+    assert adopt(gap, previous) is gap
+    same_clock = dict(previous, received_at="2026-11-27T23:50:00Z", receipts=[dict(status=200)])
+    assert adopt(gap, same_clock) is gap
+    newer_at = "2026-11-27T23:50:01Z"
+    rest = dict(same_clock, source_at=newer_at, received_at=newer_at)
+    assert adopt(gap, rest) is rest
+    assert adopt(rest, gap) is rest
+
+
+def test_venue_feed_activity_uses_successful_transport_receipts_and_never_local_rereads():
+    at = stamp("2026-11-27T23:50:00Z")
+    trader = NativeTrading(SimpleNamespace(), now=lambda: at)
+    stream = (at - timedelta(seconds=2)).isoformat()
+    successful = (at - timedelta(seconds=1)).isoformat()
+    trader._note_feed_responses("polymarket_us", [
+        dict(source=PMUS_STREAM, received_at=stream),
+        dict(status=200, received_at=successful),
+        dict(status=429, received_at=at.isoformat()),
+        dict(status=200, received_at=stream),
+    ])
+    trader._note_feed_time("polymarket_us", "last_stream_gap_at", at)
+    assert trader.progress["feed_activity"]["polymarket_us"] == dict(
+        last_response_at=successful, last_stream_response_at=stream, last_stream_gap_at=at.isoformat())
+
+
+def test_kalshi_identity_refresh_protects_priced_deadline_within_existing_turns():
+    at = stamp("2026-11-27T23:50:00Z")
+    trader = NativeTrading(SimpleNamespace(), now=lambda: at)
+
+    def binding(minutes, seconds):
+        start = at + timedelta(minutes=minutes)
+        return dict(venue="kalshi", _record=dict(event=dict(competition="NBA", scheduled_start=start.isoformat())),
+                    terms_valid_until=(at + timedelta(seconds=seconds)).isoformat())
+
+    trader.bindings = {
+        "unpriced": binding(20, 2),
+        "priced": binding(30, 10),
+        "most_urgent": binding(40, 2),
+        "outside_lead": binding(50, 25),
+    }
+    trader.references = {"unpriced": at + timedelta(seconds=30)}
+    trader.priced_expiries = {cid: at + timedelta(seconds=2) for cid in trader.bindings if cid != "unpriced"}
+    urgent = ("NBA", at + timedelta(minutes=40))
+    assert trader._identity_scope("kalshi", {}) == urgent
+    assert trader._identity_scope("kalshi", {urgent: at}) == ("NBA", at + timedelta(minutes=30))
 
 
 def test_native_revision_regression_and_sequence_conflict_cannot_replace_book():
@@ -130,7 +218,7 @@ def test_polymarket_dashboard_uses_rest_when_stream_image_stops_advancing():
 
     async def run():
         trader = NativeTrading(None, now=lambda: now[0])
-        trader.synchronized = lambda *_: {}
+        trader.synchronized = lambda *_, **_options: {}
         stream = DashboardMarketStream(now=lambda: now[0], allowed=lambda: True)
         stream.task = asyncio.create_task(asyncio.Event().wait())
         try:
@@ -203,7 +291,7 @@ def test_novig_reads_next_event_while_previous_event_write_waits(monkeypatch):
                 return SimpleNamespace(markets={}, reason=None)
 
             async def read_book(self, market, cutoff):
-                return None
+                return PublicBookDepth(None, None, "timeout")
 
         trader.save = save
         # Minimal normalized bindings for the catalog fallback.

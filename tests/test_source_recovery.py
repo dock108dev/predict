@@ -109,24 +109,30 @@ class PredictionBudgetForTest:
 
 
 class AggregateConnections(unittest.IsolatedAsyncioTestCase):
-    async def test_each_paid_operation_uses_fresh_connection_without_hidden_retry(self):
+    async def test_retired_transport_does_not_connect_even_to_available_fixture(self):
         from aiohttp import web
         from app.collection.current_aggregate import CurrentOddsTransport
-        peers=[]
+        from app.collection.current_quota import QuotaStop
+
+        connected = []
+
         async def handler(request):
-            peers.append(request.transport.get_extra_info('peername'))
-            return web.json_response([],headers={'x-requests-used':'0','x-requests-remaining':'100000','x-requests-last':'0'})
-        app=web.Application();app.router.add_get('/v4/sports',handler)
-        runner=web.AppRunner(app);await runner.setup()
-        site=web.TCPSite(runner,'127.0.0.1',0);await site.start()
-        port=site._server.sockets[0].getsockname()[1]
-        transport=CurrentOddsTransport()
+            connected.append(request)
+            return web.json_response([])
+
+        app = web.Application()
+        app.router.add_get('/v4/sports', handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, '127.0.0.1', 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        transport = CurrentOddsTransport()
         try:
-            with patch('app.collection.current_aggregate.BASE',f'http://127.0.0.1:{port}'):
-                for _ in range(2):
-                    response=await transport.request({'path':'/v4/sports','params':{}},'CONTROLLED-test-key')
-                    self.assertEqual(response['status'],200)
-            self.assertEqual(len(peers),2)
-            self.assertNotEqual(peers[0],peers[1])
+            with patch('app.collection.current_aggregate.BASE', f'http://127.0.0.1:{port}'):
+                with self.assertRaisesRegex(QuotaStop, 'provider_retired'):
+                    await transport.request({'path':'/v4/sports','params':{}}, 'CONTROLLED-test-key')
+            self.assertFalse(connected)
         finally:
-            await transport.close();await runner.cleanup()
+            await transport.close()
+            await runner.cleanup()
