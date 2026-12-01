@@ -239,7 +239,9 @@ export function captureHealth(endpoint,campaign,gameHref) {
     if (!limited.hidden) limited.textContent=omitted.counts
       ? 'Coverage was capped. The counts and affected games shown cover the checks retrieved.'
       : 'The report reached its display limit for cutoffs or affected games.';
-    evidence.href=endpoint+'?hours='+range.value;
+    const evidenceURL=new URL(endpoint,window.location.origin);
+    evidenceURL.searchParams.set('hours',range.value);
+    evidence.href=evidenceURL.toString();
     evidence.hidden=!usable;
     hadIssue=issue;
     presentedHours=range.value;
