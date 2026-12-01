@@ -578,10 +578,14 @@ def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_che
         )
         worker.window_id = "disposable"
         monkeypatch.setattr(refresh, "targets", lambda *_args, **_kw: [
+            dict(event_id="distant", starts_at=AT + timedelta(hours=4), book_until=AT + timedelta(minutes=1),
+                 reference_until=None, priced_reference_due=True),
             dict(event_id="cold", starts_at=AT + timedelta(minutes=20), book_until=None, reference_until=None),
             dict(event_id="near", starts_at=AT + timedelta(minutes=20), book_until=AT + timedelta(minutes=1),
                  reference_until=None),
         ])
+        worker.events["distant"] = dict(worker.events["near"], event_id="distant",
+            starts_at=(AT + timedelta(hours=4)).isoformat(), received_at=(AT - timedelta(hours=1)).isoformat())
         requests = []
         original_fetch = worker._fetch
         original_params = worker.params
@@ -617,6 +621,69 @@ def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_che
         worker.at += timedelta(seconds=1)
         await owner.tick()
         assert len(requests) == 2
+
+    asyncio.run(scenario())
+
+
+def test_distant_reference_refresh_batches_main_lines_and_yields_to_monitor(monkeypatch):
+    from contextlib import nullcontext
+    from app.collection import native_reference_refresh as refresh
+    from app.collection.sportsgameodds_worker import SportsGameOddsWorker
+
+    async def scenario():
+        store, worker = Store(), Worker()
+        worker.page_limit = 2
+        worker.experiment_late_waiting = False
+        worker.event_in_scope = lambda event, at: event["phase"] == "pregame"
+        worker.params = SportsGameOddsWorker.params.__get__(worker)
+        candidates = []
+        worker.events = {}
+        for eid, hours, last_polled, priced in (
+            ("first", 12, 35, True),
+            ("second", 5, 30, True),
+            ("third", 23, 25, True),
+            ("fourth", 6, 20, True),
+            ("no_price", 5, 40, False),
+            ("not_due", 3, 4, True),
+            ("outside", 25, 40, True),
+        ):
+            starts = AT + timedelta(hours=hours)
+            worker.events[eid] = dict(event_id=eid, league="NFL", phase="pregame", starts_at=starts.isoformat(),
+                                      received_at=(AT - timedelta(minutes=last_polled)).isoformat())
+            candidates.append(dict(event_id=eid, starts_at=starts, book_until=AT + timedelta(minutes=2),
+                                   reference_until=None, priced_reference_due=priced))
+        monkeypatch.setattr(refresh, "targets", lambda *_args, **_kw: candidates)
+        admissions = []
+        monkeypatch.setattr(refresh, "admit_dispatch", lambda worker, status, objects: admissions.append(objects))
+        exact = []
+
+        async def fetch(params):
+            if "eventIDs" not in params:
+                worker.calls.append((worker.collection_run, params))
+                return Page((), (), None)
+            exact.append(params)
+            worker.at += timedelta(seconds=18)
+            return SimpleNamespace(received_at=worker.at.isoformat(), events=(), quotes=())
+
+        worker._fetch = fetch
+        refresh_lane = refresh.NativeReferenceRefresh(worker, connector=nullcontext)
+        owner = ActivityCollector(worker, store=store, refresh_references=refresh_lane)
+        assert refresh_lane.plan(AT, 2 * 3600) == ([], False)
+        await owner.tick()
+        assert [(params["eventIDs"], params["limit"]) for params in exact] == [("first,second,third", 3)]
+        assert "includeAltLines" not in exact[0]
+        assert admissions == [3] and not worker.calls
+
+        await owner.tick()
+        assert len(worker.calls) == 1 and "leagueID" in worker.calls[0][1]
+        assert store.updates[-1][1]["state"] == "complete"
+        assert len(exact) == 1
+        worker.at += refresh.REQUEST_SPACING
+        await owner.tick()
+        assert [(params["eventIDs"], params["limit"]) for params in exact] == [
+            ("first,second,third", 3), ("fourth", 1),
+        ]
+        assert admissions == [3, 1]
 
     asyncio.run(scenario())
 

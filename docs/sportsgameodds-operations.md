@@ -36,8 +36,11 @@ evidence. The provider's published quota period starts at first use.
 
 Local controls include a 10% account reserve and rolling operating ceilings
 of 300 objects per 15 minutes and 16,800 per day. Pending T−10 work reserves
-headroom ahead of other requests. Exact near-start Dashboard refreshes run
-ahead of discovery when due. The Dashboard and Experiments show the latest
+headroom ahead of other requests. The Dashboard refreshes due games inside two
+hours one at a time, including alternates. Farther games in its 24-hour window
+can receive batched main-line refreshes when a current venue price needs a
+sportsbook reference. These targeted reads leave turns for scheduled discovery.
+The Dashboard and Experiments show the latest
 sportsbook receipt and any account constraint separately from native venue
 availability. A retry clock is shown when the applicable guard supplies one.
 

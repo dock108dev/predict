@@ -285,11 +285,12 @@ function visibleQuote(row, now) {
     if (!row.upcoming_unranked && rankedDeadline(row) > now) return row;
     const fresh = row.book_status === 'fresh' && current(row);
     const saved = fresh ? null : row.saved_price;
+    const fair = fresh && Date.parse(row.liquidity?.reference_valid_until) > now ? row.display.fair_odds : null;
     return {...row, upcoming_unranked: true, price_is_saved: Boolean(saved),
       posted: saved?.posted || (fresh ? row.posted : {}),
       book_status: !fresh && row.book_status === 'fresh' ? 'stale' : row.book_status,
       display: {...row.display, posted_odds: saved?.odds || (fresh ? row.display.posted_odds : null),
-        fair_odds: null, net_ev: null},
+        fair_odds: fair, net_ev: null},
       calculation: {...row.calculation, status: 'unavailable', net_ev_ratio: null, net_ev_percent: null},
       dashboard_depth: undefined};
   }

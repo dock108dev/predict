@@ -7,10 +7,10 @@ controls, evidence downloads and APIs. [Open Predict](https://predict.dock108.de
 
 Dashboard opens **Upcoming markets** for the next 24 hours. Exact bets that meet
 the applied size, price and evidence requirements lead in EV order, including
-negative EV. Remaining markets show their current venue price when available.
-An expired captured price is marked **Saved price**, and unranked rows show
-**EV unavailable**. A separate list includes known scheduled games without venue
-offers. Sport and Game filters also apply to this list.
+negative EV. Remaining markets show their current venue price and any current
+exact fair odds when available. An expired captured price is marked **Saved price**,
+and unranked rows show **EV unavailable**. A separate list includes known
+scheduled games without venue offers. Sport and Game filters also apply to this list.
 
 Choose **Ranked EV** for offers that qualify under the live thresholds and
 recently ended ranked quotes labeled **Last seen**. Expand a bet to compare

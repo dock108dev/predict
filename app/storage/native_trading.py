@@ -737,8 +737,10 @@ def _dashboard_row(row, found):
         row["posted"].update(value=None, native_price_probability=None)
         row["display"]["posted_odds"] = None
         row["liquidity"] = unknown(found["book_reason"] or "stale_book")
+    if not fresh or found["valuation_gap"]:
+        row["display"]["fair_odds"] = None
     if not fresh or found["valuation_gap"] or found.get("upcoming_unranked"):
-        row["display"].update(fair_odds=None, net_ev=None)
+        row["display"]["net_ev"] = None
         row["calculation"].update(
             status="unavailable", net_ev_ratio=None, net_ev_percent=None
         )

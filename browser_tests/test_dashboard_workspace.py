@@ -60,6 +60,7 @@ class DashboardUpcoming(PregameFixture):
                 ("negative", "-1.5", at, dict(probability=".20", fair_odds="+400", book="pinnacle"), 90),
                 ("ref-gap", "-2.5", at, None, 0),
                 ("expired", "-3.5", at - timedelta(minutes=2), None, 0),
+                ("thin", "-4.5", at, dict(probability=".25", fair_odds="+300", book="pinnacle"), 20),
             ):
                 book = deepcopy(original)
                 row = book["_record"]
@@ -68,6 +69,8 @@ class DashboardUpcoming(PregameFixture):
                 book.update(market_id=key, received_at=observed.isoformat(),
                             source_at=(observed - timedelta(seconds=2)).isoformat(),
                             valid_until=(observed + timedelta(seconds=60)).isoformat())
+                if key == "thin":
+                    book["levels"] = [{"price": ".25", "quantity": "4000"}]
                 book["contract"].update(expected(row))
                 with patch("app.storage.native_trading.reference", return_value=(
                     reference, observed + timedelta(seconds=ref_lifetime) if reference else None, None,
@@ -81,17 +84,34 @@ class DashboardUpcoming(PregameFixture):
         async with TestServer(app) as server, async_playwright() as playwright:
             browser = await playwright.chromium.launch()
             tab = await browser.new_page()
+            await tab.clock.install()
             await tab.goto(str(server.make_url("/")))
             table = tab.get_by_role("table", name="Upcoming markets")
             offers = table.locator("tbody tr")
-            await expect(offers).to_have_count(3)
+            await expect(offers).to_have_count(4)
             await expect(offers.nth(0)).to_contain_text("-20.00%")
-            await expect(offers.nth(1)).to_contain_text("Fresh book")
-            await expect(offers.nth(1)).to_contain_text("EV unavailable")
-            await expect(offers.nth(2)).to_contain_text("Saved price")
-            await expect(offers.nth(2)).to_contain_text("Book expired")
-            await expect(offers.nth(2)).to_contain_text("EV unavailable")
-            await offers.nth(2).get_by_role("button", name=re.compile("View evidence")).click()
+            gap = offers.filter(has_text="Orlando Magic -2.5")
+            await expect(gap).to_contain_text("Fresh book")
+            await expect(gap).to_contain_text("EV unavailable")
+            expired = offers.filter(has_text="Orlando Magic -3.5")
+            await expect(expired).to_contain_text("Saved price")
+            await expect(expired).to_contain_text("Book expired")
+            await expect(expired).to_contain_text("EV unavailable")
+            thin = offers.filter(has_text="Orlando Magic -4.5")
+            await expect(thin.locator('td[data-label="Fair odds"]')).to_have_text("+300")
+            await expect(thin.locator('td[data-label="EV"]')).to_contain_text("EV unavailable")
+            await expect(thin.locator('td[data-label="Executable size"]')).to_have_text("Fresh book")
+            bounded = await tab.request.get(str(server.make_url(
+                "/api/research/dashboard?view=upcoming&odds_max=250"
+            )))
+            self.assertTrue(bounded.ok)
+            outside = next(row for row in (await bounded.json())["rows"]
+                           if row["native_source"]["native_market_id"] == "negative")
+            self.assertTrue(outside["upcoming_unranked"])
+            self.assertEqual(outside["display"]["fair_odds"], "+400")
+            self.assertIsNone(outside["display"]["net_ev"])
+            self.assertNotIn("dashboard_depth", outside)
+            await expired.get_by_role("button", name=re.compile("View evidence")).click()
             dialog = tab.get_by_role("dialog")
             await expect(dialog.get_by_text("Saved venue price")).to_be_visible()
             await expect(dialog.get_by_text("Current price unavailable", exact=True)).to_be_visible()
@@ -99,6 +119,9 @@ class DashboardUpcoming(PregameFixture):
             games = tab.get_by_role("region", name="Scheduled games without venue offers")
             await expect(games.get_by_role("listitem")).to_have_count(1)
             await expect(games).to_contain_text("Schedule Only at Orlando Magic")
+            await tab.clock.fast_forward(25_000)
+            await expect(thin.locator('td[data-label="Fair odds"]')).to_have_text("Unavailable")
+            await expect(thin.locator('td[data-label="Executable size"]')).to_have_text("Fresh book")
             await tab.get_by_label("Show", exact=True).select_option("ranked")
             await expect(tab.get_by_role("table", name="Ranked EV").locator("tbody tr")).to_have_count(1)
             await expect(games).to_be_hidden()
@@ -108,9 +131,9 @@ class DashboardUpcoming(PregameFixture):
                     (at - timedelta(seconds=1),),
                 )
             await tab.get_by_label("Show", exact=True).select_option("")
-            await expect(offers).to_have_count(3)
+            await expect(offers).to_have_count(4)
             await expect(offers.locator('td[data-label="EV"]')).to_have_text(
-                ["EV unavailableUnranked"] * 3,
+                ["EV unavailableUnranked"] * 4,
             )
             await expect(tab.locator("#dashboard-status")).to_contain_text(
                 "lack a current sportsbook reference for the exact line. Showing upcoming markets."

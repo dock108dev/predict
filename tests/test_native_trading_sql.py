@@ -74,6 +74,37 @@ def native_book(db, at):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_distant_reference_target_requires_fresh_priced_evidence(self):
+        from app.collection.native_reference_refresh import REFRESH_MARGIN, targets
+
+        at = stamp(AT)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            source, book = native_book(db, at)
+            book["_record"]["comparison_source_metadata"]["alternate"] = False
+            native_trading.publish(db, {"book": book}, at=at)
+
+            def due():
+                (target,) = targets(db, at=at, until=stamp(source["scheduled_start"]))
+                return target["priced_reference_due"]
+
+            db.execute("UPDATE native_trading_offer SET reference_valid_until=NULL")
+            self.assertTrue(due())
+            db.execute("UPDATE native_trading_offer SET line_role='alternate'")
+            self.assertFalse(due())
+            db.execute("UPDATE native_trading_offer SET line_role='main'")
+            db.execute("UPDATE native_trading_offer SET reference_valid_until=%s",
+                       (at + REFRESH_MARGIN + timedelta(seconds=1),))
+            self.assertFalse(due())
+            db.execute("UPDATE native_trading_offer SET reference_valid_until=%s", (at + REFRESH_MARGIN,))
+            self.assertTrue(due())
+            db.execute("UPDATE native_trading_offer SET book_valid_until=%s", (at,))
+            self.assertFalse(due())
+            db.execute("""UPDATE native_trading_offer SET book_valid_until=%s,
+                          book=jsonb_set(book,'{levels}','[]'::jsonb)""",
+                       (at + timedelta(seconds=10),))
+            self.assertFalse(due())
+
     async def test_fresh_book_count_survives_confirmed_unchanged_http_book(self):
         from email.utils import format_datetime
 

@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-from app.storage.native_trading import PRIORITY_WINDOW, REFERENCE_AGE
+from app.storage.native_trading import HORIZON, PRIORITY_WINDOW, REFERENCE_AGE
 from app.storage.store import connect, stamp
 from .activity_collector import ActivityBudgetDelayed, admit_dispatch, bounded_failure_reason
 from .bulk_checkpoint import owned_thread
@@ -11,6 +11,7 @@ from .experiment_acquisition import late_protection_until
 from .sportsgameodds_collector import AccountAdmissionDelayed
 
 REQUEST_SPACING = timedelta(seconds=15)
+DISTANT_EVENT_BATCH = 3
 # Leave one third of the source-age window for provider quote lag, queueing,
 # and checkpoints on the shared request lane.
 REFRESH_MARGIN = REFERENCE_AGE / 3
@@ -20,11 +21,16 @@ REFRESH_PERIOD = REFERENCE_AGE - REFRESH_MARGIN
 def targets(db, *, at, until):
     return db.execute(
         """SELECT game_link->>'sgo_event_id' event_id,min(starts_at) starts_at,
-        max(book_valid_until) book_until,max(reference_valid_until) reference_until
+        max(book_valid_until) book_until,max(reference_valid_until) reference_until,
+        bool_or(line_role='main' AND book_valid_until>%(at)s
+            AND book->>'reason' IS NULL AND book->'levels'->0 IS NOT NULL
+            AND (book->>'received_at')::timestamptz<=%(at)s
+            AND (reference_valid_until IS NULL OR reference_valid_until<=%(renew_by)s)
+        ) AS priced_reference_due
         FROM public.native_trading_offer
-        WHERE active AND starts_at>%s AND starts_at<=%s AND game_link->>'status'='matched'
+        WHERE active AND starts_at>%(at)s AND starts_at<=%(until)s AND game_link->>'status'='matched'
         GROUP BY 1""",
-        (at, until),
+        dict(at=at, until=until, renew_by=at + REFRESH_MARGIN),
     ).fetchall()
 
 
@@ -37,11 +43,7 @@ class NativeReferenceRefresh:
 
     def plan(self, at, horizon):
         worker = self.worker
-        until = (
-            at + min(PRIORITY_WINDOW, timedelta(seconds=horizon))
-            if horizon
-            else at + PRIORITY_WINDOW
-        )
+        until = at + (min(HORIZON, timedelta(seconds=horizon)) if horizon else HORIZON)
         with self.connector() as db:
             candidates = targets(db, at=at, until=until)
         self.attempted = {
@@ -60,9 +62,12 @@ class NativeReferenceRefresh:
                 or not at < stamp(event["starts_at"]) <= until
             ):
                 continue
+            distant = stamp(event["starts_at"]) > at + PRIORITY_WINDOW
+            if distant and not target.get("priced_reference_due"):
+                continue
             receipt = stamp(event.get("last_polled_at", event["received_at"]))
             due = receipt + REFRESH_PERIOD
-            if target["reference_until"]:
+            if not distant and target["reference_until"]:
                 due = max(
                     receipt + REFRESH_MARGIN,
                     min(due, target["reference_until"] - REFRESH_MARGIN),
@@ -70,16 +75,22 @@ class NativeReferenceRefresh:
             if due <= at:
                 ranked.append(
                     (
+                        distant,
                         not (target["book_until"] and target["book_until"] > at),
                         due,
                         target["starts_at"],
                         eid,
                     )
                 )
-        return min(ranked)[-1] if ranked else None
+        ranked.sort()
+        if not ranked:
+            return [], False
+        if not ranked[0][0]:
+            return [ranked[0][-1]], True
+        return [item[-1] for item in ranked[:DISTANT_EVENT_BATCH]], False
 
     async def __call__(self, status):
-        """Refresh one exact fixture before lower-priority discovery."""
+        """Refresh near-term alternates or a small batch of distant main lines."""
         worker = self.worker
         at = worker.now()
         controls = worker.controls()
@@ -96,12 +107,12 @@ class NativeReferenceRefresh:
         from psycopg import Error as DatabaseError
 
         try:
-            eid = await owned_thread(
+            event_ids, include_alternates = await owned_thread(
                 self.plan, at, status["settings"]["monitor_horizon_seconds"]
             )
-            if eid is None:
+            if not event_ids:
                 return False
-            admit_dispatch(worker, status, 1)
+            admit_dispatch(worker, status, len(event_ids))
         except ActivityBudgetDelayed as exc:
             self.next_scan = max(self.next_scan, exc.retry_at)
             worker.metrics["dashboard_reference_refresh"] = dict(
@@ -112,14 +123,10 @@ class NativeReferenceRefresh:
             failure(__name__, "native_reference_candidates", exc)
             return False
 
-        self.attempted[eid] = at
-        # The established exact-event scope preserves the event frame's venue
-        # links and supports the same alternate-line omission policy as before.
-        params = worker.params(event_ids=[eid], include_alternates=True)
+        params = worker.params(event_ids=event_ids, include_alternates=include_alternates)
         try:
             page = await worker._fetch(params)
         except (ActivityBudgetDelayed, AccountAdmissionDelayed) as exc:
-            self.attempted.pop(eid, None)
             self.next_scan = max(self.next_scan, exc.retry_at or at + timedelta(minutes=1))
             worker.metrics["dashboard_reference_refresh"] = dict(
                 state="deferred", reason=str(exc)
@@ -136,7 +143,13 @@ class NativeReferenceRefresh:
             worker.metrics["dashboard_reference_refresh"] = dict(
                 state="ready",
                 received_at=page.received_at,
+                requested_events=len(event_ids),
                 returned_events=len(page.events),
                 reference_rows=len(page.quotes),
             )
+        finally:
+            # A slow exact request must still leave turns for daily discovery.
+            # The two lanes share one serial provider worker.
+            self.next_scan = max(self.next_scan, worker.now() + REQUEST_SPACING)
+        self.attempted.update(dict.fromkeys(event_ids, at))
         return True
