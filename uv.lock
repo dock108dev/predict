@@ -864,7 +864,7 @@ stream = [
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.12,<4" },
     { name = "cryptography", marker = "extra == 'stream'", specifier = ">=50.0.0,<51" },
-    { name = "httpx", specifier = ">=0.28,<0.29" },
+    { name = "httpx", specifier = ">=0.28,<0.30" },
     { name = "keyring", marker = "extra == 'stream'", specifier = ">=25,<26" },
     { name = "orjson", specifier = ">=3.11,<4" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
