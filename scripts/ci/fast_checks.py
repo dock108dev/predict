@@ -849,7 +849,7 @@ def run_checks(commands, *, root=ROOT):
     return checks, next((row["returncode"] for row in checks if row["returncode"]), 0)
 
 
-def preflight_checks(selected, output, *, include_sql):
+def preflight_checks(selected, output, *, include_sql, include_portable=False):
     commands = []
     if selected["browser"]:
         commands.append(
@@ -872,6 +872,13 @@ def preflight_checks(selected, output, *, include_sql):
                 command = command.copy()
                 command[command.index("--report-dir") + 1] = str(output / "postgres")
                 commands.append((name, command))
+    if include_portable:
+        output.mkdir(parents=True, exist_ok=True)
+        commands.extend(
+            (name, [*command, "--junitxml", str(output / "portable.xml")])
+            for name, command in selected["commands"]
+            if name == "portable"
+        )
     checks, code = run_checks(commands)
     for check in checks:
         print(f"{check['name']}: {check['status']} ({check['seconds']}s)")
@@ -936,6 +943,9 @@ def main(argv=None):
                     "postgres": any(
                         name == "postgres" for name, _ in selected["commands"]
                     ),
+                    "portable": any(
+                        name == "portable" for name, _ in selected["commands"]
+                    ),
                 }
             )
         )
@@ -945,18 +955,39 @@ def main(argv=None):
         return 0
     if args.browser or args.preflight:
         output = ROOT / "test-results/fast-browser" / str(time.time_ns())
-        return preflight_checks(selected, output, include_sql=args.preflight)
-    verified_sha = os.environ.get("RELEASE_POSTGRES_VERIFIED_SHA")
-    if verified_sha:
-        if not decision or verified_sha != decision["head"]:
+        return preflight_checks(
+            selected,
+            output,
+            include_sql=args.preflight,
+            include_portable=args.preflight,
+        )
+    for name, label, variable in (
+        ("postgres", "PostgreSQL", "RELEASE_POSTGRES_VERIFIED_SHA"),
+        ("portable", "portable", "RELEASE_PORTABLE_VERIFIED_SHA"),
+    ):
+        verified_sha = os.environ.get(variable)
+        if not verified_sha:
+            if (
+                name == "portable"
+                and decision
+                and os.environ.get("GITHUB_ACTIONS") == "true"
+                and any(check == name for check, _ in selected["commands"])
+            ):
+                raise ValueError("Required portable candidate preflight is missing")
+            continue
+        if (
+            not decision
+            or not re.fullmatch(r"[a-f0-9]{40}", verified_sha)
+            or verified_sha != decision["head"]
+        ):
             raise ValueError(
-                "PostgreSQL preflight must match the planned candidate revision"
+                f"{label} preflight must match the planned candidate revision"
             )
         selected["commands"] = [
-            item for item in selected["commands"] if item[0] != "postgres"
+            item for item in selected["commands"] if item[0] != name
         ]
         selected["notes"].append(
-            f"Required candidate preflight passed PostgreSQL checks for {verified_sha}"
+            f"Required candidate preflight passed {label} checks for {verified_sha}"
         )
     output = ROOT / "test-results/fast"
     reports = output / (

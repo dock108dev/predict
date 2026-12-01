@@ -757,6 +757,82 @@ def test_release_refuses_a_postgres_preflight_from_another_revision(monkeypatch)
         module.main([])
 
 
+def test_candidate_preflight_keeps_the_exact_portable_suite_without_browser_or_sql(
+    monkeypatch, tmp_path
+):
+    module = load("fast_checks")
+    portable = [
+        module.sys.executable,
+        "-m",
+        "pytest",
+        "--maxfail=1",
+        "tests/test_owner_remember_cookie.py",
+    ]
+    selection = dict(browser=[], commands=[("portable", portable)])
+    observed = []
+
+    def run(commands):
+        observed.extend(commands)
+        return [], 5
+
+    monkeypatch.setattr(module, "run_checks", run)
+    assert (
+        module.preflight_checks(
+            selection, tmp_path, include_sql=True, include_portable=True
+        )
+        == 5
+    )
+    assert observed == [
+        ("portable", [*portable, "--junitxml", str(tmp_path / "portable.xml")])
+    ]
+
+
+@pytest.mark.parametrize("proof", [None, "a" * 40, "b" * 40])
+def test_hosted_release_requires_its_exact_portable_preflight(
+    monkeypatch, tmp_path, proof
+):
+    module = load("fast_checks")
+    sha = "b" * 40
+    paths = ["app/research/records.py"]
+    planned = module.plan(ROOT, paths)
+    assert command(planned, "portable")
+    monkeypatch.setattr(module, "plan", lambda *_args, **_options: planned)
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_SHA", sha)
+    monkeypatch.setenv(
+        "RELEASE_SELECTION",
+        json.dumps(
+            dict(
+                head=sha,
+                paths=paths,
+                base="a" * 40,
+                base_run=42,
+                broad=False,
+            )
+        ),
+    )
+    monkeypatch.setenv("RELEASE_POSTGRES_VERIFIED_SHA", sha)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("RELEASE_PORTABLE_VERIFIED_SHA", raising=False)
+    if proof is not None:
+        monkeypatch.setenv("RELEASE_PORTABLE_VERIFIED_SHA", proof)
+    observed = []
+
+    def run(commands, *, root):
+        observed.extend(name for name, _ in commands)
+        return [], 0
+
+    monkeypatch.setattr(module, "run_checks", run)
+    if proof != sha:
+        with pytest.raises(ValueError, match="[Pp]ortable.*preflight"):
+            module.main([])
+        assert not observed
+    else:
+        assert module.main([]) == 0
+        assert observed == ["lint", "workflow", "secrets"]
+
+
 def test_baseline_failure_refuses_validation_dispatch(monkeypatch):
     from types import SimpleNamespace
 
