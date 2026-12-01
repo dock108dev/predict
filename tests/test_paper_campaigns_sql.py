@@ -81,17 +81,17 @@ class CampaignSQL(ResearchWorkspaceFixture):
                 if name in (healthy, capacity, unretained):
                     original = hashed(['health-original', name])
                     db.execute('''INSERT INTO public.ev_experiment_depth
-                        (id,game_id,schedule_id,target_at,kind,cutoff_at,known_at,payload_bytes,payload)
-                        VALUES (%s,%s,%s,%s,'decision',%s,%s,2,'{}'::jsonb)''',
-                        (original, game_id, schedule, target, target, target-timedelta(seconds=1)))
+                        (id,game_id,schedule_id,target_at,kind,cutoff_at,known_at,recorded_at,payload_bytes,payload)
+                        VALUES (%s,%s,%s,%s,'decision',%s,%s,%s,2,'{}'::jsonb)''',
+                        (original, game_id, schedule, target, target, target-timedelta(seconds=1), captured_at))
                     if name != unretained:
                         shadow = shadows[name] = hashed(['health-shadow', name])
                         reason = 'experiment_depth_shadow_capacity' if name == capacity else None
                         db.execute('''INSERT INTO public.ev_experiment_depth_shadow
-                            (id,original_id,checkpoint_id,game_id,schedule_id,target_at,known_at,payload_bytes,reason,payload)
-                            VALUES (%s,%s,%s,%s,%s,%s,%s,2,%s,'{}'::jsonb)''',
+                            (id,original_id,checkpoint_id,game_id,schedule_id,target_at,known_at,recorded_at,payload_bytes,reason,payload)
+                            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,2,%s,'{}'::jsonb)''',
                             (shadow, original, None if reason else checkpoint, game_id, schedule, target,
-                             target-timedelta(seconds=1), reason))
+                             target-timedelta(seconds=1), captured_at, reason))
 
             before_pass = paper_capture_health.read(db, identity, at=at)
             assert before_pass['counts']['pending_evidence'] == 2
