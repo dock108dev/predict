@@ -39,6 +39,7 @@ jobs:
       contents: read
     outputs:
       selection: ${{ steps.plan.outputs.selection }}
+      verified_sha: ${{ steps.preflight.outputs.verified_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,21 +54,24 @@ jobs:
           printf 'selection=%s\n' "$selection" >> "$GITHUB_OUTPUT"
           printf 'Release test selection\n\n```json\n%s\n```\n' "$selection" >> "$GITHUB_STEP_SUMMARY"
       - uses: ./.github/actions/setup
-        if: fromJSON(steps.plan.outputs.selection).browser
+        if: fromJSON(steps.plan.outputs.selection).browser || fromJSON(steps.plan.outputs.selection).postgres
         with:
           python: '3.14'
-          browser: 'true'
+          browser: ${{ fromJSON(steps.plan.outputs.selection).browser && 'true' || 'false' }}
       - name: Install the focused browser engine
         if: fromJSON(steps.plan.outputs.selection).browser
         run: python -m playwright install --with-deps chromium
-      - name: Run selected browser tests with disposable PostgreSQL
-        if: fromJSON(steps.plan.outputs.selection).browser
+      - name: Run selected browser and PostgreSQL tests
+        id: preflight
+        if: fromJSON(steps.plan.outputs.selection).browser || fromJSON(steps.plan.outputs.selection).postgres
         env:
           PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
           RELEASE_SELECTION: ${{ steps.plan.outputs.selection }}
-        run: python scripts/ci/fast_checks.py --browser
-      - name: Keep focused browser evidence
-        if: always() && steps.plan.outcome == 'success' && fromJSON(steps.plan.outputs.selection).browser
+        run: |
+          python scripts/ci/fast_checks.py --preflight
+          printf 'verified_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Keep focused preflight evidence
+        if: always() && steps.plan.outcome == 'success' && (fromJSON(steps.plan.outputs.selection).browser || fromJSON(steps.plan.outputs.selection).postgres)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: personal-browser-${{ github.run_id }}-${{ github.run_attempt }}
@@ -99,7 +103,7 @@ jobs:
         env:
           RELEASE_SHA: ${{ github.sha }}
           RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}
-          PREDICT_CI_POSTGRES_RAM_WAL: '1'
+          RELEASE_POSTGRES_VERIFIED_SHA: ${{ needs.candidate.outputs.verified_sha }}
           GH_TOKEN: ${{ github.token }}
           SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
           SSH_KNOWN_HOSTS: ${{ vars.HETZNER_KNOWN_HOSTS }}

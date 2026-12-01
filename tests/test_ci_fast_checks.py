@@ -709,6 +709,54 @@ def test_sql_shards_keep_all_targets_and_join_after_failure(monkeypatch, tmp_pat
     ]
 
 
+def test_candidate_preflight_reuses_the_exact_selected_sql_targets(
+    monkeypatch, tmp_path
+):
+    module = load("fast_checks")
+    plan = module.plan(ROOT, ["app/dashboard/research_api.py"])
+    original = command(plan, "postgres").copy()
+    observed = []
+
+    def run(commands):
+        observed.extend(commands)
+        return [], 7
+
+    monkeypatch.setattr(module, "run_checks", run)
+    assert module.preflight_checks(plan, tmp_path, include_sql=True) == 7
+    assert [name for name, _ in observed] == ["browser", "postgres"]
+    for name, arguments in observed:
+        assert arguments[arguments.index("--report-dir") + 1] == str(tmp_path / name)
+    assert observed[0][1][-len(plan["browser"]) :] == plan["browser"]
+    assert (
+        observed[1][1][original.index("--tests") :]
+        == original[original.index("--tests") :]
+    )
+    assert command(plan, "postgres") == original
+
+
+def test_release_refuses_a_postgres_preflight_from_another_revision(monkeypatch):
+    module = load("fast_checks")
+    sha = "b" * 40
+    monkeypatch.setenv("GITHUB_SHA", sha)
+    monkeypatch.setenv(
+        "RELEASE_SELECTION",
+        json.dumps(
+            dict(
+                head=sha,
+                paths=["app/research/records.py"],
+                base="a" * 40,
+                base_run=42,
+                broad=False,
+            )
+        ),
+    )
+    monkeypatch.setenv("RELEASE_POSTGRES_VERIFIED_SHA", "a" * 40)
+    with pytest.raises(
+        ValueError, match="preflight must match the planned candidate revision"
+    ):
+        module.main([])
+
+
 def test_baseline_failure_refuses_validation_dispatch(monkeypatch):
     from types import SimpleNamespace
 

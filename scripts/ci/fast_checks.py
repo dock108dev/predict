@@ -803,7 +803,7 @@ def run_checks(commands, *, root=ROOT):
     its sibling: both results and elapsed times are collected before returning.
     """
     checks = []
-    validation_names = {"secrets", "portable", "postgres"}
+    validation_names = {"secrets", "portable", "postgres", "browser"}
 
     def measured(item):
         name, command = item
@@ -848,11 +848,41 @@ def run_checks(commands, *, root=ROOT):
     return checks, next((row["returncode"] for row in checks if row["returncode"]), 0)
 
 
+def preflight_checks(selected, output, *, include_sql):
+    commands = []
+    if selected["browser"]:
+        commands.append(
+            (
+                "browser",
+                [
+                    sys.executable,
+                    "scripts/ci/postgres.py",
+                    "--report-dir",
+                    str(output / "browser"),
+                    "--fail-fast",
+                    "--tests",
+                    *selected["browser"],
+                ],
+            )
+        )
+    if include_sql:
+        for name, command in selected["commands"]:
+            if name == "postgres":
+                command = command.copy()
+                command[command.index("--report-dir") + 1] = str(output / "postgres")
+                commands.append((name, command))
+    checks, code = run_checks(commands)
+    for check in checks:
+        print(f"{check['name']}: {check['status']} ({check['seconds']}s)")
+    return code
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--ci-input", action="store_true")
     parser.add_argument("--browser", action="store_true")
+    parser.add_argument("--preflight", action="store_true")
     parser.add_argument("--paths", nargs="*")
     args = parser.parse_args(argv)
     decision = None
@@ -897,27 +927,36 @@ def main(argv=None):
                 f"Installed release comparison: {decision['base']} (CI run {decision['base_run']}) through {decision['head']}"
             )
     if args.ci_input:
-        print(json.dumps(decision | {"browser": bool(selected["browser"])}))
+        print(
+            json.dumps(
+                decision
+                | {
+                    "browser": bool(selected["browser"]),
+                    "postgres": any(
+                        name == "postgres" for name, _ in selected["commands"]
+                    ),
+                }
+            )
+        )
         return 0
     if args.plan:
         print(json.dumps(selected, indent=2))
         return 0
-    if args.browser:
-        if not selected["browser"]:
-            return 0
+    if args.browser or args.preflight:
         output = ROOT / "test-results/fast-browser" / str(time.time_ns())
-        return subprocess.run(
-            [
-                sys.executable,
-                "scripts/ci/postgres.py",
-                "--report-dir",
-                str(output),
-                "--fail-fast",
-                "--tests",
-                *selected["browser"],
-            ],
-            cwd=ROOT,
-        ).returncode
+        return preflight_checks(selected, output, include_sql=args.preflight)
+    verified_sha = os.environ.get("RELEASE_POSTGRES_VERIFIED_SHA")
+    if verified_sha:
+        if not decision or verified_sha != decision["head"]:
+            raise ValueError(
+                "PostgreSQL preflight must match the planned candidate revision"
+            )
+        selected["commands"] = [
+            item for item in selected["commands"] if item[0] != "postgres"
+        ]
+        selected["notes"].append(
+            f"Required candidate preflight passed PostgreSQL checks for {verified_sha}"
+        )
     output = ROOT / "test-results/fast"
     reports = output / (
         str(time.time_ns()) + "-" + str(os.environ.get("GITHUB_RUN_ATTEMPT", "local"))

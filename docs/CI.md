@@ -7,11 +7,11 @@ multiple users, onboarding, marketing or an enterprise release process.
 ## Required checks
 
 [CI](../.github/workflows/ci.yml) runs on pushes to `main` and manual dispatch.
-A planning job selects tests and runs any selected Playwright journeys. The
-personal release job performs focused portable and PostgreSQL checks, cached
-image verification and deployment within its existing two-minute runner budget.
-GitHub queue time and browser validation are recorded separately. A budget
-timeout blocks deployment.
+A required candidate job selects tests and runs the affected Playwright and
+PostgreSQL checks against the exact candidate revision. The personal release
+job performs focused portable checks, cached image verification and deployment
+within its existing two-minute runner budget. GitHub queue time and candidate
+validation are recorded separately. Failure in either job blocks deployment.
 
 After locked tool installation, focused validation runs alongside private-proxy
 checks and image preparation/publication. Every selected check, the proxy check
@@ -19,12 +19,10 @@ and all image identities must pass before SSH handoff. Publishing a candidate
 image does not authorize its deployment. This overlaps independent work while
 preserving the server rollout allowance and the two-minute job limit.
 
-Inside focused validation, lint and workflow checks pass first. The publishable
-source scan, portable tests and disposable PostgreSQL checks run concurrently.
-Larger SQL selections use two isolated clusters with separate reports. On the
-release runner, the disposable clusters put their write-ahead logs in memory
-when space permits. The job joins every selected check and stops before SSH
-handoff if any check fails.
+The candidate job runs browser and SQL checks concurrently. Larger SQL
+selections use two isolated clusters with separate reports. The release job
+joins lint, workflow syntax, publishable source scans and portable tests before
+SSH handoff. Local focused validation runs SQL alongside portable checks.
 
 The focused contracts cover exact reference/EV/cashflow arithmetic, collection
 budget and Stop guards, checkpoint timing and persistence, lossless export, and
@@ -49,8 +47,8 @@ broaden the focused checks and record why. After an out-of-band host image
 rollback, manually dispatch CI with `broaden_validation=true` to qualify the
 candidate without relying on an older deployment receipt.
 
-The candidate job records the comparison and passes the same selection to
-both jobs. Changed Python tests run in their owning portable, disposable
+The candidate job records the comparison and passes the same selection and a
+successful preflight revision to the release job. Changed Python tests run in their owning portable, disposable
 PostgreSQL or Playwright lane. Browser fixtures that need PostgreSQL use a
 disposable cluster in the browser job. Selected checks must pass before release.
 The run summary and `test-results/fast` retain the paths, commands and durations.
