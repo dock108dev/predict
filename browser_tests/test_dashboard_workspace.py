@@ -102,6 +102,19 @@ class DashboardUpcoming(PregameFixture):
             await tab.get_by_label("Show", exact=True).select_option("ranked")
             await expect(tab.get_by_role("table", name="Ranked EV").locator("tbody tr")).to_have_count(1)
             await expect(games).to_be_hidden()
+            with self.connect() as db:
+                db.execute(
+                    "UPDATE native_trading_offer SET reference_valid_until=%s WHERE native_market_id='negative'",
+                    (at - timedelta(seconds=1),),
+                )
+            await tab.get_by_label("Show", exact=True).select_option("")
+            await expect(offers).to_have_count(3)
+            await expect(offers.locator('td[data-label="EV"]')).to_have_text(
+                ["EV unavailableUnranked"] * 3,
+            )
+            await expect(tab.locator("#dashboard-status")).to_contain_text(
+                "lack a current sportsbook reference for the exact line. Showing upcoming markets."
+            )
             await browser.close()
 
 
