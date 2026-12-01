@@ -10,7 +10,7 @@ from app.storage import paper_result_queue as queue
 from app.storage.store import encoded, hashed, stamp
 from psycopg.types.json import Jsonb
 from tests.latest_board_fixture import SOCKET
-from tests.test_paper_campaigns import config, fixed_config
+from tests.test_paper_campaigns import config, fixed_config, native_fixed_config
 from tests.test_paper_experiments import frozen_priced, linear
 from tests.test_paper_experiments_sql import ResearchWorkspaceFixture
 
@@ -22,6 +22,147 @@ class CampaignSQL(ResearchWorkspaceFixture):
             db.execute('''TRUNCATE public.ev_experiment_game,public.ev_experiment_record,public.paper_campaign,
                 public.research_workspace_run,public.paper_result_input CASCADE''')
             db.execute('INSERT INTO public.ev_experiment_accounting(singleton) VALUES (true) ON CONFLICT DO NOTHING')
+
+    async def test_capture_health_reads_exact_timely_witnesses_and_saved_passes(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from app.dashboard.request_guard import dashboard_guard
+        from app.dashboard.research_workspace_api import BASE, mount
+        from app.research import experiment, paper_capture_health
+
+        await super().asyncSetUp()
+        target = stamp('2026-11-29T19:50:00Z')
+        deadline = target + timedelta(minutes=1)
+        at = stamp('2026-11-29T20:55:30Z')
+        cutoff = stamp('2026-11-29T21:00:00Z')
+        before_cutoff = stamp('2026-11-29T18:49:00Z')
+        healthy, capacity, late, missing, refused, waiting, unretained, cancelled = names = (
+            'healthy', 'capacity', 'late', 'missing', 'refused', 'waiting', 'unretained', 'cancelled')
+        targets = dict.fromkeys(names, target)
+        targets.update(open=stamp('2026-11-29T20:55:00Z'), before=before_cutoff, retired=cutoff)
+
+        with self.connect() as db:
+            self.advance(db, before_cutoff-timedelta(hours=1))
+            games = [self.game(name, (clock+timedelta(minutes=10)).isoformat(), cancelled=name == cancelled)
+                     for name, clock in targets.items()]
+            experiment.discover(db, games, at=self.at)
+            tasks = {row['source_event_id']: row for row in db.execute('''SELECT g.source_event_id,t.*
+                FROM public.ev_experiment_task t JOIN public.ev_experiment_game g ON g.id=t.game_id
+                WHERE t.checkpoint='late' ''')}
+            policy = campaigns.configuration(native_fixed_config(end_date='2026-11-29'))
+            identity = hashed(policy)
+            db.execute('INSERT INTO public.paper_campaign VALUES (%s,%s,%s,%s)',
+                       (identity, target, Jsonb(policy), len(encoded(policy))))
+            db.execute('INSERT INTO public.paper_campaign_day(campaign_id,game_date) VALUES (%s,%s)',
+                       (identity, '2026-11-29'))
+            db.execute('INSERT INTO public.paper_campaign_retirement VALUES (%s,%s,%s)', (identity, cutoff, target))
+            legacy = campaigns.create(db, config())['id']
+
+            db.execute('''UPDATE public.ev_experiment_task SET state='missed',last_reason='daily object pacing limit'
+                WHERE game_id=%s AND checkpoint='late' ''', (tasks[refused]['game_id'],))
+            checkpoints, shadows = {}, {}
+            captured_at = target+timedelta(seconds=2)
+            for name in (healthy, capacity, late, missing, waiting, unretained):
+                task = tasks[name]
+                game_id, schedule = task['game_id'], task['schedule_id']
+                checkpoint = checkpoints[name] = hashed(['health-checkpoint', name])
+                db.execute('''INSERT INTO public.ev_experiment_record
+                    (id,kind,game_id,checkpoint,recorded_at,payload_bytes,payload)
+                    VALUES (%s,'checkpoint',%s,'late',%s,2,'{}'::jsonb)''', (checkpoint, game_id, captured_at))
+                db.execute('''UPDATE public.ev_experiment_task SET state='captured',result_id=%s
+                    WHERE game_id=%s AND checkpoint='late' ''', (checkpoint, game_id))
+                db.execute('UPDATE public.ev_experiment_game SET late_id=%s WHERE id=%s', (checkpoint, game_id))
+                if name != missing:
+                    commit = deadline+timedelta(seconds=1) if name == late else captured_at
+                    db.execute('''INSERT INTO public.ev_experiment_checkpoint_commit VALUES
+                        (%s,%s,%s,%s,%s,%s,'pull','attempt',%s,%s,%s)''',
+                        (checkpoint, game_id, schedule, target, deadline, captured_at, 'c'*64, target, commit))
+                if name in (healthy, capacity, unretained):
+                    original = hashed(['health-original', name])
+                    db.execute('''INSERT INTO public.ev_experiment_depth
+                        (id,game_id,schedule_id,target_at,kind,cutoff_at,known_at,payload_bytes,payload)
+                        VALUES (%s,%s,%s,%s,'decision',%s,%s,2,'{}'::jsonb)''',
+                        (original, game_id, schedule, target, target, target-timedelta(seconds=1)))
+                    if name != unretained:
+                        shadow = shadows[name] = hashed(['health-shadow', name])
+                        reason = 'experiment_depth_shadow_capacity' if name == capacity else None
+                        db.execute('''INSERT INTO public.ev_experiment_depth_shadow
+                            (id,original_id,checkpoint_id,game_id,schedule_id,target_at,known_at,payload_bytes,reason,payload)
+                            VALUES (%s,%s,%s,%s,%s,%s,%s,2,%s,'{}'::jsonb)''',
+                            (shadow, original, None if reason else checkpoint, game_id, schedule, target,
+                             target-timedelta(seconds=1), reason))
+
+            before_pass = paper_capture_health.read(db, identity, at=at)
+            assert before_pass['counts']['pending_evidence'] == 2
+            assert 'native_shadow_missing' not in before_pass['reason_counts']
+            run_id = hashed(['health-run', identity])
+            saved = [dict(game_id=tasks[name]['game_id'], schedule_id=tasks[name]['schedule_id'],
+                          checkpoint_id=checkpoints.get(name), target_at=target.isoformat())
+                     for name in (healthy, capacity, unretained, refused)]
+            saved[0].update(native_depth_status='official_depth_replayed', native_depth_receipt_id=shadows[healthy],
+                            native_source_gaps={'polymarket_us:spread': 'throttled', 'polymarket_us:total': 'throttled',
+                                                'prophetx': 'affiliate_required'},
+                            native_retention_audit=dict(venues={'novig': dict(observed_candidates=4,
+                                full_size_in_band_candidates=2, exclusions={'stale': 1})}))
+            report = dict(report=dict(games=saved))
+            refreshed = deadline+timedelta(minutes=15)
+            db.execute('''INSERT INTO public.research_workspace_run
+                (id,definition_version,game_date,report_revision,observed_at,recorded_at,summary,payload_bytes,payload)
+                VALUES (%s,%s,'2026-11-29','1',%s,%s,'{}'::jsonb,%s,%s)''',
+                (run_id, workspace.PILOT_VERSION, refreshed, refreshed, len(encoded(report)), Jsonb(report)))
+            db.execute('UPDATE public.paper_campaign_day SET run_id=%s WHERE campaign_id=%s', (run_id, identity))
+
+        def read_fixture(db, campaign, hours):
+            assert db.execute('SHOW transaction_read_only').fetchone()['transaction_read_only'] == 'on'
+            return original_read(db, campaign, hours, at=at)
+
+        app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
+        mount(app, campaigns_only=True)
+        original_read = paper_capture_health.read
+        with patch('app.dashboard.research_workspace_api.connect', self.connect), \
+                patch.object(paper_capture_health, 'read', read_fixture):
+            async with TestClient(TestServer(app)) as client:
+                path = BASE + f'/campaigns/{identity}/capture-health'
+                response = await client.get(path)
+                assert response.status == 200
+                result = await response.json()
+                assert result['hours'] == 24 and result['available'] and not result['empty']
+                assert result['counts'] == dict(tracked=9, healthy=1, issues=5, open=2, cancelled=1,
+                                                pending_evidence=1, saved=1)
+                assert result['reason_counts'] == {'daily object pacing limit': 1,
+                    'experiment_depth_shadow_capacity': 1, 'sportsbook_commit_late': 1,
+                    'sportsbook_commit_missing': 1, 'native_shadow_missing': 1}
+                assert len(result['groups']) == 2
+                assert result['groups'][0]['target_at'] == targets['open'].isoformat()
+                mature = result['groups'][1]
+                assert mature['target_at'] == target.isoformat() and mature['deadline_at'] == deadline.isoformat()
+                examples = {example['reason']: example for example in mature['examples']}
+                assert examples['daily object pacing limit']['detail'] == 'sportsbook_refused'
+                assert examples['daily object pacing limit']['source'] == 'sportsgameodds'
+                assert examples['daily object pacing limit']['run_id'] == run_id
+                assert examples['experiment_depth_shadow_capacity']['saved_state'] == 'published'
+                assert result['venue_evidence']['novig']['observed_candidates'] == 4
+                assert result['venue_evidence']['polymarket_us']['source_gaps'] == {'throttled': 1}
+                assert 'prophetx' not in result['venue_evidence']
+                assert result['venue_evidence'] == mature['venue_evidence']
+                assert not any(result['truncated'].values())
+                week = await client.get(path+'?hours=168')
+                assert week.status == 200 and (await week.json())['hours'] == 168
+                for suffix in ('?hours=12', '?hours=24&hours=168', '?unexpected=1'):
+                    assert (await client.get(path+suffix)).status == 422
+                unsupported = await client.get(BASE + f'/campaigns/{legacy}/capture-health')
+                assert unsupported.status == 200 and not (await unsupported.json())['available']
+
+        with self.connect() as db:
+            retired = original_read(db, identity, at=cutoff+timedelta(minutes=10))
+            assert retired['window']['end_at'] == cutoff.isoformat()
+            assert all(group['target_at'] != cutoff.isoformat() for group in retired['groups'])
+            empty = original_read(db, identity, at=before_cutoff)
+            assert empty['empty'] and not empty['groups'] and empty['counts']['tracked'] == 0
+            with patch.object(paper_capture_health, 'MAX_TASKS', 2), patch.object(paper_capture_health, 'MAX_GROUPS', 1):
+                clipped = original_read(db, identity, at=at)
+            assert clipped['truncated']['groups'] and clipped['truncated']['counts']
 
     async def test_discovery_keeps_canonical_and_new_revisions_and_leaves_archived_rows(self):
         await super().asyncSetUp()

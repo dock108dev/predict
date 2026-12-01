@@ -11,7 +11,7 @@ export const gameScopes={'mens-d1':'Men’s NCAA Division I vs. Division I','all
 const mainSpreadsTotals='main_spreads_totals';
 const depthPolicy='public-book-win25-1';
 const allSportsDepthPolicy='public-book-win25-2';
-const nativeDepthPolicy='official-native-book-win25-1';
+export const nativeDepthPolicy='official-native-book-win25-1';
 const cutoffFormatter=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'short',
   day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
 export const decisionCutoff=value=>cutoffFormatter.format(new Date(value));

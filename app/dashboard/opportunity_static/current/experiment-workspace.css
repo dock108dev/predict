@@ -73,6 +73,24 @@
 .experiment-version-notice { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-block: .75rem; }
 .experiment-version-notice p { margin: 0; }
 .experiment-detail { min-width:0; margin-block:.5rem; }
+.experiment-capture-health {
+  margin-block:.65rem;
+  padding:.5rem .65rem;
+  border-inline-start:3px solid var(--line);
+  border-radius:.25rem;
+  background:var(--p-alternate);
+  font-size:.875rem;
+}
+.experiment-capture-health[data-state="issue"] { border-inline-start-color:var(--research-negative); }
+.experiment-capture-health > header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.3rem .65rem; }
+.experiment-capture-health > header label { display:flex; flex-wrap:wrap; align-items:center; gap:.2rem .45rem; }
+.experiment-capture-health select { min-height:36px; }
+.experiment-capture-health :is(h3,h4,p) { margin:0; }
+.experiment-capture-health .experiment-capture-status { margin-block:.25rem; font-weight:650; }
+.experiment-capture-health > a { display:inline-block; margin-block-start:.2rem; }
+.experiment-capture-health summary { cursor:pointer; }
+.experiment-capture-groups,.experiment-capture-games { margin:.25rem 0; padding-inline-start:1rem; }
+.experiment-capture-groups > li + li,.experiment-capture-games > li + li { margin-block-start:.4rem; }
 .experiment-venue-coverage { min-width:0; margin-block:.7rem; }
 .experiment-venue-coverage h3 { margin:0; }
 .experiment-venue-coverage td:first-child { white-space:nowrap; font-weight:600; }

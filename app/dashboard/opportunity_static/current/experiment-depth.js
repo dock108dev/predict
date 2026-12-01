@@ -1,5 +1,6 @@
-import {count, label, node, pairs, pct, table, time, usd} from './workspace-ui.js';
+import {count, label, link, node, pairs, pct, readJSON, table, time, usd} from './workspace-ui.js';
 import {venue} from './workspace-format.js';
+import {decisionCutoff, validCutoff} from './research-campaigns.js';
 
 const scenarioTitles={
   quoted:'Quoted price',
@@ -114,6 +115,179 @@ function venueDecision(row) {
     decision.append(node('small',`${coverageFamilies[family] || label(family)} · ${coverageReason(reason)}`));
   }
   return decision;
+}
+
+const captureStages={
+  sportsbook_gap:'SportsGameOdds sportsbook references',
+  native_gap:'Official venue books',
+};
+const captureReasons={
+  sportsbook_refused:'Sportsbook capture refused',
+  sportsbook_not_captured:'Sportsbook cutoff missed',
+  sportsbook_checkpoint_missing:'Saved sportsbook checkpoint missing',
+  sportsbook_checkpoint_outside_window:'Sportsbook checkpoint outside its window',
+  sportsbook_commit_missing:'Sportsbook commit proof missing',
+  sportsbook_commit_invalid:'Sportsbook commit proof invalid',
+  sportsbook_commit_late:'Sportsbook checkpoint committed late',
+  sgo_provider_interval_limit:'SportsGameOdds provider limit reached',
+  sgo_account_usage_unreconciled:'SportsGameOdds account usage unreconciled',
+  native_original_missing:'Original venue receipt missing',
+  native_original_invalid:'Original venue receipt missed or did not match cutoff',
+  native_shadow_missing:'Official book receipt missing',
+  native_shadow_invalid:'Official book receipt missed or did not match cutoff',
+  native_shadow_refused:'Official book receipt refused',
+};
+const cutTime=value=>validCutoff(value) ? decisionCutoff(value) : 'Not recorded';
+const captureReason=code=>code.split('; ').map(part=>captureReasons[part] || coverageReason(part)).join(' · ');
+
+function captureCount(value,singular,plural=singular+'s') {
+  return `${count(value)} ${value===1 ? singular : plural}`;
+}
+
+function captureGroup(group,gameHref) {
+  const item=node('li'), games=node('ul',undefined,'experiment-capture-games');
+  item.append(node('h4',`T−10 ${cutTime(group.target_at)} · ${captureCount(group.counts.issues,'gap')}`));
+  if (group.deadline_at && group.deadline_at!==group.target_at) {
+    item.append(node('p','Capture deadline '+cutTime(group.deadline_at),'workspace-caption'));
+  }
+  for (const game of group.examples || []) {
+    const row=node('li');
+    const source=game.source==='sportsgameodds' ? captureStages.sportsbook_gap
+      : game.source ? coverageVenue(game.source) : captureStages[game.state];
+    const stage=game.detail && game.detail!==game.reason ? captureReason(game.detail) : null;
+    const description=[game.league,source,game.reason ? captureReason(game.reason) : 'Reason unrecorded',stage];
+    const destination=gameHref(game);
+    row.append(node('strong',game.title || 'Tracked game'),node('p',description.filter(Boolean).join(' · '),'workspace-caption'));
+    if (destination) row.append(link('Open saved game',destination));
+    games.append(row);
+  }
+  if (games.childElementCount) item.append(games);
+  return item;
+}
+
+export function captureHealth(endpoint,campaign,gameHref) {
+  const section=node('section',undefined,'experiment-capture-health');
+  const heading=node('h3','T−10 capture health');
+  heading.id='experiment-capture-health-title';
+  section.setAttribute('aria-labelledby',heading.id);
+  const header=node('header'), period=node('label'), range=node('select');
+  period.append(node('span','Capture history'),range);
+  range.append(new Option('Last 24 hours','24'),new Option('Last 7 days','168'));
+  header.append(heading,period);
+  const status=node('p',undefined,'experiment-capture-status'), windowClock=node('p',undefined,'workspace-caption');
+  status.setAttribute('role','status');
+  const notice=node('p',undefined,'workspace-caption');
+  const issues=node('details'), groups=node('ol',undefined,'experiment-capture-groups');
+  const reasonTotals=node('ul',undefined,'experiment-capture-games');
+  issues.append(node('summary','Affected games'),groups,reasonTotals);
+  const venues=node('details'), venueRows=node('div');
+  venues.append(node('summary','Venue coverage in this window'),venueRows);
+  const limited=node('p',undefined,'workspace-caption');
+  const evidence=link('Open capture audit JSON',endpoint+'?hours=24');
+  section.append(header,status,windowClock,notice,issues,venues,limited,evidence);
+
+  const saved=new Map();
+  let request, closed=false, hadIssue=false, presentedHours, groupKey, venueKey;
+  function show(value, pending=false) {
+    const usable=value?.available===true, totals=value?.counts;
+    const issue=Boolean(usable && totals?.issues), empty=Boolean(usable && value.empty);
+    const pendingEvidence=totals?.pending_evidence || 0;
+    const open=(totals?.open || 0)-pendingEvidence;
+    section.dataset.state=issue ? 'issue' : usable ? 'known' : 'unknown';
+    const message=empty ? 'No tracked games reached a T−10 check in this window.'
+      : usable ? [
+        issue ? captureCount(totals.issues,'capture gap') : 'No capture gaps recorded',
+        captureCount(totals.tracked,'tracked game'),
+        captureCount(totals.healthy,'healthy check'),
+        totals.saved && captureCount(totals.saved,'published replay'),
+        open>0 && captureCount(open,'open check'),
+        pendingEvidence && `${count(pendingEvidence)} awaiting saved evidence`,
+        totals.cancelled && captureCount(totals.cancelled,'cancelled check'),
+      ].filter(Boolean).join(' · ')
+      : pending ? 'Reading T−10 capture health…' : 'T−10 capture health is unavailable.';
+    if (status.textContent!==message) status.textContent=message;
+    windowClock.hidden=!usable;
+    if (usable) windowClock.textContent=`${cutTime(value.window.start_at)} to ${cutTime(value.window.end_at)} · Checked ${cutTime(value.as_of)}`;
+    issues.hidden=!issue;
+    const rangeChanged=presentedHours!==range.value;
+    if (rangeChanged || (issue && !hadIssue)) issues.open=issue;
+    const affected=issue ? value.groups.filter(group=>group.counts.issues>0) : [];
+    const keys=JSON.stringify(affected);
+    if (keys!==groupKey) {
+      groups.replaceChildren(...affected.map(group=>captureGroup(group,gameHref)));
+      groupKey=keys;
+    }
+    const audits=usable ? (value.venue_evidence || {}) : {};
+    const auditKey=JSON.stringify(audits);
+    venues.hidden=!Object.keys(audits).length;
+    if (auditKey!==venueKey && !venues.hidden) {
+      const venueIds=['novig','kalshi','polymarket_us',...(audits.prophetx ? ['prophetx'] : [])];
+      venueRows.replaceChildren(coverageTable(['Venue','Audited games','Captured candidates','Recorded gaps'],
+        venueIds.map(id=>[coverageVenue(id),coverageCount(audits[id]?.audited_games),
+          coverageCount(audits[id]?.observed_candidates),coverageReasons(audits[id]?.source_gaps)]),
+        'Venue capture coverage by range'));
+      venueKey=auditKey;
+    }
+    const omitted=value?.truncated;
+    limited.hidden=!usable || !omitted || !Object.values(omitted).some(Boolean);
+    const reasons=Object.entries(value?.reason_counts || {});
+    reasonTotals.hidden=!issue || !omitted?.examples || reasons.length===0;
+    if (!reasonTotals.hidden) {
+      reasonTotals.replaceChildren(...reasons.sort((a,b)=>b[1]-a[1]).map(([code,total])=>
+        node('li',`${captureReason(code)} · ${captureCount(total,'gap')}`)));
+    }
+    if (!limited.hidden) limited.textContent=omitted.counts
+      ? 'Coverage was capped. The counts and affected games shown cover the checks retrieved.'
+      : 'The report reached its display limit for cutoffs or affected games.';
+    evidence.href=endpoint+'?hours='+range.value;
+    evidence.hidden=!usable;
+    hadIssue=issue;
+    presentedHours=range.value;
+  }
+
+  async function refresh() {
+    if (closed || !section.isConnected || document.hidden || request) return;
+    const hours=Number(range.value), active=new AbortController();
+    request=active;
+    try {
+      const value=await readJSON(endpoint+'?hours='+hours,{
+        signal:AbortSignal.any([active.signal,AbortSignal.timeout(12000)]),
+      });
+      if (closed || request!==active) return;
+      if (value?.campaign_id!==campaign || value.hours!==hours || value.available!==true ||
+          !value.window || !value.counts || !Array.isArray(value.groups)) throw Error('Capture health unavailable');
+      saved.set(hours,value);
+      notice.hidden=true;
+      show(value);
+    } catch {
+      if (closed || request!==active) return;
+      const previous=saved.get(hours);
+      show(previous);
+      notice.hidden=!previous;
+      if (previous) notice.textContent='Refresh unavailable. Showing the last successful audit for this window.';
+    } finally {
+      if (request===active) request=null;
+    }
+  }
+
+  range.onchange=()=>{
+    request?.abort();
+    request=null;
+    notice.hidden=true;
+    show(saved.get(Number(range.value)),true);
+    void refresh();
+  };
+  show(undefined,true);
+  notice.hidden=true;
+  const interval=window.setInterval(refresh,30000);
+  document.addEventListener('visibilitychange',refresh);
+  return {section,refresh,close:()=>{
+    closed=true;
+    request?.abort();
+    window.clearInterval(interval);
+    document.removeEventListener('visibilitychange',refresh);
+    section.remove();
+  }};
 }
 
 function disposition(depth) {

@@ -1,10 +1,10 @@
 import {byId,card,count,link,node,pairs,pct,readJSON,table,time,usd} from './workspace-ui.js';
-import {band,campaignDays,campaignForm,configuredModes,configuredPortfolio,decisionCutoff,mainFirstRule,ruleSummary,sizingTitle,validCutoff} from './research-campaigns.js';
+import {band,campaignDays,campaignForm,configuredModes,configuredPortfolio,decisionCutoff,mainFirstRule,nativeDepthPolicy,ruleSummary,sizingTitle,validCutoff} from './research-campaigns.js';
 import {coverageURL} from './mens-d1-coverage.js';
 import {campaignTradeLedger,campaignTradeEvidence,oddsBreakdown,renderResults} from './research-results.js';
 import {qualityComparison} from './research-quality.js';
 import {renderRun,renderSavedEvidence} from './research-run.js';
-import {depthCandidates,depthComparison,depthDecisions,depthTrade,gameVenueCoverage,venueCoverage} from './experiment-depth.js';
+import {captureHealth,depthCandidates,depthComparison,depthDecisions,depthTrade,gameVenueCoverage,venueCoverage} from './experiment-depth.js';
 
 const endpoint='/api/research/workspace';
 // The saved Win $10 campaign has a fixed-profit results page. Other campaigns use their own rules.
@@ -20,6 +20,7 @@ const tradePreferences=[...ledgerPreferences.filter(key=>key.startsWith('trade_'
 const dayViews=['daily','weekly','by-day'];
 let requestVersion=0;
 let syncTradeBookmark=null;
+let captureHealthPanel=null;
 
 const present=values=>Object.fromEntries(Object.entries(values).filter(([,value])=>value!=null));
 const url=(overrides={})=>{
@@ -376,6 +377,30 @@ function showResults(config, visible, context) {
   return panel;
 }
 
+function closeCaptureHealth() {
+  captureHealthPanel?.close();
+  captureHealthPanel=null;
+}
+
+function placeCaptureHealth(body, context) {
+  const {campaign,config}=context;
+  if (!context.visible || context.retired || config.depth_policy!==nativeDepthPolicy || !config.prospective_start_at) {
+    closeCaptureHealth();
+    return;
+  }
+  const fresh=captureHealthPanel?.campaign!==campaign;
+  if (fresh) {
+    closeCaptureHealth();
+    const gameHref=game=>game.saved_state==='published' && hash.test(game.run_id || '') && hash.test(game.game_id || '')
+      && /^\d{4}-\d\d-\d\d$/.test(game.game_date || '')
+      ? url({campaign,date:game.game_date,run:game.run_id,view:'daily',ledger_view:'games',game:game.game_id,
+        variant:context.variant,mode:context.mode,snapshot:'1'}) : null;
+    captureHealthPanel={campaign,...captureHealth(campaignAPI(campaign)+'/capture-health',campaign,gameHref)};
+  }
+  if (body.previousElementSibling!==captureHealthPanel.section) body.before(captureHealthPanel.section);
+  if (fresh) void captureHealthPanel.refresh();
+}
+
 function retirementForm(campaign) {
   const section=node('details');
   const form=node('form',undefined,'workspace-form');
@@ -696,6 +721,8 @@ async function render({keepComparison=false,focus=null}={}) {
   syncTradeBookmark=null;
   let query=new URLSearchParams(location.search);
   const isCreate=['create','schedule'].includes(query.get('view'));
+  if (isCreate || query.get('view')==='revise' ||
+      (query.has('campaign') && captureHealthPanel?.campaign!==query.get('campaign'))) closeCaptureHealth();
   if (source.open) source.close();
   if (isCreate) {
     root.replaceChildren();
@@ -737,12 +764,14 @@ async function render({keepComparison=false,focus=null}={}) {
       selected=null;
     }
     if (selected && !selected.definition.campaign_id) {
+      closeCaptureHealth();
       setStatus();
       await showArchive(selected,query,version);
       return;
     }
     const id=query.get('campaign') || selected?.definition.campaign_id || activeCampaigns[0]?.id;
     if (!id) {
+      closeCaptureHealth();
       root.replaceChildren(node('p',retiredCampaigns.length ? 'No active experiments.' :
         'No saved experiments are available. Create an experiment to replay retained paper data.'));
       if (retiredCampaigns.length) root.append(retiredExperiments(retiredCampaigns));
@@ -790,6 +819,7 @@ async function render({keepComparison=false,focus=null}={}) {
       if (restoreFocus && focus.id) byId(focus.id)?.focus({preventScroll:true});
       body=heading.querySelector('#experiment-comparison-body');
     }
+    placeCaptureHealth(body,context);
     if (allTrades) {
       const params=new URLSearchParams({variant,mode});
       const ledger=await readJSON(campaignAPI(id)+'/trades?'+params);

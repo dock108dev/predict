@@ -23,6 +23,98 @@ from browser_tests.test_pregame_current import ASSETS
 from tests.test_paper_campaigns import config, fixed_config, native_fixed_config, ticket
 
 
+def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_failure():
+    endpoint = "/api/research/workspace/campaigns"
+    campaign_id, run_id, game_id = "a" * 64, "b" * 64, "d" * 64
+    start, cutoff, end = "2026-11-29T21:00:00Z", "2026-11-30T20:50:00Z", "2026-11-30T21:00:00Z"
+    deadline = "2026-11-30T20:51:00Z"
+    saved = dict(configuration(native_fixed_config()), id=campaign_id)
+    counts = dict(tracked=4, healthy=1, issues=1, open=1, cancelled=1, pending_evidence=1)
+    sportsbook_gap = dict(game_id=game_id, title="Chicago Bulls at Miami Heat",
+        source="sportsgameodds", state="sportsbook_gap", reason="sgo_provider_interval_limit",
+        detail="sportsbook_refused", saved_state="published", run_id=run_id, game_date="2026-11-30")
+    native_gap = dict(game_id="e" * 64, title="Vegas Golden Knights at Seattle Kraken",
+        state="native_gap", reason="official_depth_receipt_unavailable", saved_state="unavailable")
+    health = dict(available=True, campaign_id=campaign_id, hours=24, as_of=end,
+        window=dict(start_at=start, end_at=end), counts=counts, empty=False,
+        venue_evidence=dict(novig=dict(audited_games=1, observed_candidates=9),
+            kalshi=dict(audited_games=1, observed_candidates=3, source_gaps=dict(stale=1))),
+        groups=[dict(target_at=cutoff, deadline_at=deadline, counts=counts, examples=[sportsbook_gap])],
+        truncated=dict(groups=False, examples=False, counts=False))
+    older = dict(target_at="2026-11-29T20:50:00Z", counts=dict(issues=1), examples=[native_gap])
+    week = dict(health, hours=168, window=dict(start_at="2026-11-23T21:00:00Z", end_at=end),
+        counts=dict(counts, issues=2, tracked=5), groups=[*health["groups"], older],
+        truncated=dict(groups=False, examples=True, counts=False))
+    empty = dict(week, empty=True, counts=dict(tracked=0, healthy=0, issues=0, open=0, cancelled=0),
+                 groups=[], venue_evidence={}, truncated={})
+    responses = {24: iter([(200, health), (503, {})]), 168: iter([(200, week), (503, {}), (200, empty)])}
+    reads = []
+
+    def serve(route):
+        address = urlsplit(route.request.url)
+        path = address.path
+        if path == "/experiments":
+            route.fulfill(path=ASSETS / "experiment-workspace.html")
+        elif path.startswith("/view/current/"):
+            route.fulfill(path=ASSETS / Path(path).name)
+        elif path == "/api/workspace/collection":
+            route.fulfill(json={})
+        elif path == endpoint:
+            route.fulfill(json=dict(campaigns=[saved]))
+        elif path == f"{endpoint}/{campaign_id}/capture-health":
+            hours = int(parse_qs(address.query)["hours"][0])
+            reads.append(hours)
+            status, report = next(responses[hours])
+            route.fulfill(status=status, json=report)
+        elif path.endswith("/trades"):
+            route.fulfill(json=dict(trades=[]))
+        elif path == f"{endpoint}/{campaign_id}":
+            route.fulfill(json=dict(days=[], mode="fixed_profit"))
+        else:
+            route.fulfill(status=404)
+
+    with research_http_fixture(serve) as base, sync_playwright() as runtime:
+        browser = runtime.chromium.launch(executable_path=os.getenv("PREDICT_CI_CHROMIUM"))
+        page = browser.new_page(viewport={"width": 390, "height": 850})
+        page.clock.install()
+        page.goto(f"{base}/experiments?campaign={campaign_id}&view=trades")
+        panel = page.get_by_role("region", name="T−10 capture health")
+        expect(panel.get_by_role("status")).to_contain_text("1 capture gap")
+        expect(panel.get_by_role("status")).to_contain_text("1 awaiting saved evidence")
+        expect(panel).to_contain_text("Chicago Bulls at Miami Heat")
+        expect(panel).to_contain_text("SportsGameOdds sportsbook references")
+        expect(panel).to_contain_text("SportsGameOdds provider limit reached")
+        expect(panel).to_contain_text("Capture deadline Nov 30, 2026, 3:51:00 PM EST")
+        expect(panel.get_by_role("link", name="Open saved game")).to_have_attribute(
+            "href", re.compile(f"run={run_id}.*game={game_id}"))
+        expect(panel.get_by_role("link", name="Open capture audit JSON")).to_have_attribute(
+            "href", re.compile(r"capture-health\?hours=24$"))
+        panel.get_by_text("Venue coverage in this window", exact=True).click()
+        venue_rows = panel.get_by_role("region", name="Venue capture coverage by range")
+        expect(venue_rows.get_by_role("row").filter(has_text="Kalshi")).to_contain_text("Stale · 1 game")
+        expect(venue_rows.get_by_role("row").filter(has_text="Novig")).to_contain_text("9")
+
+        panel.get_by_label("Capture history").select_option("168")
+        expect(panel.get_by_role("status")).to_contain_text("2 capture gaps")
+        expect(panel).to_contain_text("Vegas Golden Knights at Seattle Kraken")
+        expect(panel).to_contain_text("Official book receipt unavailable")
+        expect(panel).to_contain_text("report reached its display limit")
+        expect(panel.get_by_role("link", name="Open capture audit JSON")).to_have_attribute(
+            "href", re.compile(r"capture-health\?hours=168$"))
+
+        page.clock.fast_forward(30_100)
+        expect(panel).to_contain_text("Showing the last successful audit")
+        expect(panel.get_by_role("status")).to_contain_text("2 capture gaps")
+        page.clock.fast_forward(30_100)
+        expect(panel.get_by_role("status")).to_contain_text("No tracked games reached a T−10 check")
+        expect(panel.get_by_text("Showing the last successful audit", exact=False)).to_be_hidden()
+
+        page.get_by_role("link", name="Results by day", exact=True).click()
+        expect(panel.get_by_role("status")).to_have_text("T−10 capture health is unavailable.")
+        assert reads == [24, 168, 168, 168, 24]
+        browser.close()
+
+
 def test_official_campaign_shows_same_game_venue_coverage_before_results():
     endpoint = "/api/research/workspace"
     campaign_id, run_id = "a" * 64, "b" * 64

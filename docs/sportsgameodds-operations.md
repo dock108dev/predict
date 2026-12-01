@@ -41,6 +41,23 @@ ahead of discovery when due. The Dashboard and Experiments show the latest
 sportsbook receipt and any account constraint separately from native venue
 availability. A retry clock is shown when the applicable guard supplies one.
 
+## Paper experiment capture health
+
+Open **Capture health** on the active paper experiment to check the last 24
+hours or seven days. The panel refreshes while the experiment is open. The
+collector already records each scheduled T−10 attempt and its outcome, so a
+missed check remains visible after collection recovers or restarts. The JSON
+link exposes the same dated evidence for auditing. The venue table summarizes
+audited games, captured candidates and reported coverage gaps from saved
+replays in the selected range.
+
+Each window is checked against the saved game schedule, the sportsbook commit
+deadline and the original venue receipt for that schedule. A missed sportsbook
+pull and a venue receipt that could not be retained appear as separate issues.
+An open checkpoint or a receipt still publishing shows pending evidence. The
+counts describe checkpoints known to the scheduler. A range without recorded
+checkpoints provides no evidence about undiscovered games.
+
 ## Discovery and refresh
 
 League discovery keeps the same scope and start cutoff across its cursor walk.

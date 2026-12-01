@@ -11,7 +11,7 @@ from app.collection.odds_http import BudgetStop
 from app.diagnostics import failure
 from app.owned_work import joined_thread
 from app.research import mens_d1, workspace
-from app.research import paper_campaigns
+from app.research import paper_campaigns, paper_capture_health
 from app.storage.store import connect, encoded
 from . import paper_results_view
 from .local_security import HEADERS, PublicRequestError, read_json
@@ -110,6 +110,14 @@ def mount(app, *, campaigns_only=False):
         export = query.get('export') == '1'
         value = await work(paper_campaigns.trades, identity, query.get('variant'), mode=query.get('mode'), export=export)
         return _response(value, filename=f'predict-experiment-trades-{identity[:12]}.json' if export else None)
+
+    async def campaign_capture_health(request):
+        query = request.query
+        hours = query.get('hours', '24')
+        if set(query) - {'hours'} or len(query) != len(set(query)) or hours not in ('24', '168'):
+            raise PublicRequestError('Choose a 24-hour or 7-day capture window.')
+        value = await work(paper_capture_health.read, _identity(request.match_info['campaign_id']), int(hours))
+        return _response(value)
 
     async def run(request):
         query = dict(request.query)
@@ -278,6 +286,7 @@ def mount(app, *, campaigns_only=False):
     app.router.add_post(BASE + '/campaigns/{campaign_id}/retire', retire_campaign)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/days/{game_date}', campaign_day)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/trades', campaign_trades)
+    app.router.add_get(BASE + '/campaigns/{campaign_id}/capture-health', campaign_capture_health)
     app.router.add_get(BASE + "/result-evidence/{result_id}", result_evidence)
     app.router.add_get(BASE + "/runs/{run_id}", run)
     app.router.add_get(BASE + "/runs/{run_id}/official-shadow/{game_id}", official_shadow)
