@@ -156,6 +156,16 @@
   font-size: .875rem;
 }
 .workspace-reference-collection[data-state="blocked"] { border-inline-start-color: var(--research-negative); }
+@media (max-width: 500px) {
+  .workbench-page .masthead:has(.workspace-collection) { position: relative; }
+  .workbench-page .masthead:has(.workspace-collection) nav { order: 0; }
+  .workbench-page .masthead .workspace-collection { position: static; }
+  .workbench-page .masthead .workspace-collection > div {
+    inset-block-start: 100%;
+    inset-inline-end: var(--workbench-gutter);
+    width: min(19rem, calc(100% - 2 * var(--workbench-gutter)));
+  }
+}
 @media (max-width: 460px) {
   .workbench-page .masthead:has(.workspace-collection) nav { font-size: .875rem; }
   .workspace-collection summary { max-width: 7rem; line-height: 1.2; }

@@ -7,6 +7,7 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 from playwright.sync_api import expect, sync_playwright
 
 from app.research.paper import money
@@ -28,7 +29,10 @@ def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_fa
     campaign_id, run_id, game_id = "a" * 64, "b" * 64, "d" * 64
     start, cutoff, end = "2026-11-29T21:00:00Z", "2026-11-30T20:50:00Z", "2026-11-30T21:00:00Z"
     deadline = "2026-11-30T20:51:00Z"
-    saved = dict(configuration(native_fixed_config()), id=campaign_id)
+    saved = dict(
+        configuration(native_fixed_config(retained_replay_start_at="2026-11-29T11:50:00-05:00")),
+        id=campaign_id,
+    )
     counts = dict(tracked=4, healthy=1, issues=1, open=1, cancelled=1, pending_evidence=1)
     sportsbook_gap = dict(game_id=game_id, title="Chicago Bulls at Miami Heat",
         source="sportsgameodds", state="sportsbook_gap", reason="sgo_provider_interval_limit",
@@ -78,6 +82,12 @@ def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_fa
         page = browser.new_page(viewport={"width": 390, "height": 850})
         page.clock.install()
         page.goto(f"{base}/experiments?campaign={campaign_id}&view=trades")
+        rules = page.locator(".experiment-active-rules")
+        expect(rules).to_contain_text("First retained T−10 decision")
+        expect(rules).to_contain_text("Scheduled capture starts")
+        assert rules.locator("p").evaluate_all("""paragraphs => paragraphs.every(paragraph =>
+            paragraph.getBoundingClientRect().width >= paragraph.parentElement.clientWidth - 1
+        )""")
         panel = page.get_by_role("region", name="T−10 capture health")
         expect(panel.get_by_role("status")).to_contain_text("1 capture gap")
         expect(panel.get_by_role("status")).to_contain_text("1 awaiting saved evidence")
@@ -115,7 +125,15 @@ def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_fa
         browser.close()
 
 
-def test_official_campaign_shows_same_game_venue_coverage_before_results():
+@pytest.mark.parametrize(
+    ("engine", "device", "width"),
+    [
+        pytest.param("chromium", None, 390, id="chromium-phone"),
+        pytest.param("webkit", "iPhone 15", 393, id="webkit-iphone-15"),
+        pytest.param("webkit", "iPhone 13 Mini", 320, id="webkit-narrow"),
+    ],
+)
+def test_official_campaign_shows_same_game_venue_coverage_before_results(engine, device, width):
     endpoint = "/api/research/workspace"
     campaign_id, run_id = "a" * 64, "b" * 64
     day, title = "2026-11-29", "Test Away at Test Home"
@@ -163,13 +181,40 @@ def test_official_campaign_shows_same_game_venue_coverage_before_results():
         else:
             route.fulfill(status=404)
 
+    def expect_coverage_fits(section):
+        assert section.evaluate("""section => {
+          const right = section.getBoundingClientRect().right;
+          const text = document.createTreeWalker(section.querySelector('tbody'), NodeFilter.SHOW_TEXT);
+          const range = document.createRange();
+          while (text.nextNode()) {
+            range.selectNodeContents(text.currentNode);
+            if ([...range.getClientRects()].some(rect => rect.right > right + 1)) return false;
+          }
+          return section.scrollWidth <= section.clientWidth + 1 && right <= innerWidth;
+        }""")
+
     with research_http_fixture(serve) as base, sync_playwright() as runtime:
-        browser = runtime.chromium.launch(executable_path=os.getenv("PREDICT_CI_CHROMIUM"))
-        page = browser.new_page(viewport={"width": 390, "height": 850})
+        browser_type = getattr(runtime, engine)
+        if engine == "webkit" and not Path(browser_type.executable_path).exists():
+            pytest.skip("WebKit is unavailable in the Chromium-only browser lane")
+        executable_path = os.getenv("PREDICT_CI_CHROMIUM") if engine == "chromium" else None
+        browser = browser_type.launch(executable_path=executable_path)
+        page = browser.new_page(**{
+            **(runtime.devices[device] if device else {"is_mobile": True, "has_touch": True}),
+            "viewport": {"width": width, "height": 850},
+            "color_scheme": "dark",
+        })
         page.goto(f"{base}/experiments?campaign={campaign_id}&view=trades")
         aggregate = page.get_by_role("region", name="Venue coverage summary")
         expect(aggregate.get_by_role("row", name=re.compile("Novig")).get_by_role("cell").nth(4)).to_have_text("1")
         expect(aggregate.get_by_role("row", name=re.compile("Polymarket US"))).to_contain_text("Throttled · 3 sides")
+        expect_coverage_fits(aggregate)
+        exclusions = aggregate.get_by_role("row", name=re.compile("ProphetX")).locator("details")
+        exclusions.locator("summary").click()
+        expect(exclusions.get_by_role("listitem")).to_have_text(
+            "Production affiliate key and tournament IDs required · 1 game"
+        )
+        expect_coverage_fits(aggregate)
         page.goto(f"{base}/experiments?campaign={campaign_id}&view=daily&ledger_view=games&date={day}")
         page.get_by_text("Compare venues for a game").click()
         page.get_by_role("link", name=title, exact=True).click()
@@ -179,6 +224,7 @@ def test_official_campaign_shows_same_game_venue_coverage_before_results():
         expect(details.get_by_role("row", name=re.compile("Polymarket US"))).to_contain_text("No usable full-size offer")
         expect(details.get_by_role("row", name=re.compile("Polymarket US"))).to_contain_text("Spread · Throttled")
         expect(details.get_by_role("row", name=re.compile("ProphetX"))).to_contain_text("Production affiliate key and tournament IDs required")
+        expect_coverage_fits(details)
         browser.close()
 
 

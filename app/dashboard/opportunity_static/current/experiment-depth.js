@@ -68,9 +68,14 @@ function coverageReasons(gaps={}, exclusions={}) {
 
 function coverageTable(headers,rows,title) {
   const result=table(headers,rows);
+  result.classList.add('experiment-venue-coverage-table');
   result.tabIndex=0;
   result.setAttribute('role','region');
   result.setAttribute('aria-label',title);
+  const roles={table:'table',thead:'rowgroup',tbody:'rowgroup',tr:'row',th:'columnheader',td:'cell'};
+  for (const element of result.querySelectorAll('table, thead, tbody, tr, th, td')) {
+    element.setAttribute('role',roles[element.localName]);
+  }
   return result;
 }
 

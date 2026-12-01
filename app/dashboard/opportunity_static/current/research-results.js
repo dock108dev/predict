@@ -557,8 +557,14 @@ function ledgerTable(ledger, gameFor, leagueFor, navigation, showInspector, camp
     const family = familyFilters.find(([id]) => id === ticket.family)?.[1];
     const market = ticket.period === 'full_game' && family ? family : marketContext(ticket);
     const date = campaign ? ledgerDate.format(new Date(ticket.game_date+'T12:00:00Z')) : null;
-    const context = [date, leagueFor(ticket), market, gameFor(ticket)?.title].filter(Boolean).join(' · ');
-    selectionCell.append(pick, node('small', context, 'result-ledger-game'), compactTradeTerms(ticket));
+    const metadata = [date, leagueFor(ticket), market].filter(Boolean).join(' · ');
+    const context = node('small', metadata, 'result-ledger-game');
+    const matchup = gameFor(ticket)?.title;
+    if (matchup) {
+      if (metadata) context.append(node('span', ' · ', 'result-ledger-game-separator'));
+      context.append(node('span', matchup, 'result-ledger-matchup'));
+    }
+    selectionCell.append(pick, context, compactTradeTerms(ticket));
     const grade = gradeLabel(ticket), tone = grade === 'Win' ? 'result-positive' : grade === 'Loss' ? 'result-negative' : '';
     return [selectionCell, venue(ticket.venue), ticket.posted_odds, pct(ticket.ev), money(ticket.stake_usd),
       node('span', grade, tone), moneyCell(ticket.pnl_usd)];

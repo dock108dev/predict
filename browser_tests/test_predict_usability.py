@@ -81,6 +81,16 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         page.locator(".workspace-collection summary").click()
         expect(banner).to_contain_text("Sportsbook references stale (SportsGameOdds)")
         expect(banner).to_contain_text("The latest scheduled pull could not reserve space for sportsbook receipts.")
+        for width in (320, 393):
+            page.set_viewport_size({"width": width, "height": 850})
+            nav_bounds = page.get_by_role("navigation", name="Main").bounding_box()
+            collection_bounds = collection.bounding_box()
+            popover_bounds = page.locator(".workspace-collection > div").bounding_box()
+            assert nav_bounds["y"] <= collection_bounds["y"]
+            assert nav_bounds["x"] < collection_bounds["x"]
+            assert 0 <= popover_bounds["x"]
+            assert popover_bounds["x"] + popover_bounds["width"] <= width
+            assert page.evaluate("document.documentElement.scrollWidth") == width
         browser.close()
 
 

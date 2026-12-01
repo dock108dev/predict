@@ -514,6 +514,9 @@ def test_experiment_trade_filters_compose_and_more_rows_survive_reload():
     "engine,device,viewport",
     [
         pytest.param(
+            "chromium", None, {"width": 320, "height": 820}, id="chromium-small-phone"
+        ),
+        pytest.param(
             "chromium", None, {"width": 390, "height": 820}, id="chromium-phone"
         ),
         pytest.param(
@@ -740,15 +743,15 @@ def test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence(
             ".result-ledger-table tbody tr:not(.result-campaign-inspection)"
         )
         expect(rows).to_have_count(50)
-        first_trade = rows.first.bounding_box()
+        first_selection = rows.first.locator(".result-ledger-selection").bounding_box()
         campaign_result = pnl.bounding_box()
         assert (
             0 <= campaign_result["y"]
-            and campaign_result["y"] + campaign_result["height"] <= first_trade["y"]
+            and campaign_result["y"] + campaign_result["height"] <= first_selection["y"]
         )
         assert (
-            first_trade["y"] >= 0
-            and first_trade["y"] + first_trade["height"] <= viewport["height"]
+            0 <= first_selection["y"]
+            and first_selection["y"] + first_selection["height"] <= viewport["height"]
         )
         if viewport["width"] < 500:
             expect(
@@ -757,19 +760,35 @@ def test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence(
             terms = rows.first.locator(".result-ledger-mobile-terms")
             expect(terms).to_be_visible()
             expect(terms).to_contain_text("$5.00")
-            expect(rows.first).to_contain_text(
-                "University of North Carolina Greensboro"
+            matchup = rows.first.locator(".result-ledger-matchup")
+            expect(matchup).to_have_text(
+                "University of North Carolina Greensboro at Louisiana State University at Alexandria"
             )
-            selection = rows.first.locator(".result-ledger-selection").bounding_box()
+            assert matchup.evaluate("""element => {
+                const range = document.createRange();
+                range.selectNodeContents(element);
+                const bounds = element.getBoundingClientRect();
+                const lines = [...range.getClientRects()];
+                return lines.length > 1 && lines.every(line =>
+                    line.left >= bounds.left - 1 && line.right <= bounds.right + 1);
+            }""")
             for label in ("Grade", "Modeled P/L"):
                 cell = rows.first.locator(f'td[data-label="{label}"]')
                 expect(cell).to_be_visible()
                 value = cell.bounding_box()
                 assert (
-                    selection["x"] < value["x"]
+                    first_selection["x"] + first_selection["width"] <= value["x"]
                     and value["x"] + value["width"] <= viewport["width"]
                 )
+            win = rows.filter(has=page.get_by_text("Win", exact=True)).first
+            expect(win.locator('td[data-label="Modeled P/L"]')).to_have_text("$10.00")
+            assert win.evaluate("""row => {
+                const [grade, pnl] = [...row.cells].slice(-2);
+                return [grade, pnl].every(cell => cell.scrollWidth <= cell.clientWidth);
+            }""")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        else:
+            expect(rows.first.locator(".result-ledger-game-separator")).to_be_visible()
         expect(page.get_by_label("Screening EV", exact=True)).to_be_hidden()
         expect(page.locator(".experiment-active-rules")).to_contain_text(
             "One trade per game, main lines first"
