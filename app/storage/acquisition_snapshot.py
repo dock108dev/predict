@@ -24,12 +24,15 @@ FAMILIES = ('moneyline', 'spread', 'total')
 ORDINARY_PAGE_BYTES = 16 * MAX_EVENTS * (6 * MAX_IDENTITY_CHARS + 4) + 4096
 ORDINARY_LEASE_METADATA_BYTES = 128
 ORDINARY_PAGE_LEASE = timedelta(minutes=2)
+# Working discovery and exact-reference reads retain only manifests and
+# membership here. Leave a bounded reserve for them if saved research fills up.
+ORDINARY_INTAKE_RESERVE_BYTES = 64 * 1024 * 1024
 
 
-def _admit(db, size):
+def _admit(db, size, *, ordinary=False):
     from app.research.experiment import _admit as admit, _lock
     _lock(db)
-    admit(db, size)
+    admit(db, size, ordinary=ordinary)
 
 
 def requested_families(params):
@@ -57,11 +60,13 @@ def coverage(params, family=None):
         omissions='not_returned; no_source_withdrawal_inferred')
 
 
-def start(db, params, *, at, pull_id=None, event=None, started_order=None, late_task=None):
+def start(db, params, *, at, pull_id=None, event=None, started_order=None, late_task=None, ordinary=False):
     """Must commit before dispatch. Ordering is allocated at start, never finish."""
     pull_id = pull_id or str(uuid4())
     scope = {k:v for k,v in params.items() if k != 'cursor'}
     details = dict(event=event) if event else {}
+    if ordinary:
+        details['ordinary_intake'] = True
     scopes = [(event_id, family, coverage(params, family))
               for event_id in sorted(set(params.get('eventIDs', '').split(',')) - {''})
               for family in requested_families(params)]
@@ -74,7 +79,7 @@ def start(db, params, *, at, pull_id=None, event=None, started_order=None, late_
             _storage_runway(db, size)
             prior_scope_bytes = _scope_bytes(db)
         else:
-            _admit(db, size)
+            _admit(db, size, ordinary=ordinary)
         if started_order is None:
             pull = db.execute('''INSERT INTO public.market_pull(pull_id,requested_at,request_scope,state,details)
                 VALUES(%s,%s,%s,'in_progress',%s) RETURNING allocation_bytes''',
@@ -123,13 +128,14 @@ def begin(db, params, *, at):
             if row:
                 pull_id = row['pull_id']
         # A traversal without its authentic manifest remains uncertain.
-        pull_id = pull_id or start(db, params, at=at)
+        pull_id = pull_id or start(db, params, at=at, ordinary=True)
         if db.execute('''SELECT 1 FROM public.market_pull WHERE pull_id=%s
             AND (details->>'ordinary_page_lease_until')::timestamptz > clock_timestamp()''', (pull_id,)).fetchone():
             raise ValueError('ordinary_page_storage_already_reserved')
-        _admit(db, ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES)
+        _admit(db, ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES, ordinary=True)
         db.execute('''UPDATE public.market_pull
-            SET details=details||jsonb_build_object('ordinary_page_lease_until',clock_timestamp()+%s)
+            SET details=details||jsonb_build_object('ordinary_intake',true,
+                'ordinary_page_lease_until',clock_timestamp()+%s)
             WHERE pull_id=%s''', (ORDINARY_PAGE_LEASE, pull_id))
     return pull_id
 
@@ -158,14 +164,14 @@ def _membership(page):
     return result
 
 
-def accept(db, page, *, final_details=None):
+def accept(db, page, *, final_details=None, ordinary=False):
     """Store the child ledger attempt and exact accepted response membership."""
     if not page.pull_id or not page.attempt_id or not page.received_at:
         raise ValueError('acquisition_membership_unverified')
     membership = _membership(page)
     with db.transaction():
         details_bytes = len(encoded(final_details)) * 2 + 256 if final_details else 0
-        _admit(db, 2 * len(encoded(membership)) + 256 + details_bytes)
+        _admit(db, 2 * len(encoded(membership)) + 256 + details_bytes, ordinary=ordinary)
         previous = db.execute('''SELECT receipt_sha256,received_at,membership FROM public.market_pull_receipt
             WHERE pull_id=%s AND attempt_id=%s''',(page.pull_id,page.attempt_id)).fetchone()
         if previous:
@@ -189,7 +195,7 @@ def accept_ordinary_page(db, page, retrieval):
         db.execute('''UPDATE public.market_pull SET details=details-'ordinary_page_lease_until'
             WHERE pull_id=%s AND details ? 'ordinary_page_lease_until' ''', (page.pull_id,))
         details = dict(reason='working_surface_only', event_retrieval=retrieval) if retrieval is not None else None
-        accept(db, page, final_details=details)
+        accept(db, page, final_details=details, ordinary=True)
         if details is not None:
             finish(db, page.pull_id, 'partial', details=details)
 

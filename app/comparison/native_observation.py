@@ -76,7 +76,25 @@ def clock(receipt):
     return min(clocks) if clocks else None
 
 
-def adopt(previous, incoming):
+def _new_http_confirmation(previous, incoming):
+    if (
+        incoming.get("reason")
+        or incoming.get("source_at")
+        or not any(proof.get("status") == 200 for proof in incoming.get("receipts", ()))
+    ):
+        return False
+    before, after = clock(previous), clock(incoming)
+    return (
+        after is not None
+        # HTTP Date and Age use whole seconds. Local receipt fractions must
+        # never make the same cache origin look newer.
+        and (before is None or int(after) > int(before))
+        and stamp(incoming["received_at"]) > stamp(previous["received_at"])
+        and stamp(incoming["valid_until"]) > stamp(previous["valid_until"])
+    )
+
+
+def adopt(previous, incoming, *, confirm_http=False):
     """Return an admitted image or preserve the prior image with its original expiry.
 
     The publisher calls this under its transaction lock. Consequently the same
@@ -93,7 +111,9 @@ def adopt(previous, incoming):
     if previous.get("reason") and previous["reason"] not in WITHDRAWALS:
         return incoming
     if revision(previous) == revision(incoming):
-        return previous
+        # A later official HTTP cache origin can independently confirm an
+        # unchanged book and sequence. A local rereceipt cannot.
+        return incoming if confirm_http and _new_http_confirmation(previous, incoming) else previous
     before, after = clock(previous), clock(incoming)
     old_sequence, new_sequence = previous.get("sequence"), incoming.get("sequence")
     if (

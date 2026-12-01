@@ -132,6 +132,13 @@ def status(provider):
             if (aggregate == 'sportsgameodds' and reference and reference['state'] in ('ready', 'checking')
                     and not _fresh_pregame_reference(db, at)):
                 reference.update(state='stale', reason_code='sgo_pregame_reference_quotes_stale')
+                monitor = schedule.get('runs', {}).get('monitor', {})
+                completed = _iso(monitor.get('completed_at'))
+                receipt = reference['last_valid_receipt_at']
+                if (monitor.get('state') == 'partial'
+                        and monitor.get('reason') in ('research_retention_capacity', 'research_sql_runway')
+                        and completed and (not receipt or stamp(completed) >= stamp(receipt))):
+                    reference.update(reason_code=monitor['reason'], observed_at=completed)
         retry_at = source.get('metrics', {}).get('next_refresh_at')
         if problem and retry_at:
             next_pull_at = max(next_pull_at, stamp(retry_at))

@@ -46,6 +46,8 @@ const referenceReasons = {
   sgo_account_request_limit:'The account request limit blocks collection.',
   sgo_account_reservation_pending:'A provider request is awaiting charge reconciliation.',
   sgo_pregame_reference_quotes_stale:'No recent, usable pregame sportsbook quote is saved.',
+  research_retention_capacity:'The latest scheduled pull could not reserve space for sportsbook receipts.',
+  research_sql_runway:'The latest scheduled pull found too little database space for sportsbook receipts.',
   sgo_usage_unreconciled:'Provider usage and the local ledger could not be reconciled.',
   sgo_charge_unresolved:'A provider charge is awaiting reconciliation.',
   sgo_daily_pacing:'Local rolling daily object budget reached.',

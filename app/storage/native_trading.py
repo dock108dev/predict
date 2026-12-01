@@ -16,7 +16,7 @@ from app.comparison.native_observation import IDENTITY, WITHDRAWALS, adopt, cloc
 from app.comparison.pregame_valuation import american, decimal_display
 from app.comparison.sgo_native_binding import pregame_subject_roles
 from app.comparison.snapshot_fee_outcome import VENUES
-from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
+from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, native_dashboard_refresh_lead
 from . import sgo_native_catalog
 from .current_pregame_depth import _present, unknown
 from .current_rows import contract_id
@@ -503,9 +503,16 @@ def publish(db, observations, *, at, prune=False):
         cached = {}
         registered = {game["event"]["id"] for game in games if game["registered"]}
         count = 0
-        refs = {}
+        refs, priced_expiries = {}, {}
         notices = {}
         deferred_reason = None
+
+        def remember(cid, reference_until, book):
+            refs[cid] = reference_until
+            priced_expiries[cid] = (
+                stamp(book["valid_until"]) if not book.get("reason") and book.get("levels") else None
+            )
+
         for incoming in observations.values():
             record = incoming.get("_record")
             if not record or not incoming.get("contract"):
@@ -536,14 +543,19 @@ def publish(db, observations, *, at, prune=False):
                 receipt = dict(receipt, reason="native_identity_expired")
             if prior:
                 reported = receipt
-                receipt = adopt(prior["book"], receipt)
+                # Bound repeated unchanged snapshots to the renewal window.
+                receipt = adopt(prior["book"], receipt, confirm_http=(
+                    receipt["venue"] in ("kalshi", "novig")
+                    and prior["book_valid_until"] <= at + native_dashboard_refresh_lead(receipt["venue"])
+                    and stamp(receipt["valid_until"]) > at
+                ))
                 if receipt is prior["book"]:
                     # Only the admitted receipt can be revalued against
                     # changed reference odds. A stale retry is read-only.
                     if revision(reported) != revision(receipt) or stamp(
                         reported["received_at"]
                     ) < stamp(receipt["received_at"]):
-                        refs[cid] = prior["reference_valid_until"]
+                        remember(cid, prior["reference_valid_until"], receipt)
                         continue
                     record = prior["record"]
             game_link = link(
@@ -584,7 +596,7 @@ def publish(db, observations, *, at, prune=False):
                 ]
             )
             if prior and prior["snapshot_id"] == snapshot:
-                refs[cid] = reference_until
+                remember(cid, reference_until, receipt)
                 continue
             payload["row"].update(
                 revision=snapshot,
@@ -653,7 +665,7 @@ def publish(db, observations, *, at, prune=False):
                 ),
             )
             count += 1
-            refs[cid] = reference_until
+            remember(cid, reference_until, receipt)
             notices[receipt["venue"], event_league(record), value["family"]] = snapshot
         if notices:
             # One committed invalidation per filter scope is enough to re-read the board.
@@ -664,8 +676,9 @@ def publish(db, observations, *, at, prune=False):
                 (DASHBOARD_UPDATES_CHANNEL, payloads),
             )
         if deferred_reason:
-            return dict(state="deferred", reason=deferred_reason, published=count, references=refs)
-        return dict(state="ready", published=count, references=refs)
+            return dict(state="deferred", reason=deferred_reason, published=count,
+                        references=refs, priced_expiries=priced_expiries)
+        return dict(state="ready", published=count, references=refs, priced_expiries=priced_expiries)
 
 
 def event_league(record):
@@ -685,6 +698,13 @@ def _dashboard_row(row, found):
                 "liquidity",
             )
         }
+    if found.get("show_upcoming"):
+        row["upcoming"] = True
+        row["upcoming_unranked"] = found.get("upcoming_unranked", False)
+        if row["display"]["posted_odds"] is not None:
+            row["saved_price"] = dict(
+                posted=deepcopy(row["posted"]), odds=row["display"]["posted_odds"]
+            )
     if depth := found.get("dashboard_depth"):
         ev = found["net_ev"]
         row["display"]["net_ev"] = decimal_display(ev * 100) + "%"
@@ -717,7 +737,7 @@ def _dashboard_row(row, found):
         row["posted"].update(value=None, native_price_probability=None)
         row["display"]["posted_odds"] = None
         row["liquidity"] = unknown(found["book_reason"] or "stale_book")
-    if not fresh or found["valuation_gap"]:
+    if not fresh or found["valuation_gap"] or found.get("upcoming_unranked"):
         row["display"].update(fair_odds=None, net_ev=None)
         row["calculation"].update(
             status="unavailable", net_ev_ratio=None, net_ev_percent=None
@@ -726,7 +746,7 @@ def _dashboard_row(row, found):
             modeled_net_ev=None,
             eligible=False,
             supported_eligible=False,
-            reason=found["valuation_gap"] if fresh else row["liquidity"].get("reason"),
+            reason=(found["valuation_gap"] if fresh else None) or row["liquidity"].get("reason"),
         )
     return row
 
@@ -956,6 +976,48 @@ def _retained_dashboard_depth(
     return retained
 
 
+def _scheduled_games_without_offers(db, *, at, until, sport, search):
+    from app.collection.current_policy import SPORTS
+    from .research_catalog import game_search
+
+    search_filter, terms = game_search(search, "event_id") if search else ("true", [])
+    games = db.execute(
+        """WITH schedule AS (
+            SELECT e.native_event_id event_id, e.competition league,
+                e.scheduled_start::timestamptz kickoff, e.facts->>'title' title
+            FROM public.current_event e
+            WHERE e.provider='sportsgameodds' AND NOT COALESCE("""
+        + phase_closed("e")
+        + """,false)
+            UNION ALL
+            SELECT f.event_id, f.facts#>>'{event_context,league}' league,
+                (f.facts->>'starts_at')::timestamptz kickoff,
+                concat(f.facts#>>'{event_context,teams,away,name}', ' at ',
+                       f.facts#>>'{event_context,teams,home,name}') title
+            FROM public.current_sgo_event_frame f
+            CROSS JOIN LATERAL (SELECT f.facts->'event_context' AS facts) context
+            WHERE f.facts#>>'{event_context,phase}'='pregame'
+              AND NOT COALESCE("""
+        + phase_closed("context")
+        + """,false)
+              AND NOT EXISTS (SELECT 1 FROM public.current_event e
+                  WHERE e.provider='sportsgameodds' AND e.native_event_id=f.event_id)
+        ), offered AS (
+            SELECT DISTINCT game_link->>'sgo_event_id' event_id
+            FROM public.native_trading_offer
+            WHERE starts_at>%s AND starts_at<=%s
+        )
+        SELECT event_id,league,kickoff,title FROM schedule
+        WHERE kickoff>%s AND kickoff<=%s AND league=ANY(%s)
+          AND NOT EXISTS (SELECT 1 FROM offered WHERE offered.event_id=schedule.event_id)
+          AND """
+        + search_filter
+        + " ORDER BY kickoff,league,title,event_id",
+        (at, until, at, until, [sport] if sport else list(SPORTS), *terms),
+    ).fetchall()
+    return [dict(game, kickoff=game["kickoff"].isoformat()) for game in games]
+
+
 def dashboard(
     db,
     *,
@@ -977,11 +1039,13 @@ def dashboard(
     """Passive reads over the same 24-hour native inventory; no provider I/O."""
     from app.comparison.fee_mode import read as read_fee_mode
 
+    upcoming = view == "upcoming"
     parameters = dict(
         at=at,
         until=min(until, at + HORIZON),
         show_all=view == "all",
-        qualified=view in (None, ""),
+        show_upcoming=upcoming,
+        qualified=upcoming or view in (None, "", "ranked"),
         fresh_only=view == "fresh",
         sport=sport or None,
         family=family or None,
@@ -996,7 +1060,7 @@ def dashboard(
             search, "o.native_event_id", title="rank.game"
         )
         matched, matched_args = game_search(
-            search, title="(source_event.facts->>'title')"
+            search, "source_event.native_event_id", title="(source_event.facts->>'title')"
         )
         search_filter = " AND (" + native + " OR " + matched + ")"
         for i, value in enumerate((*native_args, *matched_args)):
@@ -1029,7 +1093,8 @@ def dashboard(
         """
         + _source_event("o.game_link")
         + """ LEFT JOIN LATERAL jsonb_to_record(
-            CASE WHEN %(show_all)s OR (o.active AND o.book_valid_until>%(at)s) THEN s.payload END
+            CASE WHEN %(show_all)s OR %(show_upcoming)s OR (o.active AND o.book_valid_until>%(at)s)
+                THEN s.payload END
         ) snap("row" jsonb, fee_mode jsonb, reference jsonb) ON true
         LEFT JOIN LATERAL jsonb_to_record(snap."row")
             rank(bet_id text,kickoff text,calculation jsonb,display jsonb,game text,times jsonb,
@@ -1072,6 +1137,7 @@ def dashboard(
     )
     inputs_unavailable = any(row["net_ev"] is None for row in current)
     valuation_coverage = None
+    inventory = current if upcoming else []
     if parameters["qualified"]:
         stake = F(min_depth_usd)
         shortest, longest = dashboard_price(odds_min), dashboard_price(odds_max)
@@ -1116,7 +1182,7 @@ def dashboard(
         key = _dashboard_bet_key(row) if parameters["qualified"] else row["bet_id"]
         grouped.setdefault(key, []).append(row)
     live_total = len(grouped)
-    if parameters["qualified"]:
+    if parameters["qualified"] and not upcoming:
         retained = _retained_dashboard_depth(
             db,
             current,
@@ -1129,6 +1195,18 @@ def dashboard(
         retained.sort(key=lambda row: (-row["net_ev"], row["kickoff"], row["id"]))
         for row in retained:
             grouped.setdefault(_dashboard_bet_key(row), []).append(row)
+    if upcoming:
+        ranked_ids = {row["id"] for row in current}
+        inventory.sort(key=lambda row: (
+            row["kickoff"], row["line_role"] != "main",
+            not row["fresh"], row["posted_odds"] is None, row["id"],
+        ))
+        for row in inventory:
+            if row["id"] in ranked_ids:
+                continue
+            grouped.setdefault(_dashboard_bet_key(row), []).append(
+                dict(row, upcoming_unranked=True)
+            )
     groups = list(grouped.values())
     if parameters["show_all"]:
         for group in groups:
@@ -1137,6 +1215,7 @@ def dashboard(
         direction = -1 if sort == "newest" else 1
         groups.sort(
             key=lambda group: (
+                bool(group[0].get("upcoming_unranked")),
                 bool(group[0].get("last_seen")),
                 group[0]["quote_clock"] is None,
                 (group[0]["quote_clock"] or 0) * direction,
@@ -1163,17 +1242,17 @@ def dashboard(
             saved = displayed[row["snapshot_id"]]
             quote = _dashboard_row(
                 saved["view"],
-                {**row, **saved, "show_saved": parameters["show_all"]},
+                {**row, **saved, "show_saved": parameters["show_all"], "show_upcoming": upcoming},
             )
             if parameters["qualified"]:
                 quote["ranked_bet_id"] = hashed(_dashboard_bet_key(row))
-                if not row.get("last_seen"):
+                if not row.get("last_seen") and not row.get("upcoming_unranked"):
                     quote["ranked_until"] = row["ranked_until"].isoformat()
             quotes.append(quote)
         best, *others = quotes
         best["other_quotes"] = others
         values.append(best)
-    return dict(
+    packet = dict(
         rows=values,
         total=len(grouped),
         **({"live_total": live_total} if parameters["qualified"] else {}),
@@ -1193,6 +1272,13 @@ def dashboard(
             expired_positive=expired,
         ),
     )
+    if upcoming:
+        packet["schedule_only"] = (
+            [] if venue or family else _scheduled_games_without_offers(
+                db, at=at, until=parameters["until"], sport=sport, search=search,
+            )
+        )
+    return packet
 
 
 def follow_instrument(value):

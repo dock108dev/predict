@@ -74,6 +74,42 @@ def native_book(db, at):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_fresh_book_count_survives_confirmed_unchanged_http_book(self):
+        from email.utils import format_datetime
+
+        at = stamp(AT)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            _, book = native_book(db, at)
+
+            def observation(origin, received):
+                return dict(book, source_at=None, received_at=received.isoformat(),
+                            valid_until=(origin + timedelta(seconds=5)).isoformat(),
+                            receipts=[dict(status=200, received_at=received.isoformat(),
+                                headers={"date": format_datetime(origin, usegmt=True),
+                                         "age": str(int((received-origin).total_seconds()))})])
+
+            first = observation(at, at)
+            native_trading.publish(db, {"one": first}, at=at)
+            later = at + timedelta(seconds=3)
+            cached = observation(at, later)
+            self.assertEqual(native_trading.publish(db, {"one": cached}, at=later)["published"], 0)
+            renewed = observation(later, later)
+            admitted = native_trading.publish(db, {"one": renewed}, at=later)
+            self.assertEqual(admitted["published"], 1)
+            self.assertEqual(list(admitted["priced_expiries"].values()), [stamp(renewed["valid_until"])])
+
+            deadline = stamp(first["valid_until"])
+            (novig,) = [venue for venue in native_trading.fresh_books(
+                db, at=deadline, until=deadline + native_trading.HORIZON,
+            ) if venue["venue"] == "novig"]
+            (bucket,) = novig["expiries"]
+            self.assertEqual((stamp(bucket["at"]), bucket["count"]), (stamp(renewed["valid_until"]), 1))
+            expired = stamp(renewed["valid_until"])
+            self.assertFalse(any(venue["expiries"] for venue in native_trading.fresh_books(
+                db, at=expired, until=expired + native_trading.HORIZON,
+            )))
+
     async def test_posted_price_amount_follows_compatible_book_after_original_prunes(self):
         at = datetime.now(timezone.utc)
         event = native_event(

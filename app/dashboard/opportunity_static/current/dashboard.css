@@ -51,6 +51,10 @@
 #dashboard-status { margin: 0; color: var(--muted); font-size: .875rem; }
 #dashboard-game-history:not([hidden]) { display: inline-block; margin-block: .45rem; font-size: .875rem; }
 #dashboard-open-snapshot:not([hidden]) { margin-block: .35rem; }
+#dashboard-schedule-only { margin-block: .85rem; font-size: .875rem; }
+#dashboard-schedule-only h3 { margin-block: 0 .35rem; font-size: .95rem; }
+#dashboard-schedule-games { margin-block: .35rem; padding-inline-start: 1.25rem; }
+#dashboard-schedule-games li { margin-block: .25rem; }
 .dashboard-table-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: .55rem; }
 .dashboard-recent-evidence { margin-block: .6rem; font-size: .875rem; }
 .dashboard-recent-evidence summary { width: fit-content; font-weight: 600; cursor: pointer; }

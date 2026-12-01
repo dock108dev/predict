@@ -19,9 +19,96 @@ ASSETS = (
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
+class DashboardUpcoming(PregameFixture):
+    async def test_default_keeps_negative_unranked_and_schedule_only_games(self):
+        from copy import deepcopy
+        import json
+
+        from aiohttp.test_utils import TestServer
+        from playwright.async_api import async_playwright, expect
+
+        from app.collection.native_trading_identity import expected
+        from app.comparison import fee_mode
+        from app.dashboard.workspace_app import create_app
+        from app.storage import native_trading
+        from tests.current_fixture import InjectedTestProvider
+        from tests.pregame_fixture import page as sgo_page
+        from tests.test_current_state import owner
+        from tests.test_native_trading_sql import native_book
+
+        at = datetime.now(timezone.utc)
+        schedule = json.loads(
+            json.dumps(sgo_page())
+            .replace("2026-11-17T19:59:00Z", (at - timedelta(minutes=1)).isoformat())
+            .replace("2026-11-17T21:00:00Z", (at + timedelta(hours=1)).isoformat())
+        )
+        for name, hours, cancelled in (
+            ("Schedule Only", 2, False), ("Outside Horizon", 25, False), ("Cancelled Game", 3, True)
+        ):
+            event = deepcopy(schedule["data"][0])
+            event.update(eventID=name.replace(" ", "-"), odds={})
+            event["teams"]["away"]["names"]["long"] = name
+            event["status"].update(startsAt=(at + timedelta(hours=hours)).isoformat(), cancelled=cancelled)
+            schedule["data"].append(event)
+
+        with self.connect() as db:
+            with patch("tests.pregame_fixture.AT", at.isoformat()):
+                self.ingest(db, schedule)
+            fee_mode.set_enabled(db, False)
+            _, original = native_book(db, at)
+            for key, line, observed, reference, ref_lifetime in (
+                ("negative", "-1.5", at, dict(probability=".20", fair_odds="+400", book="pinnacle"), 90),
+                ("ref-gap", "-2.5", at, None, 0),
+                ("expired", "-3.5", at - timedelta(minutes=2), None, 0),
+            ):
+                book = deepcopy(original)
+                row = book["_record"]
+                row["selection"]["signed_line"] = line
+                row["quote"]["source"].update(native_market_id=key, native_line=line)
+                book.update(market_id=key, received_at=observed.isoformat(),
+                            source_at=(observed - timedelta(seconds=2)).isoformat(),
+                            valid_until=(observed + timedelta(seconds=60)).isoformat())
+                book["contract"].update(expected(row))
+                with patch("app.storage.native_trading.reference", return_value=(
+                    reference, observed + timedelta(seconds=ref_lifetime) if reference else None, None,
+                )):
+                    self.assertEqual(native_trading.publish(db, {key: book}, at=observed)["published"], 1)
+
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        with patch("app.dashboard.research_api.connect", self.connect):
+            app = create_app(provider, owner())
+        async with TestServer(app) as server, async_playwright() as playwright:
+            browser = await playwright.chromium.launch()
+            tab = await browser.new_page()
+            await tab.goto(str(server.make_url("/")))
+            table = tab.get_by_role("table", name="Upcoming markets")
+            offers = table.locator("tbody tr")
+            await expect(offers).to_have_count(3)
+            await expect(offers.nth(0)).to_contain_text("-20.00%")
+            await expect(offers.nth(1)).to_contain_text("Fresh book")
+            await expect(offers.nth(1)).to_contain_text("EV unavailable")
+            await expect(offers.nth(2)).to_contain_text("Saved price")
+            await expect(offers.nth(2)).to_contain_text("Book expired")
+            await expect(offers.nth(2)).to_contain_text("EV unavailable")
+            await offers.nth(2).get_by_role("button", name=re.compile("View evidence")).click()
+            dialog = tab.get_by_role("dialog")
+            await expect(dialog.get_by_text("Saved venue price")).to_be_visible()
+            await expect(dialog.get_by_text("Current price unavailable", exact=True)).to_be_visible()
+            await dialog.get_by_role("button", name="Close").click()
+            games = tab.get_by_role("region", name="Scheduled games without venue offers")
+            await expect(games.get_by_role("listitem")).to_have_count(1)
+            await expect(games).to_contain_text("Schedule Only at Orlando Magic")
+            await tab.get_by_label("Show", exact=True).select_option("ranked")
+            await expect(tab.get_by_role("table", name="Ranked EV").locator("tbody tr")).to_have_count(1)
+            await expect(games).to_be_hidden()
+            await browser.close()
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardFollowBooks(PregameFixture):
     async def test_ranked_quote_follows_committed_depth_on_desktop(self):
-        await self.verify_following(width=1360, view="")
+        await self.verify_following(width=1360, view="ranked")
 
     async def test_fresh_quote_follows_and_returns_from_history_on_phone(self):
         await self.verify_following(width=390, view="fresh")
@@ -125,11 +212,12 @@ class DashboardFollowBooks(PregameFixture):
             app = create_app(provider, owner())
         app.middlewares.append(observe_amount)
         async with TestServer(app) as server, async_playwright() as playwright:
+            phone = width < 760
             browser = await playwright.chromium.launch()
             tab = await browser.new_page(
                 viewport={"width": width, "height": 844},
-                has_touch=bool(view),
-                is_mobile=bool(view),
+                has_touch=phone,
+                is_mobile=phone,
             )
             await tab.add_init_script("""(() => {
                 window.notices = [];
@@ -160,9 +248,7 @@ class DashboardFollowBooks(PregameFixture):
             button = tab.locator(
                 f'#dashboard-rows button[data-quote$=":{initial["id"]}"]'
             ).first
-            path = "/?board_sport=NBA&board_family=spread&board_venue=novig"
-            if view:
-                path += f"&board_view={view}"
+            path = f"/?board_sport=NBA&board_family=spread&board_venue=novig&board_view={view}"
 
             async def selected_budget(amount, supported):
                 async with tab.expect_response(
@@ -192,7 +278,7 @@ class DashboardFollowBooks(PregameFixture):
                 await tab.wait_for_function(
                     "() => notices.some(notice => notice.ready)"
                 )
-                if view:
+                if phone:
                     await tab.get_by_role("searchbox", name="Game").fill("Orlando")
                     await tab.get_by_role("button", name="Find game").click()
                     await expect(button).to_be_in_viewport()
@@ -235,7 +321,7 @@ class DashboardFollowBooks(PregameFixture):
                     )
                     <= 5
                 )
-                if not view:
+                if view == "ranked":
                     row = button.locator("xpath=ancestor::tr")
                     await expect(row).to_contain_text("Last seen")
                     await expect(button).to_have_attribute(
@@ -261,6 +347,7 @@ class DashboardFollowBooks(PregameFixture):
                 await tab.evaluate("setDashboardHidden(true)")
                 repaired = publish([(".5", "26000")])
                 await tab.evaluate("setDashboardHidden(false)")
+                await expect(dialog.locator(".native-quote-summary")).to_contain_text("50% (+100)", timeout=7500)
                 await expect(result).to_contain_text("$100.00", timeout=7500)
                 await expect(budget).to_have_value("100")
                 assert any(
@@ -324,7 +411,7 @@ class DashboardFollowBooks(PregameFixture):
                 ]
                 await tab.get_by_role("link", name="Back to Dashboard").click()
                 await expect(button).to_be_in_viewport()
-                if view:
+                if phone:
                     await expect(button).to_be_focused()
                     assert abs((await button.bounding_box())["y"] - row_top) <= 24
                     await expect(
@@ -1228,7 +1315,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         page.route("**/*", serve)
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto("http://predict.fixture/")
-        table = page.get_by_role("table", name="Ranked EV")
+        table = page.get_by_role("table", name="Upcoming markets")
         expect(table).to_be_visible()
         expect(
             table.get_by_role("columnheader", name="EV", exact=True)
@@ -1313,6 +1400,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
             "sport": ["NBA"],
             "family": ["spread"],
             "venue": ["prophetx"],
+            "view": ["upcoming"],
             "limit": ["100"],
             "offset": ["0"],
         }
@@ -2048,7 +2136,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         page.clock.pause_at(now + timedelta(seconds=1))
         page.route("**/*", serve)
         page.goto("http://predict.fixture/")
-        table = page.get_by_role("table", name="Ranked EV")
+        table = page.get_by_role("table", name="Upcoming markets")
         live = table.get_by_role("button", name=re.compile("View evidence"))
         expect(live).to_be_visible()
         expect(table).to_contain_text(posted)
@@ -2332,7 +2420,7 @@ def test_norfolk_polymarket_deadline_and_live_replacement_rank():
         page.clock.pause_at(at)
         page.route("**/*", serve)
         page.goto("http://predict.fixture/")
-        table = page.get_by_role("table", name="Ranked EV")
+        table = page.get_by_role("table", name="Upcoming markets")
         rows = table.locator("tbody > tr")
         winner = rows.filter(
             has=page.get_by_role("button", name=re.compile("Washington Huskies -23.5"))
@@ -2415,7 +2503,7 @@ def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
                 route.fulfill(status=503)
                 return
             page_offset = int(query["offset"])
-            ranked_page_two = not query.get("view") and page_offset > 0
+            ranked_page_two = query.get("view") == "upcoming" and page_offset > 0
             row = dict(
                 offer(),
                 bet_id="alternate" if ranked_page_two else "main",
@@ -2656,13 +2744,13 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         page.route("**/*", serve)
         page.clock.install(time=now)
         page.goto("http://predict.fixture/")
-        table = page.get_by_role("table", name="Ranked EV")
+        table = page.get_by_role("table", name="Upcoming markets")
         expect(table).to_be_visible()
         applied = page.locator("#dashboard-applied")
         expect(applied).to_have_text(
-            "EV high to low · At least $25 executable at posted odds or better · −300 to +300 inclusive"
+            "Next 24 hours · EV high to low · Ranked offers require at least $25 executable at posted odds or better · −300 to +300 inclusive"
         )
-        assert reads[0] == dict(limit="50", offset="0")
+        assert reads[0] == dict(limit="50", offset="0", view="upcoming")
         ev_cells = table.locator('[data-label="EV"]')
         expect(ev_cells).to_have_text(["+3.00%", "-2.00%"])
         expect(table.locator('[data-label="Executable size"]')).to_have_text(
@@ -2680,6 +2768,7 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         assert reads[-1] == dict(
             limit="50",
             offset="0",
+            view="upcoming",
             min_depth_usd="50.5",
             odds_min="-250",
             odds_max="250",

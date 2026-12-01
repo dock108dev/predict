@@ -105,9 +105,10 @@ def _value(row, index):
     return unpack(row["payload"]["value"], index)
 
 
-def _admit(db, size, *, reserve=0):
+def _admit(db, size, *, reserve=0, ordinary=False):
     used = records.retention_usage(db)
-    if used["total"] + used["reserved"] + size + reserve > records.TOTAL_BYTE_CAP:
+    charged = max(0, size - used["ordinary_intake_headroom_bytes"]) if ordinary else size
+    if used["total"] + used["reserved"] + charged + reserve > records.TOTAL_BYTE_CAP:
         raise ValueError("research_retention_capacity")
     _storage_runway(db, size + reserve)
 

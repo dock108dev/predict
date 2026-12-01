@@ -23,7 +23,8 @@ EVALUATION_RECORD_BYTE_CAP = 4 * 1024 * 1024
 # Keep the retired cohort's observation sublimit. Current checkpoint and market
 # witnesses share the wider allocation under the existing SQL and disk guards.
 OBSERVATION_BYTE_CAP = 96 * 1024 * 1024
-TOTAL_BYTE_CAP = 2 * 1024 * 1024 * 1024
+# Restore 256 MiB of research runway without raising the database or disk limits.
+TOTAL_BYTE_CAP = 2304 * 1024 * 1024
 # Keep the original single-response memory ceiling independent of disk retention.
 COHORT_EXPORT_PAYLOAD_BYTE_CAP = 128 * 1024 * 1024
 EVIDENCE_RESPONSE_BYTE_CAP = 257 * 1024 * 1024
@@ -73,7 +74,7 @@ def retention_usage(db):
     row["reserved"] = slots * DISPOSITION_SLOT_BYTES + ACCOUNTING_BYTES
     row.update(experiment_records=0, experiment_bytes=0, experiment_reserved_bytes=0,
                experiment_metadata_bytes=0, experiment_metadata_reserved_bytes=0,
-               workspace_bytes=0, workspace_canonical_bytes=0)
+               workspace_bytes=0, workspace_canonical_bytes=0, ordinary_intake_headroom_bytes=0)
     if db.execute("SELECT to_regclass('public.ev_experiment_record') r").fetchone()["r"]:
         from .experiment_evidence import ACCOUNTING_METADATA_BYTES, GAME_METADATA_BYTES
         extra = db.execute("SELECT count(*) n,COALESCE(sum(payload_bytes),0) bytes,max(recorded_at) latest FROM public.ev_experiment_record").fetchone()
@@ -99,21 +100,35 @@ def retention_usage(db):
         if extra["latest"] and (not row["latest_recorded_at"] or extra["latest"] > row["latest_recorded_at"]):
             row["latest_recorded_at"] = extra["latest"]
     if db.execute("SELECT to_regclass('public.market_pull') r").fetchone()["r"]:
-        from app.storage.acquisition_snapshot import ORDINARY_PAGE_BYTES
+        from app.storage.acquisition_snapshot import ORDINARY_INTAKE_RESERVE_BYTES, ORDINARY_PAGE_BYTES
 
         # The compressed witness is retained once. Charge its derived JSON
         # projection by the allocated relation, including TOAST and indexes.
-        market = db.execute('''SELECT COALESCE(sum(bytes),0)
-            + pg_total_relation_size('public.market_pull_scope') bytes,
+        market = db.execute('''SELECT COALESCE(sum(bytes),0) bytes,
+            COALESCE(sum(bytes) FILTER (WHERE ordinary),0) ordinary_bytes,
+            pg_total_relation_size('public.market_pull_scope') scope_bytes,
+            (SELECT COALESCE(sum(s.allocation_bytes),0) FROM public.market_pull_scope s
+                JOIN public.market_pull p USING(pull_id)
+                WHERE p.details @> '{"ordinary_intake":true}' AND s.snapshot IS NULL) ordinary_scope_bytes,
             count(*) FILTER (WHERE page_lease_until > statement_timestamp()) active_pages FROM (
             SELECT allocation_bytes AS bytes, CASE WHEN state='in_progress'
-                THEN (details->>'ordinary_page_lease_until')::timestamptz END page_lease_until FROM public.market_pull
-            UNION ALL SELECT allocation_bytes,NULL FROM public.market_pull_receipt
-            UNION ALL SELECT allocation_bytes,NULL FROM public.market_pull_evidence) allocation''').fetchone()
-        row['market_snapshot_bytes'] = int(market['bytes'])
-        row['total'] += row['market_snapshot_bytes']
+                THEN (details->>'ordinary_page_lease_until')::timestamptz END page_lease_until,
+                details @> '{"ordinary_intake":true}' ordinary FROM public.market_pull
+            UNION ALL SELECT r.allocation_bytes,NULL,p.details @> '{"ordinary_intake":true}'
+                FROM public.market_pull_receipt r JOIN public.market_pull p USING(pull_id)
+            UNION ALL SELECT allocation_bytes,NULL,false FROM public.market_pull_evidence) allocation''').fetchone()
+        scope_bytes = int(market['scope_bytes'])
+        row['market_snapshot_bytes'] = int(market['bytes']) + scope_bytes
         row['market_page_reserved_bytes'] = market['active_pages'] * ORDINARY_PAGE_BYTES
-        row['reserved'] += row['market_page_reserved_bytes']
+        # Charge ordinary manifests and membership to their own runway first.
+        # A page lease must leave the research allowance for already reserved checkpoints intact.
+        ordinary_metadata = int(market['ordinary_bytes']) + min(scope_bytes, int(market['ordinary_scope_bytes']))
+        ordinary_retained = min(ORDINARY_INTAKE_RESERVE_BYTES, ordinary_metadata)
+        ordinary_reserved = min(ORDINARY_INTAKE_RESERVE_BYTES - ordinary_retained,
+                                row['market_page_reserved_bytes'])
+        row['total'] += row['market_snapshot_bytes'] - ordinary_retained
+        row['reserved'] += row['market_page_reserved_bytes'] - ordinary_reserved
+        row['ordinary_intake_headroom_bytes'] = ORDINARY_INTAKE_RESERVE_BYTES - ordinary_retained - ordinary_reserved
     if db.execute("SELECT to_regclass('public.research_workspace_run') r").fetchone()['r']:
         # As with paper results, immutable JSONB is stored compressed. Keep
         # canonical lengths for admission and exports, and charge the four

@@ -6,6 +6,7 @@ from datetime import timedelta
 from itertools import islice
 
 from app.comparison.native_observation import adopt
+from app.comparison.source_clock import native_dashboard_refresh_lead
 from app.research.experiment import utc
 from app.storage.store import connect, stamp
 
@@ -23,6 +24,8 @@ MAX_BINDINGS = 32768
 WRITE_BATCH = 24
 IDENTITY_RECHECK_LEAD = timedelta(seconds=18)
 IDENTITY_RETRY_WAIT = timedelta(seconds=15)
+COLD_BOOK_INTERVAL = timedelta(seconds=30)
+TURN_PAUSE_SECONDS = 2
 
 
 def _choose_books(due, limit):
@@ -58,6 +61,7 @@ class NativeTrading:
         self.attempted = {}
         self.discovered = {}
         self.references = {}
+        self.priced_expiries = {}
         self.last_pruned = None
         self.prophetx = None
         self.stream = None
@@ -155,6 +159,7 @@ class NativeTrading:
                 self.write, dict(values[start : start + WRITE_BATCH])
             )
             self.references.update(result.pop("references", {}))
+            self.priced_expiries.update(result.pop("priced_expiries", {}))
             # The writer has exited its transaction. A partial admission can
             # commit rows before reporting that the remaining work deferred.
             if result.get("published", 0):
@@ -289,6 +294,12 @@ class NativeTrading:
                 for cid, value in self.references.items()
                 if cid in self.bindings
             }
+            renewal_floor = self.now() - COLD_BOOK_INTERVAL
+            self.priced_expiries = {
+                cid: value
+                for cid, value in self.priced_expiries.items()
+                if cid in self.bindings and value and value > renewal_floor
+            }
             index += 1
             self.progress.update(
                 discovery_cycles=index,
@@ -331,26 +342,44 @@ class NativeTrading:
             )
             near = starts <= at + timedelta(hours=2)
             hot = exact_ref and near
-            due += timedelta(seconds=3 if hot else 30)
+            due += timedelta(seconds=3) if hot else COLD_BOOK_INTERVAL
             return due, starts, key, hot, near, bindings
 
         result, stream_pmus = {}, {}
         for venue, groups in by_venue.items():
-            due = sorted(
-                ranked for item in groups.items()
-                if (ranked := rank(item))[0] <= at < ranked[1]
-            )
+            ranked = [rank(item) for item in groups.items()]
+            limit = BOOKS_PER_TURN[venue]
+            share = max(1, limit // 4)
+            oldest = at - COLD_BOOK_INTERVAL
+            deadline = at + native_dashboard_refresh_lead(venue)
+            last_attempt = at - timedelta(seconds=TURN_PAUSE_SECONDS)
+            renewal = []
+            for row in ranked:
+                _, starts, key, _, near, sides = row
+                expiries = (self.priced_expiries.get(cid) for cid in sides)
+                expiry = max((value for value in expiries if value), default=None)
+                if (
+                    at < starts
+                    and expiry
+                    and oldest < expiry <= deadline
+                    and self.attempted.get(key, oldest) <= last_attempt
+                ):
+                    renewal.append((expiry <= at, not near, expiry, row))
+            # Keep a share of the existing turn for previously priced books
+            # nearing expiry, even if the sportsbook reference is missing.
+            renewals = [row for _, _, _, row in sorted(renewal)[:share]]
+            renewing = {row[2] for row in renewals}
+            due = sorted(row for row in ranked if row[0] <= at < row[1] and row[2] not in renewing)
             hot = [row for row in due if row[3]]
             near = [row for row in due if row[4] and not row[3]]
             distant = [row for row in due if not row[4]]
-            limit = BOOKS_PER_TURN[venue]
-            share = max(1, limit // 4)
-            distant_reserve = min(len(distant), share)
-            near_reserve = min(len(near), share)
+            limit -= len(renewals)
+            distant_reserve = min(len(distant), share - sum(not row[4] for row in renewals))
+            near_reserve = min(len(near), share - sum(row[4] and not row[3] for row in renewals))
             hot_count = min(len(hot), limit - near_reserve - distant_reserve)
             near_count = min(len(near), limit - hot_count - distant_reserve)
             selected = (
-                _choose_books(hot, hot_count) + _choose_books(near, near_count)
+                renewals + _choose_books(hot, hot_count) + _choose_books(near, near_count)
                 + _choose_books(distant, limit - hot_count - near_count)
             )
             for _, _, key, _, _, bindings in selected:
@@ -616,7 +645,7 @@ class NativeTrading:
                 )
             if results:
                 await self.save(results)
-            await asyncio.sleep(2)
+            await asyncio.sleep(TURN_PAUSE_SECONDS)
 
     def reference_changes(self, previous):
         """Revalue retained books against committed SGO ingress, by league."""

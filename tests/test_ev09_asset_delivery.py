@@ -69,21 +69,24 @@ class Assets(unittest.IsolatedAsyncioTestCase):
             connect.assert_not_called()
 
     async def test_recent_postgame_receipt_does_not_make_pregame_references_ready(self):
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
 
         provider = InjectedTestProvider()
         provider.database_mode = True
-        received = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc)
+        received = (now - timedelta(minutes=5)).isoformat()
+        schedule = {'next_monitor_at': now.isoformat()}
         admission = dict(state='ready', at=received)
         provider.status = lambda: dict(dispatch_enabled=True, config=dict(aggregate_provider='sportsgameodds'),
             data_runtime=dict(healthy=True), sources=[dict(provider='sportsgameodds', last_valid_receipt_at=received,
                 metrics=dict(account_admission=admission))])
         app = create_app(owner=owner(), sessions={}, current_provider=provider)
         with patch('app.dashboard.workspace_collection.connect') as connect, \
-                patch('app.dashboard.workspace_collection.read_status', return_value={'next_monitor_at': received}):
+                patch('app.dashboard.workspace_collection.read_status', return_value=schedule):
             db = connect.return_value.__enter__.return_value
             db.execute.return_value.fetchone.side_effect = [
-                {'at': None}, {'fresh': False}, {'at': None}, {'fresh': False}, {'at': None}, {'fresh': True},
+                {'at': None}, {'fresh': False}, {'at': None}, {'fresh': False}, {'at': None}, {'fresh': False},
+                {'at': None}, {'fresh': False}, {'at': None}, {'fresh': True},
             ]
             async with TestClient(TestServer(app)) as client:
                 status = await (await client.get('/api/workspace/collection')).json()
@@ -93,9 +96,25 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 admission.clear()
                 checking = await (await client.get('/api/workspace/collection')).json()
                 self.assertEqual(checking['sportsbook_reference']['state'], 'stale')
+
+                monitor = dict(state='partial', reason='research_retention_capacity',
+                               completed_at=(now - timedelta(minutes=1)).isoformat())
+                schedule['runs'] = {'monitor': monitor}
+                constrained = (await (await client.get('/api/workspace/collection')).json())['sportsbook_reference']
+                self.assertEqual(constrained['state'], 'stale')
+                self.assertEqual(constrained['reason_code'], 'research_retention_capacity')
+                self.assertEqual(constrained['observed_at'], monitor['completed_at'])
+                self.assertEqual(constrained['last_valid_receipt_at'], received)
+
+                monitor['completed_at'] = (now - timedelta(minutes=6)).isoformat()
+                previous = (await (await client.get('/api/workspace/collection')).json())['sportsbook_reference']
+                self.assertEqual(previous['reason_code'], 'sgo_pregame_reference_quotes_stale')
+
+                monitor['completed_at'] = now.isoformat()
                 admission.update(state='ready', at=received)
                 ready = await (await client.get('/api/workspace/collection')).json()
                 self.assertEqual(ready['sportsbook_reference']['state'], 'ready')
+                self.assertIsNone(ready['sportsbook_reference']['reason_code'])
 
     async def test_home_and_legacy_links_preserve_saved_selections(self):
         async with TestClient(TestServer(self.app())) as client:

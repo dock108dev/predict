@@ -7,6 +7,12 @@ NATIVE_BOOK_MAX_AGE_SECONDS = 30
 CURRENT_DESK_MAX_AGE_SECONDS = 15 * 60
 
 
+def native_dashboard_refresh_lead(venue):
+    # Leave time for a collection turn and publication before expiry. Novig
+    # evidence only lasts five to ten seconds, including cache age.
+    return timedelta(seconds=4 if venue == 'novig' else 8)
+
+
 def evidence(quote):
     """An already content-bound ingress proof can date an unchanged book.
 

@@ -467,12 +467,16 @@ class ExperimentAcquisitionSQL(PregameFixture):
         params = dict(leagueID='NBA', oddID=','.join(sorted(acquisition.ODD_IDS)), limit=1)
         with self.connect() as db:
             base = records.retention_usage(db)
-            cap = base['total'] + base['reserved'] + snapshots.ORDINARY_PAGE_BYTES + 4096
-            with patch.object(records, 'TOTAL_BYTE_CAP', cap):
+            cap = base['total'] + base['reserved']
+            intake = snapshots.ORDINARY_PAGE_BYTES + 4096
+            with (patch.object(records, 'TOTAL_BYTE_CAP', cap),
+                  patch.object(snapshots, 'ORDINARY_INTAKE_RESERVE_BYTES', intake)):
+                with self.assertRaisesRegex(ValueError, 'research_retention_capacity'):
+                    snapshots.start(db, params, at=now)
                 pull_id = snapshots.begin(db, params, at=now)
                 with self.assertRaisesRegex(ValueError, 'research_retention_capacity'):
                     snapshots.begin(db, params, at=now)
-                db.execute('''UPDATE market_pull SET details=jsonb_build_object(
+                db.execute('''UPDATE market_pull SET details=details||jsonb_build_object(
                     'ordinary_page_lease_until',clock_timestamp()-interval '1 second') WHERE pull_id=%s''', (pull_id,))
                 self.assertFalse(snapshots.renew_ordinary_page(db, pull_id))
                 self.assertEqual(records.retention_usage(db)['market_page_reserved_bytes'], 0)
@@ -483,7 +487,9 @@ class ExperimentAcquisitionSQL(PregameFixture):
                 snapshots.accept_ordinary_page(db, received, None)
                 self.assertEqual(records.retention_usage(db)['market_page_reserved_bytes'], 0)
                 self.assertEqual(snapshots.begin(db, dict(params, cursor='fixture-cursor'), at=now), pull_id)
-                self.assertEqual(records.retention_usage(db)['market_page_reserved_bytes'], snapshots.ORDINARY_PAGE_BYTES)
+                allocated = records.retention_usage(db)
+                self.assertEqual(allocated['market_page_reserved_bytes'], snapshots.ORDINARY_PAGE_BYTES)
+                self.assertEqual(allocated['total'] + allocated['reserved'], cap)
                 self.assertEqual(db.execute('SELECT count(*) AS n FROM market_pull_receipt WHERE pull_id=%s',
                                             (pull_id,)).fetchone()['n'], 1)
 

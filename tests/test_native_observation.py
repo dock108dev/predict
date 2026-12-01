@@ -35,6 +35,30 @@ def test_repeated_payload_never_renews_expiry_or_replaces_original_clocks():
     assert adopt(previous, repeated) is previous
 
 
+def test_dashboard_can_reconfirm_unchanged_http_book_with_a_new_cache_origin():
+    previous = dict(book(), source_at=None, sequence=None,
+                    received_at="2026-11-27T23:49:57Z", valid_until="2026-11-27T23:50:24Z")
+    previous["receipts"] = [dict(status=200, received_at=previous["received_at"],
+                                headers={"date": "Fri, 27 Nov 2026 23:49:54 GMT", "age": "3"})]
+    later = dict(previous, received_at="2026-11-27T23:50:21Z", valid_until="2026-11-27T23:50:48Z")
+    later["receipts"] = [dict(status=200, received_at=later["received_at"],
+                             headers={"date": "Fri, 27 Nov 2026 23:50:18 GMT", "age": "3"})]
+    assert revision(previous) == revision(later)
+    assert adopt(previous, later) is previous
+    assert adopt(previous, later, confirm_http=True) is later
+
+    cached = deepcopy(later)
+    cached["receipts"][0]["headers"]["age"] = "27"
+    assert clock(cached) == clock(previous)
+    assert adopt(previous, cached, confirm_http=True) is previous
+    cached["received_at"] = cached["receipts"][0]["received_at"] = "2026-11-27T23:50:21.100Z"
+    assert clock(cached) > clock(previous)
+    assert adopt(previous, cached, confirm_http=True) is previous
+    assert adopt(dict(previous, sequence=10), dict(later, sequence=10), confirm_http=True) == dict(later, sequence=10)
+    source_time = dict(source_at=previous["received_at"])
+    assert adopt(dict(previous, **source_time), dict(later, **source_time), confirm_http=True) == dict(previous, **source_time)
+
+
 def test_native_revision_regression_and_sequence_conflict_cannot_replace_book():
     previous = book()
     changed = dict(previous, levels=[dict(price=".30", quantity="5000")])
@@ -249,6 +273,51 @@ def test_due_book_turn_prioritizes_usable_references_and_keeps_cold_cohorts():
         for cohort in ("hot", "near", "distant")
     }
     assert actual == {"hot": 8, "near": 4, "distant": 4}
+
+
+@pytest.mark.parametrize("venue,life", [("kalshi", 30), ("polymarket_us", 30), ("novig", 5)])
+def test_book_turn_renews_a_priced_book_before_expiry_without_a_reference(venue, life):
+    from app.collection.native_trading import BOOKS_PER_TURN
+
+    received = stamp("2026-11-27T23:50:00Z")
+    expiry = received + timedelta(seconds=life)
+    now = received + timedelta(seconds=1)
+    trader = NativeTrading(None, now=lambda: now)
+    start = received + timedelta(hours=1)
+    capacity = BOOKS_PER_TURN[venue]
+    for index in range(capacity + 2):
+        market = f"market-{index}"
+        trader.bindings[market] = dict(
+            venue=venue, event_id=market, market_id=market, route=market,
+            reason=None, scheduled_start=start.isoformat(), terms_valid_until=start.isoformat(),
+            _record={"event": {"scheduled_start": start.isoformat()}},
+        )
+    priced = f"market-{capacity + 1}"
+    trader.attempted[venue, priced, priced] = received
+    trader.priced_expiries[priced] = expiry
+
+    assert priced not in trader._book_plan(venue)[0]
+    # One second before the actual provider deadline, the priced market takes
+    # a renewal slot. Unobserved markets still share the rest of the turn.
+    now = expiry - timedelta(seconds=1)
+    plan, _ = trader._book_plan(venue)
+    assert priced in plan
+    assert len(plan) < capacity  # The first turn already covered cold markets.
+    assert priced not in trader._book_plan(venue)[0]
+
+
+def test_novig_renewal_counts_toward_its_existing_near_share():
+    at = stamp("2026-11-27T23:50:00Z")
+    trader = NativeTrading(None, now=lambda: at)
+    for market, hours in (("renewal", 1), ("near", 1), ("hot", 1), ("distant", 3)):
+        trader.bindings[market] = dict(
+            venue="novig", event_id=market, market_id=market,
+            _record={"event": {"scheduled_start": (at + timedelta(hours=hours)).isoformat()}},
+        )
+    trader.attempted["novig", "renewal", "renewal"] = at - timedelta(seconds=4)
+    trader.priced_expiries["renewal"] = at + timedelta(seconds=1)
+    trader.references["hot"] = at + timedelta(seconds=60)
+    assert set(trader._book_plan("novig")[0]) == {"renewal", "hot", "distant"}
 
 
 def test_novig_turn_keeps_capacity_for_one_due_source_main_market():

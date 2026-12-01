@@ -315,7 +315,7 @@ def mount(app, *, campaigns_only=False):
             "sport": SPORTS,
             "family": MARKET_FAMILIES.values(),
             "venue": VENUES,
-            "view": ("all", "fresh", "unavailable"),
+            "view": ("upcoming", "ranked", "all", "fresh", "unavailable"),
             "sort": ("newest", "oldest"),
         }
         if (

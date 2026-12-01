@@ -29,6 +29,7 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         (200, dict(reference, state="ready", reason_code=None, observed_at=receipt.isoformat())),
         (200, dict(reference, state="ready", reason_code=None)),
         (200, dict(reference, retry_at=reset.isoformat())),
+        (200, dict(reference, state="stale", reason_code="research_retention_capacity")),
     ])
 
     def serve(route):
@@ -77,6 +78,9 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         page.get_by_role("link", name="Experiments", exact=True).click()
         expect(banner).to_contain_text("Provider per-hour object limit blocks collection")
         expect(banner).to_contain_text("Next eligible retry")
+        page.locator(".workspace-collection summary").click()
+        expect(banner).to_contain_text("Sportsbook references stale (SportsGameOdds)")
+        expect(banner).to_contain_text("The latest scheduled pull could not reserve space for sportsbook receipts.")
         browser.close()
 
 

@@ -5,18 +5,18 @@ controls, evidence downloads and APIs. [Open Predict](https://predict.dock108.de
 
 ## Dashboard
 
-Dashboard applies Sport, Bet type and Venue filters before ranking exact bets
-by their best eligible quote’s unrounded EV. Expand a bet to compare its other
-venue quotes. Open a quote for the bound acquisition, reference odds, fee and
-cashflow evidence, and its original pull in Data. Use Diagnostics for Men’s D1
-coverage and job details.
+Dashboard opens **Upcoming markets** for the next 24 hours. Exact bets that meet
+the applied size, price and evidence requirements lead in EV order, including
+negative EV. Remaining markets show their current venue price when available.
+An expired captured price is marked **Saved price**, and unranked rows show
+**EV unavailable**. A separate list includes known scheduled games without venue
+offers. Sport and Game filters also apply to this list.
 
-The board uses the newest covering pull for each full-game market. Failed or
-incomplete latest attempts can withhold earlier offers. Explicit withdrawals,
-kickoff, unavailable calculation inputs and the current fee policy also govern
-eligibility. Verification time and quote age are separate. A price can remain
-unchanged between accepted responses. A pull older than the configured discovery
-interval stays visible as historical evidence in Data.
+Choose **Ranked EV** for offers that qualify under the live thresholds and
+recently ended ranked quotes labeled **Last seen**. Expand a bet to compare
+its other venue quotes. Open a quote for its acquisition, reference odds, fee,
+cashflow and saved source evidence. Use Diagnostics for Men’s D1 coverage and
+job details.
 
 With Venue set to **Novig**, the open Dashboard receives update notices for
 the selected sport and bet type. A notice causes a read of committed prices.
