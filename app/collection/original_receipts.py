@@ -168,14 +168,17 @@ def capture(params, response, *, root=None, max_bytes=MAX_COMPRESSED_BYTES,
                 if prior['state'] == 'retained':
                     _verified(root / (digest + '.json.gz'), digest)
                 return prior
-            payload = gzip.compress(body, compresslevel=6, mtime=0)
-            path = root / (digest + '.json.gz')
-            used = sum(p.stat().st_size for p in root.glob('*.json.gz'))
             count = db.execute('SELECT count(*) FROM receipt').fetchone()[0]
-            reason = ('receipt_count_cap' if count >= max_receipts else
-                      'compressed_byte_cap' if not path.exists() and used + len(payload) > max_bytes else
-                      'disk_free_floor' if not path.exists() and
-                      shutil.disk_usage(root).free < FREE_DISK_BYTE_FLOOR + len(payload) + MANIFEST_RUNWAY else None)
+            reason = 'receipt_count_cap' if count >= max_receipts else None
+            if reason is None:
+                payload = gzip.compress(body, compresslevel=6, mtime=0)
+                path = root / (digest + '.json.gz')
+                if not path.exists():
+                    used = sum(p.stat().st_size for p in root.glob('*.json.gz'))
+                    if used + len(payload) > max_bytes:
+                        reason = 'compressed_byte_cap'
+                    elif shutil.disk_usage(root).free < FREE_DISK_BYTE_FLOOR + len(payload) + MANIFEST_RUNWAY:
+                        reason = 'disk_free_floor'
             metadata = dict(format=FORMAT, id=identity, provider='sportsgameodds',
                             receipt_sha256=digest, received_at=response.received_at,
                             parser_version=PARSER_VERSION, request_scope=scope,

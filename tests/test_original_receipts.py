@@ -86,7 +86,13 @@ def test_retention_resumes_after_previous_count_cap_without_rewriting_history(tm
         manifest.executemany('INSERT INTO receipt VALUES (?,?,?,?)', existing_receipts())
 
     missed = replace(raw, body=raw.body + b' ', received_at=(start + timedelta(hours=2)).isoformat())
-    assert capture(PARAMS, missed, root=tmp_path, max_receipts=previous_cap)['reason'] == 'receipt_count_cap'
+    with (patch('app.collection.original_receipts.gzip.compress') as compress,
+          patch('app.collection.original_receipts.Path.glob') as scan):
+        refusal = capture(PARAMS, missed, root=tmp_path, max_receipts=previous_cap)
+        assert refusal['reason'] == 'receipt_count_cap'
+        assert refusal['fields'] == saved['fields']
+        compress.assert_not_called()
+        scan.assert_not_called()
     next_raw = replace(raw, body=raw.body + b'  ', received_at=(start + timedelta(hours=3)).isoformat())
     recovered = capture(PARAMS, next_raw, root=tmp_path)
 
