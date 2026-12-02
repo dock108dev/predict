@@ -3,7 +3,7 @@
 import asyncio
 from collections import Counter, defaultdict
 from datetime import timedelta
-from itertools import islice
+from itertools import count, islice
 from time import monotonic
 
 from app.comparison.native_observation import PMUS_STREAM, STREAM_GAP, adopt, stream_witness
@@ -606,32 +606,40 @@ class NativeTrading:
     async def read_novig(self, novig, plan, cutoff):
         if not plan:
             return False
-        batches = asyncio.Queue(maxsize=BOOKS_PER_TURN["novig"])
+        # At most one urgent batch per planned market and one catalog
+        # remainder per event fit in the turn, plus the end marker.
+        batches = asyncio.PriorityQueue(maxsize=2 * BOOKS_PER_TURN["novig"] + 1)
+        orders = count()
 
         async def publish_batches():
-            while (item := await batches.get()) is not None:
-                batch, timing, enqueued = item
+            while True:
+                priority, order, pending, remaining, timing, enqueued = await batches.get()
+                if pending is None:
+                    return
+                chunk = dict(islice(pending, WRITE_BATCH))
                 if timing is None:
-                    await self.save(batch)
-                    continue
-                started = monotonic()
-                timing["ordered_queue_ms"] = round((started - enqueued) * 1000, 3)
-                accepted = await self.save(batch, timing=timing)
-                timing.update(accepted=accepted, writer_total_ms=round((monotonic() - started) * 1000, 3))
-                self.progress["novig_detail_publications"] = [
-                    *self.progress.get("novig_detail_publications", ())[-11:], timing
-                ]
+                    accepted = await self.save(chunk)
+                else:
+                    started = monotonic()
+                    timing["ordered_queue_ms"] = round((started - enqueued) * 1000, 3)
+                    accepted = await self.save(chunk, timing=timing)
+                    timing.update(accepted=accepted, writer_total_ms=round((monotonic() - started) * 1000, 3))
+                    self.progress["novig_detail_publications"] = [
+                        *self.progress.get("novig_detail_publications", ())[-11:], timing
+                    ]
+                if accepted and remaining > len(chunk):
+                    # A catalog keeps its turn order and can only be passed
+                    # by the finite urgent work from this same collection turn.
+                    batches.put_nowait((priority, order, pending, remaining - len(chunk), timing, enqueued))
 
         queued = False
-        # Exact completed books and revocations enter the same ordered writer
-        # ahead of their event's catalog remainder. A turn can contribute at
-        # most one priority batch per planned market.
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(publish_batches())
-            async for batch, timing in self._novig_batches(novig, plan, cutoff):
-                await batches.put((batch, timing, monotonic()))
+            async for urgent, batch, timing in self._novig_batches(novig, plan, cutoff):
+                await batches.put((0 if urgent else 1, next(orders), iter(batch.items()),
+                                   len(batch), timing, monotonic()))
                 queued = True
-            await batches.put(None)
+            await batches.put((2, next(orders), None, 0, None, None))
         return queued
 
     async def _novig_batches(self, novig, plan, cutoff):
@@ -676,7 +684,7 @@ class NativeTrading:
                     },
                 )
                 if withdrawn:
-                    yield withdrawn, None
+                    yield True, withdrawn, None
                 continue
             if reason:
                 continue
@@ -716,7 +724,7 @@ class NativeTrading:
                             },
                         )
                         if withdrawn:
-                            yield withdrawn, None
+                            yield True, withdrawn, None
                     continue
                 detail = await novig.read_book(mid, cutoff)
                 validation_started = monotonic()
@@ -732,14 +740,14 @@ class NativeTrading:
                             depth_valid_until=_expiry(detail.receipt, BOOK_FRESH_SECONDS).isoformat())
                         pending.pop(cid)
                 if ready:
-                    yield ready, dict(
+                    yield True, ready, dict(
                         event_id=eid, market_id=mid, offer_ids=sorted(ready),
                         receipt_sha256=detail.receipt["sha256"],
                         receipt_at=detail.receipt["received_at"],
                         validation_ms=round((monotonic() - validation_started) * 1000, 3),
                     )
             if pending:
-                yield pending, None
+                yield False, pending, None
 
     async def books(self, novig, native, venue, stream=None):
         while True:

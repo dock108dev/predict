@@ -703,6 +703,57 @@ def test_novig_detail_publishes_before_later_reads_and_catalog_backlog(
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("interruption", [None, "stop", "protected"])
+def test_novig_ready_pair_overtakes_other_events_at_a_catalog_transaction_boundary(
+    monkeypatch, interruption
+):
+    from threading import Event
+
+    from app.collection.native_trading import WRITE_BATCH, NativeTrading
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        catalog_started = asyncio.Event()
+        allow_catalog_commit = Event()
+        protected = [False]
+        writes = []
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+        owner = SimpleNamespace(service=service, _near_checkpoint=lambda: protected[0])
+        worker = NativeTrading(owner, now=lambda: CUTOFF)
+        catalog = {f"catalog-{i}": {"venue": "novig"} for i in range(2 * WRITE_BATCH + 7)}
+        exact = {side: {"venue": "novig"} for side in ("left", "right")}
+
+        def write(rows, *, timing=None):
+            first_catalog = not writes
+            writes.append(list(rows))
+            if first_catalog:
+                loop.call_soon_threadsafe(catalog_started.set)
+                assert allow_catalog_commit.wait(2)
+            return dict(state="ready", published=len(rows))
+
+        async def prepared(*_):
+            yield False, catalog, None
+            await catalog_started.wait()
+            yield True, exact, {"offer_ids": sorted(exact)}
+            service.globally_stopped = interruption == "stop"
+            protected[0] = interruption == "protected"
+            allow_catalog_commit.set()
+
+        monkeypatch.setattr(worker, "write", write)
+        monkeypatch.setattr(worker, "_novig_batches", prepared)
+        assert await asyncio.wait_for(worker.read_novig(None, exact, CUTOFF), 3)
+        assert writes[0] == list(catalog)[:WRITE_BATCH]
+        if interruption:
+            assert len(writes) == 1
+            assert worker.progress["novig_detail_publications"][-1]["accepted"] is False
+        else:
+            assert writes[1] == list(exact)
+            assert [cid for chunk in writes[2:] for cid in chunk] == list(catalog)[WRITE_BATCH:]
+            assert [len(chunk) for chunk in writes] == [WRITE_BATCH, 2, WRITE_BATCH, 7]
+
+    asyncio.run(exercise())
+
+
 def test_exact_reference_pair_is_independent_of_trading_quote_and_expires_on_its_source_clock():
     event = native()
     row = record(
