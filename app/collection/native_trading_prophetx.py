@@ -59,7 +59,7 @@ def _origin(proof):
     return min(source, received - timedelta(seconds=age))
 
 
-def _phase_expiry(event, at):
+def _phase_current(event, at):
     proof = event["native_role_evidence"]
     try:
         if (
@@ -71,10 +71,10 @@ def _phase_expiry(event, at):
             or not stamp(proof["requested_at"]) <= stamp(proof["received_at"]) <= at
         ):
             return None
-        expiry = min(stamp(event["scheduled_start"]), _origin(proof) + BOOK_AGE)
-        return expiry if at < expiry else None
+        _origin(proof)
+        return at < stamp(event["scheduled_start"])
     except (ArithmeticError, KeyError, TypeError, ValueError):
-        return None
+        return False
 
 
 def credentials():
@@ -124,6 +124,7 @@ class MarketData:
         self.remaining, self.bytes = requests, bytes_limit
         self.blocked_until = self.window_start = now()
         self.event_cache = {}
+        self.event_changes = {}
         self.inflight = {}
         self.tournament_catalog = None
 
@@ -322,14 +323,21 @@ class MarketData:
                 return
             prior = self.event_cache.get(eid)
             observed = _origin(proof)
+            changed = self.event_changes.get(eid)
+            if changed and _origin(changed[1]) >= observed:
+                return
             if prior and (
                 prior["competition"] != league
                 or _origin(prior["native_role_evidence"]) > observed
             ):
                 return
+            if event.get("status") in ("cancelled", "canceled", "live", "closed", "completed", "settled"):
+                if prior:
+                    self.event_changes[eid] = ("native_market_halted", proof, stamp(prior["scheduled_start"]))
+                self.event_cache.pop(eid, None)
+                return
             starts = stamp(event["scheduled"])
             if event.get("status") != "scheduled" or starts <= self.now():
-                self.event_cache.pop(eid, None)
                 return
             if (
                 prior is None
@@ -368,6 +376,10 @@ class MarketData:
                     scheduled_start=starts.isoformat(),
                 ),
             )
+            if prior and starts != stamp(prior["scheduled_start"]):
+                self.event_changes[eid] = ("native_identity_changed", proof, stamp(prior["scheduled_start"]))
+            elif changed:
+                self.event_changes.pop(eid, None)
         except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
             return
 
@@ -376,7 +388,7 @@ class MarketData:
             eid: self.event_cache[eid]
             for eid in selected
             if eid in self.event_cache
-            and not _phase_expiry(self.event_cache[eid], self.now())
+            and _origin(self.event_cache[eid]["native_role_evidence"]) + BOOK_AGE <= self.now()
         }
         if not pending:
             return
@@ -402,6 +414,8 @@ class MarketData:
     async def refresh(self, event_ids, cutoff):
         """Reuse current event status, refreshing it alongside depth when it expires."""
         output = {}
+        self.event_changes = {eid: value for eid, value in self.event_changes.items()
+                              if value[2] > self.now()}
         observed_strikes, conflicts = {}, set()
         identity_gap = None
         ids = sorted(
@@ -484,20 +498,21 @@ def bindings(event, market, receipt, *, at):
     # An independently documented HTTP origin dates this image. Integer native
     # timestamps remain raw until their field-specific units are established.
     expiry = min(stamp(event["scheduled_start"]), _origin(receipt) + BOOK_AGE)
-    if not stamp(receipt["received_at"]) <= at < expiry:
+    if not stamp(receipt["received_at"]) <= at < stamp(event["scheduled_start"]):
         return {}
     event_id = _numeric_id(event["id"])
     market_id = _numeric_id(market.get("id"))
     if not event_id or not market_id or not _market_scope(market, event_id, market_id):
         raise ValueError("prophetx_market_identity_conflict")
-    phase_until = _phase_expiry(event, at)
+    halted = (market.get("status") in ("closed", "cancelled", "canceled", "inactive", "suspended", "settled")
+              or market.get("is_live") is True)
     eligible_phase = (
-        phase_until
+        _phase_current(event, at)
         and market.get("status") in (None, "active", "open")
         and not market.get("is_live")
     )
-    if eligible_phase:
-        expiry = min(expiry, phase_until)
+    if not halted and not eligible_phase:
+        return {}
     result = {}
     outcome_sides, side_strikes, strikes = {}, {}, {}
     for group in market["selections"]:
@@ -558,13 +573,15 @@ def bindings(event, market, receipt, *, at):
             exact = expected(row)
             price = F(american_probability(str(selection["price"])))
             quantity = F(selection["quantity"])
-            if not 0 < price < 1 or quantity <= 0:
+            if not 0 < price < 1 or quantity < 0:
                 continue
-            levels = [
+            levels = [] if halted or quantity == 0 else [
                 dict(price=wire_fraction(price), quantity=wire_fraction(quantity))
             ]
             prior = result.get(exact["contract_id"])
             if prior:
+                if not levels:
+                    continue
                 duplicate = next(
                     (level for level in prior["levels"] if F(level["price"]) == price),
                     None,
@@ -574,6 +591,7 @@ def bindings(event, market, receipt, *, at):
                         raise ValueError("prophetx_duplicate_level_conflict")
                 else:
                     prior["levels"].extend(levels)
+                    prior["complete"] = False
                     prior["levels"].sort(key=lambda level: F(level["price"]))
                     prior["legal_prices"] = [
                         level["price"] for level in prior["levels"]
@@ -603,10 +621,10 @@ def bindings(event, market, receipt, *, at):
                 quantity_increment=".01",
                 quantity_minimum="1",
                 payout_usd="1",
-                legal_prices=[wire_fraction(price)],
+                legal_prices=[wire_fraction(price)] if levels else [],
                 levels=levels,
-                complete=False,
-                reason=None,
+                complete=not halted and not levels,
+                reason="native_market_halted" if halted else None,
                 fee=dict(reason="prophetx_exact_fee_schedule_unverified"),
                 market_revision=hashed(json.loads(json.dumps(market, default=str))),
                 received_at=receipt["received_at"],

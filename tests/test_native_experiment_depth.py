@@ -343,7 +343,8 @@ def test_polymarket_dashboard_stream_shares_exact_snapshot_and_rejects_stale_upd
         assert initial['Short']['levels'] == [dict(price='23/100', quantity='1201/100')]
         assert initial['Short']['reason'] is None
         clock[0] += timedelta(seconds=31)
-        assert await stream.read(selections, clock[0]+timedelta(seconds=1)) == {}
+        assert await stream.read(selections, clock[0]+timedelta(seconds=1)) == initial
+        assert stream.checkpoint_books(selections, clock[0]+timedelta(seconds=1)) == {}
         await stream.close()
 
     asyncio.run(run())
@@ -372,7 +373,7 @@ def test_pmus_cutover_requires_new_public_document_receipt_before_the_decision()
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class NativeReplacementSQL(ResearchWorkspaceFixture):
-    async def test_quiet_direct_kalshi_book_uses_qualified_proof_until_terms_or_a_gap(self):
+    async def test_quiet_direct_kalshi_book_uses_qualified_proof_until_continuity_loss(self):
         from app.collection.current_confirmation import Confirmations
         from app.research.experiment import utc
         from app.storage.current_rows import CurrentRowStore
@@ -411,8 +412,9 @@ class NativeReplacementSQL(ResearchWorkspaceFixture):
             assert key == 'exact' and result['book_confirmation'] == proof
             assert result['source_at'] == source_at and result['received_at'] == raw_book['raw']['received_at']
             assert stamp(result['valid_until']) == terms_deadline
-            assert synchronized_native(db, bindings, at=terms_deadline, cutoff=terms_deadline,
-                                       dashboard_confirmation=True) == {}
+            quiet = at + timedelta(minutes=1)
+            assert synchronized_native(db, bindings, at=quiet, cutoff=quiet,
+                                       dashboard_confirmation=True) == {'exact': result}
 
             # A healthy image elsewhere does not revalidate an earlier book.
             loss = at + timedelta(seconds=1)

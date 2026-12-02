@@ -300,7 +300,7 @@ async def read(client, league, events, *, at, cutoff, products, discover_window=
     catalog = {family: result[0] for family, result in scans.items()}
     now = client.now()
     try:
-        fee = _pmus_fee(products, now)
+        fee = _pmus_fee(products, now, dashboard=discover_window is not None)
     except ERRORS as error:
         reason = str(error) if isinstance(error, ValueError) and str(error).startswith('polymarket_') else 'polymarket_us_fee_unverified'
         fee = dict(model='polymarket_us_standard_taker_bound', reason=reason)
@@ -387,8 +387,6 @@ async def read(client, league, events, *, at, cutoff, products, discover_window=
                                 family_proof=evidence, expiry=min(expires, listing_expiry, fee_until, occurrence[0]))
                             if discovered is not None and cid == expectation['contract_id']:
                                 binding['_record'] = discovered
-                                binding.update(identity_valid_until=min(expires, listing_expiry).isoformat(),
-                                               fee_valid_until=fee_until.isoformat())
                             matches[cid].append(binding)
                 except ERRORS:
                     continue

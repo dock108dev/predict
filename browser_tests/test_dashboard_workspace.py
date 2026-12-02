@@ -59,7 +59,7 @@ class DashboardUpcoming(PregameFixture):
             for key, line, observed, reference, ref_lifetime in (
                 ("negative", "-1.5", at, dict(probability=".20", fair_odds="+400", book="pinnacle"), 90),
                 ("ref-gap", "-2.5", at, None, 0),
-                ("expired", "-3.5", at - timedelta(minutes=2), None, 0),
+                ("quiet", "-3.5", at - timedelta(minutes=2), None, 0),
                 ("thin", "-4.5", at, dict(probability=".25", fair_odds="+300", book="pinnacle"), 12),
             ):
                 book = deepcopy(original)
@@ -93,10 +93,9 @@ class DashboardUpcoming(PregameFixture):
             gap = offers.filter(has_text="Orlando Magic -2.5")
             await expect(gap).to_contain_text("Current sportsbook reference unavailable")
             await expect(gap).to_contain_text("EV unavailable")
-            expired = offers.filter(has_text="Orlando Magic -3.5")
-            await expect(expired).to_contain_text("Saved price")
-            await expect(expired).to_contain_text("Book expired")
-            await expect(expired).to_contain_text("EV unavailable")
+            quiet = offers.filter(has_text="Orlando Magic -3.5")
+            await expect(quiet.locator('td[data-label="Posted odds"]')).to_contain_text("+300")
+            await expect(quiet).to_contain_text("EV unavailable")
             thin = offers.filter(has_text="Orlando Magic -4.5")
             await expect(thin.locator('td[data-label="Fair odds"]')).to_have_text("+300")
             await expect(thin.locator('td[data-label="EV"]')).to_contain_text("EV unavailable")
@@ -111,40 +110,29 @@ class DashboardUpcoming(PregameFixture):
             self.assertEqual(outside["display"]["fair_odds"], "+400")
             self.assertIsNone(outside["display"]["net_ev"])
             self.assertNotIn("dashboard_depth", outside)
-            await expired.get_by_role("button", name=re.compile("View evidence")).click()
+            await quiet.get_by_role("button", name=re.compile("View evidence")).click()
             dialog = tab.get_by_role("dialog")
-            await expect(dialog.get_by_text("Saved venue price")).to_be_visible()
-            await expect(dialog.get_by_text("Current price unavailable", exact=True)).to_be_visible()
+            await expect(dialog.get_by_text("Current venue price")).to_be_visible()
             await dialog.get_by_role("button", name="Close").click()
             games = tab.get_by_role("region", name="Scheduled games without venue offers")
             await expect(games.get_by_role("listitem")).to_have_count(1)
             await expect(games).to_contain_text("Schedule Only at Orlando Magic")
             await tab.clock.fast_forward(15_000)
             await expect(thin.locator('td[data-label="Fair odds"]')).to_contain_text("+300")
-            await expect(thin.locator('td[data-label="Fair odds"]')).to_contain_text("Saved fair odds")
-            await expect(thin.locator('td[data-label="EV"]')).to_contain_text("Sportsbook reference expired")
-            await expect(thin.locator('td[data-label="Executable size"]')).not_to_contain_text("Book expired")
+            await expect(thin.locator('td[data-label="Executable size"]')).to_contain_text("Below minimum size")
             await tab.get_by_label("Show", exact=True).select_option("ranked")
             await expect(tab.get_by_role("table", name="Ranked EV").locator("tbody tr")).to_have_count(1)
             await expect(games).to_be_hidden()
-            with self.connect() as db:
-                db.execute(
-                    "UPDATE native_trading_offer SET reference_valid_until=%s WHERE native_market_id='negative'",
-                    (at - timedelta(seconds=1),),
-                )
             await tab.get_by_label("Show", exact=True).select_option("")
             await expect(offers).to_have_count(4)
             await expect(offers.locator('.dashboard-quoted-ev[data-sign="positive"]')).to_have_count(0)
-            await expect(offers.locator('td[data-label="EV"]').filter(has_text="EV unavailable")).to_have_count(4)
-            await expect(tab.locator("#dashboard-status")).to_contain_text(
-                "lack a current sportsbook reference for the exact line. Showing upcoming markets."
-            )
+            await expect(offers.locator('td[data-label="EV"]').filter(has_text="EV unavailable")).to_have_count(3)
             await browser.close()
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardFollowBooks(PregameFixture):
-    async def test_five_second_publication_paints_while_full_reads_are_busy(self):
+    async def test_short_cache_publication_paints_while_full_reads_are_busy(self):
         import asyncio
         import json
         from copy import deepcopy
@@ -170,6 +158,7 @@ class DashboardFollowBooks(PregameFixture):
             .replace("2026-11-17T21:00:00Z", (at + timedelta(hours=1)).isoformat())
         )
         with self.connect() as db:
+            db.execute("TRUNCATE native_trading_offer,native_trading_snapshot")
             with patch("tests.pregame_fixture.AT", at.isoformat()):
                 self.ingest(db, schedule)
             fee_mode.set_enabled(db, False)
@@ -181,7 +170,7 @@ class DashboardFollowBooks(PregameFixture):
             book.update(
                 source_at=received.isoformat(), received_at=received.isoformat(),
                 valid_until=(received + timedelta(seconds=ttl)).isoformat(),
-                levels=[dict(price=price, quantity="200000")], sequence=sequence,
+                levels=[dict(price=price, quantity="200000")] if price else [], sequence=sequence,
             )
             with self.connect() as db, db.transaction():
                 self.assertEqual(native_trading.publish(db, {"book": book}, at=received)["published"], 1)
@@ -286,7 +275,7 @@ class DashboardFollowBooks(PregameFixture):
                     positive, received_ms, committed_ms, commit_monotonic = publish(".25", 5, 11)
                     exact = json.dumps([positive[key] for key in ("market_id", "pull_id", "id", "revision")], separators=(",", ":"))
                     deadline_ms = datetime.fromisoformat(positive["eligible_until"]).timestamp() * 1000
-                    assert deadline_ms - received_ms == pytest.approx(5000, abs=1)
+                    assert deadline_ms == datetime.fromisoformat(positive["kickoff"]).timestamp() * 1000
                     await fast.wait_for_function(
                         "exact => dashboardPaints.filter(frame => frame.exact === exact).length === 2", arg=exact,
                     )
@@ -311,8 +300,11 @@ class DashboardFollowBooks(PregameFixture):
                     fast_arrival = next(frame for frame in frames if frame["surface"] == "arrival")
                     assert baseline["at"] - fast_arrival["at"] > 500
                     assert await row.evaluate("element => element === window.initialDashboardRow")
-                    await expect(arrival).to_have_count(0, timeout=6000)
-                    await expect(follow).not_to_contain_text("% EV")
+                    await expect(arrival).to_have_attribute("data-exact-quote", exact)
+                    await expect(follow).to_have_attribute("data-current-exact", exact)
+                    publish(None, 5, 12)
+                    await expect(arrival).to_have_count(0)
+                    await expect(follow).to_contain_text("No displayed size")
                     await expect(row).to_contain_text("Last calculated EV")
                     focused_data = [await response.json() for response in fast_packets]
                     assert focused_data and all(packet["provider_requests"] == 0 for packet in focused_data)
@@ -572,9 +564,10 @@ class DashboardFollowBooks(PregameFixture):
                     == thin["revision"]
                     for packet in previews
                 )
-                await expect(result).to_contain_text(
-                    "Current size unavailable", timeout=10500
-                )
+                await expect(result).to_contain_text("$8.00")
+                publish([])
+                await expect(result).to_contain_text("No displayed size")
+                await expect(result).not_to_contain_text("$8.00")
                 incompatible = publish([(".35", "80000")], different_line=True)
                 await tab.wait_for_function(
                     "(revision) => notices.some(notice => notice.revision === revision)",
@@ -692,14 +685,14 @@ class DashboardFollowBooks(PregameFixture):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardCommittedBooks(LatestBoardFixture):
-    async def test_all_venues_receive_committed_books_and_clear_on_original_expiry(
+    async def test_all_venues_keep_committed_books_past_receipt_age(
         self,
     ):
         with self.connect() as db:
             db.execute("TRUNCATE native_trading_offer,native_trading_snapshot")
         await self.verify_commits()
 
-    async def test_each_venue_filter_receives_updates_and_preserves_expiry(self):
+    async def test_each_venue_filter_preserves_committed_books(self):
         for venue in ("novig", "kalshi", "polymarket_us", "prophetx"):
             with self.subTest(venue=venue):
                 with self.connect() as db:
@@ -888,20 +881,13 @@ class DashboardCommittedBooks(LatestBoardFixture):
                 assert all(
                     scope.get("venue", [""]) == [selected_venue] for scope in reads
                 )
-                # Advance the tab only. A repeat response from the unchanged
-                # database must not move the tab's original evidence deadline.
+                # The browser passes the old receipt and fee clocks with no
+                # new committed observation. Prices and counts stay together.
                 await page.clock.pause_at(expiry - timedelta(milliseconds=500))
-                await expect(
-                    table.locator(
-                        '[data-label="Book status"] [data-book-state="fresh"]'
-                    )
-                ).to_have_count(len(venues))
                 await page.clock.run_for(1000)
-                await expect(
-                    table.get_by_text("Book expired", exact=False)
-                ).to_have_count(len(venues))
-                await expect(venue_books.get_by_text("Checking prices", exact=True)).to_have_count(len(venues))
-                await expect(venue_books.get_by_text("0 confirmed priced markets", exact=True)).to_have_count(4 - len(venues))
+                await expect(table.locator('[data-book-state="fresh"]')).to_have_count(len(venues))
+                await expect(venue_books.locator('[data-confirmed-count="1"]')).to_have_count(len(venues))
+                await expect(venue_books.locator('[data-confirmed-count="0"]')).to_have_count(4 - len(venues))
                 await expect(
                     table.locator('[data-label="Saved odds"]').get_by_text(
                         "Unavailable", exact=True
@@ -1004,7 +990,7 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
             elif hold_full:
                 hold("full", route)
             else:
-                route.fulfill(json=dict(full("NBA", 0, 1, 5), rows=[initial], total=1))
+                route.fulfill(json=dict(full("NBA", 0, 1, 60), rows=[initial], total=1))
         elif url.path == "/api/research/market-export":
             route.fulfill(json={"original": initial["revision"]})
         elif url.path == "/api/research/dashboard-liquidity":
@@ -1036,10 +1022,12 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
         followed = page.locator("#dashboard-followed-current")
         expect(followed).to_contain_text("+8.00% EV")
 
+        page.clock.run_for(5_000)
+        expect(count).to_have_text("1 confirmed priced market")
+        assert count.get_attribute("data-confirmed-count") == "1"
+        page.evaluate("updateStream.onmessage({data:'{}'})")
         with page.expect_request("**/api/research/dashboard-live?*"):
-            page.clock.run_for(5_000)
-        expect(count).to_have_text("Checking prices")
-        assert count.get_attribute("data-confirmed-count") is None
+            page.clock.run_for(100)
         held(0, "focused").fulfill(json=focused("NBA", 5, 1, 30, [renewed]))
         expect(arrivals).to_have_count(1)
         expect(count).to_have_text("1 confirmed priced market")
@@ -1090,7 +1078,7 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
         browser.close()
 
 
-def test_upcoming_keeps_the_slate_through_kickoff_and_separate_evidence_expiry():
+def test_upcoming_keeps_quiet_books_and_negative_ev_through_other_kickoff():
     from playwright.sync_api import expect, sync_playwright
 
     at = datetime.now(timezone.utc).replace(microsecond=0)
@@ -1161,29 +1149,17 @@ def test_upcoming_keeps_the_slate_through_kickoff_and_separate_evidence_expiry()
         expect(table).to_contain_text("Later matchup")
         expect(table).to_contain_text("$100.00 at posted odds or better")
 
-        page.clock.run_for(5_000)
-        fair = table.locator('[data-label="Fair odds"]')
-        posted = table.locator('[data-label="Posted odds"]')
-        ev = table.locator('[data-label="EV"]')
+        page.clock.run_for(11_000)
         expect(table).to_contain_text("Later matchup")
-        expect(table).to_contain_text("Size needs recheck")
-        expect(table).not_to_contain_text("$100.00 at posted odds or better")
-        expect(posted.locator('small[data-as-of]')).to_have_attribute("data-as-of", clock(-3))
-        expect(fair).to_have_text("+150")
-        expect(ev).to_contain_text("-20.00%")
-        expect(ev).to_contain_text("Last calculated EV")
-        expect(ev).to_contain_text("Live EV unavailable")
-        expect(ev.get_by_role("link")).to_be_visible()
-
-        page.clock.run_for(5_000)
-        expect(fair).to_contain_text("+150")
-        expect(fair.locator('small[data-as-of]')).to_have_attribute("data-as-of", clock(-30))
-        expect(ev).to_contain_text("Sportsbook reference expired")
-        expect(table.get_by_role("row")).to_have_count(2)
+        expect(table).to_contain_text("$100.00 at posted odds or better")
+        expect(table.locator('[data-label="Fair odds"]')).to_contain_text("+150")
+        expect(table.locator('[data-label="Posted odds"]')).to_contain_text("+100")
+        expect(table.locator('[data-label="EV"]')).to_contain_text("-20.00%")
+        assert len(pending) == 1
         browser.close()
 
 
-def test_dashboard_rejects_a_late_first_body_and_batches_update_notices():
+def test_dashboard_keeps_a_delayed_first_quote_and_batches_update_notices():
     import asyncio
 
     from aiohttp import web
@@ -1252,9 +1228,7 @@ def test_dashboard_rejects_a_late_first_body_and_batches_update_notices():
                 await page.clock.pause_at(local + timedelta(seconds=1))
                 release.set()
                 table = page.get_by_role("table", name="Latest saved snapshot")
-                await expect(
-                    table.get_by_text("Book expired", exact=False)
-                ).to_be_visible()
+                await expect(table.locator('[data-book-state="fresh"]')).to_be_visible()
                 price = table.locator('[data-label="Saved odds"]')
                 await expect(price).to_have_text("25% (+300)")
                 await expect(
@@ -1286,7 +1260,7 @@ def test_dashboard_rejects_a_late_first_body_and_batches_update_notices():
     asyncio.run(journey())
 
 
-def test_dashboard_uses_measured_admission_without_extending_a_quote():
+def test_dashboard_uses_measured_admission_at_kickoff():
     from playwright.sync_api import expect, sync_playwright
 
     now = datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc)
@@ -1295,6 +1269,7 @@ def test_dashboard_uses_measured_admission_without_extending_a_quote():
         offer(),
         book_status="fresh",
         eligible_until=(now + timedelta(seconds=1)).isoformat(),
+        kickoff=(now + timedelta(seconds=1)).isoformat(),
         times=dict(calculated_at=now.isoformat()),
         native_source=dict(provider="novig"),
         venue="novig",
@@ -1330,10 +1305,7 @@ def test_dashboard_uses_measured_admission_without_extending_a_quote():
         expect(live).to_have_text("+8.80%")
         page.clock.run_for(250)
         expect(live).to_have_count(0)
-        previous = page.locator(".dashboard-last-calculated")
-        expect(previous).to_contain_text("+8.80%")
-        expect(previous).to_contain_text("Last calculated EV")
-        expect(previous.get_by_role("link")).to_have_attribute("href", re.compile("revision=calculated-revision"))
+        expect(page.locator("#dashboard-rows tr")).to_have_count(0)
         expect(page.locator("#dashboard-new-offers").get_by_role("button")).to_have_count(0)
         browser.close()
 
@@ -1465,12 +1437,12 @@ def test_dashboard_reconnects_and_coalesces_fallback_while_catching_up(venue):
                 await page.wait_for_function(
                     "() => streams[2]?.readyState === EventSource.OPEN"
                 )
-                # The reconnect delivers the same saved frame after the server-time
-                # expiry. The slow browser and older frame cannot requalify it.
+                # The reconnect delivers the same accepted frame after the old
+                # receipt deadline. A quote remains until committed state changes.
                 await expect(
                     page.get_by_role("button", name="Reload Dashboard")
                 ).to_be_enabled()
-                await expect(quote).to_have_count(0)
+                await expect(quote).to_be_visible()
                 await page.get_by_role("combobox", name="Sport").select_option("NBA")
                 await page.wait_for_function(
                     "() => streams[3]?.readyState === EventSource.OPEN"
@@ -1869,7 +1841,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
             states = {
                 "empty": {"price_available": True},
                 "missing": {"price_available": True, "inputs_unavailable": True},
-                "expired": {"expired_positive": True},
+                "withdrawn": {"price_available": False},
             }
             route.fulfill(
                 json={
@@ -2098,7 +2070,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         expect(table).to_be_visible()
 
         for state, text in [
-            ("expired", "stale or withdrawn inputs"),
+            ("withdrawn", "No current quotes are available"),
             ("missing", "Some calculations are unavailable."),
             ("empty", "No ranked live offers"),
             ("failed", "Live offers could not be read."),
@@ -2188,16 +2160,16 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
         "liquidity": row["liquidity"],
         "liquidity_evidence": book,
     }
-    stale = dict(
+    interrupted = dict(
         row,
-        id="stale-offer",
+        id="interrupted-offer",
         line="-4.5",
         eligible_until=now.isoformat(),
-        book_status="stale",
-        liquidity=dict(status="unknown", reason="stale_book"),
+        book_status="needs_recheck",
+        liquidity=dict(status="unknown", reason="native_book_gap"),
     )
     unobserved = dict(
-        stale,
+        interrupted,
         id="unobserved-offer",
         line="-5.5",
         posted={"native_price_probability": None},
@@ -2226,7 +2198,7 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
             assert parse_qs(url.query)["view"] == ["all"]
             route.fulfill(
                 json={
-                    "rows": [row, stale, unobserved],
+                    "rows": [row, interrupted, unobserved],
                     "total": 3,
                     "offset": 0,
                     "source_authority": "official_venue_apis",
@@ -2254,7 +2226,7 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
                             priority_full_size=0,
                             ev_assessable=0,
                             priority_ev_assessable=0,
-                            reasons={"stale_book": 1, "reference_unavailable": 1},
+                            reasons={"native_book_gap": 1, "reference_unavailable": 1},
                             priority_reasons={"reference_unavailable": 1},
                         )
                     ]
@@ -2310,15 +2282,15 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
         expect(page.locator("#dashboard-rows > tr")).to_have_count(3)
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         fresh_row = table.get_by_role("row").filter(has_text="Home University -3.5")
-        expired_row = table.get_by_role("row").filter(has_text="Home University -4.5")
+        interrupted_row = table.get_by_role("row").filter(has_text="Home University -4.5")
         unobserved_row = table.get_by_role("row").filter(
             has_text="Home University -5.5"
         )
         expect(
             fresh_row.locator('td[data-label="Book status"] [data-book-state="fresh"]')
-        ).to_have_text("Fresh book")
-        expect(expired_row.get_by_text("Book expired", exact=False)).to_be_visible()
-        expect(expired_row.get_by_text("supported", exact=False)).to_have_count(0)
+        ).to_have_text("Current book")
+        expect(interrupted_row.get_by_text("Size needs recheck", exact=False)).to_be_visible()
+        expect(interrupted_row.get_by_text("supported", exact=False)).to_have_count(0)
         expect(unobserved_row.locator('td[data-label="Book status"]')).to_have_text(
             "Availability unknown"
         )
@@ -2368,7 +2340,7 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
         coverage.get_by_text("Liquidity coverage", exact=True).click()
         expect(coverage.get_by_text("24-hour slate and next 2 hours")).to_be_visible()
         expect(
-            coverage.get_by_role("cell", name=re.compile("stale book 1"))
+            coverage.get_by_role("cell", name=re.compile("native book gap 1"))
         ).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         assert [request["amount"] for request in previews] == ["25", "100", "500"]
@@ -2376,7 +2348,7 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
 
 
 @pytest.mark.parametrize("native", [False, True])
-def test_open_dashboard_amount_expires_then_rechecks_same_selection(native):
+def test_open_dashboard_amount_retains_through_cache_window_then_rechecks_same_selection(native):
     from playwright.sync_api import expect, sync_playwright
 
     now = datetime(2026, 11, 27, 20, 0, tzinfo=timezone.utc)
@@ -2402,7 +2374,7 @@ def test_open_dashboard_amount_expires_then_rechecks_same_selection(native):
         modeled_fee_usd="1.85",
         modeled_entry_fee_usd="1.85",
         modeled_win_profit_usd="148.15",
-        valid_until=original_expiry,
+        valid_until=(now + timedelta(hours=1)).isoformat(),
         book_received_at=now.isoformat(),
     )
     book = dict(
@@ -2462,7 +2434,7 @@ def test_open_dashboard_amount_expires_then_rechecks_same_selection(native):
             previews.append(request)
             if request["amount"] in ("500", "100"):
                 reason = (
-                    "stale_book"
+                    "native_book_gap"
                     if len(previews) == 1
                     else "native_observation_superseded"
                 )
@@ -2554,32 +2526,21 @@ def test_open_dashboard_amount_expires_then_rechecks_same_selection(native):
         expect(output.get_by_text("330 native units", exact=False)).to_be_visible()
 
         page.clock.fast_forward(21_000)
-        expect(output.get_by_text("Depth unknown", exact=False)).to_be_visible()
-        expect(output.get_by_text("Full size", exact=False)).to_have_count(0)
-        expect(output.get_by_text("Supported cash budget", exact=True)).to_have_count(0)
+        expect(output.get_by_text("Full size", exact=False)).to_be_visible()
+        expect(output.get_by_text("Supported cash budget", exact=True)).to_be_visible()
         expect(output.get_by_text("330 native units", exact=False)).to_be_visible()
-        expect(status).to_have_text(
-            "The book has expired. Evaluate amount to check for a fresh book."
-        )
         expect(budget).to_have_value("500")
-        output.get_by_text("Earlier size estimate (expired)", exact=True).click()
-        expect(output.get_by_text("Modeled cash", exact=True)).to_be_visible()
+        expect(latest).to_be_hidden()
 
         amount.get_by_role("button", name="Evaluate amount").click()
-        expect(
-            output.get_by_role("heading", name="Liquidity at $500.00")
-        ).to_be_visible()
-        expect(status).not_to_contain_text("Modeled for up to")
-        expect(output.get_by_text("330 native units", exact=False)).to_be_visible()
+        expect(output.get_by_role("heading", name="Liquidity at $500.00")).to_be_visible()
+        expect(output.get_by_text("Supported cash budget", exact=True)).to_have_count(0)
         expect(latest).to_contain_text("Last evaluation · $500.00")
         expect(latest).to_contain_text("3:00:21 PM ET")
-        expect(latest).to_contain_text("No fresh saved book matched this quote.")
-        expect(status).to_have_text("The last matching book has expired.")
-        expect(
-            output.get_by_text("Saved book expires", exact=True).locator(
-                "xpath=following-sibling::dd[1]"
-            )
-        ).to_contain_text("3:00:20 PM ET")
+        expect(latest).to_contain_text("Feed continuity was interrupted. Size needs recheck.")
+        expect(status).to_have_text("Size needs recheck after a feed interruption.")
+        output.get_by_text("Earlier size estimate", exact=True).click()
+        expect(output.get_by_text("Modeled cash", exact=True)).to_be_visible()
         amount.get_by_role("button", name="$100", exact=True).click()
         expect(status).to_have_text(
             "The saved book changed. Current liquidity is unknown."
@@ -2614,33 +2575,15 @@ def test_open_dashboard_amount_expires_then_rechecks_same_selection(native):
         page.clock.fast_forward(20_000)
         page.evaluate(set_hidden, False)
         expect(output.get_by_text("Full size", exact=False)).to_be_visible()
-        expect(output.get_by_text("Modeled EV after fees", exact=True)).to_have_count(0)
-        expect(status).to_contain_text("The fair reference expired.")
-        expect(latest).to_contain_text(
-            "Modeled $24.80 using a matching book at the time of this check."
-        )
+        expect(output.get_by_text("Modeled EV after fees", exact=True)).to_be_visible()
+        expect(status).to_contain_text("The current book models $24.80 of $25.00 requested.")
+        expect(latest).to_contain_text("Modeled $24.80 using a matching book at the time of this check.")
         if native:
-            expect(summary).to_contain_text("Unavailable for current EV")
-            expect(
-                summary.get_by_text("Saved reference prices", exact=True)
-            ).to_be_visible()
+            expect(summary).to_contain_text("Caesars · +105")
             amount.get_by_role("button", name="$100", exact=True).click()
             output.get_by_text("Earlier size estimate (superseded)", exact=True).click()
             expect(output.get_by_text("Modeled cash", exact=True)).to_be_visible()
             expect(latest).to_contain_text("The saved book was replaced.")
-        page.clock.fast_forward(50_000)
-        expect(output.get_by_text("Supported cash budget", exact=True)).to_have_count(0)
-        expect(
-            output.get_by_text("Earlier size estimate (expired)", exact=True)
-        ).to_be_visible()
-        if native:
-            expect(output.get_by_text("Modeled cash", exact=True)).to_be_visible()
-            expect(latest).to_contain_text("The saved book was replaced.")
-        else:
-            expect(status).to_have_text("The last matching book has expired.")
-            expect(latest).to_contain_text(
-                "Modeled $24.80 using a matching book at the time of this check."
-            )
         dialog.get_by_role("button", name="Close", exact=True).click()
         expect(dialog).to_be_hidden()
         page.clock.fast_forward(60_000)
@@ -2650,22 +2593,22 @@ def test_open_dashboard_amount_expires_then_rechecks_same_selection(native):
 
 
 @pytest.mark.parametrize(
-    "game,side,line,family,venue,expires",
+    "game,side,line,family,venue,replaced",
     [
         ("Clippers at Golden State", "Clippers", "+2.5", "spread", "kalshi", True),
         ("SAC at HAW", "Under", "39.5", "total", "novig", False),
     ],
 )
 def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
-    game, side, line, family, venue, expires
+    game, side, line, family, venue, replaced
 ):
     from playwright.sync_api import expect, sync_playwright
 
     now = datetime(2026, 11, 28, 23, 0, tzinfo=timezone.utc)
     expiry = (now + timedelta(seconds=20)).isoformat()
-    stopped = now + timedelta(seconds=20 if expires else 5)
+    stopped = now + timedelta(seconds=20 if replaced else 5)
     cutoff = stopped + timedelta(minutes=5)
-    last_status = "Quote expired" if expires else "Quote withdrawn"
+    last_status = "Quote replaced" if replaced else "Quote withdrawn"
     posted = "48¢ (+108)" if venue == "kalshi" else "48% (+108)"
     key = dict(
         market_id=f"canonical:fixture|{family}|full_game",
@@ -2715,7 +2658,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         last_seen=dict(
             stopped_at=stopped.isoformat(),
             expires_at=cutoff.isoformat(),
-            reason="expired" if expires else "withdrawn",
+            reason="replaced" if replaced else "withdrawn",
         ),
     )
     state = dict(rows=[row], read_at=now, failed=False, delay=False)
@@ -2734,7 +2677,6 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
                 total=len(state["rows"]),
                 offset=0,
                 read_at=state["read_at"].isoformat(),
-                availability=dict(expired_positive=True),
                 source_authority="official_venue_apis",
             )
             if state["delay"]:
@@ -2755,7 +2697,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         elif path == "/api/research/dashboard-liquidity":
             route.fulfill(
                 json=dict(
-                    result={"liquidity": {"reason": "stale_book"}},
+                    result={"liquidity": {"reason": "native_observation_superseded"}},
                     read_at=state["read_at"].isoformat(),
                     provider_requests=0,
                 )
@@ -2791,7 +2733,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
                 }""")
             expect(reload).to_be_enabled()
 
-        if expires:
+        if replaced:
             state["failed"] = True
             reload.click()
             expect(page.locator("#dashboard-status")).to_contain_text(
@@ -2805,12 +2747,14 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
             live.focus()
             expect(reload).to_be_disabled()
             page.clock.run_for(1_000)
-            expect(table).to_contain_text("Last seen")
+            expect(table).to_contain_text("$99.63 supported")
             expect(reload).to_be_disabled()
             state["delay"] = False
             ((pending, old_packet),) = delayed
             pending.fulfill(json=old_packet)
             expect(reload).to_be_enabled()
+            state.update(rows=[retained], read_at=stopped)
+            reconnect()
         else:
             live.click()
             evaluate = dialog.get_by_role("button", name="Evaluate amount")
@@ -2849,7 +2793,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
             == table_top
         )
 
-        if expires:
+        if replaced:
             expect(live).to_be_focused()
         expect(live).to_contain_text(f"{side} {line}")
         live.click()
@@ -2922,7 +2866,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         expect(live).to_have_attribute("data-exact-quote", re.compile("unranked-revision"))
 
 
-def test_norfolk_polymarket_deadline_and_live_replacement_rank():
+def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
     from playwright.sync_api import expect, sync_playwright
 
     deadline = datetime(2026, 11, 29, 14, 5, 38, tzinfo=timezone.utc)
@@ -3067,7 +3011,7 @@ def test_norfolk_polymarket_deadline_and_live_replacement_rank():
         elif url.path == "/api/research/dashboard-liquidity":
             route.fulfill(
                 json=dict(
-                    result={"liquidity": {"reason": "stale_book"}},
+                    result={"liquidity": {"reason": "book_unobserved"}},
                     read_at=received.isoformat(),
                     provider_requests=0,
                 )
@@ -3095,7 +3039,7 @@ def test_norfolk_polymarket_deadline_and_live_replacement_rank():
         expect(rows.first).to_have_attribute("data-bet", "washington")
         expect(winner).to_contain_text("$252.50 at posted odds or better")
         expect(page.locator('[data-venue="polymarket_us"] [data-fresh]')).to_have_text(
-            "6 fresh"
+            "6 priced"
         )
         winner_button.click()
         dialog = page.get_by_role("dialog")
@@ -3106,15 +3050,10 @@ def test_norfolk_polymarket_deadline_and_live_replacement_rank():
         top = table.evaluate("el => el.getBoundingClientRect().top + scrollY")
 
         page.clock.run_for(10_000)
-        expect(page.locator('[data-venue="polymarket_us"] [data-fresh]')).to_have_text(
-            "Checking prices"
-        )
-        expect(winner.locator('[data-label="EV"]')).to_contain_text("EV unavailable")
-        expect(winner).not_to_contain_text("$252.50 at posted odds or better")
+        expect(page.locator('[data-venue="polymarket_us"] [data-fresh]')).to_have_text("6 priced")
+        expect(winner.locator('[data-label="EV"]')).to_contain_text("-0.43%")
+        expect(winner).to_contain_text("$252.50 at posted odds or better")
         expect(rows.first).to_have_attribute("data-bet", "washington")
-        expect(
-            rows.locator('[data-label="Executable size"]').filter(has_text="Last seen")
-        ).to_have_count(3)
         expect(
             dialog.get_by_role("heading", name=re.compile("Polymarket US"))
         ).to_be_visible()
@@ -3391,7 +3330,7 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
                             canonical_game_id="source:novig:event",
                         ),
                     ),
-                    liquidity=dict(status="unknown", reason="stale_book"),
+                    liquidity=dict(status="unknown", reason="book_unobserved"),
                 )
             )
         elif (asset := ASSETS / Path(url.path).name).is_file():
@@ -3454,8 +3393,8 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         saved_clock = as_of.inner_text()
         page.clock.run_for(13000)
         expect(saved_rows).to_have_count(3)
-        expect(saved_rows.nth(0)).to_contain_text("Book expired")
-        expect(saved_rows.nth(1)).to_contain_text("Book expired")
+        expect(saved_rows.nth(0)).to_contain_text("Current book")
+        expect(saved_rows.nth(1)).to_contain_text("Current book")
         expect(saved_rows.nth(2)).to_contain_text("Withdrawn")
         opener = saved_rows.nth(1).get_by_role(
             "button", name=re.compile(r"View evidence$")
@@ -3464,7 +3403,7 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         dialog = page.get_by_role("dialog")
         expect(
             dialog.get_by_text(
-                "Quote expired. Saved evidence for this exact quote.", exact=True
+                "Price and calculation from the saved snapshot.", exact=True
             )
         ).to_be_visible()
         expect(dialog.get_by_role("button", name="Evaluate amount")).to_be_visible()
@@ -3580,7 +3519,7 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
         assert coverage_requests[-1] == {"venue": ["novig"]}
 
 
-def test_exact_native_amount_check_reopens_without_reviving_expired_depth():
+def test_exact_native_amount_check_reopens_without_reviving_interrupted_depth():
     from playwright.sync_api import expect, sync_playwright
 
     now = datetime(2026, 11, 29, 5, 14, 34, tzinfo=timezone.utc)
@@ -3656,7 +3595,7 @@ def test_exact_native_amount_check_reopens_without_reviving_expired_depth():
             route.fulfill(
                 json=dict(
                     read_at=now.isoformat(),
-                    liquidity=saved,
+                    liquidity=(dict(status="unknown", reason="native_book_gap") if attempted else saved),
                     liquidity_evidence=book,
                     native_offer=dict(
                         row=rows[0],
@@ -3681,7 +3620,7 @@ def test_exact_native_amount_check_reopens_without_reviving_expired_depth():
                             saved,
                             status="unknown",
                             size_status="unknown",
-                            reason="truncated",
+                            reason="native_book_gap",
                         ),
                         liquidity_evidence=book,
                     ),
@@ -3722,18 +3661,15 @@ def test_exact_native_amount_check_reopens_without_reviving_expired_depth():
         )
         expect(latest).to_be_hidden()
         page.clock.fast_forward(10_000)
-        expect(details).to_contain_text("Depth unknown")
-        expect(details).not_to_contain_text("$86.50")
-        expect(details).to_contain_text("Saved book source timeNot recorded")
-        expect(details).to_contain_text("12:14:34 AM ET")
-        expect(details).to_contain_text("12:14:43 AM ET")
-        earlier = dialog.locator(".amount-saved-calculation")
-        earlier.get_by_text("Earlier size estimate (expired)", exact=True).click()
-        expect(earlier).to_contain_text("$86.50 · Fees excluded")
-        expect(earlier).to_contain_text("50.00¢")
+        expect(details).to_contain_text("$86.50")
         dialog.get_by_role("button", name="$100", exact=True).click()
         expect(latest).to_contain_text("$100.00 · Nov 29, 2026, 12:14:44 AM ET")
-        expect(latest).to_contain_text("No fresh saved book matched this quote.")
+        expect(latest).to_contain_text("Feed continuity was interrupted. Size needs recheck.")
+        expect(details).not_to_contain_text("$86.50")
+        earlier = dialog.locator(".amount-saved-calculation")
+        earlier.get_by_text("Earlier size estimate", exact=True).click()
+        expect(earlier).to_contain_text("$86.50 · Fees excluded")
+        expect(earlier).to_contain_text("50.00¢")
         disposition = latest.inner_text()
         dialog.get_by_role("button", name="Close", exact=True).click()
         page.reload()

@@ -357,27 +357,29 @@ def capture(
             return
         for table, (condition, current) in conditions.items():
             target = sql.Identifier(schema, table)
+            observed_column = "cohort_observed_at"
             columns = [
                 r["attname"]
                 for r in db.execute(
                     "SELECT attname FROM pg_attribute WHERE attrelid=%s::regclass AND attnum>0 AND NOT attisdropped ORDER BY attnum",
-                    ("public." + table,),
-                )
+                    (f"{schema}.{table}",),
+                ) if r["attname"] != observed_column
             ]
-            columns.append("cohort_observed_at")
             key = key_for(table)
             assignments = sql.SQL(",").join(
                 sql.SQL("{}=excluded.{}").format(sql.Identifier(c), sql.Identifier(c))
-                for c in columns
+                for c in [*columns, observed_column]
                 if c != key
             )
             db.execute(
                 sql.SQL(
-                    "INSERT INTO {} SELECT p.*,%s FROM {} p WHERE "
+                    "INSERT INTO {} ({}) SELECT {},%s FROM {} p WHERE "
                     + condition
                     + " ON CONFLICT({}) DO UPDATE SET {}"
                 ).format(
                     target,
+                    sql.SQL(",").join(map(sql.Identifier, [*columns, observed_column])),
+                    sql.SQL(",").join(sql.Identifier("p", c) for c in columns),
                     staged_table(table)
                     if snapshot_key is not None
                     else sql.Identifier("public", table),

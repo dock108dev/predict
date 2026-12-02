@@ -1,6 +1,7 @@
 """Read two pinned revisions and their current native authority in one snapshot."""
 
 from app.comparison import dashboard_pair, fee_mode
+from app.comparison.native_evidence import native_book
 from . import native_trading
 from .store import stamp
 
@@ -12,7 +13,9 @@ def read(db, identities, *, at, payout_target):
         if key["pull_id"].startswith("native:")
     )
     saved = db.execute(
-        "SELECT s.id,s.offer_id,s.payload,s.created_at,o.active,o.book_valid_until,"
+        "SELECT s.id,s.offer_id,s.payload,s.created_at,o.active,"
+        + native_trading._dashboard_book_reason()
+        + " current_reason,"
         " o.book=s.payload->'book' AND o.record=s.payload->'record'"
         " AND o.canonical_game_id=s.payload#>>'{game_link,canonical_game_id}' exact_current_book, "
         + native_trading.GAME_CLOSED
@@ -48,11 +51,13 @@ def read(db, identities, *, at, payout_target):
         book = payload["book"]
         venue_access = access.get(book["venue"], {})
         league = book["contract"]["league"]
-        reason = _reason(row, book, at)
+        evidence = native_book(book, at=at, known_at=(payload.get("book_evidence", {}).get("admitted_at")
+                                                     or row["created_at"]))
         member.update(
             saved=payload,
             published_at=row["created_at"].isoformat(),
-            reason=reason,
+            reason=_reason(row, book, at) or evidence["reason"],
+            valid_until=evidence["current_until"],
             access=dict(
                 status="unverified",
                 collection=venue_access.get("collection"),
@@ -74,10 +79,10 @@ def _reason(row, book, at):
         return "book_not_yet_published"
     if book.get("reason"):
         return book["reason"]
-    if not row["book_valid_until"] or row["book_valid_until"] <= at:
-        return "stale_book"
     if row["active"] is False:
         return "native_offer_withdrawn"
+    if row["current_reason"] == "native_book_gap":
+        return "native_book_gap"
     if not row["exact_current_book"]:
         return "native_observation_superseded"
     return None

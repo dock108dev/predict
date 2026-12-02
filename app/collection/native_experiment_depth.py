@@ -68,19 +68,25 @@ def polymarket_ladders(data):
     return offers, original
 
 
-def _pmus_fee(products, at):
+def _pmus_fee(products, at, *, dashboard=False):
     # The historic approved rate is unsafe after the new upper tier .11.
     # Admit the new schedule only from a receipt independently fetched by the
     # existing ordinary fee-document owner. This affects only the depth model.
     if at >= PMUS_CURRENT_FROM:
-        attempt = (products.get(scanner_polymarket.PRODUCT) or {}).get('last_attempt') or {}
+        state = products.get(scanner_polymarket.PRODUCT) or {}
+        attempt = state.get('last_attempt') or {}
         evidence = attempt.get('retrieval') or {}
+        review = state.get('review_required') or {}
+        if dashboard and review.get('detected_at') and stamp(review['detected_at']) <= at:
+            raise ValueError('polymarket_us_current_terms_unreviewed')
+        if dashboard and not evidence.get('normalized_sha256'):
+            evidence = (state.get('last_verified') or {}).get('retrieval') or evidence
         doc = evidence.get('document') or {}
         if (evidence.get('normalized_sha256') != PMUS_CURRENT_HASH
                 or doc.get('url') != PMUS_TERMS or doc.get('http_status') != 200):
             raise ValueError('polymarket_us_current_terms_unreviewed')
         retrieved = stamp(doc['retrieved_at'])
-        if not PMUS_CURRENT_FROM <= retrieved <= at <= retrieved + REVIEW_WINDOW:
+        if not PMUS_CURRENT_FROM <= retrieved <= at or (not dashboard and at > retrieved + REVIEW_WINDOW):
             raise ValueError('polymarket_us_current_terms_unreviewed')
         return dict(model='polymarket_us_standard_taker_bound', coefficient='0.11',
                     api_coefficient='0.0695', rebates='0', schedule_revision=PMUS_CURRENT_HASH,
@@ -254,7 +260,7 @@ def synchronized_kalshi(db, bindings, *, at, cutoff):
 
 def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymarket_us'),
                         dashboard_confirmation=False):
-    """Reuse a fresh exchange image from the current, exact native subscription."""
+    """Reuse an exact synchronized image under the caller's evidence policy."""
     selected = {key: binding for key, binding in bindings.items()
                 if binding['venue'] in venues and binding.get('contract') and not binding['reason']}
     if not selected:
@@ -276,10 +282,9 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
           AND (b.state='suspended' OR d.id IS NOT NULL OR b.outcomes @>
                jsonb_build_array(jsonb_build_object('outcome_id',wanted.side,'asks',true)))
           AND b.quantity_units='contracts'
-          AND (b.source_order>=extract(epoch FROM %s::timestamptz)
-            OR (%s AND b.venue='kalshi' AND b.confirmation IS NOT NULL))
+          AND (%s OR b.source_order>=extract(epoch FROM %s::timestamptz))
           AND b.received_order<=extract(epoch FROM %s::timestamptz)''',
-        (venues,events,markets,sides,floor,dashboard_confirmation,at))
+        (venues,events,markets,sides,dashboard_confirmation,floor,at))
     exact = {(row['venue'],row['event_id'],row['native_market_id'],row['side']):row for row in rows}
     results = {}
     for key,b in selected.items():
@@ -314,7 +319,9 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
         confirmed = max(clocks)
         expires = min(confirmed+timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS),
                       stamp(b['scheduled_start']), stamp(b['terms_valid_until']))
-        if not floor <= confirmed <= received <= at <= cutoff < expires:
+        if not confirmed <= received <= at <= cutoff:
+            continue
+        if not dashboard_confirmation and not floor <= confirmed <= cutoff < expires:
             continue
         ladder = row['levels'] or []
         if not all(price_unit == 'usd_per_contract' and size_unit == 'contracts'
@@ -326,7 +333,8 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
                         sequence=sequence)
         halted = row['state'] == 'suspended'
         results[key] = dict(b, levels=[] if halted else [dict(price=p,quantity=q) for p,_,q,_ in ladder[:DEPTH]],
-            complete=(venue == 'polymarket_us' or proof is not None) and not halted and not ladder,
+            complete=(dashboard_confirmation or venue == 'polymarket_us' or proof is not None)
+            and not halted and not ladder,
             source_at=row['source_at'], received_at=row['received_at'],
             reason='native_market_halted' if halted else None,
             valid_until=expires.isoformat(), receipts=[evidence], identity_receipts=[*b['identity_receipts'],evidence])
@@ -513,13 +521,13 @@ class NativeExperimentDepth:
                 return None, evidence, 'native_book_invalid'
 
     @staticmethod
-    def _fresh(evidence, cutoff, source_at=None):
+    def _fresh(evidence, cutoff, source_at=None, *, dashboard=False):
         headers = evidence['headers']
         received = exact_time(evidence['received_at'])
         date = exact_time(parsedate_to_datetime(headers['date']).isoformat())
         cutoff_at = exact_time(cutoff.isoformat())
         age = int(headers.get('age', '0'))
-        if not 0 <= age <= NATIVE_BOOK_MAX_AGE_SECONDS or not date <= received <= cutoff_at:
+        if age < 0 or not date <= received <= cutoff_at:
             return False
         ages = [cutoff_at - date, cutoff_at - received + age]
         if source_at:
@@ -527,9 +535,9 @@ class NativeExperimentDepth:
             if source > received:
                 return False
             ages.append(cutoff_at - source)
-        return max(ages) <= NATIVE_BOOK_MAX_AGE_SECONDS
+        return dashboard or max(ages) <= NATIVE_BOOK_MAX_AGE_SECONDS
 
-    async def _kalshi(self, bindings, cutoff):
+    async def _kalshi(self, bindings, cutoff, *, dashboard=False):
         ticker = bindings[0]['market_id']
         default = KALSHI_MARKETS + quote(ticker, safe='') + '/orderbook', (('depth', DEPTH),)
         request = self._pending_kalshi_books().get(ticker, default)
@@ -537,16 +545,16 @@ class NativeExperimentDepth:
         books, evidence, reason = await self._kalshi_books(request, task, (ticker,), cutoff)
         data = books.get(ticker)
         return await self._kalshi_levels(bindings, cutoff, data, evidence,
-                                         reason or (None if data else 'native_book_unobserved'))
+            reason or (None if data else 'native_book_unobserved'), dashboard=dashboard)
 
-    async def _kalshi_levels(self, bindings, cutoff, book, evidence, reason):
+    async def _kalshi_levels(self, bindings, cutoff, book, evidence, reason, *, dashboard=False):
         ticker = bindings[0]['market_id']
         base = kalshi.REST_URL + '/markets/' + quote(ticker, safe='')
         receipts = [evidence] if evidence else []
         if reason:
             return [dict(binding, reason=reason, receipts=receipts) for binding in bindings]
         try:
-            if not self._fresh(evidence, cutoff):
+            if not self._fresh(evidence, cutoff, dashboard=dashboard):
                 reason = 'stale'
                 return [dict(binding, reason=reason, receipts=receipts) for binding in bindings]
             data = book['orderbook_fp']
@@ -560,10 +568,12 @@ class NativeExperimentDepth:
                 market = (listing or {}).get('market') or {}
                 exact = market.get('ticker') == ticker and market.get('event_ticker') == bindings[0]['event_id']
                 if (not reason and exact and market.get('status') in ('closed','settled','determined','finalized','inactive')
-                        and self._fresh(witness,cutoff)):
-                    return [dict(binding, reason='native_market_halted', levels=[], receipts=receipts,
+                        and self._fresh(witness,cutoff,dashboard=dashboard)):
+                    return [dict(binding, reason='native_market_halted', levels=[],
+                                 receipts=[witness] if dashboard else receipts,
                                  **self._book_window(binding,witness)) for binding in bindings]
-                if (reason or not exact or market.get('status') != 'active' or not self._fresh(witness, cutoff)):
+                if (reason or not exact or market.get('status') != 'active'
+                        or not self._fresh(witness, cutoff, dashboard=dashboard)):
                     return [dict(binding, reason=reason or 'native_market_open_unverified', receipts=receipts)
                             for binding in bindings]
             rows = []
@@ -578,7 +588,7 @@ class NativeExperimentDepth:
         except ERRORS:
             return [dict(binding, reason='native_book_invalid', receipts=receipts) for binding in bindings]
 
-    async def _polymarket(self, bindings, cutoff, *, paced=False):
+    async def _polymarket(self, bindings, cutoff, *, paced=False, dashboard=False):
         slug = bindings[0]['route']
         url = polymarket_us.GATEWAY + '/v1/markets/' + quote(slug, safe='') + '/book'
         body, evidence, reason = await self._read('polymarket_us', url, cutoff, paced=paced)
@@ -591,20 +601,21 @@ class NativeExperimentDepth:
                 state = polymarket_us.state(data.get('state')).value
                 if data['marketSlug'] != slug:
                     reason = 'native_market_open_unverified'
-                elif state in ('suspended','closed') and self._fresh(evidence,cutoff,source_at):
+                elif state in ('suspended','closed') and self._fresh(evidence,cutoff,source_at,dashboard=dashboard):
                     return [dict(binding,reason='native_market_halted',levels=[],receipts=receipts,
                                  source_at=source_at,**self._book_window(binding,evidence,source_at))
                             for binding in bindings]
                 elif state != 'active':
                     reason = 'native_market_open_unverified'
-                elif source_at is None or not self._fresh(evidence, cutoff, source_at):
+                elif source_at is None or not self._fresh(evidence, cutoff, source_at, dashboard=dashboard):
                     reason = 'stale'
                 else:
                     levels, original = polymarket_ladders(data)
                     results = []
                     for binding in bindings:
                         # REST documents no complete-depth guarantee for PMUS.
-                        results.append(dict(binding, levels=levels[binding['native_side']], complete=False,
+                        selected = levels[binding['native_side']]
+                        results.append(dict(binding, levels=selected, complete=dashboard and not selected,
                             native_book=dict(marketSlug=data['marketSlug'],state=data['state'],
                                 transactTime=source_at, **original),
                             source_at=source_at, receipts=receipts, **self._book_window(binding, evidence, source_at)))
@@ -652,7 +663,7 @@ class NativeExperimentDepth:
             rows[row.get('ticker')].append(row)
         return {ticker: rows[ticker][0] for ticker in tickers if len(rows[ticker]) == 1}, evidence, reason
 
-    async def _kalshi_batch(self, markets, cutoff):
+    async def _kalshi_batch(self, markets, cutoff, *, dashboard=False):
         pending = self._pending_kalshi_books()
         groups, missing = defaultdict(dict), {}
         for ticker, pairs in markets:
@@ -671,7 +682,7 @@ class NativeExperimentDepth:
                 keys, bindings = zip(*pairs, strict=True)
                 data = books.get(ticker)
                 items = await self._kalshi_levels(bindings, cutoff, data, evidence,
-                                                 reason or (None if data else 'native_book_unobserved'))
+                    reason or (None if data else 'native_book_unobserved'), dashboard=dashboard)
                 result.update(zip(keys, items, strict=True))
             return result
 
@@ -682,7 +693,8 @@ class NativeExperimentDepth:
         results = await asyncio.gather(*reads)
         return {key: item for result in results for key, item in result.items()}
 
-    async def read_native(self, bindings, cutoff, *, batch=False, market_limits=None, pace_polymarket=False):
+    async def read_native(self, bindings, cutoff, *, batch=False, market_limits=None,
+                          pace_polymarket=False, dashboard=False):
         """Read each matched market once, in caller priority order, at this cutoff."""
         cutoff = stamp(cutoff)
         limits = market_limits or {}
@@ -703,14 +715,14 @@ class NativeExperimentDepth:
 
         async def observation(venue, pairs):
             keys, items = zip(*pairs, strict=True)
-            books = (await self._kalshi(items, cutoff) if venue == 'kalshi'
-                     else await self._polymarket(items, cutoff, paced=pace_polymarket))
+            books = (await self._kalshi(items, cutoff, dashboard=dashboard) if venue == 'kalshi'
+                     else await self._polymarket(items, cutoff, paced=pace_polymarket, dashboard=dashboard))
             results.update(zip(keys, books, strict=True))
 
         kalshi_markets = [(ticker, pairs) for (venue, ticker), pairs in queries.items() if venue == 'kalshi']
 
         async def batch_observation(markets):
-            results.update(await self._kalshi_batch(markets, cutoff))
+            results.update(await self._kalshi_batch(markets, cutoff, dashboard=dashboard))
 
         # Keep public response size and list length bounded independently of the external maximum.
         reads = [observation(venue, pairs) for (venue, _), pairs in queries.items() if venue != 'kalshi' or not batch]

@@ -142,7 +142,7 @@ def test_affiliate_rejects_conflicting_strike_history_and_accepts_an_alternate()
     assert adopt(original, incoming) is original
 
 
-def test_affiliate_refreshes_expired_pregame_evidence_and_keeps_stale_status_unqualified():
+def test_affiliate_refresh_schedule_keeps_last_accepted_pregame_evidence():
     now = [AT]
     event_age = [0]
     paths = []
@@ -199,16 +199,10 @@ def test_affiliate_refreshes_expired_pregame_evidence_and_keeps_stale_status_unq
             event_age[0] = 90
             books, reason = await client.refresh({"101"}, now[0] + timedelta(seconds=3))
             assert reason is None
-            (unverified,) = books.values()
-            assert unverified["contract"]["phase"] == "unverified"
-            assert unverified["levels"] == book["levels"]
-            decision = evaluate_at_stake(
-                unverified, at=now[0], stake="25", probability="3/5", minimum=".04"
-            )
-            assert (
-                not decision["eligible"]
-                and decision["reason"] == "depth_pregame_phase_unverified"
-            )
+            (retained,) = books.values()
+            assert retained["contract"]["phase"] == "pregame"
+            assert retained["levels"] == book["levels"]
+            assert retained["identity_receipts"] == book["identity_receipts"]
             assert (EVENTS, (("event_ids", "101"),)) in paths
 
             now[0] += timedelta(seconds=1)
@@ -223,6 +217,18 @@ def test_affiliate_refreshes_expired_pregame_evidence_and_keeps_stale_status_unq
             await client.close()
 
     asyncio.run(run())
+
+
+def test_affiliate_exact_zero_and_market_halt_have_distinct_authority():
+    original = market()
+    for level in original['selections'][0]:
+        level['quantity'] = '0'
+    (empty,) = bindings(event(), original, receipt(), at=AT).values()
+    assert empty['levels'] == [] and empty['complete'] and empty['reason'] is None
+    original['status'] = 'suspended'
+    (halted,) = bindings(event(), original, receipt(), at=AT).values()
+    assert halted['levels'] == [] and not halted['complete']
+    assert halted['reason'] == 'native_market_halted'
 
 
 def test_affiliate_read_only_throttle_holds_and_recovers_without_trading_routes():

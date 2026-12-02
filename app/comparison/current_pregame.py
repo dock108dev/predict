@@ -84,7 +84,7 @@ def reference_key(record):
     return family, side, target(family, side, line)
 
 
-def reference(record, observations, *, at):
+def reference(record, observations, *, at, include_required_prices=False):
     """Use the lowest eligible no-vig win probability for this exact bet."""
     family, side, line = reference_key(record)
     return select_reference(
@@ -94,6 +94,7 @@ def reference(record, observations, *, at):
         line=line,
         start=record["event"]["scheduled_start"],
         at=at,
+        include_required_prices=include_required_prices,
     )
 
 
@@ -154,7 +155,7 @@ def reference_candidates(observations, *, family, side, line, start, at, books=B
     return candidates
 
 
-def select_reference(observations, *, family, side, line, start, at):
+def select_reference(observations, *, family, side, line, start, at, include_required_prices=False):
     """Shared selector for collection and source-preserving snapshot revaluation."""
     candidates = reference_candidates(
         observations, family=family, side=side, line=line, start=start, at=at
@@ -184,7 +185,7 @@ def select_reference(observations, *, family, side, line, start, at):
             item["book"]: item["probability"] for item in candidates
         },
     )
-    if any(price.get("acquisition") for item in candidates for price in item["prices"]):
+    if include_required_prices or any(price.get("acquisition") for item in candidates for price in item["prices"]):
         result["required_input_prices"] = [price for item in candidates for price in item["prices"]]
     return result
 

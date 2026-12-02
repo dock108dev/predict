@@ -174,14 +174,14 @@ export function liquidityDetails(row,{saved=false,dashboard=false,now=Date.now()
   const sourceAt=depth.book_source_at||sameBook?.source_at;
   const receivedAt=depth.book_received_at||depth.book_known_at||sameBook?.received_at;
   const confirmedAt=row.preview_offer?.times?.confirmed_at;
-  const validUntil=bookValidity(depth,sameBook);
+  const validUntil=dashboard?(row.preview_offer?.eligible_until||depth.valid_until):bookValidity(depth,sameBook);
   const prefix=saved||row.liquidity_book_inactive?'Saved book':'Book';
   if(sameBook||sourceAt||receivedAt||validUntil){
     if(dashboard)add('Book age',confirmedAt?ageNode(confirmedAt,'Confirmed ',now):sourceAt?ageNode(sourceAt,'Source ',now):
       receivedAt?ageNode(receivedAt,'Received ',now):'Unavailable');
     add(prefix+' source time',evidenceClock(sourceAt)||'Not recorded');
     add(prefix+' received',evidenceClock(receivedAt)||'Not recorded');
-    add(prefix+' expires',evidenceClock(validUntil)||'Not recorded');
+    add(dashboard?'Pregame eligible through':prefix+' expires',evidenceClock(validUntil)||'Not recorded');
     if(dashboard&&row.preview_offer?.eligible_until_reason){
       add('Validity limited by',row.preview_offer.eligible_until_reason.replaceAll('_',' '));
     }

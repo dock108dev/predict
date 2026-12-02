@@ -569,7 +569,7 @@ def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_che
         worker.experiment_reserved_requests = 1
         worker.experiment_reserved_objects = 2
         worker.experiment_late_waiting = False
-        worker.events["near"]["received_at"] = (AT - timedelta(minutes=12)).isoformat()
+        worker.events["near"]["received_at"] = (AT - timedelta(minutes=16)).isoformat()
         worker.events["cold"] = dict(worker.events["near"], event_id="cold")
         controls = dict(available=2)
         worker.ledger = SimpleNamespace(
@@ -578,11 +578,12 @@ def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_che
         )
         worker.window_id = "disposable"
         monkeypatch.setattr(refresh, "targets", lambda *_args, **_kw: [
-            dict(event_id="distant", starts_at=AT + timedelta(hours=4), book_until=AT + timedelta(minutes=1),
-                 reference_until=None, priced_reference_due=True),
-            dict(event_id="cold", starts_at=AT + timedelta(minutes=20), book_until=None, reference_until=None),
-            dict(event_id="near", starts_at=AT + timedelta(minutes=20), book_until=AT + timedelta(minutes=1),
-                 reference_until=None),
+            dict(event_id="distant", starts_at=AT + timedelta(hours=4), has_priced_book=True,
+                 reference_checked_at=None, priced_reference_due=True),
+            dict(event_id="cold", starts_at=AT + timedelta(minutes=20), has_priced_book=False,
+                 reference_checked_at=None),
+            dict(event_id="near", starts_at=AT + timedelta(minutes=20), has_priced_book=True,
+                 reference_checked_at=None),
         ])
         worker.events["distant"] = dict(worker.events["near"], event_id="distant",
             starts_at=(AT + timedelta(hours=4)).isoformat(), received_at=(AT - timedelta(hours=1)).isoformat())
@@ -605,6 +606,8 @@ def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_che
         worker.event_in_scope = lambda event, at: event["phase"] == "pregame"
         await owner.tick()
         assert [request["eventIDs"] for request in requests] == ["near"]
+        assert worker.metrics["dashboard_reference_refresh"]["state"] == "partial"
+        assert worker.metrics["dashboard_reference_refresh"]["overdue"]
         assert not worker.calls and owner.monitor is not None
         controls["available"] = 3
         worker.at += timedelta(seconds=16)
@@ -650,8 +653,8 @@ def test_distant_reference_refresh_batches_main_lines_and_yields_to_monitor(monk
             starts = AT + timedelta(hours=hours)
             worker.events[eid] = dict(event_id=eid, league="NFL", phase="pregame", starts_at=starts.isoformat(),
                                       received_at=(AT - timedelta(minutes=last_polled)).isoformat())
-            candidates.append(dict(event_id=eid, starts_at=starts, book_until=AT + timedelta(minutes=2),
-                                   reference_until=None, priced_reference_due=priced))
+            candidates.append(dict(event_id=eid, starts_at=starts, has_priced_book=True,
+                                   reference_checked_at=None, priced_reference_due=priced))
         monkeypatch.setattr(refresh, "targets", lambda *_args, **_kw: candidates)
         admissions = []
         monkeypatch.setattr(refresh, "admit_dispatch", lambda worker, status, objects: admissions.append(objects))
@@ -689,8 +692,8 @@ def test_distant_reference_refresh_batches_main_lines_and_yields_to_monitor(monk
 
 
 @pytest.mark.parametrize("hours", [1, 4])
-@pytest.mark.parametrize("minutes_left", [2, -1, None])
-def test_reference_refresh_uses_exact_deadline_without_repeating_missing_inputs(monkeypatch, hours, minutes_left):
+@pytest.mark.parametrize("minutes_since_check", [14, 15, 16, None])
+def test_reference_refresh_paces_exact_accepted_checks(monkeypatch, hours, minutes_since_check):
     from contextlib import nullcontext
     from app.collection import native_reference_refresh as refresh
 
@@ -698,16 +701,19 @@ def test_reference_refresh_uses_exact_deadline_without_repeating_missing_inputs(
     worker.event_in_scope = lambda *_: True
     starts = AT + timedelta(hours=hours)
     worker.events = {"event": dict(starts_at=starts.isoformat(), received_at=AT.isoformat())}
-    deadline = None if minutes_left is None else AT + timedelta(minutes=minutes_left)
+    checked = None if minutes_since_check is None else AT - timedelta(minutes=minutes_since_check)
     monkeypatch.setattr(refresh, "targets", lambda *_args, **_kw: [
-        dict(event_id="event", starts_at=starts, book_until=AT + timedelta(seconds=20),
-             reference_until=deadline, priced_reference_due=True),
+        dict(event_id="event", starts_at=starts, has_priced_book=True,
+             reference_checked_at=checked, priced_reference_due=True),
     ])
     lane = refresh.NativeReferenceRefresh(worker, connector=nullcontext)
 
-    if deadline is None:
+    if checked is None:
         assert lane.plan(AT, 24 * 3600) == ([], False)
         assert lane.plan(AT + refresh.REFRESH_PERIOD, 24 * 3600) == (["event"], hours == 1)
+    elif minutes_since_check < 15:
+        assert lane.plan(AT, 24 * 3600) == ([], False)
+        assert lane.plan(AT + timedelta(minutes=1), 24 * 3600) == (["event"], hours == 1)
     else:
         assert lane.plan(AT, 24 * 3600) == (["event"], hours == 1)
         lane.attempted["event"] = AT - timedelta(minutes=1)

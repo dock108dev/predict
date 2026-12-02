@@ -100,7 +100,7 @@ def _leg(member):
         source_at=book.get("source_at"),
         received_at=book.get("received_at"),
         published_at=member["published_at"],
-        valid_until=book.get("valid_until"),
+        valid_until=member["valid_until"],
         settlement={
             key: settlement[key]
             for key in (
@@ -186,7 +186,7 @@ def evaluate(members, *, at, payout_target, fee_mode):
             leg["reason"] = "saved_price_unavailable"
             continue
         fill = evaluate_at_payout(
-            saved["book"],
+            dict(saved["book"], valid_until=leg["valid_until"]),
             at=at,
             payout_target=payout_target,
             price_limit=F(leg["saved_price"]),

@@ -10,7 +10,7 @@ from uuid import uuid4
 from app.adapters import polymarket_us as pmus
 from app.adapters.polymarket_us_stream import AuthenticatedTransport, WS_URL, subscription
 from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
-from app.comparison.native_observation import PMUS_STREAM
+from app.comparison.native_observation import PMUS_STREAM, terms_revision
 from app.storage.store import exact_time, stamp
 
 from .native_experiment_depth import ERRORS, polymarket_ladders
@@ -42,7 +42,7 @@ def subscriptions(bindings, *, at, references):
     """Keep proven venue prices available independently of a fair reference."""
     markets = {}
     for cid, binding in bindings.items():
-        if binding['reason'] or not binding.get('terms_valid_until') or stamp(binding['terms_valid_until']) <= at:
+        if binding['reason']:
             continue
         start = stamp(binding['scheduled_start'])
         if start <= at:
@@ -139,7 +139,32 @@ class DashboardMarketStream:
             with suppress(asyncio.CancelledError):
                 await task
 
-    async def read(self, bindings, cutoff, *, new_only=False):
+    def covers(self, binding):
+        image = self.images.get(binding['route'])
+        identity = _market_identity(binding)
+        return (image is not None and identity is not None
+                and self.wanted_markets.get(binding['route']) == identity
+                and image['market_identity'] in (None, identity))
+
+    def accepts(self, book):
+        proof = book['receipts'][0]
+        image = self.images.get(proof['market_slug'])
+        return bool(image and proof['runtime_id'] == self.runtime_id
+                    and image['receipt']['subscription_id'] == proof['subscription_id'])
+
+    def acknowledge(self, observations):
+        for cid, book in observations.items():
+            proofs = book.get('receipts') or ()
+            if proofs and proofs[0].get('source') == PMUS_STREAM:
+                proof = proofs[0]
+                self.offered[cid] = self._cursor(proof, book)
+
+    @staticmethod
+    def _cursor(proof, book):
+        return (proof['subscription_id'], proof['sha256'], terms_revision(book),
+                book.get('lifecycle_valid_until'))
+
+    async def read(self, bindings, cutoff, *, new_only=False, acknowledge=True):
         if not self.allowed():
             await self.close()
             return {}
@@ -155,12 +180,8 @@ class DashboardMarketStream:
         if not slugs:
             await self.close()
             return {}
-        floor = exact_time((self.now() - BOOK_AGE).isoformat())
-        gap_floor = self.now() - BOOK_AGE
-        self.gaps = {subscription: at for subscription, at in self.gaps.items() if at > gap_floor}
-        self.pending_gaps.intersection_update(self.gaps)
-        self.high_water = {slug: order for slug, order in self.high_water.items() if order[0] > floor}
-        self.offered = {cid: order for cid, order in self.offered.items() if cid in bindings and order[0] > floor}
+        self.high_water = {slug: value for slug, value in self.high_water.items() if slug in slugs}
+        self.offered = {cid: value for cid, value in self.offered.items() if cid in bindings}
         self.wanted = slugs
         self.wanted_markets = {slug: next(iter(markets[slug])) for slug in slugs}
         now = asyncio.get_running_loop().time
@@ -185,24 +206,23 @@ class DashboardMarketStream:
                 continue
             if image['market_identity'] is not None and image['market_identity'] != _market_identity(binding):
                 continue
-            if new_only and self.offered.get(cid) == image['source_order']:
-                # An unchanged image may still be valid, but it must not
-                # mask an update through the REST fallback on this turn.
+            proof = image['receipt']
+            if new_only and self.offered.get(cid) == self._cursor(proof, binding):
                 continue
-            book = self._book(binding, image)
-            if not stamp(image['received_at']) <= at <= cutoff or stamp(book['valid_until']) <= at:
+            if not stamp(image['received_at']) <= at <= cutoff or stamp(binding['scheduled_start']) <= at:
                 continue
-            result[cid] = book
-            if new_only:
-                self.offered[cid] = image['source_order']
+            result[cid] = self._book(binding, image, dashboard=True)
+        if new_only and acknowledge:
+            self.acknowledge(result)
         return result
 
     @staticmethod
-    def _book(binding, image):
+    def _book(binding, image, *, dashboard=False):
         expires = min(stamp(image['source_at']) + BOOK_AGE, stamp(binding['scheduled_start']),
                       stamp(binding['terms_valid_until']))
-        return dict(binding, complete=False, reason=image['reason'],
-            levels=image['levels'][binding['native_side']], native_book=image['native_book'],
+        levels = image['levels'][binding['native_side']]
+        return dict(binding, complete=dashboard and not levels and not image['reason'], reason=image['reason'],
+            levels=levels, native_book=image['native_book'],
             source_at=image['source_at'], received_at=image['received_at'],
             valid_until=expires.isoformat(), receipts=[image['receipt']])
 
@@ -313,9 +333,13 @@ class DashboardMarketStream:
             state = pmus.state(book['state']).value
             order = exact_time(source), state in ('suspended', 'closed')
             prior = self.high_water.get(slug)
-            # A lifecycle update may share the last open image's clock. Only
-            # the closed state can advance the watermark at that timestamp.
-            if order[0] > exact_time(received) or (prior is not None and order <= prior):
+            # Only a new subscription can reconfirm the same complete image.
+            # A halt can advance past an open image with the same clock.
+            reimage = (prior is not None and order == prior[0] and subscription_id
+                       and subscription_id != prior[1] and slug not in self.images)
+            if order[0] > exact_time(received):
+                raise ValueError('native_stream_future_source_clock')
+            if prior is not None and order <= prior[0] and not reimage:
                 return
             if state == 'active':
                 levels, original = polymarket_ladders(book)
@@ -326,8 +350,12 @@ class DashboardMarketStream:
             else:
                 return
         except ERRORS:
+            if subscription_id is not None:
+                # An invalid image on the owned subscription breaks trust in
+                # its book. The connection loop revokes and reimages it.
+                raise
             return
-        self.high_water[slug] = order
+        self.high_water[slug] = order, subscription_id
         self.images[slug] = dict(source_order=order, source_at=source, received_at=received,
             market_identity=market_identity,
             reason=reason, levels=levels, native_book=dict(marketSlug=slug, state=book['state'],

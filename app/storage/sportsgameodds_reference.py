@@ -4,7 +4,7 @@ No settlement authority or complete-scope absence is inferred. All updates must
 share the calling source-ingress transaction with the product current rows.
 """
 from decimal import Decimal
-from datetime import timedelta
+from datetime import timedelta, timezone
 import re
 from psycopg.types.json import Jsonb
 
@@ -185,7 +185,7 @@ def prepare_page(page):
 
 
 def upsert_rows(db, rows):
-    """Order and write rows in the caller's transaction, without any withdrawal."""
+    """Order exact observations in the caller's transaction, without inferring absence."""
     if not isinstance(rows, list) or len(rows) > MAX_ROWS or len(encoded(rows)) > MAX_BYTES:
         raise ValueError('sgo reference page capacity')
     if not rows:
@@ -276,7 +276,16 @@ def advance_quotes(db, rows, previous):
         LEFT JOIN sgo_quote_revision q ON q.id=i.id AND q.is_current
         WHERE (i.source_order IS NULL OR i.source_order<=i.received_order)
           AND i.facts->>'unavailable_reason' IS DISTINCT FROM 'conflicting observations at exact line'
-          AND (q.id IS NULL OR (q.revision<>i.revision AND (
+          AND (q.facts->'available' IS DISTINCT FROM 'true'::jsonb
+            OR i.facts->'available'='true'::jsonb OR i.facts->'provider_available'='false'::jsonb
+            OR i.facts->>'unavailable_reason'='event or market ended')
+          AND (q.id IS NULL OR (i.received_order>=COALESCE(q.checked_order,q.received_order)
+            AND (i.received_order>COALESCE(q.checked_order,q.received_order)
+                OR (q.revision<>i.revision AND i.facts#>>'{{acquisition,pull_id}}' IS NOT NULL
+                    AND (i.facts-'acquisition'-'received_at'-'receipt_sha256')=
+                        (q.facts-'acquisition'-'received_at'-'receipt_sha256')))
+            AND (
+            (q.revision<>i.revision AND (
               (i.source_order IS NOT NULL AND (q.source_order>q.received_order OR
                   (q.source_order IS NULL AND (q.facts->'provider_available' IS DISTINCT FROM 'false'::jsonb
                                                OR i.source_order>q.received_order))))
@@ -297,9 +306,7 @@ def advance_quotes(db, rows, previous):
                   AND (i.facts->'price_american',i.facts->'available',i.facts->'provider_available')
                       IS NOT DISTINCT FROM
                       (q.facts->'price_american',q.facts->'available',q.facts->'provider_available'))
-        )) OR (q.revision=i.revision AND i.received_order>=q.received_order
-              AND ((i.expires_at>q.expires_at AND q.expires_at<to_timestamp(i.received_order)+interval '2 days')
-                   OR i.expires_at<q.expires_at-interval '1 day')))''',
+            )) OR q.revision=i.revision)))''',
         (Jsonb(rows),)).fetchall()
     if not eligible:
         return 0
@@ -313,8 +320,9 @@ def advance_quotes(db, rows, previous):
     # A previously staged losing revision may now win a new receipt. Keep the
     # incoming head receipt exactly as the old writer did, without changing the
     # revision's source price. Offer receipts are stored with their own links.
-    db.execute(f'''INSERT INTO sgo_quote_revision AS q ({QUOTE_COLUMNS},is_current)
-        SELECT i.*,true FROM {QUOTE_INPUT}
+    db.execute(f'''INSERT INTO sgo_quote_revision AS q ({QUOTE_COLUMNS},is_current,
+                                                        checked_order,checked_receipt_sha256)
+        SELECT i.*,true,i.received_order,i.facts->>'receipt_sha256' FROM {QUOTE_INPUT}
         ON CONFLICT(id,revision) DO UPDATE SET is_current=true,
             source_order=CASE WHEN q.is_current THEN q.source_order ELSE excluded.source_order END,
             received_order=CASE WHEN q.is_current THEN q.received_order ELSE excluded.received_order END,
@@ -326,13 +334,20 @@ def advance_quotes(db, rows, previous):
                     AND excluded.received_order<COALESCE(q.closure_received_order,q.received_order)
                 THEN COALESCE(q.closure_received_order,q.received_order)
                 END,
-            expires_at=excluded.expires_at,
+            checked_order=excluded.checked_order,
+            checked_receipt_sha256=excluded.checked_receipt_sha256,
+            expires_at=CASE WHEN NOT q.is_current
+                OR (excluded.expires_at>q.expires_at
+                    AND q.expires_at<to_timestamp(excluded.received_order)+interval '2 days')
+                OR excluded.expires_at<q.expires_at-interval '1 day'
+                THEN excluded.expires_at ELSE q.expires_at END,
             facts=CASE WHEN q.is_current THEN q.facts ELSE excluded.facts END''', (Jsonb(selected), sorted(CURRENT_VENUES)))
     archive_revisions(db, 'reference', replaced)
     if odds_archive.enabled():
         with odds_archive.capture(db) as archive:
             archive.extend(('sportsgameodds', odds_archive.sgo_quote, (row,previous.get(row['id'])), {})
-                           for row in selected)
+                           for row in selected
+                           if row['id'] not in previous or row['revision'] != previous[row['id']]['revision'])
     from app.comparison.sgo_reference import BEST_BOOKS
 
     transitions = {row['facts']['league'] for row in selected
@@ -392,18 +407,21 @@ def apply_event_lifecycle(db, frames, references, records):
     })['state'] in terminal_states}
     if not candidates:
         return 0, records
+    priced_events = {record['quote']['source']['native_event_id'] for record in records}
+    schedule_only = set(candidates) - priced_events
 
     previous = db.execute("""SELECT e.id,e.facts, f.event_id, f.facts->>'receipt_sha256' AS receipt
             FROM current_sgo_event_frame f LEFT JOIN current_event e
               ON e.native_event_id=f.event_id AND e.provider='sportsgameodds'
-            WHERE f.event_id=ANY(%s) AND (f.event_id=ANY(%s) OR e.facts ? 'sgo_closed_at'
+            WHERE f.event_id=ANY(%s) AND (f.event_id=ANY(%s) OR f.event_id=ANY(%s) AND e.id IS NULL
+              OR e.facts ? 'sgo_closed_at'
               OR e.facts#>>'{status,status}' IN ('cancelled','suspended','delayed') OR e.facts#>>'{status,ended}'='true'
               OR e.scheduled_start::timestamptz <> (f.facts->>'starts_at')::timestamptz
               OR (f.facts#>>'{event_context,status,live}'='true' AND e.facts#>>'{status,live}' IS DISTINCT FROM 'true')
               OR (f.facts#>>'{event_context,status,started}'='true'
                   AND f.facts#>>'{event_context,status,live}' IS DISTINCT FROM 'true'
                   AND e.facts#>>'{status,status}' IS DISTINCT FROM 'started'))""",
-            (sorted(candidates), sorted(terminal))).fetchall()
+            (sorted(candidates), sorted(terminal), sorted(schedule_only))).fetchall()
     if not previous:
         return 0, records
 
@@ -441,7 +459,11 @@ def apply_event_lifecycle(db, frames, references, records):
         if row['receipt'] != frame['receipt_sha256'] or not frame.get('event_context'):
             continue
         reopening = closed and cutoff and key in sources and sources[key] > stamp(cutoff)
-        if key not in terminal and not (reopening or not closed and (changed_schedule or left_pregame)):
+        upcoming_schedule = prior is None and key in schedule_only and not left_pregame and (
+            stamp(frame['received_at']) < stamp(frame['starts_at'])
+        )
+        if key not in terminal and not (upcoming_schedule or reopening
+                                        or not closed and (changed_schedule or left_pregame)):
             continue
         observation = event_record(dict(frame['event_context'], event_id=key, starts_at=frame['starts_at']),
                                    frame['receipt_sha256'], frame['received_at'], sgo_registry())
@@ -466,8 +488,9 @@ def apply_event_lifecycle(db, frames, references, records):
                        (Jsonb(observation), hashed(observation), start, start, exact_time(new_end.isoformat()), exact_time(new_end.isoformat()), eid))
         else:
             start = observation['scheduled_start']
+            end = stamp(start) if upcoming_schedule and key not in terminal else stamp(start) + timedelta(hours=24)
             db.execute("""INSERT INTO current_event VALUES (%s,'sportsgameodds',%s,%s,%s,%s,%s,%s)""",
-                       (eid, key, observation['competition'], start, exact_time((stamp(start) + timedelta(hours=24)).isoformat()),
+                       (eid, key, observation['competition'], start, exact_time(end.isoformat()),
                         Jsonb(observation), hashed(observation)))
         changed += 1
         if key in terminal:
@@ -494,7 +517,7 @@ def apply_event_lifecycle(db, frames, references, records):
     return changed, admitted
 
 
-def read_event(db, event_id, *, limit=MAX_ROWS, bookmakers=None, source_since=None):
+def read_event(db, event_id, *, limit=MAX_ROWS, bookmakers=None, source_since=None, dashboard=False):
     """Read one bounded event within the caller's coherent snapshot transaction."""
     if not isinstance(event_id, str) or not event_id or len(event_id) > 256:
         raise ValueError('sgo event identity')
@@ -505,10 +528,27 @@ def read_event(db, event_id, *, limit=MAX_ROWS, bookmakers=None, source_since=No
     source_filter = '' if source_since is None else ' AND source_order >= %s'
     if source_since is not None:
         params += (exact_time(source_since.isoformat()),)
-    rows = db.execute('SELECT id,revision,facts FROM current_sgo_reference WHERE event_id=%s'
-                      + book_filter + source_filter + ' ORDER BY id LIMIT %s', (*params, limit + 1)).fetchall()
+    if dashboard:
+        source = """SELECT id,revision,facts || jsonb_build_object(
+            'checked_at',COALESCE(to_timestamp(q.checked_order)::text,q.facts->>'received_at'),
+            'checked_receipt_sha256',COALESCE(q.checked_receipt_sha256,q.facts->>'receipt_sha256')
+        ) AS facts FROM public.sgo_quote_revision q WHERE q.is_current AND NOT EXISTS (
+            SELECT 1 FROM public.sgo_line_presence p WHERE p.quote_id=q.id AND p.superseded_at IS NOT NULL
+        ) AND event_id=%s"""
+    else:
+        source = 'SELECT id,revision,facts FROM current_sgo_reference WHERE event_id=%s'
+    rows = db.execute(source + book_filter + source_filter + ' ORDER BY id LIMIT %s',
+                      (*params, limit + 1)).fetchall()
     if len(rows) > limit:
         raise ValueError('sgo event exceeds read capacity')
+    if dashboard:
+        for row in rows:
+            facts = row['facts']
+            facts['checked_at'] = stamp(facts['checked_at']).astimezone(timezone.utc).isoformat()
+            facts['state_revision'] = hashed([row['id'], *(facts.get(key) for key in (
+                'price_american', 'available', 'provider_available', 'alternate', 'phase',
+                'starts_at', 'opposing_odd_id', 'partition',
+            ))])
     return rows
 
 
@@ -685,10 +725,10 @@ def prune(db, *, at, limit=PRUNE_BATCH, include_legacy=False):
     stamp(at)
     db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
     expiry, bounds = expiry_filter(at, include_legacy)
-    expired = db.execute(f'''SELECT id,event_id,revision,facts FROM current_sgo_reference
-        WHERE ({expiry}) AND NOT EXISTS (
+    expired = db.execute(f'''SELECT id,event_id,revision,facts FROM sgo_quote_revision q
+        WHERE is_current AND ({expiry}) AND NOT EXISTS (
             SELECT 1 FROM current_event e WHERE e.provider='sportsgameodds'
-                AND e.native_event_id=current_sgo_reference.event_id AND e.scheduled_start::timestamptz > %s)
+                AND e.native_event_id=q.event_id AND e.scheduled_start::timestamptz > %s)
         ORDER BY expires_at,id LIMIT %s''', (*bounds, at, limit)).fetchall()
     archive_revisions(db, 'reference', expired)
     retired = db.execute('UPDATE sgo_quote_revision SET is_current=false WHERE id=ANY(%s) AND is_current',

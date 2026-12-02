@@ -25,7 +25,7 @@ export function oldestLeg(pair){
  return 'Older leg: '+(minutes<60?minutes+'m':Math.floor(minutes/60)+'h '+minutes%60+'m')+' ago';
 }
 const inactiveBooks = new Set([
-  'stale', 'stale_book', 'native_observation_superseded', 'identity_revision_changed',
+  'native_book_gap', 'native_observation_superseded', 'identity_revision_changed',
   'native_identity_changed', 'native_identity_expired', 'native_schedule_changed', 'native_game_started', 'fee_mode_changed',
   'native_market_withdrawn', 'native_market_halted',
 ]);
@@ -53,24 +53,20 @@ export function lastAmountEvaluation(quote) {
 
 function dashboardResult(result, now) {
   const depth = result.liquidity;
-  const observation = result.liquidity_evidence_is_saved ? null : result.liquidity_evidence;
-  const validUntil = bookValidity(depth, observation);
-  const bookUntil = Date.parse(validUntil);
-  const referenceUntil = Date.parse(depth?.reference_valid_until);
-  const staleBook = bookUntil <= now;
-  const staleReference = referenceUntil <= now;
-  const missingClock = depth && !validUntil && [depth.modeled_stake_usd, depth.modeled_native_quantity,
-    depth.best_level_purchase_usd, depth.available_purchase_usd, depth.best_level_quantity].some(value => value != null);
-  const inactive = staleBook || missingClock || inactiveBooks.has(depth?.reason);
-  const deadline = Math.min(...[bookUntil, referenceUntil].filter(time => time > now));
+  // The Dashboard amount API exposes lifecycle validity independently of the
+  // original receipt and HTTP cache clocks in liquidity_evidence.
+  const validUntil = result.preview_offer?.eligible_until || depth?.valid_until;
+  const deadline = Date.parse(validUntil);
+  const closed = deadline <= now;
+  const inactive = closed || inactiveBooks.has(depth?.reason);
   if (inactive) {
     return {deadline: Infinity, inactive, model: {
       ...result,
-      preview_offer: null,
+      preview_offer: depth?.reason === 'native_book_gap' ? result.preview_offer : null,
       liquidity_book_inactive: true,
       liquidity: {
         status: 'unknown', size_status: 'unknown',
-        reason: inactiveBooks.has(depth?.reason) ? depth.reason : staleBook ? 'stale_book' : 'book_time_unverified',
+        reason: depth?.reason || 'native_game_started',
         intended_stake_usd: depth?.intended_stake_usd,
         book_received_at: depth?.book_received_at || depth?.book_known_at,
         book_source_at: depth?.book_source_at,
@@ -81,20 +77,12 @@ function dashboardResult(result, now) {
       },
     }};
   }
-  const model = staleReference ? {
-    ...result,
-    liquidity: {...depth, modeled_net_ev: null, reason: 'reference_stale', eligible: false, supported_eligible: false,
-      status: depth.status === 'below_ev_floor' ? depth.size_status || 'unknown' : depth.status},
-  } : result;
-  return {deadline, inactive, model};
+  return {deadline, inactive, model: result};
 }
 
 function dashboardFeedback(depth, requestedAmount) {
   const reason = depth?.reason;
-  if (reason === 'stale' || reason === 'stale_book') {
-    return requestedAmount ? 'The last matching book has expired.' :
-      'The book has expired. Evaluate amount to check for a fresh book.';
-  }
+  if (reason === 'native_book_gap') return 'Size needs recheck after a feed interruption.';
   if (reason === 'native_observation_superseded') {
     return 'The saved book changed. Current liquidity is unknown.';
   }
@@ -117,9 +105,6 @@ function dashboardFeedback(depth, requestedAmount) {
   if (depth?.modeled_stake_usd != null && ['full_size', 'partial_size', 'below_ev_floor'].includes(sized)) {
     const amount = money(requestedAmount || depth.intended_stake_usd);
     const supported = 'The current book models '+money(depth.modeled_stake_usd)+' of '+amount+' requested.';
-    if (reason === 'reference_stale') {
-      return supported+' The fair reference expired.';
-    }
     return supported+(depth.modeled_net_ev == null ? ' EV is unavailable.' : '');
   }
   return 'Current size is unknown.';
@@ -128,9 +113,7 @@ function dashboardFeedback(depth, requestedAmount) {
 function evaluationDisposition(depth) {
   const state = depth?.size_status || depth?.status;
   switch (depth?.reason) {
-    case 'stale':
-    case 'stale_book': return 'No fresh saved book matched this quote.';
-    case 'book_time_unverified': return 'The saved book’s expiry could not be verified.';
+    case 'native_book_gap': return 'Feed continuity was interrupted. Size needs recheck.';
     case 'native_observation_superseded': return 'The saved book was replaced. This check did not obtain a current book.';
     case 'identity_revision_changed':
     case 'native_identity_changed':
@@ -159,7 +142,7 @@ function archivedCalculation(depth, originalMode, label) {
   for (const [label, value] of [
     ...modeledCashflowRows({...depth,fee_mode:depth.fee_mode || originalMode}),
     ['Earlier calculation time',evidenceClock(depth.as_of)],
-    ['Earlier book expiry',evidenceClock(bookValidity(depth))],
+    ['Earlier eligibility deadline',evidenceClock(bookValidity(depth))],
   ]) {
     if (value != null) facts.append(node('dt',label === 'Supported cash budget' ? 'Modeled cash' : label),node('dd',value));
   }
@@ -246,24 +229,18 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
     if (signal?.aborted) return;
     const now = clock?.now() ?? Date.now();
     const {deadline, inactive, model} = dashboardResult(result, now);
-    const archivedUntil = Date.parse(bookValidity(lastModeled));
-    const archivedState = archivedUntil <= now ? 'expired' :
-      model.liquidity?.reason === 'native_observation_superseded' ? 'superseded' : '';
+    const archivedState = model.liquidity?.reason === 'native_observation_superseded' ? 'superseded' : '';
     const archivedLabel = 'Earlier size estimate'+(archivedState ? ` (${archivedState})` : '');
-    const state = inactive ? 'inactive:'+archivedState : model === result ? 'unchanged' : 'reference-expired';
+    const state = inactive ? 'inactive:'+archivedState : 'current';
     if (force || state !== displayed) {
       draw(model, inactive ? archivedCalculation(lastModeled, frozen.fee_mode, archivedLabel) : null);
       displayed = state;
       if (!controller) status.textContent = follow ? '' : dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount);
     }
-    const next = inactive && archivedUntil > now ? Math.min(deadline, archivedUntil) : deadline;
-    if (Number.isFinite(next) && !document.hidden) {
+    if (Number.isFinite(deadline) && !document.hidden) {
       expiryTimer = setTimeout(() => {
         refreshDashboard();
-        if (follow && Date.parse(bookValidity(result.liquidity, result.liquidity_evidence)) <= (clock?.now() ?? Date.now())) {
-          checkCurrent();
-        }
-      }, Math.min(2147483647, Math.max(0, Math.ceil(next - now))));
+      }, Math.min(2147483647, Math.max(0, Math.ceil(deadline - now))));
     }
   }
 

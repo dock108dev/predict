@@ -74,7 +74,7 @@ def test_priority_stream_and_one_off_hours_matched_main_event_fit_existing_limit
     )
     collector.references["near-alternate"] = AT + timedelta(seconds=20)
     _, streamed = collector._book_plan("polymarket_us")
-    assert set(streamed) == {"near-main", "near-alternate"}
+    assert set(streamed) == {"inactive", "near-main", "near-alternate"}
     collector.stream.wanted = frozenset(book["route"] for book in streamed.values())
     assert collector._identity_scope("polymarket_us", {}) == (
         "NBA",
@@ -141,7 +141,7 @@ async def market_stream(now, *, allowed=lambda: True, may_subscribe=lambda: True
     return stream, socket
 
 
-def test_stream_preserves_venue_clock_and_never_redates_same_image_to_mask_rest():
+def test_stream_preserves_venue_clock_on_a_quiet_synchronized_book():
     async def run():
         now = AT
         stream, socket = await market_stream(lambda: now)
@@ -166,7 +166,8 @@ def test_stream_preserves_venue_clock_and_never_redates_same_image_to_mask_rest(
                 subscribed, AT + timedelta(seconds=6), new_only=True
             )
             now += timedelta(seconds=30)
-            assert not await stream.read(subscribed, now + timedelta(seconds=6))
+            assert await stream.read(subscribed, now + timedelta(seconds=6)) == result
+            assert not stream.checkpoint_books(subscribed, now + timedelta(seconds=6))
         finally:
             await stream.close()
         assert socket.closed

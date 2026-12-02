@@ -35,11 +35,15 @@ WITHDRAWALS = frozenset(
 )
 STREAM_GAP = "native_book_gap"
 PMUS_STREAM = "polymarket_us_market_stream"
+SYNCHRONIZED_STREAM = "synchronized_native_book"
 
 
 def stream_witness(receipt):
     proofs = receipt.get("receipts") or ()
-    if receipt.get("venue") == "polymarket_us" and proofs and proofs[0].get("source") == PMUS_STREAM:
+    if (proofs and (receipt.get("venue"), proofs[0].get("source")) in (
+        ("polymarket_us", PMUS_STREAM), ("polymarket_us", SYNCHRONIZED_STREAM),
+        ("kalshi", SYNCHRONIZED_STREAM),
+    )):
         return proofs[0]
     return None
 
@@ -62,6 +66,25 @@ def identity(receipt):
 def revision(receipt):
     """Local retries and valuation times are not native market revisions."""
     return hashed({key: receipt[key] for key in MATERIAL if key in receipt})
+
+
+def material_revision(receipt):
+    """Price, size, terms and lifecycle changes drive Dashboard ordering."""
+    value = {key: receipt[key] for key in MATERIAL if key in receipt
+             and key not in ('source_at', 'sequence', 'market_revision', 'fee', 'levels', 'reason')}
+    value['levels'] = [{key: level[key] for key in ('price', 'quantity', 'orders') if key in level}
+                       for level in (receipt.get('levels') or ())]
+    value['reason'] = None if receipt.get('reason') == STREAM_GAP else receipt.get('reason')
+    value['fee'] = terms_revision(receipt)
+    value['lifecycle_valid_until'] = receipt.get('lifecycle_valid_until')
+    return hashed(value)
+
+
+def terms_revision(receipt):
+    fee = receipt.get('fee') or {}
+    return fee.get('book_terms_revision') or {
+        key: value for key, value in fee.items() if key != 'observed_at'
+    }
 
 
 def clock(receipt):
@@ -114,10 +137,10 @@ def direct_confirmation(receipt):
     return proof
 
 
-def _new_http_confirmation(previous, incoming):
+def _new_http_confirmation(previous, incoming, *, dashboard=False):
     if (
         incoming.get("reason")
-        or incoming.get("source_at")
+        or incoming.get("source_at") and not dashboard
         or not any(proof.get("status") == 200 for proof in incoming.get("receipts", ()))
     ):
         return False
@@ -125,8 +148,11 @@ def _new_http_confirmation(previous, incoming):
     if previous.get("source_at"):
         before = max(value for value in (before, exact_time(previous["source_at"])) if value is not None)
     received = stamp(incoming["received_at"])
-    deadlines = (incoming.get(name) for name in ("valid_until", "depth_valid_until", "identity_valid_until",
-                 "phase_valid_until", "fee_valid_until", "terms_valid_until", "scheduled_start"))
+    fields = ("scheduled_start", "lifecycle_valid_until") if dashboard else (
+        "valid_until", "depth_valid_until", "identity_valid_until", "phase_valid_until",
+        "fee_valid_until", "terms_valid_until", "scheduled_start",
+    )
+    deadlines = (incoming.get(name) for name in fields)
     return (
         after is not None
         # HTTP Date and Age use whole seconds. Local receipt fractions must
@@ -137,8 +163,8 @@ def _new_http_confirmation(previous, incoming):
     )
 
 
-def adopt(previous, incoming, *, confirm_http=False, confirm_direct=False):
-    """Return an admitted image or preserve the prior image with its original expiry.
+def adopt(previous, incoming, *, confirm_http=False, confirm_direct=False, dashboard=False):
+    """Return an admitted image or keep the preceding observation.
 
     The publisher calls this under its transaction lock. Consequently the same
     rule applies to overlapping readers and to a new process after a restart.
@@ -155,6 +181,15 @@ def adopt(previous, incoming, *, confirm_http=False, confirm_direct=False):
     if not previous:
         return incoming if incoming.get("reason") != STREAM_GAP else previous
     if identity(previous) != identity(incoming):
+        if (dashboard and (not incoming.get('reason') or incoming['reason'] in WITHDRAWALS)
+                and all(previous.get(key) == incoming.get(key) for key in IDENTITY
+                        if key != 'opposite_outcome_id')):
+            before, after = clock(previous), clock(incoming)
+            if after is not None and (before is None or after > before):
+                return dict(previous, reason='native_identity_changed', levels=[], complete=False,
+                    sequence=incoming.get('sequence'), source_at=incoming.get('source_at'),
+                    received_at=incoming['received_at'], valid_until=incoming['valid_until'],
+                    receipts=incoming.get('receipts', []), identity_receipts=incoming.get('identity_receipts', []))
         return previous
     if incoming.get("reason") == STREAM_GAP:
         witness = stream_witness(incoming)
@@ -164,10 +199,19 @@ def adopt(previous, incoming, *, confirm_http=False, confirm_direct=False):
         return previous
     if incoming.get("reason") and incoming["reason"] not in WITHDRAWALS:
         return previous
+    if (dashboard and incoming.get("catalog_only") and not previous.get("catalog_only", False)
+            and not previous.get("reason")):
+        return previous
     if previous.get("reason") == STREAM_GAP:
         before, after = clock(previous), clock(incoming)
         valid_order = (before is not None and after is not None
                        and (after > before or after == before and incoming.get("reason") in WITHDRAWALS))
+        if dashboard:
+            if previous_proof:
+                before = max(value for value in (before, exact_time(previous_proof['confirmed_at'])) if value is not None)
+            if incoming_proof:
+                after = max(value for value in (after, exact_time(incoming_proof['confirmed_at'])) if value is not None)
+            return incoming if _restores_continuity(previous, incoming, before, after) else previous
         return (incoming if valid_order
                 and stamp(incoming["received_at"]) >= stamp(previous["continuity_lost_at"])
                 else previous)
@@ -182,6 +226,23 @@ def adopt(previous, incoming, *, confirm_http=False, confirm_direct=False):
         before = max(before if before is not None else 0, exact_time(previous_proof["confirmed_at"]))
     if incoming_proof:
         after = max(after if after is not None else 0, exact_time(incoming_proof["confirmed_at"]))
+    if (dashboard and not previous.get('reason') and not incoming.get('reason')
+            and before == after and previous.get('levels') == incoming.get('levels')
+            and previous.get('contract') == incoming.get('contract')
+            and terms_revision(previous) != terms_revision(incoming)
+            and _identity_checked_at(incoming) > _identity_checked_at(previous)):
+        # An independent terms check can update the unchanged exact book. It
+        # leaves the original book clocks and all execution levels in place.
+        return dict(previous, fee=incoming['fee'], identity_receipts=incoming['identity_receipts'],
+                    lifecycle_valid_until=incoming.get('lifecycle_valid_until'))
+    if dashboard and before is not None and before == after and not previous.get('reason'):
+        old_stream, new_stream = stream_witness(previous), stream_witness(incoming)
+        if (old_stream and new_stream and old_stream['source'] == new_stream['source'] == SYNCHRONIZED_STREAM
+                and old_stream.get('book_id') != new_stream.get('book_id')
+                and stamp(incoming['received_at']) > stamp(previous['received_at'])):
+            # PostgreSQL already admitted this exact ordered stream image. A
+            # delta may advance the SID sequence within the same source tick.
+            return incoming
     if revision(previous) == revision(incoming):
         # A newer capable source can confirm unchanged depth. A repeated
         # cache object, identical stream proof or local rereceipt cannot.
@@ -189,9 +250,16 @@ def adopt(previous, incoming, *, confirm_http=False, confirm_direct=False):
                 and (before is None or exact_time(incoming_proof["confirmed_at"]) > before)
                 and stamp(incoming["received_at"]) >= stamp(previous["received_at"])):
             return incoming
-        if (confirm_http and (not previous_proof or after is not None and after > before)
-                and _new_http_confirmation(previous, incoming)):
+        if (confirm_http and (dashboard or not previous_proof or after is not None and after > before)
+                and _new_http_confirmation(previous, incoming, dashboard=dashboard)):
             return incoming
+        if dashboard and (witness := stream_witness(incoming)) and witness['source'] == PMUS_STREAM:
+            old_witness = stream_witness(previous)
+            if (old_witness and old_witness.get('subscription_id') != witness.get('subscription_id')
+                    and witness.get('requested_at') is not None
+                    and stamp(witness['requested_at']) >= stamp(previous['received_at'])
+                    and stamp(incoming['received_at']) > stamp(previous['received_at'])):
+                return incoming
         return previous
     old_sequence, new_sequence = previous.get("sequence"), incoming.get("sequence")
     if (
@@ -220,3 +288,30 @@ def adopt(previous, incoming, *, confirm_http=False, confirm_direct=False):
     ):
         return previous
     return incoming
+
+
+def _restores_continuity(previous, incoming, before, after):
+    lost = stamp(previous['continuity_lost_at'])
+    if stamp(incoming['received_at']) <= lost or before is None or after is None or after < before:
+        return False
+    witness = stream_witness(incoming)
+    if witness:
+        if witness == stream_witness(previous):
+            return False
+        if incoming['venue'] == 'polymarket_us' and witness['source'] == PMUS_STREAM:
+            return (witness.get('requested_at') is not None
+                    and stamp(witness['requested_at']) >= lost
+                    and (after > before or incoming.get('levels') == previous.get('levels')
+                         or incoming.get('reason') in WITHDRAWALS))
+        # The upstream synchronized book writer already fences deltas from an
+        # invalidated market. Its exact image receipt must follow the loss.
+        return after > before or incoming.get('levels') == previous.get('levels')
+    origin = dashboard_http_clock(incoming)
+    if origin is None and incoming.get('reason') in WITHDRAWALS:
+        origin = after
+    return origin is not None and origin > exact_time(lost.isoformat()) and after >= before
+
+
+def _identity_checked_at(book):
+    return max((exact_time(at) for receipt in book.get('identity_receipts', ())
+                if (at := receipt.get('received_at') or receipt.get('observed_at'))), default=0)

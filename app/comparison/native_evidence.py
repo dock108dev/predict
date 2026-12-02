@@ -3,12 +3,8 @@
 from datetime import datetime, timedelta, timezone
 
 from app.storage.store import hashed, stamp
-from .native_observation import IDENTITY, MATERIAL, dashboard_http_clock
-from .source_clock import (
-    CURRENT_DESK_MAX_AGE_SECONDS,
-    NATIVE_BOOK_MAX_AGE_SECONDS,
-    eligibility_window,
-)
+from .native_observation import IDENTITY, dashboard_http_clock, material_revision
+from .source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, eligibility_window
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
@@ -27,15 +23,15 @@ def _clock(book):
         if proof and (not original or stamp(proof['confirmed_at']) >= stamp(original)):
             return proof['confirmed_at'], proof['basis'], None
     origin = _http_origin(book)
+    if origin and (not original or origin >= stamp(original)):
+        return origin.isoformat(), 'http_origin', origin
     if original:
         return original, 'original_source', origin
-    if origin:
-        return origin.isoformat(), 'http_origin', origin
     return None, None, None
 
 
 def native_book(book, *, at, known_at):
-    """Describe one exact admitted image and project its book deadline."""
+    """Project one Dashboard image until an actual lifecycle boundary."""
     contract = book.get('contract') or {}
     raw_source = book.get('source_at')
     received = book.get('received_at')
@@ -44,12 +40,7 @@ def native_book(book, *, at, known_at):
     reason = book.get('reason')
     confirmed_at, basis = None, None
     deadlines = [('kickoff', contract.get('starts_at') or book.get('scheduled_start')),
-                 ('market_identity', book.get('identity_valid_until')),
-                 ('fee_terms', book.get('fee_valid_until')),
-                 ('market_phase', book.get('phase_valid_until')),
-                 ('identity_or_terms', book.get('terms_valid_until')),
-                 ('stream_continuity', book.get('continuity_lost_at')),
-                 ('book_age', book.get('depth_valid_until'))]
+                 ('market_lifecycle', book.get('lifecycle_valid_until'))]
     try:
         confirmed_at, basis, origin = _clock(book)
         if received is None or confirmed_at is None:
@@ -57,49 +48,42 @@ def native_book(book, *, at, known_at):
         elif not (stamp(confirmed_at) <= stamp(received) <= known_at) or (
                 raw_source and stamp(raw_source) > stamp(received)):
             reason = reason or 'book_confirmation_clock_invalid'
-        else:
-            life = timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS)
-            deadlines.append(('book_age', stamp(confirmed_at) + life))
-            if origin is not None and raw_source:
-                deadlines.append(('http_cache_age', origin + life))
-        deadlines.append(('native_receipt_scope', book.get('valid_until')))
         window = eligibility_window(at, known_at=known_at, deadlines=deadlines)
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
         reason = reason or 'book_confirmation_invalid'
         window = eligibility_window(at, known_at=known_at)
-        confirmed_at, basis = None, None
+        confirmed_at, basis, origin = None, None, None
     if not window['known']:
         reason = 'evidence_not_yet_known'
     elif window['expired']:
-        reason = reason or 'stale_book'
+        reason = reason or 'native_market_halted'
     return dict(
         **window, reason=reason, eligible=reason is None,
         provider_source_at=raw_source, received_at=received,
+        http_origin_at=origin.isoformat() if origin else None,
+        continuity_lost_at=book.get('continuity_lost_at'),
         confirmed_at=confirmed_at, confirmation_basis=basis, admitted_at=known_at.isoformat(),
         scope=dict(
             **{key: book.get(key) for key in IDENTITY},
             family=contract.get('family'), period=contract.get('period'), phase=contract.get('phase'),
             selection=contract.get('selected_side'), line=contract.get('signed_line'),
         ),
-        state_revision=hashed({key: book[key] for key in MATERIAL
-                               if key in book and key not in ('source_at', 'sequence')}),
+        state_revision=material_revision(book),
         witness_sha256=hashed([book.get('receipts'), book.get('identity_receipts'),
-                               book.get('book_confirmation')]),
+                               book.get('book_confirmation'), book.get('fee_identity_receipts')]),
     )
 
 
 def sportsbook_side(price, *, at, kickoff=None):
-    """An exact sportsbook side uses its own provider clock, never the pull receipt."""
+    """An accepted exact side stays eligible through kickoff unless the source changes it."""
     source, received = price.get('source_at'), price.get('received_at')
     source = stamp(source) if source else None
     received = stamp(received) if received else None
     at = stamp(at)
     if source is None or received is None or not source <= received <= at:
         return None
-    age = timedelta(seconds=CURRENT_DESK_MAX_AGE_SECONDS)
-    return eligibility_window(at, known_at=price.get('admitted_at') or received, deadlines=(
-        ('reference_age', source + age), ('kickoff', kickoff),
-    ))
+    return eligibility_window(at, known_at=price.get('admitted_at') or received,
+                              deadlines=(('kickoff', kickoff),))
 
 
 def sportsbook_reference(prices, *, at, kickoff):

@@ -18,14 +18,15 @@ def phase_closed(alias):
         ('cancelled','final','suspended','started','delayed'))"""
 
 
-def reference_known_unavailable(identity):
+def reference_known_unavailable(identity, *, dashboard=False):
+    line_unavailable = 'known_line.superseded_at IS NOT NULL' if dashboard else 'known_line.expired'
     return f"""(EXISTS(SELECT 1
         FROM public.sgo_quote_revision known_ref
         WHERE known_ref.id={identity} AND known_ref.is_current
           AND (known_ref.facts->'available'='false'::jsonb
             OR known_ref.facts->'provider_available'='false'::jsonb))
       OR EXISTS(SELECT 1 FROM public.sgo_line_presence known_line
-        WHERE known_line.quote_id={identity} AND known_line.expired))"""
+        WHERE known_line.quote_id={identity} AND {line_unavailable}))"""
 
 
 # Both readers name their frozen price/contract/offer aliases p/c/o.

@@ -39,10 +39,12 @@ of 300 objects per 15 minutes and 16,800 per day. Pending T−10 work reserves
 headroom ahead of other requests. The Dashboard refreshes due games inside two
 hours one at a time, including alternates. Farther games in its 24-hour window
 can receive batched main-line refreshes when a current venue price needs a
-sportsbook reference. These targeted reads leave turns for scheduled discovery.
-The Dashboard and Experiments show the latest
-sportsbook receipt and any account constraint separately from native venue
-availability. A retry clock is shown when the applicable guard supplies one.
+sportsbook reference. These targeted reads follow a 15-minute cadence based
+on accepted checks and leave turns for scheduled discovery. Source status
+reports deferred, failed, or partial refreshes separately from the line state.
+The Dashboard and Experiments show sportsbook evidence and account constraints
+separately from native venue availability. A retry clock is shown when the
+applicable guard supplies one.
 
 ## Paper experiment capture health
 
@@ -120,9 +122,13 @@ issuing provider requests:
 For server measurements, run that module in the collector container. A local
 snapshot app does not collect minute-poll samples.
 
-The desk uses both original sportsbook clocks for same-book fair odds. Vendor
-fair odds and book consensus have separate meanings from Predict's own estimate.
-A refreshed frame does not make an old source quote fresh.
+The Dashboard keeps each accepted exact side through its next refresh. The
+inspector shows the latest successful check and the sportsbook's price-change
+clock. An unchanged exact side advances the check clock. An omitted side keeps
+its last accepted value, and an explicit withdrawal or newer main line changes
+the corresponding market state. Same-book fair odds require matching opposing
+sides. Experiment cutoff capture uses its own receipt and source-clock policy.
+Vendor fair odds and book consensus have separate meanings from Predict's estimate.
 [Calculation basis](benchmark-ev.md)
 
 ## Interrupted admission and retained prices

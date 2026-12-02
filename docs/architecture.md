@@ -10,8 +10,10 @@ Scanner APIs consume admitted observations through their own workflows.
 
 - **Dashboard** (`/`) shows committed native venue offers. Exact game and role
   matching tie eligible offers to current sportsbook references. The board and
-  open quote expire their book and reference values using server read time and
-  elapsed browser time. Novig publication notices refresh the committed board.
+  open quote keep the last accepted market state through routine refreshes.
+  Authoritative changes and kickoff govern eligibility. A known continuity loss
+  preserves observed odds and EV and requires an execution recheck. Publication
+  notices refresh the committed board.
 - **Experiments** (`/experiments`) saves versioned
   definitions and scheduled campaigns, replay retained Eastern game dates, and
   display versioned paper results. Fixed-profit and Kelly runs can share frozen

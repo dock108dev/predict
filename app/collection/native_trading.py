@@ -6,7 +6,9 @@ from datetime import timedelta
 from itertools import count, islice
 from time import monotonic
 
-from app.comparison.native_observation import PMUS_STREAM, STREAM_GAP, adopt, stream_witness
+from app.comparison.native_observation import (
+    PMUS_STREAM, STREAM_GAP, SYNCHRONIZED_STREAM, adopt, stream_witness,
+)
 from app.comparison.source_clock import native_dashboard_refresh_lead
 from app.research.experiment import utc
 from app.storage.store import connect, stamp
@@ -16,7 +18,7 @@ from .dashboard_kalshi import Catalog
 from .dashboard_pmus import read as pmus
 from .native_trading_novig import discover as novig_discover, bindings as novig_bindings
 from .native_trading_pmus_stream import distant_identity_scope as pmus_distant_scope, subscriptions as pmus_subscriptions
-from .novig_experiment_depth import BOOK_FRESH_SECONDS, _expiry, book_depth
+from .novig_experiment_depth import book_depth
 
 DISCOVERY_SECONDS = 45
 READ_SECONDS = 6
@@ -143,6 +145,20 @@ class NativeTrading:
                 }
                 if observations and not accepted:
                     return dict(state="deferred", reason="native_source_paused")
+                shared = {key: witness["book_id"] for key, book in accepted.items()
+                          if book.get("reason") != STREAM_GAP and (witness := stream_witness(book))
+                          and witness["source"] == SYNCHRONIZED_STREAM}
+                if shared:
+                    current = {row["id"] for row in db.execute("""
+                        SELECT b.id FROM public.native_book_revision b
+                        LEFT JOIN public.current_source_status h ON h.venue=b.venue
+                        WHERE b.id=ANY(%s) AND b.is_current AND b.sync='synchronized'
+                        AND COALESCE(h.state->>'state','available') IN ('available','budget_delayed')
+                        AND (h.state->>'book_continuity_lost_at' IS NULL OR
+                            b.received_at::timestamptz>(h.state->>'book_continuity_lost_at')::timestamptz)
+                        """, (list(shared.values()),))}
+                    accepted = {key: book for key, book in accepted.items()
+                                if key not in shared or shared[key] in current}
                 at = self.now()
                 write_started = monotonic()
                 prune = self.last_pruned is None or at - self.last_pruned >= timedelta(
@@ -210,9 +226,8 @@ class NativeTrading:
     def _stream_valid(self, book):
         witness = stream_witness(book)
         return (not witness or book.get("reason") == STREAM_GAP
-                or self.stream is not None
-                and witness.get("runtime_id") == self.stream.runtime_id
-                and witness.get("subscription_id") not in self.stream.gaps)
+                or witness["source"] != PMUS_STREAM
+                or self.stream is not None and self.stream.accepts(book))
 
     def _stream_gap_rows(self, subscriptions, *, startup, runtime_id):
         from app.storage.native_trading import PUBLICATION_LOCK
@@ -224,18 +239,31 @@ class NativeTrading:
                 return None
             at = self.now()
             rows = db.execute(
-                """SELECT id,book,record FROM public.native_trading_offer
-                WHERE venue='polymarket_us' AND active AND book_valid_until>%s
+                """SELECT id,book,record,NULL::timestamptz lost_at FROM public.native_trading_offer
+                WHERE venue='polymarket_us' AND active AND starts_at>%s
                   AND book#>>'{receipts,0,source}'=%s
+                  AND book->>'reason' IS NULL
                   AND (book#>>'{receipts,0,subscription_id}'=ANY(%s::text[])
-                    OR (%s AND book#>>'{receipts,0,runtime_id}' IS DISTINCT FROM %s))""",
-                (at, PMUS_STREAM, sorted(subscriptions), startup, runtime_id),
+                    OR (%s AND book#>>'{receipts,0,runtime_id}' IS DISTINCT FROM %s))
+                UNION ALL
+                SELECT o.id,o.book,o.record,(h.state->>'book_continuity_lost_at')::timestamptz lost_at
+                FROM public.native_trading_offer o
+                LEFT JOIN public.current_source_status h ON h.venue=o.venue
+                LEFT JOIN public.current_event e ON e.provider=o.venue AND e.native_event_id=o.native_event_id
+                LEFT JOIN public.native_book_revision b ON (b.venue,b.event_id,b.native_market_id) =
+                    (o.venue,e.id,o.native_market_id) AND b.is_current AND b.sync='synchronized'
+                WHERE o.venue IN ('kalshi','polymarket_us') AND o.active AND o.starts_at>%s
+                  AND o.book#>>'{receipts,0,source}'=%s AND o.book->>'reason' IS NULL
+                  AND (b.id IS NULL OR COALESCE(h.state->>'state','available') NOT IN ('available','budget_delayed')
+                     OR (h.state->>'book_continuity_lost_at')::timestamptz >=
+                          (o.book->>'received_at')::timestamptz)""",
+                (at, PMUS_STREAM, sorted(subscriptions), startup, runtime_id, at, SYNCHRONIZED_STREAM),
             )
             return {
                 row["id"]: dict(row["book"], reason=STREAM_GAP,
-                    valid_until=(lost := subscriptions.get(
-                        stream_witness(row["book"]).get("subscription_id"), at)).isoformat(),
-                    continuity_lost_at=lost.isoformat(), continuity_prior_valid_until=row["book"]["valid_until"],
+                    continuity_lost_at=max(stamp(row["book"]["received_at"]),
+                        subscriptions.get(stream_witness(row["book"]).get("subscription_id"))
+                        or row["lost_at"] or at).isoformat(),
                     _record=row["record"])
                 for row in rows
             }
@@ -244,12 +272,15 @@ class NativeTrading:
         startup = True
         while True:
             if not startup and not stream.pending_gaps:
-                await stream.gap_signal.wait()
+                try:
+                    await asyncio.wait_for(stream.gap_signal.wait(), timeout=1)
+                except TimeoutError:
+                    pass
                 stream.gap_signal.clear()
             pending = {key: stream.gaps[key] for key in stream.pending_gaps}
             if pending:
                 self._note_feed_time("polymarket_us", "last_stream_gap_at", max(pending.values()))
-            if not self.enabled("polymarket_us") or self.protected():
+            if not self.enabled() or self.protected():
                 await asyncio.sleep(1)
                 continue
             rows = await asyncio.to_thread(self._stream_gap_rows, pending, startup=startup,
@@ -259,6 +290,8 @@ class NativeTrading:
                 continue
             startup = False
             stream.pending_gaps.difference_update(pending)
+            for subscription in pending:
+                stream.gaps.pop(subscription, None)
 
     async def discovery(self, novig, native):
         leagues = aggregate_scope(self.owner.service.config)
@@ -405,10 +438,7 @@ class NativeTrading:
         for cid, binding in self.bindings.items():
             if binding["venue"] != venue_filter:
                 continue
-            due = binding.get("terms_valid_until")
-            if venue_filter in ("kalshi", "polymarket_us") and (
-                not due or stamp(due) <= at
-            ):
+            if binding.get("reason"):
                 continue
             venue = binding["venue"]
             key = venue, binding["event_id"], binding["market_id"]
@@ -586,10 +616,12 @@ class NativeTrading:
             else {}
         )
         if stream is not None:
-            for cid, book in (await stream.read(stream_pmus, cutoff, new_only=True)).items():
-                results[cid] = adopt(results.get(cid), book)
-        pending = {cid: b for cid, b in bindings.items() if cid not in results}
-        results.update(await native.read_native(pending, cutoff, batch=True))
+            for cid, book in (await stream.read(stream_pmus, cutoff, new_only=True, acknowledge=False)).items():
+                results[cid] = adopt(results.get(cid), book, dashboard=True)
+        pending = {cid: b for cid, b in bindings.items() if cid not in results
+                   and (stream is None or cid not in stream_pmus or not stream.covers(b))}
+        if pending:
+            results.update(await native.read_native(pending, cutoff, batch=True, dashboard=True))
         return results
 
     async def read_prophetx(self, plan, cutoff):
@@ -601,6 +633,14 @@ class NativeTrading:
             self.progress["access_gaps"]["prophetx"] = reason
         elif found:
             self.progress["access_gaps"].pop("prophetx", None)
+        for cid, binding in self.bindings.items():
+            if binding["venue"] != "prophetx":
+                continue
+            changed = self.prophetx.event_changes.get(binding["event_id"])
+            if changed and stamp(binding["_record"]["event"]["scheduled_start"]) == changed[2]:
+                why, proof, _ = changed
+                found[cid] = dict(binding, reason=why, levels=[], complete=False,
+                                  receipts=[proof], source_at=None, received_at=proof["received_at"])
         return {cid: book for cid, book in found.items() if cid in self.bindings}
 
     async def read_novig(self, novig, plan, cutoff):
@@ -651,6 +691,7 @@ class NativeTrading:
                     reason=reason,
                     levels=[],
                     complete=False,
+                    catalog_only=False,
                     received_at=received,
                     valid_until=received,
                     receipts=[proof],
@@ -686,11 +727,14 @@ class NativeTrading:
                 if withdrawn:
                     yield True, withdrawn, None
                 continue
-            if reason:
-                continue
-            if inventory.reason:
-                continue
-            refreshed = novig_bindings(event, inventory.markets, proof, at=self.now(), dashboard=True)
+            refreshed = {}
+            if not reason:
+                try:
+                    refreshed = novig_bindings(event, inventory.markets, proof, at=self.now(), dashboard=True)
+                except (ArithmeticError, KeyError, TypeError, ValueError):
+                    # A partial catalog need not establish both participant
+                    # roles. The exact accepted identities remain usable.
+                    pass
             for cid, binding in refreshed.items():
                 if cid in self.bindings or len(self.bindings) < MAX_BINDINGS:
                     self.bindings[cid] = binding
@@ -702,29 +746,27 @@ class NativeTrading:
                     or self.now() >= cutoff
                 ):
                     break
-                sides = {
-                    cid: b for cid, b in refreshed.items() if b["market_id"] == mid
-                }
+                sides = {cid: b for cid, b in refreshed.items() if b["market_id"] == mid}
                 if not sides:
-                    _, witness, unavailable = await novig.read_market_metadata(
-                        eid, mid, cutoff
-                    )
                     from app.comparison.native_observation import WITHDRAWALS
 
-                    if unavailable in WITHDRAWALS:
+                    known = {cid: b for cid, b in plan.items() if b["event_id"] == eid
+                             and b["market_id"] == mid}
+                    if not reason and not inventory.reason:
+                        _, witness, unavailable = await novig.read_market_metadata(eid, mid, cutoff)
+                    else:
+                        witness, unavailable = None, None
+                    if unavailable in WITHDRAWALS and witness:
                         withdrawn = revoke(
-                            witness,
-                            unavailable,
-                            {
-                                cid: b
-                                for cid, b in plan.items()
-                                if b["venue"] == "novig"
-                                and b["event_id"] == eid
-                                and b["market_id"] == mid
-                            },
+                            witness, unavailable, known,
                         )
                         if withdrawn:
                             yield True, withdrawn, None
+                        continue
+                    # Exact book data can still qualify against the prior
+                    # accepted identity when a catalog page is omitted or fails.
+                    sides = known
+                if not sides:
                     continue
                 detail = await novig.read_book(mid, cutoff)
                 validation_started = monotonic()
@@ -733,12 +775,11 @@ class NativeTrading:
                 ready = {}
                 for cid, base in sides.items():
                     book = book_depth(
-                        base["_binding"], detail, self.now(), catalog=base
+                        base["_binding"], detail, self.now(), catalog=base, dashboard=True
                     )
                     if not book.get("reason"):
-                        ready[cid] = dict(book, _record=base["_record"],
-                            depth_valid_until=_expiry(detail.receipt, BOOK_FRESH_SECONDS).isoformat())
-                        pending.pop(cid)
+                        ready[cid] = dict(book, _record=base["_record"])
+                        pending.pop(cid, None)
                 if ready:
                     yield True, ready, dict(
                         event_id=eid, market_id=mid, offer_ids=sorted(ready),
@@ -775,12 +816,12 @@ class NativeTrading:
                 results = await self.read_exchanges(
                     native, stream, plan, stream_pmus, cutoff
                 )
-            if results:
-                await self.save(results)
+            if results and await self.save(results) and stream is not None:
+                stream.acknowledge(results)
             await asyncio.sleep(TURN_PAUSE_SECONDS)
 
     def reference_changes(self, previous):
-        """Revalue retained books against committed SGO ingress, by league."""
+        """Revalue retained books affected by accepted reference observations."""
         from app.comparison.fee_mode import read as read_fee_mode
 
         with self.connector() as db, db.transaction():
@@ -803,15 +844,40 @@ class NativeTrading:
             if changed == []:
                 return cursor, {}
             at = self.now()
+            from app.storage.native_trading import BOOK_OBSERVED
+
+            event_scope = ""
+            params = [at, at + timedelta(hours=24)]
+            if changed:
+                # A partial delivery may admit only one event in a league.
+                # Use the earliest actual receipt from its new admissions so
+                # a delayed page can still qualify without scanning all heads.
+                event_scope = """
+                    AND o.game_link->>'status'='matched'
+                    AND EXISTS (SELECT 1 FROM (
+                        SELECT d.league,min(d.received_at) AS first_receipt
+                        FROM public.current_sgo_delivery_clock d
+                        JOIN unnest(%s::text[],%s::timestamptz[]) AS prior(league,admitted_at) USING (league)
+                        WHERE prior.admitted_at IS NULL OR d.admitted_at>prior.admitted_at
+                        GROUP BY d.league
+                    ) delivery WHERE delivery.league=o.league AND (
+                        EXISTS (SELECT 1 FROM public.sgo_quote_revision q
+                            WHERE q.is_current AND q.event_id=o.game_link->>'sgo_event_id'
+                              AND GREATEST(q.checked_order,q.received_order)>=extract(epoch FROM delivery.first_receipt))
+                        OR EXISTS (SELECT 1 FROM public.sgo_event_evidence e
+                            WHERE e.kind='frame' AND e.event_id=o.game_link->>'sgo_event_id'
+                              AND e.received_order>=extract(epoch FROM delivery.first_receipt))
+                    ))"""
+                params.extend([changed, [previous[0].get(league) for league in changed]])
             rows = db.execute(
-                """SELECT id,book,record FROM public.native_trading_offer
-                WHERE active AND starts_at>%s AND starts_at<=%s AND book_valid_until>%s
-                AND (%s::text[] IS NULL OR league=ANY(%s))
-                ORDER BY starts_at,id""",
-                (at, at + timedelta(hours=24), at, changed, changed),
+                f"""SELECT o.id,o.venue,o.book,o.record FROM public.native_trading_offer o
+                WHERE o.active AND o.starts_at>%s AND o.starts_at<=%s AND {BOOK_OBSERVED}
+                {event_scope} ORDER BY o.starts_at,o.id""",
+                params,
             ).fetchall()
             return cursor, {
                 row["id"]: dict(row["book"], _record=row["record"]) for row in rows
+                if not source_paused(row["venue"], self.owner.service.paused_sources)
             }
 
     async def references_loop(self, *_):

@@ -123,14 +123,15 @@ def _contract(raw, cell, expected):
     return dict(expected, phase='pregame', settlement=settlement)
 
 
-def _fee(series, changes, history, *, review, event, market, at, evidence):
+def _fee(series, changes, history, *, review, event, market, at, evidence, dashboard_start=None):
     effective_at = max(stamp(r['received_at']) for r in evidence)
     value = context(series, changes, history, series['ticker'], event, effective_at.isoformat())
     observed = stamp(review['reviewed_at'])
     future = [stamp(r['scheduled_ts']) for r in value['series_changes']+value['event_changes']
               if stamp(r['scheduled_ts']) > effective_at]
-    expiry = min([effective_at+IDENTITY_AGE, *future]
-                 + ([stamp(review['review_before'])] if review.get('review_before') else []))
+    expiry = min([stamp(dashboard_start), *future]) if dashboard_start else min(
+        [effective_at+IDENTITY_AGE, *future]
+        + ([stamp(review['review_before'])] if review.get('review_before') else []))
     if not observed <= effective_at <= at < expiry:
         raise ValueError('kalshi_fee_review_unavailable')
     schedule = dict(venue='kalshi', product='event_contract', version=review['version'],
@@ -142,7 +143,13 @@ def _fee(series, changes, history, *, review, event, market, at, evidence):
         applicability_evidence=dict(receipts=[r['sha256'] for r in evidence]))
     terms = dict(context=application, registry=dict(schema=1, schedules=[schedule]), account_verified=False,
                  includes_intermediary_charges=False)
-    return dict(model='kalshi_direct_taker_bound', terms=terms, schedule_revision=stable(value)), expiry
+    fee = dict(model='kalshi_direct_taker_bound', terms=terms, schedule_revision=stable(value))
+    if dashboard_start:
+        from app.fees.engine import kalshi_terms
+
+        fee['book_terms_revision'] = stable([review['version'], review['fee_rate'],
+            review['sha256'], kalshi_terms(application, at), min(future).isoformat() if future else None])
+    return fee, expiry
 
 
 def _grid(raw, event, market, side, listing):
@@ -343,6 +350,7 @@ class Catalog:
                 identity_receipts=[witness, listing, occurrence], binding_method='public_milestone_and_exact_strike')
             if discovered is not None:
                 base['_record'] = discovered
+            dashboard = discovered is not None and valid_through is None
             grid = None
             try:
                 identity_until = min(stamp(listing['received_at']), stamp(witness['received_at']))+IDENTITY_AGE
@@ -352,7 +360,8 @@ class Catalog:
                 fee_failure = next((reason for _, _, reason in results if reason), None)
                 if fee_failure and valid_through is not None:
                     raise ValueError(_catalog_gap(fee_failure, scope='kalshi_fee_catalog'))
-                if not review or review.get('unavailable_reason') or not applies(review, at) or fee_failure:
+                if (not review or review.get('unavailable_reason') or fee_failure
+                        or (not dashboard and not applies(review, at))):
                     raise ValueError('kalshi_fee_review_unavailable')
                 (series_row, changes, history), evidence, _ = zip(*results, strict=True)
                 if series_row['series']['contract_terms_url'] != next(
@@ -360,7 +369,8 @@ class Catalog:
                         if r['provider']=='kalshi' and r['native_type']==series):
                     raise ValueError('kalshi_governing_terms_changed')
                 fee, expiry = _fee(series_row['series'], changes, history, review=review, event=event,
-                    market=market, at=at, evidence=evidence)
+                    market=market, at=at, evidence=evidence,
+                    dashboard_start=expected['starts_at'] if dashboard else None)
                 terms_clock = min(expiry, identity_until)
                 if valid_through is not None and terms_clock <= valid_through:
                     raise ValueError('kalshi_fee_terms_expire_before_cutoff')
@@ -368,9 +378,8 @@ class Catalog:
                     quantity_increment=grid['increment'], quantity_minimum=grid['minimum'],
                     price_bands=grid['price_ranges'], fee=fee, terms_valid_until=terms_clock.isoformat(),
                     identity_receipts=[*base['identity_receipts'],*evidence])
-                if discovered is not None and valid_through is None:
-                    output[cid].update(identity_valid_until=identity_until.isoformat(),
-                                       fee_valid_until=expiry.isoformat())
+                if dashboard and expiry < stamp(expected['starts_at']):
+                    output[cid]['lifecycle_valid_until'] = expiry.isoformat()
             except ERRORS as error:
                 reason = str(error) if isinstance(error, ValueError) and str(error).startswith('kalshi_') else 'kalshi_market_terms_unavailable'
                 if discovered is not None and grid is not None:
@@ -378,8 +387,8 @@ class Catalog:
                         quantity_increment=grid['increment'],quantity_minimum=grid['minimum'],
                         price_bands=grid['price_ranges'],fee=dict(reason=reason),
                         terms_valid_until=identity_until.isoformat())
-                    if valid_through is None:
-                        output[cid]['identity_valid_until'] = identity_until.isoformat()
+                    if dashboard and fee_failure and review and not review.get('unavailable_reason'):
+                        output[cid]['retain_prior_fee'] = True
                 else:
                     output[cid] = dict(base, reason=reason)
         return output

@@ -67,7 +67,7 @@ def roles(markets, league):
 def bindings(event, markets, event_proof, *, at, dashboard=False):
     league, eid = event["league"], event["eventId"]
     if event.get("status") != "OPEN_PREGAME" or _fresh(
-        event_proof, at, EVENT_FRESH_SECONDS
+        event_proof, at, EVENT_FRESH_SECONDS, dashboard=dashboard
     ):
         return {}
     members = {mid: m for mid, m in markets.items() if m["eventId"] == eid}
@@ -172,7 +172,7 @@ def bindings(event, markets, event_proof, *, at, dashboard=False):
                     dict(home_subject=subjects["home"], away_subject=subjects["away"])
                 ],
             )
-            depth = catalog_depth(binding, PublicEventDepth(members, ()), stamp(at))
+            depth = catalog_depth(binding, PublicEventDepth(members, ()), stamp(at), dashboard=dashboard)
             if depth.get("contract"):
                 depth["contract"]["contract_id"] = contract["contract_id"]
                 depth.update(

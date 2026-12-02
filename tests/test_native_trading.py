@@ -460,7 +460,7 @@ def test_reviewed_college_aliases_map_each_role_without_rewriting_event_ids(sgo_
         ("polymarket_us", "271974"),
     ],
 )
-def test_reviewed_maine_alias_links_retained_noon_occurrence_without_refreshing_odds(
+def test_reviewed_maine_alias_links_retained_noon_occurrence_with_original_odds(
     venue, eid
 ):
     at = native_trading.stamp("2026-11-29T06:02:12Z")
@@ -554,7 +554,10 @@ def test_reviewed_maine_alias_links_retained_noon_occurrence_without_refreshing_
         ]
         == "0.5"
     )
-    assert native_trading.reference(quoted, matched, observations, at=at) == (
+    retained, until, reason = native_trading.reference(quoted, matched, observations, at=at)
+    assert retained["probability"] == "0.5"
+    assert until == native_trading.stamp(kickoff) and reason is None
+    assert native_trading.reference(quoted, matched, observations, at=at, paper=True) == (
         None,
         None,
         "reference_exact_pair_unavailable",
@@ -681,12 +684,11 @@ def test_novig_detail_publishes_before_later_reads_and_catalog_backlog(
         assert all(len(rows) <= WRITE_BATCH for _, rows in writes)
         at, priority = writes[0]
         assert len(priority) == 2 and {row["market_id"] for row in priority.values()} == {first["market_id"]}
-        proof = native_book(next(iter(priority.values())), at=at, known_at=at)
-        expected = CUTOFF + timedelta(seconds=min(catalog_seconds, 5))
-        assert proof["eligible"] and proof["current_until"] == expected.isoformat()
-        assert proof["limiting_dependency"] == ("market_identity" if catalog_seconds == 4 else "book_age")
-        assert expected - at == timedelta(seconds=min(catalog_seconds, 5) - 0.5)
-        assert not native_book(next(iter(priority.values())), at=now[0], known_at=now[0])["eligible"]
+        exact_book = next(iter(priority.values()))
+        proof = native_book(exact_book, at=at, known_at=at)
+        assert proof["eligible"] and proof["current_until"] == exact_book["contract"]["starts_at"]
+        assert proof["limiting_dependency"] == "kickoff"
+        assert native_book(next(iter(priority.values())), at=now[0], known_at=now[0])["eligible"]
         remaining = {cid: book for _, rows in writes[1:] for cid, book in rows.items()}
         assert len(remaining) == len(worker.bindings) - len(priority)
         assert not priority.keys() & remaining.keys()
@@ -754,7 +756,7 @@ def test_novig_ready_pair_overtakes_other_events_at_a_catalog_transaction_bounda
     asyncio.run(exercise())
 
 
-def test_exact_reference_pair_is_independent_of_trading_quote_and_expires_on_its_source_clock():
+def test_exact_dashboard_reference_pair_survives_source_age_until_kickoff():
     event = native()
     row = record(
         "novig", event, "m", "o", "buy", "spread", "home", "-3.5", settlement={}
@@ -790,21 +792,18 @@ def test_exact_reference_pair_is_independent_of_trading_quote_and_expires_on_its
     row["event"]["scheduled_start"] = later.isoformat()
     _, expires, reason = native_trading.reference(row, game, observations, at=AT)
     assert reason is None
-    assert expires == AT + native_trading.REFERENCE_AGE
+    assert expires == later
     assert native_trading.reference(row, game, observations, at=expires)[0] is None
     # A different line is not an exact reference, even when price is identical.
     row["selection"]["signed_line"] = "-4.5"
     assert native_trading.reference(row, game, observations, at=AT)[0] is None
     row["selection"]["signed_line"] = "-3.5"
-    assert (
-        native_trading.reference(
-            row, game, observations, at=AT + timedelta(minutes=16)
-        )[0]
-        is None
-    )
+    checked_late = AT + timedelta(minutes=16)
+    assert native_trading.reference(row, game, observations, at=checked_late)[0] == ref
+    assert native_trading.reference(row, game, observations, at=checked_late, paper=True)[0] is None
 
 
-def test_book_proof_separates_confirmation_receipt_admission_and_limit():
+def test_book_proof_keeps_original_clocks_through_quiet_time_and_ends_at_kickoff():
     from email.utils import format_datetime
 
     from app.comparison.native_evidence import native_book
@@ -833,10 +832,12 @@ def test_book_proof_separates_confirmation_receipt_admission_and_limit():
     assert live["received_at"] == received.isoformat()
     assert live["admitted_at"] == admitted.isoformat()
     assert live["scope"]["outcome_id"] == "yes"
-    assert live["limiting_dependency"] == "market_identity"
-    assert live["current_until"] == limit.isoformat()
-    expired = native_book(receipt, at=limit, known_at=admitted)
-    assert not expired["eligible"] and expired["reason"] == "stale_book"
+    assert live["http_origin_at"] == AT.isoformat()
+    assert live["limiting_dependency"] == "kickoff"
+    assert native_trading.stamp(live["current_until"]) == native_trading.stamp(KICKOFF)
+    assert native_book(receipt, at=limit, known_at=admitted) == live
+    expired = native_book(receipt, at=KICKOFF, known_at=admitted)
+    assert not expired["eligible"] and expired["reason"] == "native_market_halted"
     assert expired["state_revision"] == live["state_revision"]
     assert expired["witness_sha256"] == live["witness_sha256"]
 

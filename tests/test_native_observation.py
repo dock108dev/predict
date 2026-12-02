@@ -65,8 +65,10 @@ def test_dashboard_can_reconfirm_unchanged_http_book_with_a_new_cache_origin():
     assert clock(renewed_depth) == clock(prior_depth)
     assert dashboard_http_clock(renewed_depth) > dashboard_http_clock(prior_depth)
     assert adopt(prior_depth, renewed_depth, confirm_http=True) is renewed_depth
+    assert adopt(prior_depth, renewed_depth, confirm_http=True, dashboard=True) is renewed_depth
     expires_at_receipt = dict(renewed_depth, identity_valid_until=renewed_depth["received_at"])
     assert adopt(prior_depth, expires_at_receipt, confirm_http=True) is prior_depth
+    assert adopt(prior_depth, expires_at_receipt, confirm_http=True, dashboard=True) is expires_at_receipt
     assert adopt(prior_depth, dict(renewed_depth, receipts=[catalog]), confirm_http=True) is prior_depth
     source_time = dict(source_at=previous["received_at"])
     assert adopt(dict(previous, **source_time), dict(later, **source_time), confirm_http=True) == dict(previous, **source_time)
@@ -194,21 +196,39 @@ def test_first_exact_book_replaces_unobserved_inventory():
     assert adopt(placeholder, incoming) is incoming
 
 
-def test_polymarket_dashboard_uses_rest_when_stream_image_stops_advancing():
+def test_committed_synchronized_kalshi_delta_at_same_source_tick_changes_exact_depth():
+    from app.comparison.native_observation import SYNCHRONIZED_STREAM, material_revision
+
+    first = dict(book(), venue='kalshi', sequence=None,
+                 receipts=[dict(source=SYNCHRONIZED_STREAM, book_id='initial', sequence='101')])
+    later = '2026-11-27T23:50:00Z'
+    delta = dict(first, received_at=later, levels=[dict(price='.25', quantity='75')],
+                 receipts=[dict(source=SYNCHRONIZED_STREAM, book_id='book-after-delta', sequence='102')])
+    assert adopt(first, delta, dashboard=True) is delta
+    assert adopt(delta, first, dashboard=True) is delta
+    assert material_revision(first) != material_revision(delta)
+    gap = dict(delta, reason=STREAM_GAP, continuity_lost_at=later)
+    assert material_revision(gap) == material_revision(delta)
+
+
+def test_polymarket_dashboard_keeps_quiet_stream_authority_until_continuity_is_lost():
     from app.collection.native_trading_pmus_stream import DashboardMarketStream
 
     at = stamp("2026-11-27T23:50:00Z")
     now = [at]
     start = at + timedelta(minutes=10)
     binding = dict(book(), venue="polymarket_us", route="exact-slug", native_side="Long",
-                   scheduled_start=start.isoformat(), terms_valid_until=start.isoformat(), reason=None)
+                   scheduled_start=start.isoformat(), terms_valid_until=start.isoformat(), reason=None,
+                   sequence=None)
     plan = {"side": binding}
     frame = dict(marketSlug="exact-slug", transactTime=at.isoformat(), state="MARKET_STATE_OPEN",
-                 bids=[], offers=[dict(px=dict(value="0.50", currency="USD"), qty="20")])
+                 bids=[], offers=[dict(px=dict(value="0.50", currency="USD"), qty="20"),
+                                  dict(px=dict(value="0.52", currency="USD"), qty="12")])
     requests = []
 
     class REST:
-        async def read_native(self, pending, _cutoff, *, batch):
+        async def read_native(self, pending, _cutoff, *, batch, dashboard):
+            assert batch and dashboard
             if pending:
                 requests.append(set(pending))
             return {cid: dict(row, source_at=now[0].isoformat(), received_at=now[0].isoformat(),
@@ -222,28 +242,44 @@ def test_polymarket_dashboard_uses_rest_when_stream_image_stops_advancing():
         stream = DashboardMarketStream(now=lambda: now[0], allowed=lambda: True)
         stream.task = asyncio.create_task(asyncio.Event().wait())
         try:
-            stream._image(frame, b"original", at.isoformat())
-            original = (await trader.read_exchanges(REST(), stream, plan, plan, start))["side"]
-            assert original["levels"] == [dict(price="1/2", quantity="20")]
+            stream._image(frame, b"original", at.isoformat(), subscription_id='first')
+            observations = await trader.read_exchanges(REST(), stream, plan, plan, start)
+            original = observations['side']
+            stream.acknowledge(observations)
+            assert original["levels"][0] == dict(price="1/2", quantity="20")
             assert requests == []
-            now[0] += timedelta(seconds=3)
-            stream._image(frame, b"repeated", now[0].isoformat())
-            updated = (await trader.read_exchanges(REST(), stream, plan, plan, start))["side"]
+            now[0] += timedelta(seconds=60)
+            stream._image(frame, b"repeated", at.isoformat(), subscription_id='first')
+            assert await trader.read_exchanges(REST(), stream, plan, plan, start) == {}
+            assert requests == []
+            size = dict(frame, transactTime=now[0].isoformat(), offers=[
+                dict(px=dict(value="0.50", currency="USD"), qty="0"), frame['offers'][1]])
+            stream._image(size, b"remove-first", at.isoformat(), subscription_id='first')
+            updated = (await trader.read_exchanges(REST(), stream, plan, plan, start))['side']
+            assert updated['levels'] == [dict(price='13/25', quantity='12')]
+            assert adopt(original, updated, dashboard=True) is updated
+            now[0] += timedelta(seconds=1)
+            closed = dict(size, transactTime=now[0].isoformat(), offers=[])
+            stream._image(closed, b"empty", at.isoformat(), subscription_id='first')
+            empty = (await trader.read_exchanges(REST(), stream, plan, plan, start))['side']
+            assert empty['complete'] and empty['levels'] == []
+            assert adopt(updated, empty, dashboard=True) is empty
+            now[0] += timedelta(seconds=1)
+            stream._lose_images()
+            assert stream.pending_gaps == {'first'}
+            rest = (await trader.read_exchanges(REST(), stream, plan, plan, start))['side']
             assert requests == [{"side"}]
-            assert adopt(original, updated) is updated
-            assert original["valid_until"] == (at+timedelta(seconds=30)).isoformat()
-            # A new connection is allowed to supply fresh evidence, but the
-            # rolling source high-water mark survives dropping its image.
-            stream.images.clear()
-            stream._image(frame, b"reconnect", now[0].isoformat())
+            gap = dict(empty, reason=STREAM_GAP, continuity_lost_at=now[0].isoformat())
+            assert adopt(empty, gap, dashboard=True) is gap
+            assert adopt(gap, rest, dashboard=True) is gap
+            stream._image(frame, b"old", now[0].isoformat(), subscription_id='next')
             assert not stream.images
-            stream._image(dict(frame, state="MARKET_STATE_HALTED"), b"halt", now[0].isoformat())
-            halt = (await stream.read(plan, start, new_only=True))["side"]
-            assert halt["reason"] == "native_market_halted"
-            assert halt["valid_until"] == original["valid_until"]
-            assert adopt(updated, halt) is updated  # REST already saw a later open image.
-            stream._image(frame, b"delayed-open", now[0].isoformat())
-            assert stream.images["exact-slug"]["reason"] == "native_market_halted"
+            requested = now[0].isoformat()
+            now[0] += timedelta(seconds=1)
+            stream._image(closed, b"new-snapshot-same-clock", requested, subscription_id='next')
+            recovered = (await stream.read(plan, start, new_only=True))['side']
+            assert adopt(gap, recovered, dashboard=True) is recovered
+            assert recovered['source_at'] == empty['source_at']
         finally:
             await stream.close()
 
@@ -336,7 +372,8 @@ def test_one_venue_turn_keeps_both_sides_and_does_not_advance_another_venue():
     assert trader._identity_scope("polymarket_us", {}) is None
     for side in ("long", "short"):
         trader.bindings[f"polymarket_us-{side}"]["terms_valid_until"] = at.isoformat()
-    assert trader._book_plan("polymarket_us") == ({}, {})
+    polled, subscribed = trader._book_plan("polymarket_us")
+    assert not polled and set(subscribed) == {"polymarket_us-long", "polymarket_us-short"}
     assert trader._identity_scope("polymarket_us", {}) == ("NBA", start)
     assert trader._identity_scope("polymarket_us", {("NBA", start): at}) is None
 

@@ -18,6 +18,7 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
 
     at = datetime(2026, 11, 29, 5, 10, tzinfo=timezone.utc)
     expires = (at + timedelta(seconds=20)).isoformat()
+    kickoff = (at + timedelta(hours=1)).isoformat()
     game = "Minnesota at Chicago"
 
     def quote(side, label, price):
@@ -55,18 +56,17 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
             **{name: row[name] for name in ("market_id", "pull_id", "revision")},
         )
 
-    def comparison(leg, *, stale=False):
+    def comparison(leg, *, interrupted=False):
         result = dict(
             identity=key(leg),
-            reason="stale_book" if stale else None,
+            reason="native_book_gap" if interrupted else None,
             venue="kalshi",
             event_id="event",
             market_id=leg["id"],
             outcome_id="yes",
             received_at=at.isoformat(),
-            valid_until=(at + timedelta(seconds=30)).isoformat()
-            if leg is chicago
-            else expires,
+            kickoff=kickoff,
+            valid_until=kickoff,
             saved_price=leg["posted"]["native_price_probability"],
             settlement={
                 "available": True,
@@ -75,7 +75,7 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
                 "equality": "not_possible",
             },
         )
-        if not stale:
+        if not interrupted:
             result["fill"] = dict(
                 status="supported",
                 supported_payout_usd="20",
@@ -142,16 +142,16 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
             )
         elif url.path == "/api/research/dashboard-pair":
             requests.append(route.request.post_data_json)
-            stale = len(requests) == 2
+            interrupted = len(requests) == 2
             result = dict(
-                status="unavailable" if stale else "modeled",
+                status="unavailable" if interrupted else "modeled",
                 at=at.isoformat(),
                 fee_mode={"enabled": False},
                 requested_gross_payout_per_leg_usd="10",
-                saved_overlap={"start": at.isoformat(), "end": expires},
-                legs=[comparison(chicago), comparison(minnesota, stale=stale)],
+                saved_overlap={"start": at.isoformat(), "end": kickoff},
+                legs=[comparison(chicago), comparison(minnesota, interrupted=interrupted)],
             )
-            if stale:
+            if interrupted:
                 result["reason"] = "one_or_both_legs_unavailable"
             else:
                 result.update(
@@ -217,19 +217,13 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
         expect(second.get_by_text("$0.20", exact=True)).to_be_visible()
         expect(second.get_by_text("Fees excluded.", exact=False)).to_be_visible()
         page.clock.fast_forward(21_000)
-        expect(
-            second.get_by_text("The saved books no longer overlap.", exact=True)
-        ).to_be_visible()
-        expect(
-            second.get_by_role(
-                "heading", name=re.compile(r"Earlier pair check \(expired\)")
-            )
-        ).to_be_visible()
+        expect(second.get_by_text("Lowest modeled net receipt", exact=True)).to_be_visible()
+        expect(second.get_by_text("The saved books no longer overlap.", exact=True)).to_have_count(0)
         second.get_by_role("button", name="Check both legs").click()
         away = second.get_by_role(
             "heading", name="Minnesota · Minnesota at Chicago · Kalshi", exact=True
         ).locator("..")
-        expect(away.get_by_text("The saved book expired.", exact=True)).to_be_visible()
+        expect(away.get_by_text("Size needs recheck.", exact=True)).to_be_visible()
         expect(
             second.get_by_text("Lowest modeled net receipt", exact=True)
         ).to_be_hidden()

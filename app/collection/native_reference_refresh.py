@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-from app.storage.native_trading import HORIZON, PRIORITY_WINDOW, REFERENCE_AGE
+from app.storage.native_trading import HORIZON, PRIORITY_WINDOW
 from app.storage.store import connect, stamp
 from .activity_collector import ActivityBudgetDelayed, admit_dispatch, bounded_failure_reason
 from .bulk_checkpoint import owned_thread
@@ -12,35 +12,37 @@ from .sportsgameodds_collector import AccountAdmissionDelayed
 
 REQUEST_SPACING = timedelta(seconds=15)
 DISTANT_EVENT_BATCH = 3
-# Leave one third of the source-age window for provider quote lag, queueing,
-# and checkpoints on the shared request lane.
-REFRESH_MARGIN = REFERENCE_AGE / 3
-REFRESH_PERIOD = REFERENCE_AGE - REFRESH_MARGIN
+# The cadence paces requests. An overdue check has no bearing on quote state.
+REFRESH_PERIOD = timedelta(minutes=15)
 
 
 def targets(db, *, at, until):
     return db.execute(
         """WITH offers AS (
-            SELECT game_link->>'sgo_event_id' event_id,starts_at,book_valid_until,
-                reference_valid_until,line_role,
-                book_valid_until>%(at)s
-                  AND book->>'reason' IS NULL AND book->'levels'->0 IS NOT NULL
-                  AND (book->>'received_at')::timestamptz<=%(at)s AS priced
-            FROM public.native_trading_offer
-            WHERE active AND starts_at>%(at)s AND starts_at<=%(until)s
-              AND game_link->>'status'='matched'
+            SELECT o.game_link->>'sgo_event_id' event_id,o.starts_at,o.line_role,
+                checked.reference_checked_at,
+                o.book->>'reason' IS NULL AND o.book->>'continuity_lost_at' IS NULL
+                  AND o.book->'levels'->0 IS NOT NULL
+                  AND (o.book->>'received_at')::timestamptz<=%(at)s AS priced
+            FROM public.native_trading_offer o JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
+            LEFT JOIN LATERAL (
+                SELECT min(COALESCE(price->>'checked_at',price->>'received_at')::timestamptz) reference_checked_at
+                FROM jsonb_array_elements(COALESCE(s.payload#>'{reference,required_input_prices}',
+                    s.payload#>'{reference,prices}','[]'::jsonb)) AS price
+            ) checked ON true
+            WHERE o.active AND o.starts_at>%(at)s AND o.starts_at<=%(until)s
+              AND o.game_link->>'status'='matched'
         )
-        SELECT event_id,min(starts_at) starts_at,max(book_valid_until) book_until,
-        min(reference_valid_until) FILTER (
-            WHERE priced AND reference_valid_until>%(recover_after)s
-              AND (starts_at<=%(priority_until)s OR line_role='main')
-        ) AS reference_until,
+        SELECT event_id,min(starts_at) starts_at,bool_or(priced) has_priced_book,
+        min(reference_checked_at) FILTER (
+            WHERE priced AND (starts_at<=%(priority_until)s OR line_role='main')
+        ) AS reference_checked_at,
         bool_or(line_role='main' AND priced
-            AND (reference_valid_until IS NULL OR reference_valid_until<=%(renew_by)s)
+            AND (reference_checked_at IS NULL OR reference_checked_at<=%(due_since)s)
         ) AS priced_reference_due
         FROM offers GROUP BY event_id""",
         dict(at=at, until=until, priority_until=at + PRIORITY_WINDOW,
-             recover_after=at - REFRESH_MARGIN, renew_by=at + REFRESH_MARGIN),
+             due_since=at - REFRESH_PERIOD),
     ).fetchall()
 
 
@@ -50,6 +52,7 @@ class NativeReferenceRefresh:
         self.connector = connector
         self.attempted = {}
         self.next_scan = None
+        self.due_at = None
 
     def plan(self, at, horizon):
         worker = self.worker
@@ -77,22 +80,22 @@ class NativeReferenceRefresh:
                 continue
             receipt = stamp(event.get("last_polled_at", event["received_at"]))
             due = receipt + REFRESH_PERIOD
-            if target["reference_until"]:
-                # A broad pull can advance the event receipt while leaving an
-                # exact reference close to or just past expiry. Keep the retry
-                # cap above. Missing and long-expired inputs use receipt pacing.
-                due = min(due, target["reference_until"] - REFRESH_MARGIN)
+            if checked := target["reference_checked_at"]:
+                # A broad pull can update the game schedule while omitting a
+                # contributing side. Pace that side from its own accepted check.
+                due = min(due, checked + REFRESH_PERIOD)
             if due <= at:
                 ranked.append(
                     (
                         distant,
-                        not (target["book_until"] and target["book_until"] > at),
+                        not target["has_priced_book"],
                         due,
                         target["starts_at"],
                         eid,
                     )
                 )
         ranked.sort()
+        self.due_at = ranked[0][2] if ranked else None
         if not ranked:
             return [], False
         if not ranked[0][0]:
@@ -120,42 +123,53 @@ class NativeReferenceRefresh:
             event_ids, include_alternates = await owned_thread(
                 self.plan, at, status["settings"]["monitor_horizon_seconds"]
             )
-            if not event_ids:
-                return False
+        except DatabaseError as exc:
+            failure(__name__, "native_reference_candidates", exc)
+            return False
+        if not event_ids:
+            return False
+        timing = dict(due_at=self.due_at.isoformat(), attempted_at=at.isoformat(),
+                      overdue=at > self.due_at)
+        try:
             admit_dispatch(worker, status, len(event_ids))
         except ActivityBudgetDelayed as exc:
             self.next_scan = max(self.next_scan, exc.retry_at)
             worker.metrics["dashboard_reference_refresh"] = dict(
-                state="deferred", reason=str(exc)
+                state="deferred", reason=str(exc), **timing
             )
-            return False
-        except DatabaseError as exc:
-            failure(__name__, "native_reference_candidates", exc)
             return False
 
         params = worker.params(event_ids=event_ids, include_alternates=include_alternates)
+        worker.metrics["dashboard_reference_refresh"] = dict(state="in_flight", **timing)
         try:
             page = await worker._fetch(params)
         except (ActivityBudgetDelayed, AccountAdmissionDelayed) as exc:
             self.next_scan = max(self.next_scan, exc.retry_at or at + timedelta(minutes=1))
             worker.metrics["dashboard_reference_refresh"] = dict(
-                state="deferred", reason=str(exc)
+                state="deferred", reason=str(exc), **timing
             )
             return False
         except PregameWindowClosed:
+            worker.metrics["dashboard_reference_refresh"] = dict(
+                state="deferred", reason="pregame_window_closed", **timing)
             return False
         except (RuntimeError, ValueError, DatabaseError) as exc:
             failure(__name__, "native_reference_refresh", exc)
             worker.metrics["dashboard_reference_refresh"] = dict(
-                state="unavailable", reason=bounded_failure_reason(exc)
+                state="unavailable", reason=bounded_failure_reason(exc), **timing
             )
         else:
+            returned = {event['event_id'] for event in page.events}
+            for event in page.events:
+                returned.update(event.get('aliases', ()))
+            complete = set(event_ids) <= returned and not getattr(page, 'next_cursor', None)
             worker.metrics["dashboard_reference_refresh"] = dict(
-                state="ready",
+                state="ready" if complete else "partial",
                 received_at=page.received_at,
                 requested_events=len(event_ids),
                 returned_events=len(page.events),
                 reference_rows=len(page.quotes),
+                **timing,
             )
         finally:
             # A slow exact request must still leave turns for daily discovery.

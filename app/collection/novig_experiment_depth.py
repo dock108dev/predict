@@ -345,7 +345,7 @@ def _missing(body, receipt, at, code):
             and not _fresh(receipt, at, CATALOG_FRESH_SECONDS, allow_no_store=True))
 
 
-def _fresh(receipt, cutoff, max_seconds, *, allow_no_store=False):
+def _fresh(receipt, cutoff, max_seconds, *, allow_no_store=False, dashboard=False):
     """Age a body from its oldest HTTP clock through the decision cutoff."""
     try:
         requested, received = (stamp(receipt[key]) for key in ('requested_at', 'received_at'))
@@ -363,7 +363,7 @@ def _fresh(receipt, cutoff, max_seconds, *, allow_no_store=False):
             expires = _cache_origin(receipt) + timedelta(seconds=max_seconds)
         else:
             expires = _expiry(receipt, max_seconds)
-        if cutoff > expires:
+        if not dashboard and cutoff > expires:
             return 'stale'
     except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
         return 'cache_unverified'
@@ -454,7 +454,7 @@ def _price_quantity(order):
     return 1 - native_price, qty
 
 
-def catalog_depth(binding, snapshot, cutoff):
+def catalog_depth(binding, snapshot, cutoff, *, dashboard=False):
     """Use the opposite bid's full resting quantity at its best level."""
     cutoff = stamp(cutoff)
     depth = _base(binding)
@@ -465,7 +465,7 @@ def catalog_depth(binding, snapshot, cutoff):
         return dict(depth, reason=snapshot.reason or 'unmatched', receipts=list(snapshot.receipts))
     receipt = market['receipt']
     depth['receipts'] = [receipt]
-    reason = _fresh(receipt, cutoff, CATALOG_FRESH_SECONDS)
+    reason = _fresh(receipt, cutoff, CATALOG_FRESH_SECONDS, dashboard=dashboard)
     if reason:
         return dict(depth, reason=reason)
     try:
@@ -489,19 +489,23 @@ def catalog_depth(binding, snapshot, cutoff):
             expires = min(_expiry(receipt, CATALOG_FRESH_SECONDS), stamp(binding['starts_at']))
             if cutoff < CUTOVER_DATE_UTC:
                 expires = min(expires, CUTOVER_DATE_UTC)
+                if dashboard:
+                    depth['lifecycle_valid_until'] = CUTOVER_DATE_UTC.isoformat()
             depth.update(received_at=receipt['received_at'], valid_until=expires.isoformat())
         depth['fee'] = _fee(market.get('fee'), cutoff)
+        if dashboard:
+            depth['catalog_only'] = True
         bid = opposite.get('bid')
         depth['native_best_bid'] = bid
         if bid is None:
-            return dict(depth, complete=True)
+            return dict(depth, complete=not dashboard)
         price, quantity = _price_quantity(bid)
         return dict(depth, levels=[dict(price=str(price), quantity=str(quantity))])
     except (ArithmeticError, AttributeError, KeyError, OverflowError, TypeError, ValueError):
         return dict(depth, reason='identity_or_quote_conflict')
 
 
-def book_depth(binding, snapshot, cutoff, *, catalog):
+def book_depth(binding, snapshot, cutoff, *, catalog, dashboard=False):
     """Retain price-time order and classify the observable depth lower bound."""
     cutoff = stamp(cutoff)
     receipts = list(catalog['receipts'])
@@ -510,11 +514,11 @@ def book_depth(binding, snapshot, cutoff, *, catalog):
     depth = dict(catalog, receipts=receipts)
     if catalog['reason']:
         return depth
-    if _fresh(catalog['receipts'][0], cutoff, CATALOG_FRESH_SECONDS):
+    if _fresh(catalog['receipts'][0], cutoff, CATALOG_FRESH_SECONDS, dashboard=dashboard):
         return dict(depth, reason='stale')
     reason = snapshot.reason
     if not reason and snapshot.receipt is not None:
-        reason = _fresh(snapshot.receipt, cutoff, BOOK_FRESH_SECONDS)
+        reason = _fresh(snapshot.receipt, cutoff, BOOK_FRESH_SECONDS, dashboard=dashboard)
     if reason or snapshot.book is None or snapshot.receipt is None:
         return dict(depth, reason=reason or 'unavailable', catalog_lower_bound=True)
     try:
@@ -551,6 +555,8 @@ def book_depth(binding, snapshot, cutoff, *, catalog):
         if 'valid_until' in depth:
             depth.update(received_at=snapshot.receipt['received_at'], valid_until=min(
                 stamp(depth['valid_until']), _expiry(snapshot.receipt, BOOK_FRESH_SECONDS)).isoformat())
+        if dashboard:
+            depth['catalog_only'] = False
         return dict(depth, complete=len(rows) < BOOK_LEVELS, sequence=book['seq'], levels=rows,
                     native_orders=orders[:256],native_orders_truncated=len(orders)>256)
     except (ArithmeticError, AttributeError, KeyError, OverflowError, TypeError, ValueError):

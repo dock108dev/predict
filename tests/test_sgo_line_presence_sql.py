@@ -6,7 +6,7 @@ from unittest import skipUnless
 
 from tests.latest_board_fixture import SOCKET
 from tests.pregame_fixture import PregameFixture, page, parse, AT
-from app.storage.sportsgameodds_reference import prepare_page
+from app.storage.sportsgameodds_reference import prepare_page, read_event
 from app.storage.sgo_line_presence import observe
 from app.storage.store import stamp, exact_time
 from app.storage.current_pregame import read
@@ -41,6 +41,7 @@ class LinePresenceSQL(PregameFixture):
             self.assertIsNone(db.execute(
                 'SELECT id FROM current_sgo_reference WHERE id=%s',
                 (old['id'],)).fetchone())
+            self.assertNotIn(old['id'], {r['id'] for r in read_event(db, old['event_id'], dashboard=True)})
             self.assertEqual(db.execute("""SELECT facts->>'state' state FROM current_offer
                 WHERE facts->>'venue'='prophetx' AND facts#>>'{source,native_outcome_id}'=%s""",
                 (old['facts']['odd_id'],)).fetchone()['state'], 'unavailable')
@@ -88,6 +89,7 @@ class LinePresenceSQL(PregameFixture):
             self.assertIsNotNone(db.execute(
                 'SELECT id FROM current_sgo_reference WHERE id=%s',
                 (old['id'],)).fetchone())
+            self.assertIn(old['id'], {r['id'] for r in read_event(db, old['event_id'], dashboard=True)})
             # Refreshing the main never withdraws an explicitly observed alternate.
             observe(db, rows)
             self.assertIsNotNone(db.execute(
@@ -138,6 +140,8 @@ class LinePresenceSQL(PregameFixture):
                     "SELECT id FROM current_sgo_reference WHERE id=%s", (old,)
                 ).fetchone()
             )
+            dashboard = {r['id'] for r in read_event(db, target['event_id'], dashboard=True)}
+            self.assertIn(old, dashboard)
             self.assertGreater(
                 db.execute("SELECT count(*) n FROM current_event").fetchone()["n"], 0
             )

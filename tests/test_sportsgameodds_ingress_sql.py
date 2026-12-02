@@ -275,6 +275,29 @@ class SportsGameOddsPregameDeskSQL(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class SportsGameOddsAtomicIngress(LatestBoardFixture):
+    async def test_upcoming_retains_an_accepted_schedule_without_quote_rows(self):
+        from app.storage.native_trading import anchors
+        from app.storage.store import stamp
+
+        raw = response()
+        event = raw['data'][0]
+        event['eventID'] = 'schedule-only-nba'
+        event['odds'] = {}
+        parsed = parse(raw)
+        envelope = dict(type='current_aggregate_records', source='sportsgameodds', sport='NBA',
+                        records=[], sgo_reference_rows=[], sgo_event_frames=prepare_frames(parsed, []),
+                        receipt_sha256=parsed.receipt_sha256, event_scopes={event['eventID']: 'NBA'},
+                        complete_venues=[], received_at=parsed.events[0]['received_at'])
+        sink = DatabaseIngressSink(SimpleNamespace(provider=self.service), DEFAULT)
+        with patch('app.collection.current_database.connect', side_effect=self.connect), \
+                patch('app.collection.current_database.utc', return_value=envelope['received_at']):
+            sink.prepare(envelope, self.service.states, Event())
+        with self.connect() as db:
+            upcoming = {row['event']['id']: row['event'] for row in anchors(db, stamp(envelope['received_at']))}
+            self.assertIn(event['eventID'], upcoming)
+            kickoff = stamp(upcoming[event['eventID']]['scheduled_start'])
+            self.assertNotIn(event['eventID'], {row['event']['id'] for row in anchors(db, kickoff)})
+
     async def test_upgrade_links_exact_legacy_value_and_preserves_each_receipt(self):
         from uuid import uuid4
 

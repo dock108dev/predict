@@ -8,7 +8,7 @@ retained as comparison evidence; they never replace a native price.
 **Upcoming** shows the 24-hour schedule and committed venue prices. It keeps
 dated posted odds, fair odds, and the last calculated EV available through
 gaps in their current evidence. The row distinguishes a size recheck from a
-missing or expired sportsbook reference. **New +EV** and **Live EV** use current
+missing or withdrawn sportsbook reference. **New +EV** and **Ranked EV** use current
 evidence. **All venue offers** includes native selections without a qualifying
 sportsbook reference or current book. **EV unavailable** shows current books
 without a sized EV. Main-line roles without native authority are reported as
@@ -21,13 +21,12 @@ the nearest window with the remaining slate. Book requests group both sides of
 one native market. The two-hour window prioritizes books with exact usable
 references and keeps room for upcoming offers without them and the later slate.
 Kalshi REST reads are batched. Each venue refreshes and publishes independently.
-Upcoming Kalshi and Polymarket US occurrences get exact-kickoff catalog refreshes ahead of
-metadata expiry. Depth reads require current instrument terms. A bounded
-Polymarket US subscription reuses a fresh two-sided
-market image for priority slugs when the read-only stream is available.
-If the stream stops advancing, the same instrument is eligible for REST on
-the next turn. The stream retains its source-time watermark across reconnects,
-and the publisher applies the persisted ordering rule to both transports.
+Upcoming Kalshi and Polymarket US occurrences get exact-kickoff catalog refreshes
+to check for phase, identity and terms changes. A bounded Polymarket US
+subscription uses synchronized two-sided market images for priority slugs.
+Both transports follow the persisted ordering rule. A connected, synchronized
+image stays usable through quiet intervals. A known gap requires qualified
+recovery and preserves the earlier book as evidence.
 Overlapping native HTTP consumers share one in-flight receipt and enforce their
 own cutoffs. Source throttles defer work.
 
@@ -44,13 +43,14 @@ side or line is recorded in the price audit as an identity conflict.
 
 Book source time, HTTP cache-origin evidence, receive time, confirmation,
 calculation time and publication time remain distinct. A later qualifying
-observation can confirm an unchanged book. A retry preserves its previous
-deadline. Regressing clocks or sequences cannot replace a newer image. A
-temporary failed refresh preserves the previous book through its original
-expiry. Explicit ordered lifecycle evidence can invalidate it earlier. A new
-sportsbook reference can revalue the retained book without re-dating that book.
-The installed Novig public exact book clock uses the conservative cache origin
-with a five-second cap and the response's cache lifetime. [Novig public book](https://docs.novig.com/api-reference/public/get-the-order-book)
+observation can confirm an unchanged book. Rereceipts and regressing clocks
+or sequences preserve the existing state. Failed REST refreshes leave the
+last accepted book available. A complete exact empty book establishes zero
+depth. Explicit ordered lifecycle evidence applies immediately. A new sportsbook
+reference can revalue the retained book without re-dating that book. Novig's
+HTTP cache origin and sequence describe receipt authority. The response's cache
+lifetime still applies when validating cutoff-specific capture evidence.
+[Novig public book](https://docs.novig.com/api-reference/public/get-the-order-book)
 
 The full and focused Dashboard reads count confirmed priced markets from the
 same committed snapshot and decision time as the offers. A market counts once
@@ -66,11 +66,12 @@ requests for known exact games in the next two hours with ordinary monitor pages
 The requests use the shared source controls, account and operational budgets,
 and preserve headroom for the next monitor page and protected checkpoint work.
 They use the established alternate-line bookmaker scope to preserve source event
-matches and audit inputs. References have an independent 15-minute source-clock
-deadline from the oldest required exact side. The planner uses the earliest due
-exact priced reference covered by the request. A newer event receipt can carry
-an older exact line. [SportsGameOdds events](https://sportsgameodds.com/docs/endpoints/getEvents)
-New SGO admissions trigger revaluation of retained fresh books in the affected
+matches and audit inputs. The planner uses the oldest accepted check to schedule
+the next applicable refresh. A successful exact result can update Last checked
+while every returned side keeps its original `lastUpdatedAt`. An in-flight,
+failed or incomplete refresh preserves accepted members absent explicit
+availability or line changes. [SportsGameOdds events](https://sportsgameodds.com/docs/endpoints/getEvents)
+New SGO admissions trigger revaluation of retained books in the affected
 league. Deferred revaluations retry using the current admission clock. The reader
 also checks known reference withdrawals and schedule or phase changes.
 Whole-line pushes, NFL ties and unverified settlement terms do not
@@ -79,7 +80,7 @@ when fees or settlement prevent EV. The saved fee-mode setting is captured with
 each valuation; original native fee terms remain in the receipt.
 
 The evidence drawer and JSON export use the saved native revision. Explicit
-amount requests use the latest fresh stored book for the same native instrument,
+amount requests use the latest qualified stored book for the same native instrument,
 occurrence and settlement terms, and return that book's evidence and price.
 Ordinary Dashboard and export reads do not acquire source data or schedule
 calculations. Native evidence has a separate 384 MiB logical allowance and the
@@ -166,8 +167,9 @@ Use `tests/test_native_trading.py` for native-only discovery, exact reference
 pairs, both-role matching, schedule skew, price audit and shared book reads.
 `tests/test_native_observation.py` exercises failed, repeated and out-of-order
 updates. Use disposable PostgreSQL for `tests/test_native_trading_sql.py` and
-the protected capture and replay checks. For the four-venue release, verify the
-first complete naturally scheduled trace per accessible venue on the installed
-candidate. Link the official book, signed-in pickup and original expiry, T−10
-receipt, matching T−9 commit witness and saved replay. Record unavailable access
-or a pending eligible occurrence in the release handoff.
+the protected capture and replay checks. For a Dashboard continuity release,
+join ordinary scheduled source receipts, committed evidence and the signed-in
+board. Capture a sportsbook line through successive observations and a native
+book through a quiet interval and a material change. Record missing installed
+evidence and the corresponding deterministic coverage. Protected T−10 receipts,
+T−9 commit witnesses and saved replay have their own verification paths.

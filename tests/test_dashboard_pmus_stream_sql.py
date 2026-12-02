@@ -1,6 +1,7 @@
 """One eligible official Polymarket US image reaches the normal Dashboard SQL owner."""
 
 from datetime import timedelta
+from email.utils import format_datetime
 from types import SimpleNamespace
 from unittest import skipUnless
 
@@ -15,7 +16,7 @@ from tests.test_dashboard_pmus_stream import AT, market_stream
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardMarketStreamSQL(LatestBoardFixture):
-    async def test_far_main_stream_lands_as_current_native_price_and_expires_independently_of_ev(
+    async def test_far_main_stream_remains_on_dashboard_through_quiet_time_gap_and_resync(
         self,
     ):
         kickoff = AT + timedelta(hours=14)
@@ -41,6 +42,7 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
         now = [AT]
         with self.connect() as db:
             snapshot = db.execute('SELECT runtime_id FROM public.data_runtime WHERE singleton').fetchone()
+            db.execute('UPDATE public.data_runtime SET started_at=%s WHERE singleton', (AT,))
             service.runtime_id = str(snapshot['runtime_id'])
         trader = NativeTrading(
             SimpleNamespace(service=service, _near_checkpoint=lambda: False),
@@ -90,7 +92,7 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
         self.assertEqual(trader.references, {})
         trader.stream, socket = await market_stream(lambda: now[0])
 
-        async def no_fallback(needed, cutoff, *, batch):
+        async def no_fallback(needed, cutoff, *, batch, dashboard):
             self.assertFalse(needed)
             return {}
 
@@ -107,7 +109,7 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
             self.assertEqual(socket.command["marketSlugs"], [slug])
             self.assertEqual(trader.write(observations)["published"], 2)
         finally:
-            now[0] += timedelta(seconds=1)
+            now[0] += timedelta(seconds=61)
             await trader.stream.close()
 
         with self.connect() as db, db.transaction():
@@ -149,12 +151,14 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
                 if value["venue"] == "polymarket_us"
             )
             self.assertEqual(expiry["count"], 1)
-            self.assertEqual(stamp(expiry["at"]), AT + timedelta(seconds=23))
-            later = stamp(expiry["at"])
+            self.assertEqual(stamp(expiry["at"]), kickoff)
+            later = AT + timedelta(seconds=60)
             scoped = native_trading.dashboard(
                 db, at=later, until=later + timedelta(days=1), view="all"
             )
-            self.assertEqual({row["book_status"] for row in scoped["rows"]}, {"stale"})
+            self.assertEqual({row["book_status"] for row in scoped["rows"]}, {"fresh"})
+            self.assertEqual({row["side"]: row["posted"]["native_price_probability"]
+                              for row in scoped["rows"]}, prices)
 
         gaps = trader._stream_gap_rows(trader.stream.gaps, startup=False, runtime_id=None)
         self.assertEqual(set(gaps), set(observations))
@@ -162,14 +166,22 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
         self.assertEqual(trader.write(observations)["state"], "deferred")
         with self.connect() as db:
             current = native_trading.dashboard(db, at=now[0], until=now[0] + timedelta(days=1), view="all")
-            self.assertTrue(all(row["posted"]["value"] is None for row in current["rows"]))
+            self.assertEqual(len(current["rows"]), 2)
+            self.assertEqual({row["book_status"] for row in current["rows"]}, {"needs_recheck"})
+            self.assertEqual({row["side"]: row["posted"]["native_price_probability"]
+                              for row in current["rows"]}, prices)
             self.assertEqual({row["reason"] for row in (saved["book"] for saved in db.execute(
                 "SELECT book FROM public.native_trading_offer WHERE venue='polymarket_us'"))}, {STREAM_GAP})
 
         now[0] += timedelta(seconds=1)
         original = observations[row["id"]]
+        cached = dict(original, received_at=now[0].isoformat(),
+                      receipts=[dict(status=200, received_at=now[0].isoformat(),
+                                     headers=dict(date=format_datetime(AT, usegmt=True)))])
+        self.assertEqual(trader.write({row['id']: cached})['published'], 0)
         rest = dict(original, source_at=now[0].isoformat(), received_at=now[0].isoformat(),
-                    receipts=[dict(status=200, received_at=now[0].isoformat())])
+                    receipts=[dict(status=200, received_at=now[0].isoformat(),
+                                   headers=dict(date=format_datetime(now[0], usegmt=True)))])
         self.assertEqual(trader.write({row["id"]: rest})["published"], 1)
         self.assertEqual(trader.write(gaps)["published"], 0)
         with self.connect() as db:

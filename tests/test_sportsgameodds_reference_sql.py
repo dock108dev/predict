@@ -137,23 +137,47 @@ class SportsGameOddsReferenceSQL(unittest.TestCase):
         protected = self.db.execute('SELECT runtime_id,paused_sources,global_stopped FROM data_runtime').fetchone()
         self.assertEqual(protected, {'runtime_id': 'protected', 'paused_sources': ['kalshi'], 'global_stopped': True})
 
-    def test_same_price_with_later_receipt_needs_a_later_provider_clock(self):
+    def test_dashboard_check_advances_without_changing_original_provider_witness(self):
+        from app.comparison.native_evidence import sportsbook_side
+        from app.storage.store import stamp
+
         initial = prepare_page(self.page())
-        repeated = prepare_page(self.page(received='2026-11-10T20:01:00Z'))
-        future = prepare_page(self.page(source='2026-11-10T20:02:00Z',
-                                        received='2026-11-10T20:01:00Z', odds='+100'))
+        repeated = prepare_page(self.page(received='2026-11-10T20:16:00Z'))
+        future = prepare_page(self.page(source='2026-11-10T20:18:00Z',
+                                        received='2026-11-10T20:17:00Z', odds='+100'))
         renewal = prepare_page(self.page(source='2026-11-10T19:59:30Z',
-                                          received='2026-11-10T20:02:00Z'))
+                                          received='2026-11-10T20:17:00Z', odds='+100'))
+        racing = prepare_page(self.page(source='2026-11-10T20:03:00Z',
+                                        received='2026-11-10T20:12:00Z', available=False))
+
+        def exact():
+            return read_event(self.db, 'event', bookmakers=('fanduel',), dashboard=True)[0]
+
         with self.db.transaction():
             self.assertEqual(upsert_rows(self.db, initial), 2)
-            self.assertEqual(upsert_rows(self.db, repeated), 0)
+            first = exact()
+            window = sportsbook_side(first['facts'], at='2026-11-10T20:15:00.600Z', kickoff=first['facts']['starts_at'])
+            self.assertTrue(window['known'] and not window['expired'])
+            partial = [row for row in repeated if row['bookmaker_id'] == 'fanduel']
+            self.assertEqual(upsert_rows(self.db, partial), 1)
+            self.assertEqual(upsert_rows(self.db, partial), 0)
+            self.assertEqual(upsert_rows(self.db, racing), 1)
+            checked = exact()
+            self.assertEqual(checked['revision'], first['revision'])
+            self.assertEqual(checked['facts']['state_revision'], first['facts']['state_revision'])
+            self.assertEqual(checked['facts']['source_at_original'], '2026-11-10T19:59:00Z')
+            self.assertEqual(stamp(checked['facts']['received_at']), stamp(AT))
+            self.assertEqual(checked['facts']['checked_at'], '2026-11-10T20:16:00+00:00')
+            self.assertEqual(checked['facts']['checked_receipt_sha256'], partial[0]['facts']['receipt_sha256'])
             self.assertEqual(upsert_rows(self.db, future), 0)
-            self.assertEqual(upsert_rows(self.db, renewal), 2)
-            self.assertEqual(upsert_rows(self.db, repeated), 0)
-        current = [row['facts'] for row in read_event(self.db, 'event')]
-        self.assertEqual({row['price_american'] for row in current}, {'-110'})
+            self.assertEqual(upsert_rows(self.db, [row for row in renewal if row['bookmaker_id'] == 'fanduel']), 1)
+            self.assertEqual(upsert_rows(self.db, partial), 0)
+            changed = exact()
+            self.assertNotEqual(changed['facts']['state_revision'], first['facts']['state_revision'])
+        current = [row['facts'] for row in read_event(self.db, 'event', bookmakers=('fanduel',))]
+        self.assertEqual({row['price_american'] for row in current}, {'+100'})
         self.assertEqual({row['source_at_original'] for row in current}, {'2026-11-10T19:59:30Z'})
-        self.assertEqual({row['received_at'] for row in current}, {'2026-11-10T20:02:00Z'})
+        self.assertEqual({row['received_at'] for row in current}, {'2026-11-10T20:17:00Z'})
 
     def test_retention_capacity_and_unavailable_current_facts(self):
         from unittest.mock import patch
@@ -230,7 +254,7 @@ class SportsGameOddsReferenceSQL(unittest.TestCase):
         second_frames = prepare_frames(second, second_rows)
         with self.assertRaisesRegex(RuntimeError, 'rollback'):
             with self.db.transaction():
-                self.assertEqual(upsert_rows(self.db, second_rows), 2)
+                self.assertEqual(upsert_rows(self.db, second_rows), 3)
                 self.assertEqual(upsert_frames(self.db, second_frames), 1)
                 self.assertEqual(len(read_history(self.db, event_id)), 2)
                 raise RuntimeError('rollback current facts, frame and archived witnesses')
@@ -238,7 +262,7 @@ class SportsGameOddsReferenceSQL(unittest.TestCase):
         self.assertEqual(read_event_frame(self.db, event_id)['facts']['receipt_sha256'], first.receipt_sha256)
         self.assertEqual(read_history(self.db, event_id), [])
         with self.db.transaction():
-            self.assertEqual(upsert_rows(self.db, second_rows), 2)
+            self.assertEqual(upsert_rows(self.db, second_rows), 3)
             self.assertEqual(upsert_frames(self.db, second_frames), 1)
         current = {r['facts']['venue']: r for r in read_event(self.db, event_id)}
         frame = read_event_frame(self.db, event_id)['facts']

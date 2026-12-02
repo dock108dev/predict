@@ -23,13 +23,13 @@ const reasons = {
   exceptional_settlement_conflict: 'The saved venue rules give different treatment for a cancellation or exceptional settlement.',
   books_do_not_overlap_at_read: 'The saved books were not usable together at the time of this check.',
   book_validity_clock_unverified: 'One or both saved books have no verified validity window.',
-  stale_book: 'The saved book expired.',
-  stale: 'The saved book expired.',
+  native_book_gap: 'Size needs recheck.',
   book_not_yet_published: 'The saved book was published after this check.',
   native_observation_superseded: 'A different book replaced this exact saved quote.',
   native_offer_withdrawn: 'The venue quote was withdrawn.',
   native_market_withdrawn: 'The venue quote was withdrawn.',
   native_market_halted: 'The venue halted this quote.',
+  native_terms_changed: 'The saved market terms need review.',
   native_game_started: 'The game is outside the pregame window.',
   native_schedule_changed: 'The game schedule changed.',
   insufficient_displayed_size: 'The displayed book is too small for this payout target at the saved price.',
@@ -64,7 +64,7 @@ function legResult(pin, leg, now) {
   const savedPrice = number(leg.saved_price);
   section.append(element('h4', pin.label));
   const unavailable = leg.reason || (Date.parse(leg.kickoff) <= now ? 'native_game_started' :
-    Date.parse(leg.valid_until) <= now ? 'stale_book' : null);
+    Date.parse(leg.valid_until) <= now ? 'native_terms_changed' : null);
   if (unavailable) section.append(element('p', reason(unavailable)));
   if (leg.venue) {
     const access = leg.access;
@@ -72,7 +72,7 @@ function legResult(pin, leg, now) {
       ['Saved price', savedPrice == null ? 'Unavailable' : `${Number((savedPrice * 100).toFixed(6))}¢ per $1 payout`],
       ['Event / market / outcome', [leg.event_id, leg.market_id, leg.outcome_id].join(' / ')],
       ['Scheduled start', time(leg.kickoff)],
-      ['Source time', time(leg.source_at)], ['Received', time(leg.received_at)], ['Expires', time(leg.valid_until)],
+      ['Source time', time(leg.source_at)], ['Received', time(leg.received_at)],
       ['Settlement', terms.available ? [terms.rule_id, readable(terms.overtime), readable(terms.equality)].filter(Boolean).join(' · ') : 'Unverified'],
       ['Cancellation and void treatment', terms.void ? readable(terms.void) : 'Unverified'],
       ['Venue access', [access?.gap && reason(access.gap), access?.collection && reason(access.collection), 'Account access unverified'].filter(Boolean).join(' · ')],

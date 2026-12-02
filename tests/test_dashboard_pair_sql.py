@@ -20,7 +20,7 @@ from tests.test_liquidity_execution import admitted
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardPairSQL(LatestBoardFixture):
-    async def test_pinned_pair_funding_fees_expiry_and_settlement(self):
+    async def test_pinned_pair_funding_fees_continuity_and_settlement(self):
         at = datetime.now(timezone.utc)
         event = native_event(
             "novig",
@@ -152,17 +152,15 @@ class DashboardPairSQL(LatestBoardFixture):
                     [leg["identity"] for leg in result["legs"]], [first, second]
                 )
 
-                dried = dashboard_pair.read(
+                quiet = dashboard_pair.read(
                     db,
                     [first, second],
-                    at=at + timedelta(seconds=10),
+                    at=at + timedelta(minutes=5),
                     payout_target=F(10),
                 )
-                self.assertEqual(dried["status"], "unavailable")
-                self.assertFalse(dried["simultaneously_usable"])
-                self.assertNotIn("minimum_modeled_payout_usd", dried)
-                self.assertEqual(dried["legs"][1]["reason"], "stale_book")
-                self.assertEqual(dried["legs"][0]["fill"]["status"], "supported")
+                self.assertEqual(quiet["status"], "modeled")
+                self.assertEqual(quiet["minimum_modeled_profit_usd"], "-0.32594")
+                self.assertEqual(quiet["legs"][1]["valid_until"], event["scheduled_start"])
 
                 conflict = dashboard_pair.read(
                     db, [first, mismatched], at=at, payout_target=F(10)
@@ -201,6 +199,21 @@ class DashboardPairSQL(LatestBoardFixture):
                 self.assertEqual(
                     forged["legs"][1]["reason"], "exact_native_evidence_missing"
                 )
+                db.execute(
+                    "UPDATE native_trading_offer SET book = book || %s::jsonb WHERE id=%s",
+                    ('{"reason":"native_book_gap"}', second["offer_id"]),
+                )
+                gap = dashboard_pair.read(
+                    db, [first, second], at=at + timedelta(minutes=5), payout_target=F(10)
+                )
+                self.assertEqual(gap["legs"][1]["reason"], "native_book_gap")
+                self.assertEqual(gap["legs"][1]["saved_price"], "0.71")
+                self.assertFalse(gap["simultaneously_usable"])
+                self.assertNotIn("minimum_modeled_payout_usd", gap)
+                began = dashboard_pair.read(
+                    db, [first, second], at=at + timedelta(hours=1, seconds=1), payout_target=F(10)
+                )
+                self.assertEqual([leg["reason"] for leg in began["legs"]], ["native_game_started"] * 2)
 
     async def test_two_exact_quote_keys_are_required_by_passive_endpoint(self):
         reads = CatalogReads(self.connect)

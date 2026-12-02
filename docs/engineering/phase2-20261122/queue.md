@@ -1,5 +1,20 @@
 # Phase 2 completion and deferred backlog
 
+## Active assignment: keep exact Dashboard market state until source evidence changes it
+
+The running web, collector, and archive all report `8753fec44a0da66d30d26c14d61d5cb6ecece8a9`, matching the local and upstream `main` baseline and the [successful guarded deployment](https://github.com/dock108dev/predict/actions/runs/46805681164). Preserve its committed exact-offer and venue-card reconciliation.
+
+- **SportsGameOdds ingestion and refresh** owns exact availability, same-line confirmation, observation ordering, and reference eligibility. The provider change time and accepted check time remain separate. A failed, incomplete, or differently scoped refresh preserves previously accepted members absent explicit authority.
+- **Native books and continuity** owns transport admission, ordered book changes, authoritative empty and closed states, and continuity loss and recovery. A known stream interruption keeps the last odds and evidence readable and requires execution recheck until qualified recovery.
+- **Dashboard read and browser** owns full and focused reads, same-snapshot cards and offers, Ranked EV, Upcoming, New +EV, and Follow. A quote stays visible across routine refreshes. Same-price confirmation updates its evidence clock while preserving ordering and arrivals.
+- **Lead integration and release** owns the cross-slice tests, protected cutoff and frozen export comparison, exact-revision preflight and guarded deployment, and installed provider-to-database-to-browser traces.
+
+The shared contract uses the existing current rows, source evidence, and publication path. Dashboard eligibility follows authoritative changes and pregame lifecycle. Refresh clocks measure lag and schedule collection. Experiment capture and replay keep their cutoff-specific policies. Stop, Pause, quota, reservation, and hold records remain operational constraints.
+
+The owner acceptance calls for deterministic, disposable PostgreSQL, and signed-in desktop and 390 px browser checks. The repository's selected exact-revision checks govern deployment. Installed observation needs a scheduled SGO line across two polls and a native book through a quiet interval and a subsequent material change, with focused-read and receipt-to-visible timings. Stop sampling each path once its exact evidence is joined. If normal traffic or access prevents a witness, retain the missing observation, the reason, and its fixture coverage.
+
+The installed baseline's UMBC Novig Follow showed +160, +1.50% EV and $533.63 at the posted odds, then changed to “Book expired” on its original local deadline. An independent signed-in 390 px read confirmed the separate priority-read contention response, “Live offer reads are busy.” The release comparison records focused timing and busy replies separately. Source status reported the existing SGO original-response count cap and missing ProphetX production affiliate access. The Dashboard change uses normalized accepted evidence for any installed trace where those external records are unavailable.
+
 ## Predict cleanup audit and live follow-through
 
 The November 28 read-only host check found `906845aa4eae31323a20a1cfae0c124abb7739e9`
@@ -37,8 +52,8 @@ official tournament IDs, and has no protected decision capture path yet.
 Carry Novig, Kalshi, Polymarket US and ProphetX through the same product flow.
 Use official venue prices and depth, a shared game key and exact market/side
 identity. Keep SGO sportsbook references, matching, schedule/results and audit.
-Show per-venue discovery, book freshness, reference and fee status on the
-Dashboard and verify committed refresh and expiry without a page reload.
+Show per-venue discovery, book evidence, reference and fee status on the
+Dashboard and verify committed updates and availability transitions without a page reload.
 Independently prove each venue's original T−10 capture, the matching SGO T−9
 commit and the saved replay of that receipt. Preserve the existing campaign and
 frozen evidence, and defer the next Win $25 test. Treat missing external access

@@ -40,6 +40,42 @@ def retire_superseded_mains(db, events):
     return len(retired)
 
 
+def dashboard_main_replacements(db, incoming):
+    """Retire an exact main only when an accepted, newer main replaces it."""
+    if not incoming:
+        return 0
+    # A previously retired line can return as an explicitly available
+    # alternate with the same provider price clock, or as a newer main.
+    restored = db.execute(
+        """UPDATE public.sgo_line_presence p SET superseded_at=NULL,superseding_source_order=NULL
+        FROM jsonb_to_recordset(%s) i(id text,at numeric,revision text)
+        JOIN public.sgo_quote_revision q ON q.id=i.id AND q.revision=i.revision AND q.is_current
+        WHERE p.quote_id=q.id AND p.superseded_at<i.at
+          AND i.at=COALESCE(q.checked_order,q.received_order)
+          AND q.facts->'available'='true'::jsonb
+          AND (q.facts->'alternate'='true'::jsonb OR q.source_order>p.superseding_source_order)""",
+        (Jsonb(incoming),),
+    ).rowcount
+    retired = db.execute(
+        """WITH mains AS MATERIALIZED (
+          SELECT q.id,q.source_order,q.received_order,
+            first_value(q.source_order) OVER w AS latest_source,
+            first_value(q.received_order) OVER w AS latest_receipt
+          FROM public.sgo_quote_revision q
+          WHERE q.is_current AND q.event_id=ANY(%s) AND q.facts->'alternate'='false'::jsonb
+            AND q.facts->'available'='true'::jsonb AND q.source_order IS NOT NULL
+          WINDOW w AS (PARTITION BY q.event_id,q.bookmaker_id,q.facts->>'odd_id'
+              ORDER BY q.source_order DESC,q.received_order DESC,q.id)
+        ) UPDATE public.sgo_line_presence p
+          SET superseded_at=m.latest_receipt,superseding_source_order=m.latest_source
+        FROM mains m WHERE p.quote_id=m.id AND m.source_order<m.latest_source
+          AND m.received_order<=m.latest_receipt
+          AND (p.superseded_at IS NULL OR m.latest_source>p.superseding_source_order)""",
+        (sorted({r['event'] for r in incoming}),),
+    ).rowcount
+    return restored + retired
+
+
 def observe(db, rows, *, include_alternates=False, events=(), received_at=None):
     if not rows and not (include_alternates and events and received_at):
         return 0
@@ -50,6 +86,7 @@ def observe(db, rows, *, include_alternates=False, events=(), received_at=None):
             book=r["bookmaker_id"],
             odd=r["facts"]["odd_id"],
             at=r["received_order"],
+            revision=r["revision"],
         )
         for r in rows
     ]
@@ -115,5 +152,5 @@ def observe(db, rows, *, include_alternates=False, events=(), received_at=None):
     if changed:
         for event in sorted({r["event"] for r in incoming} | set(events)):
             db.execute("SELECT pregame_enqueue('sportsgameodds',%s)", (event,))
-    return changed + retire_superseded_mains(
-        db, {r['event'] for r in incoming} | set(events))
+    return (changed + retire_superseded_mains(db, {r['event'] for r in incoming} | set(events))
+            + dashboard_main_replacements(db, incoming))
