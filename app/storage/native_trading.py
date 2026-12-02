@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction as F
+from time import monotonic
 
 from psycopg.types.json import Jsonb
 
@@ -34,6 +35,10 @@ HORIZON = timedelta(hours=24)
 DASHBOARD_MIN_DEPTH_USD = "25"
 DASHBOARD_ODDS_MIN = -300
 DASHBOARD_ODDS_MAX = 300
+# The focused packet is a complete set. Above its work or wire limits, the
+# caller must reconcile with the full board instead of adopting a partial set.
+DASHBOARD_LIVE_MAX_HEADS = 512
+DASHBOARD_LIVE_MAX_BYTES = 512 * 1024
 REFERENCE_AGE = timedelta(seconds=CURRENT_DESK_MAX_AGE_SECONDS)
 MAX_SNAPSHOT_BYTES = 512 * 1024
 SNAPSHOT_BUDGET = 384 * 1024 * 1024
@@ -934,15 +939,15 @@ def _retained_dashboard_depth(
             EXTRACT(EPOCH FROM COALESCE(rank.times->>'confirmed_at',rank.times->>'source_at',rank.times->>'received_at')::timestamptz) quote_clock
         FROM recent o LEFT JOIN public.native_trading_snapshot successor ON successor.id=o.successor_id
         CROSS JOIN LATERAL jsonb_to_record(o.payload)
-            snap("row" jsonb, game_link jsonb, fee_mode jsonb, reference jsonb)
+            snap("row" jsonb, game_link jsonb, fee_mode jsonb, reference jsonb, book_evidence jsonb, book jsonb)
         CROSS JOIN LATERAL jsonb_to_record(snap."row")
             rank(bet_id text,kickoff text,market_id text,venue text,game text,times jsonb,
                  posted jsonb,display jsonb,liquidity jsonb)
         """
         + _source_event("snap.game_link")
         + """ CROSS JOIN LATERAL (
-            SELECT COALESCE(o.payload#>>'{book_evidence,current_until}',
-                            o.payload#>>'{book,valid_until}')::timestamptz book_until,
+            SELECT COALESCE(snap.book_evidence->>'current_until',
+                            snap.book->>'valid_until')::timestamptz book_until,
                 (rank.liquidity->>'reference_valid_until')::timestamptz reference_valid_until,
                 rank.kickoff::timestamptz native_start,
                 COALESCE((snap.game_link->>'sgo_start')::timestamptz,rank.kickoff::timestamptz) occurrence_start
@@ -1089,6 +1094,58 @@ def _scheduled_games_without_offers(db, *, at, until, sport, search):
     return [dict(game, kickoff=game["kickoff"].isoformat()) for game in games]
 
 
+
+class DashboardLiveCapacity(ValueError):
+    pass
+
+
+def _dashboard_displayed(db, at, ids):
+    if not ids:
+        return {}
+    snapshots = db.execute(
+        f"""SELECT s.id,s.payload->'row' view,
+            CASE WHEN NOT o.active OR COALESCE(o.book_valid_until<=%s,true) THEN o.book->>'reason' END book_reason,
+            CASE WHEN NOT o.active OR COALESCE(o.book_valid_until<=%s,true) THEN {BOOK_OBSERVED} END book_observed
+            FROM public.native_trading_snapshot s
+            LEFT JOIN public.native_trading_offer o ON o.snapshot_id=s.id
+            WHERE s.id=ANY(%s)""",
+        (at, at, list(ids)),
+    ).fetchall()
+    return {row["id"]: row for row in snapshots}
+
+
+def _dashboard_live_packet(tracked, positive, displayed, last_calculations):
+    exact = []
+    for row in tracked.values():
+        saved = displayed[row["snapshot_id"]]
+        offer = _dashboard_row(
+            deepcopy(saved["view"]),
+            {**row, **saved, "upcoming_unranked": "eligibility_reason" in row},
+        )
+        bet_key = _dashboard_bet_key(row)
+        offer["ranked_bet_id"] = hashed(bet_key)
+        if row.get("dashboard_depth"):
+            offer["ranked_until"] = row["ranked_until"].isoformat()
+        else:
+            offer["eligibility_reason"] = row["eligibility_reason"]
+            if previous := last_calculations.get((row["id"], bet_key)):
+                offer["last_calculation"] = previous
+        exact.append(offer)
+    keys = ("id", "market_id", "pull_id", "revision", "venue", "game", "league", "kickoff",
+            "family", "selection_label", "line", "side", "native_source", "posted", "times")
+    arrivals = []
+    for row in positive:
+        offer = displayed[row["snapshot_id"]]["view"]
+        ev = row["net_ev"]
+        arrivals.append(dict(
+            {key: offer[key] for key in keys},
+            ranked_bet_id=hashed(_dashboard_bet_key(row)),
+            ranked_until=row["ranked_until"].isoformat(),
+            display=dict(offer["display"], net_ev=decimal_display(ev * 100) + "%"),
+            calculation=dict(status="positive", net_ev_percent=wire(ev * 100)),
+        ))
+    return dict(tracked_offers=exact, positive_offers=arrivals)
+
 def dashboard(
     db,
     *,
@@ -1107,18 +1164,24 @@ def dashboard(
     odds_max=DASHBOARD_ODDS_MAX,
     live_projection=False,
     pins=(),
+    focused=False,
+    timings=None,
     **_,
 ):
     """Passive reads over the same 24-hour native inventory; no provider I/O."""
     from app.comparison.fee_mode import read as read_fee_mode
 
+    timings = {} if timings is None else timings
     upcoming = view == "upcoming"
+    qualified = upcoming or view in (None, "", "ranked")
+    if focused and not (live_projection and qualified):
+        raise ValueError("Focused Dashboard requires a ranked projection.")
     parameters = dict(
         at=at,
         until=min(until, at + HORIZON),
         show_all=view == "all",
-        show_upcoming=upcoming,
-        qualified=upcoming or view in (None, "", "ranked"),
+        show_upcoming=upcoming and not focused,
+        qualified=qualified,
         fresh_only=view == "fresh",
         sport=sport or None,
         family=family or None,
@@ -1142,7 +1205,31 @@ def dashboard(
             search_filter = search_filter.replace("%s", f"%({name})s", 1)
             parameters[name] = value
 
+    start = monotonic()
     mode = read_fee_mode(db)
+    scope_filter = """(%(sport)s::text IS NULL OR o.league=%(sport)s)
+          AND (%(family)s::text IS NULL OR o.family=%(family)s)
+          AND (%(venue)s::text IS NULL OR o.venue=%(venue)s)""" + search_filter
+    horizon_filter = "o.starts_at>%(at)s AND o.starts_at<=%(until)s"
+    if focused:
+        # A scope notification only invalidates the previous read. It can
+        # represent many offers, including sportsbook or schedule changes;
+        # reevaluate all still-live heads in scope and every exact pin.
+        read_limit = DASHBOARD_LIVE_MAX_HEADS + len(pins)
+        parameters["read_limit"] = read_limit + 1
+        membership = (
+            f"WHERE (({horizon_filter}) AND o.active AND o.book_valid_until>%(at)s"
+            f" AND o.reference_valid_until>%(at)s AND ({scope_filter}))"
+            " OR o.id=ANY(%(pins)s) LIMIT %(read_limit)s"
+        )
+        in_scope = f", ({scope_filter}) IS TRUE in_scope"
+    else:
+        membership = (
+            f"WHERE (({horizon_filter}) OR o.id=ANY(%(pins)s))"
+            " AND (NOT %(fresh_only)s OR (o.active AND o.book_valid_until>%(at)s))"
+            f" AND ({scope_filter})"
+        )
+        in_scope = ""
     rows = db.execute(
         """SELECT o.id,o.snapshot_id,o.reference_valid_until,o.book_valid_until,o.active,
         o.line_role,rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
@@ -1164,6 +1251,7 @@ def dashboard(
         + _game_closed("o.game_link", "%(at)s")
         + """ game_closed,
         o.starts_at<=%(at)s OR o.starts_at>%(until)s outside_window
+        """ + in_scope + """
         FROM public.native_trading_offer o JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
         """
         + _source_event("o.game_link")
@@ -1176,16 +1264,13 @@ def dashboard(
             rank(bet_id text,kickoff text,calculation jsonb,display jsonb,game text,times jsonb,
                  posted jsonb,liquidity jsonb) ON true
         """
-        + """
-        WHERE (o.starts_at>%(at)s AND o.starts_at<=%(until)s OR o.id=ANY(%(pins)s))
-          AND (NOT %(fresh_only)s OR (o.active AND o.book_valid_until>%(at)s))
-          AND (%(sport)s::text IS NULL OR o.league=%(sport)s)
-          AND (%(family)s::text IS NULL OR o.family=%(family)s)
-          AND (%(venue)s::text IS NULL OR o.venue=%(venue)s)"""
-        + search_filter,
+        + membership,
         parameters,
     ).fetchall()
-    grouped = {}
+    timings["eligibility"] = (monotonic() - start) * 1000
+    if focused and len(rows) > read_limit:
+        raise DashboardLiveCapacity
+    start = monotonic()
     current = []
     tracked = {}
     pinned_ids = set(pins)
@@ -1221,8 +1306,10 @@ def dashboard(
     )
     inputs_unavailable = any(row["net_ev"] is None for row in current)
     valuation_coverage = None
-    inventory = current if upcoming else []
-    if parameters["qualified"]:
+    inventory = current if upcoming and not focused else []
+    timings["classification"] = (monotonic() - start) * 1000
+    start = monotonic()
+    if qualified:
         stake = F(min_depth_usd)
         shortest, longest = dashboard_price(odds_min), dashboard_price(odds_max)
         current, valuation_coverage = _rank_dashboard_depth(
@@ -1249,6 +1336,25 @@ def dashboard(
             for row in current
             if row["posted_odds"] is not None and row["net_ev"] is None
         ]
+    timings["current_valuation"] = (monotonic() - start) * 1000
+    if focused:
+        start = monotonic()
+        # Only current positives can enter New +EV; pins may include
+        # off-filter, negative or ineligible offers for in-place updates.
+        positive = sorted(
+            (row for row in current if row["in_scope"] and row["net_ev"] > 0),
+            key=lambda row: (-row["net_ev"], row["kickoff"], row["id"]),
+        )
+        ids = {row["snapshot_id"] for row in (*tracked.values(), *positive)}
+        displayed = _dashboard_displayed(db, at, ids)
+        packet = _dashboard_live_packet(tracked, positive, displayed, {})
+        timings["presentation"] = (monotonic() - start) * 1000
+        return dict(packet,
+                    filters=dict(min_depth_usd=wire(stake), odds_min=odds_min, odds_max=odds_max),
+                    fee_mode=mode)
+
+    grouped = {}
+    start = monotonic()
     if parameters["show_all"]:
         current.sort(
             key=lambda row: (
@@ -1271,6 +1377,8 @@ def dashboard(
         key = _dashboard_bet_key(row) if parameters["qualified"] else row["bet_id"]
         grouped.setdefault(key, []).append(row)
     live_total = len(grouped)
+    timings["grouping"] = (monotonic() - start) * 1000
+    start = monotonic()
     retained = []
     if parameters["qualified"] and not upcoming:
         retained = _retained_dashboard_depth(
@@ -1285,6 +1393,8 @@ def dashboard(
         retained.sort(key=lambda row: (-row["net_ev"], row["kickoff"], row["id"]))
         for row in retained:
             grouped.setdefault(_dashboard_bet_key(row), []).append(row)
+    timings["retained_ranking"] = (monotonic() - start) * 1000
+    start = monotonic()
     if upcoming:
         ranked_ids = {row["id"] for row in current}
         inventory.sort(key=lambda row: (
@@ -1312,8 +1422,10 @@ def dashboard(
             )
         )
     page = groups[offset : offset + limit]
+    timings["pagination"] = (monotonic() - start) * 1000
+    start = monotonic()
     last_calculations = {}
-    if live_projection and parameters["qualified"]:
+    if live_projection and qualified:
         if upcoming:
             # Only look up estimates for displayed or pinned exact offers.
             # The existing snapshot retention and eligibility guards still apply.
@@ -1334,21 +1446,12 @@ def dashboard(
                 basis_usd=wire(stake), fee_enabled=row["fee_mode"]["enabled"],
                 posted_odds=row["posted_odds"],
             )
-    positive = [row for row in current if row["net_ev"] > 0] if live_projection and parameters["qualified"] else []
+    timings["retained_visible"] = (monotonic() - start) * 1000
+    start = monotonic()
+    positive = [row for row in current if row["net_ev"] > 0] if live_projection and qualified else []
     ids = {row["snapshot_id"] for group in page for row in group}
     ids.update(row["snapshot_id"] for row in (*tracked.values(), *positive))
-    displayed = {}
-    if ids:
-        snapshots = db.execute(
-            f"""SELECT s.id,s.payload->'row' view,
-                CASE WHEN NOT o.active OR COALESCE(o.book_valid_until<=%s,true) THEN o.book->>'reason' END book_reason,
-                CASE WHEN NOT o.active OR COALESCE(o.book_valid_until<=%s,true) THEN {BOOK_OBSERVED} END book_observed
-                FROM public.native_trading_snapshot s
-                LEFT JOIN public.native_trading_offer o ON o.snapshot_id=s.id
-                WHERE s.id=ANY(%s)""",
-            (at, at, list(ids)),
-        ).fetchall()
-        displayed = {row["id"]: row for row in snapshots}
+    displayed = _dashboard_displayed(db, at, ids)
     values = []
     for group in page:
         quotes = []
@@ -1388,43 +1491,18 @@ def dashboard(
             expired_positive=expired,
         ),
     )
+    if live_projection and qualified:
+        packet.update(_dashboard_live_packet(tracked, positive, displayed, last_calculations))
+        packet["fee_mode"] = mode
+    timings["presentation"] = (monotonic() - start) * 1000
     if upcoming:
+        start = monotonic()
         packet["schedule_only"] = (
             [] if venue or family else _scheduled_games_without_offers(
                 db, at=at, until=parameters["until"], sport=sport, search=search,
             )
         )
-    if live_projection and parameters["qualified"]:
-        def exact(row):
-            saved = displayed[row["snapshot_id"]]
-            offer = _dashboard_row(
-                deepcopy(saved["view"]),
-                {**row, **saved, "upcoming_unranked": "eligibility_reason" in row},
-            )
-            offer["ranked_bet_id"] = hashed(_dashboard_bet_key(row))
-            if row.get("dashboard_depth"):
-                offer["ranked_until"] = row["ranked_until"].isoformat()
-            else:
-                offer["eligibility_reason"] = row["eligibility_reason"]
-                if previous := last_calculations.get((row["id"], _dashboard_bet_key(row))):
-                    offer["last_calculation"] = previous
-            return offer
-
-        packet["tracked_offers"] = [exact(row) for row in tracked.values()]
-        keys = ("id", "market_id", "pull_id", "revision", "venue", "game", "league", "kickoff",
-                "family", "selection_label", "line", "side", "native_source", "posted", "times")
-        arrivals = []
-        for row in positive:
-            offer = displayed[row["snapshot_id"]]["view"]
-            ev = row["net_ev"]
-            arrivals.append(dict(
-                {key: offer[key] for key in keys},
-                ranked_bet_id=hashed(_dashboard_bet_key(row)),
-                ranked_until=row["ranked_until"].isoformat(),
-                display=dict(offer["display"], net_ev=decimal_display(ev * 100) + "%"),
-                calculation=dict(status="positive", net_ev_percent=wire(ev * 100)),
-            ))
-        packet["positive_offers"] = arrivals
+        timings["schedule_only"] = (monotonic() - start) * 1000
     return packet
 
 

@@ -3,7 +3,7 @@
 import asyncio
 from datetime import datetime, timezone
 import json
-from threading import Event
+from threading import Event, Lock
 
 import psycopg
 from aiohttp import web
@@ -30,6 +30,8 @@ class DashboardUpdates:
         self.clients = {}
         self.listener = None
         self.ready = False
+        self.pending = {}
+        self.pending_lock = Lock()
 
     def receive(self, loop):
         # A dedicated autocommit session listens once for all open tabs.
@@ -37,9 +39,36 @@ class DashboardUpdates:
             db.execute(f"LISTEN {DASHBOARD_UPDATES_CHANNEL}")
             loop.call_soon_threadsafe(self.connected)
             while not self.stopping.is_set():
-                notices = [entry.payload for entry in db.notifies(timeout=0.5, stop_after=24)]
-                if notices:
-                    loop.call_soon_threadsafe(self.publish, notices)
+                for entry in db.notifies(timeout=0.5, stop_after=1):
+                    self.enqueue(loop, entry.payload)
+
+    def enqueue(self, loop, payload):
+        try:
+            notice = json.loads(payload)
+        except ValueError:
+            return
+        if (not isinstance(notice, dict) or set(notice) != {"sport", "family", "venue", "revision"}
+                or notice["sport"] not in SPORTS
+                or not ((notice["family"] is None and notice["venue"] is None)
+                        or (notice["family"] in MARKET_FAMILIES.values() and notice["venue"] in VENUES))
+                or not isinstance(notice["revision"], str) or len(notice["revision"]) != 64):
+            return
+        # Record listener observation after commit. Wake on the first notice
+        # and retain at most one invalidation per scope while the loop is busy.
+        notice["commit_observed_at"] = datetime.now(timezone.utc).isoformat()
+        scope = notice["sport"], notice["family"], notice["venue"]
+        with self.pending_lock:
+            wake = not self.pending
+            self.pending.pop(scope, None)
+            self.pending[scope] = notice
+        if wake:
+            loop.call_soon_threadsafe(self.flush)
+
+    def flush(self):
+        with self.pending_lock:
+            notices = tuple(self.pending.values())
+            self.pending.clear()
+        self.publish(notices)
 
     @staticmethod
     def offer(queue, event):
@@ -58,23 +87,10 @@ class DashboardUpdates:
         if self.stopping.is_set():
             return
         pending = {}
-        # NOTIFY reaches the listener after commit. Timestamp the observation
-        # separately from the calculation, request and source clocks.
-        observed = datetime.now(timezone.utc).isoformat()
-        for payload in notices:
-            try:
-                notice = json.loads(payload)
-            except ValueError:
-                continue
-            if (not isinstance(notice, dict) or set(notice) != {"sport", "family", "venue", "revision"}
-                    or notice["sport"] not in SPORTS
-                    or not ((notice["family"] is None and notice["venue"] is None)
-                            or (notice["family"] in MARKET_FAMILIES.values() and notice["venue"] in VENUES))
-                    or not isinstance(notice["revision"], str) or len(notice["revision"]) != 64):
-                continue
+        for notice in notices:
             for queue, (_, filters) in self.clients.items():
                 if all(notice[key] is None or notice[key] == value for key, value in filters.items()):
-                    pending[queue] = b"data: " + json.dumps(dict(notice, commit_observed_at=observed)).encode() + b"\n\n"
+                    pending[queue] = b"data: " + json.dumps(notice).encode() + b"\n\n"
         for queue, event in pending.items():
             self.offer(queue, event)
 

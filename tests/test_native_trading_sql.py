@@ -194,7 +194,8 @@ class NativeTradingSQL(PregameFixture):
         query = dict(offer_id=quote["id"], **{key: quote[key] for key in ("market_id", "pull_id", "revision")})
         self.assertEqual(query["revision"], revision)
         app = web.Application(middlewares=[dashboard_guard(MagicMock(database_mode=True), logger=MagicMock())])
-        with patch("app.dashboard.research_api.CatalogReads", return_value=CatalogReads(self.connect)):
+        with patch("app.dashboard.research_api.CatalogReads", return_value=CatalogReads(self.connect)), \
+                patch("app.dashboard.research_api.CATALOG_READ_CAPACITY", 1):
             mount(app)
         async with TestClient(TestServer(app)) as client:
             origin = str(client.make_url("/")).rstrip("/")
@@ -234,6 +235,44 @@ class NativeTradingSQL(PregameFixture):
             self.assertEqual(export.headers["X-Predict-Quote-Follow"], anchor)
             exact = await client.get("/api/research/market", params=dict(query, liquidity="1"))
             self.assertEqual((await exact.json())["follow_anchor"], anchor)
+
+            # Hold the sole ordinary lane after admission. Both priority reads
+            # must complete with the full response still waiting.
+            from app.owned_work import joined_thread
+
+            ordinary_entered = asyncio.Event()
+            ordinary_release = asyncio.Event()
+
+            async def hold_full(logger, operation, fn, *args):
+                if fn.__name__ == "work" and not ordinary_entered.is_set():
+                    ordinary_entered.set()
+                    await ordinary_release.wait()
+                return await joined_thread(logger, operation, fn, *args)
+
+            with patch("app.owned_work.joined_thread", side_effect=hold_full):
+                full = asyncio.create_task(client.get(
+                    "/api/research/dashboard", params=dict(view="ranked", live="1"),
+                ))
+                try:
+                    await asyncio.wait_for(ordinary_entered.wait(), 2)
+                    focus, followed = await asyncio.gather(
+                        client.get("/api/research/dashboard-live", params={"pins": query["offer_id"]}),
+                        check("25", follow_anchor=anchor, follow=True),
+                    )
+                    self.assertFalse(full.done())
+                    self.assertEqual(focus.status, 200, await focus.text())
+                    self.assertIn("current_valuation", focus.headers["Server-Timing"])
+                    self.assertEqual((await focus.json())["provider_requests"], 0)
+                    self.assertEqual(followed["result"]["preview_offer"]["revision"], revision)
+                    with patch.object(native_trading, "DASHBOARD_LIVE_MAX_BYTES", 1):
+                        overflow = await client.get("/api/research/dashboard-live")
+                        self.assertEqual(overflow.status, 503)
+                        self.assertEqual(overflow.headers["Retry-After"], "1")
+                finally:
+                    ordinary_release.set()
+                    ordinary_response = await full
+                self.assertEqual(ordinary_response.status, 200, await ordinary_response.text())
+                self.assertTrue((await ordinary_response.json())["focused_updates"])
 
             received = datetime.now(timezone.utc)
             latest = dict(book, sequence=2, received_at=received.isoformat(), source_at=received.isoformat(),
@@ -314,6 +353,101 @@ class NativeTradingSQL(PregameFixture):
             recovered = dict(known_fee, sequence=8, received_at=received.isoformat(), source_at=received.isoformat())
             new_revision = publish(recovered, received)
             self.assertEqual((await check("100", follow_anchor=anchor))["result"]["preview_offer"]["revision"], new_revision)
+
+    async def test_focused_dashboard_matches_exact_live_state_and_reports_withdrawals(self):
+        at = stamp(AT)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            source, book = native_book(db, at)
+            book["valid_until"] = (at + timedelta(seconds=5)).isoformat()
+            self.assertEqual(native_trading.publish(db, {"one": book}, at=at)["published"], 1)
+            offer = db.execute("SELECT id FROM public.native_trading_offer").fetchone()["id"]
+
+            def projection(when, *, focused=False, **selection):
+                return native_trading.dashboard(
+                    db, at=when, until=when + native_trading.HORIZON, focused=focused,
+                    live_projection=True, pins=[offer], **selection,
+                )
+
+            for enabled in (True, False):
+                fee_mode.set_enabled(db, enabled)
+                for selection in (
+                    dict(view="upcoming", min_depth_usd="20", search=source["title"]),
+                    dict(view="ranked", min_depth_usd="50", odds_max=200),
+                ):
+                    full = projection(at, **selection)
+                    with patch.object(native_trading, "_retained_dashboard_depth",
+                                      side_effect=AssertionError("focused read cannot scan retained history")):
+                        focus = projection(at, focused=True, **selection)
+                    self.assertEqual(focus["filters"], full["filters"])
+                    self.assertEqual(focus["fee_mode"], full["fee_mode"])
+                    self.assertEqual(focus["tracked_offers"], full["tracked_offers"])
+                    self.assertEqual(focus["positive_offers"], full["positive_offers"])
+                # A real fee change invalidates captured fee evidence until the
+                # ordered writer republishes the offer under the selected mode.
+                if enabled:
+                    self.assertTrue(focus["fee_mode"]["enabled"])
+                else:
+                    self.assertFalse(focus["fee_mode"]["enabled"])
+
+            fee_mode.set_enabled(db, True)
+            refreshed_at = at + timedelta(milliseconds=100)
+            book = dict(book, received_at=refreshed_at.isoformat(), sequence=11)
+            self.assertEqual(native_trading.publish(db, {"one": book}, at=refreshed_at)["published"], 1)
+            positive = projection(refreshed_at, focused=True)
+            (live,) = positive["positive_offers"]
+            self.assertEqual(stamp(live["ranked_until"]), at + timedelta(seconds=5))
+            other_sport = projection(refreshed_at, focused=True, sport="NFL")
+            self.assertEqual(other_sport["positive_offers"], [])
+            self.assertEqual(other_sport["tracked_offers"], positive["tracked_offers"])
+            saved = db.execute(
+                "SELECT payload->'reference' reference FROM native_trading_snapshot WHERE id=%s",
+                (live["revision"],),
+            ).fetchone()["reference"]
+            source_id = (saved.get("required_input_prices") or saved["prices"])[0]["input_id"]
+            self.assertEqual(db.execute(
+                """UPDATE sgo_quote_revision SET facts=jsonb_set(facts,'{available}','false')
+                   WHERE id=%s AND is_current""",
+                (source_id,),
+            ).rowcount, 1)
+            missing_ref = projection(refreshed_at, focused=True)
+            self.assertEqual(missing_ref["positive_offers"], [])
+            (still_exact,) = missing_ref["tracked_offers"]
+            self.assertEqual(still_exact["revision"], live["revision"])
+            self.assertEqual(still_exact["eligibility_reason"], "reference_withdrawn")
+            db.execute(
+                """UPDATE sgo_quote_revision SET facts=jsonb_set(facts,'{available}','true')
+                   WHERE id=%s AND is_current""",
+                (source_id,),
+            )
+
+            expired = projection(at + timedelta(seconds=5), focused=True)
+            self.assertEqual(expired["positive_offers"], [])
+            (stale,) = expired["tracked_offers"]
+            self.assertEqual(stale["eligibility_reason"], "stale_book")
+            self.assertIsNone(stale["calculation"]["net_ev_percent"])
+
+            when = at + timedelta(seconds=6)
+            restored = dict(book, received_at=when.isoformat(), source_at=when.isoformat(), sequence=12,
+                            valid_until=(when + timedelta(seconds=5)).isoformat(),
+                            levels=[dict(price=".70", quantity="200000")])
+            self.assertEqual(native_trading.publish(db, {"one": restored}, at=when)["published"], 1)
+            negative = projection(when, focused=True)
+            self.assertEqual(negative["positive_offers"], [])
+            (current,) = negative["tracked_offers"]
+            self.assertEqual(current["id"], live["id"])
+            self.assertNotEqual(current["revision"], live["revision"])
+            self.assertEqual(current["calculation"]["status"], "negative")
+
+            when += timedelta(seconds=1)
+            withdrawn = dict(restored, received_at=when.isoformat(), source_at=when.isoformat(),
+                             sequence=13, reason="native_market_withdrawn", levels=[])
+            self.assertEqual(native_trading.publish(db, {"one": withdrawn}, at=when)["published"], 1)
+            stopped = projection(when, focused=True)
+            self.assertEqual(stopped["positive_offers"], [])
+            (current,) = stopped["tracked_offers"]
+            self.assertEqual(current["eligibility_reason"], "native_market_withdrawn")
+            self.assertIsNone(current["calculation"]["net_ev_percent"])
 
     async def test_dashboard_defaults_require_depth_at_exact_odds_and_rank_numeric_ev(
         self,

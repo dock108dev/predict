@@ -65,6 +65,7 @@ const defaultPageSize = '50';
 const initialUpdatesDelay = 2000;
 const maxUpdatesDelay = 15000;
 const updateBatchDelay = 200;
+const focusedBatchDelay = 50;
 const lastSeenWindow = 5 * 60_000;
 const field = name => filters.elements.namedItem(name);
 const pageSize = () => Number(field('rows').value);
@@ -88,6 +89,12 @@ let arrivals = new Map();
 let arrivalsPacket;
 let followed;
 let read;
+let focusedRead;
+let focusedReadAt;
+let focusedAgain = false;
+let focusedRetry;
+let fullReconciliation;
+let connectionEpoch = 0;
 let refreshTimer;
 let displayTimer;
 let venueExpiryTimer;
@@ -134,6 +141,13 @@ const dashboardClock = Object.assign(new EventTarget(), {
     return true;
   },
 });
+
+function compareReadTimes(left, right) {
+  if (!right) return 1;
+  // Date.parse discards the last three digits of PostgreSQL's microseconds.
+  const micros = value => Number((/\.(\d+)/.exec(value)?.[1] || '').padEnd(6, '0').slice(3, 6));
+  return Date.parse(left) - Date.parse(right) || micros(left) - micros(right);
+}
 
 function validatedThresholds(values) {
   const amount = Number(values.min_depth_usd);
@@ -482,7 +496,10 @@ function bookCue(row) {
     const state = eligibilityLabel(row.eligibility_reason);
     const cue = node('span', state, 'dashboard-book-cue');
     const size = number(row.liquidity?.available_purchase_usd);
-    if (row.book_status === 'fresh' && size !== null) cue.append(node('small', `${cash.format(size)} available`));
+    if (row.book_status === 'fresh' && size !== null &&
+        ['below_minimum_size', 'odds_outside_range'].includes(row.eligibility_reason)) {
+      cue.append(node('small', `${cash.format(size)} available`));
+    }
     if (row.eligible_until_reason) cue.title = `Validity limited by ${readable(row.eligible_until_reason)}`;
     return cue;
   }
@@ -1072,7 +1089,7 @@ function quoteRank(row) {
   return evRank(row);
 }
 
-function resolvePinned(prior, matching, now) {
+function resolvePinned(prior, matching, now, checked = snapshot.tracked_offers && snapshotPins.has(prior.id)) {
   let quote = matching && (matching.eligibility_reason ? matching : visibleQuote(matching, now));
   if (quote?.eligibility_reason && quote.book_status === 'fresh') {
     if (Date.parse(quote.eligible_until) <= now) {
@@ -1082,7 +1099,7 @@ function resolvePinned(prior, matching, now) {
       quote = {...quote, display: {...quote.display, fair_odds: null}};
     }
   }
-  if (!quote && rankedDeadline(prior) <= now && (!snapshot.tracked_offers || !snapshotPins.has(prior.id))) {
+  if (!quote && rankedDeadline(prior) <= now && !checked) {
     quote = visibleQuote(prior, now);
   }
   if (!quote || quote.eligibility_reason) {
@@ -1178,7 +1195,10 @@ function renderArrivals(packet, now) {
     const row = fresh.get(key);
     if (!row && key !== activeArrival) continue;
     const button = existing.get(key) || evidenceButton(row, '');
-    if (row) activationOffers.set(button, row);
+    if (row) {
+      activationOffers.set(button, row);
+      button.dataset.exactQuote = exactKey(row);
+    }
     button.dataset.arrival = key;
     const label = row ? `${bet(row)} · ${bookName(row.venue)} · ${ev(row)}` : 'Last seen';
     if (button.textContent !== label) button.textContent = label;
@@ -1205,6 +1225,7 @@ function renderFollow() {
   if (!state) return;
   clearTimeout(state.timer);
   if (!state.result) {
+    delete followCurrent.dataset.currentExact;
     followCurrent.textContent = state.error || 'Checking current offer…';
     return;
   }
@@ -1223,12 +1244,17 @@ function renderFollow() {
     reason = 'below_minimum_size';
   } else if (!(refUntil > now)) reason = depth.reference_reason || 'reference_stale';
   else if (number(depth.modeled_net_ev) === null) reason = depth.reason || 'valuation_unavailable';
+  if (reason) delete followCurrent.dataset.currentExact;
+  else {
+    const exact = exactKey(quote);
+    if (followCurrent.dataset.currentExact !== exact) followCurrent.dataset.currentExact = exact;
+  }
   const value = reason ? eligibilityLabel(reason) : `${percent(number(depth.modeled_net_ev) * 100)} EV`;
   const confirmed = quote?.times?.confirmed_at || quote?.times?.source_at || quote?.times?.received_at;
   const clock = quote?.times?.confirmed_at ? 'confirmed' : quote?.times?.source_at ? 'source' : 'received';
   const limit = quote?.eligible_until_reason || depth.valid_until_reason;
   const text = hasPrice ? [`Current ${venuePrice(quote)}`, value,
-    capacity === null ? 'Size unavailable' : `${cash.format(capacity)} at posted odds or better`,
+    !reason && `${cash.format(capacity)} at posted odds or better`,
     confirmed && `${clock} ${evidenceClock(confirmed)}`, limit && `limited by ${readable(limit)}`].filter(Boolean).join(' · ')
     : [`Current offer · ${value}`, limit && `limited by ${readable(limit)}`].filter(Boolean).join(' · ');
   if (followCurrent.textContent !== text) followCurrent.textContent = text;
@@ -1239,18 +1265,20 @@ function renderFollow() {
 async function refreshFollow() {
   const state = followed;
   if (!state || closed || document.hidden) return;
-  if (state.reading) { state.pending = true; return; }
-  state.reading = true;
+  if (state.attempt) { state.pending = true; return; }
+  const attempt = new AbortController();
+  state.attempt = attempt;
   state.pending = false;
-  const signal = AbortSignal.any([state.controller.signal, AbortSignal.timeout(12000)]);
+  const signal = AbortSignal.any([state.controller.signal, attempt.signal, AbortSignal.timeout(12000)]);
   let started = performance.now();
   const read = (query, anchor) => fetch('/api/research/dashboard-liquidity', {
     method: 'POST', headers: {'Content-Type': 'application/json'}, cache: 'no-store', signal,
-    body: JSON.stringify({...query, amount: state.thresholds.min_depth_usd, ...(anchor && {follow_anchor: anchor})}),
+    body: JSON.stringify({...query, amount: state.thresholds.min_depth_usd, follow: true, ...(anchor && {follow_anchor: anchor})}),
   });
   try {
     let response = await read(state.query, state.anchor);
     let packet = await response.json();
+    if (followed !== state || attempt.signal.aborted || document.hidden) return;
     if (state.anchor && !response.ok && packet.reason === 'dashboard_follow_anchor_expired') {
       const latest = state.verified;
       state.query = latest ? quoteQuery(latest) : state.originalQuery;
@@ -1259,24 +1287,33 @@ async function refreshFollow() {
       response = await read(state.query);
       packet = await response.json();
     }
-    if (followed !== state || state.controller.signal.aborted) return;
+    if (followed !== state || attempt.signal.aborted || document.hidden) return;
     if (!response.ok) throw Error('Stored offer unavailable');
-    if (Date.parse(packet.read_at) < state.readAt) return;
-    state.readAt = Date.parse(packet.read_at);
+    if (!Number.isFinite(Date.parse(packet.read_at)) || compareReadTimes(packet.read_at, state.readAt) < 0) return;
+    state.readAt = packet.read_at;
     state.result = packet.result;
     state.verified = packet.result.preview_offer || state.verified;
     state.anchor = packet.follow_anchor || state.anchor;
     dashboardClock.observe(packet.read_at, started, packet.pre_read_ms);
     renderFollow();
   } catch {
-    if (followed !== state || state.controller.signal.aborted) return;
+    if (followed !== state || attempt.signal.aborted || document.hidden) return;
     state.result = undefined;
     state.error = 'Could not verify the current offer';
     renderFollow();
   } finally {
-    state.reading = false;
-    if (followed === state && state.pending) refreshFollow();
+    if (state.attempt === attempt) {
+      state.attempt = undefined;
+      if (followed === state && state.pending) refreshFollow();
+    }
   }
+}
+
+function cancelFollowRead() {
+  if (!followed) return;
+  followed.attempt?.abort();
+  followed.attempt = undefined;
+  followed.pending = false;
 }
 
 function quoteQuery(row) {
@@ -1289,6 +1326,7 @@ function stopFollowing() {
   clearTimeout(followed.timer);
   if (followed.exportUrl) URL.revokeObjectURL(followed.exportUrl);
   followExport.removeAttribute('href');
+  delete followCurrent.dataset.currentExact;
   followed = undefined;
   followPanel.hidden = true;
   inspectorFollow.textContent = 'Follow exact offer';
@@ -1299,7 +1337,7 @@ async function followOffer(row) {
   stopFollowing();
   const originalQuery = quoteQuery(row);
   const state = {identity: venueOfferKey(row), query: originalQuery, originalQuery,
-    thresholds: {...requestedThresholds}, controller: new AbortController(), readAt: -Infinity};
+    thresholds: {...requestedThresholds}, controller: new AbortController()};
   followed = state;
   if (selectedQuote && venueOfferKey(selectedQuote.row) === state.identity) inspectorFollow.textContent = 'Following';
   const observed = row.times?.confirmed_at || row.times?.source_at || row.times?.received_at;
@@ -1518,7 +1556,7 @@ function scheduleDisplay() {
   displayTimer = setTimeout(() => {
     if (deadline <= dashboardClock.now()) {
       render(snapshot);
-      requestRefresh();
+      if (!supportsFocusedUpdates()) requestRefresh();
     }
     scheduleDisplay();
   }, Math.ceil(deadline - now));
@@ -1530,12 +1568,119 @@ function requestRefresh() {
   else refresh();
 }
 
-function refreshCommitted() {
+function refreshCommitted(focused = false) {
   cancelUpdateBatch();
   if (closed || document.hidden) return;
   selectedQuote?.follow?.dispatchEvent(new Event('refresh'));
   refreshFollow();
-  requestRefresh();
+  if (focused && supportsFocusedUpdates()) refreshFocused();
+  else requestRefresh();
+}
+
+function supportsFocusedUpdates() {
+  return Boolean(snapshot?.focused_updates && rankedView());
+}
+
+function dashboardParams() {
+  const params = {limit: pageSize(), offset};
+  for (const name of filterNames) if (field(name).value) params[name] = field(name).value;
+  if (upcomingView()) params.view = 'upcoming';
+  if (gameSearch) params.search = gameSearch;
+  if (ageSort) params.sort = ageSort;
+  if (rankedView()) for (const name of thresholdNames) {
+    if (requestedThresholds[name] !== liveDefaults[name]) params[name] = requestedThresholds[name];
+  }
+  return params;
+}
+
+function focusedPins(reconciliation) {
+  const visible = new Set([...rows.children].filter(visibleDashboardRow).map(element => element.dataset.bet));
+  const activeRow = document.activeElement?.closest('tr[data-bet]')?.dataset.bet;
+  if (activeRow) visible.add(activeRow);
+  const ordered = [
+    ...displayedRows.filter(row => visible.has(betKey(row))),
+    ...(reconciliation?.rows || []),
+    ...displayedRows.filter(row => !visible.has(betKey(row))),
+  ];
+  const pins = new Set();
+  for (const row of ordered) for (const offer of [row, ...(row.other_quotes || [])]) {
+    if (/^[0-9a-f]{64}$/.test(offer.id)) pins.add(offer.id);
+    if (pins.size === 100) return pins;
+  }
+  return pins;
+}
+
+function adoptFocused(packet, pins, started, reconciliation) {
+  const matching = new Map(packet.tracked_offers.map(row => [venueOfferKey(row), row]));
+  const prior = new Map(displayedRows.flatMap(row => [row, ...row.other_quotes])
+    .map(row => [venueOfferKey(row), row]));
+  const now = dashboardClock.now();
+  const resolve = row => {
+    if (!pins.has(row.id) && !reconciliation) return row;
+    const key = venueOfferKey(row);
+    return {...resolvePinned(prior.get(key) || row, matching.get(key), now, true), upcoming: row.upcoming};
+  };
+  const base = reconciliation || snapshot;
+  const tracked = reconciliation ? [] : (snapshot.tracked_offers || []).filter(row => !pins.has(row.id));
+  snapshot = {...base,
+    rows: base.rows.map(({other_quotes = [], ...row}) => ({...resolve(row), other_quotes: other_quotes.map(resolve)})),
+    tracked_offers: [...tracked, ...packet.tracked_offers],
+    positive_offers: packet.positive_offers,
+  };
+  snapshotPins = reconciliation ? pins : new Set([...snapshotPins, ...pins]);
+  focusedReadAt = packet.read_at;
+  if (!dashboardClock.observe(packet.read_at, started, packet.pre_read_ms)) render(snapshot);
+  scheduleDisplay();
+}
+
+async function refreshFocused(retry = false) {
+  if (focusedRetry !== undefined) return;
+  if (focusedRead) { focusedAgain = true; return; }
+  const controller = new AbortController();
+  focusedRead = controller;
+  const key = snapshotKey;
+  const reconciliation = fullReconciliation;
+  const pins = focusedPins(reconciliation);
+  const {limit, offset, sort, ...scope} = dashboardParams();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+  try {
+    const started = performance.now();
+    const packet = await get('/api/research/dashboard-live', {...scope, ...(pins.size && {pins: [...pins].join(',')})}, signal);
+    if (focusedRead !== controller || closed || document.hidden || snapshotKey !== key) return;
+    if (!Number.isFinite(Date.parse(packet.read_at)) || !Array.isArray(packet.tracked_offers) || !Array.isArray(packet.positive_offers)) {
+      throw Error('Stored live offers unavailable');
+    }
+    if (compareReadTimes(packet.read_at, snapshot.read_at) < 0 || compareReadTimes(packet.read_at, focusedReadAt) < 0) return;
+    const reconcile = reconciliation && reconciliation === fullReconciliation ? reconciliation : undefined;
+    if (reconcile) fullReconciliation = undefined;
+    adoptFocused(packet, pins, started, reconcile);
+  } catch (error) {
+    if (focusedRead !== controller || closed || document.hidden) return;
+    if (error.status === 503 && !retry) {
+      // One catch-up is enough for every notice observed during admission pressure.
+      focusedAgain = false;
+      focusedRetry = setTimeout(() => {
+        focusedRetry = undefined;
+        if (supportsFocusedUpdates()) refreshFocused(true);
+      }, 1000);
+    } else requestRefresh();
+  } finally {
+    if (focusedRead === controller) {
+      focusedRead = undefined;
+      if (focusedAgain && focusedRetry === undefined && supportsFocusedUpdates() && !closed && !document.hidden) {
+        focusedAgain = false;
+        refreshFocused();
+      }
+    }
+  }
+}
+
+function stopFocusedRead() {
+  clearTimeout(focusedRetry);
+  focusedRetry = undefined;
+  focusedRead?.abort();
+  focusedRead = undefined;
+  focusedAgain = false;
 }
 
 function cancelUpdateBatch() {
@@ -1550,6 +1695,8 @@ function stopUpdates() {
   updates?.close();
   updates = undefined;
   refreshAfterRead = false;
+  stopFocusedRead();
+  cancelFollowRead();
 }
 
 function watchUpdates() {
@@ -1567,13 +1714,19 @@ function connectUpdates() {
     if (updates !== stream) return;
     updatesDelay = initialUpdatesDelay;
     // Start a fixed window so sustained notices cannot postpone the next read.
-    if (updateBatchTimer === undefined) updateBatchTimer = setTimeout(refreshCommitted, updateBatchDelay);
+    if (updateBatchTimer === undefined) {
+      updateBatchTimer = setTimeout(() => refreshCommitted(true), supportsFocusedUpdates() ? focusedBatchDelay : updateBatchDelay);
+    }
   };
   stream.onerror = () => {
     if (updates !== stream) return;
     // HTTP errors can close EventSource permanently. Own one retry path also for network errors.
     stream.close();
     updates = undefined;
+    connectionEpoch++;
+    cancelUpdateBatch();
+    stopFocusedRead();
+    cancelFollowRead();
     if (closed || document.hidden) return;
     updatesRetryTimer = setTimeout(connectUpdates, updatesDelay);
     updatesDelay = Math.min(updatesDelay * 2, maxUpdatesDelay);
@@ -1582,7 +1735,7 @@ function connectUpdates() {
 
 async function get(path, params, signal) {
   const response = await fetch(path + '?' + new URLSearchParams(params), {cache: 'no-store', signal});
-  if (!response.ok) throw Error('Stored prices unavailable');
+  if (!response.ok) throw Object.assign(Error('Stored prices unavailable'), {status: response.status});
   return response.json();
 }
 
@@ -1637,18 +1790,12 @@ async function refresh(resetOrder = false, manual = false) {
   const controller = new AbortController();
   read = controller;
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
+  const epoch = connectionEpoch;
   const keepControls = rankedView() && snapshot;
   reload.disabled = retry.disabled = !keepControls || manual;
   if (!keepControls) previous.disabled = next.disabled = true;
   const broad = savedView();
-  const params = {limit: pageSize(), offset};
-  for (const name of filterNames) if (field(name).value) params[name] = field(name).value;
-  if (upcomingView()) params.view = 'upcoming';
-  if (gameSearch) params.search = gameSearch;
-  if (ageSort) params.sort = ageSort;
-  if (rankedView()) for (const name of thresholdNames) {
-    if (requestedThresholds[name] !== liveDefaults[name]) params[name] = requestedThresholds[name];
-  }
+  const params = dashboardParams();
   const pins = new Set();
   if (!resetOrder && rankedView()) {
     const controls = [...rows.querySelectorAll('details[open] [data-focus-key]')];
@@ -1659,6 +1806,8 @@ async function refresh(resetOrder = false, manual = false) {
     }
   }
   const matchingSnapshot = snapshot && snapshotKey === JSON.stringify(params);
+  const currentRequest = () => read === controller && !closed &&
+    !(matchingSnapshot && snapshot.focused_updates && epoch !== connectionEpoch);
   if (!snapshot && (!boardReadFailed || resetOrder)) {
     status.textContent = broad ? 'Reading latest saved snapshot…' : upcomingView() ? 'Reading upcoming markets…' : 'Reading ranked live offers…';
   }
@@ -1666,8 +1815,15 @@ async function refresh(resetOrder = false, manual = false) {
     let requestStarted = performance.now();
     const live = rankedView() ? {live: '1', ...(pins.size && {pins: [...pins].join(',')})} : {};
     let packet = await get('/api/research/dashboard', {...params, ...live}, signal);
-    if (read !== controller || closed) return;
-    if (matchingSnapshot && Date.parse(packet.read_at) < Date.parse(snapshot.read_at)) return;
+    if (!currentRequest()) return;
+    if (matchingSnapshot && compareReadTimes(packet.read_at, snapshot.read_at) < 0) return;
+    if (matchingSnapshot && compareReadTimes(packet.read_at, focusedReadAt) < 0) {
+      // Keep structural reconciliation moving during steady traffic. Its rows
+      // need a new exact read before adopting an older full frame.
+      fullReconciliation = packet;
+      if (!document.hidden) refreshFocused();
+      return;
+    }
     if (offset && offset >= packet.total && !(rankedView() && matchingSnapshot)) {
       offset = 0;
       params.offset = offset;
@@ -1677,7 +1833,7 @@ async function refresh(resetOrder = false, manual = false) {
       pins.clear();
       packet = await get('/api/research/dashboard', {...params, ...(rankedView() && {live: '1'})}, signal);
     }
-    if (read !== controller || closed) return;
+    if (!currentRequest()) return;
     if (resetOrder) {
       displayedRows = [];
     }
@@ -1686,10 +1842,12 @@ async function refresh(resetOrder = false, manual = false) {
     snapshot = packet;
     snapshotPins = pins;
     snapshotKey = JSON.stringify(params);
+    focusedReadAt = undefined;
+    fullReconciliation = undefined;
     if (!dashboardClock.observe(packet.read_at, requestStarted, packet.pre_read_ms)) render(packet);
     scheduleDisplay();
   } catch (error) {
-    if (read !== controller || closed) return;
+    if (!currentRequest()) return;
     boardReadFailed = true;
     refreshAfterRead = false;
     const preserve = (broad || rankedView()) && matchingSnapshot && snapshotKey === JSON.stringify(params);
@@ -1741,6 +1899,9 @@ function refreshSelection(resubscribe = true) {
   boardReadFailed = false;
   recovery.hidden = true;
   snapshot = snapshotKey = undefined;
+  focusedReadAt = undefined;
+  fullReconciliation = undefined;
+  stopFocusedRead();
   snapshotPins.clear();
   visibleQuotes.clear();
   recent.hidden = rankedView() || !recentQuotes.size;
@@ -1828,6 +1989,7 @@ dashboardClock.addEventListener('change', () => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    connectionEpoch++;
     stopUpdates();
     clearTimeout(refreshTimer);
     clearTimeout(displayTimer);
@@ -1837,11 +1999,13 @@ document.addEventListener('visibilitychange', () => {
   else if (!closed) {
     if (snapshot) render(snapshot);
     scheduleDisplay();
+    renderFollow();
     watchUpdates();
     refreshCommitted();
   }
 });
 window.addEventListener('pagehide', event => {
+  connectionEpoch++;
   stopUpdates();
   if (event.persisted) return;
   closed = true;
@@ -1861,6 +2025,7 @@ window.addEventListener('pageshow', event => {
     returnQuotePosition = takeQuotePosition();
     if (snapshot) render(snapshot);
     scheduleDisplay();
+    renderFollow();
     watchUpdates();
     refreshCommitted();
   }

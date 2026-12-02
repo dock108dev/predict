@@ -4,6 +4,7 @@ import asyncio
 from collections import Counter, defaultdict
 from datetime import timedelta
 from itertools import islice
+from time import monotonic
 
 from app.comparison.native_observation import PMUS_STREAM, STREAM_GAP, adopt, stream_witness
 from app.comparison.source_clock import native_dashboard_refresh_lead
@@ -90,7 +91,7 @@ class NativeTrading:
         with self.connector() as db:
             return read_all(db)
 
-    def write(self, observations):
+    def write(self, observations, *, timing=None):
         from psycopg.errors import LockNotAvailable
 
         from app.research.records import LOCK as STORAGE_ADMISSION_LOCK
@@ -102,6 +103,7 @@ class NativeTrading:
             # Take the session locks before the snapshot so waiters see the
             # preceding native commit and the latest runtime authority.
             # The dedicated connection releases both locks when it closes.
+            lock_started = monotonic()
             try:
                 db.execute("SELECT pg_advisory_lock(%s)", (PUBLICATION_LOCK,))
                 db.execute("SELECT pg_advisory_lock_shared(%s)", (AUTHORITY_LOCK,))
@@ -142,15 +144,26 @@ class NativeTrading:
                 if observations and not accepted:
                     return dict(state="deferred", reason="native_source_paused")
                 at = self.now()
+                write_started = monotonic()
                 prune = self.last_pruned is None or at - self.last_pruned >= timedelta(
                     minutes=1
                 )
                 result = publish(db, accepted, at=at, prune=prune)
+                if timing is not None:
+                    timing["commit_started_at"] = self.now().isoformat()
+            if timing is not None:
+                timing.update(
+                    writer_as_of=at.isoformat(),
+                    commit_observed_by=self.now().isoformat(),
+                    lock_and_guard_ms=round((write_started - lock_started) * 1000, 3),
+                    publication_and_commit_ms=round((monotonic() - write_started) * 1000, 3),
+                    published_rows=result.get("published", 0),
+                )
             if prune:
                 self.last_pruned = at
             return result
 
-    async def save(self, observations):
+    async def save(self, observations, *, timing=None):
         for book in observations.values():
             self._note_feed_responses(book["venue"], book.get("receipts") or ())
 
@@ -159,9 +172,12 @@ class NativeTrading:
         values = list(observations.items())
         for start in range(0, len(values) or 1, WRITE_BATCH):
             if not self.enabled() or self.protected():
+                if timing is not None:
+                    timing["disposition"] = "stopped_or_protected"
                 return False
             result = await owned_thread(
-                self.write, dict(values[start : start + WRITE_BATCH])
+                self.write, dict(values[start : start + WRITE_BATCH]),
+                **({"timing": timing} if timing is not None else {})
             )
             self.references.update(result.pop("references", {}))
             self.priced_expiries.update(result.pop("priced_expiries", {}))
@@ -170,6 +186,8 @@ class NativeTrading:
             if result.get("published", 0):
                 self.progress["last_publication"] = self.now().isoformat()
             if result.get("state") == "deferred":
+                if timing is not None:
+                    timing["disposition"] = result.get("reason")
                 self.progress.update(result)
                 return False
         self.progress.update(state="ready", reason=None)
@@ -591,16 +609,27 @@ class NativeTrading:
         batches = asyncio.Queue(maxsize=BOOKS_PER_TURN["novig"])
 
         async def publish_batches():
-            while (batch := await batches.get()) is not None:
-                await self.save(batch)
+            while (item := await batches.get()) is not None:
+                batch, timing, enqueued = item
+                if timing is None:
+                    await self.save(batch)
+                    continue
+                started = monotonic()
+                timing["ordered_queue_ms"] = round((started - enqueued) * 1000, 3)
+                accepted = await self.save(batch, timing=timing)
+                timing.update(accepted=accepted, writer_total_ms=round((monotonic() - started) * 1000, 3))
+                self.progress["novig_detail_publications"] = [
+                    *self.progress.get("novig_detail_publications", ())[-11:], timing
+                ]
 
         queued = False
-        # A turn contains at most one batch per planned event. The writer
-        # stays serial while Novig's paced reads use their remaining cutoff.
+        # Exact completed books and revocations enter the same ordered writer
+        # ahead of their event's catalog remainder. A turn can contribute at
+        # most one priority batch per planned market.
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(publish_batches())
-            async for batch in self._novig_batches(novig, plan, cutoff):
-                await batches.put(batch)
+            async for batch, timing in self._novig_batches(novig, plan, cutoff):
+                await batches.put((batch, timing, monotonic()))
                 queued = True
             await batches.put(None)
         return queued
@@ -608,8 +637,8 @@ class NativeTrading:
     async def _novig_batches(self, novig, plan, cutoff):
         def revoke(proof, reason, bindings):
             received = proof["received_at"]
-            for cid, binding in bindings.items():
-                results[cid] = dict(
+            return {
+                cid: dict(
                     binding,
                     reason=reason,
                     levels=[],
@@ -618,6 +647,8 @@ class NativeTrading:
                     valid_until=received,
                     receipts=[proof],
                 )
+                for cid, binding in bindings.items()
+            }
 
         grouped = defaultdict(set)
         for b in plan.values():
@@ -626,7 +657,6 @@ class NativeTrading:
         for eid, wanted in grouped.items():
             if self.protected() or not self.enabled("novig") or self.now() >= cutoff:
                 break
-            results = {}
             (event, proof, reason), inventory = await asyncio.gather(
                 novig.read_event_metadata(eid, cutoff, lifecycle=True),
                 novig.read_event(eid, cutoff, moneyline=True),
@@ -636,7 +666,7 @@ class NativeTrading:
                 or event
                 and event["status"] != "OPEN_PREGAME"
             ):
-                revoke(
+                withdrawn = revoke(
                     proof,
                     reason or "native_market_halted",
                     {
@@ -645,8 +675,8 @@ class NativeTrading:
                         if b["venue"] == "novig" and b["event_id"] == eid
                     },
                 )
-                if results:
-                    yield results
+                if withdrawn:
+                    yield withdrawn, None
                 continue
             if reason:
                 continue
@@ -656,7 +686,7 @@ class NativeTrading:
             for cid, binding in refreshed.items():
                 if cid in self.bindings or len(self.bindings) < MAX_BINDINGS:
                     self.bindings[cid] = binding
-            results.update(refreshed)
+            pending = dict(refreshed)
             for mid in sorted(wanted):
                 if (
                     self.protected()
@@ -674,7 +704,7 @@ class NativeTrading:
                     from app.comparison.native_observation import WITHDRAWALS
 
                     if unavailable in WITHDRAWALS:
-                        revoke(
+                        withdrawn = revoke(
                             witness,
                             unavailable,
                             {
@@ -685,19 +715,31 @@ class NativeTrading:
                                 and b["market_id"] == mid
                             },
                         )
+                        if withdrawn:
+                            yield withdrawn, None
                     continue
                 detail = await novig.read_book(mid, cutoff)
+                validation_started = monotonic()
                 if detail.receipt:
                     self._note_feed_responses("novig", (detail.receipt,))
+                ready = {}
                 for cid, base in sides.items():
                     book = book_depth(
                         base["_binding"], detail, self.now(), catalog=base
                     )
                     if not book.get("reason"):
-                        results[cid] = dict(book, _record=base["_record"],
+                        ready[cid] = dict(book, _record=base["_record"],
                             depth_valid_until=_expiry(detail.receipt, BOOK_FRESH_SECONDS).isoformat())
-            if results:
-                yield results
+                        pending.pop(cid)
+                if ready:
+                    yield ready, dict(
+                        event_id=eid, market_id=mid, offer_ids=sorted(ready),
+                        receipt_sha256=detail.receipt["sha256"],
+                        receipt_at=detail.receipt["received_at"],
+                        validation_ms=round((monotonic() - validation_started) * 1000, 3),
+                    )
+            if pending:
+                yield pending, None
 
     async def books(self, novig, native, venue, stream=None):
         while True:

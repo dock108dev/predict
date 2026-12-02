@@ -114,17 +114,35 @@ def test_sportsbook_invalidation_reaches_filtered_native_venues():
     from app.dashboard.dashboard_updates import DashboardUpdates
 
     listeners = DashboardUpdates(None)
-    kalshi, novig, other_sport = (asyncio.Queue() for _ in range(3))
+    scheduled = []
+    loop = SimpleNamespace(call_soon_threadsafe=scheduled.append)
+    kalshi, novig, other_sport = (asyncio.Queue(maxsize=1) for _ in range(3))
     listeners.clients = {
         kalshi: (None, dict(sport="NBA", family="spread", venue="kalshi")),
         novig: (None, dict(sport="NBA", family="moneyline", venue="novig")),
         other_sport: (None, dict(sport="NFL")),
     }
     notice = dict(sport="NBA", family=None, venue=None, revision="1" * 64)
-    listeners.publish([json.dumps(notice)])
+    for payload in (json.dumps(notice), "invalid JSON", json.dumps(dict(notice, revision="2" * 64))):
+        listeners.enqueue(loop, payload)
+    other = dict(notice, sport="NHL", family="spread", venue="kalshi")
+    listeners.enqueue(loop, json.dumps(other))
+    assert len(scheduled) == 1
+    scheduled.pop()()
     assert not other_sport.qsize()
     for queue in (kalshi, novig):
-        assert json.loads(queue.get_nowait().removeprefix(b"data: "))["revision"] == notice["revision"]
+        event = json.loads(queue.get_nowait().removeprefix(b"data: "))
+        assert event["revision"] == "2" * 64
+        assert event["commit_observed_at"]
+    # A later burst wakes immediately again, replacing only the matching
+    # subscriber's unread invalidation.
+    listeners.enqueue(loop, json.dumps(notice))
+    assert len(scheduled) == 1
+    scheduled.pop()()
+    listeners.enqueue(loop, json.dumps(dict(notice, family="spread", venue="kalshi", revision="3" * 64)))
+    scheduled.pop()()
+    assert json.loads(kalshi.get_nowait().removeprefix(b"data: "))["revision"] == "3" * 64
+    assert json.loads(novig.get_nowait().removeprefix(b"data: "))["revision"] == "1" * 64
 
 
 def test_native_alternate_without_any_sgo_trading_quote_has_its_own_price_and_size():
@@ -565,6 +583,124 @@ def test_novig_native_discovery_binds_both_roles_and_enumerates_unrepresented_li
     wrong["outcomes"][0]["subjectId"] = wrong["outcomes"][1]["subjectId"]
     with pytest.raises(ValueError, match="novig_subject_role_conflict"):
         novig_bindings(native, {raw["marketId"]: wrong}, proof, at=CUTOFF)
+
+
+@pytest.mark.parametrize("catalog_seconds,disposition", [
+    (4, "fallback"), (10, "fallback"), (10, "protected"), (10, "withdrawn"),
+])
+def test_novig_detail_publishes_before_later_reads_and_catalog_backlog(
+    monkeypatch, catalog_seconds, disposition
+):
+    from app.collection.native_trading import WRITE_BATCH, NativeTrading
+    from app.collection.novig_experiment_depth import MARKETS_PATH, PublicBookDepth, PublicEventDepth
+    from app.comparison.native_evidence import native_book
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        first_written = asyncio.Event()
+        now = [CUTOFF]
+        protected = [False]
+        writes, calls = [], []
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+        owner = SimpleNamespace(service=service, _near_checkpoint=lambda: protected[0])
+        worker = NativeTrading(owner, now=lambda: now[0])
+        catalog_proof = dict(novig_receipt(limit=catalog_seconds), status=200, sha256="1" * 64)
+        event_proof = dict(novig_receipt(limit=15), status=200, sha256="2" * 64)
+        fixtures = [binding(number, f"-{number}.5") for number in range(10, 26)]
+        first, second = fixtures[-2:]
+        markets = {
+            spec["market_id"]: dict(novig_market(spec, dict(price="0.75", qty=2000)), receipt=catalog_proof)
+            for spec in fixtures
+        }
+        event = dict(eventId=first["event_id"], league="NCAAB", status="OPEN_PREGAME",
+                     startsTs=markets[first["market_id"]]["startsTs"])
+        worker.bindings = novig_bindings(event, markets, event_proof, at=CUTOFF, dashboard=True)
+        plan = {cid: row for cid, row in worker.bindings.items()
+                if row["market_id"] in (first["market_id"], second["market_id"])}
+
+        async def read_event_metadata(eid, cutoff, *, lifecycle):
+            calls.append(("event", eid))
+            assert lifecycle and cutoff == CUTOFF + timedelta(seconds=6)
+            return event, event_proof, None
+
+        async def read_event(eid, cutoff, *, moneyline):
+            calls.append(("catalog", eid))
+            assert moneyline and cutoff == CUTOFF + timedelta(seconds=6)
+            available = dict(markets)
+            if disposition == "withdrawn":
+                del available[second["market_id"]]
+            return PublicEventDepth(available, (catalog_proof,))
+
+        async def read_market_metadata(eid, mid, cutoff):
+            assert disposition == "withdrawn" and eid == first["event_id"]
+            calls.append(("market", mid))
+            await first_written.wait()
+            now[0] = CUTOFF + timedelta(seconds=5, milliseconds=100)
+            withdrawal = dict(novig_receipt(now[0]), status=404, sha256="4" * 64,
+                              path=f"{MARKETS_PATH}/{mid}")
+            return None, withdrawal, "native_market_withdrawn"
+
+        async def read_book(mid, cutoff):
+            calls.append(("detail", mid))
+            assert cutoff == CUTOFF + timedelta(seconds=6)
+            if mid == second["market_id"]:
+                # The slower sibling uses the full turn but leaves its
+                # catalog fallback intact. The first book has expired then.
+                await first_written.wait()
+                now[0] = CUTOFF + timedelta(seconds=5, milliseconds=100)
+                return PublicBookDepth(None, None, "after_cutoff")
+            now[0] = CUTOFF + timedelta(milliseconds=500)
+            protected[0] = disposition == "protected"
+            depth_proof = dict(novig_receipt(now[0], limit=5), status=200, sha256="3" * 64,
+                               path=f"{MARKETS_PATH}/{mid}/book", sequence=5)
+            return PublicBookDepth(dict(marketId=mid, seq=5, orders={
+                first["opposite_outcome_id"]: [dict(price="0.75", qty=12000, orderId=uid(999))]
+            }), depth_proof)
+
+        def write(rows, *, timing=None):
+            writes.append((now[0], rows))
+            if timing is not None:
+                loop.call_soon_threadsafe(first_written.set)
+            return dict(state="ready", published=len(rows))
+
+        monkeypatch.setattr(worker, "write", write)
+        novig = SimpleNamespace(read_event_metadata=read_event_metadata, read_event=read_event,
+                                read_book=read_book, read_market_metadata=read_market_metadata)
+        assert await asyncio.wait_for(worker.read_novig(novig, plan, CUTOFF + timedelta(seconds=6)), 2)
+        timing = worker.progress["novig_detail_publications"][-1]
+        if disposition == "protected":
+            assert calls == [("event", first["event_id"]), ("catalog", first["event_id"]),
+                             ("detail", first["market_id"])]
+            assert writes == []
+            assert timing["accepted"] is False and timing["disposition"] == "stopped_or_protected"
+            return
+        assert calls == [("event", first["event_id"]), ("catalog", first["event_id"]),
+                         ("detail", first["market_id"]),
+                         ("market" if disposition == "withdrawn" else "detail", second["market_id"])]
+        assert len(writes) == (4 if disposition == "withdrawn" else 3)
+        assert all(len(rows) <= WRITE_BATCH for _, rows in writes)
+        at, priority = writes[0]
+        assert len(priority) == 2 and {row["market_id"] for row in priority.values()} == {first["market_id"]}
+        proof = native_book(next(iter(priority.values())), at=at, known_at=at)
+        expected = CUTOFF + timedelta(seconds=min(catalog_seconds, 5))
+        assert proof["eligible"] and proof["current_until"] == expected.isoformat()
+        assert proof["limiting_dependency"] == ("market_identity" if catalog_seconds == 4 else "book_age")
+        assert expected - at == timedelta(seconds=min(catalog_seconds, 5) - 0.5)
+        assert not native_book(next(iter(priority.values())), at=now[0], known_at=now[0])["eligible"]
+        remaining = {cid: book for _, rows in writes[1:] for cid, book in rows.items()}
+        assert len(remaining) == len(worker.bindings) - len(priority)
+        assert not priority.keys() & remaining.keys()
+        second_sides = [row for row in remaining.values() if row["market_id"] == second["market_id"]]
+        assert len(second_sides) == 2
+        if disposition == "withdrawn":
+            assert list(writes[1][1].values()) == second_sides
+            assert {row["reason"] for row in second_sides} == {"native_market_withdrawn"}
+        else:
+            assert {row["reason"] for row in second_sides} == {None}
+        assert all(len(row["receipts"]) == 1 for row in remaining.values())
+        assert timing["offer_ids"] == sorted(priority)
+
+    asyncio.run(exercise())
 
 
 def test_exact_reference_pair_is_independent_of_trading_quote_and_expires_on_its_source_clock():

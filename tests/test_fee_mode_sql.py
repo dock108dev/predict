@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from fractions import Fraction as F
+import json
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -85,3 +86,23 @@ class FeeModeSQL(PregameFixture):
             self.assertEqual(quotes, list(db.execute('SELECT * FROM current_offer_storage ORDER BY contract_id')))
             self.assertEqual(existing_rule, pricing.read(db)['kalshi'])
             self.assertEqual(fee_mode.set_enabled(db, False)['queued_events'], 0)
+
+    async def test_toggle_invalidates_dashboard_scopes_only_after_commit(self):
+        from app.collection.current_policy import SPORTS
+        from app.storage.native_trading import DASHBOARD_UPDATES_CHANNEL
+
+        with self.connect() as reader, self.connect() as writer:
+            reader.execute(f'LISTEN {DASHBOARD_UPDATES_CHANNEL}')
+            with writer.transaction():
+                updated = fee_mode.set_enabled(writer, True)
+                self.assertEqual(list(reader.notifies(timeout=0.02)), [])
+            notices = list(reader.notifies(timeout=1, stop_after=len(SPORTS)))
+            self.assertEqual([json.loads(notice.payload) for notice in notices], [
+                dict(sport=sport, family=None, venue=None, revision=updated['revision'])
+                for sport in sorted(SPORTS)
+            ])
+            fee_mode.set_enabled(writer, True)
+            with writer.transaction(force_rollback=True):
+                fee_mode.set_enabled(writer, False)
+            self.assertEqual(list(reader.notifies(timeout=0.02)), [])
+            self.assertTrue(fee_mode.read(reader)['enabled'])

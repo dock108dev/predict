@@ -142,6 +142,201 @@ class DashboardUpcoming(PregameFixture):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardFollowBooks(PregameFixture):
+    async def test_five_second_publication_paints_while_full_reads_are_busy(self):
+        import asyncio
+        import json
+        from copy import deepcopy
+        from threading import Event, Lock
+        from time import monotonic, time
+
+        from aiohttp.test_utils import TestServer
+        from playwright.async_api import async_playwright, expect
+
+        from app.comparison import fee_mode
+        from app.dashboard.research_api import CATALOG_READ_CAPACITY
+        from app.dashboard.workspace_app import create_app
+        from app.storage import native_trading
+        from tests.current_fixture import InjectedTestProvider
+        from tests.pregame_fixture import page as sgo_page
+        from tests.test_current_state import owner
+        from tests.test_native_trading_sql import native_book
+
+        at = datetime.now(timezone.utc)
+        schedule = json.loads(
+            json.dumps(sgo_page())
+            .replace("2026-11-17T19:59:00Z", (at - timedelta(minutes=1)).isoformat())
+            .replace("2026-11-17T21:00:00Z", (at + timedelta(hours=1)).isoformat())
+        )
+        with self.connect() as db:
+            with patch("tests.pregame_fixture.AT", at.isoformat()):
+                self.ingest(db, schedule)
+            fee_mode.set_enabled(db, False)
+            _, original = native_book(db, at)
+
+        def publish(price, ttl, sequence):
+            received = datetime.now(timezone.utc)
+            book = deepcopy(original)
+            book.update(
+                source_at=received.isoformat(), received_at=received.isoformat(),
+                valid_until=(received + timedelta(seconds=ttl)).isoformat(),
+                levels=[dict(price=price, quantity="200000")], sequence=sequence,
+            )
+            with self.connect() as db, db.transaction():
+                self.assertEqual(native_trading.publish(db, {"book": book}, at=received)["published"], 1)
+                row = db.execute(
+                    "SELECT payload->'row' AS row FROM native_trading_snapshot "
+                    "ORDER BY created_at DESC LIMIT 1"
+                ).fetchone()["row"]
+            return row, received.timestamp() * 1000, time() * 1000, monotonic()
+
+        initial, *_ = publish(".55", 30, 10)
+        hold, release = Event(), Event()
+        blocked = []
+        lock = Lock()
+        real_dashboard = native_trading.dashboard
+
+        def hold_full_reads(db, **kwargs):
+            packet = real_dashboard(db, **kwargs)
+            if hold.is_set() and not kwargs.get("focused"):
+                with lock:
+                    blocked.append(kwargs["at"])
+                if not release.wait(8):
+                    raise RuntimeError("Disposable contention fixture failed to release")
+            return packet
+
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        with patch("app.dashboard.research_api.connect", self.connect):
+            app = create_app(provider, owner())
+        with patch.object(native_trading, "dashboard", hold_full_reads):
+            async with TestServer(app) as server, async_playwright() as playwright:
+                browser = await playwright.chromium.launch()
+                fast = await browser.new_page(viewport={"width": 1360, "height": 900})
+                legacy = await browser.new_page(viewport={"width": 1360, "height": 900})
+                await legacy.route("**/api/research/dashboard?*", self._disable_focused_updates)
+                paint_observer = """(() => {
+                  window.dashboardPaints = [];
+                  window.dashboardNotices = [];
+                  window.EventSource = class extends EventSource {
+                    constructor(...args) {
+                      super(...args);
+                      this.addEventListener('message', event => {
+                        dashboardNotices.push({...JSON.parse(event.data), browser_at: performance.timeOrigin + performance.now()});
+                      });
+                    }
+                  };
+                  const seen = new Set();
+                  new MutationObserver(() => {
+                    for (const [surface, selector, attribute] of [
+                      ['arrival', '#dashboard-new-list button[data-exact-quote]', 'exactQuote'],
+                      ['follow', '#dashboard-followed-current[data-current-exact]', 'currentExact'],
+                    ]) for (const item of document.querySelectorAll(selector)) {
+                      const exact = item.dataset[attribute], key = JSON.stringify([surface, exact]);
+                      if (!exact || seen.has(key)) continue;
+                      seen.add(key);
+                      requestAnimationFrame(() => requestAnimationFrame(() => {
+                        if (item.isConnected && item.dataset[attribute] === exact) {
+                          dashboardPaints.push({surface, exact, at: performance.timeOrigin + performance.now()});
+                        } else seen.delete(key);
+                      }));
+                    }
+                  }).observe(document, {subtree: true, childList: true, attributes: true});
+                })()"""
+                await fast.add_init_script(paint_observer)
+                await legacy.add_init_script(paint_observer)
+                path = server.make_url("/?board_view=ranked&board_venue=novig")
+                live_path = "/api/research/dashboard-live"
+                full_path = "/api/research/dashboard"
+                pending = []
+                fast_packets = []
+
+                def saw_response(response):
+                    if response.ok and urlparse(response.url).path in (live_path, "/api/research/dashboard-liquidity"):
+                        fast_packets.append(response)
+
+                fast.on("response", saw_response)
+                try:
+                    await asyncio.gather(fast.goto(str(path)), legacy.goto(str(path)))
+                    row = fast.locator("#dashboard-rows tr").first
+                    initial_ev = row.locator('.dashboard-quoted-ev[data-sign="negative"]')
+                    await expect(initial_ev).to_be_visible()
+                    await expect(legacy.locator('#dashboard-rows .dashboard-quoted-ev[data-sign="negative"]')).to_be_visible()
+                    await row.get_by_role("button", name=re.compile(r"^Follow")).click()
+                    follow = fast.locator("#dashboard-followed-current")
+                    await expect(follow).to_contain_text("% EV")
+                    initial_exact = json.dumps([initial[key] for key in ("market_id", "pull_id", "id", "revision")], separators=(",", ":"))
+                    await expect(follow).to_have_attribute("data-current-exact", initial_exact)
+                    await fast.wait_for_function("() => dashboardNotices.filter(notice => notice.ready).length >= 2")
+                    await legacy.wait_for_function("() => dashboardNotices.some(notice => notice.ready)")
+                    await row.evaluate("element => window.initialDashboardRow = element")
+
+                    hold.set()
+                    await asyncio.gather(
+                        fast.get_by_role("button", name="Reload Dashboard").click(),
+                        legacy.get_by_role("button", name="Reload Dashboard").click(),
+                    )
+                    pending = [asyncio.create_task(fast.request.get(str(server.make_url(full_path + "?view=ranked"))))
+                               for _ in range(CATALOG_READ_CAPACITY - 2)]
+                    async with asyncio.timeout(5):
+                        while len(blocked) < CATALOG_READ_CAPACITY:
+                            await asyncio.sleep(.01)
+
+                    positive, received_ms, committed_ms, commit_monotonic = publish(".25", 5, 11)
+                    exact = json.dumps([positive[key] for key in ("market_id", "pull_id", "id", "revision")], separators=(",", ":"))
+                    deadline_ms = datetime.fromisoformat(positive["eligible_until"]).timestamp() * 1000
+                    assert deadline_ms - received_ms == pytest.approx(5000, abs=1)
+                    await fast.wait_for_function(
+                        "exact => dashboardPaints.filter(frame => frame.exact === exact).length === 2", arg=exact,
+                    )
+                    frames = await fast.evaluate("exact => dashboardPaints.filter(frame => frame.exact === exact)", exact)
+                    assert all(0 < frame["at"] - committed_ms < deadline_ms - committed_ms for frame in frames)
+                    arrival = fast.locator("#dashboard-new-list button")
+                    await expect(arrival).to_have_attribute("data-exact-quote", exact)
+                    await expect(follow).to_have_attribute("data-current-exact", exact)
+                    assert await row.evaluate("element => element === window.initialDashboardRow")
+                    assert not release.is_set()
+                    assert await legacy.locator("#dashboard-new-list button").count() == 0
+
+                    # The full-only comparison observes the same exact commit once
+                    # the deliberately occupied ordinary lane becomes available.
+                    await asyncio.sleep(max(0, 2 - (monotonic() - commit_monotonic)))
+                    hold.clear()
+                    release.set()
+                    board_only = legacy.locator("#dashboard-new-list button")
+                    await expect(board_only).to_have_attribute("data-exact-quote", exact)
+                    await legacy.wait_for_function("exact => dashboardPaints.some(frame => frame.exact === exact)", arg=exact)
+                    baseline = await legacy.evaluate("exact => dashboardPaints.find(frame => frame.exact === exact)", exact)
+                    fast_arrival = next(frame for frame in frames if frame["surface"] == "arrival")
+                    assert baseline["at"] - fast_arrival["at"] > 500
+                    assert await row.evaluate("element => element === window.initialDashboardRow")
+                    await expect(arrival).to_have_count(0, timeout=6000)
+                    await expect(follow).not_to_contain_text("% EV")
+                    await expect(row).to_contain_text("Last calculated EV")
+                    focused_data = [await response.json() for response in fast_packets]
+                    assert focused_data and all(packet["provider_requests"] == 0 for packet in focused_data)
+                    matching = next(packet for packet in focused_data if any(
+                        row["revision"] == positive["revision"] for row in packet.get("positive_offers", ())
+                    ))
+                    notice = await fast.evaluate("rev => dashboardNotices.find(notice => notice.revision === rev)", positive["revision"])
+                    print(json.dumps(dict(
+                        controlled_live_delivery=dict(revision=positive["revision"], received_ms=received_ms,
+                            committed_ms=committed_ms, deadline_ms=deadline_ms, notification=notice,
+                            focused_read_at=matching["read_at"], fast_frames=frames, full_only_frame=baseline,
+                            full_workers=len(blocked)),
+                    )))
+                finally:
+                    hold.clear()
+                    release.set()
+                    await asyncio.gather(*pending, return_exceptions=True)
+                    await browser.close()
+
+    @staticmethod
+    async def _disable_focused_updates(route):
+        response = await route.fetch()
+        packet = await response.json()
+        packet.pop("focused_updates", None)
+        await route.fulfill(response=response, json=packet)
+
     async def test_ranked_quote_follows_committed_depth_on_desktop(self):
         await self.verify_following(width=1360, view="ranked")
 
@@ -1121,8 +1316,9 @@ def test_live_dashboard_updates_values_without_reordering_visible_rows(width, ac
         off_page = quote("alpha", "novig", "-5.00%", ".55", "off-page")
         latest, deactivate = asyncio.Event(), asyncio.Event()
         export_queries = []
+        full_reads, focused_reads = [], []
 
-        async def board(request):
+        def values(request):
             pins = request.query.get("pins", "").split(",")
             if deactivate.is_set():
                 page_rows = [ranked[0], off_page]
@@ -1133,17 +1329,31 @@ def test_live_dashboard_updates_values_without_reordering_visible_rows(width, ac
             track = [off_page] if latest.is_set() and off_page["id"] in pins else []
             positives = [row for row in (*page_rows, *page_rows[0].get("other_quotes", []))
                          if row["calculation"]["status"] == "positive"]
-            return web.json_response(
-                dict(
-                    rows=page_rows,
-                    total=3 if latest.is_set() else 2,
-                    offset=0,
-                    read_at=datetime.now(timezone.utc).isoformat(),
-                    tracked_offers=track,
-                    positive_offers=positives,
-                    source_authority="official_venue_apis",
-                )
+            return dict(
+                rows=page_rows,
+                total=3 if latest.is_set() else 2,
+                offset=0,
+                read_at=datetime.now(timezone.utc).isoformat(),
+                tracked_offers=track,
+                positive_offers=positives,
+                focused_updates=True,
+                source_authority="official_venue_apis",
             )
+
+        async def board(request):
+            full_reads.append(dict(request.query))
+            return web.json_response(values(request))
+
+        async def focused(request):
+            focused_reads.append(dict(request.query))
+            packet = values(request)
+            pins = request.query["pins"].split(",")
+            # Like the committed read, all pin states apply independently of the
+            # current page and the positive set follows the active filter.
+            known = [*packet["tracked_offers"], *packet["rows"]]
+            by_id = {row["id"]: row for row in [updated_alpha["other_quotes"][0], *known] if row["id"] in pins}
+            return web.json_response(dict(read_at=packet["read_at"], positive_offers=packet["positive_offers"],
+                                          tracked_offers=list(by_id.values()), provider_requests=0))
 
         async def stream(request):
             response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
@@ -1170,6 +1380,7 @@ def test_live_dashboard_updates_values_without_reordering_visible_rows(width, ac
         app = web.Application()
         app.router.add_get("/", page_response)
         app.router.add_get("/api/research/dashboard", board)
+        app.router.add_get("/api/research/dashboard-live", focused)
         app.router.add_get("/api/research/dashboard-updates", stream)
         app.router.add_get("/api/research/market-export", exact_export)
         app.router.add_static("/view/current", ASSETS)
@@ -1270,6 +1481,11 @@ def test_live_dashboard_updates_values_without_reordering_visible_rows(width, ac
                 await expect(page.locator("html")).to_have_attribute("data-received-revision", "deactivate")
                 await page.clock.run_for(500)
                 await expect(arrival).to_have_count(0)
+                assert len(full_reads) == 1
+                assert len(focused_reads) == 3
+                assert set(focused_reads[0]["pins"].split(",")) == {
+                    row["id"] for row in [*original, *initial_alpha["other_quotes"]]
+                }
             finally:
                 close.set()
                 announce.set()

@@ -17,6 +17,7 @@ from app.comparison.reference_scope import PROVIDER, public_scope
 from app.storage import research_catalog as catalog
 from app.storage.store import connect, encoded
 from .dashboard_updates import DashboardUpdates
+from .desk_delivery import timing_header
 from .local_security import HEADERS, PublicRequestError
 from .raw_price_api import RawReads
 
@@ -133,33 +134,34 @@ class CatalogReads(RawReads):
     def market(self, query, frozen=False, follow_identity=None):
         from app.storage import market_board
 
-        with self.lock:
-            self.cleanup()
-            frame = self.frames.get(query.get('token'))
-            if frame:
-                with self.snapshot_read(query['token']):
-                    return market_board.detail(frame['db'], market_id=query['market_id'],
-                        pull_id=query['pull_id'], offer_id=query.get('offer_id'), revision=query.get('revision'))
-            # The read lease is not the acquisition identity. Reopen an exact,
-            # bounded read using immutable pull/offer/revision selection.
-            with self.connector() as db, db.transaction():
-                db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-                db.execute("SET LOCAL statement_timeout='10s'")
-                if query['pull_id'].startswith('native:'):
-                    from app.storage.native_trading import detail
+        if query.get('token'):
+            with self.lock:
+                self.cleanup()
+                frame = self.frames.get(query.get('token'))
+                if frame:
+                    with self.snapshot_read(query['token']):
+                        return market_board.detail(frame['db'], market_id=query['market_id'],
+                            pull_id=query['pull_id'], offer_id=query.get('offer_id'), revision=query.get('revision'))
+        # The read lease is not the acquisition identity. Reopen an exact,
+        # bounded read using immutable pull/offer/revision selection.
+        with self.connector() as db, db.transaction():
+            db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+            db.execute("SET LOCAL statement_timeout='10s'")
+            if query['pull_id'].startswith('native:'):
+                from app.storage.native_trading import detail
 
-                    at = db.execute('SELECT transaction_timestamp() at').fetchone()['at']
-                    value = detail(db, query, at=at, stake=query.get('amount', '100'), frozen=frozen,
-                                   follow_identity=follow_identity)
-                    return value if frozen else dict(value, read_at=at.isoformat())
-                value = market_board.detail(db, market_id=query['market_id'], pull_id=query['pull_id'],
-                    offer_id=query.get('offer_id'), revision=query.get('revision'))
-                if query.get('liquidity') == '1':
-                    at = db.execute('SELECT transaction_timestamp() at').fetchone()['at']
-                    value['liquidity'], value['liquidity_evidence'] = market_board.dashboard_liquidity(
-                        db, value, at=at, stake=query.get('amount', '100'))
-                    value['read_at'] = at.isoformat()
-                return value
+                at = db.execute('SELECT transaction_timestamp() at').fetchone()['at']
+                value = detail(db, query, at=at, stake=query.get('amount', '100'), frozen=frozen,
+                               follow_identity=follow_identity)
+                return value if frozen else dict(value, read_at=at.isoformat())
+            value = market_board.detail(db, market_id=query['market_id'], pull_id=query['pull_id'],
+                offer_id=query.get('offer_id'), revision=query.get('revision'))
+            if query.get('liquidity') == '1':
+                at = db.execute('SELECT transaction_timestamp() at').fetchone()['at']
+                value['liquidity'], value['liquidity_evidence'] = market_board.dashboard_liquidity(
+                    db, value, at=at, stake=query.get('amount', '100'))
+                value['read_at'] = at.isoformat()
+            return value
 
     def detail(self, query):
         with self.lock:
@@ -191,6 +193,9 @@ def mount(app, *, campaigns_only=False):
     reads = CatalogReads(connect)
     updates = DashboardUpdates(reads.connector)
     gate = asyncio.Semaphore(CATALOG_READ_CAPACITY)
+    # Busy ordinary reads, including the exact inspector, cannot delay
+    # either priority path. Preserve bounded work with no priority waiters.
+    priority_lanes = {name: asyncio.Semaphore(1) for name in ("focused", "follow")}
     # Keep one drawer on its verified instrument without extending snapshot retention.
     follow_key = token_bytes(32)
     offer_keys = frozenset(('market_id', 'pull_id', 'offer_id', 'revision'))
@@ -208,16 +213,23 @@ def mount(app, *, campaigns_only=False):
             value['follow_anchor'] = follow_anchor(query, identity)
 
     @asynccontextmanager
-    async def admission():
-        try:
-            await asyncio.wait_for(gate.acquire(), timeout=CATALOG_ADMISSION_WAIT_SECONDS)
-        except TimeoutError:
-            raise web.HTTPServiceUnavailable(reason='Stored data reads are busy. Retry shortly.',
-                headers={'Retry-After': '1'}) from None
+    async def admission(*, priority=None):
+        slot = priority_lanes[priority] if priority else gate
+        if priority:
+            if slot.locked():
+                raise web.HTTPServiceUnavailable(reason="Live offer reads are busy.",
+                    headers={"Retry-After": "1"})
+            await slot.acquire()
+        else:
+            try:
+                await asyncio.wait_for(slot.acquire(), timeout=CATALOG_ADMISSION_WAIT_SECONDS)
+            except TimeoutError:
+                raise web.HTTPServiceUnavailable(reason='Stored data reads are busy. Retry shortly.',
+                    headers={'Retry-After': '1'}) from None
         try:
             yield
         finally:
-            gate.release()
+            slot.release()
 
     async def joined(fn, *args):
         from app.owned_work import joined_thread
@@ -300,9 +312,11 @@ def mount(app, *, campaigns_only=False):
         from app.comparison.trade_preview import parse_amount
         from app.comparison.snapshot_fee_outcome import VENUES
         from app.storage.native_trading import (
+            DASHBOARD_LIVE_MAX_BYTES,
             DASHBOARD_MIN_DEPTH_USD,
             DASHBOARD_ODDS_MAX,
             DASHBOARD_ODDS_MIN,
+            DashboardLiveCapacity,
             HORIZON,
             coverage,
             dashboard as read_dashboard,
@@ -311,7 +325,8 @@ def mount(app, *, campaigns_only=False):
         )
 
         query = request.query
-        paging = {"offset", "limit"}
+        focused = request.path == "/api/research/dashboard-live"
+        paging = {"offset", "limit"} if not focused else set()
         filters = {
             "sport": SPORTS,
             "family": MARKET_FAMILIES.values(),
@@ -331,11 +346,13 @@ def mount(app, *, campaigns_only=False):
             for name, values in filters.items()
         ):
             raise PublicRequestError("Unknown Dashboard filter.")
+        if focused and query.get("view") not in (None, "", "upcoming", "ranked"):
+            raise PublicRequestError("Focused updates require a ranked Dashboard.")
         search = query.get("search", "").strip()
         if len(search) > 120:
             raise PublicRequestError("Dashboard game search is too long.")
         validate({key: query[key] for key in paging if key in query})
-        live = query.get("live") == "1"
+        live = focused or query.get("live") == "1"
         pins = query.get("pins", "").split(",") if query.get("pins") else []
         if (query.get("live") not in (None, "1") or (pins and not live)
                 or len(pins) > 100 or any(not re.fullmatch(r"[0-9a-f]{64}", pin) for pin in pins)):
@@ -356,53 +373,76 @@ def mount(app, *, campaigns_only=False):
                 "Enter valid American odds from shortest to longest."
             ) from None
 
+        timings = {}
+
         def work():
             selection = {
                 name: query.get(name) or None for name in ("sport", "family", "venue")
             }
-            pre_read_ms = int((monotonic() - request_started) * 1000)
-            with reads.connector() as db, db.transaction():
-                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                db.execute("SET LOCAL statement_timeout='10s'")
-                db.execute("SET LOCAL jit='off'")
-                at = db.execute("SELECT transaction_timestamp() at").fetchone()["at"]
-                if request.path == "/api/research/dashboard-coverage":
-                    return coverage(db, at=at, **selection)
-                packet = read_dashboard(
-                    db,
-                    at=at,
-                    until=at + HORIZON,
-                    view=query.get("view"),
-                    offset=int(query.get("offset", 0)),
-                    limit=int(query.get("limit", 30)),
-                    search=search or None,
-                    sort=query.get("sort"),
-                    min_depth_usd=stake,
-                    odds_min=odds_min,
-                    odds_max=odds_max,
-                    live_projection=live,
-                    pins=pins,
-                    **selection,
-                )
-                return dict(
-                    packet,
-                    schema="predict-dashboard-1",
-                    read_at=at.isoformat(),
-                    pre_read_ms=pre_read_ms,
-                    venue_books=fresh_books(
+            transaction_started = monotonic()
+            with reads.connector() as db:
+                pre_read_ms = int((monotonic() - request_started) * 1000)
+                with db.transaction():
+                    db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                    db.execute("SET LOCAL statement_timeout='2s'" if focused
+                               else "SET LOCAL statement_timeout='10s'")
+                    db.execute("SET LOCAL jit='off'")
+                    at = db.execute("SELECT transaction_timestamp() at").fetchone()["at"]
+                    timings["transaction_setup"] = (monotonic() - transaction_started) * 1000
+                    if request.path == "/api/research/dashboard-coverage":
+                        return coverage(db, at=at, **selection)
+                    packet = read_dashboard(
                         db,
                         at=at,
                         until=at + HORIZON,
-                        sport=selection["sport"],
-                        family=selection["family"],
-                    ),
-                    provider_requests=0,
-                    scheduled_calculations=0,
-                )
+                        view=query.get("view"),
+                        offset=int(query.get("offset", 0)),
+                        limit=int(query.get("limit", 30)),
+                        search=search or None,
+                        sort=query.get("sort"),
+                        min_depth_usd=stake,
+                        odds_min=odds_min,
+                        odds_max=odds_max,
+                        live_projection=live,
+                        pins=pins,
+                        focused=focused,
+                        timings=timings,
+                        **selection,
+                    )
+                    packet.update(
+                        schema="predict-dashboard-live-1" if focused else "predict-dashboard-1",
+                        read_at=at.isoformat(),
+                        pre_read_ms=pre_read_ms,
+                        provider_requests=0,
+                        scheduled_calculations=0,
+                    )
+                    if not focused:
+                        if "positive_offers" in packet:
+                            packet["focused_updates"] = True
+                        started = monotonic()
+                        packet["venue_books"] = fresh_books(
+                            db, at=at, until=at + HORIZON, sport=selection["sport"], family=selection["family"],
+                        )
+                        timings["venue_books"] = (monotonic() - started) * 1000
+            return packet
 
-        async with admission():
-            value = await joined(work)
-        return web.json_response(value, headers=HEADERS)
+        queued = monotonic()
+        async with admission(priority="focused" if focused else None):
+            timings["admission"] = (monotonic() - queued) * 1000
+            try:
+                value = await joined(work)
+            except DashboardLiveCapacity:
+                raise web.HTTPServiceUnavailable(reason="Live offer capacity reached. Reconcile the Dashboard.",
+                    headers={"Retry-After": "1"}) from None
+            started = monotonic()
+            response = web.json_response(value, headers=HEADERS)
+            timings["serialization"] = (monotonic() - started) * 1000
+            if focused and len(response.body) > DASHBOARD_LIVE_MAX_BYTES:
+                raise web.HTTPServiceUnavailable(reason="Live offer capacity reached. Reconcile the Dashboard.",
+                    headers={"Retry-After": "1"})
+        timings["handler"] = (monotonic() - request_started) * 1000
+        response.headers["Server-Timing"] = timing_header(timings)
+        return response
 
     async def market(request):
         query = dict(request.query)
@@ -429,17 +469,21 @@ def mount(app, *, campaigns_only=False):
         return web.json_response(value, headers=HEADERS)
 
     async def dashboard_liquidity(request):
+        request_started = monotonic()
         from app.comparison.pregame_valuation import parse_amount
         from .local_security import read_json
 
         body = await read_json(request)
         required = offer_keys | {'amount'}
         if (request.query or not isinstance(body, dict)
-                or not required <= body.keys() <= required | {'follow_anchor'}
+                or not required <= body.keys() <= required | {'follow_anchor', 'follow'}
                 or not all(isinstance(body[key], str) and body[key].strip() for key in offer_keys)):
             raise PublicRequestError('Provide an exact Dashboard offer and cash budget.')
         query = {key: body[key] for key in offer_keys}
         validate(query, market=True)
+        priority_follow = 'follow' in body
+        if priority_follow and (body['follow'] is not True or not query['pull_id'].startswith('native:')):
+            raise PublicRequestError('Follow requires an exact native Dashboard offer.')
         follow_identity = None
         if 'follow_anchor' in body:
             anchor = body['follow_anchor']
@@ -455,8 +499,11 @@ def mount(app, *, campaigns_only=False):
         except (ValueError, TypeError, ArithmeticError) as error:
             raise PublicRequestError(str(error)) from None
         selection = dict(query, liquidity='1', amount=str(amount))
-        async with admission():
+        queued = monotonic()
+        async with admission(priority="follow" if priority_follow else None):
+            admitted = monotonic()
             value = await joined(reads.market, selection, False, follow_identity)
+        read_finished = monotonic()
         add_follow_anchor(value, query)
         result = {key: value[key] for key in ('liquidity', 'liquidity_evidence')}
         if 'preview_offer' in value:
@@ -464,7 +511,16 @@ def mount(app, *, campaigns_only=False):
         packet = dict(result=result, read_at=value['read_at'], provider_requests=0, scheduled_calculations=0)
         if 'follow_anchor' in value:
             packet['follow_anchor'] = value['follow_anchor']
-        return web.json_response(packet, headers=HEADERS)
+        started = monotonic()
+        response = web.json_response(packet, headers=HEADERS)
+        finished = monotonic()
+        response.headers["Server-Timing"] = timing_header(dict(
+            admission=(admitted - queued) * 1000,
+            exact_read=(read_finished - admitted) * 1000,
+            serialization=(finished - started) * 1000,
+            handler=(finished - request_started) * 1000,
+        ))
+        return response
 
     async def dashboard_pair(request):
         from app.comparison.pregame_valuation import parse_amount
@@ -633,6 +689,7 @@ def mount(app, *, campaigns_only=False):
 
     app.router.add_get('/api/research/markets', markets)
     app.router.add_get('/api/research/dashboard', dashboard)
+    app.router.add_get('/api/research/dashboard-live', dashboard)
     app.router.add_get('/api/research/dashboard-updates', updates.stream)
     app.router.add_get('/api/research/dashboard-coverage', dashboard)
     app.router.add_post('/api/research/dashboard-liquidity', dashboard_liquidity)

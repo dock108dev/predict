@@ -40,7 +40,9 @@ def set_enabled(db, enabled):
     """Persist and invalidate generated reads atomically; never acquire prices."""
     if type(enabled) is not bool:
         raise ValueError('fee_mode_enabled_must_be_boolean')
+    from app.collection.current_policy import SPORTS
     from app.storage.current_rows import LOCK
+    from app.storage.sportsgameodds_reference import notify_dashboard_reference_change
 
     with db.transaction():
         db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
@@ -66,7 +68,9 @@ def set_enabled(db, enabled):
                     sql.Identifier(schema), sql.Identifier(table)))
             db.execute(sql.SQL('''UPDATE {}.current_pregame_revision
                 SET revision=revision+1,committed_at=clock_timestamp() WHERE singleton''').format(sql.Identifier(schema)))
-        return dict(state(enabled, generation), queued_events=len(queued))
+        updated = state(enabled, generation)
+        notify_dashboard_reference_change(db, SPORTS, updated['revision'])
+        return dict(updated, queued_events=len(queued))
 
 
 def mode_for_fee(fee):
