@@ -5,11 +5,14 @@ Kalshi, Polymarket US and ProphetX APIs. SportsGameOdds supplies sportsbook
 references and its existing schedule/result inputs. Its trading quotes are
 retained as comparison evidence; they never replace a native price.
 
-Positive EV remains the default Dashboard view. **All venue offers** includes
-native selections without a qualifying sportsbook reference or current book.
-**EV unavailable** shows current books without a sized EV. A missing reference
-does not erase an observed quantity. Main-line roles without native authority
-are reported as unclassified.
+**Upcoming** shows the 24-hour schedule and committed venue prices. It keeps
+dated posted odds, fair odds, and the last calculated EV available through
+gaps in their current evidence. The row distinguishes a size recheck from a
+missing or expired sportsbook reference. **New +EV** and **Live EV** use current
+evidence. **All venue offers** includes native selections without a qualifying
+sportsbook reference or current book. **EV unavailable** shows current books
+without a sized EV. Main-line roles without native authority are reported as
+unclassified.
 
 `app/collection/native_trading.py` owns discovery and book refresh. It uses the
 existing native catalog parsers and exact sizing model. Discovery traverses the
@@ -39,12 +42,23 @@ Contradictory typed links, team roles and doubleheader numbers are retained as
 identity rejections. A typed SGO outcome link that disagrees with the selected
 side or line is recorded in the price audit as an identity conflict.
 
-Book source time, HTTP cache-origin evidence, receive time, calculation time and
-publication time remain distinct. Repeated revisions do not renew expiry.
-Regressing clocks or sequences cannot replace a newer image. A temporary failed
-refresh preserves the previous book only through its original expiry. Explicit
-ordered lifecycle evidence can invalidate it earlier. A new sportsbook reference
-can revalue the retained book without re-dating that book.
+Book source time, HTTP cache-origin evidence, receive time, confirmation,
+calculation time and publication time remain distinct. A later qualifying
+observation can confirm an unchanged book. A retry preserves its previous
+deadline. Regressing clocks or sequences cannot replace a newer image. A
+temporary failed refresh preserves the previous book through its original
+expiry. Explicit ordered lifecycle evidence can invalidate it earlier. A new
+sportsbook reference can revalue the retained book without re-dating that book.
+The installed Novig public exact book clock uses the conservative cache origin
+with a five-second cap and the response's cache lifetime. [Novig public book](https://docs.novig.com/api-reference/public/get-the-order-book)
+
+The full and focused Dashboard reads count confirmed priced markets from the
+same committed snapshot and decision time as the offers. A market counts once
+per venue and native event when a side has current book evidence, a valid
+price, and positive size. The count covers the selected sport and family across
+the 24-hour horizon. Ranking, search, stake and pagination do not change this
+count. A card shows the last verified count or a checking state while it awaits
+new evidence. Catalog totals and collection status update with the full board.
 
 The existing exact reference policy requires two complete trusted sportsbook
 pairs at the selected signed line. The collector interleaves paced exact-event
@@ -52,7 +66,10 @@ requests for known exact games in the next two hours with ordinary monitor pages
 The requests use the shared source controls, account and operational budgets,
 and preserve headroom for the next monitor page and protected checkpoint work.
 They use the established alternate-line bookmaker scope to preserve source event
-matches and audit inputs. References have an independent source-clock deadline.
+matches and audit inputs. References have an independent 15-minute source-clock
+deadline from the oldest required exact side. The planner uses the earliest due
+exact priced reference covered by the request. A newer event receipt can carry
+an older exact line. [SportsGameOdds events](https://sportsgameodds.com/docs/endpoints/getEvents)
 New SGO admissions trigger revaluation of retained fresh books in the affected
 league. Deferred revaluations retry using the current admission clock. The reader
 also checks known reference withdrawals and schedule or phase changes.

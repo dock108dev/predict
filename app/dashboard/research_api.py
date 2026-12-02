@@ -320,8 +320,8 @@ def mount(app, *, campaigns_only=False):
             HORIZON,
             coverage,
             dashboard as read_dashboard,
+            dashboard_books,
             dashboard_price,
-            fresh_books,
         )
 
         query = request.query
@@ -416,14 +416,10 @@ def mount(app, *, campaigns_only=False):
                         provider_requests=0,
                         scheduled_calculations=0,
                     )
-                    if not focused:
-                        if "positive_offers" in packet:
-                            packet["focused_updates"] = True
-                        started = monotonic()
-                        packet["venue_books"] = fresh_books(
-                            db, at=at, until=at + HORIZON, sport=selection["sport"], family=selection["family"],
-                        )
-                        timings["venue_books"] = (monotonic() - started) * 1000
+                    packet.update(dashboard_books(db, at=at, sport=selection["sport"],
+                                                  family=selection["family"], focused=focused, timings=timings))
+                    if not focused and "positive_offers" in packet:
+                        packet["focused_updates"] = True
             return packet
 
         queued = monotonic()

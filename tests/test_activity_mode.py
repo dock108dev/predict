@@ -688,6 +688,32 @@ def test_distant_reference_refresh_batches_main_lines_and_yields_to_monitor(monk
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("hours", [1, 4])
+@pytest.mark.parametrize("minutes_left", [2, -1, None])
+def test_reference_refresh_uses_exact_deadline_without_repeating_missing_inputs(monkeypatch, hours, minutes_left):
+    from contextlib import nullcontext
+    from app.collection import native_reference_refresh as refresh
+
+    worker = Worker()
+    worker.event_in_scope = lambda *_: True
+    starts = AT + timedelta(hours=hours)
+    worker.events = {"event": dict(starts_at=starts.isoformat(), received_at=AT.isoformat())}
+    deadline = None if minutes_left is None else AT + timedelta(minutes=minutes_left)
+    monkeypatch.setattr(refresh, "targets", lambda *_args, **_kw: [
+        dict(event_id="event", starts_at=starts, book_until=AT + timedelta(seconds=20),
+             reference_until=deadline, priced_reference_due=True),
+    ])
+    lane = refresh.NativeReferenceRefresh(worker, connector=nullcontext)
+
+    if deadline is None:
+        assert lane.plan(AT, 24 * 3600) == ([], False)
+        assert lane.plan(AT + refresh.REFRESH_PERIOD, 24 * 3600) == (["event"], hours == 1)
+    else:
+        assert lane.plan(AT, 24 * 3600) == (["event"], hours == 1)
+        lane.attempted["event"] = AT - timedelta(minutes=1)
+        assert lane.plan(AT, 24 * 3600) == ([], False)
+
+
 @pytest.mark.parametrize("empty", [False, True])
 def test_live_intent_adds_no_saved_game_requests_or_empty_minute_runs(empty):
     async def scenario():

@@ -20,17 +20,27 @@ REFRESH_PERIOD = REFERENCE_AGE - REFRESH_MARGIN
 
 def targets(db, *, at, until):
     return db.execute(
-        """SELECT game_link->>'sgo_event_id' event_id,min(starts_at) starts_at,
-        max(book_valid_until) book_until,max(reference_valid_until) reference_until,
-        bool_or(line_role='main' AND book_valid_until>%(at)s
-            AND book->>'reason' IS NULL AND book->'levels'->0 IS NOT NULL
-            AND (book->>'received_at')::timestamptz<=%(at)s
+        """WITH offers AS (
+            SELECT game_link->>'sgo_event_id' event_id,starts_at,book_valid_until,
+                reference_valid_until,line_role,
+                book_valid_until>%(at)s
+                  AND book->>'reason' IS NULL AND book->'levels'->0 IS NOT NULL
+                  AND (book->>'received_at')::timestamptz<=%(at)s AS priced
+            FROM public.native_trading_offer
+            WHERE active AND starts_at>%(at)s AND starts_at<=%(until)s
+              AND game_link->>'status'='matched'
+        )
+        SELECT event_id,min(starts_at) starts_at,max(book_valid_until) book_until,
+        min(reference_valid_until) FILTER (
+            WHERE priced AND reference_valid_until>%(recover_after)s
+              AND (starts_at<=%(priority_until)s OR line_role='main')
+        ) AS reference_until,
+        bool_or(line_role='main' AND priced
             AND (reference_valid_until IS NULL OR reference_valid_until<=%(renew_by)s)
         ) AS priced_reference_due
-        FROM public.native_trading_offer
-        WHERE active AND starts_at>%(at)s AND starts_at<=%(until)s AND game_link->>'status'='matched'
-        GROUP BY 1""",
-        dict(at=at, until=until, renew_by=at + REFRESH_MARGIN),
+        FROM offers GROUP BY event_id""",
+        dict(at=at, until=until, priority_until=at + PRIORITY_WINDOW,
+             recover_after=at - REFRESH_MARGIN, renew_by=at + REFRESH_MARGIN),
     ).fetchall()
 
 
@@ -67,11 +77,11 @@ class NativeReferenceRefresh:
                 continue
             receipt = stamp(event.get("last_polled_at", event["received_at"]))
             due = receipt + REFRESH_PERIOD
-            if not distant and target["reference_until"]:
-                due = max(
-                    receipt + REFRESH_MARGIN,
-                    min(due, target["reference_until"] - REFRESH_MARGIN),
-                )
+            if target["reference_until"]:
+                # A broad pull can advance the event receipt while leaving an
+                # exact reference close to or just past expiry. Keep the retry
+                # cap above. Missing and long-expired inputs use receipt pacing.
+                due = min(due, target["reference_until"] - REFRESH_MARGIN)
             if due <= at:
                 ranked.append(
                     (

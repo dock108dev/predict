@@ -91,7 +91,7 @@ class DashboardUpcoming(PregameFixture):
             await expect(offers).to_have_count(4)
             await expect(offers.nth(0)).to_contain_text("-20.00%")
             gap = offers.filter(has_text="Orlando Magic -2.5")
-            await expect(gap).to_contain_text("Fresh book")
+            await expect(gap).to_contain_text("Current sportsbook reference unavailable")
             await expect(gap).to_contain_text("EV unavailable")
             expired = offers.filter(has_text="Orlando Magic -3.5")
             await expect(expired).to_contain_text("Saved price")
@@ -100,7 +100,7 @@ class DashboardUpcoming(PregameFixture):
             thin = offers.filter(has_text="Orlando Magic -4.5")
             await expect(thin.locator('td[data-label="Fair odds"]')).to_have_text("+300")
             await expect(thin.locator('td[data-label="EV"]')).to_contain_text("EV unavailable")
-            await expect(thin.locator('td[data-label="Executable size"]')).to_have_text("Fresh book")
+            await expect(thin.locator('td[data-label="Executable size"]')).to_contain_text("Below minimum size")
             bounded = await tab.request.get(str(server.make_url(
                 "/api/research/dashboard?view=upcoming&odds_max=250"
             )))
@@ -120,7 +120,9 @@ class DashboardUpcoming(PregameFixture):
             await expect(games.get_by_role("listitem")).to_have_count(1)
             await expect(games).to_contain_text("Schedule Only at Orlando Magic")
             await tab.clock.fast_forward(15_000)
-            await expect(thin.locator('td[data-label="Fair odds"]')).to_have_text("Unavailable")
+            await expect(thin.locator('td[data-label="Fair odds"]')).to_contain_text("+300")
+            await expect(thin.locator('td[data-label="Fair odds"]')).to_contain_text("Saved fair odds")
+            await expect(thin.locator('td[data-label="EV"]')).to_contain_text("Sportsbook reference expired")
             await expect(thin.locator('td[data-label="Executable size"]')).not_to_contain_text("Book expired")
             await tab.get_by_label("Show", exact=True).select_option("ranked")
             await expect(tab.get_by_role("table", name="Ranked EV").locator("tbody tr")).to_have_count(1)
@@ -825,7 +827,7 @@ class DashboardCommittedBooks(LatestBoardFixture):
                     row = table.get_by_role("row").filter(has_text=labels[venue])
                     await expect(
                         venue_books.locator(f'[data-venue="{venue}"] [data-fresh]')
-                    ).to_have_text("1 fresh")
+                    ).to_have_text("1 confirmed priced market")
                     await expect(
                         row.locator(
                             '[data-label="Book status"] [data-book-state="fresh"]'
@@ -898,9 +900,8 @@ class DashboardCommittedBooks(LatestBoardFixture):
                 await expect(
                     table.get_by_text("Book expired", exact=False)
                 ).to_have_count(len(venues))
-                await expect(
-                    venue_books.get_by_text("No fresh books", exact=True)
-                ).to_have_count(4)
+                await expect(venue_books.get_by_text("Checking prices", exact=True)).to_have_count(len(venues))
+                await expect(venue_books.get_by_text("0 confirmed priced markets", exact=True)).to_have_count(4 - len(venues))
                 await expect(
                     table.locator('[data-label="Saved odds"]').get_by_text(
                         "Unavailable", exact=True
@@ -941,6 +942,245 @@ class DashboardCommittedBooks(LatestBoardFixture):
                 assert not external
             finally:
                 await browser.close()
+
+
+def test_focused_venue_cards_adopt_current_counts_on_phone():
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def clock(seconds):
+        return (at + timedelta(seconds=seconds)).isoformat()
+
+    def summary(sport, seconds, count, expires=None):
+        return dict(scope=dict(sport=sport, family=None, horizon_seconds=86400), read_at=clock(seconds),
+                    venues=[dict(venue="novig", confirmed_priced_markets=count,
+                                 next_expiry_at=clock(expires) if expires is not None else None)])
+
+    def focused(sport, seconds, count, expires=None, positives=()):
+        return dict(read_at=clock(seconds), tracked_offers=[], positive_offers=list(positives), provider_requests=0,
+                    confirmed_venue_books=summary(sport, seconds, count, expires))
+
+    def full(sport, seconds, count, expires=None):
+        return dict(focused(sport, seconds, count, expires), rows=[], total=0, offset=0, focused_updates=True,
+                    venue_books=[dict(venue="novig", known_markets=4, access=dict(collection="source_paused"),
+                                      expiries=[dict(at=clock(5), count=1)])])
+
+    renewed = dict(offer(), id="a" * 64, venue="novig", native_source={"provider": "novig"},
+                   market_id="canonical:market", pull_id="native:renewed", family="spread",
+                   ranked_until=clock(30), eligible_until=clock(30), revision="renewed",
+                   posted={"native_price_probability": ".45"},
+                   calculation=dict(status="positive", net_ev_percent="8"))
+    initial = dict(renewed, ranked_until=clock(5), eligible_until=clock(5), revision="initial", pull_id="native:initial")
+    reads = []
+    nfl_reads = []
+    follow_seconds = 0
+    hold_full = False
+    send_wrong_scope = False
+
+    def hold(kind, route):
+        reads.append((kind, route))
+        page.evaluate("seen => document.documentElement.dataset.heldReads = seen", len(reads))
+
+    def held(index, kind):
+        expect(page.locator("html")).to_have_attribute("data-held-reads", str(index + 1))
+        assert reads[index][0] == kind
+        return reads[index][1]
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/research/dashboard-live":
+            if send_wrong_scope:
+                route.fulfill(json=focused("NBA", 11, 1, 30, [renewed]))
+            else:
+                hold("focused", route)
+        elif url.path == "/api/research/dashboard":
+            sport = parse_qs(url.query)["sport"][0]
+            if sport == "NFL":
+                nfl_reads.append(route)
+                route.fulfill(json=full("NFL", 9 + len(nfl_reads), 2, 60))
+            elif hold_full:
+                hold("full", route)
+            else:
+                route.fulfill(json=dict(full("NBA", 0, 1, 5), rows=[initial], total=1))
+        elif url.path == "/api/research/market-export":
+            route.fulfill(json={"original": initial["revision"]})
+        elif url.path == "/api/research/dashboard-liquidity":
+            proof = initial if not follow_seconds else renewed
+            depth = dict(valid_until=proof["eligible_until"], reference_valid_until=clock(45),
+                         full_size_supported=True, available_purchase_usd="75", modeled_net_ev=".08")
+            route.fulfill(json=dict(read_at=clock(follow_seconds), result=dict(preview_offer=proof, liquidity=depth)))
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True)
+        page.clock.install(time=at - timedelta(seconds=1))
+        page.clock.pause_at(at)
+        page.add_init_script("""window.EventSource = class {
+          constructor() { window.updateStream = this; }
+          close() {}
+        };""")
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/?board_sport=NBA")
+        card = page.locator('[data-venue="novig"]')
+        count = card.locator('[data-fresh]')
+        arrivals = page.locator('#dashboard-new-list button')
+        expect(count).to_have_text("1 confirmed priced market")
+        page.get_by_role("button", name=re.compile(r"^Follow ")).click()
+        followed = page.locator("#dashboard-followed-current")
+        expect(followed).to_contain_text("+8.00% EV")
+
+        with page.expect_request("**/api/research/dashboard-live?*"):
+            page.clock.run_for(5_000)
+        expect(count).to_have_text("Checking prices")
+        assert count.get_attribute("data-confirmed-count") is None
+        held(0, "focused").fulfill(json=focused("NBA", 5, 1, 30, [renewed]))
+        expect(arrivals).to_have_count(1)
+        expect(count).to_have_text("1 confirmed priced market")
+        expect(card).to_contain_text("4 known")
+        expect(card).to_contain_text("Paused")
+
+        hold_full = True
+        with page.expect_request("**/api/research/dashboard?*"):
+            page.get_by_role("button", name="Reload Dashboard").click()
+        delayed = held(1, "full")
+        follow_seconds = 7
+        page.evaluate("updateStream.onmessage({data:'{}'})")
+        with page.expect_request("**/api/research/dashboard-live?*"):
+            page.clock.run_for(2_000)
+        held(2, "focused").fulfill(json=focused("NBA", 7, 1, 30, [renewed]))
+        expect(arrivals).to_have_count(1)
+
+        with page.expect_request("**/api/research/dashboard-live?*"):
+            delayed.fulfill(json=full("NBA", 6, 0))
+        expect(count).to_have_text("1 confirmed priced market")
+        expect(arrivals).to_have_count(1)
+        held(3, "focused").fulfill(json=focused("NBA", 8, 0))
+        expect(count).to_have_text("0 confirmed priced markets")
+        expect(arrivals).to_have_count(0)
+        expect(followed).not_to_contain_text("+8.00% EV")
+
+        follow_seconds = 9
+        page.evaluate("updateStream.onmessage({data:'{}'})")
+        page.clock.run_for(100)
+        expect(count).to_have_text("Checking prices")
+        expect(followed).to_contain_text("+8.00% EV")
+        held(4, "focused").fulfill(json=focused("NBA", 9, 1, 30, [renewed]))
+        expect(count).to_have_text("1 confirmed priced market")
+
+        page.get_by_role("combobox", name="Sport").select_option("NFL")
+        expect(count).to_have_text("2 confirmed priced markets")
+        send_wrong_scope = True
+        page.evaluate("updateStream.onerror()")
+        page.clock.run_for(2_000)
+        page.evaluate("updateStream.onmessage({data:'{\"ready\":true}'})")
+        with page.expect_response("**/api/research/dashboard?*"):
+            page.clock.run_for(100)
+        expect(count).to_have_text("2 confirmed priced markets")
+        expect(arrivals).to_have_count(0)
+        expect(followed).to_contain_text("+8.00% EV")
+        assert len(nfl_reads) == 2
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+        browser.close()
+
+
+def test_upcoming_keeps_the_slate_through_kickoff_and_separate_evidence_expiry():
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def clock(seconds):
+        return (at + timedelta(seconds=seconds)).isoformat()
+
+    def upcoming(name, kickoff, size_until, reference_until):
+        return dict(
+            offer(), id=name, bet_id=name, game=name, venue="novig", upcoming=True,
+            market_id=f"market:{name}", pull_id=f"native:{name}", revision="original",
+            kickoff=clock(kickoff), native_source={"provider": "novig"},
+            book_status="fresh", eligible_until=clock(size_until), ranked_until=clock(size_until),
+            posted={"native_price_probability": ".5"},
+            display=dict(posted_odds="+100", fair_odds="+150", net_ev="-20.00%"),
+            calculation=dict(status="negative", net_ev_percent="-20", as_of=clock(-2)),
+            liquidity=dict(reference_valid_until=clock(reference_until), valid_until=clock(size_until)),
+            dashboard_depth=dict(status="full_size", available_purchase_usd="100", valid_until=clock(size_until)),
+            saved_price=dict(posted={"native_price_probability": ".5"}, odds="+100", as_of=clock(-3)),
+            saved_reference=dict(odds="+150", as_of=clock(-30), valid_until=clock(reference_until)),
+        )
+
+    departing = upcoming("Early matchup", 5, 5, 30)
+    future = upcoming("Later matchup", 3600, 10, 15)
+    scheduled = [dict(title=row["game"], league=row["league"], kickoff=row["kickoff"]) for row in (departing, future)]
+
+    def packet(row, seconds, total):
+        return dict(rows=[row], total=total, live_total=1, read_at=clock(seconds), offset=0, focused_updates=True,
+                    scheduled_games=scheduled, schedule_only=[], provider_requests=0)
+
+    pending = []
+
+    def serve(route):
+        path = urlparse(route.request.url).path
+        if path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif path == "/api/research/dashboard" and page.evaluate("Date.now()") >= (at.timestamp() + 5) * 1000:
+            pending.append(route)
+            page.evaluate("document.documentElement.dataset.refilling = 'true'")
+        elif path == "/api/research/dashboard":
+            route.fulfill(json=packet(departing, 0, 2))
+        elif (asset := ASSETS / Path(path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.add_init_script("window.EventSource = undefined")
+        page.clock.install(time=at - timedelta(seconds=1))
+        page.clock.pause_at(at)
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/")
+        table = page.get_by_role("table", name="Upcoming markets")
+        expect(table).to_contain_text("Early matchup")
+        expect(table).to_contain_text("-20.00%")
+        expect(table.get_by_text("Live EV", exact=True)).to_be_visible()
+        expect(table).to_contain_text("$100.00 at posted odds or better")
+
+        page.clock.run_for(5_000)
+        expect(page.locator("html")).to_have_attribute("data-refilling", "true")
+        slate = page.get_by_role("region", name="Next 24 hours")
+        expect(slate).to_contain_text("Later matchup")
+        expect(slate).not_to_contain_text("Early matchup")
+        expect(table).not_to_contain_text("Early matchup")
+        pending[0].fulfill(json=packet(future, 5, 1))
+        expect(table).to_contain_text("Later matchup")
+        expect(table).to_contain_text("$100.00 at posted odds or better")
+
+        page.clock.run_for(5_000)
+        fair = table.locator('[data-label="Fair odds"]')
+        posted = table.locator('[data-label="Posted odds"]')
+        ev = table.locator('[data-label="EV"]')
+        expect(table).to_contain_text("Later matchup")
+        expect(table).to_contain_text("Size needs recheck")
+        expect(table).not_to_contain_text("$100.00 at posted odds or better")
+        expect(posted.locator('small[data-as-of]')).to_have_attribute("data-as-of", clock(-3))
+        expect(fair).to_have_text("+150")
+        expect(ev).to_contain_text("-20.00%")
+        expect(ev).to_contain_text("Last calculated EV")
+        expect(ev).to_contain_text("Live EV unavailable")
+        expect(ev.get_by_role("link")).to_be_visible()
+
+        page.clock.run_for(5_000)
+        expect(fair).to_contain_text("+150")
+        expect(fair.locator('small[data-as-of]')).to_have_attribute("data-as-of", clock(-30))
+        expect(ev).to_contain_text("Sportsbook reference expired")
+        expect(table.get_by_role("row")).to_have_count(2)
+        browser.close()
 
 
 def test_dashboard_rejects_a_late_first_body_and_batches_update_notices():
@@ -2867,7 +3107,7 @@ def test_norfolk_polymarket_deadline_and_live_replacement_rank():
 
         page.clock.run_for(10_000)
         expect(page.locator('[data-venue="polymarket_us"] [data-fresh]')).to_have_text(
-            "No fresh books"
+            "Checking prices"
         )
         expect(winner.locator('[data-label="EV"]')).to_contain_text("EV unavailable")
         expect(winner).not_to_contain_text("$252.50 at posted odds or better")
