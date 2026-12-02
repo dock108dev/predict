@@ -251,7 +251,7 @@ class NativeTrading:
                 self.last_pruned = at
             return result
 
-    async def save(self, observations, *, timing=None):
+    async def save(self, observations, *, timing=None, wait_for_sgo_turn=True):
         for book in observations.values():
             self._note_feed_responses(book["venue"], book.get("receipts") or ())
 
@@ -267,15 +267,21 @@ class NativeTrading:
                         timing["disposition"] = "stopped_or_protected"
                     return False
                 if monitor_idle is not None and not monitor_idle.is_set():
-                    await owned_thread(monitor_idle.wait, .25)
-                    continue
-                result = await owned_thread(
-                    self.write, batch, **({"timing": timing} if timing is not None else {})
-                )
-                if result.get('reason') == SGO_MATERIAL_PUBLICATION_PENDING:
+                    if wait_for_sgo_turn:
+                        await owned_thread(monitor_idle.wait, .25)
+                        continue
+                    result = dict(state="deferred", reason=SGO_MONITOR_ADMISSION_PENDING)
+                else:
+                    result = await owned_thread(
+                        self.write, batch, **({"timing": timing} if timing is not None else {})
+                    )
+                reason = result.get('reason')
+                if not wait_for_sgo_turn:
+                    break
+                if reason == SGO_MATERIAL_PUBLICATION_PENDING:
                     await owned_thread(self.owner.service.sink.sgo_material_turn_claimed.wait, .25)
                     continue
-                if result.get('reason') != SGO_MONITOR_ADMISSION_PENDING:
+                if reason != SGO_MONITOR_ADMISSION_PENDING:
                     break
             self.references.update(result.pop("references", {}))
             self.priced_expiries.update(result.pop("priced_expiries", {}))
@@ -1016,7 +1022,9 @@ class NativeTrading:
                 batch[cid] = book
             else:
                 self.reference_pending.pop(cid)
-        if batch and not await self.save(batch):
+        # This loop also owns exact SGO publication. Keep the sweep batch
+        # pending when it yields so the next turn can select material work.
+        if batch and not await self.save(batch, wait_for_sgo_turn=False):
             progress.update(state="deferred", reason=self.progress.get("reason"))
             return cursor
         for cid in batch:
