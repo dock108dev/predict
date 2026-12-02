@@ -162,7 +162,7 @@
   #experiments-main .experiment-ledger-page .result-more-filters > summary,
   .experiment-campaign-coverage > summary { min-height:44px; }
   #experiments-main :is(.experiment-picker,.experiment-controls,.result-ledger-controls) select { font-size:1rem; }
-  #experiments-main .result-campaign-ledger-table td:first-child:has(.result-ledger-selection) { position:relative; height:48px; }
+  #experiments-main .result-campaign-ledger-table td:first-child:has(.result-ledger-selection) { position:relative; min-height:48px; }
   #experiments-main .result-campaign-ledger-table .result-ledger-selection::after { content:''; position:absolute; inset:0; }
 }
 .experiment-capture-health {

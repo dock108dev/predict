@@ -946,6 +946,19 @@ def test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence(
         expected = cohorts["prospective"]["summary"]["resolved_expected_profit_usd"]
         expect(pnl.locator(".experiment-campaign-expected")).to_contain_text(f"${expected} expected")
         assert sum(endpoint == f"{path}/trades" for endpoint, _ in requests) == read_count
+        if device:
+            page.get_by_label("Grade", exact=True).select_option("unresolved")
+            selected = rows.filter(has_text="University of North Carolina Greensboro")
+            pick = selected.locator(".result-ledger-selection")
+            pick.click()
+            detail = page.locator(".result-inline-trade")
+            detail.get_by_text("History & evidence", exact=True).click()
+            assert selected.evaluate("""row => row.querySelector('.result-ledger-price')
+                .getBoundingClientRect().bottom <= row.getBoundingClientRect().bottom""")
+            detail.get_by_role("button", name="Close trade details", exact=True).tap()
+            expect(detail).to_have_count(0)
+            expect(pick).to_have_attribute("aria-expanded", "false")
+            expect(pick).to_be_focused()
         browser.close()
 
 
