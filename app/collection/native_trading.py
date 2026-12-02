@@ -177,9 +177,10 @@ class NativeTrading:
                     self.last_pruned is None or at - self.last_pruned >= timedelta(minutes=1)
                 )
                 if reference_ids:
+                    paused_venues = {venue for venue in BOOKS_PER_TURN
+                                     if not self.enabled(venue) or source_paused(venue, paused)}
                     accepted = sgo_work.observations(
-                        db, reference_ids, at=at,
-                        paused=paused | set(self.owner.service.paused_sources),
+                        db, reference_ids, at=at, paused=paused_venues,
                     )
                     result = publish(db, accepted, at=at, reference_only=True, timing=timing)
                     sgo_work.acknowledge(db, result.get("references", {}),
