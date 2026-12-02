@@ -110,6 +110,13 @@ def pending(db, *, at):
         WHERE w.completed_at IS NULL AND o.active AND o.starts_at>%s""", (at,)).fetchone()
 
 
+def material_pending(db, *, at, paused):
+    return db.execute("""SELECT EXISTS (SELECT 1 FROM public.native_trading_sgo_work w
+        JOIN public.native_trading_offer o ON o.id=w.offer_id
+        WHERE w.completed_at IS NULL AND w.material AND o.active AND o.starts_at>%s
+          AND NOT (o.venue=ANY(%s))) pending""", (at, sorted(paused))).fetchone()["pending"]
+
+
 def observations(db, offer_ids, *, at, paused):
     """Read the latest admitted native image inside the publication transaction."""
     rows = db.execute("""SELECT o.id,o.book,o.record FROM public.native_trading_sgo_work w

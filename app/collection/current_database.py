@@ -159,6 +159,9 @@ class DatabaseIngressSink:
         self.sgo_monitor_admission_idle.set()
         self._sgo_material_turn_lock = Lock()
         self._sgo_material_turn_available = False
+        self._sgo_material_turn_opened = 0.0
+        self.sgo_material_turn_claimed = Event()
+        self.sgo_material_turn_claimed.set()
         self.process_normalization=process_normalization
         self._catalog_index_owner=None
         self._catalog_indexes=None
@@ -169,7 +172,13 @@ class DatabaseIngressSink:
             if not self.sgo_monitor_admission_idle.is_set() and not self._sgo_material_turn_available:
                 return False
             self._sgo_material_turn_available = False
+            self.sgo_material_turn_claimed.set()
             return True
+
+    def sgo_material_turn_waiting(self, *, max_wait):
+        with self._sgo_material_turn_lock:
+            return (self._sgo_material_turn_available
+                    and monotonic() - self._sgo_material_turn_opened < max_wait)
 
     def catalog_indexes(self,inventory):
         """Share immutable lookup structure for exactly one adopted catalog.
@@ -497,9 +506,11 @@ class DatabaseIngressSink:
                     nonlocal sql_committed_at, sql_committed
                     sql_committed_at = utc()
                     sql_committed = phase('scanner_commit_wake')
-                    if row.get('collection_mode') == 'monitor':
-                        with self._sgo_material_turn_lock:
-                            self._sgo_material_turn_available = True
+                    with self._sgo_material_turn_lock:
+                        self._sgo_material_turn_available = True
+                        self._sgo_material_turn_opened = monotonic()
+                        self.sgo_material_turn_claimed.clear()
+                        if row.get('collection_mode') == 'monitor':
                             self.sgo_monitor_admission_idle.set()
 
                 commit_observers = dict(before_commit=lambda: phase('commit_observation'), after_commit=observe_commit) if sgo_links is not None else {}

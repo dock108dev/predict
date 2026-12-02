@@ -31,6 +31,7 @@ IDENTITY_RETRY_WAIT = timedelta(seconds=15)
 COLD_BOOK_INTERVAL = timedelta(seconds=30)
 TURN_PAUSE_SECONDS = 2
 SGO_MONITOR_ADMISSION_PENDING = 'sgo_monitor_admission_pending'
+SGO_MATERIAL_PUBLICATION_PENDING = 'sgo_material_publication_pending'
 
 
 def _choose_books(due, limit):
@@ -152,6 +153,17 @@ class NativeTrading:
             else:
                 if monitor_idle is not None and not monitor_idle.is_set():
                     return deferred(SGO_MONITOR_ADMISSION_PENDING)
+                sink = getattr(self.owner.service, "sink", None)
+                if (monitor_idle is not None and self.enabled("sportsgameodds")
+                        and sink.sgo_material_turn_waiting(max_wait=TURN_PAUSE_SECONDS)
+                        and sgo_work.material_pending(db, at=self.now(), paused={
+                            venue for venue in BOOKS_PER_TURN if not self.enabled(venue)
+                        })):
+                    # Immediately after an SGO commit, a native write can
+                    # arrive before the notified worker. Give material work
+                    # first refusal for a bounded interval and release our
+                    # publication lock so it can take that turn.
+                    return deferred(SGO_MATERIAL_PUBLICATION_PENDING)
                 if not db.execute(
                     "SELECT pg_try_advisory_lock(%s) acquired", (STORAGE_ADMISSION_LOCK,)
                 ).fetchone()["acquired"]:
@@ -260,6 +272,9 @@ class NativeTrading:
                 result = await owned_thread(
                     self.write, batch, **({"timing": timing} if timing is not None else {})
                 )
+                if result.get('reason') == SGO_MATERIAL_PUBLICATION_PENDING:
+                    await owned_thread(self.owner.service.sink.sgo_material_turn_claimed.wait, .25)
+                    continue
                 if result.get('reason') != SGO_MONITOR_ADMISSION_PENDING:
                     break
             self.references.update(result.pop("references", {}))

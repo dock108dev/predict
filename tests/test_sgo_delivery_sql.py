@@ -13,7 +13,7 @@ from unittest import skipUnless
 from unittest.mock import patch
 
 from app.collection.current_database import DatabaseIngressSink
-from app.collection.native_trading import NativeTrading, WRITE_BATCH
+from app.collection.native_trading import NativeTrading, SGO_MATERIAL_PUBLICATION_PENDING, WRITE_BATCH
 from app.collection.native_trading_identity import expected, native_event, record
 from app.collection.runtime_status import AUTHORITY_LOCK
 from app.collection.sportsgameodds_adapter import parse_page
@@ -57,6 +57,7 @@ class SgoDeliverySQL(PregameFixture):
             if db.execute("SELECT to_regclass('public.native_trading_sgo_work') AS work").fetchone()["work"]:
                 db.execute("TRUNCATE public.native_trading_sgo_work")
         self.ingress = DatabaseIngressSink(SimpleNamespace(provider=self.service), self.service.config)
+        self.service.sink = self.ingress
         self.enterContext(patch("app.collection.current_database.connect", side_effect=self.connect))
         self.enterContext(patch("app.collection.current_database.utc", side_effect=lambda: clock().isoformat()))
         self.owner = SimpleNamespace(service=self.service, _near_checkpoint=lambda: False)
@@ -199,6 +200,8 @@ class SgoDeliverySQL(PregameFixture):
         step = dict(**admitted, input_id=exact["id"], reference_revision=exact["revision"],
                     turns=[])
         self.report["cases"][name] = step
+        routine = self.trader.write(self.books[NATIVE])
+        self.assertEqual(routine.get("reason"), SGO_MATERIAL_PUBLICATION_PENDING)
         start = len(self.timing)
         with self.connect() as holder:
             holder.execute("SELECT pg_advisory_lock(%s)", (STORAGE_ADMISSION_LOCK,))

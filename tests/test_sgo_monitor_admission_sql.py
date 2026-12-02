@@ -20,7 +20,9 @@ from app.collection.activity_collector import ActivityCollector, ModeStore
 from app.collection.current_database import DatabaseIngressSink, DatabasePipeline
 from app.collection.current_policy import DEFAULT
 from app.collection.current_service import CurrentService
-from app.collection.native_trading import NativeTrading, SGO_MONITOR_ADMISSION_PENDING
+from app.collection.native_trading import (
+    NativeTrading, SGO_MATERIAL_PUBLICATION_PENDING, SGO_MONITOR_ADMISSION_PENDING,
+)
 from app.collection.runtime_status import RuntimeState
 from app.collection.sportsgameodds_transport import PageResponse
 from app.collection.sportsgameodds_worker import SportsGameOddsWorker
@@ -205,7 +207,7 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         self.assertEqual(page.receipt_sha256, digest)
         self.assertEqual(stages, ['native_yielded', 'sql_commit_visible_before_projection'])
         result = await asyncio.to_thread(trader.write, fresh)
-        self.assertEqual(result['published'], len(observations))
+        self.assertEqual(result['reason'], SGO_MATERIAL_PUBLICATION_PENDING)
         await trader.revalue_references(None)
         self.assertEqual(worker.ledger.status(worker.window_id)['held'], 0)
         with self.connect() as db:
@@ -214,6 +216,8 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 WHERE w.receipt_sha256=%s ORDER BY w.offer_id''', (digest,)).fetchall()
         self.assertEqual({row['offer_id'] for row in published}, set(observations))
         self.assertTrue(all(row['completed_at'] and row['snapshot_id']==row['visible'] for row in published))
+        result = await asyncio.to_thread(trader.write, fresh)
+        self.assertEqual(result['published'], len(observations))
         return dict(receipt_sha256=digest, stages=stages, offers=published)
 
     async def replay_retained(self, filename, transport, monitor, params, status):
