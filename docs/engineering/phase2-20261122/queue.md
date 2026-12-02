@@ -15,6 +15,8 @@ The owner acceptance calls for deterministic, disposable PostgreSQL, and signed-
 
 The installed baseline's UMBC Novig Follow showed +160, +1.50% EV and $533.63 at the posted odds, then changed to “Book expired” on its original local deadline. An independent signed-in 390 px read confirmed the separate priority-read contention response, “Live offer reads are busy.” The release comparison records focused timing and busy replies separately. Source status reported the existing SGO original-response count cap and missing ProphetX production affiliate access. The Dashboard change uses normalized accepted evidence for any installed trace where those external records are unavailable.
 
+The [guarded maintenance release](https://github.com/dock108dev/predict/actions/runs/46814748700) installed `a46bebe9` and migration 132. Its signed-in 390 px check found 26 focused statement cancellations. The hosted plan decoded 8,888 stored book and snapshot pairs to return 246 heads. The follow-up bounds the committed focused heads before decoding, projects book and game facts once for venue cards, and retains unfinished reference revaluation batches across shared-writer deferral. The same-snapshot comparison preserved exact offers and card counts. Installed verification compares the repaired focused route and ordinary source delivery under the existing timeouts and collection guards.
+
 ## Predict cleanup audit and live follow-through
 
 The November 28 read-only host check found `906845aa4eae31323a20a1cfae0c124abb7739e9`

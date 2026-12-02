@@ -110,6 +110,49 @@ def test_native_dashboard_advances_publication_time_only_for_committed_rows(monk
     asyncio.run(exercise())
 
 
+def test_reference_publication_resumes_pending_heads_and_prioritizes_new_sgo_delivery():
+    from app.collection.native_trading import NativeTrading, WRITE_BATCH
+
+    cursor = (dict(NBA=AT), 'fee-mode')
+    updated = (dict(NBA=AT + timedelta(seconds=1)), 'fee-mode')
+    event = dict(scheduled_start=KICKOFF)
+    book = dict(venue='novig', _record=dict(event=event))
+    startup = {f'earlier-{index}': book for index in range(2 * WRITE_BATCH)}
+    fresher = {'changed-exact-head': book}
+    attempts, committed, selections = [], [], []
+
+    def changed(previous):
+        selections.append(previous)
+        if previous is None:
+            return cursor, dict(startup)
+        if len(attempts) == 2:
+            return updated, dict(fresher)
+        return previous, {}
+
+    async def save(batch):
+        attempts.append(list(batch))
+        if len(attempts) == 2:
+            return False
+        committed.extend(batch)
+        return True
+
+    async def exercise():
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=[])
+        worker = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
+        worker.reference_changes, worker.save = changed, save
+        assert await worker.revalue_references(None) is None
+        assert await worker.revalue_references(None) is None
+        assert worker.progress['reference_publication']['state'] == 'deferred'
+        assert await worker.revalue_references(None) is None
+        assert await worker.revalue_references(None) == updated
+        assert worker.progress['reference_publication']['pending_heads'] == 0
+
+    asyncio.run(exercise())
+    assert selections == [None, cursor, cursor, updated]
+    assert attempts[2] == [*fresher, *attempts[1][:-1]]
+    assert committed == [*attempts[0], *fresher, *attempts[1]]
+
+
 def test_sportsbook_invalidation_reaches_filtered_native_venues():
     from app.dashboard.dashboard_updates import DashboardUpdates
 

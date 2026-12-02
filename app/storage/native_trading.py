@@ -58,16 +58,21 @@ def _dashboard_book_eligible(book="o.book", at="%(at)s"):
 
 
 def _dashboard_stream_interrupted(book="o.book"):
-    return f"""(COALESCE({book}#>>'{{receipts,0,source}}' IN
+    return _stream_interrupted(f"{book}#>>'{{receipts,0,source}}'", f"{book}->>'venue'",
+                               f"({book}->>'received_at')::timestamptz")
+
+
+def _stream_interrupted(source, venue, received):
+    return f"""(COALESCE(({source}) IN
       ('polymarket_us_market_stream','synchronized_native_book'),false) AND EXISTS (
         SELECT 1 FROM public.data_runtime runtime WHERE runtime.singleton AND (
-          runtime.global_stopped OR runtime.paused_sources ? ({book}->>'venue')
-          OR runtime.state<>'running' OR runtime.started_at>({book}->>'received_at')::timestamptz
+          runtime.global_stopped OR runtime.paused_sources ? ({venue})
+          OR runtime.state<>'running' OR runtime.started_at>({received})
           OR EXISTS (SELECT 1 FROM public.data_runtime_command command
             WHERE command.runtime_id=runtime.runtime_id AND command.state='acknowledged'
-              AND command.created_at>=({book}->>'received_at')::timestamptz
+              AND command.created_at>=({received})
               AND (command.action='stop' OR (command.action='pause'
-                AND command.body->>'source'={book}->>'venue')))
+                AND command.body->>'source'=({venue}))))
         )
     ))"""
 
@@ -1442,12 +1447,13 @@ def dashboard(
 
     start = monotonic()
     mode = read_fee_mode(db)
-    scope_filter = """(%(sport)s::text IS NULL OR o.league=%(sport)s)
+    selected_venues = """(%(sport)s::text IS NULL OR o.league=%(sport)s)
           AND (%(family)s::text IS NULL OR o.family=%(family)s)
-          AND (%(venue)s::text IS NULL OR o.venue=%(venue)s)""" + search_filter
+          AND (%(venue)s::text IS NULL OR o.venue=%(venue)s)"""
+    scope_filter = selected_venues + search_filter
     horizon_filter = "o.starts_at>%(at)s AND o.starts_at<=%(until)s"
     schedule_changed = _schedule_changed("o.game_link")
-    book_eligible = f"{_dashboard_book_eligible()} AND NOT {schedule_changed}"
+    book_eligible = f"(o.book_reason IS NULL AND COALESCE(o.lifecycle_until>%(at)s,true) AND NOT {schedule_changed})"
     if focused:
         # A scope notification only invalidates the previous read. It can
         # represent many offers. Check every exact pin and every in-scope
@@ -1464,27 +1470,48 @@ def dashboard(
             _wire_ratio_bound(price, ">=", "longest"),
         ))
         membership = (
-            f"WHERE o.published_at<=%(at)s AND ((({horizon_filter}) AND o.active AND {book_eligible}"
+            f"WHERE ((({horizon_filter}) AND o.active AND {book_eligible}"
             f" AND o.reference_valid_until IS NOT NULL AND ({scope_filter}) AND {qualifies})"
             " OR o.id=ANY(%(pins)s)) LIMIT %(read_limit)s"
         )
+        candidate_heads = (f"(({horizon_filter}) AND o.active AND o.reference_valid_until IS NOT NULL"
+                           f" AND ({selected_venues})) OR o.id=ANY(%(pins)s)")
         in_scope = f", ({scope_filter}) IS TRUE in_scope"
     else:
         membership = (
-            f"WHERE o.published_at<=%(at)s AND (({horizon_filter}) OR o.id=ANY(%(pins)s))"
-            f" AND (NOT %(fresh_only)s OR (o.active AND {book_eligible}))"
+            f"WHERE (NOT %(fresh_only)s OR (o.active AND {book_eligible}))"
             f" AND ({scope_filter})"
         )
+        candidate_heads = f"(({horizon_filter}) OR o.id=ANY(%(pins)s)) AND ({selected_venues})"
         in_scope = ""
+    interrupted = _stream_interrupted("book.receipts->0->>'source'", "o.venue", "book.received_at")
+    # Fence the small focused head set before PostgreSQL joins snapshot JSON.
+    # The full board can stream its broader in-scope heads through the joins.
+    head_strategy = "MATERIALIZED" if focused else "NOT MATERIALIZED"
     rows = db.execute(
-        f"""SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,
+        f"""WITH scoped_heads AS {head_strategy} (
+          SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.starts_at,o.line_role,
+                 o.game_link,o.native_event_id,o.league,o.family,o.venue,o.book
+          FROM public.native_trading_offer o
+          WHERE o.published_at<=%(at)s AND ({candidate_heads})
+        ), book_heads AS (
+          SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.starts_at,o.line_role,
+                 o.game_link,o.native_event_id,o.league,o.family,o.venue,
+                 book.lifecycle_valid_until lifecycle_until,
+                 (book.levels NOT IN ('[]'::jsonb,'null'::jsonb) OR book.complete IS TRUE) IS TRUE book_observed,
+                 COALESCE(book.reason, CASE WHEN {interrupted} THEN '{BOOK_GAP}' END) book_reason
+          FROM scoped_heads o CROSS JOIN LATERAL jsonb_to_record(o.book)
+            book(reason text, levels jsonb, complete boolean, lifecycle_valid_until timestamptz,
+                 receipts jsonb, received_at timestamptz)
+        )
+        SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,
         CASE WHEN {schedule_changed} THEN 'native_schedule_changed'
-             ELSE {_dashboard_book_reason()} END book_reason, {BOOK_OBSERVED} book_observed,
+             ELSE o.book_reason END book_reason, o.book_observed,
         {book_eligible} book_eligible,
-        (o.book->>'lifecycle_valid_until')::timestamptz lifecycle_until,
+        o.lifecycle_until,
         o.line_role,rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
         COALESCE((o.game_link->>'sgo_start')::timestamptz,o.starts_at) occurrence_start,
-        LEAST((o.book->>'lifecycle_valid_until')::timestamptz,o.starts_at,
+        LEAST(o.lifecycle_until,o.starts_at,
             (source_event.scheduled_start)::timestamptz) ranked_until,
         rank.display->>'posted_odds' posted_odds,snap.fee_mode,
         CASE WHEN %(qualified)s THEN rank.posted->>'native_price_probability' END posted_probability,
@@ -1507,7 +1534,7 @@ def dashboard(
         + """ game_closed,
         o.starts_at<=%(at)s OR o.starts_at>%(until)s outside_window
         """ + in_scope + """
-        FROM public.native_trading_offer o JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
+        FROM book_heads o JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
         """
         + _source_event("o.game_link")
         + f""" LEFT JOIN LATERAL jsonb_to_record(
@@ -1973,7 +2000,8 @@ def _coverage_access(db, *, sport):
 _VENUE_BOOK_SCOPE = """o.starts_at>%(at)s AND o.starts_at<=%(until)s AND o.published_at<=%(at)s
           AND (%(sport)s::text IS NULL OR o.league=%(sport)s)
           AND (%(family)s::text IS NULL OR o.family=%(family)s)
-          AND NOT """ + _game_closed("o.game_link", "%(at)s")
+          AND NOT COALESCE(""" + phase_closed("source_event") + """,false)
+          AND COALESCE(source_event.scheduled_start::timestamptz,game.sgo_start,o.starts_at)>%(at)s"""
 
 
 def _priced_level(level):
@@ -1984,15 +2012,28 @@ def _priced_level(level):
 
 
 def _venue_book_facts(db, *, at, until, sport, family, include_known):
-    # Catalogue entries and interrupted feeds contribute no priced markets.
-    qualified = "o.active AND " + _dashboard_book_eligible() + " AND NOT " + _schedule_changed("o.game_link")
-    levels = f"CASE WHEN {qualified} THEN o.book->'levels' END" if include_known else "o.book->'levels'"
+    # Decompress the large stored receipt once per eligible side. The original
+    # ladder still supplies exact price and quantity on the same level.
+    interrupted = _stream_interrupted("book.receipts->0->>'source'", "o.venue", "book.received_at::timestamptz")
+    qualified = (
+        "book.levels IS NOT NULL AND book.reason IS NULL"
+        " AND COALESCE(book.lifecycle_valid_until>%(at)s,true)"
+        f" AND NOT {interrupted}"
+    )
+    levels = f"CASE WHEN {qualified} THEN book.levels END" if include_known else "book.levels"
     membership = _VENUE_BOOK_SCOPE if include_known else qualified + " AND " + _VENUE_BOOK_SCOPE
     rows = db.execute(
         f"""SELECT o.venue,o.native_event_id,o.native_market_id, {levels} AS levels,
-            LEAST((o.book->>'lifecycle_valid_until')::timestamptz,o.starts_at,
-                COALESCE(source_event.scheduled_start,o.game_link->>'sgo_start')::timestamptz) AS expires_at
-        FROM public.native_trading_offer o {_source_event('o.game_link')}
+            LEAST(book.lifecycle_valid_until,o.starts_at,
+                COALESCE(source_event.scheduled_start::timestamptz,game.sgo_start)) AS expires_at
+        FROM public.native_trading_offer o
+        CROSS JOIN LATERAL jsonb_to_record(o.game_link) game(sgo_event_id text,sgo_start timestamptz)
+        LEFT JOIN public.current_event source_event ON source_event.provider='sportsgameodds'
+            AND source_event.native_event_id=game.sgo_event_id
+        LEFT JOIN LATERAL jsonb_to_record(
+            CASE WHEN o.active AND (source_event.scheduled_start IS NULL OR
+                source_event.scheduled_start::timestamptz=game.sgo_start) THEN o.book END
+        ) book(reason text,lifecycle_valid_until timestamptz,receipts jsonb,received_at text,levels jsonb) ON true
         WHERE {membership}""",
         dict(at=at, until=until, sport=sport, family=family),
     ).fetchall()

@@ -65,6 +65,8 @@ class NativeTrading:
         self.discovered = {}
         self.references = {}
         self.priced_expiries = {}
+        self.reference_pending = {}
+        self.reference_selected = None
         self.last_pruned = None
         self.prophetx = None
         self.stream = None
@@ -872,7 +874,8 @@ class NativeTrading:
             rows = db.execute(
                 f"""SELECT o.id,o.venue,o.book,o.record FROM public.native_trading_offer o
                 WHERE o.active AND o.starts_at>%s AND o.starts_at<=%s AND {BOOK_OBSERVED}
-                {event_scope} ORDER BY o.starts_at,o.id""",
+                {event_scope} ORDER BY o.reference_valid_until IS NULL,
+                    o.line_role IS DISTINCT FROM 'main',o.starts_at,o.id""",
                 params,
             ).fetchall()
             return cursor, {
@@ -885,11 +888,36 @@ class NativeTrading:
         while True:
             if self.enabled() and not self.protected():
                 previous = await self.revalue_references(previous)
-            await asyncio.sleep(5)
+            ready = self.progress.get("reference_publication", {}).get("state") == "pending"
+            await asyncio.sleep(TURN_PAUSE_SECONDS if ready else 5)
 
     async def revalue_references(self, previous):
-        cursor, books = await asyncio.to_thread(self.reference_changes, previous)
-        if books and not await self.save(books):
+        cursor, books = await asyncio.to_thread(self.reference_changes, self.reference_selected or previous)
+        self.reference_selected = cursor
+        if books:
+            # Read new admitted deliveries before resuming the startup or fee
+            # sweep. The write still resolves each book against the newest
+            # committed reference and discards any superseded native image.
+            books.update((cid, book) for cid, book in self.reference_pending.items() if cid not in books)
+            self.reference_pending = books
+
+        batch = {}
+        for cid, book in tuple(islice(self.reference_pending.items(), WRITE_BATCH)):
+            if self.enabled(book["venue"]) and stamp(book["_record"]["event"]["scheduled_start"]) > self.now():
+                batch[cid] = book
+            else:
+                self.reference_pending.pop(cid)
+        progress = self.progress.setdefault("reference_publication", {})
+        if batch and not await self.save(batch):
+            progress.update(state="deferred", pending_heads=len(self.reference_pending))
+            return previous
+        for cid in batch:
+            self.reference_pending.pop(cid)
+        if batch:
+            progress["last_completed_batch_at"] = self.now().isoformat()
+        progress.update(state="pending" if self.reference_pending else "ready",
+                        pending_heads=len(self.reference_pending))
+        if self.reference_pending:
             return previous
         return cursor
 
