@@ -618,12 +618,12 @@ class ExperimentAcquisitionSQL(PregameFixture):
         original_upsert, original_publish = sportsgameodds_reference.upsert_rows, native_trading.publish
         seen = {}
 
-        def block_ingress(db, rows):
+        def block_ingress(db, rows, **kwargs):
             seen['ingress_entered'] = now()
             ingress_entered.set()
             if not native_first:
                 self.assertTrue(release.wait(6), 'ordinary fixture release')
-            return original_upsert(db, rows)
+            return original_upsert(db, rows, **kwargs)
 
         def block_native(db, observations, **kwargs):
             seen['native_final_priority_check_passed'] = now()

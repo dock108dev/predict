@@ -122,17 +122,19 @@ class SGODashboardDelivery(PregameFixture):
             await trader.revalue_references(fee_cursor)
             attempt = trader.progress["reference_publication"]["last_attempt"]
             with self.connect() as db:
-                row = db.execute(
-                    """SELECT s.payload->'row' AS row FROM native_trading_offer o
+                commit = db.execute(
+                    """SELECT s.payload->'row' AS row,w.admitted_at FROM native_trading_offer o
                        JOIN native_trading_snapshot s ON s.id=o.snapshot_id
                        JOIN native_trading_sgo_work w ON w.offer_id=o.id AND w.snapshot_id=s.id
                        WHERE o.id=%s AND w.received_at=%s AND w.completed_at IS NOT NULL""",
                     (initial["id"], received),
-                ).fetchone()["row"]
-            committed = (
-                datetime.fromisoformat(attempt["commit_observed_by"]).timestamp() * 1000
-            )
-            return row, committed
+                ).fetchone()
+            committed = datetime.fromisoformat(attempt["commit_observed_by"])
+            return commit["row"], {
+                "receipt_ms": received.timestamp() * 1000,
+                "admission_ms": commit["admitted_at"].timestamp() * 1000,
+                "commit_ms": committed.timestamp() * 1000,
+            }
 
         def exact(row):
             return json.dumps(
@@ -323,17 +325,29 @@ class SGODashboardDelivery(PregameFixture):
             )
             frames = await tab.evaluate("sgoPaints")
             measurements = {}
-            for kind, row, committed in (
+            for kind, row, clocks in (
                 ("price_change", changed, changed_commit),
                 ("withdrawal", withdrawn, withdrawn_commit),
             ):
                 first_frames = {}
                 for frame in frames:
                     if frame.get("exact") == exact(row):
-                        first_frames.setdefault(
-                            frame["surface"], round(frame["at"] - committed, 1)
-                        )
+                        first_frames.setdefault(frame["surface"], frame["at"])
                 self.assertEqual(set(first_frames), {"dashboard", "follow"})
-                measurements[kind] = first_frames
-            print(json.dumps(dict(sgo_commit_to_frame_ms=measurements)))
+                receipt, admission, committed = (
+                    clocks[key] for key in ("receipt_ms", "admission_ms", "commit_ms")
+                )
+                measurements[kind] = dict(
+                    receipt_to_admission_ms=round(admission - receipt, 1),
+                    admission_to_commit_ms=round(committed - admission, 1),
+                    commit_to_frame_ms={
+                        surface: round(frame - committed, 1)
+                        for surface, frame in first_frames.items()
+                    },
+                    receipt_to_frame_ms={
+                        surface: round(frame - receipt, 1)
+                        for surface, frame in first_frames.items()
+                    },
+                )
+            print(json.dumps(dict(sgo_frames=measurements)))
             await browser.close()
