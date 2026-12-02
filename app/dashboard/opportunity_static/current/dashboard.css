@@ -155,7 +155,7 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
 .dashboard-table, .dashboard-table :is(thead,tbody) { display: block; width: 100%; }
 .dashboard-table tr {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(3.4rem, auto) minmax(4.3rem, auto);
+  grid-template-columns: minmax(0, 1fr) 3rem 3.3rem 5.1rem;
   column-gap: .45rem;
   align-items: start;
   position: relative;
@@ -176,9 +176,10 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
 .dashboard-table td:nth-child(1) { grid-area: 2 / 1; }
 .dashboard-table td:nth-child(3) { grid-area: 3 / 1; }
 .dashboard-table :is(th,td):nth-child(4) { grid-area: 1 / 2 / span 3; }
-.dashboard-table :is(th,td):nth-child(6) { grid-area: 1 / 3 / span 3; }
-.dashboard-table :is(th,td):is(:nth-child(4),:nth-child(6)) { font-variant-numeric: tabular-nums; text-align: end; }
-.dashboard-table :is(th:nth-child(1),th:nth-child(3),tr > :nth-child(5),tr > :nth-child(7),tr > :nth-child(8)) {
+.dashboard-table :is(th,td):nth-child(5) { grid-area: 1 / 3 / span 3; }
+.dashboard-table :is(th,td):nth-child(6) { grid-area: 1 / 4 / span 3; }
+.dashboard-table :is(th,td):is(:nth-child(4),:nth-child(5),:nth-child(6)) { font-variant-numeric: tabular-nums; text-align: end; }
+.dashboard-table :is(th:nth-child(1),th:nth-child(3),tr > :nth-child(7),tr > :nth-child(8)) {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -186,7 +187,10 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.dashboard-table td:is(:nth-child(4),:nth-child(6)) small { max-width: 8rem; margin-inline-start: auto; }
+.dashboard-table td:is(:nth-child(4),:nth-child(5),:nth-child(6)) small { max-width: 6.5rem; margin-inline-start: auto; }
+.dashboard-american-equivalent, .dashboard-odds-unavailable { color: var(--muted); font-size: .75rem; }
+.dashboard-posted-price { font-weight: 650; }
+.dashboard-posted-price .dashboard-american-equivalent { display: block; margin: 0; font-weight: 400; }
 .dashboard-table td:nth-child(1) strong { color: var(--muted); font-size: .75rem; margin-block: .12rem; }
 .dashboard-table td:nth-child(1) small { font-size: .72rem; margin: 0; }
 .dashboard-table td:nth-child(3) > strong { display: none; }
@@ -230,6 +234,18 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
 .dashboard-inspector h2, .dashboard-offer-empty h2 { margin: 0; overflow-wrap: anywhere; }
 .dashboard-inspector-head button { border: 0; background: var(--paper); color: var(--decision-navy); padding: .25rem 0; }
 #dashboard-inspector-meta, #dashboard-inspector-status { margin-block: .2rem .65rem; }
+.dashboard-odds-comparison {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .4rem;
+  margin: .3rem 0 .65rem;
+  padding-block: .35rem;
+  border-block: 1px solid var(--line);
+}
+.dashboard-odds-comparison div { min-width: 0; }
+.dashboard-odds-comparison dt { color: var(--muted); font-size: .75rem; }
+.dashboard-odds-comparison dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+#dashboard-inspector .dashboard-odds-comparison .dashboard-american-equivalent { display: inline; }
 #dashboard-inspector [data-price-scope] { min-width: 0; }
 #dashboard-inspector-follow { margin-block: .5rem; }
 #dashboard-inspector-venues { border-top: 1px solid var(--line); margin-block: .5rem; padding-block: .5rem; }
@@ -282,6 +298,10 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
   .dashboard-offer-pane:has(.dashboard-inspector[open]) { display: block; }
   .dashboard-offer-empty { display: none; }
   #dashboard-inspector { border: 0; padding-inline: 0; }
+}
+@container dashboard (480px <= width < 600px) {
+  .dashboard-find-game { flex: 1 1 13rem; }
+  .dashboard-view-filter { flex: 1 1 8rem; }
 }
 @container dashboard (width >= 600px) {
   .dashboard-panes { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: .9rem; align-items: start; }

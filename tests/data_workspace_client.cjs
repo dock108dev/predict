@@ -33,7 +33,8 @@ function harness(query=initial){
   fetch:(url,options={})=>new Promise((resolve,reject)=>{const call={url:String(url),options,resolve,reject,settled:false,aborted:false};calls.push(call);options.signal?.addEventListener('abort',()=>{call.aborted=true;if(!call.settled){call.settled=true;reject(new DOMException('Aborted','AbortError'));}},{once:true});})};
  context.clock=value=>new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(new Date(value));
  const strip=source=>source.replace(/^import .*;\n/gm,'').replace(/export /g,'');
- Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-format.js','utf8'))+';return {dateTime,venue,percent,odds,selection,number,readable};})()',context));
+ Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/comparison-board.js','utf8'))+';return {american,rational};})()',context));
+ Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-format.js','utf8'))+';return {dateTime,venue,percent,odds,selection,number,readable,fairOdds};})()',context));
  context.bookName=context.venue;
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/data-market.js','utf8'))+';return {marketRow,renderMarket,renderMarketInput};})()',context));
  vm.runInNewContext(fs.readFileSync('app/dashboard/opportunity_static/current/data.js','utf8').replace(/^import .*;\n/gm,''),context,{filename:'data.js'});

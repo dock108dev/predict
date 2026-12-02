@@ -1,10 +1,16 @@
 import {referenceOnly,tradingContext} from './workspace-scope.js';
+import {priceWithAmerican} from './workspace-format.js';
 // Compatibility inspection for immutable saved captures. Reads only existing
 // evidence APIs; never invokes snapshot refresh/recalculation controls.
 const node=(tag,text)=>{const element=document.createElement(tag);if(text!==undefined)element.textContent=text;return element;};
 const known=value=>value==null||value===''?'Unavailable':String(value);
 const text=value=>known(value).replaceAll('_',' ');
-const price=row=>row.display?.offered?.american??row.odds?.american??row.display?.price??row.offered_price??row.original?.value;
+function price(row) {
+ const american=row.display?.offered?.american??row.odds?.american;
+ const original=row.original;
+ if(original?.value!=null && original.units)return priceWithAmerican(original.value,original.units,american);
+ return american??row.display?.price??row.offered_price??original?.value;
+}
 const json=value=>JSON.stringify(value,null,2);
 async function get(url){const response=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(20000)}),value=await response.json();if(!response.ok)throw Error(value.error||value.reason||`Saved evidence unavailable (${response.status})`);return value;}
 function evidence(root,label,value){const details=node('details');details.append(node('summary',label),node('pre',json(value)));root.append(details);}

@@ -524,12 +524,22 @@ class DashboardFollowBooks(PregameFixture):
                 async with tab.expect_download() as first_export:
                     await export.click()
                 opening_export = (await (await first_export.value).path()).read_bytes()
+                opening_native = json.loads(opening_export)["native_offer"]
                 assert (
-                    json.loads(opening_export)["native_offer"]["row"]["revision"]
+                    opening_native["row"]["revision"]
                     == initial["revision"]
                 )
 
                 await selected_budget(25, 25)
+                reference = opening_native["reference"]
+                sportsbook = next(
+                    price for price in reference["prices"]
+                    if price["side"] == reference["selected_outcome"]
+                )
+                comparison = dialog.locator("#dashboard-odds-comparison dd")
+                await expect(comparison).to_have_text(
+                    ["25% (+300)", sportsbook["price_american"], reference["fair_odds"]]
+                )
                 await selected_budget(500, 25)
                 hundred = await selected_budget(100, 25)
                 assert hundred["size_status"] == "partial_size"
@@ -2319,9 +2329,9 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
             dialog.get_by_text("$55.00 across displayed levels", exact=True)
         ).to_be_visible()
         for amount, modeled_cash, average_price in [
-            (25, "$25.00", "36.99¢"),
-            (100, "$57.03", "38.62¢"),
-            (500, "$57.03", "38.62¢"),
+            (25, "$25.00", "36.99¢ (+170)"),
+            (100, "$57.03", "38.62¢ (+159)"),
+            (500, "$57.03", "38.62¢ (+159)"),
         ]:
             dialog.get_by_role("button", name=f"${amount}", exact=True).click()
             details = dialog.locator(".liquidity-details")
@@ -2339,8 +2349,9 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
             ).to_be_visible()
         expect(dialog.get_by_text("Modeled fee", exact=True)).to_be_visible()
         expect(dialog.get_by_text("Modeled EV", exact=False)).to_have_count(0)
-        expect(dialog.get_by_text("25% (+300)", exact=True)).to_be_visible()
-        expect(dialog.get_by_text("30% (+233)", exact=True)).to_be_visible()
+        evidence = dialog.locator("#dashboard-inspector-evidence")
+        expect(dialog.locator("#dashboard-inspector-content").get_by_text("25% (+300)", exact=True)).to_be_visible()
+        expect(evidence.get_by_text("30% (+233)", exact=True)).to_be_visible()
         with page.expect_download() as transfer:
             dialog.get_by_role("link", name="Export saved evidence").click()
         assert "official-home" in transfer.value.path().read_text()
@@ -2570,7 +2581,9 @@ def test_open_dashboard_amount_retains_through_cache_window_then_rechecks_same_s
         expect(output.get_by_text("150 native units", exact=False)).to_be_visible()
         if native:
             summary = dialog.locator(".native-quote-summary")
-            expect(summary).to_contain_text("Caesars · +105")
+            comparison = dialog.locator("#dashboard-odds-comparison")
+            expect(comparison).to_contain_text("Caesars odds")
+            expect(comparison.locator("dd").nth(2)).to_have_text("+105")
             expect(summary).not_to_contain_text("FanDuel")
             expect(summary).to_contain_text("$24.80 of $25.00 modeled")
         expect(output.get_by_text("Earlier size estimate", exact=False)).to_have_count(
@@ -2590,7 +2603,7 @@ def test_open_dashboard_amount_retains_through_cache_window_then_rechecks_same_s
         expect(status).to_contain_text("The current book models $24.80 of $25.00 requested.")
         expect(latest).to_contain_text("Modeled $24.80 using a matching book at the time of this check.")
         if native:
-            expect(summary).to_contain_text("Caesars · +105")
+            expect(comparison.locator("dd").nth(2)).to_have_text("+105")
             amount.get_by_role("button", name="$100", exact=True).click()
             output.get_by_text("Earlier size estimate (superseded)", exact=True).click()
             expect(output.get_by_text("Modeled cash", exact=True)).to_be_visible()
@@ -2779,7 +2792,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
             )
             dialog.get_by_text("Price and evidence", exact=True).click()
             dialog.get_by_text("Originally opened quote", exact=True).click()
-            expect(dialog.get_by_text(posted, exact=True)).to_be_visible()
+            expect(dialog.locator("#dashboard-inspector-evidence").get_by_text(posted, exact=True)).to_be_visible()
             expect(evaluate).to_be_visible()
             expect(dialog.locator(".amount-result")).to_contain_text(
                 "Current size unavailable"
@@ -2813,7 +2826,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         dialog.get_by_text("Price and evidence", exact=True).click()
         dialog.get_by_text("Originally opened quote", exact=True).click()
         expect(dialog.get_by_text("Saved venue price", exact=True)).to_be_visible()
-        expect(dialog.get_by_text(posted, exact=True)).to_be_visible()
+        expect(dialog.locator("#dashboard-inspector-evidence").get_by_text(posted, exact=True)).to_be_visible()
         expect(dialog.get_by_role("button", name="Evaluate amount")).to_be_visible()
         expect(dialog.locator(".amount-result")).to_contain_text(
             "Current size unavailable"
@@ -3656,7 +3669,7 @@ def test_exact_native_amount_check_reopens_without_reviving_interrupted_depth():
         details = dialog.locator(".liquidity-details")
         latest = dialog.locator(".amount-last-evaluation")
         expect(summary).to_contain_text(
-            "$86.50 of $100.00 modeled · 50.00¢ average buy price"
+            "$86.50 of $100.00 modeled · 50.00¢ (+100) average buy price"
         )
         expect(summary).to_contain_text("A current two-sided reference is required")
         expect(summary).to_contain_text("The modeled return is before fees")

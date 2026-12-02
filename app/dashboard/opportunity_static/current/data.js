@@ -182,7 +182,12 @@ async function runLoad(version){
  if(catalogStatus)catalogStatus.hidden=native;
  $('close-game').textContent=native?'Browse Market History':query.has('market')?'Back to markets':'Back to games';
  $('catalog').hidden=native||Boolean(query.get('game')||query.get('game_key'));$('game-pagination').hidden=$('catalog').hidden;
- const historical=Boolean(query.get('view')==='history'||query.get('game')||query.get('game_key')||query.get('bet'));document.querySelectorAll('#catalog th').forEach((heading,index)=>heading.textContent=(historical?['Game / start','Trading markets','Sportsbook references','Historical evidence','Open','']:['Game / start','Market / exact offer','Venue / odds','Screening EV','Capture / references','Offers'])[index]);
+ const historical=Boolean(query.get('view')==='history'||query.get('game')||query.get('game_key')||query.get('bet'));
+ const catalogTable=$('catalog-table');
+ catalogTable.classList.toggle('data-market-comparisons',!historical);
+ const headings=historical?['Game / start','Trading markets','Sportsbook references','Historical evidence','Open','']:
+  ['Market','Venue odds','Sportsbook odds','Fair odds','Screening EV','Capture'];
+ catalogTable.querySelectorAll('th').forEach((heading,index)=>heading.textContent=headings[index]);
  if(!query.get('offer')&&!query.get('bet')&&!query.get('saved_bet')&&!((query.has('result_id')||query.has('game_capture')||query.has('dataset'))&&(query.has('id')||query.has('bet_id')||query.has('quote_key')||query.has('selection')||query.has('line')))&&!(hasSavedSession(query)&&query.get('contract'))&&$('input-detail').open){suppressInputClose=true;$('input-detail').close();}if(query.get('capture')!=='checkpoints'&&$('experiment-detail').open){suppressExperimentClose=true;closeExperiment();}
  try{
   if(native){

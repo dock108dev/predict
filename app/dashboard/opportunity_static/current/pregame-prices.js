@@ -1,4 +1,6 @@
 // Source-price presentation only. Stored quotes and financial inputs stay intact.
+import {fairOdds} from './workspace-format.js';
+
 export const ratio=value=>{const [a,b='1']=String(value).split('/');return Number(a)/Number(b);};
 const siteFormats={kalshi:'cents',polymarket_us:'cents',novig:'percent',prophetx:'percent'};
 export const isContractVenue=row=>siteFormats[row.venue]==='cents';
@@ -30,7 +32,9 @@ export function priceDisplay(row,after=false){
 export function nativeVenuePrice(row) {
  const price=row.posted?.native_price_probability;
  if(price==null)return 'Unavailable';
- if(row.venue==='prophetx')return row.display?.posted_odds||'Unavailable';
- const shown=priceDisplay({...row,posted:{value:price,units:'probability'}});
+ const equivalent=row.display?.posted_odds||fairOdds(price);
+ if(row.venue==='prophetx')return equivalent||'Unavailable';
+ const shown=priceDisplay({...row,posted:{value:price,units:'probability'},
+  display:{...row.display,posted_odds:equivalent}});
  return [shown.primary,shown.secondary].filter(Boolean).join(' ');
 }

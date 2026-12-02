@@ -599,7 +599,7 @@ function paintCampaignTrades(body, ledger, context, query) {
     const filters=ledgerSelection(new URLSearchParams(present(params)),tradePreferences.filter(key=>key!=='trade_page'));
     const dailyHref=trade=>url({...context.base,view:'daily',mode:context.mode,date:trade.game_date,run:trade.run_id,...filters,
       ...(trade.result_id ? {trade:trade.id,result:trade.result_id} : {ticket:trade.id,snapshot:'1'})});
-    const campaignInspect=(container,trade)=>{
+    const campaignInspect=(container,trade,loaded)=>{
       const path=runAPI(trade.run_id);
       const frozen=node('div');
       const grade=node('div');
@@ -619,6 +619,7 @@ function paintCampaignTrades(body, ledger, context, query) {
       };
       read(path+'/tickets/'+encodeURIComponent(trade.id)).then(evidence=>{
         if (!container.isConnected) return;
+        loaded(evidence);
         renderSavedEvidence(frozen,evidence,{ticket:true,resultReview:true,showPortfolioSelection:true,exportLink:path+'?export=1',
           gameLink:game=>detailLink(new URL(dailyHref(trade),location.href).searchParams,{ticket:null,evidence:game})});
         if (!trade.result_id) campaignTradeEvidence(grade,details,trade,null,context.variant,evidence.evidence?.checkpoint);

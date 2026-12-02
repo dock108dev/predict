@@ -1,5 +1,6 @@
 import {ratio} from './pregame-prices.js';
 import {ageNode} from './board-elements.js';
+import {fairOdds} from './workspace-format.js';
 
 const node=(tag,text,cls)=>{
   const element=document.createElement(tag);
@@ -10,7 +11,10 @@ const node=(tag,text,cls)=>{
 const shown=(value,format)=>value!=null&&Number.isFinite(ratio(value))?format(ratio(value)):null;
 const money=(value,digits=2)=>shown(value,n=>n.toLocaleString('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:digits}));
 const percent=value=>shown(value,n=>(n>0?'+':'')+(100*n).toFixed(2)+'%');
-const price=value=>shown(value,n=>(100*n).toFixed(2)+'¢');
+const price=value=>shown(value,n=>{
+  const american=fairOdds(value);
+  return (100*n).toFixed(2)+'¢'+(american?` (${american})`:'');
+});
 const labels={
   full_size:'Full size', partial_size:'Partial size', confirmed_empty:'No displayed size',
   empty:'No displayed size', price_above_limit:'Price above limit', above_limit:'Price above limit',

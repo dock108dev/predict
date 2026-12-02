@@ -222,6 +222,17 @@ def test_paper_results_journey_refresh_and_exact_history():
                 json={
                     "ticket": dict(ticket, title=TITLE, kelly_budget_usd="75.32"),
                     "evidence": {
+                        "original_offer": {
+                            "record": {"quote": {"original": {"value": "769/100", "units": "decimal_odds"}}},
+                            "calculation_payload": {"reference": {
+                                "book": "betmgm", "probability": "12/77", "fair_odds": "+542",
+                                "market": {"family": "spread"},
+                                "prices": [
+                                    {"price_american": "+550", "side": "away", "line": "-29/2", "source_at": CLOCK},
+                                    {"price_american": "-500", "side": "home", "line": "29/2", "source_at": CLOCK},
+                                ],
+                            }},
+                        },
                         "sized_calculation": {
                             "fee": {"cashflows": {"loss": {"net_receipt_usd": "0.00"}}}
                         },
@@ -300,6 +311,11 @@ def test_paper_results_journey_refresh_and_exact_history():
         expect(trade).to_contain_text("East Carolina lost by 1")
         expect(trade).to_contain_text("-$75.32")
         expect(trade).to_contain_text("$15.18")
+        expect(trade.get_by_text("7.69× (+669)", exact=True).first).to_be_visible()
+        expect(trade.get_by_text("+542", exact=True).first).to_be_visible()
+        recorded = trade.get_by_role("row").filter(has_text="BetMGM")
+        expect(recorded.nth(0)).to_contain_text("+550")
+        expect(recorded.nth(1)).to_contain_text("-500")
         expect(
             trade.get_by_role("heading", name="Paper sizing and fee treatment")
         ).to_be_visible()
@@ -549,6 +565,7 @@ def test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence(
     cfg = dict(configuration(form), id=campaign)
     results = ledger_report(58)
     tickets = results["portfolios"]["all_venues"]["tickets"]
+    tickets[39].update(posted_odds="+300", depth=dict(version="official-native-depth-fixed-profit-1", quoted_price="1/4"))
     games = {game["game_id"]: game for game in results["games"]}
     pending = tickets[33]
     games[pending["game_id"]]["title"] = (
@@ -827,6 +844,9 @@ def test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence(
             assert filters["trade_venue"] == ["novig"]
         expect(rows.filter(has_text="Away 03 at Home 03")).to_contain_text("Nov 23")
         expect(rows.filter(has_text="Away 39 at Home 39")).to_contain_text("Nov 24")
+        native_trade = rows.filter(has_text="Away 39 at Home 39")
+        expect(native_trade).to_contain_text("25% (+300)")
+        expect(native_trade).to_contain_text("Fair +542")
         page.get_by_label("Grade", exact=True).select_option("unresolved")
         expect(rows).to_have_count(1)
         expect(rows.first).to_contain_text("Pending result")

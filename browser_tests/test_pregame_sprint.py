@@ -785,6 +785,7 @@ def test_modeled_dashboard_ev_and_payout_use_each_calculations_fee_assumption():
         liquidity=saved,
     )
     row["posted"]["native_price_probability"] = "0.06"
+    row["display"]["posted_odds"] = "+1567"
     book = dict(
         event_id="fixture-event",
         market_id="fixture-market",
@@ -850,12 +851,14 @@ def test_modeled_dashboard_ev_and_payout_use_each_calculations_fee_assumption():
         browser = pw.chromium.launch()
         page = browser.new_page(viewport={"width": 390, "height": 844})
         page.route("**/*", serve)
-        page.goto("http://predict.fixture/")
+        page.goto("http://predict.fixture/?board_view=all")
         expect(
-            page.get_by_role("table").get_by_text("$99.96 supported", exact=True)
+            page.get_by_role("table").get_by_text("6¢ (+1567)", exact=True)
         ).to_be_visible()
         page.get_by_role("button", name="View evidence", exact=False).click()
-        result = page.get_by_role("dialog").locator(".amount-result")
+        dialog = page.get_by_role("dialog")
+        dialog.get_by_text("Fill details", exact=True).click()
+        result = dialog.locator(".amount-result")
         expect(
             result.get_by_text("$1,566.04 · Fees excluded", exact=True)
         ).to_be_visible()
@@ -865,7 +868,7 @@ def test_modeled_dashboard_ev_and_payout_use_each_calculations_fee_assumption():
         expect(result.get_by_text("Modeled EV before fees", exact=True)).to_be_visible()
         expect(result.get_by_text("$99.96 · Fees excluded", exact=True)).to_be_visible()
         expect(result.get_by_text("204 native units", exact=True)).to_be_visible()
-        expect(result.get_by_text("49.00¢", exact=True)).to_be_visible()
+        expect(result.get_by_text("49.00¢ (+104)", exact=True)).to_be_visible()
         expect(result.get_by_text("Up to $0.00", exact=True)).to_have_count(0)
         page.get_by_role("button", name="$25", exact=True).click()
         expect(result.get_by_text("$12.50 · Fees included", exact=True)).to_be_visible()

@@ -7,7 +7,8 @@ const context={document,Date,Intl,JSON,Math,Number,String,BigInt,Map,Set,Error,U
  clock:value=>new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(new Date(value))};
 const strip=source=>source.replace(/^import .*;\n/gm,'').replace(/export /g,'');
 const load=(name,names)=>Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/'+name,'utf8'))+';return {'+names+'};})()',context));
-load('workspace-format.js','dateTime,venue,readable,percent,odds,selection,number');
+load('comparison-board.js','american,rational');
+load('workspace-format.js','dateTime,venue,readable,percent,odds,selection,number,fairOdds');
 load('data-market.js','marketRow,renderMarket,renderMarketInput');
 const positive={id:'positive-main',revision:'exact-revision',venue:'kalshi',outcome:'Utah Jazz',family:'spread',line:'27/2',main_role:'main',price:'109',price_units:'american_odds',fee_mode:{enabled:false},calculation:{status:'positive',net_ev_percent:'56/25'}};
 const negative={...positive,id:'negative-other',outcome:'Other team',line:'-13.5',calculation:{status:'negative',net_ev_percent:'-2'}};
@@ -15,6 +16,14 @@ const alternate={...positive,id:'alternate',line:'14.5',main_role:'alternate',ca
 const row={id:'game|spread|full_game',pull_id:'pull-2',title:'Jazz at Other team',sport:'NBA',start_at:'2026-11-24T00:00:00Z',family:'spread',state:'complete',received_at:'2026-11-23T22:00:00Z',headline:positive,previous_capture:{pull_id:'pull-1'}};
 const value={row,offers:[positive,negative,alternate],selected_offer:positive,reference_inputs:[{facts:{venue:'fanduel',side:'away',market:'spread',line:'13.5',price_american:'110',received_at:row.received_at}}],snapshot:{event:{away:'canonical:utah-jazz',participants:{'Utah Jazz':'canonical:utah-jazz'}},source_event:{teams:{away:{name:'Utah Jazz'}}}},history:[{pull_id:'pull-1',state:'complete',received_at:'2026-11-23T21:00:00Z'}]};
 (async()=>{
+ assert.equal(context.odds('2.71','percent'),'2.71% (+3590)');
+ assert.equal(context.odds('42','cents_per_contract'),'42¢ (+138)');
+ assert.equal(context.odds('0.60','usd_per_contract'),'$0.60 (-150)');
+ assert.equal(context.odds('.50','usd_per_contract'),'$0.50 (+100)');
+ assert.equal(context.odds('1.80','decimal_odds'),'1.80× (-125)');
+ assert.equal(context.fairOdds('200/401'),'+101');
+ assert.equal(context.fairOdds('200/403'),'+102');
+ assert.equal(context.fairOdds('1'),null);
  let navigation;const tr=context.marketRow(row,new URLSearchParams('sport=NBA&calculation_status=positive&token=sql-lease'),q=>navigation=q);
  assert.match(tr.textContent,/Utah Jazz \+13.5/);assert.match(tr.textContent,/\+109/);assert.match(tr.textContent,/\+2.24%/);assert(!tr.textContent.includes('27/2'));
  tr.querySelector('a').onclick({button:0,preventDefault(){}});assert.equal(navigation.get('offer'),positive.id);assert.equal(navigation.get('revision'),positive.revision);assert.equal(navigation.get('pull'),row.pull_id);assert.equal(navigation.get('calculation_status'),'positive');

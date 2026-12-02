@@ -118,7 +118,7 @@
 .experiment-version-notice p { margin: 0; }
 .experiment-detail { min-width:0; margin-block:.5rem; }
 .experiment-ledger-page { container:experiment-results / inline-size; }
-.result-ledger-compact-context { display:none; }
+:is(.result-ledger-compact-context,.result-ledger-price) { display:none; }
 #experiments-main .result-campaign-ledger-table .result-ledger-selection { overflow-wrap:anywhere; }
 #experiments-main .result-campaign-ledger-table td:first-child { width:43%; }
 #experiments-main .result-campaign-ledger-table td[data-label="Grade"] { font-size:.825rem; }
@@ -153,7 +153,8 @@
   #experiments-main .result-campaign-ledger-table .result-campaign-inspection td { grid-column:1/-1; white-space:normal; }
   #experiments-main .result-campaign-ledger-table .result-ledger-game { display:none; }
   #experiments-main .result-campaign-ledger-table .result-ledger-selection { font-size:.9rem; }
-  .result-ledger-compact-context { display:block; color:var(--muted); font-size:.7375rem; overflow-wrap:anywhere; }
+  :is(.result-ledger-compact-context,.result-ledger-price) { display:block; color:var(--muted); font-size:.7375rem; overflow-wrap:anywhere; }
+  .result-ledger-price { color:var(--ink); }
 }
 @media (pointer:coarse) {
   #experiments-main :is(.experiment-picker,.experiment-controls,.result-ledger-controls) select,

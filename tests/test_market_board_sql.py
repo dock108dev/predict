@@ -150,13 +150,20 @@ class MarketBoardSQL(LatestBoardFixture):
         return snapshot
 
     async def test_exact_main_winner_and_independent_markets_rank_before_paging(self):
+        def reference_prices(item):
+            reference = item['calculation_payload']['reference']
+            reference.update(book='fanduel', selected_outcome='home', fair_odds='-106', prices=[
+                dict(venue='fanduel', side='away', price_american='+105'),
+                dict(venue='fanduel', side='home', price_american='-115'),
+            ])
+
         with self.connect() as db:
             pull = self.start(db)
             self.publish(db,pull,captured_offer(ev='1/10',line='-3'),
                 captured_offer(ev='1/5',line='-3.5',venue='novig'),
                 captured_offer(ev='1/2',line='-4',main='alternate'),
                 captured_offer(ev='9/10',line='-5',main='unknown'),
-                captured_offer(ev='3/10',family='moneyline'))
+                captured_offer(ev='3/10',family='moneyline'),transform=reference_prices)
             page = market_board.markets(db,{},limit=1)
             self.assertEqual(page['total'],3)
             moneyline, = page['rows']
@@ -166,6 +173,8 @@ class MarketBoardSQL(LatestBoardFixture):
             self.assertEqual(second['family'],'spread')
             self.assertEqual(second['headline']['venue'],'novig')
             self.assertEqual(second['headline']['line'],'-3.5')
+            self.assertEqual(second['headline']['reference_price_american'],'-115')
+            self.assertEqual(second['headline']['reference']['fair_odds'],'-106')
             exact = market_board.detail(db,market_id=second['id'],pull_id=pull,
                 offer_id=second['headline']['id'],revision=second['headline']['revision'])
             self.assert_exact_headline(second['headline'],exact['selected_offer'])

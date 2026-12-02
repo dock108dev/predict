@@ -273,8 +273,15 @@ def compact_snapshot(snapshot, pull_id, family=None):
         for key in ('normalized_record','calculation_payload','fee_input','source_input'):
             display.pop(key,None)
         if display.get('reference'):
-            display['reference'] = {key:display['reference'][key] for key in
-                ('book','probability','selection_policy','trusted_book_count') if key in display['reference']}
+            reference = display['reference']
+            side = reference.get('selected_outcome')
+            if side and side == display.get('side') and display['calculation']['net_ev_ratio'] is not None:
+                matches = [price for price in reference.get('prices', ())
+                           if price.get('side') == side and price.get('venue') == reference.get('book')]
+                if len(matches) == 1 and matches[0].get('price_american') is not None:
+                    display['reference_price_american'] = matches[0]['price_american']
+            display['reference'] = {key:reference[key] for key in
+                ('book','probability','fair_odds','selection_policy','trusted_book_count') if key in reference}
         item['display_offer'] = display
         # A full offer already hashes the same exact inputs for its display
         # revision. Compact or previously versioned input keeps its own path.

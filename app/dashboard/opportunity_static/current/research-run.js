@@ -1,5 +1,6 @@
-import {card, count, details, label, link, list, node, pairs, pct, stack, table, text, time, usd} from './workspace-ui.js';
-import {number, selection, venue} from './workspace-format.js';
+import {card, count, details, label, link, list, node, pairs, pct, stack, table, time, usd} from './workspace-ui.js';
+import {fairOdds, number, priceWithAmerican, selection, venue} from './workspace-format.js';
+import {isContractVenue} from './pregame-prices.js';
 import {exactMoney, fixedProfitFields, mainFirstRule} from './research-campaigns.js';
 
 const variants = {best_venue:'Best venue only', all_venues:'All qualifying venues'};
@@ -21,6 +22,33 @@ const evidenceClock = new Intl.DateTimeFormat('en-US', {timeZone:'America/New_Yo
   month:'short', day:'numeric', hour:'numeric', minute:'2-digit', second:'2-digit', fractionalSecondDigits:3, timeZoneName:'short'});
 const preciseTime = value => value && Number.isFinite(Date.parse(value)) ? evidenceClock.format(new Date(value)) : 'Not recorded';
 
+export function bookPrice(probability, book, american) {
+  const price = number(probability);
+  if (price == null) return 'Price unavailable';
+  if (book === 'prophetx') return priceWithAmerican(american ?? fairOdds(price), 'american_odds');
+  return isContractVenue({venue:book}) ? priceWithAmerican(price * 100, 'cents_per_contract', american)
+    : priceWithAmerican(price, 'probability', american);
+}
+
+export function tradePrice(trade, original = trade.posted) {
+  const american = Math.abs(number(trade.posted_odds)) >= 100 ? trade.posted_odds : null;
+  const bookQuote = original?.native_price_probability ?? (trade.depth?.version === 'official-native-depth-fixed-profit-1'
+    ? trade.depth.quoted_price : null);
+  if (bookQuote != null) return bookPrice(bookQuote, trade.venue, american);
+  if (original?.value != null) return priceWithAmerican(original.value, original.units, american);
+  return priceWithAmerican(american, 'american_odds');
+}
+
+function referenceQuotes(reference) {
+  const prices = reference.prices || [];
+  const rows = prices.filter(row => row.price_american != null).map((row,index) => [
+    venue(row.venue || reference.book), selection({...row, outcome:row.outcome || row.side || reference.market?.outcomes?.[index],
+      family:reference.market?.family, line:row.line}),
+    priceWithAmerican(row.price_american, 'american_odds'), preciseTime(row.source_at), preciseTime(row.received_at),
+  ]);
+  return rows.length ? table(['Book','Market side','Source price','Source time','Received'], rows) : null;
+}
+
 export function portfolioSelectionFields(choice, family) {
   const tier = {main:'Qualifying main line', nearby_alternate:'Closest qualifying alternate'}[choice?.tier];
   if (!tier) return {};
@@ -38,7 +66,8 @@ export function portfolioSelectionFields(choice, family) {
     ...(anchorLine == null ? {} : {[anchorLabel]:`${anchorLine}${anchorVenue}`}),
     ...(choice.tier==='nearby_alternate' && distance!=null ? {'Distance from main line':`${distance} ${distance===1 ? 'point' : 'points'}`} : {}),
     ...(ranked_quote_venue ? {'Ranking quote venue':venue(ranked_quote_venue)} : {}),
-    ...(fair_probability == null ? {} : {'Fair win probability used to rank':pct(fair_probability)}),
+    ...(fairOdds(fair_probability) ? {'Fair odds used to rank':fairOdds(fair_probability),
+      'Fair win probability used to rank':pct(fair_probability)} : {}),
     ...(role ? {'Selected quote line role':role} : {}),
   };
 }
@@ -67,11 +96,11 @@ function exposure(root, portfolio, games) {
   root.append(grid);
 }
 function ticketTable(portfolio, ticketLink) {
-  return table(['Game and start', 'Selection', 'Venue and price', 'EV and probability', 'Committed', 'Sporting-result grading', 'Evidence'], (portfolio.tickets || []).map(ticket => [
+  return table(['Game and start', 'Selection', 'Venue and entry price', 'Net EV and fair odds', 'Committed', 'Sporting-result grading', 'Evidence'], (portfolio.tickets || []).map(ticket => [
     stack(ticket.title, time(ticket.starts_at)),
     stack(selection({ ...ticket, selection_label:ticket.label }), label(ticket.family)),
-    stack(venue(ticket.venue), ticket.posted_odds),
-    stack(pct(ticket.ev), pct(ticket.probability) + ' probability'),
+    stack(venue(ticket.venue), tradePrice(ticket)),
+    stack(pct(ticket.ev), fairOdds(ticket.probability) || null),
     usd(ticket.stake_usd),
     stack(resultLabel[ticket.grading?.state] || 'Unresolved', ticket.grading?.pnl_usd == null ? label(ticket.grading?.reason) : usd(ticket.grading.pnl_usd)),
     evidenceLink('Inspect ticket', ticketLink(ticket)),
@@ -207,11 +236,12 @@ export function renderRun(root, {run, definition, report, comparison}, navigatio
   }));
   root.append(dispositions);
 }
-function evidenceSection(root, title, description, values, technical) {
+function evidenceSection(root, title, description, values, technical, quotes=null) {
   const section = node('section', undefined, 'workspace-panel');
   section.append(node('h3', title));
   if (description) section.append(node('p', description));
   if (values) section.append(pairs(values));
+  if (quotes) section.append(node('h4', 'Recorded sportsbook quotes'), quotes);
   if (technical) section.append(details('Exact evidence and source details', technical));
   root.append(section);
 }
@@ -261,14 +291,17 @@ export function renderSavedEvidence(root, value, {ticket, resultReview = false, 
     const portfolioSelection = item.portfolio_selection || trade.portfolio_selection;
     const fixed = sizing?.mode === 'fixed_profit';
     const recovered = item.source_kind === 'retrospective_raw_t10';
+    const entryPrice = tradePrice(item,original);
     if (!resultReview) {
       root.append(node('h3', item.title + ' · ' + selection({ ...item, selection_label:item.label })));
-      root.append(node('p', `${venue(item.venue)} at ${text(item.posted_odds)}. This modeled ticket uses the frozen T−10 offer and its recorded probability.`));
     }
     if (recovered) root.append(node('p', `The model used the retained original T−10 response to reconstruct probability and EV. Reconstruction saved ${time(item.reconstructed_at)}.`, 'workspace-notice'));
     if (item.game_id) root.append(evidenceLink('Open frozen checkpoint', gameLink(item.game_id)));
     evidenceSection(root, 'Frozen quote', null, {
-      'Posted odds':item.posted_odds, 'Original source price':original?.value ?? item.posted_odds,
+      'Entry price':entryPrice,
+      ...(original?.transformation==='one_minus_native_bid' && original.native_value != null ? {
+        'Original opposite-side bid':priceWithAmerican(original.native_value, original.native_units),
+      } : {}),
       Venue:venue(item.venue), Provider:quote.provider || item.identity?.provider,
       'Provider event ID':quote.provider_event_id, 'Provider outcome ID':quote.provider_odd_id,
       'Venue-native contract ID':quote.venue_contract_id || 'Unavailable in captured evidence',
@@ -282,10 +315,12 @@ export function renderSavedEvidence(root, value, {ticket, resultReview = false, 
       'Modeled decision time':preciseTime(item.decision_at), 'Capture eligibility':recovered ? 'Retrospective reconstruction; original T−10 response' : 'Valid frozen T−10 checkpoint',
     }, {checkpoint:evidence.checkpoint, original_offer:offer, source_quote:quote, clocks});
     evidenceSection(root, 'Probability and screening', 'Net EV weights the modeled win and loss return rates by their frozen outcome probabilities.', {
-      'Estimated outcome probability':pct(item.probability), 'Reference book':reference.book ? venue(reference.book) : 'Unknown',
+      'Fair odds':reference.fair_odds || fairOdds(reference.probability ?? item.probability) || 'Unavailable',
+      'Estimated outcome probability':pct(reference.probability ?? item.probability),
+      'Reference book':reference.book ? venue(reference.book) : 'Unknown',
       'Gross EV at quoted price':pct(trade.gross_ev), 'Screening EV (rounded for display)':pct(item.screen_ev),
       'EV at modeled commitment':pct(item.ev),
-    }, {reference, exact_probability:item.probability, exact_screen_ev:item.screen_ev, exact_sized_ev:item.ev});
+    }, {reference, exact_probability:item.probability, exact_screen_ev:item.screen_ev, exact_sized_ev:item.ev}, referenceQuotes(reference));
     if (portfolioSelection?.tier) evidenceSection(root, 'Portfolio selection', mainFirstRule.description,
       showPortfolioSelection ? portfolioSelectionFields(portfolioSelection,item.family) : null, portfolioSelection);
     const depth = evidence.depth;
@@ -298,7 +333,7 @@ export function renderSavedEvidence(root, value, {ticket, resultReview = false, 
       ...(depth ? {
         'Displayed native quantity within limit':depth.available_native_quantity,
         'Displayed purchase value within limit':exactMoney(depth.available_purchase_usd),
-        'Average modeled contract price':pct(depth.modeled_average_price),
+        'Average modeled fill price':bookPrice(depth.modeled_average_price, item.venue),
         'Public book receipt bundle':depth.bundle_id,
       } : {'Executable size at the quoted price':trade.size?.executable_size_evidence === 'unavailable'
         ? 'Unavailable in captured evidence' : trade.size?.executable_size_evidence}),

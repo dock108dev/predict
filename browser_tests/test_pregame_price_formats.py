@@ -18,7 +18,13 @@ def test_contract_quote_formats_and_legacy_fallback():
 
         def serve(route):
             name = Path(urlparse(route.request.url).path).name
-            if name in ("pregame-prices.js", "bet-journal-defaults.js"):
+            if name in (
+                "pregame-prices.js",
+                "bet-journal-defaults.js",
+                "workspace-format.js",
+                "desk-preferences.js",
+                "comparison-board.js",
+            ):
                 route.fulfill(path=ASSETS / name)
             else:
                 route.fulfill(content_type="text/html", body="<html></html>")

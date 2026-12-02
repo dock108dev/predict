@@ -1,8 +1,8 @@
 import {count, details, label, link, node, pairs, pct, stack, table, time, usd} from './workspace-ui.js';
-import {number, selection, venue} from './workspace-format.js';
+import {fairOdds, number, selection, venue} from './workspace-format.js';
 import {qualityComparison} from './research-quality.js';
 import {band, comparisonCounts, exactMoney, fixedProfitFields, mainFirstRule, sizingTitle, workbenchPeriod, workbenchSizing} from './research-campaigns.js';
-import {portfolioSelectionFields} from './research-run.js';
+import {portfolioSelectionFields, tradePrice} from './research-run.js';
 import {campaignGradeFilters, familyFilters, gameLeague, gradeFilters, ledgerPageSizes, ledgerViewModel, matchesTradeFilters,
   requestedTrade, selectedSport, sportFilters, tradeFilters, tradeSorts, venueFilters} from './research-ledger.js';
 
@@ -416,12 +416,12 @@ function gameView(game, portfolio, navigation, inspectTrade) {
     dropdown('Show trades', gradeFilters, filters.grade, value => change('trade_filter', value), 'game-trade-filter'));
   panel.append(node('h4', 'Selected paper trades'), controls);
   if (!matching.length) panel.append(node('p', 'No trades match this view.'));
-  else panel.append(gameTable(['Selection', 'Venue', 'Odds', 'Probability', 'EV', 'Stake', 'Expected profit', 'Grade', 'Return', 'P/L'], matching.map(ticket => {
+  else panel.append(gameTable(['Selection', 'Venue', 'Entry price', 'Fair odds', 'Net EV', 'Stake', 'Expected profit', 'Grade', 'Return', 'P/L'], matching.map(ticket => {
     const selectionLink = link(ticketSelection(ticket), navigation.href({trade:ticket.id,sizing_quote:null,sizing_bet:null}));
     if (trade?.id === ticket.id) selectionLink.setAttribute('aria-current', 'true');
     const selection = node('div');
     selection.append(selectionLink, compactTradeTerms(ticket));
-    return [selection, venue(ticket.venue), ticket.posted_odds, pct(ticket.probability), pct(ticket.ev), money(ticket.stake_usd),
+    return [selection, venue(ticket.venue), tradePrice(ticket), fairOdds(ticket.probability) || '—', pct(ticket.ev), money(ticket.stake_usd),
       money(ticket.expected_profit_usd), gradeLabel(ticket), money(ticket.return_usd), moneyCell(ticket.pnl_usd)];
   }), 'game-trades-table', 'Game trade rows', navigation));
   return panel;
@@ -437,16 +437,17 @@ function tradeView(trade, game, navigation, inspectTrade) {
   panel.append(link('Back to game trades', navigation.href({trade:null,sizing_quote:null,sizing_bet:null})), headline,
     node('p', gradeStates[grade.state] || 'Unresolved', 'results-score'));
   if (grade.explanation || grade.reason) panel.append(node('p', grade.explanation || label(grade.reason)));
-  panel.append(pairs({
+  const facts = entryFacts(trade, {
     [trade.capture_origin === 'reconstructed' ? 'Reconstructed probability' : 'Frozen probability']:pct(trade.probability),
     'Net EV at commitment':pct(trade.ev), Stake:money(trade.stake_usd),
     'Expected profit · stake × net EV':money(trade.expected_profit_usd), 'Modeled return':money(trade.return_usd),
     'Modeled P/L · return minus stake':money(trade.pnl_usd), 'Capture origin':label(trade.capture_origin),
     ...portfolioSelectionFields(trade.portfolio_selection,trade.family),
-  }));
+  });
+  panel.append(facts.fields);
   selectedEvidence(panel, navigation, 'trade', resultEvidence(game.result, grade),
     details('Exact grading inputs and ticket identity', trade), calculation);
-  inspectTrade(calculation, trade);
+  inspectTrade(calculation, trade, facts.load);
   return panel;
 }
 
@@ -455,8 +456,19 @@ function moneyCell(value, signed = false) {
   return node('span', money(value, signed), amount > 0 ? 'result-positive' : amount < 0 ? 'result-negative' : undefined);
 }
 
+function entryFacts(trade, other, className) {
+  const fields = pairs({'Entry price':tradePrice(trade), 'Fair odds at entry':fairOdds(trade.probability) || 'Unavailable',
+    ...other}, className);
+  const price = fields.querySelector('dd');
+  return {fields, load:value => {
+    const original = value.evidence?.original_offer?.record?.quote?.original;
+    if (original) price.textContent = tradePrice(trade, original);
+  }};
+}
+
 function compactTradeTerms(ticket) {
-  const terms = [venue(ticket.venue), ticket.posted_odds, `${pct(ticket.ev)} EV`, `${money(ticket.stake_usd)} stake`];
+  const fair = fairOdds(ticket.probability);
+  const terms = [venue(ticket.venue), tradePrice(ticket), fair && `Fair ${fair}`, `${pct(ticket.ev)} net EV`, `${money(ticket.stake_usd)} stake`].filter(Boolean);
   return node('small', terms.join(' · '), 'result-ledger-mobile-terms');
 }
 
@@ -479,15 +491,15 @@ function tradeInspector(trade, game, ledger, navigation, inspectTrade) {
     panel.append(link('Show selected trade in ledger', navigation.href({trade_page:ledger.selectionPage})));
   }
   const probability = trade.capture_origin === 'reconstructed' ? 'Reconstructed probability' : 'Frozen probability';
-  panel.append(pairs({
-    'Posted odds':trade.posted_odds,
+  const facts = entryFacts(trade, {
     [probability]:pct(trade.probability),
     'Net EV at commitment':pct(trade.ev),
     Stake:money(trade.stake_usd),
     'Expected profit at entry':money(trade.expected_profit_usd),
     'Modeled return':money(trade.return_usd),
     ...portfolioSelectionFields(trade.portfolio_selection,trade.family),
-  }));
+  });
+  panel.append(facts.fields);
   const pnl = node('p', undefined, 'result-inspector-pnl');
   pnl.append(node('strong', 'Modeled P/L'), moneyCell(trade.pnl_usd));
   panel.append(pnl);
@@ -514,6 +526,7 @@ function tradeInspector(trade, game, ledger, navigation, inspectTrade) {
   selectedEvidence(panel, navigation, 'trade', evidence, resultEvidence(game?.result, grade),
     details('Exact grading inputs and ticket identity', trade));
   const showWitness = value => {
+    facts.load(value);
     const {kelly, clocks} = value.evidence?.trade || {};
     const actualSizing = value.evidence?.trade?.sizing || value.ticket?.sizing || sizing;
     const age = clocks?.quote_age_at_receipt_seconds;
@@ -535,8 +548,8 @@ function tradeInspector(trade, game, ledger, navigation, inspectTrade) {
 }
 
 function ledgerTable(ledger, gameFor, leagueFor, navigation, showInspector, campaign) {
-  const headers = campaign ? ['Market', 'Venue', 'Odds', 'Entry EV', 'Commitment', 'Grade', 'Paper P&L']
-    : ['Selection', 'Venue', 'Odds', 'EV', 'Stake', 'Grade', 'Modeled P/L'];
+  const headers = campaign ? ['Market', 'Venue', 'Entry price', 'Net EV', 'Commitment', 'Grade', 'Paper P&L']
+    : ['Selection', 'Venue', 'Entry price', 'Net EV', 'Stake', 'Grade', 'Modeled P/L'];
   const scroll = table(headers, ledger.rows.map(ticket => {
     const selected = showInspector && ticket.id === ledger.selected?.id;
     const exactSelection = ticketSelection(ticket);
@@ -565,15 +578,19 @@ function ledgerTable(ledger, gameFor, leagueFor, navigation, showInspector, camp
       if (metadata) context.append(node('span', ' · ', 'result-ledger-game-separator'));
       context.append(node('span', matchup, 'result-ledger-matchup'));
     }
+    const fair = fairOdds(ticket.probability);
+    const entryPrice = tradePrice(ticket);
+    const fairLabel = fair && `Fair ${fair}`;
     if (campaign) {
       const source = {prospective:'Prospective', retained_replay:'Replay'}[ticket.capture_cohort || ticket.decision_mode];
+      const prices = [entryPrice,fairLabel].filter(Boolean).join(' · ');
       selectionCell.append(pick, node('small', [matchup,venue(ticket.venue),source,date].filter(Boolean).join(' · '),
-        'result-ledger-compact-context'), context);
+        'result-ledger-compact-context'), node('small',prices,'result-ledger-price'), context);
     } else selectionCell.append(pick, context, compactTradeTerms(ticket));
     const grade = gradeLabel(ticket), tone = grade === 'Win' ? 'result-positive' : grade === 'Loss' ? 'result-negative' : '';
     const pnl = moneyCell(ticket.pnl_usd, campaign);
     if (campaign && ticket.pnl_usd == null) pnl.append(node('small', grade, 'result-ledger-compact-context'));
-    return [selectionCell, venue(ticket.venue), ticket.posted_odds, pct(ticket.ev), money(ticket.stake_usd),
+    return [selectionCell, venue(ticket.venue), stack(entryPrice,fairLabel), pct(ticket.ev), money(ticket.stake_usd),
       node('span', grade, tone), pnl];
   }));
   scroll.classList.add('result-ledger-table');
@@ -724,18 +741,18 @@ export function campaignTradeLedger(trades, config, navigation, {dailyHref, camp
     };
     const exact = link('Open exact dated trade and evidence', dailyHref(trade));
     heading.append(title, close);
-    panel.append(heading, pairs({
-      'Posted odds':trade.posted_odds, 'Entry net EV':pct(trade.ev), Commitment:money(trade.stake_usd),
-      'Frozen probability':pct(trade.probability), 'Expected at entry':money(trade.expected_profit_usd),
+    const facts = entryFacts(trade, {
+      'Entry net EV':pct(trade.ev), Commitment:money(trade.stake_usd), 'Expected at entry':money(trade.expected_profit_usd),
       'Paper P&L':money(trade.pnl_usd, true),
-    }, 'workspace-stats'), exact);
+    }, 'workspace-stats');
+    panel.append(heading, facts.fields, exact);
     cell.append(panel);
     inspection.append(cell);
     row.after(inspection);
     row.classList.add('result-ledger-selected');
     pick.setAttribute('aria-expanded', 'true');
     pick.setAttribute('aria-controls', inspection.id);
-    campaignInspect(panel, trade);
+    campaignInspect(panel, trade, facts.load);
     return true;
   }
   for (const [id, pick] of links) pick.onclick = event => {

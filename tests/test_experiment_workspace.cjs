@@ -14,6 +14,7 @@ const $=id=>document.getElementById(id),pending=[],downloads=[],revoked=[];
 const context={document,URLSearchParams,Blob,URL:{createObjectURL:blob=>{downloads.push(blob);return 'blob:captured-game';},revokeObjectURL:url=>revoked.push(url)},Date,Intl,JSON,Math,Number,String,BigInt,Map,Set,Error,location:{pathname:'/experiments',search:'?context=0'},history:{pushState(){},replaceState(){}},window:{addEventListener(){}},fetch:(url,options)=>new Promise(resolve=>pending.push({url,options,resolve}))};
 const strip=source=>source.replace(/^import .*;\n/gm,'').replace(/export /g,'');
 context.clock=value=>new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(new Date(value));
+Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/comparison-board.js','utf8'))+';return {american,rational};})()',context));
 Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-format.js','utf8'))+';return {dateTime,venue,selection,odds};})()',context));
 Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-scope.js','utf8'))+';return {referenceOnly,isTradingVenue};})()',context));
 vm.runInNewContext(strip(fs.readFileSync('app/dashboard/opportunity_static/current/experiment.js','utf8')),context);

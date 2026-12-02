@@ -378,9 +378,18 @@ def test_market_bookmark_refuses_a_replaced_exact_offer():
         outcome="Home",
         line="-2.5",
         venue="novig",
-        price="+120",
-        price_units="american_odds",
+        price="2.71",
+        price_units="percent",
         calculation=dict(status="positive", net_ev_percent="2"),
+        reference=dict(
+            book="fanduel",
+            probability="200/403",
+            selected_outcome="home",
+            prices=[
+                dict(venue="fanduel", side="away", price_american="-180"),
+                dict(venue="fanduel", side="home", price_american="+150"),
+            ],
+        ),
     )
     market = dict(
         id="canonical:game|spread|full_game",
@@ -408,7 +417,11 @@ def test_market_bookmark_refuses_a_replaced_exact_offer():
             assert (
                 query["sport"] == "NCAAB" and query["calculation_status"] == "positive"
             )
-            latest = dict(selected, revision=available_revision)
+            latest = dict(
+                selected,
+                revision=available_revision,
+                reference=dict(book="fanduel", probability="200/403"),
+            )
             route.fulfill(
                 json=dict(
                     rows=[dict(market, headline=latest)],
@@ -449,9 +462,20 @@ def test_market_bookmark_refuses_a_replaced_exact_offer():
         expect(page.locator("#catalog-status")).to_contain_text(
             "1 market · positive EV filter"
         )
+        row = page.locator("#catalog-rows tr")
+        expect(row.locator('[data-label="Venue odds"]')).to_contain_text(
+            "2.71% (+3590)"
+        )
+        expect(row.locator('[data-label="Fair odds"]')).to_contain_text("+102")
+        expect(row.get_by_role("link", name="See price")).to_be_visible()
         page.get_by_role("link", name="+2.00%", exact=True).click()
         inspector = page.get_by_role("dialog")
         expect(inspector).to_contain_text("Stored screening EV +2.00%")
+        odds = inspector.locator(".data-odds-strip")
+        expect(odds).to_contain_text("2.71% (+3590)")
+        expect(odds).to_contain_text("+150")
+        expect(odds).to_contain_text("+102")
+        expect(odds).not_to_contain_text("-180")
         bookmarked = page.url
         page.reload()
         expect(inspector).to_contain_text("Stored screening EV +2.00%")

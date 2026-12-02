@@ -9,7 +9,6 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_saved_capture_uses_explicit_owner_and_keeps_zero_source_price():
     script = r"""
 import assert from 'node:assert/strict';
-import {renderSavedCapture} from './app/dashboard/opportunity_static/current/data-captures.js';
 class Element {
  constructor(tag) {this.tag=tag;this.children=[];this.dataset={};this.attributes={};this.textContent='';}
  append(...items) {this.children.push(...items);}
@@ -17,7 +16,8 @@ class Element {
  setAttribute(key,value) {this.attributes[key]=value;}
  removeAttribute(key) {delete this.attributes[key];}
 }
-globalThis.document={createElement:tag=>new Element(tag)};
+globalThis.document={documentElement:new Element('html'),createElement:tag=>new Element(tag)};
+const {renderSavedCapture}=await import('./app/dashboard/opportunity_static/current/data-captures.js');
 const allText=element=>element.textContent+' '+element.children.map(item=>typeof item==='string'?item:allText(item)).join(' ');
 const row={id:'exact-bet',venue:'fixture-book',original:{value:0},game_title:'Fixture game',market:{market:'total',line:'150'},side:'over',times:{source_at:'2026-11-22T21:00:00Z',received_at:'2026-11-22T21:00:01Z'}};
 const calls=[];

@@ -1,20 +1,64 @@
-import {dateTime,venue,readable,percent,odds,selection,number} from './workspace-format.js';
+import {dateTime,venue,readable,percent,odds,selection,fairOdds,number} from './workspace-format.js';
 import {nativeVenuePrice} from './pregame-prices.js';
 
 const node=(tag,text,cls)=>{const value=document.createElement(tag);if(text!==undefined)value.textContent=text;if(cls)value.className=cls;return value;};
 function cell(row,label,...values){const cell=node('td');cell.dataset.label=label;for(const [i,value]of values.filter(v=>v!==null&&v!==undefined&&v!=='').entries())cell.append(node(i?'small':'strong',value));row.append(cell);return cell;}
-const referenceBasis=offer=>{const ref=offer?.reference||offer?.calculation_payload?.reference;return ref?[venue(ref.book),number(ref.probability)===null?null:(number(ref.probability)*100).toFixed(2)+'% probability'].filter(Boolean).join(' · '):null;};
+const venueName=offer=>venue(offer.venue||offer.represented_venue||offer.book);
+const offerPrice=offer=>odds(offer.price,offer.price_units,offer.calculation_payload?.display?.posted_odds);
+const storedEV=offer=>percent(offer?.calculation?.net_ev_percent);
+export function capturedOdds(offer, reference=offer?.calculation_payload?.reference||offer?.reference) {
+ const confirmed=storedEV(offer)!==null && reference?.available!==false;
+ if (!confirmed || !reference) return {};
+ const side=reference.selected_outcome||offer.side;
+ if(offer.side && side!==offer.side)return {};
+ const prices=(reference.prices||[]).filter(price=>side && price.side===side && price.venue===reference.book);
+ const sportsbook=prices.length===1 ? prices[0].price_american : offer.reference_price_american;
+ return {book:reference.book, sportsbook,
+  fair:reference.fair_odds||offer.calculation_payload?.display?.fair_odds||fairOdds(reference.probability)};
+}
+export function oddsStrip(venuePrice, name, comparison) {
+ const strip=node('dl',undefined,'data-odds-strip');
+ for (const [label,value,source] of [
+  ['Venue odds',venuePrice,name],
+  ['Sportsbook odds',comparison.sportsbook==null?'Unavailable':odds(comparison.sportsbook),comparison.book && venue(comparison.book)],
+  ['Fair odds',comparison.fair||'Unavailable',comparison.fair && 'No vig'],
+ ]) {
+  const metric=node('div'), price=node('dd');
+  price.append(node('strong',value));
+  if(source)price.append(node('small',source));
+  metric.append(node('dt',label),price);strip.append(metric);
+ }
+ return strip;
+}
 const stateLabel=row=>({in_progress:'Capture in progress',running:'Capture in progress',partial:'Partial capture',failed:'Capture failed',cancelled:'Capture cancelled',coverage_uncertain:'Coverage uncertain',legacy_unverified:'Acquisition membership unverified'})[row.state]||readable(row.reason||row.state);
 function action(text,query,onNavigate){const a=node('a',text,'research-button');a.href='/data?'+query;a.onclick=event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();onNavigate(query);};return a;}
 export function marketRow(row,query,onNavigate){
  const tr=node('tr');tr.dataset.market=row.id;const offer=row.headline;
- cell(tr,'Game / start',row.title,`${row.sport||''} · ${dateTime(row.start_at)}`,row.identity_status==='source_local'?'Source-local identity':null);
- cell(tr,'Market / exact offer',readable(row.family),offer?selection(offer):'No eligible main offer',offer?.main_role==='alternate'?'Alternate winner':null);
- cell(tr,'Venue / odds',offer?venue(offer.venue||offer.represented_venue||offer.book):null,offer?odds(offer.price,offer.price_units):null);
+ const comparison=capturedOdds(offer);
+ cell(tr,'Market',offer?selection(offer):readable(row.family),row.title,
+  [offer&&readable(row.family),row.sport,dateTime(row.start_at),offer?.main_role==='alternate'?'Alternate':null].filter(Boolean).join(' · '),
+  row.identity_status==='source_local'?'Source-local identity':null);
+ cell(tr,'Venue odds',offer?offerPrice(offer):'Unavailable',offer&&venueName(offer));
  const exact=new URLSearchParams(query);exact.set('market',row.id);exact.set('pull',row.pull_id);for(const key of ['game','game_key','bet','revision','offer','market_tab'])exact.delete(key);
- const ev=cell(tr,'Screening EV');if(offer&&percent(offer.calculation?.net_ev_percent)!==null){exact.set('offer',offer.id);exact.set('revision',offer.revision);const link=action(percent(offer.calculation.net_ev_percent),exact,onNavigate);link.className='research-button market-ev catalog-status-'+offer.calculation.status;link.title='Inspect this exact offer and its stored calculation';ev.append(link);}else ev.append(node('strong',row.state==='complete'?readable(row.reason||'No matching reference pair in this pull'):stateLabel(row)));
- cell(tr,'Capture / references',dateTime(row.received_at),offer?.reference_basis||row.reference_basis||referenceBasis(offer)||(offer?'Same-pull reference evidence':null),row.fee_mode?.enabled===true?'Captured with fees included':null);
- const expand=new URLSearchParams(exact);expand.delete('offer');expand.delete('revision');cell(tr,'Offers').append(action('Offers & history',expand,onNavigate));return tr;
+ const expand=new URLSearchParams(exact);
+ if(offer){exact.set('offer',offer.id);exact.set('revision',offer.revision);}
+ const sportsbook=cell(tr,'Sportsbook odds');
+ if(comparison.sportsbook!=null)sportsbook.append(node('strong',odds(comparison.sportsbook)));
+ else if(comparison.book)sportsbook.append(action('See price',exact,onNavigate));
+ else sportsbook.append(node('span','Unavailable'));
+ if(comparison.book)sportsbook.append(node('small',venue(comparison.book)));
+ cell(tr,'Fair odds',comparison.fair||'Unavailable',comparison.fair&&'No vig');
+ const ev=cell(tr,'Screening EV');
+ if(storedEV(offer)!==null){
+  const link=action(storedEV(offer),exact,onNavigate);link.className='market-ev catalog-status-'+offer.calculation.status;
+  link.title='Inspect this exact offer and its stored calculation';ev.append(link);
+ }else linesUnavailable(ev,row);
+ const capture=cell(tr,'Capture',dateTime(row.received_at));
+ capture.append(action('Offers & history',expand,onNavigate));
+ return tr;
+}
+function linesUnavailable(cell,row){
+ cell.append(node('span','Unavailable'),node('small',row.state==='complete'?readable(row.reason||'No matching reference pair in this pull'):stateLabel(row)));
 }
 function referenceLabel(ref,value){
  const facts=ref.facts||ref,side=facts.side,event=value.snapshot?.event||{},source=value.snapshot?.source_event||{};
@@ -38,7 +82,7 @@ const capturedAvailability=offer=>offer.available===true?'Available at capture':
 const comparisonReason=offer=>offer.captured_comparison?.reason==='acquisition_receipt_membership_unverified'?'The exact quote receipt could not be verified.':'The exact captured outcome could not be verified.';
 function offerTable(root,offers,onSelect,grouped=false){
  const table=node('table',undefined,'catalog-table'),head=node('thead'),titles=node('tr');
- const headings=['Venue / odds','Price timing / availability','Stored EV','Inspect'];
+ const headings=['Venue odds','Fair odds','Price timing / availability','Stored EV','Inspect'];
  if(!grouped)headings.unshift('Selection / line');
  for(const text of headings)titles.append(node('th',text));
  head.append(titles);
@@ -46,7 +90,9 @@ function offerTable(root,offers,onSelect,grouped=false){
  for(const offer of offers){
   const row=node('tr');
   if(!grouped)cell(row,'Selection / line',selection(offer),comparisonReason(offer));
-  cell(row,'Venue / odds',venue(offer.venue||offer.represented_venue||offer.book),odds(offer.price,offer.price_units),offer.main_role==='alternate'?'Alternate':offer.main_role!=='main'?'Main status uncertain':null);
+  const comparison=capturedOdds(offer);
+  cell(row,'Venue odds',offerPrice(offer),venueName(offer),offer.main_role==='alternate'?'Alternate':offer.main_role!=='main'?'Main status uncertain':null);
+  cell(row,'Fair odds',comparison.fair||'Unavailable',comparison.book&&venue(comparison.book));
   cell(row,'Price timing / availability',capturedAvailability(offer),quoteTime(offer),`Received ${dateTime(offer.times?.received_at)}`);
   cell(row,'Stored EV',percent(offer.calculation?.net_ev_percent)||readable(offer.calculation?.reason||'No matching reference pair in this pull'));
   const button=node('button','Inspect');button.dataset.offerId=offer.id;button.dataset.offerRevision=offer.revision;
@@ -110,13 +156,11 @@ export function renderMarket(root,value,{positive=false,includeAlternates=false,
 }
 export function renderMarketInput(root,value){
  root.replaceChildren();const offer=value.selected_offer,row=value.row;if(!offer){root.append(node('p','The exact offer is absent from this captured snapshot. No replacement has been selected.'));return ()=>{};}
- root.append(node('h3',`${row.title} · ${selection(offer)}`));
- const summary=node('div',undefined,'market-inspector-summary');summary.append(node('strong',`${readable(row.family)} · ${venue(offer.venue||offer.represented_venue||offer.book)} · ${odds(offer.price,offer.price_units)}`),node('p',`Stored screening EV ${percent(offer.calculation?.net_ev_percent)||'unavailable'} · ${dateTime(row.received_at)}`));
+ root.append(node('h3',`${row.title} · ${selection(offer)}`),oddsStrip(offerPrice(offer),venueName(offer),capturedOdds(offer)));
+ const summary=node('div',undefined,'market-inspector-summary');summary.append(node('p',`Stored screening EV ${storedEV(offer)||'unavailable'} · ${dateTime(row.received_at)}`));
  summary.append(node('p',`${capturedAvailability(offer)} · ${quoteTime(offer)} · Received ${dateTime(offer.times?.received_at)}`));
  const payload=offer.calculation_payload||{},reference=payload.reference||offer.reference;const mode=offer.fee_mode||payload.fee_mode||value.fee_mode;
  summary.append(node('p',mode?(mode.enabled?'Captured with fees enabled':'Fees OFF'):'Captured fee treatment not recorded'));
- if(reference)summary.append(node('p',`Reference ${venue(reference.book)} · probability ${number(reference.probability)===null?'not available':(number(reference.probability)*100).toFixed(2)+'%'}`));
- else summary.append(node('p','Reference probability unavailable'));
  if(offer.captured_comparison?.status!=='matched')summary.append(node('p',comparisonReason(offer)+' This price stays separate from other venues.'));
  summary.append(node('p','Executable size was not verified in this capture.'));
  if(offer.calculation?.reason)summary.append(node('p',readable(offer.calculation.reason)));root.append(summary);
@@ -140,7 +184,8 @@ export function renderNativeObservation(root, evidence, exact){
  const saved=evidence.native_offer, row=saved.row, book=saved.book;
  const quote=node('section'), quoteTitle=node('h3',selection(row));
  quote.append(quoteTitle);
- quote.append(node('p',`${venue(row.venue)} · ${nativeVenuePrice(row)} · ${row.league} · ${dateTime(row.kickoff)}`));
+ quote.append(oddsStrip(nativeVenuePrice(row),venue(row.venue),capturedOdds(row,saved.reference)));
+ quote.append(node('p',`${row.league} · ${dateTime(row.kickoff)}`,'research-muted'));
  const clocks=node('dl',undefined,'market-inspector-summary');
  const proof=saved.book_evidence;
  for(const [name,value]of [

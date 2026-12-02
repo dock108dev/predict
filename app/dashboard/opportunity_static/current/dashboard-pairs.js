@@ -1,6 +1,6 @@
 import {bookName} from './pregame-labels.js';
 import {evidenceClock} from './pregame-liquidity.js';
-import {number, readable, selection} from './workspace-format.js';
+import {fairOdds, number, readable, selection} from './workspace-format.js';
 
 const legs = [];
 let payoutTarget = '10';
@@ -62,6 +62,7 @@ function legResult(pin, leg, now) {
   const fill = leg.fill;
   const terms = leg.settlement || {};
   const savedPrice = number(leg.saved_price);
+  const american = fairOdds(leg.saved_price);
   section.append(element('h4', pin.label));
   const unavailable = leg.reason || (Date.parse(leg.kickoff) <= now ? 'native_game_started' :
     Date.parse(leg.valid_until) <= now ? 'native_terms_changed' : null);
@@ -69,7 +70,8 @@ function legResult(pin, leg, now) {
   if (leg.venue) {
     const access = leg.access;
     section.append(facts([
-      ['Saved price', savedPrice == null ? 'Unavailable' : `${Number((savedPrice * 100).toFixed(6))}¢ per $1 payout`],
+      ['Saved price', savedPrice == null ? 'Unavailable' :
+        `${Number((savedPrice * 100).toFixed(6))}¢ per $1 payout${american ? ` (${american})` : ''}`],
       ['Event / market / outcome', [leg.event_id, leg.market_id, leg.outcome_id].join(' / ')],
       ['Scheduled start', time(leg.kickoff)],
       ['Source time', time(leg.source_at)], ['Received', time(leg.received_at)],

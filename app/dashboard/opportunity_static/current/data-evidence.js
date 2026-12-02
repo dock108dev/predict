@@ -1,4 +1,5 @@
-import {dateTime,venue,selection,percent,odds,number} from './workspace-format.js';
+import {dateTime,venue,selection,percent,odds} from './workspace-format.js';
+import {capturedOdds,oddsStrip} from './data-market.js';
 import {referenceOnly,tradingContext} from './workspace-scope.js';
 const node=(tag,text,cls)=>{const value=document.createElement(tag);if(text!==undefined)value.textContent=text;if(cls)value.className=cls;return value;};
 const known=value=>value===null||value===undefined||value===''?'Not recorded':String(value);
@@ -10,9 +11,9 @@ function table(parent,columns,rows){const value=node('table',undefined,'research
 export function renderInput(root,value){
  root.replaceChildren();
  root.append(node('h3',`${value.title} · ${selection(value)}`));
- const summary=node('div',undefined,'market-inspector-summary');summary.append(node('strong',`${value.family} · ${venue(value.original_bookmaker_id)} · ${odds(value.price,value.price_units)}`),node('p',`Stored EV ${percent(value.calculation?.net_ev_percent)||'unavailable'} · captured ${dateTime(value.times?.received_at||value.captured_at)}`));
  const reference=value.calculation_payload?.reference;
- if(reference)summary.append(node('p',`Reference ${venue(reference.book)} · probability ${number(reference.probability)===null?'not recorded':(number(reference.probability)*100).toFixed(2)+'%'}`));
+ root.append(oddsStrip(odds(value.price,value.price_units),venue(value.original_bookmaker_id),capturedOdds(value,reference)));
+ const summary=node('div',undefined,'market-inspector-summary');summary.append(node('p',`Stored EV ${percent(value.calculation?.net_ev_percent)||'unavailable'} · captured ${dateTime(value.times?.received_at||value.captured_at)}`));
  if(value.calculation?.reason)summary.append(node('p',value.calculation.reason.replaceAll('_',' ')));root.append(summary);
  if(reference?.prices){const inputs=section(root,'Supporting reference prices');table(inputs,['Book','Selection / line','Odds','Received'],reference.prices.map(row=>[venue(row.venue),selection(row),odds(row.price_american),dateTime(row.received_at)]));}
 
@@ -39,7 +40,7 @@ export function renderInput(root,value){
  const advanced=node('details');advanced.append(node('summary','Source identities, revisions, exact arithmetic and reproduction evidence'));root.append(advanced);root=advanced;
  const source=section(root,'1. Received source input');
  grid(source,{Provider:value.provider,'Original bookmaker / venue ID':value.original_bookmaker_id,'Represented venue':value.represented_venue,'Venue equivalence':value.venue_equivalence,'Source event ID':value.event_id,'Source market / odd ID':value.source_market_id,'Original price':value.price,'Price units':value.price_units,Outcome:value.outcome,'Exact line':value.line,'Source available':value.available,'Availability reason':value.availability_reason,'Source time':value.times.source_at,'Receipt time':value.times.received_at,'Receipt hash':value.receipt_sha256,'Source revision':value.source_revision});
- if(value.raw_observations)table(source,['Outcome','Side','Price','Units','Disposition'],value.raw_observations.map(row=>[row.label,row.side,row.price,row.units,row.disposition]));
+ if(value.raw_observations)table(source,['Outcome','Side','Price','Units','Disposition'],value.raw_observations.map(row=>[row.label,row.side,odds(row.price,row.units||'units unknown'),row.units,row.disposition]));
  evidence(source,'Retained source record',value.source_input);
  const identity=section(root,'2. Identity & settlement');
  grid(identity,{'Canonical event':value.identity.event_id,'Canonical contract':value.identity.contract_id,'Mapping status':value.identity.mapping_status,Settlement:value.identity.settlement,'Market family':value.family,'Source period':value.period,'Canonical period':value.identity.market?.period});

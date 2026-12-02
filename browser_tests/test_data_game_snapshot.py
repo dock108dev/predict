@@ -24,7 +24,10 @@ from tests.test_native_trading_sql import native_book
 
 async def _applied_catalog_filters(page, apply):
     async with page.expect_request(
-        lambda request: urlsplit(request.url).path in ("/api/research/games", "/api/research/markets")
+        lambda request: (
+            urlsplit(request.url).path
+            in ("/api/research/games", "/api/research/markets")
+        )
     ) as started:
         await apply.click()
     target = urlsplit((await started.value).url)
@@ -106,7 +109,11 @@ class DataGameSnapshot(PregameFixture):
             await expect(
                 evidence.get_by_role("heading", name="Orlando Magic -1.5")
             ).to_be_visible()
-            await expect(evidence).to_contain_text("Novig · 25% (+300)")
+            odds = evidence.locator(".data-odds-strip")
+            await expect(odds.get_by_text("Novig", exact=True)).to_be_visible()
+            await expect(odds.get_by_text("25% (+300)", exact=True)).to_be_visible()
+            await expect(odds.get_by_text("-110", exact=True)).to_be_visible()
+            await expect(odds.get_by_text("+100", exact=True)).to_be_visible()
             await expect(evidence).to_contain_text("via SportsGameOdds")
             await expect(evidence).to_contain_text("Price time Nov 17, 2:59 PM EST")
             await expect(evidence).to_contain_text("Received Nov 17, 3:00 PM EST")
@@ -166,7 +173,10 @@ class DataGameSnapshot(PregameFixture):
             await expect(page.locator("#catalog-status")).to_have_text("0 markets")
             await page.get_by_role("link", name="Market history").click()
             apply = filters.get_by_role("button", name="Apply filters")
-            await expect(page.locator("#catalog")).to_have_attribute("aria-busy", "false")
+            await expect(page.locator("#catalog")).to_have_attribute(
+                "aria-busy", "false"
+            )
+            await filters.get_by_text("More filters", exact=True).click()
             await filters.get_by_label("Venue or book").fill("novig")
             await filters.get_by_label("Game", exact=True).fill("Oregon State")
             path, applied = await _applied_catalog_filters(page, apply)
@@ -318,7 +328,9 @@ class DataGameSnapshot(PregameFixture):
             await page.get_by_role("link", name="Market history").click()
             filters = page.locator("#catalog-filters")
             apply = filters.get_by_role("button", name="Apply filters")
-            await expect(page.locator("#catalog")).to_have_attribute("aria-busy", "false")
+            await expect(page.locator("#catalog")).to_have_attribute(
+                "aria-busy", "false"
+            )
             await filters.locator("#sport").select_option("NBA")
             await filters.locator("#family").select_option("moneyline")
             for city in ("Sacramento", "Chicago"):
@@ -327,7 +339,9 @@ class DataGameSnapshot(PregameFixture):
                 )
                 path, applied = await _applied_catalog_filters(page, apply)
                 assert path == "/api/research/markets"
-                assert applied["sport"] == ["NBA"] and applied["family"] == ["moneyline"]
+                assert applied["sport"] == ["NBA"] and applied["family"] == [
+                    "moneyline"
+                ]
                 assert applied["search"] == [f"Minnesota at {city}"]
                 await expect(page.locator("#catalog-status")).to_have_text("1 market")
                 await expect(page.locator("#catalog-rows")).to_contain_text(
@@ -371,7 +385,9 @@ class DataGameSnapshot(PregameFixture):
             await inspect.click()
             dialog = page.get_by_role("dialog")
             await expect(dialog).to_contain_text("Under 230.5")
-            await expect(dialog).to_contain_text("Polymarket · +177")
+            odds = dialog.locator(".data-odds-strip")
+            await expect(odds.get_by_text("Polymarket", exact=True)).to_be_visible()
+            await expect(odds.get_by_text("+177", exact=True)).to_be_visible()
             await expect(dialog).to_contain_text(
                 "Executable size was not verified in this capture"
             )

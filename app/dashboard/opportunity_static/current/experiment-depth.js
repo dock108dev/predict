@@ -1,6 +1,7 @@
 import {count, label, link, node, pairs, pct, readJSON, table, time, usd} from './workspace-ui.js';
 import {venue} from './workspace-format.js';
 import {decisionCutoff, validCutoff} from './research-campaigns.js';
+import {bookPrice, tradePrice} from './research-run.js';
 
 const scenarioTitles={
   quoted:'Quoted price',
@@ -309,7 +310,7 @@ export function depthTrade(depth) {
     'Intended stake at quoted price':money(depth.intended_stake_usd),
     'Displayed native quantity within limit':qty(depth.available_native_quantity),
     'Displayed purchase value within limit':money(depth.available_purchase_usd),
-    'Modeled average contract price':rate(depth.modeled_average_price),
+    'Average modeled fill price':bookPrice(depth.modeled_average_price, depth.venue),
     'Modeled fees':money(depth.modeled_fee_usd),
     'Modeled winning profit':money(depth.modeled_win_profit_usd),
   });
@@ -401,12 +402,12 @@ export function depthCandidates(candidates) {
       status.setAttribute('role','status');
       controls.append(previous,status,next);
       observations.replaceChildren(table(
-        ['Date (ET)','Game and selection','Venue','Frozen odds','Intended stake','Native quantity at limit',
+        ['Date (ET)','Game and selection','Venue','Frozen entry price','Intended stake','Native quantity at limit',
           'Modeled price','Fee','Disposition'],
         rows.map(({depth,...row})=>[
           row.game_date,[row.game_title,row.label,row.line].filter(Boolean).join(' · '), label(row.venue),
-          qty(row.posted_odds),money(depth.intended_stake_usd),qty(depth.available_native_quantity),
-          rate(depth.modeled_average_price),money(depth.modeled_fee_usd),disposition(depth),
+          tradePrice({...row,depth}),money(depth.intended_stake_usd),qty(depth.available_native_quantity),
+          bookPrice(depth.modeled_average_price, row.venue),money(depth.modeled_fee_usd),disposition(depth),
         ])),controls);
     }
     filter.onchange=()=>{page=0;paint();};
@@ -429,7 +430,7 @@ export function depthDecisions(decisions) {
         const pick=game.picks[name];
         if (!pick) return '—';
         const selection=[pick.label,pick.line].filter(Boolean).join(' ');
-        return [selection,label(pick.venue),pick.posted_odds,money(pick.cash_commitment_usd)].join(' · ');
+        return [selection,label(pick.venue),tradePrice(pick),money(pick.cash_commitment_usd)].join(' · ');
       }),
     ])));
   });
