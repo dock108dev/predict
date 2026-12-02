@@ -66,7 +66,7 @@ class NativeTrading:
         self.references = {}
         self.priced_expiries = {}
         self.reference_pending = {}
-        self.reference_selected = None
+        self.reference_wake = asyncio.Event()
         self.last_pruned = None
         self.prophetx = None
         self.stream = None
@@ -95,11 +95,12 @@ class NativeTrading:
         with self.connector() as db:
             return read_all(db)
 
-    def write(self, observations, *, timing=None):
+    def write(self, observations, *, timing=None, reference_ids=None):
         from psycopg.errors import LockNotAvailable
 
         from app.research.records import LOCK as STORAGE_ADMISSION_LOCK
         from app.storage.native_trading import PUBLICATION_LOCK, publish
+        from app.storage import native_trading_sgo_work as sgo_work
         from .mens_d1_jobs import _late_capture_due
         from .runtime_status import AUTHORITY_LOCK
 
@@ -108,19 +109,25 @@ class NativeTrading:
             # preceding native commit and the latest runtime authority.
             # The dedicated connection releases both locks when it closes.
             lock_started = monotonic()
+            def deferred(reason):
+                if timing is not None:
+                    timing["lock_and_guard_ms"] = round((monotonic() - lock_started) * 1000, 3)
+                    timing["disposition"] = reason
+                return dict(state="deferred", reason=reason)
+
             try:
                 db.execute("SELECT pg_advisory_lock(%s)", (PUBLICATION_LOCK,))
                 db.execute("SELECT pg_advisory_lock_shared(%s)", (AUTHORITY_LOCK,))
             except LockNotAvailable:
-                return dict(state="deferred", reason="native_publication_lock_timeout")
+                return deferred("native_publication_lock_timeout")
             if self.protected() or _late_capture_due(db, self.now()):
-                return dict(state="deferred", reason="protected_checkpoint")
+                return deferred("protected_checkpoint")
             # Protected claims and their storage writes use this same research
             # lock. Optional native work yields if admission is already active.
             if not db.execute(
                 "SELECT pg_try_advisory_lock(%s) acquired", (STORAGE_ADMISSION_LOCK,)
             ).fetchone()["acquired"]:
-                return dict(state="deferred", reason="native_storage_admission_busy")
+                return deferred("native_storage_admission_busy")
             with db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 runtime = db.execute(
@@ -131,14 +138,17 @@ class NativeTrading:
                     or not runtime["dispatch"]
                     or str(runtime["runtime_id"]) != self.owner.service.runtime_id
                 ):
-                    return dict(state="deferred", reason="native_runtime_authority_changed")
+                    return deferred("native_runtime_authority_changed")
                 if (
                     not self.enabled()
                     or self.protected()
                     or _late_capture_due(db, self.now())
                 ):
-                    return dict(state="deferred", reason="protected_checkpoint")
+                    return deferred("protected_checkpoint")
                 paused = set(runtime["paused_sources"]) if runtime else set()
+                if reference_ids and (source_paused("sportsgameodds", paused)
+                                      or not self.enabled("sportsgameodds")):
+                    return deferred("sgo_source_paused")
                 accepted = {
                     key: value
                     for key, value in observations.items()
@@ -146,7 +156,7 @@ class NativeTrading:
                     and self._stream_valid(value)
                 }
                 if observations and not accepted:
-                    return dict(state="deferred", reason="native_source_paused")
+                    return deferred("native_source_paused")
                 shared = {key: witness["book_id"] for key, book in accepted.items()
                           if book.get("reason") != STREAM_GAP and (witness := stream_witness(book))
                           and witness["source"] == SYNCHRONIZED_STREAM}
@@ -163,10 +173,19 @@ class NativeTrading:
                                 if key not in shared or shared[key] in current}
                 at = self.now()
                 write_started = monotonic()
-                prune = self.last_pruned is None or at - self.last_pruned >= timedelta(
-                    minutes=1
+                prune = not reference_ids and (
+                    self.last_pruned is None or at - self.last_pruned >= timedelta(minutes=1)
                 )
-                result = publish(db, accepted, at=at, prune=prune)
+                if reference_ids:
+                    accepted = sgo_work.observations(
+                        db, reference_ids, at=at,
+                        paused=paused | set(self.owner.service.paused_sources),
+                    )
+                    result = publish(db, accepted, at=at, reference_only=True, timing=timing)
+                    sgo_work.acknowledge(db, result.get("references", {}),
+                                         selected_at=timing["selected_at"] if timing else at)
+                else:
+                    result = publish(db, accepted, at=at, prune=prune)
                 if timing is not None:
                     timing["commit_started_at"] = self.now().isoformat()
             if timing is not None:
@@ -823,102 +842,116 @@ class NativeTrading:
             await asyncio.sleep(TURN_PAUSE_SECONDS)
 
     def reference_changes(self, previous):
-        """Revalue retained books affected by accepted reference observations."""
+        """Retain the startup and fee-mode sweep outside exact SGO delivery."""
         from app.comparison.fee_mode import read as read_fee_mode
+        from app.storage.native_trading import BOOK_OBSERVED
 
         with self.connector() as db, db.transaction():
             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            # The admission clock is written in the current-reference transaction.
-            # A later page of an earlier started pull can advance it independently
-            # of checkpoints, which retain their own frozen acquisition evidence.
-            admissions = {
-                row["league"]: row["admitted_at"]
-                for row in db.execute("""SELECT league,max(admitted_at) admitted_at
-                    FROM public.current_sgo_delivery_clock WHERE admitted_at IS NOT NULL
-                    GROUP BY league""")
-            }
-            fee_revision = read_fee_mode(db)["revision"]
-            cursor = admissions, fee_revision
-            changed = None
-            if previous is not None and previous[1] == fee_revision:
-                changed = [league for league, admitted in admissions.items()
-                           if previous[0].get(league) != admitted]
-            if changed == []:
-                return cursor, {}
+            revision = read_fee_mode(db)["revision"]
+            if previous == revision:
+                return revision, {}
             at = self.now()
-            from app.storage.native_trading import BOOK_OBSERVED
-
-            event_scope = ""
-            params = [at, at + timedelta(hours=24)]
-            if changed:
-                # A partial delivery may admit only one event in a league.
-                # Use the earliest actual receipt from its new admissions so
-                # a delayed page can still qualify without scanning all heads.
-                event_scope = """
-                    AND o.game_link->>'status'='matched'
-                    AND EXISTS (SELECT 1 FROM (
-                        SELECT d.league,min(d.received_at) AS first_receipt
-                        FROM public.current_sgo_delivery_clock d
-                        JOIN unnest(%s::text[],%s::timestamptz[]) AS prior(league,admitted_at) USING (league)
-                        WHERE prior.admitted_at IS NULL OR d.admitted_at>prior.admitted_at
-                        GROUP BY d.league
-                    ) delivery WHERE delivery.league=o.league AND (
-                        EXISTS (SELECT 1 FROM public.sgo_quote_revision q
-                            WHERE q.is_current AND q.event_id=o.game_link->>'sgo_event_id'
-                              AND GREATEST(q.checked_order,q.received_order)>=extract(epoch FROM delivery.first_receipt))
-                        OR EXISTS (SELECT 1 FROM public.sgo_event_evidence e
-                            WHERE e.kind='frame' AND e.event_id=o.game_link->>'sgo_event_id'
-                              AND e.received_order>=extract(epoch FROM delivery.first_receipt))
-                    ))"""
-                params.extend([changed, [previous[0].get(league) for league in changed]])
             rows = db.execute(
                 f"""SELECT o.id,o.venue,o.book,o.record FROM public.native_trading_offer o
                 WHERE o.active AND o.starts_at>%s AND o.starts_at<=%s AND {BOOK_OBSERVED}
-                {event_scope} ORDER BY o.reference_valid_until IS NULL,
+                ORDER BY o.reference_valid_until IS NULL,
                     o.line_role IS DISTINCT FROM 'main',o.starts_at,o.id""",
-                params,
+                (at, at + timedelta(hours=24)),
             ).fetchall()
-            return cursor, {
+            return revision, {
                 row["id"]: dict(row["book"], _record=row["record"]) for row in rows
                 if not source_paused(row["venue"], self.owner.service.paused_sources)
             }
 
+    def sgo_reference_work(self):
+        from app.storage import native_trading_sgo_work as sgo_work
+
+        at = self.now()
+        paused = [venue for venue in BOOKS_PER_TURN if not self.enabled(venue)]
+        with self.connector() as db:
+            batch = sgo_work.select(db, at=at, paused=paused, limit=WRITE_BATCH)
+            pending = sgo_work.pending(db, at=at)
+        return [row["offer_id"] for row in batch], pending
+
+    async def listen_sgo_references(self, *_):
+        from app.storage.native_trading_sgo_work import CHANNEL
+        from .bulk_checkpoint import owned_thread
+
+        with self.connector() as db:
+            db.execute(f"LISTEN {CHANNEL}")
+            self.reference_wake.set()
+            while True:
+                # Keep this dedicated connection owned through cancellation.
+                if await owned_thread(lambda: next(db.notifies(timeout=0.5, stop_after=1), None)):
+                    self.reference_wake.set()
+
     async def references_loop(self, *_):
         previous = None
         while True:
-            if self.enabled() and not self.protected():
+            self.reference_wake.clear()
+            if self.enabled():
                 previous = await self.revalue_references(previous)
-            ready = self.progress.get("reference_publication", {}).get("state") == "pending"
-            await asyncio.sleep(TURN_PAUSE_SECONDS if ready else 5)
+            progress = self.progress.get("reference_publication", {})
+            if progress.get("state") == "pending":
+                delay = 0.35 if progress.get("pending_heads") else TURN_PAUSE_SECONDS
+            elif progress.get("state") == "deferred":
+                delay = 1 if progress.get("reason") in ("protected_checkpoint", "sgo_source_paused",
+                                                         "native_source_paused") else 0.35
+            else:
+                delay = 2
+            try:
+                await asyncio.wait_for(self.reference_wake.wait(), timeout=delay)
+            except TimeoutError:
+                pass
 
     async def revalue_references(self, previous):
-        cursor, books = await asyncio.to_thread(self.reference_changes, self.reference_selected or previous)
-        self.reference_selected = cursor
-        if books:
-            # Read new admitted deliveries before resuming the startup or fee
-            # sweep. The write still resolves each book against the newest
-            # committed reference and discards any superseded native image.
-            books.update((cid, book) for cid, book in self.reference_pending.items() if cid not in books)
-            self.reference_pending = books
+        from .bulk_checkpoint import owned_thread
 
+        batch, pending = await asyncio.to_thread(self.sgo_reference_work)
+        progress = self.progress.setdefault("reference_publication", {})
+        oldest = pending["oldest"]
+        progress.update(pending_heads=pending["n"], oldest_pending_at=oldest.isoformat() if oldest else None,
+                        oldest_pending_ms=max(0, round((self.now() - oldest).total_seconds() * 1000))
+                        if oldest else None)
+        if self.protected():
+            progress.update(state="deferred", reason="protected_checkpoint")
+            return previous
+        if batch and self.enabled("sportsgameodds"):
+            timing = dict(selected_at=self.now().isoformat(), selected_offers=batch)
+            result = await owned_thread(self.write, {}, timing=timing, reference_ids=batch)
+            self.references.update(result.pop("references", {}))
+            self.priced_expiries.update(result.pop("priced_expiries", {}))
+            if result.get("published"):
+                self.progress["last_publication"] = timing["commit_observed_by"]
+            reason = result.get("reason")
+            if reason:
+                self.progress.update(result)
+                deferrals = progress.setdefault("writer_deferrals", {})
+                deferrals[reason] = deferrals.get(reason, 0) + 1
+            progress.update(state="deferred" if reason else "pending", reason=reason, last_attempt=timing)
+            if "commit_observed_by" in timing:
+                progress["last_completed_batch_at"] = timing["commit_observed_by"]
+            return previous
+        if pending["n"]:
+            reason = "native_source_paused" if self.enabled("sportsgameodds") else "sgo_source_paused"
+            progress.update(state="deferred", reason=reason)
+        cursor, books = await asyncio.to_thread(self.reference_changes, previous)
+        if books:
+            self.reference_pending = books
         batch = {}
         for cid, book in tuple(islice(self.reference_pending.items(), WRITE_BATCH)):
             if self.enabled(book["venue"]) and stamp(book["_record"]["event"]["scheduled_start"]) > self.now():
                 batch[cid] = book
             else:
                 self.reference_pending.pop(cid)
-        progress = self.progress.setdefault("reference_publication", {})
         if batch and not await self.save(batch):
-            progress.update(state="deferred", pending_heads=len(self.reference_pending))
-            return previous
+            progress.update(state="deferred", reason=self.progress.get("reason"))
+            return cursor
         for cid in batch:
             self.reference_pending.pop(cid)
-        if batch:
-            progress["last_completed_batch_at"] = self.now().isoformat()
-        progress.update(state="pending" if self.reference_pending else "ready",
-                        pending_heads=len(self.reference_pending))
-        if self.reference_pending:
-            return previous
+        if not pending["n"]:
+            progress.update(state="pending" if self.reference_pending else "ready", reason=None)
         return cursor
 
     async def run(self, novig, native):
@@ -977,6 +1010,7 @@ class NativeTrading:
                             "native_identity_" + venue, self.refresh_identity, venue
                         )
                     )
+                tasks.create_task(supervise("native_sgo_wake", self.listen_sgo_references))
                 tasks.create_task(supervise("native_references", self.references_loop))
         finally:
             try:

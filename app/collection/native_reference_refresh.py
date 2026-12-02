@@ -166,6 +166,8 @@ class NativeReferenceRefresh:
             worker.metrics["dashboard_reference_refresh"] = dict(
                 state="ready" if complete else "partial",
                 received_at=page.received_at,
+                receipt_sha256=getattr(page, 'receipt_sha256', None),
+                http_seconds=getattr(page, 'http_seconds', None),
                 requested_events=len(event_ids),
                 returned_events=len(page.events),
                 reference_rows=len(page.quotes),

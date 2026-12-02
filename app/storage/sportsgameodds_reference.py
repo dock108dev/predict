@@ -184,7 +184,7 @@ def prepare_page(page):
     return rows
 
 
-def upsert_rows(db, rows):
+def upsert_rows(db, rows, *, dashboard_changes=None):
     """Order exact observations in the caller's transaction, without inferring absence."""
     if not isinstance(rows, list) or len(rows) > MAX_ROWS or len(encoded(rows)) > MAX_BYTES:
         raise ValueError('sgo reference page capacity')
@@ -229,7 +229,21 @@ def upsert_rows(db, rows):
         total = db.execute('SELECT count(*) AS n FROM sgo_quote_revision WHERE is_current').fetchone()['n']
         if total + growth > MAX_CURRENT_ROWS:
             raise ValueError('sgo reference storage capacity')
-    return advance_quotes(db, rows, previous)
+    changes = dashboard_changes if dashboard_changes is not None else []
+    count = advance_quotes(db, rows, previous, dashboard_changes=changes)
+    if dashboard_changes is None and changes:
+        from .native_trading_sgo_work import enqueue
+
+        for (received_at, receipt), page_changes in group_dashboard_changes(changes).items():
+            enqueue(db, page_changes, received_at=received_at, receipt_sha256=receipt)
+    return count
+
+
+def group_dashboard_changes(changes):
+    pages = {}
+    for change, facts in changes:
+        pages.setdefault((facts['received_at'], facts['receipt_sha256']), []).append(change)
+    return pages
 
 
 def notify_dashboard_reference_change(db, sports, revision):
@@ -271,7 +285,7 @@ def confirm_exact_dashboard_checks(db, rows, previous, selected_ids):
               and (prior := previous.get(row['id'])) and prior['facts']['available']
               and Decimal(row['received_order']) > prior['check_order']]
     if not checks:
-        return 0
+        return []
     return db.execute(f'''UPDATE sgo_quote_revision q
         SET checked_order=i.received_order,checked_receipt_sha256=i.facts->>'receipt_sha256'
         FROM {QUOTE_INPUT}
@@ -284,10 +298,11 @@ def confirm_exact_dashboard_checks(db, rows, previous, selected_ids):
                i.facts->'market',i.facts->'period',i.facts->'side') IS NOT DISTINCT FROM
               (q.facts->'price_american',q.facts->'line',q.facts->'opposing_odd_id',
                q.facts->'phase',q.facts->'starts_at',q.facts->'alternate',q.facts->'partition',
-               q.facts->'market',q.facts->'period',q.facts->'side')''', (Jsonb(checks),)).rowcount
+               q.facts->'market',q.facts->'period',q.facts->'side')
+        RETURNING q.id,q.revision''', (Jsonb(checks),)).fetchall()
 
 
-def advance_quotes(db, rows, previous):
+def advance_quotes(db, rows, previous, *, dashboard_changes):
     """Advance the existing reference winner without rewriting its source body."""
     from app.collection.sportsgameodds_current_rows import CURRENT_VENUES
 
@@ -332,9 +347,37 @@ def advance_quotes(db, rows, previous):
             )) OR q.revision=i.revision)))''',
         (Jsonb(rows),)).fetchall()
     selected_ids = {r['id'] for r in eligible}
-    confirmed = confirm_exact_dashboard_checks(db, rows, previous, selected_ids)
+    confirmed = {row['id']: row['revision']
+                 for row in confirm_exact_dashboard_checks(db, rows, previous, selected_ids)}
+    from .native_trading_sgo_work import change as dashboard_change
+
+    for row in rows:
+        facts = row['facts']
+        if row['id'] in confirmed:
+            delivery = dashboard_change(dict(row, revision=confirmed[row['id']]),
+                                        material=False, kind='confirmed')
+            if delivery:
+                dashboard_changes.append((delivery, facts))
+        elif row['id'] in selected_ids:
+            prior = previous.get(row['id'])
+            earlier = prior['facts'] if prior else {}
+            if not facts['available'] and not earlier.get('available'):
+                continue
+            material = not prior or any(facts.get(k) != earlier.get(k) for k in (
+                'price_american', 'available', 'provider_available', 'alternate', 'phase',
+                'starts_at', 'opposing_odd_id', 'partition', 'period', 'side', 'market',
+            ))
+            kind = 'withdrawn' if not facts['available'] else 'changed' if material else 'confirmed'
+            delivery = dashboard_change(row, material=material, kind=kind)
+            if delivery:
+                dashboard_changes.append((delivery, facts))
+            if material and prior and earlier['available']:
+                prior_scope = dashboard_change(dict(row, facts=earlier), material=True, kind=kind)
+                if prior_scope and (not delivery or (prior_scope['family'], prior_scope['line'])
+                                    != (delivery['family'], delivery['line'])):
+                    dashboard_changes.append((prior_scope, facts))
     if not selected_ids:
-        return confirmed
+        return len(confirmed)
     selected = [row for row in rows if row['id'] in selected_ids]
     replaced = [previous[row['id']] for row in selected
                 if row['id'] in previous and previous[row['id']]['revision'] != row['revision']]
@@ -378,7 +421,7 @@ def advance_quotes(db, rows, previous):
                    if row['bookmaker_id'] in BEST_BOOKS and row['id'] in previous
                    and row['facts']['available'] != previous[row['id']]['facts']['available']}
     notify_dashboard_reference_change(db, transitions, selected[0]['facts']['receipt_sha256'])
-    return len(selected) + confirmed
+    return len(selected) + len(confirmed)
 
 
 def current_offer_quote_links(db, links):
@@ -416,7 +459,7 @@ def withdraw_current_offers(db, rows, links):
         (sorted(ids),)).rowcount
 
 
-def apply_event_lifecycle(db, frames, references, records):
+def apply_event_lifecycle(db, frames, references, records, *, dashboard_changes=None):
     """Apply sporting status before admitting execution prices under the writer lock."""
     from app.collection.sportsgameodds_current_rows import event_record
     from app.comparison.game_phase import PREGAME_SPORTSBOOK_SECONDS, sgo_event_status, sporting_phase
@@ -517,6 +560,9 @@ def apply_event_lifecycle(db, frames, references, records):
                        (eid, key, observation['competition'], start, exact_time(end.isoformat()),
                         Jsonb(observation), hashed(observation)))
         changed += 1
+        if dashboard_changes is not None:
+            dashboard_changes.append(dict(event_id=key, family=None, line=None, input_id=key,
+                                          revision=hashed(observation), material=True, kind='event_lifecycle'))
         if key in terminal:
             changed += db.execute("""UPDATE current_offer_storage o
                 SET facts=jsonb_set(o.facts,'{state}','"unavailable"'::jsonb),

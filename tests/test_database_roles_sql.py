@@ -59,6 +59,11 @@ def test_runtime_role_writes_and_denials(db, monkeypatch):
         assert web.execute(
             'SELECT count(*) n FROM pregame_monitor.current_pregame_price'
         ).fetchone()['n'] > 0
+        for privilege in ('SELECT', 'INSERT', 'UPDATE', 'DELETE'):
+            assert collector.execute(
+                "SELECT has_table_privilege('public.native_trading_sgo_work', %s) allowed",
+                (privilege,),
+            ).fetchone()['allowed']
         assert migrator.execute(
             "SELECT table_len FROM public.pgstattuple('public.odds_archive_stage'::regclass)"
         ).fetchone()['table_len'] >= 0
@@ -82,7 +87,7 @@ def test_runtime_role_writes_and_denials(db, monkeypatch):
                    "UPDATE current_pregame_price SET game_key='invalid'", "DELETE FROM paper_campaign",
                    "DELETE FROM ev_experiment_accounting", "DELETE FROM ev_experiment_task",
                    "INSERT INTO ev_experiment_depth DEFAULT VALUES", "DELETE FROM sgo_event_evidence",
-                   "DELETE FROM native_trading_snapshot")),
+                   "DELETE FROM native_trading_snapshot", "DELETE FROM native_trading_sgo_work")),
             (collector, ("UPDATE paper_campaign SET payload='{}'", "DELETE FROM odds_archive_batch",
                          "DELETE FROM odds_archive_stage", "DELETE FROM ev_experiment_accounting",
                          "INSERT INTO odds_archive_stage(batch_id) VALUES (NULL)",

@@ -550,7 +550,7 @@ def projection(
     )
 
 
-def publish(db, observations, *, at, prune=False):
+def publish(db, observations, *, at, prune=False, reference_only=False, timing=None):
     """One ordered current observation per exact native selection across restarts."""
     at = stamp(at)
     from app.collection.current_storage_policy import SQL_BYTE_CAP, sql_usage
@@ -559,6 +559,7 @@ def publish(db, observations, *, at, prune=False):
     from app.research.records import LOCK as STORAGE_ADMISSION_LOCK
     from .sportsgameodds_reference import HISTORY_RUNWAY
 
+    setup_started = monotonic()
     with db.transaction():
         db.execute("SELECT pg_advisory_xact_lock(%s)", (PUBLICATION_LOCK,))
         if not db.execute(
@@ -578,6 +579,9 @@ def publish(db, observations, *, at, prune=False):
                     WHERE o.snapshot_id=s.id)""",
                 (at - DASHBOARD_EVIDENCE_AGE,),
             )
+            from .native_trading_sgo_work import prune as prune_sgo_work
+
+            prune_sgo_work(db, at=at)
         if not observations:
             return dict(state="ready", published=0)
         # A checkpoint can enter its window after the collector's last
@@ -620,11 +624,20 @@ def publish(db, observations, *, at, prune=False):
             for item in observations.values()
             if item.get("venue") == "novig" and item.get("event_id")
         }
+        anchors_started = monotonic()
         games = anchors(db, at, novig_events=novig_events)
+        if timing is not None:
+            timing.update(
+                valuation_setup_ms=round((anchors_started - setup_started) * 1000, 3),
+                anchor_read_ms=round((monotonic() - anchors_started) * 1000, 3),
+                anchors_read=len(games),
+            )
+        projection_started = monotonic()
         from app.comparison.fee_mode import read as read_fee_mode
 
         mode = read_fee_mode(db)
         cached = {}
+        links = {}
         registered = {game["event"]["id"] for game in games if game["registered"]}
         count = 0
         refs, priced_expiries = {}, {}
@@ -695,7 +708,12 @@ def publish(db, observations, *, at, prune=False):
             elif not receipt.get("reason") and not receipt.get("levels") and not receipt.get("complete"):
                 receipt = dict(receipt, reason="book_unobserved")
             admitted_at = at
-            if prior:
+            if prior and reference_only:
+                # Reuse the existing native image and its original authority.
+                # A sportsbook delivery does not readmit or refresh a book.
+                receipt, record = prior["book"], prior["record"]
+                admitted_at = prior["evidence_admitted_at"] or prior["published_at"]
+            elif prior:
                 reported = receipt
                 try:
                     receipt = adopt(prior["book"], receipt, confirm_http=True,
@@ -714,14 +732,21 @@ def publish(db, observations, *, at, prune=False):
                     admitted_at = prior["evidence_admitted_at"] or prior["published_at"]
             evidence = native_book(receipt, at=at, known_at=admitted_at)
             book_deadline = evidence["current_until"] or at.isoformat()
-            if evidence["reason"] and not receipt.get("reason"):
+            if evidence["reason"] and not receipt.get("reason") and not reference_only:
                 if prior:
                     remember(cid, prior["reference_valid_until"], prior["book"])
                     continue
                 receipt = dict(receipt, reason=evidence["reason"], levels=[], complete=False)
-            game_link = link(
-                record["event"], games, prior=prior["game_link"] if prior else None
-            )
+            prior_link = prior["game_link"] if prior else None
+            if reference_only:
+                # Both inputs are identical for multiple offers on the same
+                # native occurrence. Keep the full ambiguity check once.
+                match_key = hashed([record["event"], prior_link])
+                if match_key not in links:
+                    links[match_key] = link(record["event"], games, prior=prior_link)
+                game_link = links[match_key]
+            else:
+                game_link = link(record["event"], games, prior=prior_link)
             eid = game_link.get("sgo_event_id")
             if eid not in cached:
                 rows = (
@@ -800,6 +825,8 @@ def publish(db, observations, *, at, prune=False):
             )
             size = len(encoded(payload))
             if size > MAX_SNAPSHOT_BYTES:
+                if reference_only:
+                    deferred_reason = "native_snapshot_capacity"
                 continue
             if size > available:
                 deferred_reason = "native_snapshot_capacity"
@@ -867,6 +894,9 @@ def publish(db, observations, *, at, prune=False):
                 "SELECT pg_notify(%s, payload) FROM unnest(%s::text[]) payload",
                 (DASHBOARD_UPDATES_CHANNEL, payloads),
             )
+        if timing is not None:
+            timing.update(offer_projection_ms=round((monotonic() - projection_started) * 1000, 3),
+                          exact_matches_checked=len(links), reference_events_read=len(cached))
         if deferred_reason:
             return dict(state="deferred", reason=deferred_reason, published=count,
                         references=refs, priced_expiries=priced_expiries)

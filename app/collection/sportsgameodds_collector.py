@@ -231,7 +231,8 @@ class GuardedPageCollector:
                     await retained
             page = self._accept(attempt, params, response, at)
             return replace(page, pull_id=pull_id or attempt, attempt_id=attempt,
-                           request_scope=dict(params), received_at=response.received_at)
+                           request_scope=dict(params), received_at=response.received_at,
+                           http_seconds=response.http_seconds)
         except asyncio.CancelledError:
             self.ledger.interrupt(attempt, evidence='request cancelled before accounting completed')
             raise

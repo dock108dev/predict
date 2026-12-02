@@ -1329,7 +1329,7 @@ class NativeTradingSQL(PregameFixture):
         await super().asyncSetUp()
         with self.connect() as db:
             db.execute(
-                "TRUNCATE native_trading_offer,native_trading_snapshot,native_trading_sgo_game"
+                "TRUNCATE native_trading_offer,native_trading_snapshot,native_trading_sgo_game,native_trading_sgo_work"
             )
             db.execute(
                 "DELETE FROM public.delivery_clock WHERE provider='sportsgameodds'"
@@ -1384,7 +1384,7 @@ class NativeTradingSQL(PregameFixture):
 
         owner = SimpleNamespace(
             service=SimpleNamespace(
-                dispatch=True, globally_stopped=False, paused_sources=[]
+                dispatch=True, globally_stopped=False, paused_sources=[], runtime_id="fixture"
             )
         )
         trader = NativeTrading(owner, connector=self.connect, now=lambda: now)
@@ -1400,20 +1400,13 @@ class NativeTradingSQL(PregameFixture):
                 VALUES('monitor-first','monitor-later','fixture',%s,'{}')""",
                 (now,),
             )
-        overrides = [{"state": "deferred", "reason": "protected_checkpoint"}]
-
-        def write(books):
-            if overrides:
-                return overrides.pop()
-            with self.connect() as db:
-                return native_trading.publish(db, books, at=now)
-
-        trader.write = write
+        trader.protected = lambda: True
         self.assertEqual(await trader.revalue_references(cursor), cursor)
-        self.assertEqual(trader.progress["reason"], "protected_checkpoint")
-        after = await trader.revalue_references(cursor)
-        self.assertNotEqual(after, cursor)
-        self.assertEqual(trader.reference_changes(after), (after, {}))
+        self.assertEqual(trader.progress["reference_publication"]["reason"], "protected_checkpoint")
+        self.assertEqual(trader.progress["reference_publication"]["pending_heads"], 1)
+        trader.protected = lambda: False
+        self.assertEqual(await trader.revalue_references(cursor), cursor)
+        self.assertEqual(trader.reference_changes(cursor), (cursor, {}))
         with self.connect() as db:
             updated = db.execute("SELECT * FROM native_trading_offer").fetchone()
             newest_pull = db.execute(

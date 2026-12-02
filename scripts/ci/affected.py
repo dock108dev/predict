@@ -26,6 +26,7 @@ SQL = [
     "tests/test_broad_native_matrix_sql.py",
 ]
 SGO_SQL = [
+    "tests/test_sgo_delivery_sql.py",
     "tests/test_sportsgameodds_ingress_sql.py",
     "tests/test_sportsgameodds_reference_sql.py",
 ]

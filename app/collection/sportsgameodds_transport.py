@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import re
 import json
+from time import monotonic
 
 import aiohttp
 
@@ -30,6 +31,7 @@ class PageResponse:
     retry_after_seconds: int | None
     invalid_cursor: bool = False
     provider_request_id: str | None = None
+    http_seconds: float | None = None
 
 
 def _invalid_cursor(body):
@@ -108,6 +110,7 @@ class SportsgameoddsTransport:
                 read_bufsize=4096, max_line_size=4096, max_field_size=4096)
             # aiohttp internal retry must not create an unaccounted paid request.
             self._session._retry_connection = False
+        started = monotonic()
         try:
             async with self._session.get(ENDPOINT, params=params,
                     headers={'x-api-key': api_key, 'Accept-Encoding': 'identity'},
@@ -140,7 +143,7 @@ class SportsgameoddsTransport:
                 if api_key.encode() in body:
                     raise TransportFailure('sensitive response suppressed')
                 return PageResponse(response.status, bytes(body), datetime.now(timezone.utc).isoformat(), retry,
-                                    provider_request_id=request_id)
+                                    provider_request_id=request_id, http_seconds=monotonic() - started)
         except (aiohttp.ClientError, TimeoutError, OSError):
             raise TransportFailure('provider request outcome uncertain') from None
 

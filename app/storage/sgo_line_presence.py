@@ -43,7 +43,7 @@ def retire_superseded_mains(db, events):
 def dashboard_main_replacements(db, incoming):
     """Retire an exact main only when an accepted, newer main replaces it."""
     if not incoming:
-        return 0
+        return set()
     # A previously retired line can return as an explicitly available
     # alternate with the same provider price clock, or as a newer main.
     restored = db.execute(
@@ -53,9 +53,10 @@ def dashboard_main_replacements(db, incoming):
         WHERE p.quote_id=q.id AND p.superseded_at<i.at
           AND i.at=COALESCE(q.checked_order,q.received_order)
           AND q.facts->'available'='true'::jsonb
-          AND (q.facts->'alternate'='true'::jsonb OR q.source_order>p.superseding_source_order)""",
+          AND (q.facts->'alternate'='true'::jsonb OR q.source_order>p.superseding_source_order)
+        RETURNING p.quote_id""",
         (Jsonb(incoming),),
-    ).rowcount
+    ).fetchall()
     retired = db.execute(
         """WITH mains AS MATERIALIZED (
           SELECT q.id,q.source_order,q.received_order,
@@ -70,13 +71,14 @@ def dashboard_main_replacements(db, incoming):
           SET superseded_at=m.latest_receipt,superseding_source_order=m.latest_source
         FROM mains m WHERE p.quote_id=m.id AND m.source_order<m.latest_source
           AND m.received_order<=m.latest_receipt
-          AND (p.superseded_at IS NULL OR m.latest_source>p.superseding_source_order)""",
+          AND (p.superseded_at IS NULL OR m.latest_source>p.superseding_source_order)
+        RETURNING p.quote_id""",
         (sorted({r['event'] for r in incoming}),),
-    ).rowcount
-    return restored + retired
+    ).fetchall()
+    return {r['quote_id'] for r in (*restored, *retired)}
 
 
-def observe(db, rows, *, include_alternates=False, events=(), received_at=None):
+def observe(db, rows, *, include_alternates=False, events=(), received_at=None, dashboard_quote_ids=None):
     if not rows and not (include_alternates and events and received_at):
         return 0
     incoming = [
@@ -152,5 +154,8 @@ def observe(db, rows, *, include_alternates=False, events=(), received_at=None):
     if changed:
         for event in sorted({r["event"] for r in incoming} | set(events)):
             db.execute("SELECT pregame_enqueue('sportsgameodds',%s)", (event,))
-    return (changed + retire_superseded_mains(db, {r['event'] for r in incoming} | set(events))
-            + dashboard_main_replacements(db, incoming))
+    changed += retire_superseded_mains(db, {r['event'] for r in incoming} | set(events))
+    replacements = dashboard_main_replacements(db, incoming)
+    if dashboard_quote_ids is not None:
+        dashboard_quote_ids.update(replacements)
+    return changed + len(replacements)

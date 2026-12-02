@@ -1,6 +1,14 @@
 # Phase 2 completion and deferred backlog
 
-## Active assignment: keep exact Dashboard market state until source evidence changes it
+## Active assignment: deliver accepted SportsGameOdds changes to the exact Dashboard offer
+
+The December 2 start point is `4b43e442384603ac071da6dfc79348d5c1c60817` on local and upstream `main`. The web, collector and archive all report that revision and healthy status. Both jobs in the [baseline guarded release](https://github.com/dock108dev/predict/actions/runs/46819449470) succeeded. The retained Knicks–Bucks Caesars −110 confirmation took 2.7 seconds from receipt to SQL admission and about 8 minutes 20 seconds from admission to the stored offer. It kept the original provider timestamp. This assignment measures changed odds and withdrawals.
+
+Follow one receipt through admission, exact-offer scheduling, shared-writer deferral, valuation commit and first visible frame in a signed-in 390 px Dashboard and open Follow. The owner’s target is typically 3–5 seconds and 10 seconds at p95 from receipt to visible. Record the scheduled wait and HTTP separately. Use the same busy disposable PostgreSQL replay before and after, including an older racing response, restart and protected-period recovery. Run the selected guarded release checks on the final candidate. Observe ordinary installed collection until a changed price and a withdrawal are witnessed or ordinary traffic or acquisition availability leaves one unavailable. Report individual observations when the sample cannot support p95.
+
+Keep unchanged-line confirmation, exact matching, dated withdrawal evidence, Stop/Pause, provider budget, T−10 priority and frozen Experiment replay. Broader board, native venue delivery and Experiment storage work remain in their existing assignments.
+
+## Previous assignment: keep exact Dashboard market state until source evidence changes it
 
 The running web, collector, and archive all report `8753fec44a0da66d30d26c14d61d5cb6ecece8a9`, matching the local and upstream `main` baseline and the [successful guarded deployment](https://github.com/dock108dev/predict/actions/runs/46805681164). Preserve its committed exact-offer and venue-card reconciliation.
 

@@ -602,6 +602,12 @@ class SportsGameOddsWorker:
                                  'SportsGameOdds page received; individual source clocks and availability apply.')
             # Broader discovery remains separate from full-alt checkpoints.
             await owned_thread(self._retain_pull, page, retrieval)
+            clocks = self.metrics.get('recent_page_clocks', [])
+            run = self.collection_run or {}
+            self.metrics['recent_page_clocks'] = (clocks + [dict(
+                receipt_sha256=page.receipt_sha256, received_at=page.received_at,
+                http_seconds=page.http_seconds, monitor_slot_at=run.get('monitor_slot_at'),
+            )])[-24:]
             return page
         except BaseException as exc:
             if pull_id:

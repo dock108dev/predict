@@ -12,6 +12,7 @@
     "tests/test_market_snapshot_arbs_sql.py": "Required disposable PostgreSQL lane: market-to-market pairs use authentic frozen acquisition membership, complete scoped replacement and no executable sportsbook legs.",
     "tests/test_admin_database_sql.py": "Required in the disposable PostgreSQL lane. Verifies bounded local database reads and read-only access.",
     "tests/test_sgo_current_rows_sql.py": "Required in the disposable PostgreSQL lane. Exercises source-scoped current rows and sportsbook EV publication and withdrawal.",
+    "tests/test_sgo_delivery_sql.py": "Required in the disposable PostgreSQL lane. Exercises exact accepted SGO delivery under competing publication, checkpoint protection and restart.",
     "tests/test_sgo_native_catalog_sql.py": "Required in the disposable PostgreSQL lane. Exercises exact Novig catalog evidence, replacement and expiry.",
     "tests/test_fee_pricing_sql.py": "Required in scripts/ci/postgres.py against verified disposable PostgreSQL 16: database fee edits reach SGO exchange rows, retain source clocks and leave unrelated venue output unchanged. No provider requests or owner state.",
     "tests/test_current_pregame_sql.py": "Required in the disposable PostgreSQL lane. Checks coherent pregame publication, ordering, fees and schedule corrections.",

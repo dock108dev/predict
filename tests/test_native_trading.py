@@ -110,47 +110,45 @@ def test_native_dashboard_advances_publication_time_only_for_committed_rows(monk
     asyncio.run(exercise())
 
 
-def test_reference_publication_resumes_pending_heads_and_prioritizes_new_sgo_delivery():
+def test_exact_reference_delivery_interrupts_and_preserves_fee_sweep():
     from app.collection.native_trading import NativeTrading, WRITE_BATCH
 
-    cursor = (dict(NBA=AT), 'fee-mode')
-    updated = (dict(NBA=AT + timedelta(seconds=1)), 'fee-mode')
+    cursor = 'fee-mode'
     event = dict(scheduled_start=KICKOFF)
     book = dict(venue='novig', _record=dict(event=event))
     startup = {f'earlier-{index}': book for index in range(2 * WRITE_BATCH)}
-    fresher = {'changed-exact-head': book}
-    attempts, committed, selections = [], [], []
+    attempts = []
+    exact = ['changed-exact-head']
+    queue = iter([([], dict(n=0, oldest=None)), (exact, dict(n=1, oldest=AT)),
+                  ([], dict(n=0, oldest=None))])
 
     def changed(previous):
-        selections.append(previous)
-        if previous is None:
-            return cursor, dict(startup)
-        if len(attempts) == 2:
-            return updated, dict(fresher)
-        return previous, {}
+        return cursor, dict(startup) if previous is None else {}
 
     async def save(batch):
         attempts.append(list(batch))
-        if len(attempts) == 2:
-            return False
-        committed.extend(batch)
         return True
+
+    def write(books, *, timing, reference_ids):
+        assert books == {}
+        attempts.append(reference_ids)
+        timing['commit_observed_by'] = AT.isoformat()
+        return dict(state='ready', published=1)
 
     async def exercise():
         service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=[])
         worker = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
-        worker.reference_changes, worker.save = changed, save
-        assert await worker.revalue_references(None) is None
-        assert await worker.revalue_references(None) is None
-        assert worker.progress['reference_publication']['state'] == 'deferred'
-        assert await worker.revalue_references(None) is None
-        assert await worker.revalue_references(None) == updated
-        assert worker.progress['reference_publication']['pending_heads'] == 0
+        worker.reference_changes, worker.save, worker.write = changed, save, write
+        worker.sgo_reference_work = lambda: next(queue)
+        worker.protected = lambda: False
+        assert await worker.revalue_references(None) == cursor
+        assert await worker.revalue_references(cursor) == cursor
+        assert worker.progress['reference_publication']['last_attempt']['selected_offers'] == exact
+        assert await worker.revalue_references(cursor) == cursor
+        assert worker.progress['reference_publication']['state'] == 'ready'
 
     asyncio.run(exercise())
-    assert selections == [None, cursor, cursor, updated]
-    assert attempts[2] == [*fresher, *attempts[1][:-1]]
-    assert committed == [*attempts[0], *fresher, *attempts[1]]
+    assert attempts == [list(startup)[:WRITE_BATCH], exact, list(startup)[WRITE_BATCH:]]
 
 
 def test_sportsbook_invalidation_reaches_filtered_native_venues():

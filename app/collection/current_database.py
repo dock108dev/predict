@@ -498,18 +498,21 @@ class DatabaseIngressSink:
                              receipt_sha256=row.get('receipt_sha256'),payload=raw_batch)
                     if sgo_links is not None:
                         from app.storage.current_rows import contract_id
+                        from app.storage.native_trading_sgo_work import enqueue as enqueue_dashboard, line_changes as dashboard_lines
                         from app.storage.sportsgameodds_reference import (
                             apply_event_lifecycle, current_offer_quote_links, notify_dashboard_reference_change,
                             upsert_frames, upsert_rows, withdraw_current_offers,
                         )
+                        quote_changes, event_changes = [], []
                         phase('sgo_reference')
-                        upsert_rows(db, row['sgo_reference_rows'])
+                        upsert_rows(db, row['sgo_reference_rows'], dashboard_changes=quote_changes)
                         sgo_links = current_offer_quote_links(db, sgo_links)
                         records = [record for record in records if contract_id(record) in sgo_links]
                         phase('sgo_frames')
                         upsert_frames(db, row['sgo_event_frames'])
                         lifecycle_changes, records = apply_event_lifecycle(
-                            db, row['sgo_event_frames'], row['sgo_reference_rows'], records)
+                            db, row['sgo_event_frames'], row['sgo_reference_rows'], records,
+                            dashboard_changes=event_changes)
                         phase('sql_admission')
                     if row['type']=='sgo_status' or sgo_links is not None:
                         from app.storage.current_row_state import source_status
@@ -525,8 +528,13 @@ class DatabaseIngressSink:
                     if sgo_links is not None:
                         changed += lifecycle_changes + withdraw_current_offers(db, row['sgo_reference_rows'], sgo_links)
                         from app.storage.sgo_line_presence import observe
-                        line_changes = observe(db, row['sgo_reference_rows'], include_alternates=row.get('sgo_include_alt_lines') is True, events=row['event_scopes'], received_at=row['received_at'])
+                        replacement_ids = set()
+                        line_changes = observe(db, row['sgo_reference_rows'], include_alternates=row.get('sgo_include_alt_lines') is True,
+                                               events=row['event_scopes'], received_at=row['received_at'], dashboard_quote_ids=replacement_ids)
                         changed += line_changes
+                        dashboard_changes = [item for item, _facts in quote_changes]
+                        dashboard_changes.extend(event_changes)
+                        dashboard_changes.extend(dashboard_lines(db, replacement_ids))
                         if lifecycle_changes or line_changes:
                             notify_dashboard_reference_change(db, set(row['event_scopes'].values()), row['receipt_sha256'])
                     phase('native_depth')
@@ -552,6 +560,9 @@ class DatabaseIngressSink:
                     if sgo_links is not None:
                         from app.storage.delivery_clocks import sgo_admitted
                         sgo_admitted(db, set(row['event_scopes'].values()), row['received_at'])
+                        phase('sgo_dashboard_enqueue')
+                        dashboard_offers = enqueue_dashboard(db, dashboard_changes, received_at=row['received_at'],
+                                                             receipt_sha256=row['receipt_sha256'])
                         if row.get('collection_run'):
                             from app.storage.pregame_cohorts import enqueue
                             cohort_key = enqueue(db, row['collection_run'], row['event_scopes'], now,
@@ -608,6 +619,7 @@ class DatabaseIngressSink:
             if sgo_links is not None:
                 # Native book admissions can fill the shared ring while SGO is waiting for budget.
                 sample = dict(prepared, received_at=row['received_at'],
+                              receipt_sha256=row['receipt_sha256'], dashboard_offers=dashboard_offers,
                               leagues=sorted(set(row['event_scopes'].values())),
                               reference_rows=len(row['sgo_reference_rows']), event_frames=len(row['sgo_event_frames']))
                 self.metrics['recent_sgo_preparations'] = (self.metrics.get('recent_sgo_preparations', []) + [sample])[-16:]

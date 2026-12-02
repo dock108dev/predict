@@ -43,9 +43,11 @@ def setup(tmp_path, response):
 
 @run_async
 async def test_successful_empty_page_accounts_minimum(tmp_path):
-    c, ledger, _, _ = setup(tmp_path, PageResponse(200, b'{"success":true,"data":[]}', NOW.isoformat(), None))
+    c, ledger, _, _ = setup(tmp_path, PageResponse(200, b'{"success":true,"data":[]}', NOW.isoformat(), None,
+                                                   http_seconds=0.5))
     page = await c.fetch(PARAMS, 'private', now=NOW)
     assert not page.events
+    assert page.http_seconds == 0.5
     assert ledger.status('w')['charged'] == 1
     assert ledger.status('w')['held'] == 0
     with sqlite3.connect(ledger.path) as db:

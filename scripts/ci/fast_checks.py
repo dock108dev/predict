@@ -39,6 +39,7 @@ SQL_WORKSPACE = SQL_CORE | {
     "tests/test_research_catalog_sql.py",
 }
 SQL_SGO = {
+    "tests/test_sgo_delivery_sql.py",
     "tests/test_sportsgameodds_ingress_sql.py",
     "tests/test_sportsgameodds_reference_sql.py",
 }
