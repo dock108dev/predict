@@ -12,6 +12,7 @@ from app.collection import public_fee_refresh as worker
 from app.comparison.snapshot_fee_outcome import outcome
 from app.fees import schedule_lifecycle as lifecycle
 from app.storage import comparison_snapshot as snapshots, odds_replay, ordinary_publication as live
+from app.storage import ordinary_projection
 from app.storage.store import stamp
 from tests.test_l02_native_finance import retained
 from tests.test_snapshot_completion import fee_row
@@ -157,6 +158,8 @@ def test_frozen_rebuild_and_inspection_keep_the_terms_captured_with_the_offer(ap
             for quote in (row, row['original_record']['quote']):
                 quote['times'].update(source_at=quote_at, received_at=quote_at)
     inputs['fee_lifecycle'] = attempt(approved, at - timedelta(minutes=10))
+    # Replay the source authority under which these historical quotes were captured.
+    monkeypatch.setattr(ordinary_projection, 'aggregate_provider', lambda _: 'the_odds_api')
     owner = dict(healthy=True, active=True)
     states = {venue: dict(state='available') for venue in ('novig','prophetx','pinnacle','kalshi','polymarket_us')}
     settings = snapshots.assumptions()[0]
