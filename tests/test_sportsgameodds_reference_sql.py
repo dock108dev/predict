@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import unittest
 from copy import deepcopy
+from decimal import Decimal
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -33,7 +34,9 @@ def test_batch_archives_only_replaced_returned_revisions():
     del books['book']
     rows = prepare_page(parse_page(json.dumps(raw).encode(), AT))
     by_book = {row['bookmaker_id']: row for row in rows}
-    previous = [dict(by_book['changed'], revision='old'), by_book['expiry_only'], by_book['unchanged']]
+    previous = [dict(row, check_order=Decimal(row['received_order'])) for row in (
+        dict(by_book['changed'], revision='old'), by_book['expiry_only'], by_book['unchanged'],
+    )]
     accepted = [by_book[name] for name in ('changed', 'expiry_only', 'new')]
     lock, retained, count, eligible, clear, write = [Mock() for _ in range(6)]
     retained.fetchall.return_value = previous
@@ -81,16 +84,53 @@ class SportsGameOddsReferenceSQL(unittest.TestCase):
             VALUES ('protected',1,now(),now(),'stopped',%s,%s,false,%s,'keep',%s,true)''',
             (Jsonb({}), Jsonb({}), Jsonb({}), Jsonb(['kalshi'])))
 
-    def page(self, *, source='2026-11-10T19:59:00Z', received=AT, available=True, odds='-110', event_id='event'):
+    def page(self, *, source='2026-11-10T19:59:00Z', received=AT, available=True, odds='-110', fair=None, event_id='event'):
         data = response()
         event = data['data'][0]
         event['eventID'] = event_id
         odd = event['odds']['points-home-game-sp-home']
+        if fair is not None:
+            odd['fairOdds'] = fair
         book = odd['byBookmaker'].pop('book')
         book.update(lastUpdatedAt=source, available=available, odds=odds)
         odd['byBookmaker']['novig'] = book
         odd['byBookmaker']['fanduel'] = deepcopy(book)
         return parse_page(json.dumps(data).encode(), received)
+
+    def test_ancillary_fair_change_confirms_exact_dashboard_side_only(self):
+        from dataclasses import replace
+
+        def acquire(pull, **changes):
+            return prepare_page(replace(self.page(**changes), pull_id=pull, attempt_id=pull+'-attempt'))
+
+        def exact(*, dashboard=False):
+            return read_event(self.db, 'event', bookmakers=('fanduel',), dashboard=dashboard)[0]
+
+        first = acquire('original')
+        confirmation = acquire('confirm', received='2026-11-10T20:16:00Z', fair='+102')
+        racing = acquire('racing', source='2026-11-10T20:01:00Z', received='2026-11-10T20:15:00Z', odds='+145')
+        changed = acquire('changed', source='2026-11-10T20:16:50Z', received='2026-11-10T20:17:00Z', odds='+125')
+        closed = acquire('withdrawn', source='2026-11-10T20:16:50Z', received='2026-11-10T20:18:00Z', available=False)
+        with self.db.transaction():
+            self.assertEqual(upsert_rows(self.db, first), 2)
+            original = exact()
+            self.assertEqual(upsert_rows(self.db, confirmation), 2)
+            checked = exact(dashboard=True)
+            self.assertEqual(checked['facts']['checked_at'], '2026-11-10T20:16:00+00:00')
+            self.assertEqual(checked['facts']['checked_receipt_sha256'], confirmation[0]['facts']['receipt_sha256'])
+            self.assertEqual(checked['revision'], original['revision'])
+            self.assertEqual(exact(), original)
+            self.assertEqual(upsert_rows(self.db, confirmation), 0)
+            self.assertEqual(upsert_rows(self.db, racing), 0)
+            self.assertEqual(exact(dashboard=True), checked)
+
+            self.assertEqual(upsert_rows(self.db, changed), 2)
+            self.assertEqual(exact()['facts']['price_american'], '+125')
+            self.assertEqual(upsert_rows(self.db, closed), 2)
+            reopening = acquire('old-price-replayed-after-closure', source='2026-11-10T20:16:50Z',
+                                received='2026-11-10T20:19:00Z', odds='+125', fair='+102')
+            self.assertEqual(upsert_rows(self.db, reopening), 0)
+            self.assertFalse(exact(dashboard=True)['facts']['available'])
 
     def test_atomic_capture_ordering_and_partial_traversal(self):
         page = self.page()

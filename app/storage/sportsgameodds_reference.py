@@ -220,7 +220,8 @@ def upsert_rows(db, rows):
     # revision remains current. Reappearance must replace that physical head,
     # not insert a second current revision for the same identity.
     previous = {r['id']: r for r in db.execute(
-        'SELECT id,event_id,revision,facts FROM sgo_quote_revision WHERE is_current AND id=ANY(%s)', (list(identities),)).fetchall()}
+        'SELECT id,event_id,revision,facts,COALESCE(checked_order,received_order) check_order '
+        'FROM sgo_quote_revision WHERE is_current AND id=ANY(%s)', (list(identities),)).fetchall()}
     growth = len(rows) - len(previous)
     # The writer lock protects membership. Replacing known identities cannot
     # increase the bounded population; only growth needs a global count.
@@ -262,6 +263,28 @@ def retain_repeated_closure_receipts(db, rows):
             WHERE (q.id,q.revision)=(i.id,i.revision) AND q.is_current
               AND q.source_order<=i.received_order
               AND i.received_order>COALESCE(q.closure_received_order,q.received_order)''', (Jsonb(closures),))
+
+
+def confirm_exact_dashboard_checks(db, rows, previous, selected_ids):
+    """Advance receipt evidence for an unchanged available side without rewriting its archived facts."""
+    checks = [row for row in rows if row['id'] not in selected_ids and row['facts']['available']
+              and (prior := previous.get(row['id'])) and prior['facts']['available']
+              and Decimal(row['received_order']) > prior['check_order']]
+    if not checks:
+        return 0
+    return db.execute(f'''UPDATE sgo_quote_revision q
+        SET checked_order=i.received_order,checked_receipt_sha256=i.facts->>'receipt_sha256'
+        FROM {QUOTE_INPUT}
+        WHERE q.id=i.id AND q.is_current AND i.source_order=q.source_order
+          AND i.source_order<=i.received_order AND i.received_order>COALESCE(q.checked_order,q.received_order)
+          AND i.facts->'available'='true'::jsonb AND q.facts->'available'='true'::jsonb
+          AND i.facts->'provider_available'='true'::jsonb AND q.facts->'provider_available'='true'::jsonb
+          AND (i.facts->'price_american',i.facts->'line',i.facts->'opposing_odd_id',
+               i.facts->'phase',i.facts->'starts_at',i.facts->'alternate',i.facts->'partition',
+               i.facts->'market',i.facts->'period',i.facts->'side') IS NOT DISTINCT FROM
+              (q.facts->'price_american',q.facts->'line',q.facts->'opposing_odd_id',
+               q.facts->'phase',q.facts->'starts_at',q.facts->'alternate',q.facts->'partition',
+               q.facts->'market',q.facts->'period',q.facts->'side')''', (Jsonb(checks),)).rowcount
 
 
 def advance_quotes(db, rows, previous):
@@ -308,9 +331,10 @@ def advance_quotes(db, rows, previous):
                       (q.facts->'price_american',q.facts->'available',q.facts->'provider_available'))
             )) OR q.revision=i.revision)))''',
         (Jsonb(rows),)).fetchall()
-    if not eligible:
-        return 0
     selected_ids = {r['id'] for r in eligible}
+    confirmed = confirm_exact_dashboard_checks(db, rows, previous, selected_ids)
+    if not selected_ids:
+        return confirmed
     selected = [row for row in rows if row['id'] in selected_ids]
     replaced = [previous[row['id']] for row in selected
                 if row['id'] in previous and previous[row['id']]['revision'] != row['revision']]
@@ -354,7 +378,7 @@ def advance_quotes(db, rows, previous):
                    if row['bookmaker_id'] in BEST_BOOKS and row['id'] in previous
                    and row['facts']['available'] != previous[row['id']]['facts']['available']}
     notify_dashboard_reference_change(db, transitions, selected[0]['facts']['receipt_sha256'])
-    return len(selected)
+    return len(selected) + confirmed
 
 
 def current_offer_quote_links(db, links):
