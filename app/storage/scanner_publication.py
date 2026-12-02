@@ -117,7 +117,8 @@ def lookup(revision):
 from contextlib import contextmanager
 
 @contextmanager
-def transaction(db):
+def transaction(db, *, before_commit=None, after_commit=None):
+    """Allow source clocks to bracket a top-level commit independently of wake-up."""
     from psycopg.pq import TransactionStatus
     top = db.info.transaction_status == TransactionStatus.IDLE
     proof = None
@@ -131,4 +132,12 @@ def transaction(db):
             except Exception as exc:
                 failure(__name__, 'scanner_commit_probe', exc)
                 proof = None
-    if top:committed(proof)
+            if before_commit is not None:
+                before_commit()
+    if top:
+        if after_commit is not None:
+            try:
+                after_commit()
+            except Exception as exc:
+                failure(__name__, 'scanner_commit_observation', exc)
+        committed(proof)

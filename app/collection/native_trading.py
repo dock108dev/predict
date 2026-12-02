@@ -29,6 +29,7 @@ IDENTITY_RECHECK_LEAD = timedelta(seconds=18)
 IDENTITY_RETRY_WAIT = timedelta(seconds=15)
 COLD_BOOK_INTERVAL = timedelta(seconds=30)
 TURN_PAUSE_SECONDS = 2
+SGO_MONITOR_ADMISSION_PENDING = 'sgo_monitor_admission_pending'
 
 
 def _choose_books(due, limit):
@@ -95,6 +96,9 @@ class NativeTrading:
         with self.connector() as db:
             return read_all(db)
 
+    def monitor_admission_idle(self):
+        return getattr(getattr(self.owner.service, 'sink', None), 'sgo_monitor_admission_idle', None)
+
     def write(self, observations, *, timing=None, reference_ids=None):
         from psycopg.errors import LockNotAvailable
 
@@ -104,6 +108,7 @@ class NativeTrading:
         from .mens_d1_jobs import _late_capture_due
         from .runtime_status import AUTHORITY_LOCK
 
+        monitor_idle = self.monitor_admission_idle()
         with self.connector() as db:
             # Take the session locks before the snapshot so waiters see the
             # preceding native commit and the latest runtime authority.
@@ -122,12 +127,18 @@ class NativeTrading:
                 return deferred("native_publication_lock_timeout")
             if self.protected() or _late_capture_due(db, self.now()):
                 return deferred("protected_checkpoint")
+            if monitor_idle is not None and not monitor_idle.is_set():
+                return deferred(SGO_MONITOR_ADMISSION_PENDING)
             # Protected claims and their storage writes use this same research
             # lock. Optional native work yields if admission is already active.
             if not db.execute(
                 "SELECT pg_try_advisory_lock(%s) acquired", (STORAGE_ADMISSION_LOCK,)
             ).fetchone()["acquired"]:
                 return deferred("native_storage_admission_busy")
+            # Close the race between seeing an idle ingress and taking the
+            # storage lock. A batch already in progress finishes normally.
+            if monitor_idle is not None and not monitor_idle.is_set():
+                return deferred(SGO_MONITOR_ADMISSION_PENDING)
             with db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 runtime = db.execute(
@@ -208,15 +219,22 @@ class NativeTrading:
         from .bulk_checkpoint import owned_thread
 
         values = list(observations.items())
+        monitor_idle = self.monitor_admission_idle()
         for start in range(0, len(values) or 1, WRITE_BATCH):
-            if not self.enabled() or self.protected():
-                if timing is not None:
-                    timing["disposition"] = "stopped_or_protected"
-                return False
-            result = await owned_thread(
-                self.write, dict(values[start : start + WRITE_BATCH]),
-                **({"timing": timing} if timing is not None else {})
-            )
+            batch = dict(values[start : start + WRITE_BATCH])
+            while True:
+                if not self.enabled() or self.protected():
+                    if timing is not None:
+                        timing["disposition"] = "stopped_or_protected"
+                    return False
+                if monitor_idle is not None and not monitor_idle.is_set():
+                    await owned_thread(monitor_idle.wait, .25)
+                    continue
+                result = await owned_thread(
+                    self.write, batch, **({"timing": timing} if timing is not None else {})
+                )
+                if result.get('reason') != SGO_MONITOR_ADMISSION_PENDING:
+                    break
             self.references.update(result.pop("references", {}))
             self.priced_expiries.update(result.pop("priced_expiries", {}))
             # The writer has exited its transaction. A partial admission can

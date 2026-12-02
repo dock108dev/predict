@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import re
+from time import monotonic
 
 from .current_ingress import call, operation
 from .current_policy import ROOT, PregameWindowClosed, aggregate_scope, live_enabled
@@ -393,15 +394,23 @@ class SportsGameOddsWorker:
     async def _publish(self, page, *, include_alternates=False):
         from .bulk_checkpoint import owned_thread
 
+        tick = monotonic()
         # Large alternate pages used to prepare and serialize on the same
         # event loop that receives both dedicated book streams.
         prepared, excluded = await owned_thread(self._prepare_page, page, self.service.config['ingress_bytes'], *([self.collection_run] if self.collection_run is not None else []))
+        timings = dict(page_prepare_seconds=monotonic()-tick)
         self.metrics['excluded'] += excluded
         if prepared is None:
-            return
+            return timings
+        timings['normalized_rows'] = len(prepared['records'])
+        timings['reference_rows'] = len(prepared['reference_rows'])
         # The entire page is one source-revocable transaction: prices and
         # reference evidence cannot become visible at different revisions.
+        tick = monotonic()
         await call(self.service, self.admit, **prepared, include_alternates=include_alternates)
+        timings['ingress_call_seconds'] = monotonic()-tick
+        timings['ingress_returned_at'] = clock().isoformat()
+        tick = monotonic()
         admitted_at = self.now()
         self.metrics['records'] += len(prepared['records'])
         self.metrics['reference_rows'] = self.metrics.get('reference_rows', 0) + len(prepared['reference_rows'])
@@ -418,6 +427,8 @@ class SportsGameOddsWorker:
         if include_alternates and any(timedelta(0) < datetime.fromisoformat(e['starts_at'])-admitted_at <= timedelta(minutes=30)
                for e in page.events):
             await self.update_study(page,admitted_at)
+        timings['post_ingress_metrics_seconds'] = monotonic()-tick
+        return timings
 
     async def _fetch(self, params):
         from .experiment_acquisition import late_protection_until
@@ -479,12 +490,14 @@ class SportsGameOddsWorker:
 
         from .activity_collector import ActivityBudgetDelayed, budget_admit
 
+        page_pickup_at = clock().isoformat()
         if not await self.request_in_scope_async(params):
             raise PregameWindowClosed()
         self.page_in_progress = True
         self.phase = 'collecting'
         from .bulk_checkpoint import owned_thread
         pull_id = None
+        trace = None
         try:
             budget_admit(self.ledger, self.window_id, params['limit'] + self.experiment_reserved_objects, self.now())
             try:
@@ -493,6 +506,16 @@ class SportsGameOddsWorker:
                 raise ActivityBudgetDelayed('ordinary_storage_busy', self.now()+timedelta(seconds=5)) from exc
             self.collector.pull_id = pull_id
             page = await self.collector.fetch(params, self.key)
+            tick = monotonic()
+            run = self.collection_run or {}
+            trace = dict(receipt_sha256=page.receipt_sha256, received_at=page.received_at,
+                         http_seconds=page.http_seconds, request_started_at=page.request_started_at,
+                         monitor_slot_at=run.get('monitor_slot_at'), run_started_at=run.get('started_at'),
+                         collection_mode=run.get('kind', 'monitor'), page_pickup_at=page_pickup_at,
+                         payload_bytes=page.payload_bytes, events=len(page.events), quotes=len(page.quotes),
+                         archive_state=self.metrics.get('original_receipt', {}).get('state'),
+                         archive_reason=self.metrics.get('original_receipt', {}).get('reason'),
+                         **(page.receipt_timings or {}))
             self.metrics['last_valid_received_at'] = page.received_at
             self.metrics['requests'] += 1
             self.metrics['pages'] += 1
@@ -572,13 +595,17 @@ class SportsGameOddsWorker:
                                             quotes=tuple(quote for quote in admitted_page.quotes
                                                          if quote['event_id'] in pregame))
             try:
+                trace['scope_preparation_seconds'] = monotonic()-tick
                 if params.get('includeAltLines') is True:
-                    await self._publish(admitted_page, include_alternates=True)
+                    publish_timings = await self._publish(admitted_page, include_alternates=True)
                 else:
-                    await self._publish(admitted_page)
+                    publish_timings = await self._publish(admitted_page)
+                if isinstance(publish_timings, dict):
+                    trace.update(publish_timings)
             except (ValueError, OperationalError, QueryCanceled) as exc:
                 failure(__name__, 'sgo_page_admission_interrupted', exc)
                 raise RuntimeError('provider page admission interrupted') from exc
+            tick = monotonic()
             # A sporting result or cancellation is a separate research observation. It
             # cannot grant authority to post-start odds or venue settlement.
             if any(event.get('game_results') or event.get('scores') or
@@ -600,16 +627,16 @@ class SportsGameOddsWorker:
             if events:
                 await self.state('available', 'sgo_page_received',
                                  'SportsGameOdds page received; individual source clocks and availability apply.')
+            trace['post_ingress_status_seconds'] = monotonic()-tick
             # Broader discovery remains separate from full-alt checkpoints.
+            tick = monotonic()
             await owned_thread(self._retain_pull, page, retrieval)
-            clocks = self.metrics.get('recent_page_clocks', [])
-            run = self.collection_run or {}
-            self.metrics['recent_page_clocks'] = (clocks + [dict(
-                receipt_sha256=page.receipt_sha256, received_at=page.received_at,
-                http_seconds=page.http_seconds, monitor_slot_at=run.get('monitor_slot_at'),
-            )])[-24:]
+            trace['post_ingress_receipt_index_seconds'] = monotonic()-tick
+            trace['state'] = 'complete'
             return page
         except BaseException as exc:
+            if trace is not None:
+                trace.update(state='interrupted', error=type(exc).__name__)
             if pull_id:
                 await owned_thread(self._fail_pull, pull_id,
                     'cancelled' if isinstance(exc, asyncio.CancelledError) else 'failed',
@@ -618,7 +645,12 @@ class SportsGameOddsWorker:
         finally:
             self.collector.pull_id = None
             self.page_in_progress = False
+            tick = monotonic()
             self._account_status()
+            if trace is not None:
+                trace.update(final_account_status_seconds=monotonic()-tick, page_finished_at=clock().isoformat())
+                clocks = self.metrics.get('recent_page_clocks', [])
+                self.metrics['recent_page_clocks'] = (clocks + [trace])[-24:]
 
     def params(self, *, league=None, event_ids=None, starts_after=None, cursor=None, include_alternates=False):
         result = {'oddID': ','.join(sorted(ODD_IDS)), 'limit': self.page_limit,

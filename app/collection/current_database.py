@@ -153,8 +153,10 @@ class DatabaseIngressSink:
         self.sequence=0;self.metrics=dict(admitted_observations=0,rejected_observations=0)
         self.exclusions=[];self.error=None;self.error_details=None
         self.normalizer=None
-        from threading import Lock
+        from threading import Event, Lock
         self.normalizer_lock=Lock()
+        self.sgo_monitor_admission_idle = Event()
+        self.sgo_monitor_admission_idle.set()
         self.process_normalization=process_normalization
         self._catalog_index_owner=None
         self._catalog_indexes=None
@@ -213,13 +215,23 @@ class DatabaseIngressSink:
     def commit(self,row,states):
         return self.finish(self.prepare(row,states), states)
 
-    async def commit_async(self,row,states,revoked,*,precomputed=None):
+    async def commit_async(self,row,states,revoked,*,precomputed=None,ingress_timing=None):
         from .background_work import ingress_thread
         from psycopg.errors import LockNotAvailable, DeadlockDetected, SerializationFailure, QueryCanceled
         retries = 0
+        receipt = row.get('receipt_sha256') if isinstance(row, dict) and row.get('source')=='sportsgameodds' else None
+        monitor_receipt = receipt and row.get('collection_mode') == 'monitor'
+        submission = monotonic() if receipt else None
+        retry_seconds = retry_backoff_seconds = 0.0
+        retry_attempts = []
+        if monitor_receipt:
+            # Keep the settled receipt's turn across rollbacks. Active native
+            # transactions and protected Experiment work use their own locks.
+            self.sgo_monitor_admission_idle.clear()
         try:
             while True:
                 if revoked.is_set():raise asyncio.CancelledError()
+                attempt_started = monotonic() if receipt else None
                 try:
                     prepared = await ingress_thread(self.prepare, row, states, revoked, **(dict(precomputed=precomputed) if precomputed is not None else {}))
                     break
@@ -238,11 +250,32 @@ class DatabaseIngressSink:
                     self.metrics['rejected_observations']-=1  # rolled back and pending, not rejected
                     self.metrics.update(transaction_retries=self.metrics.get('transaction_retries',0)+1,
                         admission_state='retrying',retry_reason=type(exc).__name__)
+                    if receipt:
+                        failed = self.metrics.get('preparation', {})
+                        elapsed = monotonic()-attempt_started
+                        retry_seconds += elapsed
+                        retry_attempts = (retry_attempts + [dict(reason=type(exc).__name__, seconds=elapsed,
+                            phase=failed.get('phase'), timings=failed.get('timings', {}))])[-4:]
+                        backoff_started = monotonic()
                     await asyncio.sleep(min(retries * .1, 2))
+                    if receipt:
+                        retry_backoff_seconds += monotonic()-backoff_started
         finally:
+            if monitor_receipt:
+                self.sgo_monitor_admission_idle.set()
             self.metrics.update(admission_state='receiving',retry_reason=None)
+        samples = self.metrics.get('recent_sgo_preparations', []) if receipt else []
+        sample = samples[-1] if samples and samples[-1]['receipt_sha256']==receipt else None
+        if sample is not None:
+            sample.update(ingress_timing or {}, transaction_retries=retries, retry_attempts=retry_attempts,
+                          retry_seconds=retry_seconds, retry_backoff_seconds=retry_backoff_seconds,
+                          ingress_thread_seconds=monotonic()-submission)
         if revoked.is_set():raise asyncio.CancelledError()
-        return self.finish(prepared, states)
+        adoption_started = monotonic() if sample is not None else None
+        result = self.finish(prepared, states)
+        if sample is not None:
+            sample.update(reducer_adoption_seconds=monotonic()-adoption_started, ingress_completed_at=utc())
+        return result
 
     def finish(self,prepared,states):
         from app.dashboard.current_contract import snapshot_inputs
@@ -276,13 +309,17 @@ class DatabaseIngressSink:
             last=tick;active=name
             self.metrics['preparation']=dict(source=row.get('source'),type=row['type'],
                 phase=name,phase_started=tick,seconds=tick-started,timings=dict(timings))
+            return tick
         phase(active)
         try:
             if row['type'] not in ('current_aggregate_records','coverage_inventory','prediction_book','prediction_books','source_health','native_market_invalid','novig_native_records','sgo_status','oddslink_prophetx_records'):
                 raise ValueError('current_ingress_type_unsupported: use admitted current records or native observations')
             if 'body' in row or 'batches' in row:
                 raise ValueError('current_ingress_raw_payload_unsupported: use admitted current records')
-            if row['type']!='coverage_inventory' and len(packed(row))>self.config['ingress_bytes']:raise ValueError('Current ingress observation capacity')
+            observation_bytes = None
+            if row['type']!='coverage_inventory':
+                observation_bytes = len(packed(row))
+                if observation_bytes>self.config['ingress_bytes']:raise ValueError('Current ingress observation capacity')
             if row['type'] in ('novig_native_records','sgo_status','oddslink_prophetx_records'):
                 candidate=self.reducer
             elif row['type'] in ('prediction_book','prediction_books','source_health','current_aggregate_records','coverage_inventory','native_market_invalid'):
@@ -436,14 +473,25 @@ class DatabaseIngressSink:
                 from app.comparison.offered_scope import aggregate_inventory
                 raw_batch=dict(events=row['raw_payload'],dispositions=[dict(venue=v,family=f,**aggregate_inventory(row['raw_payload'],v,f,records))
                     for v in ('novig','prophetx','pinnacle') for f in ('moneyline','spread','total')])
-            phase('sql_admission')
+            phase('sql_connection')
             with connect() as db:
                 require_disk_space(Path(__file__).resolve().parents[2]/'.local/postgres')
                 if sgo_links is None and sql_usage(db)>=SQL_BYTE_CAP:raise ValueError('current_database_storage_cap')
                 rows=CurrentRowStore(db)
                 cohort_key = None
                 from app.storage.scanner_publication import transaction as published_transaction
-                with published_transaction(db):
+                sql_started = phase('sql_transaction_open')
+                sql_committed_at = sql_committed = None
+
+                def observe_commit():
+                    nonlocal sql_committed_at, sql_committed
+                    sql_committed_at = utc()
+                    sql_committed = phase('scanner_commit_wake')
+                    if row.get('collection_mode') == 'monitor':
+                        self.sgo_monitor_admission_idle.set()
+
+                commit_observers = dict(before_commit=lambda: phase('commit_observation'), after_commit=observe_commit) if sgo_links is not None else {}
+                with published_transaction(db, **commit_observers):
                     if sgo_links is not None:
                         # Small indexed admission reads cost less than starting
                         # parallel workers on the shared collection host.
@@ -451,10 +499,14 @@ class DatabaseIngressSink:
                     # Linearize ingress with persisted Stop/pause, independently
                     # of heartbeat writes. A waiting old command cannot revive it.
                     # Take the current-row lock before authority, as publication does.
+                    phase('current_row_lock_wait')
                     db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
+                    phase('runtime_authority_check')
                     if revoked is not None:
                         from .runtime_status import AUTHORITY_LOCK
+                        phase('runtime_authority_lock_wait')
                         db.execute('SELECT pg_advisory_xact_lock_shared(%s)', (AUTHORITY_LOCK,))
+                        phase('runtime_authority_check')
                         owner=db.execute('SELECT runtime_id,global_stopped,paused_sources FROM data_runtime WHERE singleton').fetchone()
                         if row['type'] not in ('source_health','sgo_status') and (revoked.is_set() or owner and
                             (str(owner['runtime_id'])!=self.store.provider.runtime_id or owner['global_stopped']
@@ -467,9 +519,12 @@ class DatabaseIngressSink:
 
                         # Retry the settled page without holding current rows
                         # while a native writer owns physical admission.
+                        phase('storage_admission_lock_try')
                         if not db.execute('SELECT pg_try_advisory_xact_lock(%s) acquired',
                                           (STORAGE_ADMISSION_LOCK,)).fetchone()['acquired']:
                             raise LockNotAvailable('current_storage_admission_busy')
+                    phase('sql_admission')
+                    if sgo_links is not None:
                         if sql_usage(db)>=SQL_BYTE_CAP:raise ValueError('current_database_storage_cap')
                     if row['type']=='oddslink_prophetx_records':
                         from app.comparison.public_sportsbook_estimate import allowed
@@ -510,10 +565,11 @@ class DatabaseIngressSink:
                         records = [record for record in records if contract_id(record) in sgo_links]
                         phase('sgo_frames')
                         upsert_frames(db, row['sgo_event_frames'])
+                        phase('sgo_event_lifecycle')
                         lifecycle_changes, records = apply_event_lifecycle(
                             db, row['sgo_event_frames'], row['sgo_reference_rows'], records,
                             dashboard_changes=event_changes)
-                        phase('sql_admission')
+                        phase('sgo_current_rows')
                     if row['type']=='sgo_status' or sgo_links is not None:
                         from app.storage.current_row_state import source_status
                         status = (dict(state=row['state'],reason_code=row['reason_code'],reason=row['reason'])
@@ -526,6 +582,7 @@ class DatabaseIngressSink:
                                   **({'material_rows':material_rows} if material_rows is not None else {}),
                                   **({'quote_links':sgo_links} if sgo_links else {}))
                     if sgo_links is not None:
+                        phase('sgo_lifecycle_and_line_presence')
                         changed += lifecycle_changes + withdraw_current_offers(db, row['sgo_reference_rows'], sgo_links)
                         from app.storage.sgo_line_presence import observe
                         replacement_ids = set()
@@ -568,6 +625,8 @@ class DatabaseIngressSink:
                             cohort_key = enqueue(db, row['collection_run'], row['event_scopes'], now,
                                 received_at=row['received_at'], receipt_sha256=row['receipt_sha256'], records=records,
                                 references=row['sgo_reference_rows'], frames=row['sgo_event_frames'])
+                    if sgo_links is not None:
+                        phase('sgo_sql_archive')
                     from app.storage import odds_archive
                     if odds_archive.enabled():
                         with odds_archive.capture(db) as archive:
@@ -605,10 +664,12 @@ class DatabaseIngressSink:
                         phase('cohort_stage')
                         self.stage_cohort(db, cohort_key, row['event_scopes'], now)
                     if revoked is not None and revoked.is_set():raise asyncio.CancelledError()
-                    phase('commit_observation')
+                    phase('scanner_commit_probe')
+                projection_started = phase('post_commit_projection')
                 # Nothing below this boundary can undo or reject the admitted
                 # receipt. Both calculation and cohort work were staged in SQL.
                 self.project_committed(db, row, records, sgo_links, cohort_key, now, phase)
+                projection_finished = phase('post_commit_finalize')
             if row['type']=='coverage_inventory':
                 self.metrics['catalog_storage_turnover']=dict(at=utc(),source=row['source'],generation=row['generation'],reasons=catalog_turnover)
             if material_rows is not None:
@@ -618,14 +679,24 @@ class DatabaseIngressSink:
             self.metrics['recent_preparations'] = (self.metrics.get('recent_preparations', []) + [prepared])[-32:]
             if sgo_links is not None:
                 # Native book admissions can fill the shared ring while SGO is waiting for budget.
+                lock_wait = timings.get('current_row_lock_wait', 0)+timings.get('runtime_authority_lock_wait', 0)
+                commit_seconds = timings.get('commit_observation')
+                sql_finished = sql_committed if sql_committed is not None else projection_started
                 sample = dict(prepared, received_at=row['received_at'],
                               receipt_sha256=row['receipt_sha256'], dashboard_offers=dashboard_offers,
+                              observation_bytes=observation_bytes, collection_mode=row.get('collection_mode'),
+                              sql_committed_at=sql_committed_at,
+                              sql_committed_seconds=sql_committed-started if sql_committed is not None else None,
+                              sql_lock_wait_seconds=lock_wait, sql_commit_seconds=commit_seconds,
+                              sql_execution_seconds=max(0, sql_finished-sql_started-lock_wait-(commit_seconds or 0)),
+                              post_commit_projection_seconds=projection_finished-projection_started,
                               leagues=sorted(set(row['event_scopes'].values())),
                               reference_rows=len(row['sgo_reference_rows']), event_frames=len(row['sgo_event_frames']))
                 self.metrics['recent_sgo_preparations'] = (self.metrics.get('recent_sgo_preparations', []) + [sample])[-16:]
             return candidate,now,changed
         except Exception as exc:
             from app.diagnostics import failure_details
+            phase(active)
             self.error=type(exc).__name__;self.error_details=failure_details(exc);self.metrics['rejected_observations']+=1
             raise
 

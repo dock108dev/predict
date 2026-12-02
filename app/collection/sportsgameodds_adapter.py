@@ -137,6 +137,8 @@ class Page:
     event_stats: dict | None = None
     physical_event_ids: tuple | None = None
     http_seconds: float | None = None
+    request_started_at: str | None = None
+    receipt_timings: dict[str, float] | None = None
 
 
 def clock_sample(page, *, admitted_at=None):

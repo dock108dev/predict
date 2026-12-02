@@ -1,0 +1,425 @@
+"""Replay an ordinary two-event Monitor response through the collection worker."""
+
+import asyncio
+from collections import deque
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import json
+from math import ceil
+import os
+from pathlib import Path
+from statistics import median
+from tempfile import TemporaryDirectory
+from time import sleep
+from unittest import skipUnless
+from unittest.mock import patch
+
+from app.collection import original_receipts
+from app.collection.activity_collector import ActivityCollector, ModeStore
+from app.collection.current_database import DatabaseIngressSink, DatabasePipeline
+from app.collection.current_policy import DEFAULT
+from app.collection.current_service import CurrentService
+from app.collection.native_trading import NativeTrading, SGO_MONITOR_ADMISSION_PENDING
+from app.collection.runtime_status import RuntimeState
+from app.collection.sportsgameodds_transport import PageResponse
+from app.collection.sportsgameodds_worker import SportsGameOddsWorker
+from app.dashboard.current_state import CurrentStore
+from app.storage import native_trading as native_storage, pregame_cohorts
+from app.storage.current_rows import contract_id
+from app.storage.sportsgameodds_reference import prepare_page
+from app.storage.store import stamp
+from tests.latest_board_fixture import LatestBoardFixture, SOCKET
+from tests import test_sgo_delivery_sql
+
+
+LEAGUE = 'NCAAB'
+HOME_SPREAD = 'points-home-game-sp-home'
+SLOW_WITNESS = 'bd68ede960944e0d4480eb7502a01b2eacac3f9f17a74c2eb61c1709c1bbb378'
+BOOKS = ('kalshi', 'polymarket', 'novig', 'prophetexchange', 'fanduel', 'draftkings',
+         'betmgm', 'caesars', 'betonline', 'williamhill')
+HTTP_SECONDS = .25
+NATIVE_CADENCE_SECONDS = 2
+PAGE_TURNS = ('confirmation', 'price_change', 'withdrawal', 'recovery') * 3
+
+
+def clock():
+    return datetime.now(timezone.utc)
+
+
+def elapsed(start, end):
+    return (stamp(end) - stamp(start)).total_seconds()
+
+
+def authored_events(at):
+    """Match retained fan-out: 2 frames, 48 tradable rows, 116 references."""
+    events = []
+    for index, teams in enumerate((('Georgia State Panthers', 'Norfolk State'),
+                                   ('High Point Panthers', 'Saint Louis Billikens'))):
+        event = dict(eventID=f'monitor-admission-{index}', leagueID=LEAGUE,
+                     status=dict(startsAt=(at + timedelta(hours=2, minutes=index*15)).isoformat(),
+                                 started=False, live=False), odds={})
+        event['teams'] = {side: dict(teamID=f'{index}-{side}', names=dict(long=name))
+                          for side, name in zip(('home', 'away'), teams, strict=True)}
+        for family, sides in (('ml', ('home', 'away')), ('sp', ('home', 'away')), ('ou', ('over', 'under'))):
+            def odd_id(side):
+                entity = 'all' if family == 'ou' else side
+                return f'points-{entity}-game-{family}-{side}'
+
+            for side, opposite in zip(sides, reversed(sides), strict=True):
+                quote = dict(available=True, odds='-110', lastUpdatedAt=(at-timedelta(seconds=2)).isoformat())
+                if family == 'sp':
+                    quote['spread'] = '-1.5' if side == 'home' else '1.5'
+                if family == 'ou':
+                    quote['overUnder'] = '145.5'
+                books = BOOKS[:-1] if family == 'ml' else BOOKS
+                event['odds'][odd_id(side)] = dict(oddID=odd_id(side), opposingOddID=odd_id(opposite),
+                    periodID='game', statID='points', statEntityID='all' if family == 'ou' else side,
+                    betTypeID=family, sideID=side, byBookmaker={book: quote.copy() for book in books})
+        events.append(event)
+    return events
+
+
+class PageTransport:
+    def __init__(self):
+        self.bodies = deque()
+        self.receipts = []
+        self.started = asyncio.Event()
+
+    async def fetch(self, params, key):
+        assert key == 'monitor-fixture' and params['leagueID'] == LEAGUE
+        body = self.bodies.popleft()
+        started = clock()
+        self.started.set()
+        await asyncio.sleep(HTTP_SECONDS)
+        received = clock()
+        self.receipts.append(dict(receipt_sha256=sha256(body).hexdigest(),
+                                  transport_started_at=started.isoformat(), received_at=received.isoformat()))
+        return PageResponse(200, body, received.isoformat(), None, http_seconds=elapsed(started, received))
+
+    async def close(self):
+        pass
+
+
+@skipUnless(SOCKET, 'Explicit disposable PostgreSQL lane required')
+class SgoMonitorAdmissionSQL(LatestBoardFixture):
+    async def asyncSetUp(self):
+        root = TemporaryDirectory(prefix='predict-monitor-replay-')
+        self.addCleanup(root.cleanup)
+        self.directory = Path(root.name)
+        config = dict(DEFAULT, aggregate_provider='sportsgameodds', aggregate_enabled=True,
+                      sports=[LEAGUE], families=['moneyline', 'spread', 'total'], live_enabled=False)
+        self.service = CurrentService(config, directory=self.directory, database_mode=True)
+        self.service.dispatch = True
+        store = CurrentStore(self.service)
+        self.service.store = store
+        self.service.sink = DatabaseIngressSink(store, self.service.config)
+        self.addCleanup(self.service.sink.close)
+        self.addAsyncCleanup(store.close)
+        for module in ('app.collection.current_database', 'app.collection.activity_mode', 'app.storage.store'):
+            self.enterContext(patch(f'{module}.connect', side_effect=self.connect_with_runtime_limits))
+        from app.collection.background_work import BackgroundWork
+
+        self.enterContext(patch('app.collection.background_work.BACKGROUND',
+                                BackgroundWork(sampler=lambda:64*1024*1024)))
+        self.state = RuntimeState(self.connect)
+        self.state.write(self.service)
+        self.service.database = DatabasePipeline(self.service)
+        await self.service.database.start()
+        self.addAsyncCleanup(self.service.database.close)
+
+    def connect_with_runtime_limits(self):
+        db = self.connect()
+        db.execute("SET statement_timeout='30s'; SET lock_timeout='5s'")
+        return db
+
+    def fill_archive(self, root):
+        with original_receipts.writable(root) as db:
+            db.executemany('INSERT INTO receipt VALUES (?,?,?,?)',
+                           ((f'fixture-{i}', f'{i:064x}', clock().isoformat(), '{}')
+                            for i in range(original_receipts.MAX_RECEIPTS)))
+
+    def seed_native(self, at):
+        observations = {}
+        with self.connect() as db:
+            events = db.execute("""SELECT facts FROM current_event
+                WHERE provider='sportsgameodds' ORDER BY native_event_id""").fetchall()
+        self.assertEqual(len(events), 2)
+        for item in events:
+            for number in range(11):
+                book = test_sgo_delivery_sql.SgoDeliverySQL.exact_book(self, item['facts'], number, at=at)
+                observations[contract_id(book['_record'])] = book
+        self.assertEqual(len(observations), 22)
+        return observations
+
+    async def native_turns(self, trader, observations, visits, done):
+        loop = asyncio.get_running_loop()
+        origin = loop.time()
+        while not done.is_set():
+            now = clock()
+            sequence = 11 + len(visits)
+            updated = {key: dict(book, sequence=sequence,
+                source_at=(now-timedelta(seconds=1)).isoformat(), received_at=now.isoformat(),
+                valid_until=(now+timedelta(seconds=20)).isoformat()) for key, book in observations.items()}
+            timing = dict(writer_started_at=now.isoformat())
+            result = await asyncio.to_thread(trader.write, updated, timing=timing)
+            visits.append(dict(sequence=sequence, **timing, writer_finished_at=clock().isoformat(),
+                               state=result.get('state'), reason=result.get('reason'), published=result.get('published', 0)))
+            delay = max(0, origin + len(visits)*NATIVE_CADENCE_SECONDS - loop.time())
+            try:
+                await asyncio.wait_for(done.wait(), timeout=delay)
+            except TimeoutError:
+                pass
+
+    async def verify_gate_and_publication(self, trader, observations, worker, dispatch, digest):
+        sink = self.service.sink
+        idle = sink.sgo_monitor_admission_idle
+        prepare = sink.prepare
+        project_committed = sink.project_committed
+        stages = []
+        at = clock()
+        fresh = {key: dict(book, sequence=100, received_at=at.isoformat(),
+            source_at=(at-timedelta(seconds=1)).isoformat(), valid_until=(at+timedelta(seconds=20)).isoformat())
+                 for key, book in observations.items()}
+
+        def before_sql(row, *args, **kwargs):
+            if row.get('receipt_sha256') == digest:
+                self.assertFalse(idle.is_set())
+                result = trader.write(fresh)
+                self.assertEqual(result['reason'], SGO_MONITOR_ADMISSION_PENDING)
+                stages.append('native_yielded')
+            return prepare(row, *args, **kwargs)
+
+        def after_sql(db, row, *args, **kwargs):
+            if row.get('receipt_sha256') == digest:
+                self.assertTrue(idle.is_set())
+                with self.connect() as observer:
+                    visible = observer.execute('SELECT count(*) AS n FROM public.native_trading_sgo_work '
+                                               'WHERE receipt_sha256=%s', (digest,)).fetchone()['n']
+                self.assertEqual(visible, len(observations))
+                stages.append('sql_commit_visible_before_projection')
+            return project_committed(db, row, *args, **kwargs)
+
+        with patch.object(sink, 'prepare', before_sql), patch.object(sink, 'project_committed', after_sql):
+            page = await dispatch()
+        self.assertEqual(page.receipt_sha256, digest)
+        self.assertEqual(stages, ['native_yielded', 'sql_commit_visible_before_projection'])
+        result = await asyncio.to_thread(trader.write, fresh)
+        self.assertEqual(result['published'], len(observations))
+        await trader.revalue_references(None)
+        self.assertEqual(worker.ledger.status(worker.window_id)['held'], 0)
+        with self.connect() as db:
+            published = db.execute('''SELECT w.offer_id,w.snapshot_id,w.completed_at,o.snapshot_id AS visible
+                FROM public.native_trading_sgo_work w JOIN public.native_trading_offer o ON o.id=w.offer_id
+                WHERE w.receipt_sha256=%s ORDER BY w.offer_id''', (digest,)).fetchall()
+        self.assertEqual({row['offer_id'] for row in published}, set(observations))
+        self.assertTrue(all(row['completed_at'] and row['snapshot_id']==row['visible'] for row in published))
+        return dict(receipt_sha256=digest, stages=stages, offers=published)
+
+    async def replay_retained(self, filename, transport, monitor, params, status):
+        original = Path(filename).read_bytes()
+        original_receipt_at = stamp(os.environ['PREDICT_SGO_REPLAY_RETAINED_RECEIVED_AT'])
+        offset = clock() - original_receipt_at
+
+        def rebase(value):
+            if isinstance(value, dict):
+                return {key: rebase(field) for key, field in value.items()}
+            if isinstance(value, list):
+                return [rebase(field) for field in value]
+            if isinstance(value, str) and len(value) >= 20 and value[10] == 'T':
+                try:
+                    at = datetime.fromisoformat(value)
+                except ValueError:
+                    return value
+                if at.utcoffset() is not None:
+                    return (at+offset).isoformat()
+            return value
+
+        job = await monitor.new_job('monitor', status)
+        scope = dict(params, startsAfter=job['run']['scope_start_at'], startsBefore=job['run']['scope_end_at'])
+        transport.bodies.append(json.dumps(rebase(json.loads(original)), separators=(',', ':')).encode())
+        page = await monitor.dispatch(job, scope, status)
+        sample = next(row for row in reversed(self.service.sink.metrics['recent_sgo_preparations'])
+                      if row['receipt_sha256'] == page.receipt_sha256)
+        self.assertEqual(len(page.events), 2)
+        self.assertEqual(len(prepare_page(page)), 116)
+        self.assertEqual(sample['records'], 46)
+        return dict(original_sha256=sha256(original).hexdigest(), original_bytes=len(original),
+            timestamp_offset_seconds=offset.total_seconds(), rebased_receipt_sha256=page.receipt_sha256,
+            rebased_bytes=page.payload_bytes, preparation=sample,
+            receipt_to_commit_seconds=elapsed(transport.receipts[-1]['received_at'], sample['sql_committed_at']))
+
+    async def test_consecutive_ordinary_monitor_receipts(self):
+        transport = PageTransport()
+        reset_at = clock() + timedelta(days=1)
+
+        async def usage(_):
+            return dict(at=clock(), tier='fixture', limit=100_000, used=100 + 2*len(transport.receipts),
+                        requests_per_minute=60, reset_at=reset_at)
+
+        worker = SportsGameOddsWorker(self.service, key_loader=lambda:'monitor-fixture', usage_reader=usage,
+                    transport=transport, ledger_path=self.directory/'objects.sqlite3', study_path=self.directory/'study.sqlite3')
+        self.addAsyncCleanup(worker.close)
+        self.fill_archive(worker.original_response_root)
+        await worker.initialize()
+        monitor = ActivityCollector(worker, store=ModeStore(self.connect_with_runtime_limits))
+        at = clock()
+        status = await monitor.status()
+        job = await monitor.new_job('monitor', status)
+        params = worker.params(league=LEAGUE, starts_after=job['run']['scope_start_at'])
+        params['startsBefore'] = job['run']['scope_end_at']
+        events = authored_events(at)
+        stretch_seconds = float(os.environ.get('PREDICT_SGO_REPLAY_PROJECTION_STALL_SECONDS', '0'))
+        stalled_receipt = None
+        stalls = []
+        if stretch_seconds:
+            attempt_projection = pregame_cohorts.attempt_projection
+
+            def stretch_projection(db, key, **kwargs):
+                work = db.execute('SELECT receipt_sha256 FROM public.pregame_cohort_work WHERE id=%s', (key,)).fetchone()
+                if work and work['receipt_sha256'] == stalled_receipt and not stalls:
+                    stall = dict(receipt_sha256=stalled_receipt, started_at=clock().isoformat())
+                    stalls.append(stall)
+                    # Stretch measured post-commit work without holding any SQL lock.
+                    sleep(stretch_seconds)
+                    stall['released_at'] = clock().isoformat()
+                    try:
+                        return attempt_projection(db, key, **kwargs)
+                    finally:
+                        stall['finished_at'] = clock().isoformat()
+                return attempt_projection(db, key, **kwargs)
+
+            self.enterContext(patch.object(pregame_cohorts, 'attempt_projection', stretch_projection))
+
+        def queue_body(index):
+            transport.bodies.append(json.dumps(dict(success=True, data=events, fixture_response=index),
+                                                separators=(',', ':')).encode())
+
+        queue_body(0)
+        warmup = await monitor.dispatch(job, params, status)
+        self.assertEqual(len(warmup.events), 2)
+        self.assertEqual(len(prepare_page(warmup)), 116)
+        trader = NativeTrading(self, connector=self.connect_with_runtime_limits, now=clock)
+        observations = self.seed_native(clock())
+        seeded = await asyncio.to_thread(trader.write, observations)
+        self.assertEqual(seeded['published'], len(observations))
+
+        native_hold = float(os.environ.get('PREDICT_SGO_REPLAY_NATIVE_LOCK_HOLD_SECONDS', '0'))
+        native_stretch_active = True
+        lock_holders = []
+        if native_hold:
+            publish = native_storage.publish
+
+            def stretch_native_write(db, accepted, **kwargs):
+                if native_stretch_active and accepted and not kwargs.get('reference_only') and len(lock_holders) < 2:
+                    pid = db.execute('SELECT pg_backend_pid() AS pid').fetchone()['pid']
+                    holder = dict(pid=pid, started_at=clock().isoformat(), affected_offers=len(accepted))
+                    lock_holders.append(holder)
+                    # This is the real native writer with its real 901112 lock.
+                    db.execute('SELECT pg_sleep(%s)', (native_hold,))
+                    holder['released_stretch_at'] = clock().isoformat()
+                return publish(db, accepted, **kwargs)
+
+            self.enterContext(patch.object(native_storage, 'publish', stretch_native_write))
+
+        visits, rows = [], []
+        done = asyncio.Event()
+        transport.started.clear()
+
+        async def concurrent_native_writes():
+            await transport.started.wait()
+            await self.native_turns(trader, observations, visits, done)
+
+        native = asyncio.create_task(concurrent_native_writes())
+        try:
+            for index, case in enumerate(PAGE_TURNS, 1):
+                if case != 'confirmation':
+                    for event in events:
+                        book = event['odds'][HOME_SPREAD]['byBookmaker']['fanduel']
+                        book.update(odds='+120' if case != 'recovery' else '-110',
+                                    available=case != 'withdrawal', lastUpdatedAt=clock().isoformat())
+                queue_body(index)
+                if index == 3 and stretch_seconds:
+                    stalled_receipt = sha256(transport.bodies[-1]).hexdigest()
+                started = clock()
+                page = await monitor.dispatch(job, params, status)
+                finished = clock()
+                digest = page.receipt_sha256
+                preparation = next(row for row in reversed(self.service.sink.metrics['recent_sgo_preparations'])
+                                   if row['receipt_sha256'] == digest)
+                page_clock = next(row for row in reversed(worker.metrics['recent_page_clocks'])
+                                  if row['receipt_sha256'] == digest)
+                ref = next(row for row in prepare_page(page) if row['event_id'] == events[0]['eventID']
+                           and row['facts']['odd_id'] == HOME_SPREAD and row['bookmaker_id'] == 'fanduel')
+                with self.connect() as db:
+                    stored = db.execute('SELECT revision,facts FROM sgo_quote_revision WHERE id=%s AND is_current',
+                                        (ref['id'],)).fetchone()
+                    accepted = db.execute('SELECT count(*) AS n FROM public.market_pull_receipt WHERE receipt_sha256=%s',
+                                          (digest,)).fetchone()['n']
+                    exact = db.execute("""SELECT input_revisions->%s AS input FROM public.native_trading_sgo_work
+                        WHERE receipt_sha256=%s AND input_revisions ? %s""", (ref['id'], digest, ref['id'])).fetchall()
+                self.assertEqual(accepted, 1)
+                self.assertEqual(stored['revision'], ref['revision'])
+                self.assertEqual(stored['facts']['available'], case != 'withdrawal')
+                self.assertEqual(stored['facts']['price_american'], '+120' if case in ('price_change', 'withdrawal') else '-110')
+                expected = 'confirmed' if case == 'confirmation' else 'withdrawn' if case == 'withdrawal' else 'changed'
+                self.assertEqual(len(exact), 11)
+                for item in exact:
+                    self.assertEqual(item['input']['kind'], expected)
+                    self.assertEqual(item['input']['receipt_sha256'], digest)
+                    self.assertEqual(item['input']['revision'], stored['revision'])
+                self.assertEqual(worker.metrics['original_receipt']['reason'], 'receipt_count_cap')
+                self.assertEqual(preparation['records'], 48)
+                self.assertEqual(preparation['event_frames'], 2)
+                self.assertEqual(preparation['reference_rows'], 116)
+                rows.append(dict(case=case, page_bytes=page.payload_bytes, started_at=started.isoformat(),
+                    finished_at=finished.isoformat(), preparation=deepcopy(preparation),
+                    page_clock=deepcopy(page_clock), transport=transport.receipts[-1],
+                    quote_revision=stored['revision'], quote_available=stored['facts']['available'],
+                    exact_work_kind=expected, exact_work_offers=len(exact)))
+        finally:
+            done.set()
+            transport.started.set()
+            await native
+            native_stretch_active = False
+        self.assertEqual(len({row['page_clock']['receipt_sha256'] for row in rows}), len(PAGE_TURNS))
+        self.assertTrue(any(visit['published'] == 22 for visit in visits), visits)
+        self.assertTrue(any(row['preparation']['dashboard_offers'] > 0 for row in rows if row['case'] == 'price_change'))
+        self.assertEqual(worker.ledger.status(worker.window_id)['charged'], 2*(1+len(rows)))
+        self.assertEqual(worker.ledger.status(worker.window_id)['held'], 0)
+        report = dict(evidence='Authored shape-matched ordinary Monitor responses on disposable PostgreSQL',
+            historical_shape_receipt=SLOW_WITNESS, transport_seconds=HTTP_SECONDS,
+            native_cadence_seconds=NATIVE_CADENCE_SECONDS, archive_receipt_cap=original_receipts.MAX_RECEIPTS,
+            independent_receipts=len(rows), receipts=rows, native_writes=visits,
+            injected_post_commit_stall_seconds=stretch_seconds, projection_stalls=stalls,
+            injected_native_lock_hold_seconds=native_hold, native_lock_holders=lock_holders)
+        times = []
+        for index, row in enumerate(rows):
+            committed_at = row['preparation'].get('sql_committed_at')
+            if committed_at:
+                row['receipt_to_commit_seconds'] = elapsed(row['transport']['received_at'], committed_at)
+                row['commit_to_worker_return_seconds'] = elapsed(committed_at, row['finished_at'])
+                if index+1 < len(rows):
+                    row['commit_to_next_http_seconds'] = elapsed(committed_at, rows[index+1]['transport']['transport_started_at'])
+                times.append(row['receipt_to_commit_seconds'])
+        if times:
+            report['receipt_to_commit'] = dict(n=len(times), median=median(times),
+                p95=sorted(times)[ceil(.95*len(times))-1], maximum=max(times))
+        if native_hold:
+            first = rows[0]['preparation']
+            self.assertGreater(first['transaction_retries'], 0)
+            self.assertTrue(all(attempt['phase'] == 'storage_admission_lock_try' for attempt in first['retry_attempts']))
+            self.assertEqual(len(lock_holders), 1)
+            self.assertTrue(any(visit['reason'] == SGO_MONITOR_ADMISSION_PENDING for visit in visits))
+        queue_body(len(PAGE_TURNS)+1)
+        digest = sha256(transport.bodies[-1]).hexdigest()
+        report['guard_and_publication'] = await self.verify_gate_and_publication(trader, observations, worker,
+            lambda: monitor.dispatch(job, params, status), digest)
+        if retained := os.environ.get('PREDICT_SGO_REPLAY_RETAINED_PAGE'):
+            report['retained_page'] = await self.replay_retained(retained, transport, monitor, params, status)
+        output = os.environ.get('PREDICT_CI_REPORT_ROOT')
+        if output:
+            Path(output, 'sgo-monitor-admission-replay.json').write_text(json.dumps(report, indent=2, default=str)+'\n')
+
+    def _near_checkpoint(self):
+        return False

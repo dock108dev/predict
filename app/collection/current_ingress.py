@@ -102,7 +102,9 @@ class Ingress:
     async def run(self, fn, *args, **kwargs):
         source=getattr(fn.__self__, "ingress_source", "the_odds_api") if hasattr(fn.__self__,"service") else args[0] if args else None
         generation=(self.revocations.get(None,0),self.revocations.get(source,0))
+        slot_requested=monotonic()
         await self.slots.acquire()
+        slot_acquired=monotonic()
         if generation!=(self.revocations.get(None,0),self.revocations.get(source,0)):
             self.slots.release()
             raise asyncio.CancelledError()
@@ -188,8 +190,11 @@ class Ingress:
                         prepare_seconds+=monotonic()-tick
                         tick=monotonic()
                         try:
-                            value = await self.service.sink.commit_async(row, states, revoked,
-                                **(dict(precomputed=precomputed) if precomputed is not None else {}))
+                            commit_kwargs = dict(precomputed=precomputed) if precomputed is not None else {}
+                            if source=='sportsgameodds' and row.get('receipt_sha256'):
+                                commit_kwargs['ingress_timing'] = dict(ingress_slot_wait_seconds=slot_acquired-slot_requested,
+                                    ingress_queue_seconds=queue_seconds, ingress_command_seconds=prepare_seconds)
+                            value = await self.service.sink.commit_async(row, states, revoked, **commit_kwargs)
                             commit_seconds+=monotonic()-tick
                             if ((source == 'sportsgameodds' and row['type'] == 'current_aggregate_records'
                                  or source == 'oddslink_public_board' and row['type'] == 'oddslink_prophetx_records'
@@ -210,6 +215,7 @@ class Ingress:
                 from .current_sink import utc
                 self.records.append(dict(operation=fn.__name__, source=source, completed_at=utc(), seconds=monotonic()-started,
                                          revoked=revoked.is_set(),queue_seconds=queue_seconds,
+                                         slot_wait_seconds=slot_acquired-slot_requested,
                                          prepare_seconds=prepare_seconds,commit_seconds=commit_seconds,
                                          catalog_prepare_seconds=catalog_prepare_seconds,precompute_seconds=precompute_seconds,
                                          catalog_wait_seconds=catalog_wait_seconds,catalog_attempts=catalog_attempts))

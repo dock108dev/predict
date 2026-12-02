@@ -7,6 +7,7 @@ import asyncio
 from dataclasses import replace
 import inspect
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from uuid import uuid4
 from collections import Counter
 
@@ -223,16 +224,22 @@ class GuardedPageCollector:
             self.ledger.resolve(attempt, charged=0, evidence='pregame window closed before dispatch', now=clock())
             raise PregameWindowClosed()
         try:
+            request_started_at = datetime.now(timezone.utc).isoformat()
             response = await self.transport.fetch(params, api_key)
+            tick = monotonic()
             self.ledger.record_response(attempt, response)
+            timings = dict(ledger_response_seconds=monotonic()-tick)
+            tick = monotonic()
             if self.receipt_retainer is not None:
                 retained = self.receipt_retainer(params, response)
                 if inspect.isawaitable(retained):
                     await retained
-            page = self._accept(attempt, params, response, at)
+            timings['archive_retention_seconds'] = monotonic()-tick
+            page = self._accept(attempt, params, response, at, timings)
             return replace(page, pull_id=pull_id or attempt, attempt_id=attempt,
                            request_scope=dict(params), received_at=response.received_at,
-                           http_seconds=response.http_seconds)
+                           http_seconds=response.http_seconds, request_started_at=request_started_at,
+                           receipt_timings=timings)
         except asyncio.CancelledError:
             self.ledger.interrupt(attempt, evidence='request cancelled before accounting completed')
             raise
@@ -243,7 +250,7 @@ class GuardedPageCollector:
             self.ledger.interrupt(attempt, evidence='scan ended without a verifiable object charge')
             raise
 
-    def _accept(self, attempt, params, response, now):
+    def _accept(self, attempt, params, response, now, timings):
         if response.status == 429:
             received = datetime.fromisoformat(response.received_at.replace('Z','+00:00'))
             retry = received + timedelta(seconds=response.retry_after_seconds or 60)
@@ -254,10 +261,13 @@ class GuardedPageCollector:
         if response.status != 200:
             raise RuntimeError('provider response unsuccessful')
         venues = set(params['bookmakerID'].split(',')) if 'bookmakerID' in params else None
+        tick = monotonic()
         try:
             page = parse_page(response.body, response.received_at, venues=venues)
         except ValueError as exc:
             raise InvalidProviderPage('provider page could not be parsed') from exc
+        timings['parse_seconds'] = monotonic()-tick
+        tick = monotonic()
         charged = response_object_charge(len(page.events))
         # One object per returned event; the minimum charge on an empty page
         # has no observed event phase. Never infer phase from a request.
@@ -271,6 +281,7 @@ class GuardedPageCollector:
         wrong_league = leagues is not None and any(event['league'] not in leagues for event in page.events)
         self.ledger.resolve(attempt, charged=charged, now=now, breakdown=dict(breakdown),
                             evidence='provider discovery league mismatch' if wrong_league else 'parsed provider response')
+        timings['ledger_settlement_seconds'] = monotonic()-tick
         if wrong_league:
             raise DiscoveryScopeMismatch('provider discovery page returned outside requested league')
         return page

@@ -110,6 +110,46 @@ def test_native_dashboard_advances_publication_time_only_for_committed_rows(monk
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize('protected', [False, True])
+def test_native_dashboard_retries_same_observation_after_monitor_admission(monkeypatch, protected):
+    from threading import Event
+
+    from app.collection.native_trading import NativeTrading, SGO_MONITOR_ADMISSION_PENDING
+
+    async def exercise():
+        idle = Event()
+        idle.set()
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set(),
+                                  sink=SimpleNamespace(sgo_monitor_admission_idle=idle))
+        checkpoint = False
+        worker = NativeTrading(SimpleNamespace(service=service, _near_checkpoint=lambda: checkpoint))
+        first_attempt = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        writes = []
+
+        def write(batch):
+            writes.append(batch)
+            if len(writes) == 1:
+                idle.clear()
+                loop.call_soon_threadsafe(first_attempt.set)
+                return dict(state='deferred', reason=SGO_MONITOR_ADMISSION_PENDING)
+            return dict(state='ready', published=1)
+
+        monkeypatch.setattr(worker, 'write', write)
+        observation = {'vendor-offer': {'venue': 'kalshi'}}
+        saved = asyncio.create_task(worker.save(observation))
+        try:
+            await asyncio.wait_for(first_attempt.wait(), timeout=1)
+            assert not saved.done()
+            checkpoint = protected
+        finally:
+            idle.set()
+        assert await asyncio.wait_for(saved, timeout=1) is not protected
+        assert writes == [observation] * (1 if protected else 2)
+
+    asyncio.run(exercise())
+
+
 def test_exact_reference_delivery_interrupts_and_preserves_fee_sweep():
     from app.collection.native_trading import NativeTrading, WRITE_BATCH
 

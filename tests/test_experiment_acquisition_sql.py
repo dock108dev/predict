@@ -507,7 +507,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
         from app.collection import current_database, current_storage_policy, mens_d1_jobs
         from app.collection.current_ingress import Ingress
         from app.collection.current_policy import DEFAULT
-        from app.collection.native_trading import NativeTrading
+        from app.collection.native_trading import NativeTrading, SGO_MONITOR_ADMISSION_PENDING
         from app.collection.runtime_status import RuntimeState
         from app.collection.sportsgameodds_collector import GuardedPageCollector
         from app.collection.sportsgameodds_worker import SportsGameOddsWorker
@@ -683,6 +683,10 @@ class ExperimentAcquisitionSQL(PregameFixture):
                     else:
                         finish_fetch.set()
                         self.assertTrue(await asyncio.to_thread(ingress_entered.wait, 5))
+                        with self.connect() as db:
+                            lock_free = db.execute('SELECT pg_try_advisory_xact_lock(%s) AS acquired',
+                                                   (records.LOCK,)).fetchone()['acquired']
+                        self.assertFalse(lock_free)
                         native = await asyncio.to_thread(trader.write, {'fixture': book})
                         release.set()
                     await asyncio.wait_for(in_flight, 6)
@@ -732,7 +736,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
         if native_first:
             self.assertEqual(native, dict(state='deferred', reason='native_storage_capacity', published=0))
         else:
-            self.assertEqual(native.get('reason'), 'native_storage_admission_busy')
+            self.assertEqual(native.get('reason'), SGO_MONITOR_ADMISSION_PENDING)
         self.assertEqual(set(results), set(checkpoints))
         self.assertEqual(set(late_storage), set(checkpoints))
         for event_id, result in results.items():
