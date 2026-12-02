@@ -143,7 +143,7 @@ const captureReasons={
   native_shadow_refused:'Official book receipt refused',
 };
 const cutTime=value=>validCutoff(value) ? decisionCutoff(value) : 'Not recorded';
-const captureReason=code=>code.split('; ').map(part=>captureReasons[part] || coverageReason(part)).join(' · ');
+export const captureReason=code=>code.split('; ').map(part=>captureReasons[part] || coverageReason(part)).join(' · ');
 
 function captureCount(value,singular,plural=singular+'s') {
   return `${count(value)} ${value===1 ? singular : plural}`;

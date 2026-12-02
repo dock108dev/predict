@@ -288,6 +288,13 @@ class ControlledWorkbench(ResearchWorkspaceFixture):
                     "missed",
                 ]
                 await page.get_by_role("link", name="All trades", exact=True).click()
+                await expect(page.locator(".experiment-coverage-note")).to_have_text(
+                    "1 of 2 missed"
+                )
+                await page.get_by_text("Review coverage", exact=True).click()
+                await expect(page.locator(".experiment-campaign-gaps")).to_contain_text(
+                    "Missed capture"
+                )
                 async with page.expect_download() as traded:
                     await page.get_by_role(
                         "link", name="Export trades and public book evidence"
@@ -841,9 +848,9 @@ class ControlledWorkbench(ResearchWorkspaceFixture):
                 assert F(ticket["return_exact_usd"]) == 10
                 assert F(ticket["pnl_exact_usd"]) == F("7.50")
                 assert data["summary"]["roi"] == "3"
-                exported = await (
-                    await page.request.get(api + f"&version={graded}&export=report")
-                ).json()
+                pinned_export = api + f"&version={graded}&export=report"
+                exported_bytes = await (await page.request.get(pinned_export)).body()
+                exported = json.loads(exported_bytes)
                 saved_odds = exported["report"]["portfolios"]["all_venues"][
                     "odds_buckets"
                 ]
@@ -882,6 +889,17 @@ class ControlledWorkbench(ResearchWorkspaceFixture):
                 )
                 assert excluded["sizing"]["reason"] == "captured_fee_inputs_unavailable"
                 assert report["provider_requests"] == report["orders_submitted"] == 0
+                await page.get_by_role("link", name="All trades", exact=True).click()
+                await expect(page.locator(".experiment-campaign-headline strong")).to_have_text("+$7.50")
+                grade_profit = data["summary"]["resolved_expected_profit_usd"]
+                await expect(page.locator(".experiment-campaign-expected")).to_have_text(
+                    f"+${grade_profit} expected across the same 1 graded trade"
+                )
+                await page.locator(".result-ledger-selection").click()
+                pinned_link = await page.get_by_role("link", name="Open exact dated trade and evidence").get_attribute("href")
+                assert parse_qs(urlsplit(pinned_link).query)["result"] == [graded]
+                await page.get_by_role("link", name="Open exact dated trade and evidence").click()
+                await expect(page.locator(".paper-result-trade")).to_contain_text("$2.50")
                 await expect(page).to_have_url(re.compile(f"campaign={campaign}.*"))
 
                 await page.get_by_role(
@@ -929,6 +947,14 @@ class ControlledWorkbench(ResearchWorkspaceFixture):
                 await expect(
                     page.get_by_text("Stake below minimum after sizing", exact=True)
                 ).to_be_visible()
+                await page.get_by_role("link", name="All trades", exact=True).click()
+                await expect(page.locator(".experiment-campaign-pnl")).to_contain_text(
+                    "Captured games produced zero qualifying trades."
+                )
+                await page.get_by_text("Review coverage", exact=True).click()
+                await expect(page.locator(".experiment-campaign-gaps")).to_contain_text(
+                    "Captured · no qualifying trades"
+                )
                 assert (
                     await (
                         await page.request.get(api + f"&version={graded}&export=report")
@@ -996,6 +1022,7 @@ class ControlledWorkbench(ResearchWorkspaceFixture):
                     "$2.50"
                 )
                 assert parse_qs(urlsplit(page.url).query)["result"] == [graded]
+                assert await (await page.request.get(pinned_export)).body() == exported_bytes
 
                 await page.get_by_role(
                     "link", name="Open current results", exact=True

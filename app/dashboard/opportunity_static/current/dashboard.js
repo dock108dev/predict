@@ -30,7 +30,12 @@ const clear = byId('dashboard-clear');
 const inspector = byId('dashboard-inspector');
 const inspectorFollow = byId('dashboard-inspector-follow');
 const inspectorStatus = byId('dashboard-inspector-status');
+const inspectorVenues = byId('dashboard-inspector-venues');
+const inspectorVenueList = inspectorVenues.querySelector('ul');
+const inspectorMeta = byId('dashboard-inspector-meta');
+const inspectorBack = byId('dashboard-back');
 const content = byId('dashboard-inspector-content');
+const inspectorEvidence = byId('dashboard-inspector-evidence');
 const recent = byId('dashboard-recent-evidence');
 const recentList = byId('dashboard-recent-quotes');
 const coverage = byId('dashboard-liquidity-coverage');
@@ -71,6 +76,9 @@ const pageSize = () => Number(field('rows').value);
 const savedView = () => field('view').value === 'all';
 const upcomingView = () => !field('view').value;
 const rankedView = () => upcomingView() || field('view').value === 'ranked';
+const dashboardWindowKey = 'predict-dashboard-window-v1';
+let restoreWindow;
+try { restoreWindow = JSON.parse(sessionStorage.getItem(dashboardWindowKey)); } catch {}
 let offset = 0;
 let gameSearch = '';
 let ageSort = '';
@@ -209,9 +217,9 @@ function updateHeading() {
   byId('dashboard-opportunities').textContent = labels[field('view').value] || 'Upcoming markets';
   const saved = savedView();
   byId('dashboard-venue-heading').textContent = saved || upcomingView() ? 'Venue' : 'Best venue';
-  byId('dashboard-posted-heading').textContent = saved ? 'Saved odds' : 'Posted odds';
+  byId('dashboard-posted-heading').textContent = saved ? 'Saved odds' : 'Ask';
   byId('dashboard-fair-heading').textContent = saved ? 'Saved fair odds' : 'Fair odds';
-  evHeading.textContent = saved ? 'Saved EV' : 'EV';
+  evHeading.textContent = saved ? 'Saved EV' : 'Net EV';
   byId('dashboard-book-heading').textContent = saved ? 'Book status' : 'Executable size';
   liveFilterControls.hidden = !rankedView();
   for (const name of thresholdNames) field(name).disabled = !rankedView();
@@ -275,6 +283,7 @@ const betKey = row => row.ranked_bet_id || row.bet_id || row.id;
 const focusKey = row => row.native_source ? JSON.stringify([betKey(row), row.venue, row.id]) : quoteKey(row);
 const exactKey = row => JSON.stringify([row.market_id, row.pull_id, row.id, row.revision]);
 const venueOfferKey = row => JSON.stringify([betKey(row), row.venue, row.id]);
+const instrumentKey = row => JSON.stringify([row.market_id, row.venue, row.id]);
 const marketDeadline = row => row.eligible_until_reason === 'market_lifecycle'
   ? Date.parse(row.eligible_until) : Date.parse(row.kickoff);
 const current = row => marketDeadline(row) > dashboardClock.now() &&
@@ -397,6 +406,66 @@ function updateInspectorStatus() {
   }
 }
 
+function compareSelectedVenues() {
+  if (!selectedQuote) return;
+  if (activation && inspectorVenueList.contains(activation.element)) return;
+  const current = instrumentKey(selectedQuote.row);
+  const group = displayedRows.find(row => betKey(row) === betKey(selectedQuote.row) ||
+    [row, ...row.other_quotes].some(offer => instrumentKey(offer) === current));
+  const offers = group ? [group, ...group.other_quotes] : selectedQuote.alternates;
+  const inScope = new Set(group ? [group, ...group.other_quotes].map(venueOfferKey) : []);
+  if (!offers.some(row => instrumentKey(row) === current)) offers.unshift(selectedQuote.row);
+  selectedQuote.alternates = offers;
+  const signature = JSON.stringify([boardReadFailed, current, [...inScope], ...offers.map(row => [exactKey(row), venuePrice(row), ev(row)])]);
+  if (inspectorVenues.dataset.signature === signature) return;
+  inspectorVenues.dataset.signature = signature;
+  inspectorVenues.hidden = offers.length < 2;
+  const active = document.activeElement?.dataset.focusKey;
+  inspectorVenueList.replaceChildren(...offers.map(row => {
+    const item = node('li');
+    const button = evidenceButton(row, bookName(row.venue));
+    const chosen = instrumentKey(row) === current;
+    button.setAttribute('aria-pressed', String(chosen));
+    const live = inScope.has(venueOfferKey(row)) && !boardReadFailed && !row.savedSnapshot && !row.price_is_saved && !row.last_seen;
+    button.append(node('span', `${venuePrice(row)} · ${live ? ev(row) : 'Saved quote'}`));
+    button.onclick = () => { if (!chosen) inspect(row); };
+    item.append(button);
+    return item;
+  }));
+  if (active && inspectorVenues.open) {
+    [...inspectorVenueList.querySelectorAll('button')].find(button => button.dataset.focusKey === active)?.focus({preventScroll: true});
+  }
+}
+
+function saveDashboardWindow(selection = selectedQuote) {
+  const offer = row => row && {...row, other_quotes: undefined};
+  const saved = {
+    search: location.search,
+    selection: offer(selection?.row),
+    position: selection?.position || visibleRowPosition(rows) || {y: window.scrollY},
+    compared: inspectorVenues.open,
+    follow: offer(followed?.row),
+    thresholds: followed?.thresholds,
+  };
+  try { sessionStorage.setItem(dashboardWindowKey, JSON.stringify(saved)); } catch {}
+}
+
+function restoreDashboardWindow(cameFromHistory = false) {
+  if (!restoreWindow) return;
+  const saved = restoreWindow;
+  restoreWindow = undefined;
+  if (saved.search === location.search && saved.position && !saved.selection && !cameFromHistory) {
+    adjustViewport(saved.position.top, dashboardRow(saved.position.bet), saved.position.y);
+  }
+  if (saved.follow) void followOffer(saved.follow, saved.thresholds);
+  if (saved.selection) {
+    const selected = saved.selection;
+    void inspect(selected, undefined, rowButton(focusKey(selected)));
+    selectedQuote.position = saved.position || selectedQuote.position;
+    inspectorVenues.open = saved.compared;
+  }
+}
+
 function rememberRemoved(quotes) {
   const shown = new Map(quotes.map(row => [venueOfferKey(row), row]));
   let changed = false;
@@ -407,7 +476,9 @@ function rememberRemoved(quotes) {
       next.times?.state_changed_at === row.times.state_changed_at;
     if (selectedQuote?.follow && identity === venueOfferKey(selectedQuote.row) && next) {
       const stopped = next.last_seen?.reason;
-      const stoppedReason = exactKey(next) === key && stopped !== row.last_seen?.reason && {
+      const referenceChanged = next.eligibility_reason !== row.eligibility_reason &&
+        ['reference_withdrawn', 'reference_revision_changed'].includes(next.eligibility_reason);
+      const stoppedReason = referenceChanged ? next.eligibility_reason : exactKey(next) === key && stopped !== row.last_seen?.reason && {
         withdrawn: 'native_market_withdrawn', replaced: 'native_observation_superseded', closed: 'native_game_started',
       }[stopped];
       if (stoppedReason || exactKey(next) !== key && !confirmedSameState) {
@@ -652,23 +723,24 @@ function offerRow(row, expanded) {
   cell(tr, 'Game', node('strong', row.game), node('small', `${row.league} · ${dateTime(row.kickoff)}`));
   const period = row.period && row.period !== 'full_game' ? ` · ${readable(row.period)}` : '';
   const line = row.line_role === 'alternate' ? ' · Alternate' : '';
-  cell(tr, 'Bet', evidenceButton(row, bet(row)), node('small', readable(row.family) + period + line),
+  cell(tr, 'Bet', evidenceButton(row, bet(row)), node('small', [bookName(row.venue), readable(row.family) + period + line].join(' · ')),
     ...(row.native_source && !row.savedSnapshot ? [followButton(row)] : []));
   cell(tr, row.savedSnapshot || row.upcoming ? 'Venue' : 'Best venue', node('strong', bookName(row.venue)), otherVenues(row, expanded));
   cell(tr, row.savedSnapshot ? 'Saved odds' : 'Posted odds', venuePrice(row),
+    ...(boardReadFailed && !row.savedSnapshot && !row.price_is_saved ? [node('small', 'Saved quote', 'dashboard-read-saved')] : []),
     ...(row.price_is_saved ? [historicalClock('Saved price', row.saved_price_at, row, row.saved_price)] : []));
   cell(tr, row.savedSnapshot ? 'Saved fair odds' : 'Fair odds', row.display.fair_odds || 'Unavailable',
     ...(row.fair_is_saved ? [historicalClock('Saved fair odds', row.saved_reference?.as_of, row, row.saved_reference)]
       : row.reference_checked_at && row.display.fair_odds ? [historicalClock('Last checked', row.reference_checked_at)] : []));
   const value = ev(row);
-  const unavailable = !row.savedSnapshot && (row.last_seen || row.upcoming_unranked || value === 'EV unavailable');
+  const unavailable = !row.savedSnapshot && (boardReadFailed || row.last_seen || row.upcoming_unranked || value === 'EV unavailable');
   const history = unavailable ? lastCalculatedEV(row) : null;
   const quoted = node('span', unavailable ? 'EV unavailable' : value, 'dashboard-quoted-ev');
   quoted.dataset.sign = unavailable || value === 'EV unavailable' ? 'unavailable' : row.calculation.status;
   const fee = row.savedSnapshot && row.savedLiquidity?.fee_mode && value !== 'EV unavailable'
     ? [node('small', row.savedLiquidity.fee_mode.enabled ? 'Fees included' : 'Fees excluded')] : [];
   const state = !history && (row.last_seen ? 'Last seen' : row.upcoming_unranked ? 'Unranked' : null);
-  cell(tr, row.savedSnapshot ? 'Saved EV' : 'EV', ...(history ? [history, node('small', 'Live EV unavailable')] : [quoted]),
+  cell(tr, row.savedSnapshot ? 'Saved EV' : 'EV', ...(history ? [node('small', 'Live EV unavailable'), history] : [quoted]),
     ...(row.upcoming && !unavailable ? [node('small', 'Live EV')] : []),
     ...(row.referenceIssue ? [node('small', row.referenceIssue)] : []), ...(state ? [node('small', state)] : []), ...fee);
   cell(tr, row.savedSnapshot ? 'Book status' : 'Executable size', bookCue(row));
@@ -730,6 +802,47 @@ function savedLiquidity(row) {
   return saved;
 }
 
+function amountSummary(modeled) {
+  const depth = modeled.liquidity || {};
+  const estimated = number(depth.modeled_net_ev);
+  const losses = [depth.modeled_loss_usd, ...Object.values(depth.modeled_cashflows || {}).map(state => state.net_profit_usd)]
+    .map(number).filter(amount => amount !== null);
+  const loss = losses.length ? Math.min(0, ...losses) : null;
+  const fee = depthFeeAssumption(depth);
+  const ev = fee !== 'Fees unverified' && estimated !== null ? percent(estimated * 100) : '—';
+  const evLabel = fee === 'Fees excluded' ? 'EV before fees' : 'Net EV';
+  const maxLoss = loss === null ? '—' : cash.format(Math.abs(loss));
+  const summary = node('div', undefined, 'dashboard-amount-summary');
+  const status = node('p', undefined, 'dashboard-amount-result-status');
+  const partial = depth.size_status === 'partial_size';
+  for (const [label, value] of [[evLabel, ev], [partial ? 'Max loss on fill' : 'Max loss', maxLoss]]) {
+    const text = node('strong', value);
+    if (label === evLabel && estimated !== null && ev !== '—') {
+      text.dataset.sign = estimated < 0 ? 'negative' : estimated > 0 ? 'positive' : 'zero';
+    }
+    const metric = node('div');
+    metric.append(node('small', label), text);
+    summary.append(metric);
+  }
+  const average = number(depth.modeled_average_price);
+  const ask = number(depth.best_price);
+  const aboveAsk = average !== null && ask !== null && average > ask;
+  const result = partial ? `Partial fill · ${modeledSizeSummary(depth)}` : depth.full_size_supported
+    ? [estimated !== null && estimated <= 0 ? 'Pass' : null,
+        aboveAsk ? 'Fills above the posted ask' : null, modeledSizeSummary(depth)].filter(Boolean).join(' · ')
+    : depth.size_status === 'confirmed_empty' ? 'No displayed size' : 'Current size unavailable';
+  const valuation = estimated === null ? 'EV unavailable' : fee === 'Fees unverified' ? fee : null;
+  const quantity = number(depth.modeled_native_quantity);
+  const modeledFee = number(depth.modeled_fee_usd);
+  const filled = quantity === null ? null : depth.quantity_unit === 'usd_stake' ? `${cash.format(quantity)} in stakes` :
+    `${quantity.toLocaleString('en-US', {maximumFractionDigits: 6})} native units`;
+  const fees = fee === 'Fees included' ? `${depth.fee_is_upper_bound ? 'Up to ' : ''}${cash.format(modeledFee)} in fees on a win` :
+    quantity !== null && estimated === null ? fee : null;
+  status.textContent = [result, filled, fees, valuation].filter(Boolean).join(' · ');
+  if (partial || (estimated !== null && estimated <= 0)) status.dataset.pass = '';
+  return [summary, status];
+}
+
 function nativeDecision(section, native, row, modeled, archived, follow) {
   const depth = modeled.liquidity || {};
   const book = modeled.liquidity_evidence_is_saved ? null : modeled.liquidity_evidence;
@@ -750,12 +863,15 @@ function nativeDecision(section, native, row, modeled, archived, follow) {
   const timeReceived = usable ? depth.book_received_at || book?.received_at : native.book.received_at;
   const summary = facts([
     ...(usable ? [['Current venue price', offered]] : interrupted && offered !== 'Unavailable'
-      ? [['Last observed venue price', offered]] : row.savedSnapshot || follow ? [] : [['Saved venue price', offered]]),
+      ? [['Last observed venue price', offered]] : offered !== 'Unavailable' && (!follow && !row.savedSnapshot || modeled.amount_read_failed)
+        ? [['Saved venue price', offered]] : []),
     ...(usable && !follow && !row.savedSnapshot && preview?.revision && preview.revision !== row.revision
       ? [['Saved venue price', venuePrice(original)]] : []),
-    ['Price status', interrupted ? 'Size needs recheck' : usable ? 'Current' : 'Current price unavailable'],
+    ['Price status', modeled.amount_read_failed ? 'Latest read failed · saved quote' :
+      interrupted ? 'Size needs recheck' : usable ? 'Current' : 'Current price unavailable'],
     ...(usable || !follow ? [[`${usable ? 'Price' : 'Saved price'} ${timeSource ? 'source time' : 'received'}`,
       evidenceClock(timeSource || timeReceived)],
+    [usable ? 'Price received' : 'Saved price received', timeSource && evidenceClock(timeReceived)],
     ['Qualified confirmation', evidenceClock((usable ? preview : original)?.times?.confirmed_at)],
     ['Confirmation basis', (usable ? preview : original)?.times?.confirmation_basis &&
       readable((usable ? preview : original).times.confirmation_basis)],
@@ -810,7 +926,8 @@ function quoteHistoryLink(text, href) {
   anchor.onclick = event => {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !selectedQuote?.position) return;
     rememberQuotePosition(anchor, selectedQuote.position);
-    inspector.close();
+    saveDashboardWindow(null);
+    closeInspector();
   };
   return anchor;
 }
@@ -831,8 +948,12 @@ function renderEvidence(row, evidence, query, signal, archived, follow, exactExp
         const scroll = inspector.scrollTop;
         nativeDecision(summary, native, row, modeled, false, follow);
         const details = follow ? dashboardAmountDetails(modeled, dashboardClock.now()) : liquidityDetails(modeled);
-        output.replaceChildren(...[details].filter(Boolean));
         const preview = modeled.preview_offer;
+        const current = preview && !modeled.liquidity_book_inactive && preview.book_status !== 'needs_recheck';
+        inspectorMeta.textContent = `${row.game} · ${dateTime(row.kickoff)} · ${current ? 'Ask' : 'Saved ask'} ${venuePrice(preview?.posted?.native_price_probability ? preview : row)}`;
+        const fills = node('details');
+        if (details) fills.append(node('summary', 'Fill details'), details);
+        output.replaceChildren(...amountSummary(modeled), ...[details && fills].filter(Boolean));
         if (follow && preview?.revision && preview.revision !== row.revision) {
           currentHistory.href = nativeHistoryUrl(row, preview);
           currentHistory.hidden = false;
@@ -842,7 +963,7 @@ function renderEvidence(row, evidence, query, signal, archived, follow, exactExp
           currentHistory.textContent = 'Open last checked revision in Market history';
         }
         if (follow) inspector.scrollTop = scroll;
-      }, {signal, savedLiquidity: native.row?.liquidity, clock: dashboardClock, follow, initialAnchor});
+      }, {signal, savedLiquidity: native.row?.liquidity, clock: dashboardClock, follow, initialAnchor, priceScopes: true});
     const sources = facts([
       ['Venue event', native.book.event_id],
       ['Native market', native.book.market_id], ['Native outcome', native.book.outcome_id],
@@ -872,9 +993,10 @@ function renderEvidence(row, evidence, query, signal, archived, follow, exactExp
     ]) : null;
     const original = follow ? node('details') : null;
     if (original) original.append(node('summary', 'Originally opened quote'), saved);
-    content.replaceChildren(...[node('p', `${row.game} · ${dateTime(row.kickoff)}`), original ? null : saved, summary,
-      archived ? lastAmountEvaluation(row) : null, size, actions, opposingLegs(row, {signal, clock: dashboardClock}),
-      original, sources, exact].filter(Boolean));
+    const evidenceGroup = node('details', undefined, 'dashboard-amount-evidence');
+    evidenceGroup.append(...[node('summary', 'Price and evidence'), summary, original, sources, exact].filter(Boolean));
+    content.replaceChildren(...[original ? null : saved, archived ? lastAmountEvaluation(row) : null, size].filter(Boolean));
+    inspectorEvidence.replaceChildren(evidenceGroup, actions, opposingLegs(row, {signal, clock: dashboardClock}));
     return;
   }
   const offer = evidence.selected_offer;
@@ -943,14 +1065,14 @@ function renderEvidence(row, evidence, query, signal, archived, follow, exactExp
 }
 
 function drawSelectedEvidence(selected) {
-  const opened = new Set([...content.querySelectorAll('details[open] > summary')].map(summary => summary.textContent));
-  const focused = content.contains(document.activeElement);
+  const opened = new Set([...inspector.querySelectorAll('details[open] > summary')].map(summary => summary.textContent));
+  const focused = inspector.contains(document.activeElement);
   selected.presentation?.abort();
   selected.presentation = new AbortController();
   renderEvidence(selected.row, selected.evidence, selected.query, selected.presentation.signal, selected.archived,
     selected.follow, selected.exactExport, selected.followAnchor);
   selected.renderedArchived = selected.archived;
-  for (const summary of content.querySelectorAll('details > summary')) {
+  for (const summary of inspector.querySelectorAll('details > summary')) {
     if (opened.has(summary.textContent) || opened.has(summary.textContent.replace(/^Saved /, ''))) {
       summary.parentElement.open = true;
     }
@@ -963,19 +1085,32 @@ async function inspect(row, lastStatus, origin) {
   lastStatus ||= (row.last_seen || savedUpcoming) && (quoteStatus(row) || 'Current price unavailable');
   selectedQuote?.presentation?.abort();
   const follow = row.native_source && !row.savedSnapshot && !savedUpcoming ? new EventTarget() : undefined;
-  const position = !origin && selectedQuote?.row === row ? selectedQuote.position : captureQuotePosition({
+  const prior = selectedQuote;
+  const sameGroup = prior && betKey(prior.row) === betKey(row);
+  const position = !origin && sameGroup ? prior.position : captureQuotePosition({
     origin, focus: focusKey(row), exact: exactKey(row), bet: betKey(row), saved: row.savedSnapshot, table,
   });
-  const selected = {row, lastStatus, follow, position, archived: !follow && Boolean(lastStatus)};
+  const selected = {row, lastStatus, follow, position,
+    alternates: sameGroup ? prior.alternates : row.other_quotes ? [row, ...row.other_quotes] : [row],
+    archived: !follow && Boolean(lastStatus)};
   selectedQuote = selected;
+  if (!sameGroup) inspectorVenues.open = false;
+  compareSelectedVenues();
+  for (const item of rows.children) item.toggleAttribute('data-selected', item.dataset.bet === betKey(row));
   inspectorFollow.hidden = !row.native_source || Boolean(row.savedSnapshot);
-  inspectorFollow.textContent = followed?.identity === venueOfferKey(row) ? 'Following' : 'Follow exact offer';
+  inspectorFollow.textContent = followed?.identity === instrumentKey(row) ? 'Following' : 'Follow exact offer';
   updateInspectorStatus();
   byId('dashboard-inspector-title').textContent = `${bet(row)} · ${bookName(row.venue)}`;
+  inspectorMeta.textContent = `${row.game} · ${dateTime(row.kickoff)} · ${boardReadFailed ? 'Saved ask' : 'Ask'} ${venuePrice(row)}`;
   const progress = node('p', 'Reading this exact saved quote…');
   progress.setAttribute('role', 'status');
   content.replaceChildren(progress);
-  if (!inspector.open) inspector.showModal();
+  inspectorEvidence.replaceChildren();
+  if (!inspector.open) {
+    inspector.show();
+    inspectorBack.focus({preventScroll: true});
+    if (!rows.getClientRects().length) inspector.scrollIntoView({block: 'start', behavior: 'instant'});
+  }
   inspector.scrollTop = 0;
   evidenceRead?.abort();
   const controller = new AbortController();
@@ -1009,7 +1144,9 @@ async function inspect(row, lastStatus, origin) {
     const retry = node('button', 'Retry evidence');
     retry.type = 'button';
     retry.onclick = () => inspect(row, selected.archived ? selected.lastStatus || 'Saved quote' : lastStatus);
-    content.replaceChildren(progress, retry);
+    const fallback = facts([['Last accepted ask', venuePrice(row)],
+      ['Received', evidenceClock(row.times?.received_at)], ['Qualified confirmation', evidenceClock(row.times?.confirmed_at)]]);
+    content.replaceChildren(progress, fallback, ...[lastCalculatedEV(row)].filter(Boolean), retry);
     if (row.native_source) content.append(quoteHistoryLink('Open this exact offer in Market history', nativeHistoryUrl(row)));
     else content.append(link('Open original odds pull in Data', '/data?' + new URLSearchParams({evidence: 'pulls', pull: row.pull_id})));
   }
@@ -1037,7 +1174,9 @@ function restoreQuotePosition(position) {
   adjustViewport(position.top, target?.closest('[data-bet]') || target, position.y);
 }
 
-inspector.addEventListener('close', () => {
+function closeInspector() {
+  if (!inspector.open) return;
+  inspector.close();
   evidenceRead?.abort();
   evidenceRead = undefined;
   selectedQuote?.presentation?.abort();
@@ -1046,6 +1185,12 @@ inspector.addEventListener('close', () => {
     restoreQuotePosition(selectedQuote?.position);
   }
   selectedQuote = undefined;
+  for (const item of rows.children) item.removeAttribute('data-selected');
+}
+
+inspectorBack.onclick = closeInspector;
+inspector.addEventListener('keydown', event => {
+  if (event.key === 'Escape') { event.preventDefault(); closeInspector(); }
 });
 
 function dashboardState(packet, hasRows) {
@@ -1282,22 +1427,26 @@ function renderFollow() {
     reason = 'below_minimum_size';
   } else if (number(depth.modeled_net_ev) === null && depth.reference_reason) reason = depth.reference_reason;
   else if (number(depth.modeled_net_ev) === null) reason = depth.reason || 'valuation_unavailable';
-  if (reason) delete followCurrent.dataset.currentExact;
+  if (reason || state.error) delete followCurrent.dataset.currentExact;
   else {
     const exact = exactKey(quote);
     if (followCurrent.dataset.currentExact !== exact) followCurrent.dataset.currentExact = exact;
   }
-  const value = reason ? eligibilityLabel(reason) : `${percent(number(depth.modeled_net_ev) * 100)} EV`;
+  const value = state.error ? 'Live EV unavailable' : reason ? eligibilityLabel(reason) : `${percent(number(depth.modeled_net_ev) * 100)} EV`;
   const confirmed = quote?.times?.confirmed_at || quote?.times?.source_at || quote?.times?.received_at;
   const clock = quote?.times?.confirmed_at ? 'confirmed' : quote?.times?.source_at ? 'source' : 'received';
   const limit = quote?.eligible_until_reason || depth.valid_until_reason;
   const interrupted = reason === 'native_book_gap';
   const lastEV = quote?.last_calculation?.net_ev_percent ?? state.lastEV;
-  const text = (hasPrice ? [`${interrupted ? 'Last observed' : 'Current'} ${venuePrice(quote)}`, value,
-    interrupted && number(lastEV) !== null && `${percent(lastEV)} last calculated EV`,
-    !reason && `${cash.format(capacity)} at posted odds or better`,
-    confirmed && `${clock} ${evidenceClock(confirmed)}`, limit && `limited by ${readable(limit)}`]
-    : [`Current offer · ${value}`, limit && `limited by ${readable(limit)}`]).concat(state.error || []).filter(Boolean).join(' · ');
+  const lastCalculation = evidenceClock(quote?.last_calculation?.calculated_at || state.lastEVAt);
+  const dated = number(lastEV) !== null && [`${percent(lastEV)} last calculated EV`, lastCalculation].filter(Boolean).join(' · ');
+  const saved = state.error && state.priced;
+  const text = (saved ? [`Saved ${venuePrice(saved)}`, value, dated] :
+    hasPrice ? [`${interrupted ? 'Last observed' : 'Current'} ${venuePrice(quote)}`, value,
+      (interrupted || ['reference_withdrawn', 'reference_revision_changed'].includes(reason)) && dated,
+      !reason && `${cash.format(capacity)} at posted odds or better`,
+      confirmed && `${clock} ${evidenceClock(confirmed)}`, limit && `limited by ${readable(limit)}`]
+      : [`Current offer · ${value}`, limit && `limited by ${readable(limit)}`]).concat(state.error || []).filter(Boolean).join(' · ');
   if (followCurrent.textContent !== text) followCurrent.textContent = text;
   if (!closed && !document.hidden && until > now) state.timer = setTimeout(renderFollow, Math.ceil(until - now));
 }
@@ -1335,7 +1484,9 @@ async function refreshFollow() {
     state.error = undefined;
     if (number(packet.result.liquidity.modeled_net_ev) !== null) {
       state.lastEV = number(packet.result.liquidity.modeled_net_ev) * 100;
+      state.lastEVAt = packet.result.liquidity.as_of || packet.read_at;
     }
+    if (packet.result.preview_offer?.display.posted_odds) state.priced = packet.result.preview_offer;
     state.verified = packet.result.preview_offer || state.verified;
     state.anchor = packet.follow_anchor || state.anchor;
     dashboardClock.observe(packet.read_at, started, packet.pre_read_ms);
@@ -1380,15 +1531,15 @@ function stopFollowing() {
   inspectorFollow.textContent = 'Follow exact offer';
 }
 
-async function followOffer(row) {
-  if (followed?.identity === venueOfferKey(row)) return;
+async function followOffer(row, thresholds = requestedThresholds) {
+  if (followed?.identity === instrumentKey(row)) return;
   stopFollowing();
   const originalQuery = quoteQuery(row);
-  const state = {identity: venueOfferKey(row), query: originalQuery, originalQuery,
+  const state = {identity: instrumentKey(row), query: originalQuery, originalQuery, row,
     instrument: {league: row.league, family: row.family, kickoff: row.kickoff},
-    thresholds: {...requestedThresholds}, controller: new AbortController()};
+    thresholds: {...thresholds}, controller: new AbortController()};
   followed = state;
-  if (selectedQuote && venueOfferKey(selectedQuote.row) === state.identity) inspectorFollow.textContent = 'Following';
+  if (selectedQuote && instrumentKey(selectedQuote.row) === state.identity) inspectorFollow.textContent = 'Following';
   const observed = row.times?.confirmed_at || row.times?.source_at || row.times?.received_at;
   followOriginal.replaceChildren(node('strong', `${bet(row)} · ${bookName(row.venue)} · ${row.game}`),
     node('p', `Original ${venuePrice(row)} · ${ev(row)} · ${evidenceClock(observed)}`));
@@ -1431,7 +1582,7 @@ function reconcileRows(groups, rankedOrder, protectedBets) {
   let nextRow = null;
   for (const row of [...groups].reverse()) {
     const key = betKey(row);
-    const signature = JSON.stringify([row, ...[row, ...row.other_quotes].map(quoteStatus)]);
+    const signature = JSON.stringify([row, boardReadFailed, ...[row, ...row.other_quotes].map(quoteStatus)]);
     const previousRow = existing.get(key);
     let element = previousRow;
     if (!previousRow || renderedQuotes.get(previousRow) !== signature) {
@@ -1452,6 +1603,7 @@ function reconcileRows(groups, rankedOrder, protectedBets) {
     if (!protectedBets.has(key) && (element.parentElement !== rows || element.nextElementSibling !== nextRow)) {
       rows.insertBefore(element, nextRow);
     }
+    element.toggleAttribute('data-selected', selectedQuote && betKey(selectedQuote.row) === key);
     nextRow = element;
   }
 }
@@ -1577,6 +1729,7 @@ function render(packet) {
   }
   else updateInspectorStatus();
   reconcileRows(currentRows, page, protectedBets);
+  compareSelectedVenues();
   openSnapshot.hidden = !ranked || Boolean(currentRows.length) || needSlate;
   table.hidden = !ranked && !currentRows.length;
   feeNote.hidden = savedView() || !currentRows.some(row => !row.last_seen && row.calculation.net_ev_percent != null && row.liquidity?.fee_mode?.enabled === false);
@@ -1599,6 +1752,7 @@ function render(packet) {
   if (pageStatus.textContent !== range) pageStatus.textContent = range;
   previous.disabled = (!ranked && Boolean(read)) || offset === 0;
   next.disabled = (!ranked && Boolean(read)) || offset + pageSize() >= packet.total;
+  const cameFromHistory = Boolean(returnQuotePosition);
   if (returnQuotePosition) {
     restoreQuotePosition(returnQuotePosition);
     returnQuotePosition = undefined;
@@ -1608,6 +1762,7 @@ function render(packet) {
   } else if (visible) {
     adjustViewport(visible.top, dashboardRow(visible.bet), visible.y);
   }
+  restoreDashboardWindow(cameFromHistory);
 }
 
 function schedule() {
@@ -1686,6 +1841,7 @@ function focusedPins(reconciliation) {
 }
 
 function adoptFocused(packet, pins, started, reconciliation) {
+  boardReadFailed = false;
   adoptVenueBookSummary(packet);
   const emptyVenues = new Set(packet.confirmed_venue_books?.venues.filter(row => row.confirmed_priced_markets === 0)
     .map(row => row.venue));
@@ -1743,6 +1899,11 @@ async function refreshFocused(retry = false) {
     adoptFocused(packet, pins, started, reconcile);
   } catch (error) {
     if (focusedRead !== controller || closed || document.hidden) return;
+    if (snapshot && !boardReadFailed) {
+      boardReadFailed = true;
+      status.textContent = 'Live offers could not be checked. Showing the last successful read.';
+      render(snapshot);
+    }
     if (error.status === 503 && !retry) {
       // One catch-up is enough for every notice observed during admission pressure.
       focusedAgain = false;
@@ -1953,8 +2114,10 @@ async function refresh(resetOrder = false, manual = false) {
     openSnapshot.hidden = !rankedView() || Boolean(rows.children.length);
     const failure = broad ? (error.name === 'TimeoutError' ? 'Saved snapshot request timed out.' : 'Saved snapshot could not be read.')
       : 'Live offers could not be read.';
+    if (preserve) render(snapshot);
     status.textContent = failure + (preserve ? ' Showing the last successful read.' : broad ? '' : ' Reload Dashboard to try again.');
     recovery.hidden = !broad;
+    restoreDashboardWindow(Boolean(returnQuotePosition));
   } finally {
     if (read === controller && !closed) {
       read = undefined;
@@ -2092,6 +2255,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 window.addEventListener('pagehide', event => {
+  saveDashboardWindow();
   connectionEpoch++;
   stopUpdates();
   if (event.persisted) return;
@@ -2117,6 +2281,7 @@ window.addEventListener('pageshow', event => {
   }
 });
 returnQuotePosition = takeQuotePosition();
+if (returnQuotePosition && restoreWindow) restoreWindow.selection = null;
 readLocation();
 table.hidden = !rankedView();
 if (location.hash === '#diagnostics') byId('diagnostics').open = true;

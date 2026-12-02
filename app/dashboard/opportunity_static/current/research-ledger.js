@@ -8,8 +8,10 @@ export const familyFilters = [['all', 'All bet types'], ['moneyline', 'Moneyline
 export const venueFilters = [['all', 'All venues'], ['kalshi', 'Kalshi'], ['novig', 'Novig'],
   ['polymarket_us', 'Polymarket US'], ['prophetx', 'ProphetX']];
 export const resolvedGrade = grade => ['win', 'loss', 'push', 'void'].includes(grade?.state);
-export const gradeFilters = [['all', 'All grades'], ['win', 'Wins'], ['loss', 'Losses'],
+export const gradeFilters = [['all', 'All grades'], ['graded', 'Graded'], ['win', 'Wins'], ['loss', 'Losses'],
   ['push', 'Pushes'], ['void', 'Voids'], ['unresolved', 'Unresolved']];
+export const campaignGradeFilters = [['all', 'All trades'], ['graded', 'Graded'], ['unresolved', 'Open or ungraded'],
+  ...gradeFilters.slice(2,-1)];
 export const tradeSorts = [['ev_desc', 'EV, highest first'], ['ev_asc', 'EV, lowest first'],
   ['stake_desc', 'Stake, highest first'], ['pnl_desc', 'Modeled P/L, highest first']];
 
@@ -37,7 +39,8 @@ export function matchesTradeFilters(ticket, filters, league = null) {
   return (filters.sport === 'all' || league === filters.sport)
     && (filters.family === 'all' || ticket.family === filters.family)
     && (filters.venue === 'all' || normalizedVenue(ticket.venue) === filters.venue)
-    && (filters.grade === 'all' || (filters.grade === 'unresolved' ? !resolvedGrade(ticket.grade) : filters.grade === ticket.grade?.state));
+    && (filters.grade === 'all' || (filters.grade === 'graded' && resolvedGrade(ticket.grade))
+      || (filters.grade === 'unresolved' && !resolvedGrade(ticket.grade)) || filters.grade === ticket.grade?.state);
 }
 
 function exact(value) {

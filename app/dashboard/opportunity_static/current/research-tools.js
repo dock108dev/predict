@@ -30,8 +30,11 @@ const inactiveBooks = new Set([
   'native_market_withdrawn', 'native_market_halted',
 ]);
 const amountHistoryKey = 'predict-dashboard-amount-checks-v1';
+const amountDraftKey = 'predict-dashboard-amount-drafts-v1';
 let amountHistory = new Map();
+let amountDrafts = new Map();
 try { amountHistory = new Map(JSON.parse(sessionStorage.getItem(amountHistoryKey) || '[]')); } catch {}
+try { amountDrafts = new Map(JSON.parse(sessionStorage.getItem(amountDraftKey) || '[]')); } catch {}
 
 function amountQuoteKey(quote) {
   const identity = [quote.market_id, quote.pull_id, quote.id, quote.revision];
@@ -151,10 +154,13 @@ function archivedCalculation(depth, originalMode, label) {
 }
 
 // This component has no journal dependency. Recording always uses the inspected quote.
-export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal,savedLiquidity,clock,follow,initialAnchor}={}){
+export function amountResearch(kind,snapshot,renderResult,
+  {dataType='all',signal,savedLiquidity,clock,follow,initialAnchor,priceScopes=false}={}){
   const frozen = structuredClone(snapshot);
   const dashboard = kind === 'dashboard';
   const quoteKey = dashboard ? amountQuoteKey(frozen) : null;
+  const draftKey = quoteKey && JSON.stringify([frozen.market_id, frozen.id]);
+  const draft = amountDrafts.get(draftKey);
   const section = node('section', undefined, 'amount-research');
   const heading = node('h3','Explore an amount');
   const intro = node('p',dashboard?'Read-only research using saved books. Results show the fee treatment used.':
@@ -165,11 +171,24 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
   input.min = '0.01';
   input.max = '1000000';
   input.step = '0.01';
-  input.value = String(ratio(kind === 'arb' ? snapshot.basis_usd || '100' : amountHistory.get(quoteKey)?.amount ||
+  input.value = draft?.amount ?? String(ratio(kind === 'arb' ? snapshot.basis_usd || '100' : amountHistory.get(quoteKey)?.amount ||
     snapshot.liquidity?.intended_stake_usd || snapshot.fee?.comparison_basis_usd || '100'));
   input.required = true;
+  input.inputMode = 'decimal';
   input.setAttribute('aria-label',budgetLabel);
   label.append(input);
+  const scopeLabel = priceScopes ? node('label', 'Price levels') : null;
+  const priceScope = priceScopes ? node('select') : null;
+  if (priceScope) {
+    priceScope.dataset.priceScope = '';
+    for (const [value, text] of [['ask', 'At ask'], ['displayed_depth', 'Across levels']]) {
+      const option = node('option', text);
+      option.value = value;
+      priceScope.append(option);
+    }
+    priceScope.value = draft?.priceScope === 'displayed_depth' ? draft.priceScope : 'ask';
+    scopeLabel.append(priceScope);
+  }
   const presets = node('div',undefined,'amount-presets');
   for (const value of [25,100,500]) {
     const button = node('button','$'+value);
@@ -177,7 +196,8 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
     button.onclick = () => { input.value = String(value); form.requestSubmit(); };
     presets.append(button);
   }
-  const apply = node('button','Evaluate amount');
+  const apply = node('button',priceScope ? 'Evaluate' : 'Evaluate amount');
+  if (priceScope) apply.setAttribute('aria-label','Evaluate amount');
   apply.type = 'submit';
   const status = node('p',undefined,'comparison-context');
   status.setAttribute('role','status');
@@ -186,12 +206,21 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
   const overview = kind === 'arb' ? node('div',undefined,'amount-overview') : null;
 
   let revision = 0, controller, expiryTimer, typingTimer, displayed, followAnchor = initialAnchor, pending = false;
+  let readFailure;
   let followIdentity = frozen;
   let lastVerifiedOffer;
   let latestResultAt = -Infinity;
   const unavailableRevisions = new Map();
   let result = frozen;
   let lastModeled = savedLiquidity || frozen.liquidity;
+
+  function saveDraft() {
+    if (!draftKey) return;
+    amountDrafts.delete(draftKey);
+    amountDrafts.set(draftKey, {amount: input.value, priceScope: priceScope?.value});
+    if (amountDrafts.size > 30) amountDrafts.delete(amountDrafts.keys().next().value);
+    try { sessionStorage.setItem(amountDraftKey, JSON.stringify([...amountDrafts])); } catch {}
+  }
 
   function reportEvaluation(requestedAmount, disposition, at) {
     const check = {amount: requestedAmount, at: evidenceClock(at) ? at : new Date(clock?.now() ?? Date.now()).toISOString(), disposition};
@@ -233,9 +262,13 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
     const archivedLabel = 'Earlier size estimate'+(archivedState ? ` (${archivedState})` : '');
     const state = inactive ? 'inactive:'+archivedState : 'current';
     if (force || state !== displayed) {
-      draw(model, inactive ? archivedCalculation(lastModeled, frozen.fee_mode, archivedLabel) : null);
+      const presentation = readFailure ? {
+        ...model, liquidity_book_inactive: true, amount_read_failed: true,
+        liquidity: {status: 'unknown', size_status: 'unknown', intended_stake_usd: input.value},
+      } : model;
+      draw(presentation, inactive || readFailure ? archivedCalculation(lastModeled, frozen.fee_mode, archivedLabel) : null);
       displayed = state;
-      if (!controller) status.textContent = follow ? '' : dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount);
+      if (!controller) status.textContent = readFailure || (follow ? '' : dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount));
     }
     if (Number.isFinite(deadline) && !document.hidden) {
       expiryTimer = setTimeout(() => {
@@ -265,10 +298,28 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
   }
 
   follow?.addEventListener('refresh', checkCurrent, {signal});
-  if (follow) input.addEventListener('input', () => {
-    clearTimeout(typingTimer);
-    typingTimer = setTimeout(checkCurrent, 250);
-  }, {signal});
+  if (dashboard) {
+    input.addEventListener('input', () => {
+      saveDraft();
+      if (!follow) return;
+      clearTimeout(typingTimer);
+      if (form.checkValidity() && section.dataset.evaluatedAmount !== input.value) {
+        status.textContent = 'Updating amount…';
+        output.setAttribute('aria-busy','true');
+      }
+      typingTimer = setTimeout(() => {
+        if (form.checkValidity()) evaluate(false);
+        else {
+          status.textContent = 'Enter a cash budget to evaluate this size.';
+          output.removeAttribute('aria-busy');
+        }
+      }, 250);
+    }, {signal});
+    priceScope?.addEventListener('change', () => {
+      saveDraft();
+      if (form.checkValidity()) evaluate(false);
+    }, {signal});
+  }
   follow?.addEventListener('invalidate', event => {
     const {revision: previousRevision, readAt, reason} = event.detail;
     if (!Number.isFinite(readAt)) return;
@@ -276,7 +327,14 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
     unavailableRevisions.set(previousRevision, readAt);
     if (unavailableRevisions.size > 32) unavailableRevisions.delete(unavailableRevisions.keys().next().value);
     if (reason && result.preview_offer?.revision === previousRevision) {
-      result = {liquidity: {reason, intended_stake_usd: input.value}};
+      if (['reference_withdrawn', 'reference_revision_changed'].includes(reason)) {
+        result = {...result, preview_offer: {...result.preview_offer, reference: null}, liquidity: {
+          ...result.liquidity, reason, reference_reason: reason, reference_valid_until: null,
+          modeled_net_ev: null, modeled_expected_profit_usd: null,
+        }};
+      } else {
+        result = {liquidity: {reason, intended_stake_usd: input.value}};
+      }
       refreshDashboard({force: true});
     }
   }, {signal});
@@ -287,7 +345,9 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
     controller?.abort();
     controller = new AbortController();
     const requestController = controller, requestedAmount = input.value;
-    if (explicit) {
+    const requestedScope = priceScope?.value;
+    if (explicit || priceScope && (section.dataset.evaluatedAmount !== requestedAmount ||
+        section.dataset.evaluatedPriceScope !== requestedScope)) {
       status.textContent = dashboard ? 'Checking saved books for '+money(requestedAmount)+'…' :
         'Evaluating modeled cashflows… Previous calculation shown.';
       output.setAttribute('aria-busy','true');
@@ -296,14 +356,16 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
     const endpoint = dashboard ? '/api/research/dashboard-liquidity' :
       '/api/pregame/research?'+new URLSearchParams({data_type:dataType||'all'});
     const body = dashboard ? {market_id:followIdentity.market_id,pull_id:followIdentity.pull_id,offer_id:followIdentity.id,
-      revision:followIdentity.revision,amount:requestedAmount, ...(followAnchor ? {follow_anchor: followAnchor} : {})} :
+      revision:followIdentity.revision,amount:requestedAmount, ...(followAnchor ? {follow_anchor: followAnchor} : {}),
+      ...(requestedScope === 'displayed_depth' ? {price_scope: requestedScope} : {})} :
       {kind,snapshot:frozen,amount:requestedAmount};
     const requestSignal = signal ? AbortSignal.any([signal,requestController.signal]) : requestController.signal;
     try {
       const requestStarted = performance.now();
       const response = await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:requestSignal});
       const data = await response.json();
-      if (token !== revision || requestSignal.aborted || (follow && input.value !== requestedAmount)) return;
+      if (token !== revision || requestSignal.aborted ||
+          (dashboard && (input.value !== requestedAmount || priceScope?.value !== requestedScope))) return;
       if (!response.ok) {
         if (followAnchor && data.reason === 'dashboard_follow_anchor_expired') {
           followAnchor = undefined;
@@ -327,12 +389,14 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
         if (explicit) reportEvaluation(requestedAmount, evaluationDisposition(checked), at);
         const {as_of: ignoredPrevious, ...previousDepth} = result.liquidity || {};
         const {as_of: ignoredCurrent, ...currentDepth} = current.liquidity || {};
-        const changed = !follow || current.preview_offer?.revision !== result.preview_offer?.revision ||
+        const changed = !follow || readFailure || current.preview_offer?.revision !== result.preview_offer?.revision ||
           JSON.stringify(currentDepth) !== JSON.stringify(previousDepth);
+        readFailure = undefined;
         result = {...current, liquidity_evidence: current.liquidity_evidence || result.liquidity_evidence,
           liquidity_evidence_is_saved: !current.liquidity_evidence && Boolean(result.liquidity_evidence)};
         if (checked?.modeled_stake_usd != null) lastModeled = current.liquidity;
         section.dataset.evaluatedAmount = requestedAmount;
+        if (requestedScope) section.dataset.evaluatedPriceScope = requestedScope;
         clock?.observe(data.read_at, requestStarted);
         refreshDashboard({force: changed});
       } else {
@@ -341,9 +405,11 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
           (data.result.liquidity?'See liquidity and fees at this size.':'Size remains unverified.')+' No records saved.';
       }
     } catch (error) {
-      if (token === revision && !signal?.aborted) {
+      if (token === revision && !signal?.aborted && (!dashboard ||
+          (input.value === requestedAmount && priceScope?.value === requestedScope))) {
         const message = error.name === 'AbortError' ? 'Amount request timed out. Choose Evaluate amount to retry.' : error.message;
         if (dashboard) {
+          readFailure = 'Latest amount read failed. Showing saved evidence.';
           if (explicit) reportEvaluation(requestedAmount, error.name === 'AbortError' ?
             'The saved-book check timed out.' : 'The saved-book check failed.');
           refreshDashboard({force: true});
@@ -356,7 +422,7 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
         output.removeAttribute('aria-busy');
         if (dashboard) {
           const {model} = dashboardResult(result, clock?.now() ?? Date.now());
-          status.textContent = follow ? '' : dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount);
+          status.textContent = readFailure || (follow ? '' : dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount));
         }
         if (pending) {
           pending = false;
@@ -371,12 +437,18 @@ export function amountResearch(kind,snapshot,renderResult,{dataType='all',signal
     if (!form.reportValidity() || signal?.aborted) return;
     clearTimeout(typingTimer);
     pending = false;
+    saveDraft();
     evaluate(true);
   };
-  form.append(label,presets,apply);
-  if (follow) section.append(heading,form,status,output);
-  else if (overview) section.append(overview,heading,intro,form,status,output);
-  else section.append(output,heading,intro,form,status);
+  if (priceScope) {
+    form.append(label,scopeLabel,apply);
+    section.append(form,status,output,presets);
+  } else {
+    form.append(label,presets,apply);
+    if (follow) section.append(heading,form,status,output);
+    else if (overview) section.append(overview,heading,intro,form,status,output);
+    else section.append(output,heading,intro,form,status);
+  }
   if (dashboard) section.append(latest);
   if (dashboard) {
     refreshDashboard({force: true});

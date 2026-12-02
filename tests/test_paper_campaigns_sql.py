@@ -737,6 +737,18 @@ class CampaignSQL(ResearchWorkspaceFixture):
                 'Away at retained': 'retained_replay', 'Away at prospective': 'prospective'}
             assert set(ledger['depth_receipts']) == {evidence['retained'], evidence['prospective']}
             assert workspace.run_detail(db, first_run, export=True) == saved
+            current = campaigns.trades(db, campaign['id'])
+            assert {row['game_title']: row['capture_cohort'] for row in current['trades']} == {
+                'Away at retained': 'retained_replay', 'Away at prospective': 'prospective'}
+            assert current['capture_counts'] == {'traded': 2, 'missing': 1}
+            assert current['cohorts']['retained_replay']['capture_counts'] == {'traded': 1, 'missing': 1}
+            assert current['cohorts']['prospective']['capture_counts'] == {'traded': 1}
+            assert current['cohorts']['prospective']['summary']['resolved'] == 0
+            missed, = current['capture_details']
+            assert (missed['title'], missed['state'], missed['cohort']) == (
+                'Away at missing', 'missing', 'retained_replay')
+            assert not {'capture_counts', 'capture_details', 'cohorts'} & ledger.keys()
+            assert all('capture_cohort' not in row for row in ledger['trades'])
 
     async def test_all_sports_prospective_cutover_clips_decisions_and_finishes_grades(self):
         from app.collection.experiment_depth import targets

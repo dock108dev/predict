@@ -938,6 +938,24 @@ def daily(db, identity, game_date, variant=None):
                 modes=days, provider_requests=0, orders_submitted=0)
 
 
+def _ledger_capture(game, *, native_depth, legacy_depth, selected, now):
+    status = game['status']
+    if status in ('cancelled', 'canceled', 'superseded_by_reschedule'):
+        return 'excluded', game['reason'] or status
+    if status in ('pending', 'claimed') or (status == 'no_task' and game['starts_at']
+                                           and stamp(game['starts_at']) > now):
+        return 'pending', game['reason'] or status
+    if status not in paper_results.CAPTURED:
+        return 'missing', game['reason'] or status
+    if native_depth and game['native_depth_status'] != 'official_depth_replayed':
+        return 'missing', game['native_depth_status'] or 'official_depth_receipt_unavailable'
+    if legacy_depth and not game['depth_receipt_id']:
+        return 'missing', 'public_book_receipt_unavailable'
+    if game['incomplete'] is True:
+        return 'partial', game['coverage_reason'] or 'partial_capture'
+    return ('traded' if selected else 'zero'), None
+
+
 def trades(db, identity, variant=None, mode=None, *, export=False):
     """Read selected trades and their published grades across current dated runs."""
     campaign = db.execute('''SELECT c.payload,r.cutoff_at,r.recorded_at retirement_recorded_at FROM public.paper_campaign c
@@ -964,7 +982,8 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
         run_ids = [run for day in days if (run := _mode_runs(history.get(day['game_date'], []),
                                                           day['run_id'], primary).get(mode))]
 
-    rows, depth_games, candidates, decisions, native_games = [], [], [], [], []
+    rows, depth_games, candidates, decisions, native_games, captures = [], [], [], [], [], []
+    now = queue.utc()
     official_shadow, shadow_exports = None, {}
     selected = db.execute('''SELECT r.id,r.game_date,published.id result_id,
         r.payload#>ARRAY['report','portfolios',%s,'tickets'] frozen,
@@ -979,7 +998,9 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
             'depth_receipt_id',game->'depth_receipt_id','depth_candidates',game->'depth_candidates',
             'depth_metrics',game->'depth_metrics','decision_mode',game->'decision_mode','reason',game->'reason',
             'native_depth_status',game->'native_depth_status','native_source_gaps',game->'native_source_gaps',
-            'native_retention_audit',game->'native_retention_audit'))
+            'native_retention_audit',game->'native_retention_audit','starts_at',game->'starts_at',
+            'target_at',game->'target_at','incomplete',game#>'{coverage,incomplete}',
+            'coverage_reason',game#>'{coverage,reason}'))
          FROM jsonb_array_elements(r.payload#>'{report,games}') game) games
         FROM public.research_workspace_run r
         JOIN public.research_workspace_definition d ON d.version=r.definition_version
@@ -990,6 +1011,17 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
     for day in selected:
         graded = {ticket['id']:ticket for ticket in day['graded'] or ()}
         games = day['games'] or {}
+        if not export:
+            selected_games = {ticket['game_id'] for ticket in day['frozen'] or ()}
+            cutoff = config.get('prospective_start_at')
+            for game_id, game in games.items():
+                cohort = game['decision_mode']
+                if not cohort and cutoff and game['target_at']:
+                    cohort = 'retained_replay' if stamp(game['target_at']) < stamp(cutoff) else 'prospective'
+                state, reason = _ledger_capture(game, native_depth=native_depth, legacy_depth=legacy_depth,
+                                                selected=game_id in selected_games, now=now)
+                captures.append(dict(game_id=game_id, title=game['title'], state=state, reason=reason,
+                    cohort=cohort or 'unspecified', game_date=str(day['game_date']), run_id=day['id']))
         if native_depth:
             native_games.extend(paper_venue_coverage.game_rows(
                 (dict(game, game_id=game_id) for game_id, game in games.items()),
@@ -1040,6 +1072,19 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
                 game_date=str(day['game_date']), run_id=day['id'], result_id=result_id))
     value = dict(id=identity, mode=mode, variant=variant, trades=rows, summary=paper_results._summary(rows),
                 provider_requests=0, orders_submitted=0, **_retirement_fields(campaign))
+    if not export:
+        capture_cohorts = {(game['run_id'], game['game_id']): game['cohort'] for game in captures}
+        by_cohort = {}
+        for trade in rows:
+            trade['capture_cohort'] = capture_cohorts.get((trade['run_id'], trade['game_id']), 'unspecified')
+            by_cohort.setdefault(trade['capture_cohort'], []).append(trade)
+        counts = Counter((game['cohort'], game['state']) for game in captures)
+        value['cohorts'] = {cohort: dict(summary=paper_results._summary(by_cohort.get(cohort, [])),
+            capture_counts={state: total for (key, state), total in counts.items() if key == cohort})
+            for cohort in sorted({game['cohort'] for game in captures} | by_cohort.keys())}
+        value['capture_counts'] = dict(Counter(game['state'] for game in captures))
+        value['capture_details'] = sorted((game for game in captures if game['state'] != 'traded'),
+            key=lambda game: (game['game_date'], game['title'] or game['game_id']), reverse=True)
     if native_depth:
         value['venue_coverage'] = paper_venue_coverage.summarize(native_games)
     if legacy_depth:

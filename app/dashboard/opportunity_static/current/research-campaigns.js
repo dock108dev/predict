@@ -21,7 +21,7 @@ export const mainFirstRule={
   id:'main_first_one_per_game',title:'One bet per game, main lines first',
   description:'Rank qualifying main lines by fair win probability, then net EV. If none qualify, consider eligible alternate lines closest to a recorded main line.',
 };
-const sideAndTotalRule={
+export const sideAndTotalRule={
   id:'main_first_side_and_total',title:'One side and one total per game',
   description:'Choose one moneyline or spread and one total. Rank main lines first within each group, then by net EV after fees.',
 };

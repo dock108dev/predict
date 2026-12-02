@@ -1074,10 +1074,12 @@ def _dashboard_inputs(db, rows):
     if not rows:
         return {}
     inputs = db.execute(
-        """SELECT id,payload->'book' book,payload->'record' record,payload->'reference' reference,
-          payload->'fee_mode' fee_mode,
-          payload#>>'{book_evidence,current_until}' book_valid_until
-        FROM public.native_trading_snapshot WHERE id=ANY(%s)""",
+        """SELECT snapshot.id, saved.book, saved.record, saved.reference, saved.fee_mode,
+                 saved.book_evidence->>'current_until' book_valid_until
+        FROM public.native_trading_snapshot snapshot
+        CROSS JOIN LATERAL jsonb_to_record(snapshot.payload) saved(
+            book jsonb, record jsonb, reference jsonb, fee_mode jsonb, book_evidence jsonb
+        ) WHERE snapshot.id=ANY(%s)""",
         ([row["snapshot_id"] for row in rows],),
     ).fetchall()
     return {entry["id"]: entry for entry in inputs}
@@ -1514,9 +1516,10 @@ def dashboard(
         )
         candidate_heads = f"(({horizon_filter}) OR o.id=ANY(%(pins)s)) AND ({selected_venues})"
         in_scope = ""
-    interrupted = _stream_interrupted("book.receipts->0->>'source'", "o.venue", "book.received_at")
+    interrupted = _stream_interrupted("book.receipt_source", "o.venue", "book.received_at::timestamptz")
     # Fence the small focused head set before PostgreSQL joins snapshot JSON.
     # The full board can stream its broader in-scope heads through the joins.
+    # Read committed book facts for both; load depth only to classify an unpriced current offer.
     head_strategy = "MATERIALIZED" if focused else "NOT MATERIALIZED"
     rows = db.execute(
         f"""WITH scoped_heads AS {head_strategy} (
@@ -1527,16 +1530,19 @@ def dashboard(
         ), book_heads AS (
           SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.starts_at,o.line_role,
                  o.game_link,o.native_event_id,o.league,o.family,o.venue,
-                 book.lifecycle_valid_until lifecycle_until,
-                 (book.levels NOT IN ('[]'::jsonb,'null'::jsonb) OR book.complete IS TRUE) IS TRUE book_observed,
+                 o.book, book.lifecycle_until, book.priced,
                  COALESCE(book.reason, CASE WHEN {interrupted} THEN '{BOOK_GAP}' END) book_reason
-          FROM scoped_heads o CROSS JOIN LATERAL jsonb_to_record(o.book)
-            book(reason text, levels jsonb, complete boolean, lifecycle_valid_until timestamptz,
-                 receipts jsonb, received_at timestamptz)
+          FROM scoped_heads o JOIN public.native_trading_book_summary book ON book.offer_id=o.id
         )
         SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,
         CASE WHEN {schedule_changed} THEN 'native_schedule_changed'
-             ELSE o.book_reason END book_reason, o.book_observed,
+             ELSE o.book_reason END book_reason,
+        CASE WHEN o.priced THEN true
+             WHEN %(qualified)s AND o.active AND {book_eligible}
+                  AND NULLIF(rank.posted->>'native_price_probability', '') IS NULL
+             THEN (o.book->'levels' NOT IN ('[]'::jsonb,'null'::jsonb)
+                   OR (o.book->>'complete')::boolean IS TRUE) IS TRUE
+             ELSE false END book_observed,
         {book_eligible} book_eligible,
         o.lifecycle_until,
         o.line_role,rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
@@ -1962,7 +1968,7 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
             at=at,
             stake=stake,
             fee_mode=mode,
-            at_posted_price=True,
+            at_posted_price=query.get('price_scope') != 'displayed_depth',
             book_evidence=projected,
         )["row"]
         preview = updated["liquidity"]

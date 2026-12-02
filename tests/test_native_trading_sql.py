@@ -414,6 +414,17 @@ class NativeTradingSQL(PregameFixture):
                     self.assertEqual(depth["book_received_at"], book["received_at"])
             anchor = packet["follow_anchor"]
             self.assertEqual(export.headers["X-Predict-Quote-Follow"], anchor)
+            # Inspecting deeper displayed levels changes the selected amount
+            # calculation while retaining exactly the same accepted offer.
+            deeper = await check("100", follow_anchor=anchor, price_scope="displayed_depth")
+            self.assertEqual(deeper["result"]["preview_offer"]["revision"], revision)
+            self.assertEqual(deeper["scheduled_calculations"], 0)
+            sized = deeper["result"]["liquidity"]
+            self.assertEqual(sized["size_status"], "full_size")
+            self.assertEqual(sized["modeled_average_price"], "2/7")
+            self.assertEqual(sized["modeled_native_quantity"], "35000")
+            self.assertEqual(sized["modeled_loss_usd"], "-100")
+            self.assertEqual(sized["modeled_net_ev"], "-0.0375")
             exact = await client.get("/api/research/market", params=dict(query, liquidity="1"))
             self.assertEqual((await exact.json())["follow_anchor"], anchor)
 

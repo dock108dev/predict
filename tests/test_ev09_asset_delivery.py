@@ -123,6 +123,8 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 ('/?id=exact-existing-contract', '/data', {'id':['exact-existing-contract']}),
                 ('/research?section=experiments&campaign=frozen&run=saved&trade=exact', '/experiments',
                  {'campaign':['frozen'],'run':['saved'],'trade':['exact']}),
+                ('/experiments/?campaign=frozen&trade_capture=retained_replay', '/experiments',
+                 {'campaign':['frozen'],'trade_capture':['retained_replay']}),
                 ('/experiments?context=1&offset=10', '/data', {'evidence':['checkpoints'],'context':['1'],'offset':['10']}),
                 ('/research?id=experiment-one&revision=revision-one', '/data', {'id':['experiment-one'],'revision':['revision-one'],'evidence':['checkpoints']}),
                 ('/game?game_key=combined%3Aevent%3Aone&game_capture=captured-one&line=exact-winner', '/data', {'game_key':['combined:event:one'],'game_capture':['captured-one'],'line':['exact-winner']}),

@@ -472,7 +472,7 @@ def mount(app, *, campaigns_only=False):
         body = await read_json(request)
         required = offer_keys | {'amount'}
         if (request.query or not isinstance(body, dict)
-                or not required <= body.keys() <= required | {'follow_anchor', 'follow'}
+                or not required <= body.keys() <= required | {'follow_anchor', 'follow', 'price_scope'}
                 or not all(isinstance(body[key], str) and body[key].strip() for key in offer_keys)):
             raise PublicRequestError('Provide an exact Dashboard offer and cash budget.')
         query = {key: body[key] for key in offer_keys}
@@ -480,6 +480,10 @@ def mount(app, *, campaigns_only=False):
         priority_follow = 'follow' in body
         if priority_follow and (body['follow'] is not True or not query['pull_id'].startswith('native:')):
             raise PublicRequestError('Follow requires an exact native Dashboard offer.')
+        displayed_depth = 'price_scope' in body
+        if displayed_depth and (body['price_scope'] != 'displayed_depth' or priority_follow
+                                or not query['pull_id'].startswith('native:')):
+            raise PublicRequestError('Displayed price levels require an exact native Dashboard amount check.')
         follow_identity = None
         if 'follow_anchor' in body:
             anchor = body['follow_anchor']
@@ -495,6 +499,8 @@ def mount(app, *, campaigns_only=False):
         except (ValueError, TypeError, ArithmeticError) as error:
             raise PublicRequestError(str(error)) from None
         selection = dict(query, liquidity='1', amount=str(amount))
+        if displayed_depth:
+            selection['price_scope'] = 'displayed_depth'
         queued = monotonic()
         async with admission(priority="follow" if priority_follow else None):
             admitted = monotonic()

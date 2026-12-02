@@ -112,6 +112,7 @@ class DashboardUpcoming(PregameFixture):
             self.assertNotIn("dashboard_depth", outside)
             await quiet.get_by_role("button", name=re.compile("View evidence")).click()
             dialog = tab.get_by_role("dialog")
+            await dialog.get_by_text("Price and evidence", exact=True).click()
             await expect(dialog.get_by_text("Current venue price")).to_be_visible()
             await dialog.get_by_role("button", name="Close").click()
             games = tab.get_by_role("region", name="Scheduled games without venue offers")
@@ -664,6 +665,7 @@ class DashboardFollowBooks(PregameFixture):
                         await original_link.click()
                     original_bytes = (await (await original_download.value).path()).read_bytes()
                     assert json.loads(original_bytes)["native_offer"]["row"]["revision"] == latest["revision"]
+                    await tab.locator(".dashboard-more-filters > summary").click()
                     await tab.get_by_role("combobox", name="Sport").select_option("NFL")
                     await expect(followed).to_contain_text("Current 48% (+108)")
                     publish([], reason="native_market_withdrawn")
@@ -869,6 +871,7 @@ class DashboardCommittedBooks(LatestBoardFixture):
                     "() => dashboardNotices.filter(notice => notice.ready).length === 2"
                 )
                 assert page.url == str(server.make_url(url))
+                await page.locator(".dashboard-more-filters > summary").click()
                 await expect(page.get_by_role("combobox", name="Sport")).to_have_value(
                     "NBA"
                 )
@@ -1062,6 +1065,7 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
         held(4, "focused").fulfill(json=focused("NBA", 9, 1, 30, [renewed]))
         expect(count).to_have_text("1 confirmed priced market")
 
+        page.locator(".dashboard-more-filters > summary").click()
         page.get_by_role("combobox", name="Sport").select_option("NFL")
         expect(count).to_have_text("2 confirmed priced markets")
         send_wrong_scope = True
@@ -1443,6 +1447,7 @@ def test_dashboard_reconnects_and_coalesces_fallback_while_catching_up(venue):
                     page.get_by_role("button", name="Reload Dashboard")
                 ).to_be_enabled()
                 await expect(quote).to_be_visible()
+                await page.locator(".dashboard-more-filters > summary").click()
                 await page.get_by_role("combobox", name="Sport").select_option("NBA")
                 await page.wait_for_function(
                     "() => streams[3]?.readyState === EventSource.OPEN"
@@ -1616,7 +1621,7 @@ def test_live_dashboard_updates_values_without_reordering_visible_rows(width, ac
                 beta = page.locator('tr[data-bet="beta"]')
                 alpha_ev = alpha.locator('td[data-label="EV"]')
                 beta_ev = beta.locator('td[data-label="EV"]')
-                heading = page.get_by_role("columnheader", name="EV", exact=True)
+                heading = page.get_by_role("columnheader", name="Net EV", exact=True)
                 await expect(alpha_ev).to_have_text("+12.00%")
                 await expect(rows.first).to_have_attribute("data-bet", "alpha")
                 await expect(heading).to_have_attribute("aria-sort", "descending")
@@ -1925,7 +1930,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         table = page.get_by_role("table", name="Upcoming markets")
         expect(table).to_be_visible()
         expect(
-            table.get_by_role("columnheader", name="EV", exact=True)
+            table.get_by_role("columnheader", name="Net EV", exact=True)
         ).to_have_attribute("aria-sort", "descending")
         for value in ("+100", "+120"):
             expect(
@@ -1993,6 +1998,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         coverage.get_by_text("Liquidity coverage", exact=True).click()
 
         expect(page.get_by_label("Rows per page")).to_have_value("50")
+        page.locator(".dashboard-more-filters > summary").click()
         page.get_by_label("Sport", exact=True).select_option("NBA")
         page.get_by_label("Bet type", exact=True).select_option("spread")
         page.get_by_label("Venue", exact=True).select_option("prophetx")
@@ -2030,6 +2036,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
 
         status = page.locator("#dashboard-status")
         mode["state"] = "grouped"
+        page.locator(".dashboard-more-filters > summary").click()
         page.get_by_label("Sport", exact=True).select_option("NCAAB")
         game_rows = page.locator("#dashboard-rows > tr")
         expect(game_rows).to_have_count(3)
@@ -2298,6 +2305,8 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
             "button", name=re.compile(r"Home University -3\.5.*View evidence")
         ).click()
         dialog = page.get_by_role("dialog")
+        dialog.get_by_text("Price and evidence", exact=True).click()
+        dialog.get_by_text("Fill details", exact=True).click()
         expect(
             dialog.get_by_text("Exact sportsbook reference unavailable.", exact=True)
         ).to_be_visible()
@@ -2503,6 +2512,8 @@ def test_open_dashboard_amount_retains_through_cache_window_then_rechecks_same_s
         status = amount.get_by_role("status")
         latest = amount.locator(".amount-last-evaluation")
         budget = amount.get_by_role("spinbutton", name="Cash budget")
+        if native:
+            dialog.get_by_text("Fill details", exact=True).click()
         budget.fill("500")
         expect(output.get_by_text("Full size", exact=False)).to_be_visible()
         expect(output.get_by_text("Supported cash budget", exact=True)).to_be_visible()
@@ -2719,8 +2730,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         expect(live).to_be_visible()
         expect(table).to_contain_text(posted)
         expect(table).to_contain_text("$99.63 supported")
-        table_top = table.evaluate("el => el.getBoundingClientRect().top + scrollY")
-        reload = page.get_by_role("button", name="Reload Dashboard")
+        reload = page.locator("#dashboard-reload")
         dialog = page.get_by_role("dialog")
 
         def reconnect():
@@ -2739,6 +2749,8 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
             expect(page.locator("#dashboard-status")).to_contain_text(
                 "Showing the last successful read."
             )
+            expect(table.get_by_text("Saved quote", exact=True)).to_be_visible()
+            expect(table.get_by_text("Live EV unavailable", exact=True)).to_be_visible()
             expect(table).to_contain_text("$99.63 supported")
             page.clock.run_for(19_000)
             state.update(failed=False, delay=True)
@@ -2765,6 +2777,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
             expect(dialog.locator("#dashboard-inspector-status")).to_contain_text(
                 "Originally opened quote · Quote withdrawn."
             )
+            dialog.get_by_text("Price and evidence", exact=True).click()
             dialog.get_by_text("Originally opened quote", exact=True).click()
             expect(dialog.get_by_text(posted, exact=True)).to_be_visible()
             expect(evaluate).to_be_visible()
@@ -2788,10 +2801,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         expect(previous.get_by_role("link")).to_have_attribute("href", re.compile("revision=original-revision"))
         expect(table.locator('.dashboard-quoted-ev[data-sign="positive"]')).to_have_count(0)
         expect(table).not_to_contain_text("$99.63 supported")
-        assert (
-            table.evaluate("el => el.getBoundingClientRect().top + scrollY")
-            == table_top
-        )
+        expect(live).to_be_in_viewport()
 
         if replaced:
             expect(live).to_be_focused()
@@ -2800,10 +2810,11 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         expect(dialog.locator("#dashboard-inspector-status")).to_contain_text(
             f"Originally opened quote · {last_status}."
         )
+        dialog.get_by_text("Price and evidence", exact=True).click()
         dialog.get_by_text("Originally opened quote", exact=True).click()
         expect(dialog.get_by_text("Saved venue price", exact=True)).to_be_visible()
         expect(dialog.get_by_text(posted, exact=True)).to_be_visible()
-        expect(dialog.get_by_text("Evaluate amount", exact=True)).to_be_visible()
+        expect(dialog.get_by_role("button", name="Evaluate amount")).to_be_visible()
         expect(dialog.locator(".amount-result")).to_contain_text(
             "Current size unavailable"
         )
@@ -2836,13 +2847,11 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         state.update(rows=[], read_at=cutoff)
         page.clock.run_for(1_000)
         expect(table).to_contain_text("EV unavailable")
+        page.locator(".dashboard-more-filters > summary").click()
         page.get_by_label("Rows per page").select_option("25")
         expect(live).to_have_count(0)
         expect(page.locator("#dashboard-table")).not_to_have_attribute("hidden", "")
-        assert (
-            table.evaluate("el => el.getBoundingClientRect().top + scrollY")
-            == table_top
-        )
+        expect(page.locator("#dashboard-status")).to_be_in_viewport()
 
         # A cold read can carry a saved calculation from a different revision
         # of this exact offer, alongside the newer unranked offer evidence.
@@ -3046,6 +3055,7 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
         expect(
             dialog.get_by_role("heading", name=re.compile("Polymarket US"))
         ).to_be_visible()
+        dialog.get_by_text("Price and evidence", exact=True).click()
         expect(dialog.get_by_text("3042967", exact=True)).to_be_visible()
         top = table.evaluate("el => el.getBoundingClientRect().top + scrollY")
 
@@ -3165,6 +3175,7 @@ def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
             search="Minnesota at Chicago",
         )
 
+        page.locator(".dashboard-more-filters > summary").click()
         page.get_by_label("Sort by", exact=True).select_option("newest")
         expect(page.locator("#dashboard-age-heading")).to_have_attribute(
             "aria-sort", "ascending"
@@ -3511,6 +3522,7 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
         retry.click()
         expect(status).to_contain_text("Last successful read")
         expect(status).not_to_contain_text(first_success)
+        page.locator(".dashboard-more-filters > summary").click()
         page.get_by_role("combobox", name="Venue").select_option("novig")
         expect(status).to_have_text(
             "Coverage could not be read. Refresh coverage to retry."

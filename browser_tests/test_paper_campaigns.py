@@ -88,6 +88,7 @@ def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_fa
         assert rules.locator("p").evaluate_all("""paragraphs => paragraphs.every(paragraph =>
             paragraph.getBoundingClientRect().width >= paragraph.parentElement.clientWidth - 1
         )""")
+        page.get_by_text("Review coverage", exact=True).click()
         panel = page.get_by_role("region", name="T−10 capture health")
         expect(panel.get_by_role("status")).to_contain_text("1 capture gap")
         expect(panel.get_by_role("status")).to_contain_text("1 awaiting saved evidence")
@@ -205,6 +206,7 @@ def test_official_campaign_shows_same_game_venue_coverage_before_results(engine,
             "color_scheme": "dark",
         })
         page.goto(f"{base}/experiments?campaign={campaign_id}&view=trades")
+        page.get_by_text("Review coverage", exact=True).click()
         aggregate = page.get_by_role("region", name="Venue coverage summary")
         expect(aggregate.get_by_role("row", name=re.compile("Novig")).get_by_role("cell").nth(4)).to_have_text("1")
         expect(aggregate.get_by_role("row", name=re.compile("Polymarket US"))).to_contain_text("Throttled · 3 sides")

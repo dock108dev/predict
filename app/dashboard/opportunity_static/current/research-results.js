@@ -3,7 +3,7 @@ import {number, selection, venue} from './workspace-format.js';
 import {qualityComparison} from './research-quality.js';
 import {band, comparisonCounts, exactMoney, fixedProfitFields, mainFirstRule, sizingTitle, workbenchPeriod, workbenchSizing} from './research-campaigns.js';
 import {portfolioSelectionFields} from './research-run.js';
-import {familyFilters, gameLeague, gradeFilters, ledgerPageSizes, ledgerViewModel, matchesTradeFilters,
+import {campaignGradeFilters, familyFilters, gameLeague, gradeFilters, ledgerPageSizes, ledgerViewModel, matchesTradeFilters,
   requestedTrade, selectedSport, sportFilters, tradeFilters, tradeSorts, venueFilters} from './research-ledger.js';
 
 const variants = {best_venue:'Best venue only', all_venues:'All qualifying venues'};
@@ -27,8 +27,9 @@ const resultStates = {
   conflict:'Conflicting results', unresolved:'Result unresolved', canceled:'Canceled', cancelled:'Canceled',
   postponed:'Postponed', removed:'Removed',
 };
-const captured = game => ['captured', 'frozen', 'reconstructed'].includes(game.capture_status);
-const money = value => value == null ? '—' : usd(value);
+const missingNativeBook = game => game.native_depth_status && game.native_depth_status !== 'official_depth_replayed';
+const captured = game => ['captured', 'frozen', 'reconstructed'].includes(game.capture_status) && !missingNativeBook(game);
+const money = (value, signed = false) => value == null ? '—' : (signed && number(value) > 0 ? '+' : '') + usd(value);
 const ticketSelection = ticket => selection({...ticket, selection_label:ticket.label});
 const ledgerDate = new Intl.DateTimeFormat('en-US', {month:'short', day:'numeric', timeZone:'UTC'});
 const gradeLabel = ticket => gradeStates[ticket.grade?.state] || 'Unresolved';
@@ -236,8 +237,7 @@ function scoreCell(result = {}) {
 
 function captureDescription(game, summary) {
   const state = captureStates[game.capture_status] || label(game.capture_status);
-  const missingDepth = game.native_depth_status && game.native_depth_status !== 'official_depth_replayed';
-  const description = missingDepth ? 'Official order book unavailable'
+  const description = missingNativeBook(game) ? 'Official order book unavailable'
     : captured(game) ? (summary?.tickets ? '' : 'Zero qualifying trades')
     : ['pending', 'claimed'].includes(game.capture_status) ? 'Capture outstanding' : 'No retained T−10 evidence';
   const original = game.original_capture_status && game.original_capture_status !== game.capture_status
@@ -291,7 +291,7 @@ function gamesView(report, portfolio, navigation) {
     if (navigation.filter === 'zero') return captured(game) && !summary?.tickets;
     if (navigation.filter === 'frozen') return ['captured', 'frozen'].includes(game.capture_status);
     if (navigation.filter === 'reconstructed') return game.capture_status === 'reconstructed';
-    if (navigation.filter === 'missing') return ['missed', 'failed', 'refused'].includes(game.capture_status) ||
+    if (navigation.filter === 'missing') return missingNativeBook(game) || ['missed', 'failed', 'refused'].includes(game.capture_status) ||
       (game.capture_status === 'no_task' && Date.parse(game.starts_at) <= now);
     if (navigation.filter === 'missing_results') return Date.parse(game.starts_at) <= now &&
       ['pending','missing','unresolved','conflicting','conflict'].includes(game.result?.state || 'missing');
@@ -450,9 +450,9 @@ function tradeView(trade, game, navigation, inspectTrade) {
   return panel;
 }
 
-function moneyCell(value) {
+function moneyCell(value, signed = false) {
   const amount = number(value);
-  return node('span', money(value), amount > 0 ? 'result-positive' : amount < 0 ? 'result-negative' : undefined);
+  return node('span', money(value, signed), amount > 0 ? 'result-positive' : amount < 0 ? 'result-negative' : undefined);
 }
 
 function compactTradeTerms(ticket) {
@@ -535,7 +535,8 @@ function tradeInspector(trade, game, ledger, navigation, inspectTrade) {
 }
 
 function ledgerTable(ledger, gameFor, leagueFor, navigation, showInspector, campaign) {
-  const headers = ['Selection', 'Venue', 'Odds', 'EV', 'Stake', 'Grade', 'Modeled P/L'];
+  const headers = campaign ? ['Market', 'Venue', 'Odds', 'Entry EV', 'Commitment', 'Grade', 'Paper P&L']
+    : ['Selection', 'Venue', 'Odds', 'EV', 'Stake', 'Grade', 'Modeled P/L'];
   const scroll = table(headers, ledger.rows.map(ticket => {
     const selected = showInspector && ticket.id === ledger.selected?.id;
     const exactSelection = ticketSelection(ticket);
@@ -564,12 +565,19 @@ function ledgerTable(ledger, gameFor, leagueFor, navigation, showInspector, camp
       if (metadata) context.append(node('span', ' · ', 'result-ledger-game-separator'));
       context.append(node('span', matchup, 'result-ledger-matchup'));
     }
-    selectionCell.append(pick, context, compactTradeTerms(ticket));
+    if (campaign) {
+      const source = {prospective:'Prospective', retained_replay:'Replay'}[ticket.capture_cohort || ticket.decision_mode];
+      selectionCell.append(pick, node('small', [matchup,venue(ticket.venue),source,date].filter(Boolean).join(' · '),
+        'result-ledger-compact-context'), context);
+    } else selectionCell.append(pick, context, compactTradeTerms(ticket));
     const grade = gradeLabel(ticket), tone = grade === 'Win' ? 'result-positive' : grade === 'Loss' ? 'result-negative' : '';
+    const pnl = moneyCell(ticket.pnl_usd, campaign);
+    if (campaign && ticket.pnl_usd == null) pnl.append(node('small', grade, 'result-ledger-compact-context'));
     return [selectionCell, venue(ticket.venue), ticket.posted_odds, pct(ticket.ev), money(ticket.stake_usd),
-      node('span', grade, tone), moneyCell(ticket.pnl_usd)];
+      node('span', grade, tone), pnl];
   }));
   scroll.classList.add('result-ledger-table');
+  if (campaign) scroll.classList.add('result-campaign-ledger-table');
   const tableElement = scroll.firstElementChild;
   tableElement.setAttribute('aria-labelledby', 'trade-ledger-title');
   resultTableRoles(tableElement);
@@ -603,7 +611,7 @@ function ledgerPagination(ledger, navigation, rowsControl) {
   return footer;
 }
 
-function tradeLedger({tickets, originals, buckets, gameFor, leagueFor, navigation, inspectTrade, views, campaign=false}) {
+function tradeLedger({tickets, originals, buckets, gameFor, leagueFor, navigation, inspectTrade, views, campaign=false, captureFilter}) {
   const ledger = ledgerViewModel(tickets, originals, buckets, navigation.params, leagueFor);
   const {params} = navigation;
   const showInspector = !campaign && ledger.selected &&
@@ -617,13 +625,16 @@ function tradeLedger({tickets, originals, buckets, gameFor, leagueFor, navigatio
   const extra = node('div', undefined, 'workspace-form result-ledger-controls');
   const more = node('details', undefined, 'result-more-filters');
   more.append(node('summary', 'More filters'), extra);
-  more.open = Boolean(ledger.bucket || ledger.filters.venue !== 'all' || ledger.sort !== 'ev_desc');
+  more.open = Boolean(ledger.bucket || ledger.filters.venue !== 'all' || ledger.sort !== 'ev_desc' ||
+    (campaign && (ledger.filters.sport !== 'all' || ledger.filters.family !== 'all')));
   const change = (key, value) => navigation.go({[key]:value === 'all' ? null : value, trade_page:1,
     ...(campaign ? {trade:null} : {})});
   const compact = options => [['all', 'All'], ...options.slice(1)];
-  controls.append(dropdown('Sport', compact(sportFilters), ledger.filters.sport, value => change('trade_sport', value), 'ledger-sport'),
-    dropdown('Bet type', compact(familyFilters), ledger.filters.family, value => change('trade_family', value), 'ledger-family'),
-    dropdown('Grade', compact(gradeFilters), ledger.filters.grade, value => change('trade_filter', value), 'ledger-grade'));
+  (campaign ? extra : controls).append(dropdown('Sport', compact(sportFilters), ledger.filters.sport, value => change('trade_sport', value), 'ledger-sport'),
+    dropdown('Bet type', compact(familyFilters), ledger.filters.family, value => change('trade_family', value), 'ledger-family'));
+  controls.append(dropdown('Grade', campaign ? campaignGradeFilters : compact(gradeFilters), ledger.filters.grade,
+    value => change('trade_filter', value), 'ledger-grade'));
+  if (captureFilter) controls.append(captureFilter);
   extra.append(dropdown('Venue', venueFilters, ledger.filters.venue, value => change('trade_venue', value), 'ledger-venue'));
   if (buckets.length > 1) {
     extra.append(dropdown('Screening EV', [['all', 'All EV buckets'], ...buckets.map(bucket => [bucket.minimum, band(bucket)])],
@@ -671,13 +682,14 @@ function tradeLedger({tickets, originals, buckets, gameFor, leagueFor, navigatio
   return section;
 }
 
-export function campaignTradeLedger(trades, config, navigation, {dailyHref, campaignInspect}) {
+export function campaignTradeLedger(trades, config, navigation, {dailyHref, campaignInspect, captureFilter}) {
   const buckets = (config.bucket_edges || []).map((minimum, index, edges) => ({minimum, maximum:edges[index+1]}));
-  const section = tradeLedger({tickets:trades, originals:trades, buckets, navigation, campaign:true,
+  const section = tradeLedger({tickets:trades, originals:trades, buckets, navigation, campaign:true, captureFilter,
     gameFor:trade=>({title:trade.game_title}), leagueFor:trade=>gameLeague(trade, config)});
   const links = new Map(Array.from(section.querySelectorAll('[data-campaign-trade]'), pick=>[pick.dataset.campaignTrade, pick]));
   let active = null;
   let inspection = null;
+  let scrollBeforeInspection = null;
   function select(id) {
     const pick = links.get(id);
     if (id && !pick) return false;
@@ -700,16 +712,23 @@ export function campaignTradeLedger(trades, config, navigation, {dailyHref, camp
     const panel = node('section', undefined, 'result-inline-trade');
     const heading = node('header');
     const title = node('h4', ticketSelection(trade) + ' · ' + venue(trade.venue));
+    title.tabIndex = -1;
     const close = node('button', 'Close trade details');
     close.type = 'button';
     close.onclick = () => {
       history.pushState(history.state, '', navigation.href({trade:null}));
       select(null);
       pick.focus({preventScroll:true});
+      if (scrollBeforeInspection != null) window.scrollTo(0, scrollBeforeInspection);
+      scrollBeforeInspection = null;
     };
     const exact = link('Open exact dated trade and evidence', dailyHref(trade));
     heading.append(title, close);
-    panel.append(heading, exact);
+    panel.append(heading, pairs({
+      'Posted odds':trade.posted_odds, 'Entry net EV':pct(trade.ev), Commitment:money(trade.stake_usd),
+      'Frozen probability':pct(trade.probability), 'Expected at entry':money(trade.expected_profit_usd),
+      'Paper P&L':money(trade.pnl_usd, true),
+    }, 'workspace-stats'), exact);
     cell.append(panel);
     inspection.append(cell);
     row.after(inspection);
@@ -723,8 +742,10 @@ export function campaignTradeLedger(trades, config, navigation, {dailyHref, camp
     if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     const next = active === id ? null : id;
+    scrollBeforeInspection = next ? window.scrollY : null;
     history.pushState(history.state, '', navigation.href({trade:next}));
     select(next);
+    inspection?.querySelector('h4').focus({preventScroll:true});
   };
   select(navigation.params.trade || null);
   return {section, select};
@@ -873,7 +894,7 @@ export function renderResults(root, selected, analysis, navigation, inspectTrade
     header.append(summaryView(portfolio.summary, report.games.length));
   } else if (!navigation.embedded && !usable) {
     const original = selected.report.portfolios[navigation.variant];
-    const originalUsable = selected.report.games?.some(game => captured({capture_status:game.status}));
+    const originalUsable = selected.report.games?.some(game => captured({...game, capture_status:game.status}));
     if (!portfolio && (originalUsable || original.count)) {
       const saved = node('section', undefined, 'result-portfolio-summary');
       saved.append(node('h3', 'Full portfolio at entry'),

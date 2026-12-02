@@ -584,11 +584,16 @@ def test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence(
                 result_id=result_id,
                 league=games[trade["game_id"]]["league"],
                 game_title=games[trade["game_id"]]["title"],
+                capture_cohort="retained_replay" if day == DAY else "prospective",
                 screen_ev="1/25",
             )
             for trade in selected
         )
     summary = _summary(overview)
+    cohorts = {
+        cohort: dict(summary=_summary([trade for trade in overview if trade["capture_cohort"] == cohort]))
+        for cohort in ("retained_replay", "prospective")
+    }
     daily_results = [
         dict(
             date=day,
@@ -647,6 +652,7 @@ def test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence(
                     variant="best_venue",
                     trades=overview,
                     summary=summary,
+                    cohorts=cohorts,
                 )
             )
         elif endpoint in {f"{path}/days/{later_date}", f"{path}/days/{pending_date}"}:
@@ -731,10 +737,10 @@ def test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence(
         ).to_have_attribute("aria-current", "page")
         pnl = page.locator(".experiment-campaign-pnl")
         expect(pnl).to_be_visible()
-        expect(pnl).to_contain_text("Campaign paper P/L")
-        expect(pnl.locator(".experiment-campaign-pnl-value")).to_have_text("$40.00")
-        expect(pnl.locator(".experiment-campaign-roi")).to_have_text(
-            "Realized ROI 21.62%"
+        expect(pnl).to_contain_text("Paper P&L")
+        expect(pnl.locator(".experiment-campaign-pnl-value")).to_have_text("+$40.00")
+        expect(pnl.locator(".experiment-campaign-expected")).to_have_text(
+            "+$18.50 expected across the same 37 graded trades"
         )
         expect(pnl.locator(".experiment-campaign-graded")).to_have_text(
             "37 / 58 graded"
@@ -754,17 +760,12 @@ def test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence(
             and first_selection["y"] + first_selection["height"] <= viewport["height"]
         )
         if viewport["width"] < 500:
-            expect(
-                page.get_by_label("Bet type", exact=True).locator("option:checked")
-            ).to_have_text("All")
-            terms = rows.first.locator(".result-ledger-mobile-terms")
-            expect(terms).to_be_visible()
-            expect(terms).to_contain_text("$5.00")
-            matchup = rows.first.locator(".result-ledger-matchup")
-            expect(matchup).to_have_text(
+            game = rows.first.locator("td:first-child .result-ledger-compact-context")
+            expect(game).to_be_visible()
+            expect(game).to_contain_text(
                 "University of North Carolina Greensboro at Louisiana State University at Alexandria"
             )
-            assert matchup.evaluate("""element => {
+            assert game.evaluate("""element => {
                 const range = document.createRange();
                 range.selectNodeContents(element);
                 const bounds = element.getBoundingClientRect();
@@ -772,19 +773,20 @@ def test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence(
                 return lines.length > 1 && lines.every(line =>
                     line.left >= bounds.left - 1 && line.right <= bounds.right + 1);
             }""")
-            for label in ("Grade", "Modeled P/L"):
-                cell = rows.first.locator(f'td[data-label="{label}"]')
-                expect(cell).to_be_visible()
-                value = cell.bounding_box()
-                assert (
-                    first_selection["x"] + first_selection["width"] <= value["x"]
-                    and value["x"] + value["width"] <= viewport["width"]
-                )
+            expect(rows.first.locator('td[data-label="Grade"]')).to_be_hidden()
+            expect(rows.first.locator('td[data-label="Commitment"]')).to_be_hidden()
+            cell = rows.first.locator('td[data-label="Paper P&L"]')
+            expect(cell).to_be_visible()
+            value = cell.bounding_box()
+            assert (
+                first_selection["x"] + first_selection["width"] <= value["x"]
+                and value["x"] + value["width"] <= viewport["width"]
+            )
             win = rows.filter(has=page.get_by_text("Win", exact=True)).first
-            expect(win.locator('td[data-label="Modeled P/L"]')).to_have_text("$10.00")
+            expect(win.locator('td[data-label="Paper P&L"]')).to_have_text("+$10.00")
             assert win.evaluate("""row => {
-                const [grade, pnl] = [...row.cells].slice(-2);
-                return [grade, pnl].every(cell => cell.scrollWidth <= cell.clientWidth);
+                const pnl = [...row.cells].at(-1);
+                return pnl.scrollWidth <= pnl.clientWidth;
             }""")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         else:
@@ -808,12 +810,12 @@ def test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence(
             endpoint == path or "/days/" in endpoint or "/runs/" in endpoint
             for endpoint, _ in requests
         )
+        page.get_by_text("More filters", exact=True).click()
         page.get_by_label("Sport", exact=True).select_option("NBA")
         page.get_by_label("Bet type", exact=True).select_option("total")
-        page.get_by_text("More filters", exact=True).click()
         page.get_by_label("Venue", exact=True).select_option("novig")
         expect(rows).to_have_count(8)
-        expect(pnl.locator(".experiment-campaign-pnl-value")).to_have_text("$40.00")
+        expect(pnl.locator(".experiment-campaign-pnl-value")).to_have_text("+$40.00")
         expect(pnl.locator(".experiment-campaign-graded")).to_have_text(
             "37 / 58 graded"
         )
@@ -911,6 +913,19 @@ def test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence(
         expect(
             page.locator(".experiment-totals").get_by_text("Paper P/L", exact=True)
         ).to_be_visible()
+        page.goto(f"{base}/experiments?campaign={campaign}&trade_capture=retained_replay")
+        capture = page.get_by_label("Capture source", exact=True)
+        expect(capture).to_have_value("retained_replay")
+        expect(rows).to_have_count(29)
+        assert all("Nov 23" in text for text in rows.all_text_contents())
+        read_count = sum(endpoint == f"{path}/trades" for endpoint, _ in requests)
+        capture.select_option("prospective")
+        expect(capture).to_have_value("prospective")
+        expect(rows).to_have_count(29)
+        assert any("Nov 25" in text for text in rows.all_text_contents())
+        expected = cohorts["prospective"]["summary"]["resolved_expected_profit_usd"]
+        expect(pnl.locator(".experiment-campaign-expected")).to_contain_text(f"${expected} expected")
+        assert sum(endpoint == f"{path}/trades" for endpoint, _ in requests) == read_count
         browser.close()
 
 

@@ -1,0 +1,99 @@
+:root:has(body.decision-workspace) {
+  color-scheme: light;
+  background: #fff;
+}
+
+:root .research-page.workbench-page.decision-workspace {
+  --decision-navy: #18314b;
+  --decision-ink: #171717;
+  --decision-muted: #4e5862;
+  --decision-line: #dbe2e9;
+  --decision-wash: #eef4f9;
+  --decision-positive: #166443;
+  --decision-negative: #9b342e;
+  --decision-warning: #774c17;
+  --workbench-gutter: clamp(.8rem, 2.5vw, 1.65rem);
+  --workbench-warning: var(--decision-warning);
+  --p-bg: #fff;
+  --p-surface: #fff;
+  --p-alternate: #f5f7f9;
+  --p-active: var(--decision-wash);
+  --p-hover: var(--decision-wash);
+  --p-ink: var(--decision-ink);
+  --p-muted: var(--decision-muted);
+  --p-line: var(--decision-line);
+  --p-accent: var(--decision-navy);
+  --p-focus: #355c84;
+  --p-controlLine: #8795a4;
+  --research-positive: var(--decision-positive);
+  --research-negative: var(--decision-negative);
+  color-scheme: light;
+  background: var(--p-bg);
+  color: var(--ink);
+  font: 1rem/1.4 Arial, Helvetica, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-page.decision-workspace h1 {
+  font: 700 clamp(1.6rem, 3.8vw, 2rem)/1.15 Arial, Helvetica, sans-serif;
+}
+
+.workbench-page.decision-workspace .masthead {
+  position: relative;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 0 clamp(.55rem, 2vw, 1.15rem);
+  min-height: 48px;
+  padding: 0 var(--workbench-gutter);
+  border: 0;
+  background: var(--decision-navy);
+  color: #fff;
+}
+
+.decision-brand {
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.workbench-page.decision-workspace .masthead nav {
+  order: 0;
+  width: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  gap: 0 clamp(.55rem, 1.8vw, 1.15rem);
+  font-size: clamp(.8rem, 2.3vw, .925rem);
+}
+
+.workbench-page.decision-workspace .masthead nav a {
+  min-height: 48px;
+  color: #e8eff6;
+}
+
+.workbench-page.decision-workspace .masthead nav a:is(:hover,[aria-current=page]) { color: #fff; }
+.workbench-page.decision-workspace .masthead nav a[aria-current=page]::after { background: #dbe9f7; }
+.workbench-page.decision-workspace .masthead nav a:focus-visible { outline-color: #fff; outline-offset: -3px; }
+
+.workbench-page.decision-workspace .workspace-collection {
+  position: static;
+  margin-inline-start: auto;
+  color: inherit;
+  font-size: .8rem;
+}
+
+.workbench-page.decision-workspace .workspace-collection summary {
+  max-width: 8rem;
+  min-height: 44px;
+  align-content: center;
+  padding-block: 0;
+}
+
+.workbench-page.decision-workspace .workspace-collection > div {
+  inset-block-start: 100%;
+  inset-inline-end: var(--workbench-gutter);
+}
+
+@media (max-width: 500px) {
+  .workbench-page.decision-workspace .workspace-collection summary { max-width: 5.8rem; }
+  .decision-workspace :is(input, select, textarea) { font-size: 1rem; }
+}
