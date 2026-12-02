@@ -535,7 +535,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
         games = [acquisition.event_metadata(source.events[0], source.receipt_sha256) for source in sources]
         game = games[0]
         with self.connect() as db:
-            db.execute('TRUNCATE native_trading_offer,native_trading_snapshot,native_trading_sgo_game')
+            db.execute('TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot,native_trading_sgo_game')
             _, book = native_book(db, at)
             observed = target - timedelta(minutes=2)
             experiment.discover(db, games, at=observed)

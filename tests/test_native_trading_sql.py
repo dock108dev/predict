@@ -265,6 +265,16 @@ class NativeTradingSQL(PregameFixture):
                        (Jsonb([{}, dict(price="5/12", quantity="1")]),))
             self.assertEqual(count(renewed_at), (expected_market, 1))
 
+            # A legacy number outside the projection's wire formats keeps the
+            # exact Fraction predicate and the original ladder as its evidence.
+            db.execute("UPDATE native_trading_offer SET book=jsonb_set(book,'{levels}',%s)",
+                       (Jsonb([dict(price="5e-1", quantity="2/3")]),))
+            self.assertTrue(db.execute("SELECT bool_and(priced IS NULL) AS preserved "
+                                       "FROM native_trading_book_summary").fetchone()["preserved"])
+            self.assertEqual(count(renewed_at), (expected_market, 1))
+            db.execute("DELETE FROM native_trading_offer")
+            self.assertEqual(db.execute("SELECT count(*) AS n FROM native_trading_book_summary").fetchone()["n"], 0)
+
     async def test_upcoming_retains_exact_dated_negative_values_beyond_snapshot_rotation(self):
         at = stamp(AT)
         with self.connect() as db, db.transaction(force_rollback=True):
@@ -1329,7 +1339,7 @@ class NativeTradingSQL(PregameFixture):
         await super().asyncSetUp()
         with self.connect() as db:
             db.execute(
-                "TRUNCATE native_trading_offer,native_trading_snapshot,native_trading_sgo_game,native_trading_sgo_work"
+                "TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot,native_trading_sgo_game,native_trading_sgo_work"
             )
             db.execute(
                 "DELETE FROM public.delivery_clock WHERE provider='sportsgameodds'"

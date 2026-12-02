@@ -2031,7 +2031,7 @@ _VENUE_BOOK_SCOPE = """o.starts_at>%(at)s AND o.starts_at<=%(until)s AND o.publi
           AND (%(sport)s::text IS NULL OR o.league=%(sport)s)
           AND (%(family)s::text IS NULL OR o.family=%(family)s)
           AND NOT COALESCE(""" + phase_closed("source_event") + """,false)
-          AND COALESCE(source_event.scheduled_start::timestamptz,game.sgo_start,o.starts_at)>%(at)s"""
+          AND COALESCE(source_event.scheduled_start::timestamptz,o.sgo_start,o.starts_at)>%(at)s"""
 
 
 def _priced_level(level):
@@ -2042,28 +2042,31 @@ def _priced_level(level):
 
 
 def _venue_book_facts(db, *, at, until, sport, family, include_known):
-    # Decompress the large stored receipt once per eligible side. The original
-    # ladder still supplies exact price and quantity on the same level.
-    interrupted = _stream_interrupted("book.receipts->0->>'source'", "o.venue", "book.received_at::timestamptz")
+    # The projection and offer are committed together. Source closure,
+    # schedule and stream authority are evaluated at this read's timestamp.
+    interrupted = _stream_interrupted("o.receipt_source", "o.venue", "o.received_at::timestamptz")
     qualified = (
-        "book.levels IS NOT NULL AND book.reason IS NULL"
-        " AND COALESCE(book.lifecycle_valid_until>%(at)s,true)"
+        "o.active AND o.reason IS NULL AND COALESCE(o.lifecycle_until>%(at)s,true)"
+        " AND (source_event.scheduled_start IS NULL"
+        " OR source_event.scheduled_start::timestamptz=o.sgo_start)"
         f" AND NOT {interrupted}"
     )
-    levels = f"CASE WHEN {qualified} THEN book.levels END" if include_known else "book.levels"
-    membership = _VENUE_BOOK_SCOPE if include_known else qualified + " AND " + _VENUE_BOOK_SCOPE
+    priced = f"CASE WHEN {qualified} THEN o.priced ELSE false END" if include_known else "o.priced"
+    membership = _VENUE_BOOK_SCOPE if include_known else (
+        f"({qualified}) AND o.priced IS DISTINCT FROM false AND " + _VENUE_BOOK_SCOPE
+    )
     rows = db.execute(
-        f"""SELECT o.venue,o.native_event_id,o.native_market_id, {levels} AS levels,
-            LEAST(book.lifecycle_valid_until,o.starts_at,
-                COALESCE(source_event.scheduled_start::timestamptz,game.sgo_start)) AS expires_at
-        FROM public.native_trading_offer o
-        CROSS JOIN LATERAL jsonb_to_record(o.game_link) game(sgo_event_id text,sgo_start timestamptz)
+        f"""SELECT o.venue,o.native_event_id,o.native_market_id, {priced} AS priced,legacy.levels,
+            LEAST(o.lifecycle_until,o.starts_at,
+                COALESCE(source_event.scheduled_start::timestamptz,o.sgo_start)) AS expires_at
+        FROM public.native_trading_book_summary o
         LEFT JOIN public.current_event source_event ON source_event.provider='sportsgameodds'
-            AND source_event.native_event_id=game.sgo_event_id
-        LEFT JOIN LATERAL jsonb_to_record(
-            CASE WHEN o.active AND (source_event.scheduled_start IS NULL OR
-                source_event.scheduled_start::timestamptz=game.sgo_start) THEN o.book END
-        ) book(reason text,lifecycle_valid_until timestamptz,receipts jsonb,received_at text,levels jsonb) ON true
+            AND source_event.native_event_id=o.sgo_event_id
+        LEFT JOIN LATERAL (
+            SELECT owner.book->'levels' AS levels FROM public.native_trading_offer owner
+            WHERE owner.id=o.offer_id AND o.priced IS NULL AND {qualified}
+            OFFSET 0
+        ) legacy ON true
         WHERE {membership}""",
         dict(at=at, until=until, sport=sport, family=family),
     ).fetchall()
@@ -2073,7 +2076,7 @@ def _venue_book_facts(db, *, at, until, sport, family, include_known):
         key = row['venue'], row['native_event_id'], row['native_market_id']
         if include_known:
             known[row['venue']].add(key[1:])
-        if any(_priced_level(level) for level in row['levels'] or ()):
+        if row['priced'] or (row['priced'] is None and any(_priced_level(level) for level in row['levels'] or ())):
             markets[key] = max(markets.get(key, at), row['expires_at'])
 
     expiries = {venue: Counter() for venue in VENUES}

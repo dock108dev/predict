@@ -82,7 +82,7 @@ class DashboardPairSQL(LatestBoardFixture):
             return book
 
         with self.connect() as db:
-            db.execute("TRUNCATE native_trading_offer,native_trading_snapshot")
+            db.execute("TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot")
             with db.transaction(force_rollback=True):
                 fee_mode.set_enabled(db, True)
                 books = {

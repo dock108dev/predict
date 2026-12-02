@@ -158,7 +158,7 @@ class DashboardFollowBooks(PregameFixture):
             .replace("2026-11-17T21:00:00Z", (at + timedelta(hours=1)).isoformat())
         )
         with self.connect() as db:
-            db.execute("TRUNCATE native_trading_offer,native_trading_snapshot")
+            db.execute("TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot")
             with patch("tests.pregame_fixture.AT", at.isoformat()):
                 self.ingest(db, schedule)
             fee_mode.set_enabled(db, False)
@@ -364,7 +364,7 @@ class DashboardFollowBooks(PregameFixture):
             .replace("2026-11-17T21:00:00Z", (at + timedelta(hours=1)).isoformat())
         )
         with self.connect() as db:
-            db.execute("TRUNCATE native_trading_offer,native_trading_snapshot")
+            db.execute("TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot")
             with patch("tests.pregame_fixture.AT", at.isoformat()):
                 self.ingest(db, event_data)
             fee_mode.set_enabled(db, False)
@@ -689,14 +689,14 @@ class DashboardCommittedBooks(LatestBoardFixture):
         self,
     ):
         with self.connect() as db:
-            db.execute("TRUNCATE native_trading_offer,native_trading_snapshot")
+            db.execute("TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot")
         await self.verify_commits()
 
     async def test_each_venue_filter_preserves_committed_books(self):
         for venue in ("novig", "kalshi", "polymarket_us", "prophetx"):
             with self.subTest(venue=venue):
                 with self.connect() as db:
-                    db.execute("TRUNCATE native_trading_offer,native_trading_snapshot")
+                    db.execute("TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot")
                 await self.verify_commits(venue)
 
     async def verify_commits(self, selected_venue=""):
