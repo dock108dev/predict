@@ -159,7 +159,8 @@ def test_exact_reference_delivery_interrupts_and_preserves_fee_sweep():
     startup = {f'earlier-{index}': book for index in range(2 * WRITE_BATCH)}
     attempts = []
     exact = ['changed-exact-head']
-    queue = iter([([], dict(n=0, oldest=None)), (exact, dict(n=1, oldest=AT)),
+    queue = iter([([], dict(n=0, oldest=None)),
+                  ([dict(offer_id=exact[0], material=True)], dict(n=1, oldest=AT)),
                   ([], dict(n=0, oldest=None))])
 
     def changed(previous):
@@ -169,8 +170,9 @@ def test_exact_reference_delivery_interrupts_and_preserves_fee_sweep():
         attempts.append(list(batch))
         return True
 
-    def write(books, *, timing, reference_ids):
+    def write(books, *, timing, reference_ids, material):
         assert books == {}
+        assert material
         attempts.append(reference_ids)
         timing['commit_observed_by'] = AT.isoformat()
         return dict(state='ready', published=1)

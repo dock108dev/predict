@@ -15,10 +15,11 @@ from unittest.mock import patch
 from app.collection.current_database import DatabaseIngressSink
 from app.collection.native_trading import NativeTrading, WRITE_BATCH
 from app.collection.native_trading_identity import expected, native_event, record
+from app.collection.runtime_status import AUTHORITY_LOCK
 from app.collection.sportsgameodds_adapter import parse_page
 from app.collection.sportsgameodds_current_rows import current_rows
 from app.research.records import LOCK as STORAGE_ADMISSION_LOCK
-from app.storage import native_trading
+from app.storage import native_trading, native_trading_sgo_work
 from app.storage.current_rows import contract_id
 from app.storage.sportsgameodds_reference import prepare_frames, prepare_page
 from app.storage.store import stamp
@@ -196,16 +197,25 @@ class SgoDeliverySQL(PregameFixture):
                      and row["available"] == (name == "price_change"))
         self.assertEqual(self.exact_reference(exact["id"])["revision"], exact["revision"])
         step = dict(**admitted, input_id=exact["id"], reference_revision=exact["revision"],
-                    protected_reason="native_storage_admission_busy", turns=[])
+                    turns=[])
         self.report["cases"][name] = step
         start = len(self.timing)
         with self.connect() as holder:
             holder.execute("SELECT pg_advisory_lock(%s)", (STORAGE_ADMISSION_LOCK,))
-            cursor = await self.refresh(cursor)
+            attempt = asyncio.create_task(self.refresh(cursor))
+            async with asyncio.timeout(5):
+                while not holder.execute("""SELECT EXISTS (SELECT 1 FROM pg_locks
+                    WHERE locktype='advisory' AND objid=%s AND NOT granted) waiting""",
+                    (STORAGE_ADMISSION_LOCK,)).fetchone()["waiting"]:
+                    await asyncio.sleep(0.01)
             self.assertEqual(self.snapshot()["snapshot_id"], previous["snapshot_id"])
-            self.assertEqual(self.trader.progress["reason"], "native_storage_admission_busy")
-            step["deferred"] = self.pending()
+            self.assertIsNone(self.queued()["completed_at"])
+            self.assertTrue(holder.execute("SELECT pg_try_advisory_lock(%s) acquired",
+                                          (AUTHORITY_LOCK,)).fetchone()["acquired"])
         step["guard_released_at"] = clock().isoformat()
+        cursor = await attempt
+        self.assertIn(self.target, self.timing[start]["offer_ids"])
+        self.assertIsNotNone(self.queued()["completed_at"])
         for turn in range(4):
             await asyncio.sleep(float(os.environ.get("PREDICT_SGO_REPLAY_TURN_SECONDS", "0")))
             self.native_write(turn + start)
@@ -256,12 +266,6 @@ class SgoDeliverySQL(PregameFixture):
         await self.replay("withdrawal", changed, cursor)
         if output := os.environ.get("PREDICT_SGO_REPLAY_REPORT"):
             Path(output).write_text(json.dumps(self.report, indent=2, default=str) + "\n")
-        if os.environ.get("PREDICT_SGO_REPLAY_BASELINE") == "1":
-            for case in self.report["cases"].values():
-                self.assertTrue(all(not turn["exact_selected"] for turn in case["turns"]), case["turns"])
-        else:
-            for case in self.report["cases"].values():
-                self.assertTrue(case["turns"][0]["exact_selected"], case["turns"])
 
     async def test_exact_pending_revision_recovers_after_checkpoint_and_restart(self):
         original = self.snapshot()
@@ -323,3 +327,35 @@ class SgoDeliverySQL(PregameFixture):
                 "SELECT payload FROM public.native_trading_snapshot WHERE id=%s", (original["snapshot_id"],),
             ).fetchone()
         self.assertEqual(retained["payload"], original["snapshot"])
+
+    async def test_enqueue_exact_spread_sides_and_event_lifecycle(self):
+        at = clock()
+        spread = dict(event_id=TARGET, family="spread", line="-3/2",
+                      input_id="spread", revision="spread-revision", material=True, kind="changed")
+        lifecycle = dict(event_id=TARGET, family=None, line=None,
+                         input_id="event", revision="event-revision", material=True, kind="event_closed")
+        with self.connect() as db, db.transaction():
+            db.execute("""INSERT INTO public.native_trading_offer
+                (id,venue,native_event_id,native_market_id,native_outcome_id,canonical_game_id,
+                 league,family,line_role,starts_at,discovered_at,published_at,snapshot_id,book,record,game_link)
+                SELECT v.key,o.venue,o.native_event_id,v.key,o.native_outcome_id,o.canonical_game_id,
+                    o.league,o.family,o.line_role,o.starts_at,o.discovered_at,o.published_at,o.snapshot_id,
+                    jsonb_set(jsonb_set(o.book,'{contract,selected_side}',to_jsonb(v.side)),
+                              '{contract,signed_line}',to_jsonb(v.line)),o.record,o.game_link
+                FROM public.native_trading_offer o
+                CROSS JOIN (VALUES ('away','away','3/2'),('alternate','home','-5/2')) v(key,side,line)
+                WHERE o.id=%s""", (self.target,))
+            count = native_trading_sgo_work.enqueue(db, [spread], received_at=at, receipt_sha256="spread-page")
+            self.assertEqual(count, 2)
+            queued = {row["offer_id"]: row for row in db.execute("SELECT * FROM public.native_trading_sgo_work")}
+            self.assertEqual(set(queued), {self.target, "away"})
+            later = at + timedelta(seconds=1)
+            count = native_trading_sgo_work.enqueue(db, [lifecycle], received_at=later, receipt_sha256="event-page")
+            self.assertEqual(count, 3)
+            all_event_offers = {row["offer_id"]: row for row in db.execute("SELECT * FROM public.native_trading_sgo_work")}
+        self.assertEqual(set(all_event_offers), {self.target, "away", "alternate"})
+        for offer_id, original in queued.items():
+            merged = all_event_offers[offer_id]
+            self.assertEqual(merged["first_enqueued_at"], original["first_enqueued_at"])
+            self.assertEqual(merged["material_revisions"]["spread"]["receipt_sha256"], "spread-page")
+        self.assertEqual(set(all_event_offers["alternate"]["material_revisions"]), {"event"})

@@ -44,11 +44,19 @@ def line_changes(db, ids):
 def enqueue(db, changes, *, received_at, receipt_sha256):
     if not changes:
         return 0
+    events = sorted({change["event_id"] for change in changes})
+    # Evaluate the signed line once per native offer. Otherwise each source
+    # side at every alternate line can expand the same large book document.
     count = db.execute(f"""WITH source AS MATERIALIZED (
         SELECT *,jsonb_build_object('revision',revision,'kind',kind,
             'receipt_sha256',%s::text,'received_at',%s::timestamptz) witness
         FROM jsonb_to_recordset(%s) AS i(event_id text,family text,line text,
             input_id text,revision text,material boolean,kind text)
+    ), offers AS MATERIALIZED (
+        SELECT o.id,o.family,o.game_link->>'sgo_event_id' event_id,{OFFER_LINE} line
+        FROM public.native_trading_offer o
+        WHERE o.active AND o.game_link->>'status'='matched'
+          AND o.game_link->>'sgo_event_id'=ANY(%s) AND o.starts_at>%s
     ), clock AS MATERIALIZED (SELECT clock_timestamp() at)
     INSERT INTO public.native_trading_sgo_work AS w
         (offer_id,first_enqueued_at,admitted_at,received_at,receipt_sha256,
@@ -58,10 +66,9 @@ def enqueue(db, changes, *, received_at, receipt_sha256):
         COALESCE(jsonb_object_agg(source.input_id,source.witness ORDER BY source.kind)
                  FILTER (WHERE source.material),'{{}}'::jsonb),
         bool_or(source.material)
-    FROM source JOIN public.native_trading_offer o ON o.game_link->>'sgo_event_id'=source.event_id
-        AND (source.family IS NULL OR (source.family=o.family AND source.line={OFFER_LINE}))
+    FROM source JOIN offers o ON o.event_id=source.event_id
+        AND (source.family IS NULL OR (source.family=o.family AND source.line=o.line))
     CROSS JOIN clock
-    WHERE o.active AND o.game_link->>'status'='matched' AND o.starts_at>%s
     GROUP BY o.id,clock.at
     ORDER BY o.id
     ON CONFLICT (offer_id) DO UPDATE SET
@@ -82,7 +89,7 @@ def enqueue(db, changes, *, received_at, receipt_sha256):
               IS DISTINCT FROM (latest.witness->>'revision',latest.witness->>'kind'))
             ELSE 0 END,
         selected_at=NULL,completed_at=NULL,snapshot_id=NULL""",
-        (receipt_sha256, received_at, Jsonb(changes), received_at, receipt_sha256, received_at)).rowcount
+        (receipt_sha256, received_at, Jsonb(changes), events, received_at, received_at, receipt_sha256)).rowcount
     if count:
         db.execute("SELECT pg_notify(%s,'')", (CHANNEL,))
     return count
@@ -90,7 +97,7 @@ def enqueue(db, changes, *, received_at, receipt_sha256):
 
 def select(db, *, at, paused, limit):
     """Pick pending work by original queue time within each priority."""
-    return db.execute("""SELECT w.offer_id FROM public.native_trading_sgo_work w
+    return db.execute("""SELECT w.offer_id,w.material FROM public.native_trading_sgo_work w
         JOIN public.native_trading_offer o ON o.id=w.offer_id
         WHERE w.completed_at IS NULL AND o.active AND o.starts_at>%s AND NOT (o.venue=ANY(%s))
         ORDER BY w.material DESC,w.first_enqueued_at,w.offer_id LIMIT %s""",

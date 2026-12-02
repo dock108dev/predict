@@ -25,6 +25,7 @@ READ_SECONDS = 6
 BOOKS_PER_TURN = {"novig": 3, "kalshi": 16, "polymarket_us": 6, "prophetx": 12}
 MAX_BINDINGS = 32768
 WRITE_BATCH = 24
+SGO_REFERENCE_BATCH = 48
 IDENTITY_RECHECK_LEAD = timedelta(seconds=18)
 IDENTITY_RETRY_WAIT = timedelta(seconds=15)
 COLD_BOOK_INTERVAL = timedelta(seconds=30)
@@ -99,7 +100,7 @@ class NativeTrading:
     def monitor_admission_idle(self):
         return getattr(getattr(self.owner.service, 'sink', None), 'sgo_monitor_admission_idle', None)
 
-    def write(self, observations, *, timing=None, reference_ids=None):
+    def write(self, observations, *, timing=None, reference_ids=None, material=False):
         from psycopg.errors import LockNotAvailable
 
         from app.research.records import LOCK as STORAGE_ADMISSION_LOCK
@@ -109,6 +110,8 @@ class NativeTrading:
         from .runtime_status import AUTHORITY_LOCK
 
         monitor_idle = self.monitor_admission_idle()
+        if timing is not None:
+            timing["writer_started_at"] = self.now().isoformat()
         with self.connector() as db:
             # Take the session locks before the snapshot so waiters see the
             # preceding native commit and the latest runtime authority.
@@ -120,25 +123,49 @@ class NativeTrading:
                     timing["disposition"] = reason
                 return dict(state="deferred", reason=reason)
 
+            if not material and monitor_idle is not None and not monitor_idle.is_set():
+                return deferred(SGO_MONITOR_ADMISSION_PENDING)
             try:
                 db.execute("SELECT pg_advisory_lock(%s)", (PUBLICATION_LOCK,))
-                db.execute("SELECT pg_advisory_lock_shared(%s)", (AUTHORITY_LOCK,))
+                if timing is not None:
+                    timing["publication_lock_ms"] = round((monotonic() - lock_started) * 1000, 3)
+                if not material:
+                    db.execute("SELECT pg_advisory_lock_shared(%s)", (AUTHORITY_LOCK,))
             except LockNotAvailable:
                 return deferred("native_publication_lock_timeout")
-            if self.protected() or _late_capture_due(db, self.now()):
+            if not self.enabled() or self.protected() or _late_capture_due(db, self.now()):
                 return deferred("protected_checkpoint")
-            if monitor_idle is not None and not monitor_idle.is_set():
-                return deferred(SGO_MONITOR_ADMISSION_PENDING)
-            # Protected claims and their storage writes use this same research
-            # lock. Optional native work yields if admission is already active.
-            if not db.execute(
-                "SELECT pg_try_advisory_lock(%s) acquired", (STORAGE_ADMISSION_LOCK,)
+            storage_started = monotonic()
+            if material:
+                if not self.enabled("sportsgameodds"):
+                    return deferred("sgo_source_paused")
+                if monitor_idle is not None and not self.owner.service.sink.claim_sgo_material_turn():
+                    return deferred(SGO_MONITOR_ADMISSION_PENDING)
+                # Join the physical writer queue. A try-lock repeatedly lost
+                # to consecutive admissions and routine native publications.
+                try:
+                    db.execute("SELECT pg_advisory_lock(%s)", (STORAGE_ADMISSION_LOCK,))
+                except LockNotAvailable:
+                    if timing is not None:
+                        timing["storage_lock_ms"] = round((monotonic() - storage_started) * 1000, 3)
+                    return deferred("native_storage_admission_timeout")
+            else:
+                if monitor_idle is not None and not monitor_idle.is_set():
+                    return deferred(SGO_MONITOR_ADMISSION_PENDING)
+                if not db.execute(
+                    "SELECT pg_try_advisory_lock(%s) acquired", (STORAGE_ADMISSION_LOCK,)
+                ).fetchone()["acquired"]:
+                    return deferred("native_storage_admission_busy")
+                if monitor_idle is not None and not monitor_idle.is_set():
+                    return deferred(SGO_MONITOR_ADMISSION_PENDING)
+            if timing is not None:
+                timing["storage_lock_ms"] = round((monotonic() - storage_started) * 1000, 3)
+            if material and not db.execute(
+                "SELECT pg_try_advisory_lock_shared(%s) acquired", (AUTHORITY_LOCK,)
             ).fetchone()["acquired"]:
-                return deferred("native_storage_admission_busy")
-            # Close the race between seeing an idle ingress and taking the
-            # storage lock. A batch already in progress finishes normally.
-            if monitor_idle is not None and not monitor_idle.is_set():
-                return deferred(SGO_MONITOR_ADMISSION_PENDING)
+                # A queued physical turn does not hold up Stop or Pause. Yield
+                # if the authority writer is still working when storage opens.
+                return deferred("native_runtime_authority_busy")
             with db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 runtime = db.execute(
@@ -889,9 +916,10 @@ class NativeTrading:
         at = self.now()
         paused = [venue for venue in BOOKS_PER_TURN if not self.enabled(venue)]
         with self.connector() as db:
-            batch = sgo_work.select(db, at=at, paused=paused, limit=WRITE_BATCH)
+            batch = sgo_work.select(db, at=at, paused=paused, limit=SGO_REFERENCE_BATCH)
             pending = sgo_work.pending(db, at=at)
-        return [row["offer_id"] for row in batch], pending
+        material = [row for row in batch if row["material"]]
+        return material or batch[:WRITE_BATCH], pending
 
     async def listen_sgo_references(self, *_):
         from app.storage.native_trading_sgo_work import CHANNEL
@@ -927,6 +955,7 @@ class NativeTrading:
     async def revalue_references(self, previous):
         from .bulk_checkpoint import owned_thread
 
+        selection_started = self.now()
         batch, pending = await asyncio.to_thread(self.sgo_reference_work)
         progress = self.progress.setdefault("reference_publication", {})
         oldest = pending["oldest"]
@@ -937,18 +966,26 @@ class NativeTrading:
             progress.update(state="deferred", reason="protected_checkpoint")
             return previous
         if batch and self.enabled("sportsgameodds"):
-            timing = dict(selected_at=self.now().isoformat(), selected_offers=batch)
-            result = await owned_thread(self.write, {}, timing=timing, reference_ids=batch)
+            selected = [row["offer_id"] for row in batch]
+            material = any(row["material"] for row in batch)
+            timing = dict(selection_started_at=selection_started.isoformat(),
+                          selected_at=self.now().isoformat(), selected_offers=selected,
+                          material=material, pending_heads=pending["n"])
+            result = await owned_thread(self.write, {}, timing=timing, reference_ids=selected,
+                                        material=material)
             self.references.update(result.pop("references", {}))
             self.priced_expiries.update(result.pop("priced_expiries", {}))
             if result.get("published"):
                 self.progress["last_publication"] = timing["commit_observed_by"]
             reason = result.get("reason")
             if reason:
+                timing["disposition"] = reason
                 self.progress.update(result)
                 deferrals = progress.setdefault("writer_deferrals", {})
                 deferrals[reason] = deferrals.get(reason, 0) + 1
             progress.update(state="deferred" if reason else "pending", reason=reason, last_attempt=timing)
+            attempts = progress.get("recent_attempts", [])
+            progress["recent_attempts"] = (attempts + [timing])[-12:]
             if "commit_observed_by" in timing:
                 progress["last_completed_batch_at"] = timing["commit_observed_by"]
             return previous
