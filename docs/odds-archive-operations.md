@@ -102,7 +102,11 @@ openssl cms -decrypt -binary -inform DER -recip recovery.crt -inkey recovery.key
 pg_restore --list backup.dump
 ```
 
-Use a disposable PostgreSQL database for periodic full restore checks. R2 upload
+Use a disposable PostgreSQL database for periodic full restore checks. Keep
+application triggers from firing while loading the already persisted rows by
+setting `PGOPTIONS="-c session_replication_role=replica"` on the superuser
+`pg_restore` command. Open the verification connection with its normal settings
+after the load. R2 upload
 status is independent of PostgreSQL and the on-host archive census. An uploaded
 closed-day shard can be downloaded to its corresponding path under a separate
 archive root for replay.
