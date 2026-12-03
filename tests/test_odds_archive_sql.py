@@ -225,6 +225,34 @@ def test_restart_after_remote_write_reuses_batch_and_keeps_late_rows(db, tmp_pat
     assert claim(db) is None
 
 
+def test_retry_acknowledges_verified_shard_after_lossless_repack(db, tmp_path):
+    from app.storage.odds_archive_export import DirectoryArchive, acknowledge, claim, load_batch
+    from app.storage.odds_archive_shards import alternate_shard_path, compress_zstd
+
+    identity = 'archive-fixture'
+    (tmp_path / '.predict-archive-id').write_text(identity + '\n')
+    archive = DirectoryArchive(tmp_path, identity)
+    record(db, FEED, [quote()])
+    batch = claim(db)
+    raw = load_batch(db, batch)
+    original = archive.write(batch, raw)
+    gzip_path = tmp_path / original['path']
+    packed = alternate_shard_path(gzip_path)
+    packed.write_bytes(compress_zstd(raw))
+    gzip_path.unlink()
+
+    assert claim(db) == batch
+    receipt = archive.write(batch, raw)
+    assert receipt['path'] == packed.relative_to(tmp_path).as_posix()
+    assert receipt['sha256'] == original['sha256']
+    assert not gzip_path.exists()
+    assert acknowledge(db, batch, receipt)
+    assert not acknowledge(db, batch, receipt)
+    assert staged(db) == []
+    assert usage(db) == 0
+    assert status(db)['last_verified_file'] == receipt['path']
+
+
 def files(path):
     return len(list(path.rglob('*.jsonl.gz')))
 

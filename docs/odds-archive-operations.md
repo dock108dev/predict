@@ -18,6 +18,44 @@ fee/calculation evidence, including unchanged inputs. Verified archive files
 have no TTL deletion. `python -m app.storage.odds_archive_export --flush` exports
 and verifies currently staged rows once without waiting for the normal shard age.
 
+## Compact older shards on the server
+
+The archive service checks for cleanup every five minutes and waits for
+normal exports to drain if staging is backed up. It processes at
+most 64 files and 32 MiB of compressed input per turn. It selects UTC receipt
+dates at least three calendar days old and files last written at least 24
+hours ago. Each successful conversion preserves the original uncompressed
+JSONL, shard identity, receipt clocks and row digests. It publishes and
+verifies the smaller zstd file before unlinking its redundant gzip copy.
+The same shard can be read throughout the conversion. Replay and census
+accept either encoding and count a shard once. If conversion finds conflicting
+or corrupt bytes, it reports the file and preserves the source.
+
+Run these commands from `/srv/predict` to inspect or apply one batch. With
+`--compact` alone, the command reports candidates without writing anything.
+
+```sh
+docker compose --env-file archive.env --env-file current-images.env exec -T archive     python -m app.storage.odds_archive_export --compact
+docker compose --env-file archive.env --env-file current-images.env exec -T archive     python -m app.storage.odds_archive_export --compact --apply
+```
+
+The last applied report is `/archive/.predict-archive-compact.json` in the
+archive container. It records the exact input, output and saved bytes, plus
+any per-shard errors. Export verification counters remain cumulative;
+use the filesystem or the archive census to measure space now. On a
+workstation using Python 3.11–3.13, install the `archive` extra to read
+zstd shards. Python 3.14 includes the codec.
+
+To suspend scheduled compaction, set
+`PREDICT_ODDS_ARCHIVE_COMPACT_INTERVAL_SECONDS=0` in `archive.env` and
+recreate just the archive service. For a rollback to a gzip-only image,
+first suspend compaction and use `--restore-gzip --apply` repeatedly with
+the current image. Restore requires room for the expanded gzip files. Verify
+`--restore-gzip` reports zero shard files before switching the reader. A
+mounted off-host archive remains usable with the same commands. Compaction
+reduces storage per receipt. Set capacity for the remaining archive growth
+when provisioning a destination.
+
 ## Set up the off-host destination
 
 Provision a private NFSv4 export on a separate host or equivalent durable POSIX

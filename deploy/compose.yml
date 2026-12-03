@@ -116,6 +116,7 @@ services:
       PREDICT_DB_PASSWORD_FILE: /run/predict-db-password
       PREDICT_ODDS_ARCHIVE_ROOT: /archive
       PREDICT_ODDS_ARCHIVE_ID: ${PREDICT_ODDS_ARCHIVE_ID:-}
+      PREDICT_ODDS_ARCHIVE_COMPACT_INTERVAL_SECONDS: ${PREDICT_ODDS_ARCHIVE_COMPACT_INTERVAL_SECONDS:-300}
     volumes:
       - ./socket:/run/predict-postgres:ro
       - type: bind

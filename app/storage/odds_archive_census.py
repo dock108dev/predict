@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .odds_archive import FEEDS
-from .odds_archive_replay import read_shard
+from .odds_archive_shards import load_shard, shard_paths
 from .store import exact_time
 
 
@@ -38,10 +38,10 @@ def census(root, *, first_day=None, last_day=None, progress=None):
             day_events = set()
             day_receipts = [None, None]
             day_bytes = day_files = 0
-            for path in sorted(folder.glob('*.jsonl.gz')):
+            for path in shard_paths(folder):
                 # The retained reader verifies the shard membership digest and
                 # every immutable change digest before anything is counted.
-                rows = read_shard(path, feed, folder.name)
+                path, rows, compressed_bytes = load_shard(path, feed, folder.name)
                 for _, _, kind, _, event, source, received, _, _ in rows:
                     counts[kind] += 1
                     day_counts[kind] += 1
@@ -51,7 +51,7 @@ def census(root, *, first_day=None, last_day=None, progress=None):
                     include(receipt_bounds, received)
                     include(day_receipts, received)
                     include(source_bounds, source)
-                day_bytes += path.stat().st_size
+                day_bytes += compressed_bytes
                 day_files += 1
                 if progress and day_files % 128 == 0:
                     progress(feed, dict(receipt_day=folder.name, files=day_files,

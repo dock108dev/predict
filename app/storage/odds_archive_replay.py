@@ -2,29 +2,12 @@
 import argparse
 from collections import Counter
 from datetime import date
-import gzip
 import json
 from pathlib import Path
 
-from .odds_archive import FEEDS, VERSION, digest
-from .odds_archive_export import SHARD_BYTES, SHARD_ROWS
+from .odds_archive import FEEDS, digest
+from .odds_archive_shards import load_shard, read_shard, shard_paths
 from .store import exact_time
-
-
-def read_shard(path, feed, day):
-    with gzip.open(path, 'rb') as file:
-        raw = file.read(SHARD_BYTES + SHARD_ROWS * 70 + 1)
-        if file.read(1):
-            raise ValueError('odds_archive_shard_size')
-    rows = [json.loads(line) for line in raw.splitlines()]
-    ids = sorted(row[0] for row in rows)
-    if (not rows or len(rows) > SHARD_ROWS or len(ids) != len(set(ids))
-            or path.name != digest([feed, day, ids])+'.jsonl.gz'):
-        raise ValueError('odds_archive_shard_identity')
-    for identity, *body in rows:
-        if len(body) != 8 or body[0] != VERSION or identity != digest(body):
-            raise ValueError('odds_archive_change_identity')
-    return rows
 
 
 def replay_event(root, feed, event_id, first_day, last_day, as_of):
@@ -40,7 +23,7 @@ def replay_event(root, feed, event_id, first_day, last_day, as_of):
         day_value = date.fromisoformat(day.name)
         if not first_day <= day_value <= last_day:
             continue
-        for path in sorted(day.glob('*.jsonl.gz')):
+        for path in shard_paths(day):
             for row in read_shard(path,feed,day.name):
                 identity, _, kind, _, event, _, received, _, _ = row
                 if event not in (event_id,None) or exact_time(received) > deadline:
@@ -59,13 +42,14 @@ def daily(root, day):
         counts = Counter()
         size = files = 0
         seen = set()
-        for path in (Path(root)/'v1'/feed/day.isoformat()).glob('*.jsonl.gz'):
-            for identity, _, kind, *_ in read_shard(path,feed,day.isoformat()):
+        for path in shard_paths(Path(root)/'v1'/feed/day.isoformat()):
+            _, rows, compressed_bytes = load_shard(path, feed, day.isoformat())
+            for identity, _, kind, *_ in rows:
                 if identity in seen:
                     raise ValueError('odds_archive_duplicate_change')
                 seen.add(identity)
                 counts[kind] += 1
-            size += path.stat().st_size
+            size += compressed_bytes
             files += 1
         totals[feed] = dict(compressed_bytes=size, files=files, records_by_kind=dict(counts))
     return totals
