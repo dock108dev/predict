@@ -361,7 +361,10 @@ def _snapshot_body(db, pull_id):
     if not 0 < row['raw_bytes'] <= EVIDENCE_RESPONSE_BYTE_CAP:
         raise ValueError('market_snapshot_evidence_capacity')
     decoder = zlib.decompressobj()
-    body = decoder.decompress(bytes(row['body']), row['raw_bytes']+1)
+    try:
+        body = decoder.decompress(bytes(row['body']), row['raw_bytes']+1)
+    except zlib.error as error:
+        raise ValueError('market_snapshot_evidence_integrity') from error
     if (len(body) != row['raw_bytes'] or not decoder.eof or decoder.unused_data
             or sha256(body).hexdigest() != row['sha256']):
         raise ValueError('market_snapshot_evidence_integrity')

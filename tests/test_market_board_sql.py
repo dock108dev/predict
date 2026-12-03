@@ -222,8 +222,9 @@ class MarketBoardSQL(LatestBoardFixture):
         finally:
             reads.close()
 
-        with self.connect() as db, patch.object(acquisition, 'snapshot_offers',
-                side_effect=ValueError('market_snapshot_evidence_integrity')):
+        bad_decoder = MagicMock()
+        bad_decoder.decompress.side_effect = acquisition.zlib.error('invalid zlib stream')
+        with self.connect() as db, patch.object(acquisition.zlib, 'decompressobj', return_value=bad_decoder):
             page = market_board.markets(db, {})
         headlines = {row['family']: row['headline'] for row in page['rows']}
         for family in ('moneyline', 'spread'):
