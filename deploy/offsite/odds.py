@@ -133,7 +133,7 @@ def _save_cursor(db, cursor):
     )
 
 
-def _put_pending(db, storage, temp, now, report, max_bytes):
+def _put_pending(db, storage, temp, report, max_bytes):
     pending = db.execute("SELECT key, sha256, payload FROM pending").fetchone()
     if pending is None:
         return True
@@ -157,7 +157,7 @@ def _put_pending(db, storage, temp, now, report, max_bytes):
     finally:
         temp.unlink(missing_ok=True)
     with db:
-        db.execute("INSERT INTO verified VALUES(?, ?, ?, ?)", (key, digest, len(payload), now.isoformat()))
+        db.execute("INSERT INTO verified VALUES(?, ?, ?, ?)", (key, digest, len(payload), datetime.now(timezone.utc).isoformat()))
         db.execute("DELETE FROM pending")
     report["pending"] = False
     report["uploaded"] += 1
@@ -176,7 +176,7 @@ def _upload(root, storage, ledger, now, max_files, max_bytes, report):
                 id INTEGER PRIMARY KEY CHECK (id=1), key TEXT NOT NULL, sha256 TEXT NOT NULL, payload BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS cursor (id INTEGER PRIMARY KEY CHECK (id=1), path TEXT NOT NULL);
         """)
-        if not _put_pending(db, storage, temp, now, report, max_bytes):
+        if not _put_pending(db, storage, temp, report, max_bytes):
             return
         saved = db.execute("SELECT path FROM cursor").fetchone()
         cursor = tuple(saved[0].split("/")) if saved else None
@@ -212,7 +212,7 @@ def _upload(root, storage, ledger, now, max_files, max_bytes, report):
                 db.execute("INSERT INTO pending VALUES(1, ?, ?, ?)", (key, sha256(payload).hexdigest(), payload))
                 _save_cursor(db, position)
             last = position
-            if not _put_pending(db, storage, temp, now, report, remaining):
+            if not _put_pending(db, storage, temp, report, remaining):
                 break
         if last and last != cursor:
             with db:

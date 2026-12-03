@@ -177,7 +177,7 @@ def migration_digest(connection: sqlite3.Connection, source: Path) -> str:
     return digest
 
 
-def upload_spool(connection: sqlite3.Connection, storage, spool: Path, now: datetime) -> dict | None:
+def upload_spool(connection: sqlite3.Connection, storage, spool: Path) -> dict | None:
     key = object_key(spool.name)
     receipt = None
     if not verified(connection, key):
@@ -194,7 +194,7 @@ def upload_spool(connection: sqlite3.Connection, storage, spool: Path, now: date
         with connection:
             connection.execute(
                 "INSERT INTO offsite_database (object_key, sha256, bytes, verified_at) VALUES (?, ?, ?, ?)",
-                (key, receipt["sha256"], receipt["bytes"], now.isoformat()),
+                (key, receipt["sha256"], receipt["bytes"], datetime.now(timezone.utc).isoformat()),
             )
     # R2 must have verified both objects before removing the transfer spool.
     spool.unlink()
@@ -229,7 +229,7 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
             if SPOOL_NAME.fullmatch(staging.with_suffix(".cms").name):
                 staging.unlink()
         for spool in sorted(spool_directory.glob("*.dump.cms")):
-            receipt = upload_spool(connection, storage, spool, now)
+            receipt = upload_spool(connection, storage, spool)
             if receipt is not None:
                 result["uploaded"].append(receipt)
 
@@ -266,7 +266,7 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                 result["deferred"].append("migration backup: deploy lock busy")
                 continue
 
-            receipt = upload_spool(connection, storage, spool, now)
+            receipt = upload_spool(connection, storage, spool)
             if receipt is not None:
                 result["uploaded"].append(receipt)
     return result
