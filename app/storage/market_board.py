@@ -7,6 +7,7 @@ An incomplete newer attempt consequently cannot inherit an older positive EV.
 
 from fractions import Fraction
 from copy import deepcopy
+from collections import OrderedDict, defaultdict
 
 from app.comparison.snapshot_fee_outcome import VENUES
 from app.comparison.sportsbooks import SPORTSBOOKS
@@ -17,6 +18,8 @@ from app.storage.store import hashed
 READ_FILTERS = ('sport', 'date', 'search', 'family', 'calculation_status',
                 'include_alternates', 'sort', 'provider', 'reference_scope',
                 'original_bookmaker_id', 'max_age_minutes')
+# Scalar archive results for up to eight 100-row catalog pages.
+REFERENCE_PRICE_CACHE_SIZE = 800
 
 
 def _game_identity_sql(scope, order, details):
@@ -175,7 +178,7 @@ def _population(filters, primary_order):
     return query, (*scope_args, *args)
 
 
-def markets(db, filters, *, offset=0, limit=50):
+def markets(db, filters, *, offset=0, limit=50, reference_prices=None):
     order = 'ASC' if filters.get('sort') == 'ev_asc' else 'DESC'
     primary_order = ' ORDER BY net_ev ' + order + ' NULLS LAST,start_at NULLS LAST'
     query, args = _population(filters, primary_order)
@@ -190,13 +193,83 @@ def markets(db, filters, *, offset=0, limit=50):
       LEFT JOIN public.market_pull_scope s USING(pull_id,event_id,family,period)
       LEFT JOIN public.market_pull p USING(pull_id)''' + ordering, (*args, offset + limit, limit, offset)).fetchall()
     rows = []
+    pending_prices = defaultdict(list)
+    cache = OrderedDict() if reference_prices is None else reference_prices
     for value in values:
         if value['pull_id'] is None:
             continue
         index = value['offer_index']
         value['best'] = value['snapshot']['offers'][index] if index is not None else None
-        rows.append(row(db, value))
+        displayed = row(db, value)
+        rows.append(displayed)
+        headline = displayed['headline']
+        if not headline or headline.get('reference_price_american') is not None:
+            continue
+        reference = headline.get('reference') or {}
+        if not reference.get('book') or not headline.get('side'):
+            continue
+        key = (value['pull_id'], headline['id'], headline['revision'])
+        if key in cache:
+            cache.move_to_end(key)
+            price = cache[key]
+            if price is not None:
+                headline['reference_price_american'] = price
+        else:
+            payload = value['best'].get('calculation_payload') or {}
+            pending_prices[value['pull_id']].append((key, _calculation_key(payload), headline))
+
+    for pull_id, requests in pending_prices.items():
+        prices = _archived_reference_prices(db, pull_id, requests)
+        for key, _, headline in requests:
+            if key not in prices:
+                continue
+            price = prices[key]
+            if price is not None:
+                headline['reference_price_american'] = price
+            cache[key] = price
+            if len(cache) > REFERENCE_PRICE_CACHE_SIZE:
+                cache.popitem(last=False)
     return dict(rows=rows, total=values[0]['total'])
+
+
+def _calculation_key(payload):
+    return payload.get('id'), payload.get('input_revision')
+
+
+def _offer_revision(value, pull_id):
+    return value.get('evidence_revision') or hashed([pull_id, value])
+
+
+def _archived_reference_prices(db, pull_id, requests):
+    from .acquisition_snapshot import selected_sportsbook_price, snapshot_offers
+    from app.research.ev_movement import exact_bet_identity
+
+    candidates = defaultdict(list)
+    for key, signature, headline in requests:
+        candidates[signature].append((key, headline))
+    prices = {}
+    try:
+        for original in snapshot_offers(db, pull_id):
+            payload = original.get('calculation_payload') or {}
+            matches = candidates.get(_calculation_key(payload))
+            if not matches:
+                continue
+            reference = payload.get('reference') or {}
+            exact_revision = _offer_revision(original, pull_id)
+            for key, headline in matches:
+                saved = headline['reference']
+                if (headline['revision'] == exact_revision
+                        and headline['id'] == exact_bet_identity(original['record'])['id']
+                        and reference.get('book') == saved.get('book')
+                        and reference.get('probability') == saved.get('probability')):
+                    prices[key] = selected_sportsbook_price(reference, headline['side'])
+            if len(prices) == len(requests):
+                break
+    except (ValueError, IndexError, KeyError, TypeError, AttributeError):
+        # The ranked capture remains readable if its archived source is absent
+        # or unreadable. Keep any prices already tied to verified exact offers.
+        pass
+    return prices
 
 
 def dashboard_outcome_key(identity):
@@ -460,7 +533,7 @@ def offer(snapshot, value, pull_id, *, family=None, for_projection=False):
     except (ValueError, KeyError, TypeError):
         side = None
     label = _selection_label(snapshot, record, payload, side)
-    result = dict(id=identity['id'], revision=value.get('evidence_revision') or hashed([pull_id, value]), pull_id=pull_id,
+    result = dict(id=identity['id'], revision=_offer_revision(value, pull_id), pull_id=pull_id,
         exact_bet_id=identity['id'], outcome=label or 'Selection identity unresolved',
         side=side, line=None if identity['family']=='moneyline' else identity['line'],
         venue=quote['venue'], represented_venue=quote['venue'],

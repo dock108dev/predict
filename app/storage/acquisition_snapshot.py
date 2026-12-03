@@ -254,6 +254,15 @@ def observe_checkpoint_commit(db, pull_id, *, checkpoint_id, game_id, schedule_i
     return row is not None
 
 
+def selected_sportsbook_price(reference, side):
+    """The original quote for the selected side of the saved reference pair."""
+    if not side or not reference.get('book') or reference.get('selected_outcome') != side:
+        return None
+    prices = [quote.get('price_american') for quote in (reference.get('prices') or ())
+              if quote.get('side') == side and quote.get('venue') == reference['book']]
+    return prices[0] if len(prices) == 1 else None
+
+
 def compact_snapshot(snapshot, pull_id, family=None):
     """SQL ranking facts, with full evidence stored once in compressed form."""
     result = {key:value for key,value in snapshot.items()
@@ -274,12 +283,10 @@ def compact_snapshot(snapshot, pull_id, family=None):
             display.pop(key,None)
         if display.get('reference'):
             reference = display['reference']
-            side = reference.get('selected_outcome')
-            if side and side == display.get('side') and display['calculation']['net_ev_ratio'] is not None:
-                matches = [price for price in reference.get('prices', ())
-                           if price.get('side') == side and price.get('venue') == reference.get('book')]
-                if len(matches) == 1 and matches[0].get('price_american') is not None:
-                    display['reference_price_american'] = matches[0]['price_american']
+            if display['calculation']['net_ev_ratio'] is not None:
+                price = selected_sportsbook_price(reference, display.get('side'))
+                if price is not None:
+                    display['reference_price_american'] = price
             display['reference'] = {key:reference[key] for key in
                 ('book','probability','fair_odds','selection_policy','trusted_book_count') if key in reference}
         item['display_offer'] = display
@@ -345,8 +352,7 @@ def store_evidence(db, pull_id, snapshot, *, prepared=None):
     return len(body)
 
 
-def read_snapshot(db, pull_id, family=None):
-    """Read immutable canonical evidence, verifying its bounded byte identity."""
+def _snapshot_body(db, pull_id):
     row = db.execute('SELECT body,sha256,raw_bytes FROM public.market_pull_evidence WHERE pull_id=%s',
                      (pull_id,)).fetchone()
     if not row:
@@ -359,7 +365,45 @@ def read_snapshot(db, pull_id, family=None):
     if (len(body) != row['raw_bytes'] or not decoder.eof or decoder.unused_data
             or sha256(body).hexdigest() != row['sha256']):
         raise ValueError('market_snapshot_evidence_integrity')
-    snapshot = json.loads(body)
+    return body
+
+
+def snapshot_offers(db, pull_id):
+    """Yield offers from verified canonical JSON without building the full snapshot."""
+    document = _snapshot_body(db, pull_id).decode()
+    decoder = json.JSONDecoder()
+    if not document.startswith('{'):
+        raise ValueError('market_snapshot_evidence_structure')
+    cursor = 1
+    # Evidence is always written by encoded(), without separator whitespace.
+    while document[cursor] != '}':
+        key, end = decoder.raw_decode(document, cursor)
+        if document[end] != ':':
+            raise ValueError('market_snapshot_evidence_structure')
+        cursor = end + 1
+        if key == 'offers':
+            if document[cursor] != '[':
+                raise ValueError('market_snapshot_evidence_structure')
+            cursor += 1
+            while document[cursor] != ']':
+                value, end = decoder.raw_decode(document, cursor)
+                yield value
+                if document[end] == ']':
+                    return
+                if document[end] != ',':
+                    raise ValueError('market_snapshot_evidence_structure')
+                cursor = end + 1
+            return
+        _, cursor = decoder.raw_decode(document, cursor)
+        if document[cursor] != ',':
+            break
+        cursor += 1
+    raise ValueError('market_snapshot_evidence_structure')
+
+
+def read_snapshot(db, pull_id, family=None):
+    """Read immutable canonical evidence, verifying its bounded byte identity."""
+    snapshot = json.loads(_snapshot_body(db, pull_id))
     if family is not None:
         snapshot = dict(snapshot,
             offers=[offer for offer in snapshot['offers'] if offer['record']['market_identity']['family'] == family],

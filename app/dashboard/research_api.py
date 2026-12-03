@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import json
 import re
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from secrets import token_bytes
@@ -28,6 +29,10 @@ CATALOG_ADMISSION_WAIT_SECONDS = 4
 
 
 class CatalogReads(RawReads):
+    def __init__(self, connector=connect):
+        super().__init__(connector)
+        self.reference_prices = OrderedDict()
+
     def _frame(self, query):
         self.cleanup()
         if query.get('release'):
@@ -121,7 +126,8 @@ class CatalogReads(RawReads):
             token, frame = self._frame(query)
             with self.snapshot_read(token):
                 offset, limit = int(query.get('offset', 0)), int(query.get('limit', 50))
-                projection = market_board.markets(frame['db'], frame['filters'], offset=offset, limit=limit)
+                projection = market_board.markets(frame['db'], frame['filters'], offset=offset, limit=limit,
+                    reference_prices=self.reference_prices)
                 return dict(schema='predict-market-board-1', token=token,
                     captured_at=frame['at'], read_at=datetime.now(timezone.utc).isoformat(),
                     **projection, offset=offset,

@@ -421,6 +421,7 @@ def test_market_bookmark_refuses_a_replaced_exact_offer():
                 selected,
                 revision=available_revision,
                 reference=dict(book="fanduel", probability="200/403"),
+                reference_price_american="+150",
             )
             route.fulfill(
                 json=dict(
@@ -467,7 +468,9 @@ def test_market_bookmark_refuses_a_replaced_exact_offer():
             "2.71% (+3590)"
         )
         expect(row.locator('[data-label="Fair odds"]')).to_contain_text("+102")
-        expect(row.get_by_role("link", name="See price")).to_be_visible()
+        expect(row.locator('[data-label="Sportsbook odds"]')).to_contain_text("+150")
+        expect(row.locator('[data-label="Sportsbook odds"]')).to_contain_text("FanDuel")
+        expect(row.get_by_role("link", name="See price")).to_have_count(0)
         page.get_by_role("link", name="+2.00%", exact=True).click()
         inspector = page.get_by_role("dialog")
         expect(inspector).to_contain_text("Stored screening EV +2.00%")

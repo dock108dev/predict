@@ -141,6 +141,7 @@ class MarketBoardSQL(LatestBoardFixture):
         if legacy_projection:
             for value in projection['offers']:
                 value.pop('dashboard_outcome_key')
+                value['display_offer'].pop('reference_price_american', None)
         for family in acquisition.FAMILIES:
             selected = dict(projection,offers=[value for value in projection['offers']
                 if value['record']['market_identity']['family']==family])
@@ -169,7 +170,8 @@ class MarketBoardSQL(LatestBoardFixture):
             moneyline, = page['rows']
             self.assertEqual(moneyline['family'],'moneyline')
             self.assertEqual(moneyline['headline']['calculation']['net_ev_percent'],'30')
-            second, = market_board.markets(db,{},offset=1,limit=1)['rows']
+            with patch.object(acquisition, 'snapshot_offers', side_effect=AssertionError('compact price available')):
+                second, = market_board.markets(db,{},offset=1,limit=1)['rows']
             self.assertEqual(second['family'],'spread')
             self.assertEqual(second['headline']['venue'],'novig')
             self.assertEqual(second['headline']['line'],'-3.5')
@@ -184,6 +186,49 @@ class MarketBoardSQL(LatestBoardFixture):
             self.assertEqual(widened['headline']['line'],'-4')
             self.assertEqual(market_board.markets(db,dict(calculation_status='positive'))['total'],2)
             self.assertEqual(market_board.markets(db,dict(calculation_status='unavailable'))['total'],1)
+
+    async def test_legacy_market_rows_recover_and_cache_the_exact_selected_side_price(self):
+        def reference_prices(item):
+            family = item['record']['market_identity']['family']
+            price = '+2200' if family == 'moneyline' else '-115'
+            item['calculation_payload']['reference'].update(
+                book='fanduel', selected_outcome='home', fair_odds='+100', prices=[
+                    dict(venue='draftkings', side='home', price_american='+2100'),
+                    dict(venue='fanduel', side='away', price_american='-10000'),
+                    dict(venue='fanduel', side='home', price_american=price),
+                ])
+
+        with self.connect() as db:
+            pull = self.start(db)
+            self.publish(db, pull, captured_offer(ev='0', family='moneyline'),
+                captured_offer(ev='-1/20'), transform=reference_prices, legacy_projection=True)
+
+        reads = CatalogReads(self.connect)
+        try:
+            with patch.object(acquisition, 'snapshot_offers', wraps=acquisition.snapshot_offers) as archive:
+                page = reads.markets({})
+                repeated = reads.markets(dict(token=page['token']))
+                self.assertEqual(repeated['rows'], page['rows'])
+                self.assertEqual([call.args[1] for call in archive.call_args_list], [pull])
+            headlines = {row['family']: row['headline'] for row in page['rows']}
+            moneyline, spread = headlines['moneyline'], headlines['spread']
+            self.assertIsNone(headlines['total'])
+            self.assertEqual((moneyline['reference_price_american'], moneyline['calculation']['status']),
+                             ('+2200', 'zero'))
+            self.assertEqual((spread['reference_price_american'], spread['calculation']['status']),
+                             ('-115', 'negative'))
+            for headline in (moneyline, spread):
+                self.assertEqual(headline['reference']['fair_odds'], '+100')
+        finally:
+            reads.close()
+
+        with self.connect() as db, patch.object(acquisition, 'snapshot_offers',
+                side_effect=ValueError('market_snapshot_evidence_integrity')):
+            page = market_board.markets(db, {})
+        headlines = {row['family']: row['headline'] for row in page['rows']}
+        for family in ('moneyline', 'spread'):
+            self.assertNotIn('reference_price_american', headlines[family])
+            self.assertEqual(headlines[family]['reference']['fair_odds'], '+100')
 
     async def test_filtered_total_survives_empty_page(self):
         with self.connect() as db:

@@ -44,7 +44,6 @@ export function marketRow(row,query,onNavigate){
  if(offer){exact.set('offer',offer.id);exact.set('revision',offer.revision);}
  const sportsbook=cell(tr,'Sportsbook odds');
  if(comparison.sportsbook!=null)sportsbook.append(node('strong',odds(comparison.sportsbook)));
- else if(comparison.book)sportsbook.append(action('See price',exact,onNavigate));
  else sportsbook.append(node('span','Unavailable'));
  if(comparison.book)sportsbook.append(node('small',venue(comparison.book)));
  cell(tr,'Fair odds',comparison.fair||'Unavailable',comparison.fair&&'No vig');
