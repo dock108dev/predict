@@ -8,6 +8,7 @@ from time import monotonic
 
 from app.collection.native_trading_identity import expected
 from app.comparison.cashflows import exact_wire as wire
+from app.comparison.experiment_depth_execution import posted_profit_unknown
 from app.comparison.native_evidence import native_book
 from app.comparison.native_observation import IDENTITY
 from app.comparison.pregame_valuation import decimal_display
@@ -1043,8 +1044,15 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
     join = " FROM public.native_trading_snapshot s LEFT JOIN public.native_trading_offer o ON o.id=s.offer_id "
     lookup = " WHERE s.id=%s AND s.offer_id=%s"
     keys = snapshot, query.get("offer_id")
-    preview_requested = "amount" in query
+    target_profit = query.get("target_profit_usd")
+    preview_requested = "amount" in query or target_profit is not None
     output = {}
+
+    def unavailable(reason):
+        liquidity = (unknown(reason, stake=stake) if target_profit is None
+                     else posted_profit_unknown(target_profit, reason))
+        return dict(output, liquidity=liquidity)
+
     if follow_identity is None:
         if frozen or preview_requested:
             row = db.execute(
@@ -1082,7 +1090,7 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
             change = (
                 "native_identity_changed" if row else "native_observation_superseded"
             )
-            return dict(output, liquidity=unknown(change, stake=stake))
+            return unavailable(change)
     value = row["payload"]
     book = value["book"]
     game_link = value["game_link"]
@@ -1092,9 +1100,9 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
         if start
     )
     if row["game_closed"] or kickoff <= at:
-        return dict(output, liquidity=unknown("native_game_started", stake=stake))
+        return unavailable("native_game_started")
     if row["schedule_changed"]:
-        return dict(output, liquidity=unknown("native_schedule_changed", stake=stake))
+        return unavailable("native_schedule_changed")
     invalid = _current_reference(row)
     ref = None if invalid else value["reference"]
     reason = invalid or value.get("reference_reason")
@@ -1113,12 +1121,12 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
                 eligible_until=book_until.isoformat(), reference=ref,
                 last_calculation=(value.get("dashboard_last_known") or {}).get("last_calculation"),
             )
-        return dict(output, liquidity=unknown(book_reason, stake=stake))
+        return unavailable(book_reason)
 
     mode = read_fee_mode(db)
     if preview_requested:
         if row["published_at"] > at or not (book.get("levels") or book.get("complete")):
-            return dict(output, liquidity=unknown("book_unobserved", stake=stake))
+            return unavailable("book_unobserved")
         until = kickoff if ref else None
         book_evidence = value.get("book_evidence") or native_book(book, at=at, known_at=row["published_at"])
         projected = dict(book_evidence, current_until=book_until.isoformat(), reason=None)
@@ -1131,22 +1139,23 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
             reason,
             at=at,
             stake=stake,
+            target_profit=target_profit,
             fee_mode=mode,
             at_posted_price=query.get('price_scope') != 'displayed_depth',
             book_evidence=projected,
         )["row"]
         preview = updated["liquidity"]
         # A valid price grid is independent of an available reference or fee model.
-        if preview.get("limit_price") is None:
-            return dict(output, liquidity=unknown(preview.get("reason") or "book_unobserved", stake=stake))
+        if preview.get("limit_price") is None and target_profit is None:
+            return unavailable(preview.get("reason") or "book_unobserved")
         valid_until = book_until.isoformat()
         limit_reason = "kickoff" if book_until == kickoff else "market_lifecycle"
         preview.update(published_at=row["published_at"].isoformat(),
                        valid_until=valid_until, book_valid_until=valid_until)
-        if preview.get("reason") == "fee_rounding_ambiguous":
+        if preview.get("reason") == "fee_rounding_ambiguous" and target_profit is None:
             preview = {key: value for key, value in preview.items() if not key.startswith("modeled_")}
             preview.update(size_status="unknown", full_size_supported=False, supported_eligible=False)
-        if preview.get("modeled_stake_usd") is not None:
+        if target_profit is None and preview.get("modeled_stake_usd") is not None:
             commitment = F(preview["modeled_stake_usd"])
             preview["unfilled_stake_usd"] = wire(F(stake) - commitment)
             preview["modeled_win_receipt_usd"] = wire(commitment + F(preview["modeled_win_profit_usd"]))

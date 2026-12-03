@@ -857,6 +857,8 @@ def test_modeled_dashboard_ev_and_payout_use_each_calculations_fee_assumption():
         ).to_be_visible()
         page.get_by_role("button", name="View evidence", exact=False).click()
         dialog = page.get_by_role("dialog")
+        dialog.locator("#dashboard-inspector-details > summary").click()
+        dialog.get_by_text("Advanced sizing", exact=True).click()
         dialog.get_by_text("Fill details", exact=True).click()
         result = dialog.locator(".amount-result")
         expect(

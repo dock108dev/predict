@@ -38,6 +38,7 @@ const inspectorMeta = byId('dashboard-inspector-meta');
 const inspectorOdds = byId('dashboard-odds-comparison');
 const inspectorBack = byId('dashboard-back');
 const content = byId('dashboard-inspector-content');
+const inspectorDetails = byId('dashboard-inspector-details');
 const inspectorEvidence = byId('dashboard-inspector-evidence');
 const recent = byId('dashboard-recent-evidence');
 const recentList = byId('dashboard-recent-quotes');
@@ -896,6 +897,54 @@ function amountSummary(modeled) {
   return [summary, status];
 }
 
+function targetProfitSummary(modeled) {
+  const depth = modeled.liquidity || {};
+  const supported = !modeled.target_pending && !modeled.liquidity_book_inactive && depth.target_status === 'supported';
+  const stake = supported ? number(depth.modeled_stake_usd) : null;
+  const fee = depthFeeAssumption(depth);
+  const expected = supported && fee !== 'Fees unverified' ? number(depth.modeled_net_ev) : null;
+  const summary = node('div', undefined, 'dashboard-amount-summary');
+  const evLabel = depth.fee_is_upper_bound ? 'Estimated net EV' : fee === 'Fees excluded' ? 'EV before fees' : 'Net EV';
+  for (const [label, value] of [[evLabel, expected === null ? '—' : percent(expected * 100)],
+    ['Required stake', stake === null ? '—' : cash.format(stake)]]) {
+    const metric = node('div'), text = node('strong', value);
+    if (label === evLabel && expected !== null) text.dataset.sign = expected < 0 ? 'negative' : expected > 0 ? 'positive' : 'zero';
+    metric.append(node('small', label), text);
+    summary.append(metric);
+  }
+  const depthAtAsk = modeled.liquidity_book_inactive ? null : depth.at_price_liquidity;
+  const available = number(depthAtAsk?.total_purchase_usd);
+  const remaining = supported ? number(depthAtAsk?.remaining_purchase_usd) : null;
+  const bound = depthAtAsk?.status === 'lower_bound' ? 'At least ' : '';
+  const liquidity = node('div', undefined, 'dashboard-target-liquidity');
+  liquidity.append(node('small', 'At this price'));
+  if (remaining !== null) liquidity.append(node('strong', `${bound}${cash.format(remaining)} left`));
+  if (available !== null) liquidity.append(node(remaining === null ? 'strong' : 'small', `${bound}${cash.format(available)} total displayed`));
+
+  const maximum = number(depthAtAsk?.total_net_win_profit_usd);
+  const status = node('p', undefined, 'dashboard-amount-result-status');
+  if (!modeled.target_pending) {
+    if (depth.target_status === 'shortage') {
+      if (maximum !== null && depthAtAsk?.profit_status === 'observed') {
+        status.textContent = maximum === 0 ? 'No liquidity at this price.' : `Up to ${cash.format(maximum)} to win at this price.`;
+      } else if (maximum > 0 && depthAtAsk?.profit_status === 'lower_bound') {
+        status.textContent = `At least ${cash.format(maximum)} to win confirmed.`;
+      } else {
+        status.textContent = 'Not enough liquidity at this price.';
+      }
+    } else if (modeled.amount_read_failed) {
+      status.textContent = 'Liquidity check failed.';
+    } else if (!supported) {
+      status.textContent = depth.reason === 'native_book_gap' ? 'Size needs recheck.' :
+        depth.reason === 'native_game_started' ? 'Game started.' :
+        depth.reason === 'confirmed_empty' ? 'No liquidity at this price.' : 'Target size unavailable.';
+    } else if (expected === null) {
+      status.textContent = 'EV unavailable.';
+    }
+  }
+  return [summary, available !== null || remaining !== null ? liquidity : null, status.textContent ? status : null].filter(Boolean);
+}
+
 function nativeDecision(section, native, row, modeled, archived, follow) {
   const depth = modeled.liquidity || {};
   const book = modeled.liquidity_evidence_is_saved ? null : modeled.liquidity_evidence;
@@ -988,6 +1037,34 @@ function quoteHistoryLink(text, href) {
   return anchor;
 }
 
+function advancedSizing(row, book, {signal, follow, initialAnchor, savedLiquidity, onModel}) {
+  const details = node('details', undefined, 'dashboard-advanced-sizing');
+  const tools = node('div');
+  details.append(node('summary', 'Advanced sizing'), tools);
+  let controller;
+  const sync = () => {
+    if (signal.aborted) return;
+    if (!details.open || !inspectorDetails.open) {
+      controller?.abort();
+      controller = undefined;
+      tools.replaceChildren();
+      return;
+    }
+    if (controller) return;
+    controller = new AbortController();
+    tools.replaceChildren(amountResearch('dashboard', {...row, ...book}, (output, modeled) => {
+      onModel?.(modeled);
+      const liquidity = follow ? dashboardAmountDetails(modeled, dashboardClock.now()) : liquidityDetails(modeled);
+      const fills = node('details');
+      if (liquidity) fills.append(node('summary', 'Fill details'), liquidity);
+      output.replaceChildren(...amountSummary(modeled), ...[liquidity && fills].filter(Boolean));
+    }, {signal: AbortSignal.any([signal, controller.signal]), savedLiquidity, clock: dashboardClock, follow, initialAnchor, priceScopes: true}));
+  };
+  details.addEventListener('toggle', sync, {signal});
+  inspectorDetails.addEventListener('toggle', sync, {signal});
+  return details;
+}
+
 function renderEvidence(row, evidence, query, signal, archived, follow, exactExport, initialAnchor) {
   if (evidence.native_offer) {
     const native = evidence.native_offer;
@@ -998,16 +1075,12 @@ function renderEvidence(row, evidence, query, signal, archived, follow, exactExp
     const originalHistory = quoteHistoryLink('Open this exact offer in Market history', nativeHistoryUrl(row));
     const currentHistory = quoteHistoryLink('Open current quote in Market history', nativeHistoryUrl(row));
     currentHistory.hidden = true;
-    if (archived) nativeDecision(summary, native, row, book, true);
-    const size = archived ? savedLiquidity({...row, ...book}) :
-      amountResearch('dashboard', {...row, ...book}, (output, modeled) => {
+    if (archived || !follow) nativeDecision(summary, native, row, book, archived, follow);
+    const size = archived ? savedLiquidity({...row, ...book}) : follow ? amountResearch('dashboard', {...row, ...book}, (output, modeled) => {
         const scroll = inspector.scrollTop;
         nativeDecision(summary, native, row, modeled, false, follow);
-        const details = follow ? dashboardAmountDetails(modeled, dashboardClock.now()) : liquidityDetails(modeled);
         const preview = modeled.preview_offer;
-        const fills = node('details');
-        if (details) fills.append(node('summary', 'Fill details'), details);
-        output.replaceChildren(...amountSummary(modeled), ...[details && fills].filter(Boolean));
+        output.replaceChildren(...targetProfitSummary(modeled));
         if (follow && preview?.revision && preview.revision !== row.revision) {
           currentHistory.href = nativeHistoryUrl(row, preview);
           currentHistory.hidden = false;
@@ -1017,7 +1090,11 @@ function renderEvidence(row, evidence, query, signal, archived, follow, exactExp
           currentHistory.textContent = 'Open last checked revision in Market history';
         }
         if (follow) inspector.scrollTop = scroll;
-      }, {signal, savedLiquidity: native.row?.liquidity, clock: dashboardClock, follow, initialAnchor, priceScopes: true});
+      }, {signal, clock: dashboardClock, follow, initialAnchor, targetProfit: true}) : null;
+    const advanced = archived ? null : advancedSizing(row, book, {
+      signal, follow, initialAnchor, savedLiquidity: native.row?.liquidity,
+      onModel: follow ? null : modeled => nativeDecision(summary, native, row, modeled, false),
+    });
     const sources = facts([
       ['Venue event', native.book.event_id],
       ['Native market', native.book.market_id], ['Native outcome', native.book.outcome_id],
@@ -1050,7 +1127,7 @@ function renderEvidence(row, evidence, query, signal, archived, follow, exactExp
     const evidenceGroup = node('details', undefined, 'dashboard-amount-evidence');
     evidenceGroup.append(...[node('summary', 'Price and evidence'), summary, original, sources, exact].filter(Boolean));
     content.replaceChildren(...[original ? null : saved, archived ? lastAmountEvaluation(row) : null, size].filter(Boolean));
-    inspectorEvidence.replaceChildren(evidenceGroup, actions, opposingLegs(row, {signal, clock: dashboardClock}));
+    inspectorEvidence.replaceChildren(...[evidenceGroup, advanced, actions, opposingLegs(row, {signal, clock: dashboardClock})].filter(Boolean));
     return;
   }
   const offer = evidence.selected_offer;
@@ -1122,6 +1199,7 @@ function renderEvidence(row, evidence, query, signal, archived, follow, exactExp
 function drawSelectedEvidence(selected) {
   const opened = new Set([...inspector.querySelectorAll('details[open] > summary')].map(summary => summary.textContent));
   const focused = inspector.contains(document.activeElement);
+  const targetFocused = document.activeElement?.id === 'dashboard-win-target';
   selected.presentation?.abort();
   selected.presentation = new AbortController();
   renderEvidence(selected.row, selected.evidence, selected.query, selected.presentation.signal, selected.archived,
@@ -1132,7 +1210,9 @@ function drawSelectedEvidence(selected) {
       summary.parentElement.open = true;
     }
   }
-  if (focused && !inspector.contains(document.activeElement)) inspector.querySelector('button[autofocus]').focus({preventScroll: true});
+  if (focused && !inspector.contains(document.activeElement)) {
+    ((targetFocused && byId('dashboard-win-target')) || inspectorBack).focus({preventScroll: true});
+  }
 }
 
 async function inspect(row, lastStatus, origin) {
@@ -1149,7 +1229,10 @@ async function inspect(row, lastStatus, origin) {
     alternates: sameGroup ? prior.alternates : row.other_quotes ? [row, ...row.other_quotes] : [row],
     archived: !follow && Boolean(lastStatus)};
   selectedQuote = selected;
-  if (!sameGroup) inspectorVenues.open = false;
+  if (!sameGroup) {
+    inspectorDetails.open = false;
+    inspectorVenues.open = false;
+  }
   compareSelectedVenues();
   for (const item of rows.children) item.toggleAttribute('data-selected', item.dataset.bet === betKey(row));
   inspectorFollow.hidden = !row.native_source || Boolean(row.savedSnapshot);

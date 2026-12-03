@@ -5,7 +5,9 @@ import pytest
 
 from app.comparison import execution_contract
 from app.collection.native_trading_identity import native_event, record
-from app.comparison.experiment_depth_execution import FIXED_PROFIT_VERSION, evaluate, evaluate_at_stake, evaluate_official
+from app.comparison.experiment_depth_execution import (
+    FIXED_PROFIT_VERSION, evaluate, evaluate_at_posted_profit, evaluate_at_stake, evaluate_official,
+)
 from tests.test_experiment_depth_execution import receipt
 from tests.test_paper_experiments import frozen_priced
 
@@ -27,6 +29,44 @@ def admitted(*levels, league='NCAAB', family='spread', side='home', line='-10.5'
 
 def preview(book, *, stake='8', probability='.3', minimum='.04', **kwargs):
     return evaluate_at_stake(book, at=AT, stake=stake, probability=probability, minimum=minimum, **kwargs)
+
+
+def test_posted_profit_reaches_target_on_legal_grid_and_ignores_worse_asks():
+    book = admitted(('.25', 10000), ('.30', 50000))
+    inputs = dict(at=AT, probability='.275', expected=None, fees_enabled=False)
+    result = evaluate_at_posted_profit(book, target='25', **inputs)
+    assert result['target_status'] == 'supported'
+    assert F(result['modeled_native_quantity']) == 3334
+    assert F(result['modeled_stake_usd']) == F('8.335')
+    assert F(result['modeled_win_profit_usd']) == F('25.005')
+    assert F(result['modeled_net_ev']) == F('.1')
+    assert result['at_price_liquidity'] == dict(status='observed', profit_status='observed',
+        total_purchase_usd='25', remaining_purchase_usd='16.665',
+        total_net_win_profit_usd='75', remaining_net_win_profit_usd='49.995')
+
+    shortage = evaluate_at_posted_profit(book, target='100', **inputs)
+    assert shortage['target_status'] == 'shortage' and shortage['modeled_net_ev'] is None
+    assert shortage['at_price_liquidity']['total_net_win_profit_usd'] == '75'
+    assert shortage['at_price_liquidity']['remaining_purchase_usd'] is None
+
+    truncated = evaluate_at_posted_profit(admitted(('.25', 10000), complete=False), target='100', **inputs)
+    assert truncated['target_status'] == 'unknown' and truncated['reason'] == 'truncated'
+    assert truncated['at_price_liquidity']['status'] == truncated['at_price_liquidity']['profit_status'] == 'lower_bound'
+    assert truncated['at_price_liquidity']['total_purchase_usd'] == '25'
+
+
+def test_posted_profit_withholds_ev_when_maker_fee_allocation_is_unknown():
+    book = admitted(('.25', 15000), coefficient='.03')
+    inputs = dict(at=AT, target='25', probability='.275', expected=None)
+    charged = evaluate_at_posted_profit(book, fees_enabled=True, **inputs)
+    waived = evaluate_at_posted_profit(book, fees_enabled=False, **inputs)
+    assert charged['target_status'] == waived['target_status'] == 'supported'
+    assert F(charged['modeled_stake_usd']) > F(waived['modeled_stake_usd'])
+    assert F(charged['modeled_win_profit_usd']) >= F(25)
+    assert charged['fee_is_upper_bound'] and charged['modeled_net_ev'] is None
+    assert charged['at_price_liquidity']['profit_status'] == 'lower_bound'
+    assert waived['modeled_net_ev'] == '0.1'
+    assert charged['at_price_liquidity']['total_purchase_usd'] == waived['at_price_liquidity']['total_purchase_usd']
 
 
 def test_partial_has_own_ev_payout_and_cash_commitment():
@@ -203,5 +243,10 @@ def test_official_shadow_sizes_25_net_of_venue_fees(venue, ask, capacity, expect
     assert result['modeled_native_quantity'] == expected_quantity
     assert result['modeled_win_profit_usd'] == expected_profit
     assert F(result['modeled_fee_usd']) > 0
+    posted = evaluate_at_posted_profit(book, at=AT, target='25', probability='.65', expected=execution_contract.expected(exact),
+                                     fees_enabled=True)
+    assert posted['target_status'] == 'supported'
+    assert F(posted['modeled_native_quantity']) == F(expected_quantity)
+    assert F(posted['modeled_win_profit_usd']) == F(expected_profit)
     lower = evaluate_official(decision, at=AT, reference={'probability': ask}, target='25', minimum='1/25')
     assert lower['status'] == 'below_ev_floor' and not lower['eligible']

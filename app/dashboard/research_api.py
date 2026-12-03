@@ -500,13 +500,16 @@ def mount(app, *, campaigns_only=False):
         from .local_security import read_json
 
         body = await read_json(request)
-        required = offer_keys | {'amount'}
         if (request.query or not isinstance(body, dict)
-                or not required <= body.keys() <= required | {'follow_anchor', 'follow', 'price_scope'}
+                or not offer_keys <= body.keys() <= offer_keys | {
+                    'amount', 'target_profit_usd', 'follow_anchor', 'follow', 'price_scope',
+                }
+                or len({'amount', 'target_profit_usd'} & body.keys()) != 1
                 or not all(isinstance(body[key], str) and body[key].strip() for key in offer_keys)):
-            raise PublicRequestError('Provide an exact Dashboard offer and cash budget.')
+            raise PublicRequestError('Provide an exact Dashboard offer and a cash budget or win target.')
         query = {key: body[key] for key in offer_keys}
         validate(query, market=True)
+        fixed_profit = 'target_profit_usd' in body
         priority_follow = 'follow' in body
         if priority_follow and (body['follow'] is not True or not query['pull_id'].startswith('native:')):
             raise PublicRequestError('Follow requires an exact native Dashboard offer.')
@@ -514,6 +517,9 @@ def mount(app, *, campaigns_only=False):
         if displayed_depth and (body['price_scope'] != 'displayed_depth' or priority_follow
                                 or not query['pull_id'].startswith('native:')):
             raise PublicRequestError('Displayed price levels require an exact native Dashboard amount check.')
+        if fixed_profit and (body['target_profit_usd'] not in ('25', '50', '100') or displayed_depth
+                             or priority_follow or not query['pull_id'].startswith('native:')):
+            raise PublicRequestError('Choose a $25, $50, or $100 win target at the posted ask of an exact native offer.')
         follow_identity = None
         if 'follow_anchor' in body:
             anchor = body['follow_anchor']
@@ -524,11 +530,14 @@ def mount(app, *, campaigns_only=False):
             if follow_identity is None:
                 return web.json_response(dict(error='Dashboard quote follow expired. Reopen the exact quote to follow it again.',
                                               reason='dashboard_follow_anchor_expired'), status=422, headers=HEADERS)
-        try:
-            amount = parse_amount(body['amount'])
-        except (ValueError, TypeError, ArithmeticError) as error:
-            raise PublicRequestError(str(error)) from None
-        selection = dict(query, liquidity='1', amount=str(amount))
+        selection = dict(query, liquidity='1')
+        if fixed_profit:
+            selection['target_profit_usd'] = body['target_profit_usd']
+        else:
+            try:
+                selection['amount'] = str(parse_amount(body['amount']))
+            except (ValueError, TypeError, ArithmeticError) as error:
+                raise PublicRequestError(str(error)) from None
         if displayed_depth:
             selection['price_scope'] = 'displayed_depth'
         queued = monotonic()

@@ -15,6 +15,7 @@ VERSION = "public-depth-fixed-profit-1"
 FIXED_PROFIT_VERSION = "public-depth-fixed-profit-2"
 NATIVE_FIXED_PROFIT_VERSION = "official-native-depth-fixed-profit-1"
 STAKE_VERSION = "public-depth-requested-stake-1"
+POSTED_PROFIT_VERSION = "public-depth-posted-profit-1"
 NOVIG_PRICE_BANDS = (("0.001", "0.050", "0.001"), ("0.055", "0.945", "0.005"),
                      ("0.950", "0.999", "0.001"))
 _BOOK_ERRORS = (ArithmeticError, KeyError, TypeError, ValueError)
@@ -544,6 +545,190 @@ def _nearest_segment(quote_at, *, lower, upper, target, baseline, slope, error):
     behind = min(upper, floor((target - baseline + distance + error) / slope))
     return min((choice for ticks in range(ahead, behind + 1) if (choice := candidate(ticks)) is not None),
                default=seeded)[1]
+
+
+def posted_profit_unknown(target, reason):
+    return dict(version=POSTED_PROFIT_VERSION, sizing_mode='fixed_profit', target_profit_usd=wire(F(target)),
+                target_status='unknown', status='unknown', size_status='unknown', reason=reason,
+                full_size_supported=False, eligible=False, supported_eligible=False, modeled_net_ev=None,
+                at_price_liquidity=dict(status='unknown', profit_status='unknown', total_purchase_usd=None,
+                    remaining_purchase_usd=None, total_net_win_profit_usd=None, remaining_net_win_profit_usd=None))
+
+
+def _posted_profit_candidates(quote_at, first, last, target, unrounded_win_per_tick):
+    if unrounded_win_per_tick is None or last - first <= 32:
+        return range(first, last + 1)
+
+    def profit_and_commitment(ticks):
+        commitment, profit = quote_at(ticks)
+        return profit, commitment
+
+    return fixed_profit._plateau_neighbors(profit_and_commitment, target, first, last,
+                                           unrounded_win_per_tick)
+
+
+def _posted_profit_orders(path, price, target=None):
+    """Return the smallest legal win meeting the target and the maximum displayed win."""
+    last, first = path.total_ticks, path.minimum_ticks
+    if last < first:
+        return None, F(0)
+
+    def quote_at(ticks):
+        fill, gross = path.order(ticks)
+        fee = F(fill[5].get('settlement_fee_usd', {}).get('win', '0'))
+        return fill[0], gross - fill[0] - fee
+
+    if path.novig:
+        def profit_at(ticks):
+            return quote_at(ticks)[1]
+
+        maximum = max(F(0), profit_at(last))
+        if target is None or maximum < target:
+            return None, maximum
+        grid = range(first, last + 1)
+        return grid[bisect_left(grid, target, key=profit_at)], maximum
+
+    gross_step = path.step * (1 / price - 1 if path.stake_units else 1 - price)
+    if path.stake_units:
+        rate = F(path.receipt['fee']['rate']) if path.fees_enabled else F(0)
+        fee_step = rate * gross_step
+        error = F('0.005') * (2 + rate if path.fees_enabled else 1)
+    elif path.fees_enabled:
+        fee_step, error = _native_fee_curve(path.venue, path.receipt, price, path.step)
+    else:
+        fee_step, error = F(0), F(0)
+    slope = gross_step - fee_step
+    if slope <= 0:
+        return None, F(0)
+    tail = quote_at(last)[1]
+    if abs(tail - slope * last) > error:
+        raise ValueError('depth_fee_rounding_unverified')
+    # The upper fee envelope excludes earlier sizes that cannot match the
+    # observed end profit. A rounded fee jump can make a nearby size better.
+    first_possible_max = max(first, ceil((tail - error) / slope))
+    monotone_charge = None if path.stake_units else gross_step
+    candidates = _posted_profit_candidates(quote_at, first_possible_max, last,
+                                           gross_step * last + error + 1, monotone_charge)
+    maximum, max_ticks = tail, last
+    for ticks in candidates:
+        profit = quote_at(ticks)[1]
+        if abs(profit - slope * ticks) > error:
+            raise ValueError('depth_fee_rounding_unverified')
+        maximum, max_ticks = max((maximum, max_ticks), (profit, ticks))
+    maximum = max(F(0), maximum)
+    if target is None or maximum < target:
+        return None, maximum
+    seed = min(max_ticks, max(first, ceil((target + error) / slope)))
+    commitment, seed_profit = quote_at(seed)
+    if seed_profit < target:
+        raise ValueError('depth_fee_rounding_unverified')
+    first_possible = max(first, ceil((target - error) / slope))
+    last_possible = min(last, floor((seed_profit + error) / slope))
+    candidates = _posted_profit_candidates(quote_at, first_possible, last_possible, target, monotone_charge)
+    best = seed_profit, commitment, seed
+    for ticks in candidates:
+        commitment, profit = quote_at(ticks)
+        if abs(profit - slope * ticks) > error:
+            raise ValueError('depth_fee_rounding_unverified')
+        if profit >= target:
+            best = min(best, (profit, commitment, ticks))
+    return best[2], maximum
+
+
+def _remaining_posted_level(level, consumed):
+    price, quantity, orders = level
+    remaining = quantity - consumed
+    if orders is None:
+        return price, remaining, None
+    residual = []
+    for order in orders:
+        take = min(order, consumed)
+        if order > take:
+            residual.append(order - take)
+        consumed -= take
+    return price, remaining, tuple(residual)
+
+
+def evaluate_at_posted_profit(receipt, *, at, target, probability, expected, fees_enabled):
+    """Size a net-win target from only the best ask of the exact admitted book."""
+    at, target = stamp(at), F(target)
+    if target <= 0:
+        raise ValueError('fixed_profit_target_invalid')
+    result = posted_profit_unknown(target, 'no_book_receipt')
+    if not receipt:
+        return result
+    _result_fields(result, receipt)
+    depth = result['at_price_liquidity']
+    try:
+        reason = receipt.get('reason')
+        if reason and not receipt.get('catalog_lower_bound'):
+            return dict(result, reason=reason)
+        contract = execution_contract.validate_receipt(receipt, at, expected)
+        if not receipt['levels']:
+            return dict(result, reason='confirmed_empty' if receipt['complete'] else 'truncated')
+        price = F(receipt['levels'][0]['price'])
+        limit, ladder, levels, _ = _book(receipt, price, bands=_bands(receipt))
+        if not levels or limit != price:
+            return dict(result, reason='depth_price_grid_unverified')
+        level, = levels
+        ask, quantity, _ = level
+        stake_units = receipt['venue'] == 'prophetx'
+        purchase_per_unit = F(1) if stake_units else ask * F(receipt['payout_usd'])
+        total_purchase = quantity * purchase_per_unit
+        complete = not reason and not receipt.get('catalog_only') and (receipt['complete'] or len(ladder) > 1)
+        depth.update(status='observed' if complete else 'lower_bound', total_purchase_usd=wire(total_purchase))
+        result.update(as_of=at.isoformat(), limit_price=wire(ask), price_limit_policy='posted_ask',
+                      best_level_purchase_usd=wire(total_purchase), available_purchase_usd=wire(total_purchase),
+                      best_level_quantity=wire(quantity), available_native_quantity=wire(quantity),
+                      quantity_unit='usd_stake' if stake_units else 'native_contracts',
+                      availability_is_lower_bound=not complete)
+        if reason:
+            return dict(result, reason=reason)
+        execution_contract.completed_game_equality(contract)
+        path = _StakePath(receipt, levels, fees_enabled=fees_enabled)
+        ticks, maximum = _posted_profit_orders(path, ask, target)
+        fee_bound = fees_enabled and path.bound
+        optimistic_maximum = maximum
+        maker_ambiguity = False
+        if fee_bound and path.novig:
+            alternate = _StakePath(receipt, levels, fees_enabled=fees_enabled, fragmented=False)
+            alternate_ticks, optimistic_maximum = _posted_profit_orders(alternate, ask, target)
+            maker_ambiguity = (ticks != alternate_ticks or bool(
+                ticks and path.order(ticks)[0][0] != alternate.order(ticks)[0][0]))
+            fee_bound = optimistic_maximum != maximum or maker_ambiguity
+        elif fee_bound:
+            optimistic_maximum = F(path.total_ticks) * path.step * (1 / ask - 1 if stake_units else 1 - ask)
+            if stake_units:
+                optimistic_maximum += F('0.005')
+        depth.update(profit_status='lower_bound' if fee_bound or not complete else 'observed',
+                     total_net_win_profit_usd=wire(maximum))
+        if maximum < target or ticks is None:
+            if not complete:
+                return dict(result, reason='truncated')
+            if optimistic_maximum >= target:
+                return dict(result, reason='fee_rounding_ambiguous')
+            return dict(result, target_status='shortage', status='partial_size', size_status='partial_size',
+                        reason='insufficient_displayed_size')
+        residual = _remaining_posted_level(level, ticks * path.step)
+        residual_path = _StakePath(receipt, [residual], fees_enabled=fees_enabled)
+        _, remaining_profit = _posted_profit_orders(residual_path, ask)
+        depth.update(remaining_purchase_usd=wire(residual[1] * purchase_per_unit),
+                     remaining_net_win_profit_usd=wire(remaining_profit))
+        fill, gross = path.order(ticks)
+        _size_value(result, ticks, gross, fill, path)
+        result.update(target_status='supported', status='full_size', size_status='full_size', reason=None,
+                      full_size_supported=True, fee_is_upper_bound=fee_bound,
+                      modeled_win_receipt_usd=wire(fill[0] + F(result['modeled_win_profit_usd'])))
+        if maker_ambiguity:
+            return dict(result, reason='fee_rounding_ambiguous')
+        try:
+            partition, rules = execution_contract.settled_partition(contract, probability)
+        except _BOOK_ERRORS as exc:
+            return dict(result, reason=str(exc) if isinstance(exc, ValueError) else 'depth_settlement_unverified')
+        _, ev, _ = _execution_values(partition, rules, fill, gross)
+        return dict(result, modeled_net_ev=wire(ev), eligible=ev >= 0, supported_eligible=ev >= 0)
+    except _BOOK_ERRORS as exc:
+        return dict(result, reason=str(exc) if isinstance(exc, ValueError) else 'depth_inputs_invalid')
 
 
 def _native_depth(result, receipt, quote_price, *, target, minimum, probability):

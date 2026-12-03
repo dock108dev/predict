@@ -231,8 +231,9 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
   padding-block: .38rem;
   background: var(--paper);
 }
-.dashboard-inspector h2, .dashboard-offer-empty h2 { margin: 0; overflow-wrap: anywhere; }
+.dashboard-inspector h2 { margin: 0; overflow-wrap: anywhere; }
 .dashboard-inspector-head button { border: 0; background: var(--paper); color: var(--decision-navy); padding: .25rem 0; }
+.dashboard-inspector-head button:focus-visible { outline-offset: -2px; }
 #dashboard-inspector-meta, #dashboard-inspector-status { margin-block: .2rem .65rem; }
 .dashboard-odds-comparison {
   display: grid;
@@ -246,6 +247,49 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
 .dashboard-odds-comparison dt { color: var(--muted); font-size: .75rem; }
 .dashboard-odds-comparison dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
 #dashboard-inspector .dashboard-odds-comparison .dashboard-american-equivalent { display: inline; }
+#dashboard-inspector-details {
+  border-top: 1px solid var(--line);
+  margin-block-start: .65rem;
+}
+#dashboard-inspector-details > summary {
+  color: var(--decision-navy);
+  cursor: pointer;
+  padding-block: .45rem;
+}
+#dashboard-inspector-details[open] { padding-block-end: .15rem; }
+#dashboard-inspector-content .dashboard-target { margin-block: .55rem; }
+.dashboard-inspector .amount-research form.dashboard-target-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .3rem .75rem;
+  margin-block-end: .55rem;
+}
+.dashboard-target-picker > label { flex-basis: auto; font-size: .9rem; font-weight: 650; }
+.dashboard-target-picker select {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  color: var(--ink);
+  font: inherit;
+  min-block-size: 2.15rem;
+  min-inline-size: 5.25rem;
+  padding: .35rem .55rem;
+}
+.dashboard-target-liquidity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .12rem .65rem;
+  margin-block-start: .55rem;
+  color: var(--muted);
+  font-size: .85rem;
+}
+.dashboard-target-liquidity strong { color: var(--ink); overflow-wrap: anywhere; }
+.dashboard-target-liquidity small { font-size: inherit; }
+.dashboard-target [aria-busy="true"] { opacity: .65; }
 #dashboard-inspector [data-price-scope] { min-width: 0; }
 #dashboard-inspector-follow { margin-block: .5rem; }
 #dashboard-inspector-venues { border-top: 1px solid var(--line); margin-block: .5rem; padding-block: .5rem; }
@@ -279,7 +323,7 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
 }
 .dashboard-inspector .amount-research form:has([data-price-scope]) > button { padding-inline: .45rem; }
 .dashboard-inspector .amount-research > .amount-presets { margin-block-start: .45rem; }
-.dashboard-inspector .amount-research form :is(input, select) { width: 100%; max-width: none; }
+.dashboard-inspector .amount-research form:has([data-price-scope]) :is(input, select) { width: 100%; max-width: none; }
 .dashboard-amount-result-status { color: var(--muted); font-size: .83rem; }
 .dashboard-amount-result-status[data-pass] { color: var(--decision-warning); }
 .dashboard-amount-evidence { font-size: .83rem; }

@@ -109,8 +109,7 @@
     </section>
     <section class="dashboard-offer-pane" aria-label="Offer research">
       <div class="dashboard-offer-empty">
-        <h2>Selected offer</h2>
-        <p>Choose a market to compare venues and check an amount.</p>
+        <p>Choose an offer to check EV and liquidity.</p>
       </div>
       <dialog id="dashboard-inspector" class="dashboard-inspector" aria-labelledby="dashboard-inspector-title">
         <div class="dashboard-inspector-head">
@@ -121,12 +120,15 @@
         <p id="dashboard-inspector-status" class="research-muted" role="status" hidden></p>
         <dl id="dashboard-odds-comparison" class="dashboard-odds-comparison" aria-label="Exact offer odds comparison"></dl>
         <div id="dashboard-inspector-content"></div>
-        <button id="dashboard-inspector-follow" type="button" hidden>Follow exact offer</button>
-        <details id="dashboard-inspector-venues" hidden>
-          <summary>Compare venues</summary>
-          <ul></ul>
+        <details id="dashboard-inspector-details">
+          <summary>Details</summary>
+          <button id="dashboard-inspector-follow" type="button" hidden>Follow exact offer</button>
+          <details id="dashboard-inspector-venues" hidden>
+            <summary>Compare venues</summary>
+            <ul></ul>
+          </details>
+          <div id="dashboard-inspector-evidence"></div>
         </details>
-        <div id="dashboard-inspector-evidence"></div>
       </dialog>
     </section>
     </div>

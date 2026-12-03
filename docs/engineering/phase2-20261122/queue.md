@@ -1,5 +1,179 @@
 # Phase 2 completion and deferred backlog
 
+## Active assignment: restore the official-liquidity experiment and finish live reliability
+
+The installed baseline is `c10207f471cb68ffcba0c04553ac72fec2c3258b`.
+[Guarded CI](https://github.com/dock108dev/predict/actions/runs/47022506086)
+deployed it on December 2 at 9:53 PM Eastern. The signed-in watch ended at
+10:35 PM with healthy roles and an empty exact publication queue. Both
+10:20 PM protected captures missed on the installed revision because the
+separate original-response archive was at its 16,384-entry cap. The audit
+release preserves ordinary admission through archive damage. Protected raw
+retention, official-depth freeze, and their end-to-end campaign evidence
+remain open.
+
+Restore bounded protected receipt capacity and sufficient operating headroom.
+Preserve original bytes and gap history, the campaign, and existing controls
+and accounting. Fix the official-depth stream-gap path so missing validity
+evidence becomes a coverage gap. Verify a naturally due T−10 original,
+timely commit by the recorded deadline, exact official depth, and the dated
+campaign result. The next known scheduled checkpoint when scoped was December
+3 at 5:50 PM Eastern. Recheck the scheduler before using that window.
+
+Use December 1 Eastern as the active reporting start. The active campaign
+already covers December 1–2. Only the December 1 10:50 AM Southern Indiana at
+West Georgia checkpoint passes the installed official retained-replay anchor.
+The two-date read-only NCAAB raw recovery preview recovered zero additional
+checkpoints. Preserve missing, refused, cancelled, partial, and valid zero
+states. All 20 existing graded trades depend on November 29–30 evidence.
+Keep that evidence in the campaign history. An older-data purge is contingent
+on a demonstrated storage need, a dependency-aware export and restore
+rehearsal, and an approved deletion scope before December 1 Eastern.
+
+In the same assignment, finish the default Dashboard refresh under a slate
+exceeding the 512-head focused read limit, exact material publication latency,
+and the native Data display of saved sportsbook and fair prices when EV is
+unavailable. Preserve scope reconciliation, exact pins, withdrawals, and dated
+evidence. Diagnose ordinary comparison worker exits using their actual exit
+and failure evidence. The Kings–Suns natural reprice took about 224 seconds
+to reach the Dashboard and Follow, with about 205 seconds waiting for
+publication selection. Use the live eligibility and timing rule below to
+assess the ten-second target. Retained production witnesses are in
+`.local/predict-evening-20261202/` and `.local/predict-monitor-20261202/product/`.
+
+### December 2 qualification and release
+
+Local `main`, upstream and the three healthy installed roles were all
+`c10207f471cb68ffcba0c04553ac72fec2c3258b` at the start. The nearest eligible
+natural capture was still December 3 at 5:50–5:51 PM Eastern, for Princeton at
+Vermont and Western Illinois at Indiana. At 10:57 PM Eastern the host had
+1,850,236,928 bytes free, PostgreSQL used 3,727,752,215 bytes against its
+4 GiB cap, and research had 157,954,593 unreserved bytes. The ordinary archive
+had 16,384 manifest entries and 98,332,749 compressed payload bytes. The
+next two games each carry a 5 MiB SQL research reservation. Those independent
+checks leave runway for the guarded release and the next normal wave.
+
+Disposable PostgreSQL verified two checkpoint members sharing one newly
+protected original and settling two objects once, with the ordinary manifest
+full. It also verified zero dispatch on a capacity refusal or claim revocation
+during the capacity check, and a separately diagnosed corrupt paid original.
+The protected manifest and payloads have their own 4,096-entry and 256 MiB
+limits. The collector checks a full allowed response plus disk runway before
+dispatch, and the exact-time recovery reader checks both manifests. Mixed
+official-depth evidence kept Kalshi eligible beside a Polymarket US stream
+gap with no prior validity.
+
+The installed read-only replay preview confirmed the December 1 denominator
+of 73 games, with two sportsbook captures, 65 misses, five refusals, and one
+cancellation. Southern Indiana at West Georgia had qualifying official depth
+and zero selected tickets. Champion Christian at Southern had sportsbook
+evidence only. December 2 had 79 misses and one refusal across 80 games.
+The original-body recovery preview found zero additional qualifying games.
+Historical November 29–30 tickets remain available through history and exact
+exports.
+
+The Kings–Suns receipt took 12.47 seconds to reach SQL and 204.87 seconds
+more to select for publication. In the matching 1,099-older/396-new durable
+work replay the target moved from selection turn 23 to turn one, in position
+25, alongside the oldest 24. The signed-in 390 px fixture reproduced the old
+unscoped 503 on 514 heads, then verified scoped page ordering, a reprice, a
+withdrawal and a restored arrival with simultaneous Follow reads. Fixture
+reprice frames took 294.8 ms on Dashboard and 261.1 ms on Follow. Withdrawal
+frames took 139.7 ms and 114.1 ms. The ten-second objective uses installed
+natural receipts and is measured separately from the fixture.
+
+The requested live qualification follows the next eligible normal T−10
+slot through settled accounting, verified original bytes, a by-deadline
+checkpoint commit, official depth, and the dated campaign result. Ordinary
+pricing must also publish around that slot. The existing latency objective
+uses independent material receipts and individual witnesses when traffic is
+sparse. The observation ends when the requested capture and surrounding
+ordinary pricing have their evidence.
+
+After the installed journeys and ordinary pricing checks passed, the
+overnight read-only polling ended. Resume observation shortly before the
+scheduled window, after rechecking the schedule and installed controls.
+
+Installed child wait statuses at 10:50 PM Eastern showed the collector's
+SIGUSR2 and SIGUSR1 deliveries killing ordinary comparison children during
+their exit. The ordinary child now ignores late pause/resume signals after
+closing the SQL turn. The supervisor retains the real exit status and
+bounded sanitized frames. A disposable PostgreSQL check observed the last
+good generation through an injected child exit and a subsequent complete
+generation committed by the same owner loop.
+
+The integrated candidate is `c2510b1510facf99601957a573a7af73bb44c189`
+on local and upstream `main`. The selected local checks passed 609
+portable, 170 PostgreSQL, and 44 browser tests, plus 47 subtests. Ruff,
+workflow lint, secret scanning, and 61 maintained documents passed.
+The first [guarded release](https://github.com/dock108dev/predict/actions/runs/47032338319)
+passed checks and published all three pinned images. Its bounded SSH
+handoff expired after web and collector became healthy and archive was
+created. The [guarded recovery](https://github.com/dock108dev/predict/actions/runs/47033094721)
+uses the same SHA and published images with the recovery protocol's longer
+handoff allowance. It completed at 11:13 PM Eastern and verified the pinned
+web, collector and archive images, each reporting that SHA. CodeQL also
+passed. The collector began the restored prospective interval at
+11:08:29 PM Eastern, its durable runtime start on the capture repair.
+The campaign's original prospective cutoff remains part of its saved
+history. PostgreSQL stayed on schema 134. At 11:14 PM, comparison
+generation 53184 was complete with 40 of 40 components and zero pending.
+Native odds committed at 11:13:58 PM. Dispatch was enabled with no Stop or
+source pauses, and the next eligible protected slot remained December 3
+at 5:50 PM Eastern.
+
+Installed sign-in verified the active December 1–2 coverage and the exact
+bytes of all 20 historical trade rows and both November run exports. The
+old trade bookmark reopened its exact inspector and downloaded full trade
+history. The December 1 replay published as `5ef408ef` with one valid zero
+from 73 tracked games. December 2's `b0d090ed` had no usable depth across
+80 tracked games. The installed Data assets render the archived HCU–Louisiana
+export as Caesars −170 and fair −145 with unavailable EV and sizing.
+That original live Data revision aged out of the native snapshot table.
+A separate retained NIU–Green Bay Data journey returned HTTP 200 with
+Novig +115, FanDuel −105, fair +104, and matching exact export bytes.
+
+The live Dashboard
+loaded 5,392 stored heads with successful scoped refresh and simultaneous
+Follow. Two competing Dashboard tabs exposed transient scoped 503 replies
+that still initiated repeated full reads. The predecessor watch reached
+5,554 stored heads with 230 scoped 503s and 35 full reads on the primary
+tab. Follow returned 309 successful reads through its own lane. The
+disposable 514-head regression then held the real focused lane. The
+repaired client kept its prior exact row and retried its scope through
+two busy replies with no full read. Follow showed the new revision before
+the Dashboard recovered to it.
+
+[Guarded web release](https://github.com/dock108dev/predict/actions/runs/47034384766)
+installed `bf448fccaa72f40ad76f1669e20dd906610ffcb5` at 11:22:42 PM
+Eastern. The workflow reused the `c2510b15` collector and archive. All
+three exact image digests and the installed Dashboard, Data and
+Experiment asset hashes matched at 11:23:35 PM. Ordinary generation
+53230 was ready with 40 of 40 components at 11:23:32 PM, and six distinct
+material receipt groups completed within the last three minutes. Those
+SQL groups are separate from foreground latency witnesses. The next
+natural protected target remained December 3 at 5:50 PM Eastern.
+Release and capture readiness evidence is in
+`.local/predict-reliability-20261202/`.
+
+At 11:24 PM Eastern, the signed-in 390 px Dashboard loaded 5,564 stored
+heads. It received 13 consecutive focused busy replies and recovered to
+a scoped 200 with zero full-board requests during the burst. Scoped
+responses overlapped successful Follow reads. The observation reached
+5,628 heads, with 60 successful scoped replies, 94 busy scoped replies,
+eight full reads including startup and periodic reads, and 153 successful
+Follow replies. The repaired pair recorded zero passive provider requests
+and scheduled calculations.
+
+Sixteen ordinary sportsbook pages committed in the repaired observation,
+including nine Monitor pages. One Eastern Washington–Portland State
+material receipt reached SQL in 5.541 seconds, selected 0.247 seconds
+later and committed ten exact offers another 0.729 seconds later.
+The total was 6.517 seconds to the offer commit. The foreground exact
+shortlist had zero eligible material receipts, so this witness ends at
+SQL. The live ten-second target remains an open measurement. Exact work
+was empty at the end of the ordinary observation.
+
 ## December 2 cleanup audit remediation
 
 The audited baseline was `b0b923e05009602c1760332d2694250e6d7913bb` on local
@@ -23,9 +197,11 @@ tests. The 390 px fixture reached the exact reprice and withdrawal on both
 Dashboard and Follow. The read-only snapshot reopened the pinned Experiment
 export with all 15 retained records and nine saved fingerprints matching.
 
-The lead owns the pending guarded release once authorized. Its completion check
-is a successful deployment receipt for the exact integrated SHA. The live
-delivery objective below continues on the deployed revision.
+The [guarded release](https://github.com/dock108dev/predict/actions/runs/47022506086)
+installed `c10207f471cb68ffcba0c04553ac72fec2c3258b` on the healthy web,
+collector, and archive. [CodeQL](https://github.com/dock108dev/predict/actions/runs/47022505669)
+completed successfully. The live delivery objective continues on the deployed
+revision.
 
 ## Active assignment: deliver 95% of eligible Dashboard updates within ten seconds
 

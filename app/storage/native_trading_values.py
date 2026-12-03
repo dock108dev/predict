@@ -5,7 +5,7 @@ from fractions import Fraction as F
 
 from app.collection.native_trading_identity import expected
 from app.comparison.cashflows import exact_wire as wire
-from app.comparison.experiment_depth_execution import evaluate_at_stake
+from app.comparison.experiment_depth_execution import evaluate_at_posted_profit, evaluate_at_stake
 from app.comparison.native_evidence import native_book
 from app.comparison.pregame_valuation import american, decimal_display
 from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, eligibility_window
@@ -118,6 +118,7 @@ def projection(
     *,
     at,
     stake="100",
+    target_profit=None,
     fee_mode=None,
     at_posted_price=False,
     book_evidence=None,
@@ -131,16 +132,13 @@ def projection(
         (evidence["limiting_dependency"], deadline), ("sportsbook_reference", reference_until),
     ))
     calculation_book = dict(book, valid_until=deadline, reason=evidence["reason"])
-    result = evaluate_at_stake(
-        calculation_book,
-        at=at,
-        stake=stake,
-        probability=(ref or {}).get("probability"),
-        minimum="0",
-        price_limit=price if at_posted_price else None,
-        expected=expected(record),
-        fees_enabled=True if fee_mode is None else fee_mode["enabled"],
-    )
+    inputs = dict(at=at, probability=(ref or {}).get("probability"), expected=expected(record),
+                  fees_enabled=fee_mode is None or fee_mode["enabled"])
+    if target_profit is not None:
+        result = evaluate_at_posted_profit(calculation_book, target=target_profit, **inputs)
+    else:
+        result = evaluate_at_stake(calculation_book, stake=stake, minimum="0",
+                                   price_limit=price if at_posted_price else None, **inputs)
     if fee_mode is not None:
         result["fee_mode"] = fee_mode
     result.update(

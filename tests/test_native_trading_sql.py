@@ -414,6 +414,24 @@ class NativeTradingSQL(PregameFixture):
                     self.assertEqual(depth["book_received_at"], book["received_at"])
             anchor = packet["follow_anchor"]
             self.assertEqual(export.headers["X-Predict-Quote-Follow"], anchor)
+            for target, status in (("25", "supported"), ("50", "supported"), ("100", "shortage")):
+                fixed = await client.post(path, json=dict(query, target_profit_usd=target, follow_anchor=anchor),
+                                          headers={"Origin": origin})
+                self.assertEqual(fixed.status, 200, await fixed.text())
+                packet = await fixed.json()
+                self.assertEqual(packet["follow_anchor"], anchor)
+                self.assertEqual(packet["provider_requests"], 0)
+                self.assertEqual(packet["scheduled_calculations"], 0)
+                self.assertEqual(packet["result"]["preview_offer"]["revision"], revision)
+                profit = packet["result"]["liquidity"]
+                self.assertEqual(profit["target_status"], status)
+                self.assertEqual(profit["limit_price"], "0.25")
+                self.assertEqual(profit["at_price_liquidity"]["total_purchase_usd"], "25")
+                self.assertEqual(profit["at_price_liquidity"]["total_net_win_profit_usd"], "75")
+                self.assertEqual(profit["modeled_net_ev"], "0.1" if status == "supported" else None)
+            invalid = await client.post(path, json=dict(query, amount="25", target_profit_usd="25"),
+                                        headers={"Origin": origin})
+            self.assertEqual(invalid.status, 422)
             # Inspecting deeper displayed levels changes the selected amount
             # calculation while retaining exactly the same accepted offer.
             deeper = await check("100", follow_anchor=anchor, price_scope="displayed_depth")
