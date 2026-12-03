@@ -11,6 +11,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+from time import monotonic, sleep
 import tempfile
 
 
@@ -19,6 +20,7 @@ SPOOL_NAME = re.compile(r"(daily|migrations)-(\d{4}-\d{2}-\d{2}|[0-9a-f]{64})\.d
 MIN_FREE_BYTES = 6_000_000_000
 ENCODING_ALLOWANCE = 64 * 1024 * 1024
 BACKUP_TIMEOUT_SECONDS = 600
+DEPLOY_LOCK_WAIT_SECONDS = 15
 
 
 def object_key(name: str) -> str:
@@ -87,7 +89,15 @@ def encrypt_daily(output_file, recipient: Path) -> None:
 @contextmanager
 def shared_deploy_lock(root: Path):
     with (root / "deploy.lock").open("rb") as lock:
-        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        deadline = monotonic() + DEPLOY_LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if monotonic() >= deadline:
+                    raise
+                sleep(0.25)
         yield
 
 

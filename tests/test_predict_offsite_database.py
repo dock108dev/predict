@@ -132,6 +132,7 @@ def test_incomplete_pg_dump_never_uploads(backup_root, monkeypatch):
 def test_busy_deploy_and_low_disk_defer_new_database_dump(backup_root, monkeypatch):
     root, ledger = backup_root
     storage = FakeBucket()
+    monkeypatch.setattr(database, "DEPLOY_LOCK_WAIT_SECONDS", 0)
     with (root / "deploy.lock").open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert database.upload_database(root, storage, ledger, now=NOW)["deferred"] == ["deploy lock busy"]
