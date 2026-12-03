@@ -123,6 +123,7 @@ def test_release_workflow_report_preserves_failed_stage_and_retains_artifact(
 ):
     monkeypatch.setenv("GITHUB_REF_TYPE", "branch")
     monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    monkeypatch.delenv("RELEASE_SHA", raising=False)
     monkeypatch.setenv("RELEASE_DEPLOY_ENABLED", "true")
     monkeypatch.setenv("RELEASE_PUBLISH_ONLY", "false")
     summary = tmp_path / "job-summary.md"
