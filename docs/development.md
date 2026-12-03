@@ -134,6 +134,21 @@ smoke builds and installs a fresh wheel in a temporary directory outside the
 checkout and loads the bundled November 23 audit input with database access and
 decision application disabled for that loader check.
 
+### Historical replay with retained inputs
+
+Normal full-tree pytest collection excludes five historical modules whose
+fixtures live under the ignored `evidence/` directory. Pass a module by
+filename to opt in, for example `.venv/bin/python -m pytest -q tests/test_public_page.py`.
+Restore the corresponding retained evidence to its original paths first.
+
+| Module under `tests/` | Required inputs under `evidence/` |
+| --- | --- |
+| `test_native_books.py` | `native-gap-derived-20260930-v1/captured-pages.json` and `native-books-20260930/run-spec.json` |
+| `test_native_gap.py` | `native-probe-r2-derived-20260930-v1/captured-pages.json`, `native-gap-probe-20260930/run-spec.json` and `native-gap-preparation-20260930/participant-bindings.json` |
+| `test_native_metadata_repair.py` | `native-nyi-tor-20260930-v1/run-spec.json` and the saved session under `native-nyi-tor-attempt-5c26ecaf-d41b-4589-a590-d2423e2aa62d/5da7cfc8-926c-4591-a6e9-e3354942d45b/` |
+| `test_public_page.py` | `public-nfl-reference/vegasinsider.html` and `public-nfl-reference/capture.json` |
+| `test_research_loop.py` | The same public page inputs and `multi-game/sessions/5c9b7dca-a813-4d77-80f5-0691d06068eb/` |
+
 ## Synthetic preview
 
 ```sh

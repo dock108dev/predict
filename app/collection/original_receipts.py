@@ -17,6 +17,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import zlib
 
 from .current_policy import ROOT
 from .current_storage_policy import FREE_DISK_BYTE_FLOOR, disk_capacity
@@ -138,6 +139,20 @@ def readonly(root):
     return db
 
 
+def _record_gap(db, reason, received_at):
+    db.execute('''INSERT INTO gap VALUES (?,1,?,?) ON CONFLICT(reason) DO UPDATE SET
+                  count=count+1,last_at=excluded.last_at''', (reason, received_at, received_at))
+
+
+def _capture_integrity_gap(db, verify, path, unavailable):
+    try:
+        verify(path, unavailable['receipt_sha256'])
+    except (OSError, EOFError, ValueError):
+        _record_gap(db, unavailable['reason'], unavailable['received_at'])
+        return unavailable
+    return None
+
+
 def capture(params, response, *, root=None, max_bytes=MAX_COMPRESSED_BYTES,
             max_receipts=MAX_RECEIPTS):
     """Retain HTTP-200 bytes once; identical retries never duplicate payloads."""
@@ -155,6 +170,8 @@ def capture(params, response, *, root=None, max_bytes=MAX_COMPRESSED_BYTES,
     digest = sha256(body).hexdigest()
     identity = sha256(encoded([digest, response.received_at, scope, PARSER_VERSION])).hexdigest()
     root = directory(root)
+    unavailable = dict(state='not_retained', reason='original_receipt_storage_error',
+                       receipt_sha256=digest, received_at=response.received_at)
     try:
         if not disk_capacity(root, MANIFEST_RUNWAY)['available']:
             # Even diagnostic metadata must preserve the floor. This refusal
@@ -163,16 +180,16 @@ def capture(params, response, *, root=None, max_bytes=MAX_COMPRESSED_BYTES,
                         received_at=response.received_at, manifest_written=False)
         with writable(root) as db:
             existing = db.execute('SELECT metadata FROM receipt WHERE id=?', (identity,)).fetchone()
+            path = root / (digest + '.json.gz')
             if existing:
                 prior = json.loads(existing['metadata'])
                 if prior['state'] == 'retained':
-                    _verified(root / (digest + '.json.gz'), digest)
+                    return _capture_integrity_gap(db, _verified, path, unavailable) or prior
                 return prior
             count = db.execute('SELECT count(*) FROM receipt').fetchone()[0]
             reason = 'receipt_count_cap' if count >= max_receipts else None
             if reason is None:
                 payload = gzip.compress(body, compresslevel=6, mtime=0)
-                path = root / (digest + '.json.gz')
                 if not path.exists():
                     used = sum(p.stat().st_size for p in root.glob('*.json.gz'))
                     if used + len(payload) > max_bytes:
@@ -188,9 +205,7 @@ def capture(params, response, *, root=None, max_bytes=MAX_COMPRESSED_BYTES,
                             fields=field_census(body, params), normalized_link=dict(receipt_sha256=digest),
                             admission='not_inferred_from_retention')
             if reason:
-                db.execute('''INSERT INTO gap VALUES (?,1,?,?) ON CONFLICT(reason) DO UPDATE SET
-                              count=count+1,last_at=excluded.last_at''',
-                           (reason, response.received_at, response.received_at))
+                _record_gap(db, reason, response.received_at)
             else:
                 if not path.exists():
                     fd, temporary = tempfile.mkstemp(prefix='.receipt-', dir=root)
@@ -206,7 +221,9 @@ def capture(params, response, *, root=None, max_bytes=MAX_COMPRESSED_BYTES,
                 else:
                     # An interrupted write or damaged payload must never become
                     # a claimed reprocessing witness on retry.
-                    _read_payload(path, digest)
+                    gap = _capture_integrity_gap(db, _read_payload, path, unavailable)
+                    if gap is not None:
+                        return gap
             if count < max_receipts:
                 db.execute('INSERT INTO receipt VALUES (?,?,?,?)',
                            (identity, digest, response.received_at, encoded(metadata).decode()))
@@ -214,13 +231,15 @@ def capture(params, response, *, root=None, max_bytes=MAX_COMPRESSED_BYTES,
     except (OSError, sqlite3.Error, EOFError, ValueError):
         # Preserve paid accounting/admission, expose a retention failure. The
         # runtime heartbeat records this result even if its manifest is broken.
-        return dict(state='not_retained', reason='original_receipt_storage_error',
-                    receipt_sha256=digest, received_at=response.received_at)
+        return unavailable
 
 
 def _read_payload(path, digest):
-    with gzip.open(path, 'rb') as stream:
-        body = stream.read(MAX_PAGE_BYTES + 1)
+    try:
+        with gzip.open(path, 'rb') as stream:
+            body = stream.read(MAX_PAGE_BYTES + 1)
+    except zlib.error as exc:
+        raise ValueError('original receipt integrity failure') from exc
     if len(body) > MAX_PAGE_BYTES or sha256(body).hexdigest() != digest:
         raise ValueError('original receipt integrity failure')
     return body

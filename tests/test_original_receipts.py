@@ -154,6 +154,43 @@ def test_retention_full_never_changes_charge_or_successful_ingress_eligibility(t
     assert status(root=tmp_path / 'raw')['gaps'][0]['count'] == 1
 
 
+@pytest.mark.parametrize('returned', [0, 2])
+def test_corrupt_existing_gzip_records_gap_without_stranding_reservation(tmp_path, returned):
+    event, = response()['data']
+    body = json.dumps(dict(success=True, data=[dict(event, eventID=f'e{i}') for i in range(returned)])).encode()
+    raw = PageResponse(200, body, NOW.isoformat(), None)
+    archive = tmp_path / 'raw'
+    saved = capture(PARAMS, raw, root=archive)
+    path, = archive.glob('*.json.gz')
+    damaged = bytearray(path.read_bytes())
+    damaged[10] |= 0b110  # A valid gzip header followed by a reserved DEFLATE block type.
+    path.write_bytes(damaged)
+    collector, ledger, usage, transport = setup(tmp_path, raw)
+    retention = []
+    collector.receipt_retainer = lambda params, raw: retention.append(capture(params, raw, root=archive))
+
+    page = asyncio.run(collector.fetch(PARAMS, 'private', now=NOW))
+
+    assert len(page.events) == returned
+    assert (ledger.status('w')['charged'], ledger.status('w')['held']) == (max(1, returned), 0)
+    gap, = retention
+    assert (gap['state'], gap['reason'], gap['receipt_sha256']) == (
+        'not_retained', 'original_receipt_storage_error', saved['receipt_sha256'])
+    recorded_gap, = status(root=archive)['gaps']
+    assert (recorded_gap['reason'], recorded_gap['count'], recorded_gap['last_at']) == (
+        gap['reason'], 1, raw.received_at)
+    assert lookup(saved['receipt_sha256'], root=archive)['state'] == 'unavailable'
+    with pytest.raises(ValueError, match='original receipt integrity failure'):
+        read(saved['id'], root=archive)
+
+    later = NOW + timedelta(minutes=1)
+    usage.return_value.update(used=10 + max(1, returned), at=later)
+    transport.fetch.return_value = PageResponse(200, b'{"success":true,"data":[]}', later.isoformat(), None)
+    asyncio.run(collector.fetch(PARAMS, 'private', now=later))
+    assert transport.fetch.await_count == 2
+    assert (ledger.status('w')['charged'], ledger.status('w')['held']) == (max(1, returned) + 1, 0)
+
+
 def test_worker_retention_follows_disposable_ledger_namespace(tmp_path):
     from app.collection.sportsgameodds_worker import SportsGameOddsWorker
     worker = SportsGameOddsWorker(SimpleNamespace(), ledger_path=tmp_path / 'fixture-ledger.sqlite3')

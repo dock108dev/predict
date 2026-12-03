@@ -31,6 +31,7 @@ export function oddsStrip(venuePrice, name, comparison) {
  return strip;
 }
 const stateLabel=row=>({in_progress:'Capture in progress',running:'Capture in progress',partial:'Partial capture',failed:'Capture failed',cancelled:'Capture cancelled',coverage_uncertain:'Coverage uncertain',legacy_unverified:'Acquisition membership unverified'})[row.state]||readable(row.reason||row.state);
+const oddsPullPath=pull=>'/data?'+new URLSearchParams({evidence:'pulls',pull});
 function action(text,query,onNavigate){const a=node('a',text,'research-button');a.href='/data?'+query;a.onclick=event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();onNavigate(query);};return a;}
 export function marketRow(row,query,onNavigate){
  const tr=node('tr');tr.dataset.market=row.id;const offer=row.headline;
@@ -137,11 +138,13 @@ export function renderMarket(root,value,{positive=false,includeAlternates=false,
   button.onclick=()=>{show();onTab?.(id);};tabs.append(button);
   return show;
  }
+ const renderHistory=()=>{for(const capture of value.history||[]){const button=node('button',`${capture.pull_id===row.previous_capture?.pull_id?'Previous capture':'Capture'} · ${dateTime(capture.received_at||capture.requested_at)} · ${readable(capture.state)}`);button.onclick=()=>onCapture(capture);content.append(button);}if(!value.history?.length)content.append(node('p','No earlier capture retained for this market.'));};
+ if(value.snapshot_evidence){select('history','History',renderHistory)();return;}
  const showMain=select('main',positive?'Positive offers':'Main offers',()=>capturedOffers(content,focused,onSelect));
  const showOther=select('other','Other offers',()=>capturedOffers(content,offers.filter(offer=>!focused.includes(offer)&&offer.main_role!=='alternate'),onSelect));
  const showReferences=select('references','Reference inputs',()=>{const references=value.reference_inputs||[];if(!references.length)content.append(node('p','No matching reference pair in this pull.'));else for(const ref of references){const p=node('p');p.textContent=referenceLabel(ref,value);content.append(p);}});
  const showAlternates=select('alternates','Alternates',()=>capturedOffers(content,offers.filter(offer=>offer.main_role==='alternate'),onSelect));
- const showHistory=select('history','History',()=>{for(const capture of value.history||[]){const button=node('button',`${capture.pull_id===row.previous_capture?.pull_id?'Previous capture':'Capture'} · ${dateTime(capture.received_at||capture.requested_at)} · ${readable(capture.state)}`);button.onclick=()=>onCapture(capture);content.append(button);}if(!value.history?.length)content.append(node('p','No earlier capture retained for this market.'));});
+ const showHistory=select('history','History',renderHistory);
  switch(activeTab){
   case 'main': showMain(); break;
   case 'other': showOther(); break;
@@ -154,7 +157,13 @@ export function renderMarket(root,value,{positive=false,includeAlternates=false,
  }
 }
 export function renderMarketInput(root,value){
- root.replaceChildren();const offer=value.selected_offer,row=value.row;if(!offer){root.append(node('p','The exact offer is absent from this captured snapshot. No replacement has been selected.'));return ()=>{};}
+ root.replaceChildren();const offer=value.selected_offer,row=value.row;
+ if(value.snapshot_evidence){
+  const pull=node('a','Open original odds pull','research-button');pull.href=oddsPullPath(row.pull_id);
+  root.append(node('p','Exact offer evidence unavailable because the quote snapshot archive could not be verified.'),pull);
+  return ()=>{};
+ }
+ if(!offer){root.append(node('p','The exact offer is absent from this captured snapshot. No replacement has been selected.'));return ()=>{};}
  root.append(node('h3',`${row.title} · ${selection(offer)}`),oddsStrip(offerPrice(offer),venueName(offer),capturedOdds(offer)));
  const summary=node('div',undefined,'market-inspector-summary');summary.append(node('p',`Stored screening EV ${storedEV(offer)||'unavailable'} · ${dateTime(row.received_at)}`));
  summary.append(node('p',`${capturedAvailability(offer)} · ${quoteTime(offer)} · Received ${dateTime(offer.times?.received_at)}`));

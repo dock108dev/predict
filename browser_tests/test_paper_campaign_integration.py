@@ -890,16 +890,26 @@ class ControlledWorkbench(ResearchWorkspaceFixture):
                 assert excluded["sizing"]["reason"] == "captured_fee_inputs_unavailable"
                 assert report["provider_requests"] == report["orders_submitted"] == 0
                 await page.get_by_role("link", name="All trades", exact=True).click()
-                await expect(page.locator(".experiment-campaign-headline strong")).to_have_text("+$7.50")
+                await expect(
+                    page.locator(".experiment-campaign-headline strong")
+                ).to_have_text("+$7.50")
                 grade_profit = data["summary"]["resolved_expected_profit_usd"]
-                await expect(page.locator(".experiment-campaign-expected")).to_have_text(
+                await expect(
+                    page.locator(".experiment-campaign-expected")
+                ).to_have_text(
                     f"+${grade_profit} expected across the same 1 graded trade"
                 )
                 await page.locator(".result-ledger-selection").click()
-                pinned_link = await page.get_by_role("link", name="Open exact dated trade and evidence").get_attribute("href")
+                pinned_link = await page.get_by_role(
+                    "link", name="Open exact dated trade and evidence"
+                ).get_attribute("href")
                 assert parse_qs(urlsplit(pinned_link).query)["result"] == [graded]
-                await page.get_by_role("link", name="Open exact dated trade and evidence").click()
-                await expect(page.locator(".paper-result-trade")).to_contain_text("$2.50")
+                await page.get_by_role(
+                    "link", name="Open exact dated trade and evidence"
+                ).click()
+                await expect(page.locator(".paper-result-trade")).to_contain_text(
+                    "$2.50"
+                )
                 await expect(page).to_have_url(re.compile(f"campaign={campaign}.*"))
 
                 await page.get_by_role(
@@ -1022,7 +1032,10 @@ class ControlledWorkbench(ResearchWorkspaceFixture):
                     "$2.50"
                 )
                 assert parse_qs(urlsplit(page.url).query)["result"] == [graded]
-                assert await (await page.request.get(pinned_export)).body() == exported_bytes
+                assert (
+                    await (await page.request.get(pinned_export)).body()
+                    == exported_bytes
+                )
 
                 await page.get_by_role(
                     "link", name="Open current results", exact=True

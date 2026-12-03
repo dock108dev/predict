@@ -162,7 +162,7 @@ class CatalogReads(RawReads):
                 return value if frozen else dict(value, read_at=at.isoformat())
             value = market_board.detail(db, market_id=query['market_id'], pull_id=query['pull_id'],
                 offer_id=query.get('offer_id'), revision=query.get('revision'))
-            if query.get('liquidity') == '1':
+            if query.get('liquidity') == '1' and not value.get('snapshot_evidence'):
                 at = db.execute('SELECT transaction_timestamp() at').fetchone()['at']
                 value['liquidity'], value['liquidity_evidence'] = market_board.dashboard_liquidity(
                     db, value, at=at, stake=query.get('amount', '100'))
@@ -460,6 +460,8 @@ def mount(app, *, campaigns_only=False):
         async with admission():
             value = await joined(reads.market, query, frozen)
         if frozen:
+            if value.get('snapshot_evidence'):
+                raise web.HTTPConflict(reason='Exact market export unavailable because the quote snapshot cannot be verified.')
             headers = {**HEADERS, 'Content-Disposition': 'attachment; filename="predict-market-evidence.json"'}
             if value.get('native_offer'):
                 from app.storage.native_trading import follow_instrument

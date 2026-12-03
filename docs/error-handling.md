@@ -81,6 +81,22 @@ Stop revokes pending work before another attempt and before commit. Other databa
 errors remain terminal. Admin exposes retrying versus terminal worker behavior;
 SQL prices are distinguished from the diagnostic cache.
 
+A SportsGameOdds response can have a valid provider body and an unavailable
+original archive. Damaged gzip data is reported as an integrity gap. Actual
+response accounting still settles the charge, including the minimum one object
+for an empty success. Downloads and checkpoints that require original bytes
+continue to require verified evidence. Uncertain transport and invalid provider
+responses follow the existing hold rules.
+
+Monitor validates the full page's scheduled-start scope after accounting and
+before ingress. A rejected page retains its paid attempt and receipt without
+joining accepted pull membership or advancing the schedule or cursor. Completed
+admission remains authoritative if optional clock sampling fails. A subsequent
+receipt-index failure records committed data with indexing pending. A local
+retry in the active worker uses the original attempt and digest. After restart,
+the paid receipt and committed facts remain available. Receipt bytes alone
+cannot reconstruct accepted membership.
+
 Guarded `database_ingress_lock_retry` repair binds a confirmed response receipt to
 an exact candidate and disposable SQL contention/Stop verification. It preserves
 attempts, held credits, balances and due times. An evidenced OS restart may require

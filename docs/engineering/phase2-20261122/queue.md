@@ -1,20 +1,43 @@
 # Phase 2 completion and deferred backlog
 
-## Active assignment: Dashboard decisions and Experiment results on iPhone Duo
+## December 2 cleanup audit remediation
 
-The December 2 redesign starts at `ae47af3e1c9bb7c896e1c8311dc666b1b5ae0275` on local `main` and the local `origin/main` ref. The review journeys are sizing one exact Dashboard offer and explaining one campaign result or coverage gap. Dashboard groups exact outcomes before pagination and sizes the selected offer through the committed liquidity API. Experiments opens the selected campaign ledger and compares actual and expected P&L on the same graded trades. Maintain independent state in each Safari window and the existing evidence and bookmark routes. Manual fills and API orders remain in the backlog.
+The audited baseline was `b0b923e05009602c1760332d2694250e6d7913bb` on local
+`main` and its tracking ref. [Guarded release attempt 2](https://github.com/dock108dev/predict/actions/runs/47002455514/attempts/2)
+deployed that baseline after reusing its successful candidate checks.
 
-The redesign acceptance checks are the focused disposable browser and PostgreSQL cases and signed-in WebKit at all five Safari sizes, including independent side-by-side windows and viewport transitions. The owner confirmed WebKit suffices for this review. Retain an exact receipt-to-visible Dashboard and Follow trace and a frozen Experiment export reconciliation. The existing live delivery objective below still uses 95% within ten seconds. Report individual ordinary observations when they cannot establish that percentile.
+The local work settles valid paid responses through original archive damage,
+checks Monitor scope before fact admission, and records diagnostics and receipt
+index problems independently of committed facts. Data retains available evidence
+through archive damage. Settings keeps acknowledged controls through older
+status replies. Candidate preflight checks executed evidence in the selected
+lanes, and historical replays have explicit prerequisites. The ordinary Dashboard
+reads committed native offers and values them through shared exact valuation
+rules. [December 2 redesign evidence](archive.md#december-2-dashboard-and-experiments-redesign)
+records the completed design and its independent verification.
 
-The signed-in 390 px baseline reproduced two focused board timeouts at five seconds and a full board timeout at twelve seconds. The first full board returned in 11.133 seconds, including 5.935 seconds for eligibility and 2.480 seconds for valuation. The installed web log recorded a PostgreSQL statement cancellation during the bulk valuation input read. Ten exact liquidity reads succeeded. On the same restored December 2 snapshot, the revised SQL read the compact committed book facts and unpacked each valuation payload once. The matched outputs covered 8,494 board heads, 50 displayed groups and 50 focused pins. The bulk input SQL fell from 22.2 to 7.4 ms and the measured full storage read from 1,215 to 994 ms. These are local snapshot timings.
+The locally integrated changes are in the single `main` working copy. The
+combined preflight passed 560 portable, 141 PostgreSQL and 85 browser tests.
+The final routing additions also passed the focused collector and 20 cohort
+tests. The 390 px fixture reached the exact reprice and withdrawal on both
+Dashboard and Follow. The read-only snapshot reopened the pinned Experiment
+export with all 15 retained records and nine saved fingerprints matching.
 
-The integrated working copy runs locally at `http://127.0.0.1:8784/` with the December 2 read-only snapshot. The signed-in WebKit 27.2 matrix passed all five widths and both side-by-side pairings. The controlled Dashboard maintained the same ranking as a $20 at-ask estimate showed +25.00% EV, a $95 displayed-depth estimate showed −16.45% and Pass, and a $130 estimate showed a partial fill. Passive reads made zero provider requests and scheduled zero calculations. The local official-liquidity campaign showed +$19.44 paper P&L and +$15.72 expected across the same 20 graded trades. The existing pin matched all 15 frozen records, and the controlled pinned result reopened with a byte-identical export.
-
-The final focused selector passed 287 portable, 88 disposable PostgreSQL and 73 browser tests, plus 41 subtests. The 390 px fixture reprice painted at 137.2 ms and the withdrawal at 117.8 ms on both Dashboard and Follow. The withdrawal removed current EV and kept dated evidence. The earlier installed measurements below remain the ordinary live observations. The redesign’s live 10-second percentile remains open. Commands, recordings, the source fingerprint and exact evidence are in `.local/predict-redesign-20261202/verification/`.
+The lead owns the pending guarded release once authorized. Its completion check
+is a successful deployment receipt for the exact integrated SHA. The live
+delivery objective below continues on the deployed revision.
 
 ## Active assignment: deliver 95% of eligible Dashboard updates within ten seconds
 
-Local and upstream `main`, plus the healthy installed web, collector and archive, start at `e2a3162e6728b3f760b136b49ebb87a53a1266c7`. The [guarded baseline](https://github.com/dock108dev/predict/actions/runs/46920202588/attempts/2) succeeded. The live acceptance clock starts at usable SGO page receipt and ends at the correct exact offer's first visible frame in a signed-in 390 px Dashboard. Measure Follow separately.
+The lead owns the next signed-in observation once the candidate is deployed and
+ordinary collection produces eligible material receipts. Join each usable SGO
+receipt to the correct exact offer's first visible frame at 390 px. Report
+Follow separately and use independent receipts to assess the existing 95%
+within ten seconds objective. If ordinary traffic leaves a gap, retain the
+individual observations and which cases remain unobserved.
+
+The earlier delivery work started on `e2a3162e6728b3f760b136b49ebb87a53a1266c7`
+with a successful [guarded baseline](https://github.com/dock108dev/predict/actions/runs/46920202588/attempts/2).
 
 The retained Toledo–Ohio material reprice was 55th of 76 queued offers. Five sampled storage-busy attempts and two committed batches preceded selection of the exact offer. Its receipt-to-SQL commit was 5.072 seconds, SQL commit to successful selection was 16.784 seconds and selection to offer commit was 1.886 seconds. Its Dashboard frame landed at 25.600 seconds. The Jackson State–Memphis full-alternate reprice was 81st of 226, with two sampled storage-busy attempts, a publication-lock timeout and three committed batches ahead. SQL commit to the successful selection was 22.601 seconds. These observations locate time in writer access and batch position. Retained once-per-second status samples can omit attempts, so the matched replay records each attempt and its outcome.
 

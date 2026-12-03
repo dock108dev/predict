@@ -1,4 +1,6 @@
 import {ageNode, updateRelativeAges} from './board-elements.js';
+import {betKey, compareReadTimes, mergeCommittedOffers, venueOfferKey} from './dashboard-committed.js';
+import {adoptFollow, followPreview, followVenueZero, previewDeadline} from './dashboard-follow.js';
 import {opposingLegs} from './dashboard-pairs.js';
 import {adjustViewport, captureQuotePosition, rememberQuotePosition, showPhoneResults, takeQuotePosition,
   visibleDashboardRow, visibleRowPosition} from './dashboard-position.js';
@@ -149,13 +151,6 @@ const dashboardClock = Object.assign(new EventTarget(), {
     return true;
   },
 });
-
-function compareReadTimes(left, right) {
-  if (!right) return 1;
-  // Date.parse discards the last three digits of PostgreSQL's microseconds.
-  const micros = value => Number((/\.(\d+)/.exec(value)?.[1] || '').padEnd(6, '0').slice(3, 6));
-  return Date.parse(left) - Date.parse(right) || micros(left) - micros(right);
-}
 
 function validatedThresholds(values) {
   const amount = Number(values.min_depth_usd);
@@ -311,10 +306,8 @@ function bet(row) {
 }
 
 const quoteKey = row => `${row.pull_id}:${row.id}`;
-const betKey = row => row.ranked_bet_id || row.bet_id || row.id;
 const focusKey = row => row.native_source ? JSON.stringify([betKey(row), row.venue, row.id]) : quoteKey(row);
 const exactKey = row => JSON.stringify([row.market_id, row.pull_id, row.id, row.revision]);
-const venueOfferKey = row => JSON.stringify([betKey(row), row.venue, row.id]);
 const instrumentKey = row => JSON.stringify([row.market_id, row.venue, row.id]);
 const marketDeadline = row => row.eligible_until_reason === 'market_lifecycle'
   ? Date.parse(row.eligible_until) : Date.parse(row.kickoff);
@@ -1444,22 +1437,8 @@ function renderArrivals(packet, now) {
 }
 
 function followAgainstVenueZero() {
-  const summary = confirmedVenueBooks;
-  const {preview_offer: quote, liquidity: depth} = followed?.result || {};
-  if (!quote || !depth || !matchesVenueBookScope(summary)) return null;
-  const {sport, family, horizon_seconds: seconds} = summary.scope;
-  const original = followed.instrument;
-  const at = Date.parse(followed.readAt);
-  const kickoff = Date.parse(quote.kickoff || original.kickoff);
-  if ((sport && sport !== (quote.league || original.league)) || (family && family !== (quote.family || original.family)) ||
-      !(kickoff > at && kickoff <= at + seconds * 1000) || !(Date.parse(quote.eligible_until || depth.valid_until) > at) ||
-      !(number(depth.available_purchase_usd) > 0) || number(quote.display.posted_odds) === null) return null;
-  const empty = summary.venues.some(row => row.venue === quote.venue && row.confirmed_priced_markets === 0);
-  return empty ? {venue: quote.venue, order: compareReadTimes(followed.readAt, summary.read_at)} : null;
-}
-
-function previewDeadline(depth, quote, kickoff) {
-  return quote?.eligible_until || depth.valid_until || kickoff;
+  if (!matchesVenueBookScope(confirmedVenueBooks)) return null;
+  return followVenueZero(followed, confirmedVenueBooks);
 }
 
 function renderFollow() {
@@ -1471,25 +1450,8 @@ function renderFollow() {
     followCurrent.textContent = state.error || 'Checking current offer…';
     return;
   }
-  const {preview_offer: quote, liquidity: depth} = state.result;
   const now = dashboardClock.now();
-  const until = Date.parse(previewDeadline(depth, quote, state.instrument.kickoff));
-  const venueZero = followAgainstVenueZero();
-  const superseded = venueZero && venueZero.order <= 0;
-  const hasPrice = quote?.display.posted_odds && until > now && !superseded;
-  const capacity = number(depth.available_purchase_usd);
-  const odds = number(quote?.display.posted_odds);
-  let reason;
-  if (superseded) reason = 'current_offer_unavailable';
-  else if (until <= now) reason = 'native_game_started';
-  else if (depth.reason === 'native_book_gap') reason = depth.reason;
-  else if (!hasPrice) reason = depth.size_status === 'confirmed_empty' ? 'confirmed_empty' : depth.reason || 'book_unobserved';
-  else if (odds === null || odds < Number(state.thresholds.odds_min) || odds > Number(state.thresholds.odds_max)) {
-    reason = 'odds_outside_range';
-  } else if (!depth.full_size_supported || capacity === null || capacity < Number(state.thresholds.min_depth_usd)) {
-    reason = 'below_minimum_size';
-  } else if (number(depth.modeled_net_ev) === null && depth.reference_reason) reason = depth.reference_reason;
-  else if (number(depth.modeled_net_ev) === null) reason = depth.reason || 'valuation_unavailable';
+  const {quote, depth, until, hasPrice, capacity, reason} = followPreview(state, now, followAgainstVenueZero());
   if (reason || state.error) delete followCurrent.dataset.currentExact;
   else {
     const exact = exactKey(quote);
@@ -1547,17 +1509,7 @@ async function refreshFollow() {
     }
     if (followed !== state || attempt.signal.aborted || document.hidden) return;
     if (!response.ok) throw Error('Stored offer unavailable');
-    if (!Number.isFinite(Date.parse(packet.read_at)) || compareReadTimes(packet.read_at, state.readAt) < 0) return;
-    state.readAt = packet.read_at;
-    state.result = packet.result;
-    state.error = undefined;
-    if (number(packet.result.liquidity.modeled_net_ev) !== null) {
-      state.lastEV = number(packet.result.liquidity.modeled_net_ev) * 100;
-      state.lastEVAt = packet.result.liquidity.as_of || packet.read_at;
-    }
-    if (packet.result.preview_offer?.display.posted_odds) state.priced = packet.result.preview_offer;
-    state.verified = packet.result.preview_offer || state.verified;
-    state.anchor = packet.follow_anchor || state.anchor;
+    if (!adoptFollow(state, packet)) return;
     dashboardClock.observe(packet.read_at, started, packet.pre_read_ms);
     if (followAgainstVenueZero()?.order > 0 && snapshot) {
       renderVenueBooks(snapshot.venue_books);
@@ -1912,33 +1864,11 @@ function focusedPins(reconciliation) {
 function adoptFocused(packet, pins, started, reconciliation) {
   boardReadFailed = false;
   adoptVenueBookSummary(packet);
-  const emptyVenues = new Set(packet.confirmed_venue_books?.venues.filter(row => row.confirmed_priced_markets === 0)
-    .map(row => row.venue));
-  const matching = new Map(packet.tracked_offers.map(row => [venueOfferKey(row), row]));
-  const prior = new Map(displayedRows.flatMap(row => [row, ...row.other_quotes])
-    .map(row => [venueOfferKey(row), row]));
-  const now = dashboardClock.now();
-  const resolve = row => {
-    const venueEmpty = row.native_source && emptyVenues.has(row.venue);
-    if (!pins.has(row.id) && !reconciliation && !venueEmpty) return row;
-    const key = venueOfferKey(row);
-    const candidate = matching.get(key);
-    const refreshed = resolvePinned(prior.get(key) || row,
-      venueEmpty && !candidate?.eligibility_reason ? undefined : candidate, now, true);
-    return refreshed && {...refreshed, upcoming: row.upcoming};
-  };
-  const base = reconciliation || snapshot;
-  const tracked = reconciliation ? [] : (snapshot.tracked_offers || []).filter(row =>
-    !pins.has(row.id) && !emptyVenues.has(row.venue));
-  snapshot = {...base,
-    rows: base.rows.flatMap(({other_quotes = [], ...row}) => {
-      const [first, ...rest] = [row, ...other_quotes].map(resolve).filter(Boolean);
-      return first ? [{...first, other_quotes: rest}] : [];
-    }),
-    tracked_offers: [...tracked, ...packet.tracked_offers],
-    positive_offers: packet.positive_offers,
-  };
-  snapshotPins = reconciliation ? pins : new Set([...snapshotPins, ...pins]);
+  const merged = mergeCommittedOffers(snapshot, packet, {
+    pins, snapshotPins, reconciliation, displayedRows, now: dashboardClock.now(), resolvePinned,
+  });
+  snapshot = merged.snapshot;
+  snapshotPins = merged.snapshotPins;
   focusedReadAt = packet.read_at;
   if (!dashboardClock.observe(packet.read_at, started, packet.pre_read_ms)) render(snapshot);
   scheduleDisplay();

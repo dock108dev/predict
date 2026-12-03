@@ -6,7 +6,7 @@ import re
 import subprocess
 from xml.etree.ElementTree import ParseError
 
-from reporting import junit
+from reporting import case_status, junit
 from signals_context import actions, inherited_artifact_attempts
 from signals_evidence import artifacts
 
@@ -76,6 +76,45 @@ def passing_junit(path):
     _, counts, _ = junit(path)
     if counts["tests"] <= 0 or counts["failed"] or counts["skipped"] == counts["tests"]:
         raise ValueError("JUnit has failed or no executed cases")
+    return counts
+
+
+def validate_focused_junit(path, targets, optional_skips):
+    """Only executed required cases evidence a selected module or node."""
+    cases, counts, declared = junit(path)
+    if set(declared) != {"tests", "failures", "errors", "skipped"}:
+        raise ValueError("JUnit report is missing suite totals")
+    if counts["failed"] or counts["skipped"] == counts["tests"]:
+        raise ValueError("JUnit has failed or no executed cases")
+    targets = set(targets)
+    required_passes = set()
+    for case in cases:
+        classname, name = case.get("classname"), case.get("name")
+        if not classname or not name:
+            raise ValueError("JUnit has an unidentified test case")
+        package, separator, leaf = classname.partition(".")
+        if not separator or package not in {"tests", "browser_tests"}:
+            raise ValueError(f"JUnit has an invalid test class: {classname}")
+        module, *classes = leaf.split(".")
+        parts = [f"{package}/{module}.py", *classes, name.split("[", 1)[0]]
+        exact = "::".join((*parts[:-1], name))
+        covered = targets & {
+            exact,
+            *("::".join(parts[:index]) for index in range(1, len(parts) + 1)),
+        }
+        if not covered:
+            raise ValueError(f"JUnit has an unselected case: {classname}::{name}")
+        if case_status(case) == "SKIPPED":
+            reason = case.find("skipped").get("message")
+            if exact not in optional_skips or reason != optional_skips[exact]:
+                raise ValueError(f"Required case skipped: {exact}")
+        elif exact not in optional_skips:
+            required_passes.update(covered)
+    missing = targets - required_passes
+    if missing:
+        raise ValueError(
+            "No executed required cases for: " + ", ".join(sorted(missing))
+        )
     return counts
 
 

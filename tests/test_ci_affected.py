@@ -165,6 +165,7 @@ class AffectedSelection(unittest.TestCase):
 
     def test_sgo_changes_include_both_sql_contracts(self):
         for path in (
+            "app/collection/activity_collector.py",
             "app/collection/sportsgameodds_worker.py",
             "app/storage/sportsgameodds_reference.py",
         ):
@@ -175,6 +176,7 @@ class AffectedSelection(unittest.TestCase):
                 sql = next(c for c in selected["commands"] if "--tests" in c)
                 self.assertIn("tests/test_sportsgameodds_ingress_sql.py", sql)
                 self.assertIn("tests/test_sportsgameodds_reference_sql.py", sql)
+                self.assertIn("tests/test_sgo_monitor_admission_sql.py", sql)
 
     def test_registered_dated_export_runs_in_the_portable_lane(self):
         root = Path(__file__).resolve().parents[1]
@@ -182,6 +184,44 @@ class AffectedSelection(unittest.TestCase):
         selected = self.module.plan(root, [path])
         self.assertFalse(selected["fallback"])
         self.assertEqual(selected["commands"][0][1:], ["-m", "pytest", "-q", path])
+
+    def test_native_trading_selects_dashboard_focus_in_disposable_sql(self):
+        root = Path(__file__).resolve().parents[1]
+        target = "tests/test_dashboard_focus_sql.py"
+        for path in ("app/storage/native_trading.py", target):
+            selected = self.module.plan(root, [path])
+            self.assertFalse(selected["fallback"])
+            owners = [command for command in selected["commands"] if target in command]
+            self.assertEqual(len(owners), 1)
+            self.assertIn("scripts/ci/postgres.py", owners[0])
+
+    def test_data_javascript_selects_both_runnable_browser_journeys(self):
+        plan = self.module.plan(
+            Path(__file__).resolve().parents[1],
+            ["app/dashboard/opportunity_static/current/data-market.js"],
+        )
+        self.assertFalse(plan["fallback"])
+        sql_case = "browser_tests/test_data_game_snapshot.py"
+        sql = next(command for command in plan["commands"] if sql_case in command)
+        self.assertIn("scripts/ci/postgres.py", sql)
+        self.assertTrue(
+            any(
+                "browser_tests/test_personal_data_workspace.py" in c
+                for c in plan["commands"]
+            )
+        )
+
+    def test_browser_lock_selects_only_the_installed_chromium_smoke(self):
+        plan = self.module.plan(
+            Path(__file__).resolve().parents[1], ["requirements-browser.txt"]
+        )
+        self.assertFalse(plan["fallback"])
+        self.assertEqual(
+            [c[1:] for c in plan["commands"]],
+            [
+                ["-m", "pytest", "-q", "browser_tests/test_dashboard_pair.py"],
+            ],
+        )
 
     def test_missing_stale_or_corrupt_diagnostic_data_cannot_change_selection(self):
         from unittest.mock import patch

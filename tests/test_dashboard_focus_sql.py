@@ -5,7 +5,7 @@ from datetime import timedelta
 from unittest import skipUnless
 from unittest.mock import patch
 
-from app.storage import native_trading
+from app.storage import native_trading, native_trading_dashboard
 from app.storage.store import stamp
 from tests.latest_board_fixture import SOCKET
 from tests.pregame_fixture import AT, PregameFixture, page
@@ -39,7 +39,7 @@ class DashboardFocusSQL(PregameFixture):
             params = dict(at=at + timedelta(minutes=1), until=at + native_trading.HORIZON,
                           view="ranked", min_depth_usd="25", live_projection=True, pins=pins)
             full = native_trading.dashboard(db, **params)
-            with patch.object(native_trading, "DASHBOARD_LIVE_MAX_HEADS", 1):
+            with patch.object(native_trading_dashboard, "DASHBOARD_LIVE_MAX_HEADS", 1):
                 focused = native_trading.dashboard(db, **params, focused=True)
             self.assertEqual([row["id"] for row in focused["positive_offers"]], [offers["qualifying"]])
             self.assertEqual(focused["positive_offers"], full["positive_offers"])

@@ -3,13 +3,14 @@
 import asyncio
 from datetime import date, timedelta
 import re
+import sqlite3
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
 
 from app.collection import original_receipts
 from app.collection.sportsgameodds_adapter import parse_page
-from app.storage.acquisition_snapshot import read_snapshot
+from app.storage.acquisition_snapshot import SnapshotEvidenceUnavailable, read_snapshot
 from app.storage.market_board import offer
 from app.storage.mens_d1_coverage import PUBLIC_SOURCE, SOURCE
 from app.storage.store import connect, encoded, stamp
@@ -157,41 +158,52 @@ def selected_pull(db, query):
         receipt['original'] = exact if retained['state'] == 'retained' and exact else None
         receipt['retention_reason'] = (None if receipt['original']
                                        else retained.get('reason') or 'exact_receipt_clock_unavailable')
+    snapshot_evidence = None
     rows = []
     if pull['sha256']:
-        snapshot = read_snapshot(db, query['pull'])
-        event = snapshot.get('event') or {}
-        source = snapshot.get('source_event') or {}
-        declared = pull['details'].get('event') or {}
-        quote_event = dict(title=event.get('title') or declared.get('title'), teams=source.get('teams') or {},
-                           starts_at=event.get('scheduled_start') or declared.get('starts_at'))
-        event_id = declared.get('source_event_id') or pull['request_scope'].get('eventIDs')
-        league = event.get('competition') or declared.get('league')
-        for item in snapshot.get('offers', []):
-            value = offer(snapshot, item, query['pull'])
-            row = dict(game=quote_event['title'], event_id=event_id, league=league, starts_at=quote_event['starts_at'],
-                       family=value['family'], selection=value['outcome'],
-                       original_bookmaker_id=value['original_bookmaker_id'], price=value['price'],
-                       price_units=value['price_units'], available=value['available'],
-                       line=value['line'], received_at=value['times'].get('received_at'),
-                       source_at=value['times'].get('source_at'), alternate=value['main_role']=='alternate',
-                       calculation=value['calculation'], record=value)
-            if matching_quote(row, query):
-                rows.append(row)
-        for quote in snapshot.get('raw_quotes', []):
-            row = source_quote(quote, quote_event)
-            if matching_quote(row, query):
-                rows.append(row)
+        try:
+            snapshot = read_snapshot(db, query['pull'])
+        except SnapshotEvidenceUnavailable as error:
+            snapshot_evidence = dict(state='unavailable', reason=str(error))
+        else:
+            rows = pull_quotes(snapshot, pull, query)
     value = entry_page(rows[offset:offset + RECORD_PAGE_SIZE + 1], offset, RECORD_PAGE_SIZE)
-    return dict(value, pull=pull, receipts=receipts, total_records=len(rows),
-                receipt_offset=query['receipt_offset'],
+    return dict(value, pull=pull, receipts=receipts, total_records=None if snapshot_evidence else len(rows),
+                snapshot_evidence=snapshot_evidence, receipt_offset=query['receipt_offset'],
                 next_receipt_offset=query['receipt_offset'] + PAGE_SIZE if extra else None)
+
+
+def pull_quotes(snapshot, pull, query):
+    rows = []
+    event = snapshot.get('event') or {}
+    source = snapshot.get('source_event') or {}
+    declared = pull['details'].get('event') or {}
+    quote_event = dict(title=event.get('title') or declared.get('title'), teams=source.get('teams') or {},
+                       starts_at=event.get('scheduled_start') or declared.get('starts_at'))
+    event_id = declared.get('source_event_id') or pull['request_scope'].get('eventIDs')
+    league = event.get('competition') or declared.get('league')
+    for item in snapshot.get('offers', []):
+        value = offer(snapshot, item, query['pull'])
+        row = dict(game=quote_event['title'], event_id=event_id, league=league, starts_at=quote_event['starts_at'],
+                   family=value['family'], selection=value['outcome'],
+                   original_bookmaker_id=value['original_bookmaker_id'], price=value['price'],
+                   price_units=value['price_units'], available=value['available'],
+                   line=value['line'], received_at=value['times'].get('received_at'),
+                   source_at=value['times'].get('source_at'), alternate=value['main_role']=='alternate',
+                   calculation=value['calculation'], record=value)
+        if matching_quote(row, query):
+            rows.append(row)
+    for quote in snapshot.get('raw_quotes', []):
+        row = source_quote(quote, quote_event)
+        if matching_quote(row, query):
+            rows.append(row)
+    return rows
 
 
 def original_page(query, *, download=False):
     try:
         metadata, body = original_receipts.read(query['id'])
-    except (KeyError, OSError, ValueError) as error:
+    except (KeyError, OSError, ValueError, EOFError, sqlite3.Error) as error:
         raise web.HTTPNotFound(reason='Exact original response bytes are unavailable.') from error
     if download:
         return body

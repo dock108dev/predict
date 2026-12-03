@@ -25,6 +25,14 @@ job verifies the portable and SQL evidence for its candidate SHA and runs lint,
 workflow and publishable source checks before SSH handoff. Local focused
 validation runs SQL alongside portable checks.
 
+The candidate job checks the test reports before it emits its verified SHA.
+Each selected module or node must have executed a required case. A missing
+report or SQL shard, a malformed report, or a skipped required case fails
+preflight even when the test command exits zero. The
+[test policy](../scripts/ci/python-policy.json) records the exact optional
+cases and their skip reasons, including optional WebKit checks in the Chromium
+lane. The retained preflight metrics record report validation time separately.
+
 The focused contracts cover exact reference/EV/cashflow arithmetic, collection
 budget and Stop guards, checkpoint timing and persistence, lossless export, and
 the deployment paths affected by the change. Storage/migration changes add a
@@ -111,6 +119,8 @@ The plan prints the precise selected commands and browser targets. Local
 execution uses disposable fixtures. Set `PG_CONFIG` to PostgreSQL 16's
 `pg_config` for selected SQL and browser checks. The browser checks use the
 locked Playwright environment and Chromium from the Full validation setup.
+Browser lock and hosted setup edits select a Chromium smoke. The local affected
+selector runs SQL-backed browser targets inside the disposable PostgreSQL harness.
 
 For a specific changed owner, running its narrow regression directly remains
 appropriate. Full local subsystem routing and explicit extended assurance remain

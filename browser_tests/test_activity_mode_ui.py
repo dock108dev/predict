@@ -275,6 +275,145 @@ def test_settings_can_retry_stop_after_watchdog_revokes_dispatch():
     asyncio.run(journey())
 
 
+@pytest.mark.parametrize(
+    ("action", "stale_status"),
+    [("stop", 200), ("stop", 503), ("pause", 200), ("recover", 200)],
+)
+def test_settings_keeps_acknowledged_controls_after_an_older_read(action, stale_status):
+    from playwright.async_api import async_playwright, expect
+
+    async def journey():
+        mode = ModeFixture(owner=True)
+        older_read, release_older_read = asyncio.Event(), asyncio.Event()
+        reads, commands = 0, []
+        storage = dict(retained_bytes=1048576)
+        status = dict(
+            dispatch_enabled=action != "recover",
+            runtime_id="runtime",
+            candidate_digest="candidate",
+            config={"enabled": True},
+            data_runtime={"healthy": True, "paused_sources": []},
+            sources=[{"provider": "sportsgameodds"}],
+        )
+
+        async def serve(route):
+            nonlocal reads
+            path = urlparse(route.request.url).path
+            if path == "/settings":
+                await route.fulfill(path=ASSETS / "settings.html")
+            elif path == "/api/admin/status":
+                reads += 1
+                if reads == 2:
+                    prior = deepcopy(status)
+                    older_read.set()
+                    await release_older_read.wait()
+                    await route.fulfill(status=stale_status, json=prior)
+                else:
+                    await route.fulfill(json=status)
+            elif path == "/api/admin/current":
+                commands.append(route.request.post_data_json)
+                if action == "pause":
+                    status["data_runtime"]["paused_sources"] = ["sportsgameodds"]
+                else:
+                    status["dispatch_enabled"] = action == "recover"
+                await route.fulfill(json=status)
+            elif path == "/api/workspace/status":
+                await route.fulfill(json=dict(storage=storage))
+            elif path.startswith("/api/") and path != "/api/admin/activity-mode":
+                await route.fulfill(status=503, json={"error": "fixture_not_available"})
+            else:
+                await mode.serve(route)
+
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            page = await browser.new_page()
+            await page.route("**/*", serve)
+            await page.goto("https://predict.fixture/settings")
+            collection = page.locator("#collection-state")
+            await expect(collection).to_contain_text(
+                "Stopped" if action == "recover" else "Running"
+            )
+            stop = page.locator('[data-control="stop"]')
+            resume = page.locator('[data-control="recover"]')
+            pause = page.locator('[data-control="pause"]')
+            refresh = page.locator("#settings-refresh")
+            await expect(page.locator("#collection-schedule")).to_contain_text(
+                "30 minutes"
+            )
+            await expect(page.locator("#storage-state")).to_contain_text("1.0 MiB")
+            mode.settings["monitor_interval_seconds"] = 900
+            storage["retained_bytes"] *= 2
+            await refresh.click()
+            await asyncio.wait_for(older_read.wait(), timeout=5)
+            await expect(page.locator("#collection-schedule")).to_contain_text(
+                "15 minutes"
+            )
+            await expect(page.locator("#storage-state")).to_contain_text("2.0 MiB")
+
+            control = {"stop": stop, "recover": resume, "pause": pause}[action]
+            await expect(control).to_be_enabled()
+            async with page.expect_response("**/api/admin/current") as acknowledged:
+                await control.click()
+            assert (await acknowledged.value).ok
+            expected = {"action": action}
+            if action == "pause":
+                expected["source"] = "sportsgameodds"
+            if action == "recover":
+                expected.update(runtime_id="runtime", candidate_digest="candidate")
+            assert commands == [expected]
+
+            async def check_acknowledgment():
+                if action == "stop":
+                    await expect(collection).to_contain_text("Stopped")
+                    await expect(resume).to_be_visible()
+                    await expect(resume).to_be_enabled()
+                    await expect(stop).to_be_hidden()
+                    await expect(page.locator("#control-result")).to_contain_text(
+                        "Collection stopped"
+                    )
+                else:
+                    await expect(collection).to_contain_text("Running")
+                    await expect(stop).to_be_enabled()
+                    await expect(stop).to_be_visible()
+                    await expect(resume).to_be_hidden()
+                    if action == "pause":
+                        await expect(pause).to_have_text("Paused")
+                        await expect(pause).to_be_disabled()
+                        await expect(page.locator("#control-result")).to_contain_text(
+                            "Source pause acknowledged"
+                        )
+                    else:
+                        await expect(page.locator("#control-result")).to_contain_text(
+                            "Collection resumed"
+                        )
+                await expect(page.locator("#settings-status")).to_be_empty()
+
+            await check_acknowledgment()
+            async with page.expect_response("**/api/admin/status") as stale:
+                release_older_read.set()
+            late = await stale.value
+            assert late.status == stale_status
+            await late.finished()
+            await page.evaluate(
+                "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
+            )
+            await check_acknowledgment()
+
+            status["dispatch_enabled"] = action == "stop"
+            status["data_runtime"]["paused_sources"] = []
+            await refresh.click()
+            await expect(collection).to_contain_text(
+                "Running" if action == "stop" else "Stopped"
+            )
+            await expect(page.locator("#settings-checked")).to_contain_text(
+                "Status read"
+            )
+            assert reads == 3
+            await browser.close()
+
+    asyncio.run(journey())
+
+
 @pytest.mark.parametrize("path", ["/", "/browse-odds", "/arbs"])
 def test_public_modes_are_read_only_and_settings_require_owner(path):
     from playwright.async_api import async_playwright, expect

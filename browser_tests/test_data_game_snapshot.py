@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 from datetime import timedelta
+from functools import partial
+import json
 from time import monotonic
 from unittest import skipUnless
 from unittest.mock import patch
@@ -11,7 +13,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 
-from app.dashboard import research_api
+from app.dashboard import data_browser, research_api
 from app.dashboard.request_guard import dashboard_guard
 from app.storage import native_trading
 from app.storage.store import stamp
@@ -61,9 +63,140 @@ class DataGameSnapshot(PregameFixture):
         app.router.add_get("/data", data_page)
         app.router.add_get("/view/current/{name}", asset)
         app.router.add_get("/api/workspace/collection", collection)
-        with patch.object(research_api, "CatalogReads", return_value=reads):
+        with (
+            patch.object(research_api, "CatalogReads", return_value=reads),
+            patch.object(
+                data_browser,
+                "mount",
+                partial(data_browser.mount, connector=self.connect),
+            ),
+        ):
             research_api.mount(app, campaigns_only=True)
         return app, reads
+
+    async def test_damaged_quote_snapshot_keeps_market_and_odds_pull_evidence(self):
+        title = "Away at Home"
+        with self.connect() as db:
+            pull = self.start(db, game=title)
+            self.publish(
+                db, pull, test_market_board_sql.captured_offer(), legacy_projection=True
+            )
+
+        app, catalog_reads = self.workspace()
+        async with TestServer(app) as server, async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            page = await browser.new_page(viewport={"width": 390, "height": 650})
+            reads = []
+            page.on("request", lambda request: reads.append(request))
+            await page.goto(str(server.make_url("/data")))
+            await page.get_by_role("link", name="Market history").click()
+            market = page.locator("#catalog-rows tr").filter(has_text=title).first
+            await market.get_by_role("link", name="Offers & history").click()
+            detail = page.locator("#game-content")
+            await detail.get_by_role("button", name="Inspect").click()
+            dialog = page.get_by_role("dialog")
+            export = dialog.get_by_role(
+                "link", name="Export this exact offer & supporting calculation"
+            )
+            async with page.expect_download() as downloaded:
+                await export.click()
+            retained = json.loads((await (await downloaded.value).path()).read_text())
+            exact = parse_qs(urlsplit(page.url).query)
+            identity = {"id": exact["offer"][0], "revision": exact["revision"][0]}
+            assert retained["selected_offer"]["id"] == identity["id"]
+            assert retained["selected_offer"]["revision"] == identity["revision"]
+            assert (
+                retained["provider_requests"] == retained["scheduled_calculations"] == 0
+            )
+            await dialog.get_by_role("button", name="Close").click()
+
+            catalog_reads.close()
+            catalog_reads.reference_prices.clear()
+            # Inject storage damage in this isolated database. Restore the write
+            # guard in the same transaction before serving the browser again.
+            with self.connect() as db, db.transaction():
+                db.execute(
+                    "ALTER TABLE public.market_pull_evidence DISABLE TRIGGER market_pull_evidence_immutable"
+                )
+                db.execute(
+                    "UPDATE public.market_pull_evidence SET body=%s WHERE pull_id=%s",
+                    (b"damaged", pull),
+                )
+                db.execute(
+                    "ALTER TABLE public.market_pull_evidence ENABLE TRIGGER market_pull_evidence_immutable"
+                )
+
+            await page.goto(str(server.make_url("/data")))
+            market = page.locator("#catalog-rows tr").filter(has_text=title).first
+            async with page.expect_response("**/api/research/market?*") as opened:
+                await market.get_by_role("link", name="Offers & history").click()
+            market_evidence = await (await opened.value).json()
+            assert market_evidence["row"]["id"] == exact["market"][0]
+            assert market_evidence["acquisition"]["coverage"]["covers_board"]
+            await expect(detail).to_contain_text("Quote snapshot archive unavailable")
+            await expect(detail.get_by_role("button", name="Inspect")).to_have_count(0)
+            async with page.expect_response("**/api/research/data/pull?*") as odds_pull:
+                await detail.get_by_role("link", name="Open original odds pull").click()
+            pull_evidence = await (await odds_pull.value).json()
+            assert pull_evidence["pull"]["pull_id"] == pull
+            assert pull_evidence["pull"]["request_scope"]["eventIDs"] == "source-game"
+            assert pull_evidence["receipts"][0]["attempt_id"] == "accepted:" + pull
+            assert pull_evidence["snapshot_evidence"] == {
+                "state": "unavailable",
+                "reason": "market_snapshot_evidence_integrity",
+            }
+            assert pull_evidence["total_records"] is None and not pull_evidence["rows"]
+            await expect(
+                page.get_by_text("Quote snapshot archive unavailable.", exact=False)
+            ).to_be_visible()
+            await expect(
+                page.get_by_text("Receipt identity and returned events")
+            ).to_be_visible()
+
+            bookmark = {
+                key: exact[key][0] for key in ("market", "pull", "offer", "revision")
+            }
+            async with page.expect_response("**/api/research/market?*") as opened_exact:
+                await page.goto(str(server.make_url("/data?" + urlencode(bookmark))))
+            degraded = await (await opened_exact.value).json()
+            assert (
+                degraded["requested_offer"] == identity
+                and degraded["selected_offer"] is None
+            )
+            assert degraded["snapshot"] is None and not (
+                degraded["offers"]
+                or degraded["reference_inputs"]
+                or degraded["raw_quotes"]
+            )
+            for key, value in bookmark.items():
+                assert parse_qs(urlsplit(page.url).query)[key] == [value]
+            await expect(dialog).to_contain_text("Exact offer evidence unavailable")
+            await expect(export).to_have_count(0)
+            blocked = await page.request.get(
+                str(server.make_url("/api/research/market-export")),
+                params=dict(
+                    market_id=bookmark["market"],
+                    pull_id=pull,
+                    offer_id=identity["id"],
+                    revision=identity["revision"],
+                ),
+            )
+            assert (
+                blocked.status == 409 and "content-disposition" not in blocked.headers
+            )
+            assert all(
+                request.method == "GET"
+                and urlsplit(request.url).netloc == urlsplit(page.url).netloc
+                for request in reads
+                if request.url.startswith("http")
+            )
+            assert (
+                market_evidence["provider_requests"]
+                == pull_evidence["provider_requests"]
+                == degraded["provider_requests"]
+                == 0
+            )
+            await browser.close()
 
     async def test_native_link_uses_original_snapshot_and_dated_sportsbook_inputs(self):
         at = stamp(AT)

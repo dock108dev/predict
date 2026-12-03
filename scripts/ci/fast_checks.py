@@ -11,7 +11,19 @@ import re
 import subprocess
 import sys
 import time
+from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
+
+from lane_targets import (
+    DASHBOARD_FOCUS_SQL,
+    DASHBOARD_PAIR_BROWSER,
+    DATA_BROWSER,
+    SGO_EXPERIMENT_SQL,
+    SGO_MONITOR_SQL,
+    native_dashboard_path,
+    workspace_browser,
+)
+from required_evidence import validate_focused_junit
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE = {
@@ -31,7 +43,7 @@ SQL_CORE = {
 SQL_WORKSPACE = SQL_CORE | {
     "tests/test_data_workspace_sql.py",
     "tests/test_ev_experiment_sql.py::ExperimentSQL::test_reference_scope_transition_preserves_old_policy_and_declared_checkpoint_requests",
-    "tests/test_experiment_acquisition_sql.py",
+    SGO_EXPERIMENT_SQL,
     "tests/test_fee_mode_sql.py",
     "tests/test_fee_pricing_sql.py",
     "tests/test_market_board_sql.py",
@@ -40,7 +52,7 @@ SQL_WORKSPACE = SQL_CORE | {
 }
 SQL_SGO = {
     "tests/test_sgo_delivery_sql.py",
-    "tests/test_sgo_monitor_admission_sql.py",
+    SGO_MONITOR_SQL,
     "tests/test_sportsgameodds_ingress_sql.py",
     "tests/test_sportsgameodds_reference_sql.py",
 }
@@ -61,15 +73,12 @@ MIXED_SQL = {
     "tests/test_t10_recovery.py": ("DatedD1RecoverySQL", "RecoverySQL"),
 }
 DASHBOARD_PAIR_SQL = "tests/test_dashboard_pair_sql.py"
-DASHBOARD_PAIR_BROWSER = "browser_tests/test_dashboard_pair.py"
 BASELINE_BROWSER = {
     DASHBOARD_PAIR_BROWSER,
     "browser_tests/test_dashboard_workspace.py",
-    "browser_tests/test_data_game_snapshot.py",
     "browser_tests/test_experiment_workspace.py",
-    "browser_tests/test_personal_data_workspace.py",
     "browser_tests/test_paper_campaign_integration.py",
-}
+} | DATA_BROWSER
 DOMAINS = {
     "collection": {
         "tests/test_sportsgameodds_adapter.py",
@@ -147,6 +156,7 @@ def plan(root, paths, *, broad=False):
             len(candidate.parts) == 1 and candidate.suffix == ".md"
         ):
             continue
+        browser.update(workspace_browser(path))
         if (
             path.startswith(("tests/test_", "browser_tests/test_"))
             and candidate.suffix == ".py"
@@ -181,7 +191,7 @@ def plan(root, paths, *, broad=False):
             scopes.add("deploy")
         if path.startswith("app/collection/"):
             scopes.add("collection")
-            sql.add("tests/test_experiment_acquisition_sql.py")
+            sql.add(SGO_EXPERIMENT_SQL)
         if path in (
             "app/collection/current_native.py",
             "app/collection/current_native_publication.py",
@@ -218,11 +228,6 @@ def plan(root, paths, *, broad=False):
                 }
             )
         if path in (
-            "app/dashboard/opportunity_static/current/dashboard.js",
-            "app/dashboard/opportunity_static/current/research-tools.js",
-        ):
-            browser.add("browser_tests/test_dashboard_workspace.py")
-        if path in (
             "app/comparison/dashboard_pair.py",
             "app/comparison/execution_contract.py",
             "app/comparison/experiment_depth_execution.py",
@@ -234,19 +239,6 @@ def plan(root, paths, *, broad=False):
         ):
             browser.add(DASHBOARD_PAIR_BROWSER)
             sql.add(DASHBOARD_PAIR_SQL)
-        if path in (
-            "app/dashboard/opportunity_static/current/data.js",
-            "app/dashboard/opportunity_static/current/data-market.js",
-            "app/dashboard/research_api.py",
-            "app/storage/market_board.py",
-            "app/storage/research_catalog.py",
-        ):
-            browser.update(
-                {
-                    "browser_tests/test_data_game_snapshot.py",
-                    "browser_tests/test_personal_data_workspace.py",
-                }
-            )
         if path in (
             "app/research/paper_campaigns.py",
             "app/research/paper_depth.py",
@@ -263,6 +255,13 @@ def plan(root, paths, *, broad=False):
             "tests/test_original_receipts.py",
         ):
             pure.add("tests/test_original_receipts.py")
+        if path in (
+            "app/collection/original_receipts.py",
+            "app/collection/sportsgameodds_collector.py",
+        ):
+            pure.add("tests/test_sportsgameodds_collector.py")
+        if path == "app/collection/sportsgameodds_worker.py":
+            pure.add("tests/test_sportsgameodds_worker.py")
         if path in (
             "app/collection/current_service.py",
             "app/collection/data_runtime.py",
@@ -283,6 +282,8 @@ def plan(root, paths, *, broad=False):
         if path.startswith(("app/research/", "app/storage/")):
             scopes.add("research")
             sql.update(SQL_CORE)
+        if native_dashboard_path(path):
+            sql.add(DASHBOARD_FOCUS_SQL)
         if path.startswith(
             (
                 "app/collection/native_trading",
@@ -444,6 +445,7 @@ def plan(root, paths, *, broad=False):
             )
             or path
             in (
+                "app/collection/activity_collector.py",
                 "app/collection/current_database.py",
                 "app/comparison/reference_scope.py",
                 *SQL_SGO,
@@ -451,8 +453,10 @@ def plan(root, paths, *, broad=False):
         ):
             sql.update(SQL_SGO)
         if path.startswith("app/storage/pregame_cohort") or path in (
+            "app/collection/activity_collector.py",
             "app/collection/current_database.py",
             "app/collection/current_ingress.py",
+            "app/collection/sportsgameodds_worker.py",
             "app/storage/migrations/124_pregame_projection_recovery.sql",
             SQL_MONITOR,
         ):
@@ -799,6 +803,17 @@ def postgres_shards(command):
     return commands
 
 
+def validation_jobs(commands):
+    jobs = []
+    for name, command in commands:
+        shards = postgres_shards(command) if name == "postgres" else [command]
+        jobs.extend(
+            (name if len(shards) == 1 else f"{name}-{index}", shard)
+            for index, shard in enumerate(shards, 1)
+        )
+    return jobs
+
+
 def run_checks(commands, *, root=ROOT):
     """Pass lint and workflow checks, then join independent validation.
 
@@ -837,18 +852,38 @@ def run_checks(commands, *, root=ROOT):
 
     independent = [item for item in commands if item[0] in validation_names]
     if independent:
-        jobs = []
-        for name, command in independent:
-            shards = postgres_shards(command) if name == "postgres" else [command]
-            jobs.extend(
-                (name if len(shards) == 1 else f"{name}-{index}", shard)
-                for index, shard in enumerate(shards, 1)
-            )
+        jobs = validation_jobs(independent)
         with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
             futures = [pool.submit(measured, item) for item in jobs]
             # Keep report order deterministic and await every submitted owner.
             checks.extend(future.result() for future in futures)
     return checks, next((row["returncode"] for row in checks if row["returncode"]), 0)
+
+
+def preflight_evidence(commands, optional_skips):
+    evidence = []
+    for name, command in validation_jobs(commands):
+        if name == "portable":
+            report = Path(command[-1])
+            targets = [arg for arg in command[:-2] if arg.startswith("tests/")]
+        else:
+            directory = Path(command[command.index("--report-dir") + 1])
+            report = directory / "junit.xml"
+            targets = command[command.index("--tests") + 1 :]
+        result = dict(name=name, report=str(report), status="PASS")
+        try:
+            if (
+                name != "portable"
+                and json.loads((report.parent / "targets.json").read_text()) != targets
+            ):
+                raise ValueError(
+                    "Disposable runner targets differ from the selected plan"
+                )
+            result["tests"] = validate_focused_junit(report, targets, optional_skips)
+        except (OSError, ValueError, ParseError) as exc:
+            result.update(status="FAIL", error=str(exc))
+        evidence.append(result)
+    return evidence
 
 
 def preflight_checks(selected, output, *, include_sql, include_portable=False):
@@ -875,15 +910,44 @@ def preflight_checks(selected, output, *, include_sql, include_portable=False):
                 command[command.index("--report-dir") + 1] = str(output / "postgres")
                 commands.append((name, command))
     if include_portable:
-        output.mkdir(parents=True, exist_ok=True)
         commands.extend(
             (name, [*command, "--junitxml", str(output / "portable.xml")])
             for name, command in selected["commands"]
             if name == "portable"
         )
+    output.mkdir(parents=True, exist_ok=True)
     checks, code = run_checks(commands)
+    started = time.monotonic()
+    evidence = []
+    if not code:
+        policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
+        evidence = preflight_evidence(commands, policy["preflight_optional_skips"])
+        if any(result["status"] == "FAIL" for result in evidence):
+            code = 1
+    seconds = round(time.monotonic() - started, 3)
+    (output / "metrics.json").write_text(
+        json.dumps(
+            dict(
+                schema=1,
+                tested_sha=os.environ.get("GITHUB_SHA"),
+                overall="FAIL" if code else "PASS",
+                checks=checks,
+                evidence=evidence,
+                evidence_seconds=seconds,
+            ),
+            indent=2,
+        )
+        + "\n"
+    )
     for check in checks:
         print(f"{check['name']}: {check['status']} ({check['seconds']}s)")
+    for result in evidence:
+        if result["status"] == "FAIL":
+            print(
+                f"{result['name']} evidence: FAIL ({result['error']})", file=sys.stderr
+            )
+    if evidence:
+        print(f"Selected test evidence checked in {seconds}s")
     return code
 
 
@@ -970,12 +1034,11 @@ def main(argv=None):
         verified_sha = os.environ.get(variable)
         if not verified_sha:
             if (
-                name == "portable"
-                and decision
+                decision
                 and os.environ.get("GITHUB_ACTIONS") == "true"
                 and any(check == name for check, _ in selected["commands"])
             ):
-                raise ValueError("Required portable candidate preflight is missing")
+                raise ValueError(f"Required {label} candidate preflight is missing")
             continue
         if (
             not decision

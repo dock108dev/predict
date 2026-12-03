@@ -27,31 +27,86 @@ from tests.test_paper_campaigns import config, fixed_config, native_fixed_config
 def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_failure():
     endpoint = "/api/research/workspace/campaigns"
     campaign_id, run_id, game_id = "a" * 64, "b" * 64, "d" * 64
-    start, cutoff, end = "2026-11-29T21:00:00Z", "2026-11-30T20:50:00Z", "2026-11-30T21:00:00Z"
+    start, cutoff, end = (
+        "2026-11-29T21:00:00Z",
+        "2026-11-30T20:50:00Z",
+        "2026-11-30T21:00:00Z",
+    )
     deadline = "2026-11-30T20:51:00Z"
     saved = dict(
-        configuration(native_fixed_config(retained_replay_start_at="2026-11-29T11:50:00-05:00")),
+        configuration(
+            native_fixed_config(retained_replay_start_at="2026-11-29T11:50:00-05:00")
+        ),
         id=campaign_id,
     )
-    counts = dict(tracked=4, healthy=1, issues=1, open=1, cancelled=1, pending_evidence=1)
-    sportsbook_gap = dict(game_id=game_id, title="Chicago Bulls at Miami Heat",
-        source="sportsgameodds", state="sportsbook_gap", reason="sgo_provider_interval_limit",
-        detail="sportsbook_refused", saved_state="published", run_id=run_id, game_date="2026-11-30")
-    native_gap = dict(game_id="e" * 64, title="Vegas Golden Knights at Seattle Kraken",
-        state="native_gap", reason="official_depth_receipt_unavailable", saved_state="unavailable")
-    health = dict(available=True, campaign_id=campaign_id, hours=24, as_of=end,
-        window=dict(start_at=start, end_at=end), counts=counts, empty=False,
-        venue_evidence=dict(novig=dict(audited_games=1, observed_candidates=9),
-            kalshi=dict(audited_games=1, observed_candidates=3, source_gaps=dict(stale=1))),
-        groups=[dict(target_at=cutoff, deadline_at=deadline, counts=counts, examples=[sportsbook_gap])],
-        truncated=dict(groups=False, examples=False, counts=False))
-    older = dict(target_at="2026-11-29T20:50:00Z", counts=dict(issues=1), examples=[native_gap])
-    week = dict(health, hours=168, window=dict(start_at="2026-11-23T21:00:00Z", end_at=end),
-        counts=dict(counts, issues=2, tracked=5), groups=[*health["groups"], older],
-        truncated=dict(groups=False, examples=True, counts=False))
-    empty = dict(week, empty=True, counts=dict(tracked=0, healthy=0, issues=0, open=0, cancelled=0),
-                 groups=[], venue_evidence={}, truncated={})
-    responses = {24: iter([(200, health), (503, {})]), 168: iter([(200, week), (503, {}), (200, empty)])}
+    counts = dict(
+        tracked=4, healthy=1, issues=1, open=1, cancelled=1, pending_evidence=1
+    )
+    sportsbook_gap = dict(
+        game_id=game_id,
+        title="Chicago Bulls at Miami Heat",
+        source="sportsgameodds",
+        state="sportsbook_gap",
+        reason="sgo_provider_interval_limit",
+        detail="sportsbook_refused",
+        saved_state="published",
+        run_id=run_id,
+        game_date="2026-11-30",
+    )
+    native_gap = dict(
+        game_id="e" * 64,
+        title="Vegas Golden Knights at Seattle Kraken",
+        state="native_gap",
+        reason="official_depth_receipt_unavailable",
+        saved_state="unavailable",
+    )
+    health = dict(
+        available=True,
+        campaign_id=campaign_id,
+        hours=24,
+        as_of=end,
+        window=dict(start_at=start, end_at=end),
+        counts=counts,
+        empty=False,
+        venue_evidence=dict(
+            novig=dict(audited_games=1, observed_candidates=9),
+            kalshi=dict(
+                audited_games=1, observed_candidates=3, source_gaps=dict(stale=1)
+            ),
+        ),
+        groups=[
+            dict(
+                target_at=cutoff,
+                deadline_at=deadline,
+                counts=counts,
+                examples=[sportsbook_gap],
+            )
+        ],
+        truncated=dict(groups=False, examples=False, counts=False),
+    )
+    older = dict(
+        target_at="2026-11-29T20:50:00Z", counts=dict(issues=1), examples=[native_gap]
+    )
+    week = dict(
+        health,
+        hours=168,
+        window=dict(start_at="2026-11-23T21:00:00Z", end_at=end),
+        counts=dict(counts, issues=2, tracked=5),
+        groups=[*health["groups"], older],
+        truncated=dict(groups=False, examples=True, counts=False),
+    )
+    empty = dict(
+        week,
+        empty=True,
+        counts=dict(tracked=0, healthy=0, issues=0, open=0, cancelled=0),
+        groups=[],
+        venue_evidence={},
+        truncated={},
+    )
+    responses = {
+        24: iter([(200, health), (503, {})]),
+        168: iter([(200, week), (503, {}), (200, empty)]),
+    }
     reads = []
 
     def serve(route):
@@ -78,7 +133,9 @@ def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_fa
             route.fulfill(status=404)
 
     with research_http_fixture(serve) as base, sync_playwright() as runtime:
-        browser = runtime.chromium.launch(executable_path=os.getenv("PREDICT_CI_CHROMIUM"))
+        browser = runtime.chromium.launch(
+            executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+        )
         page = browser.new_page(viewport={"width": 390, "height": 850})
         page.clock.install()
         page.goto(f"{base}/experiments?campaign={campaign_id}&view=trades")
@@ -97,31 +154,44 @@ def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_fa
         expect(panel).to_contain_text("SportsGameOdds provider limit reached")
         expect(panel).to_contain_text("Capture deadline Nov 30, 2026, 3:51:00 PM EST")
         expect(panel.get_by_role("link", name="Open saved game")).to_have_attribute(
-            "href", re.compile(f"run={run_id}.*game={game_id}"))
-        expect(panel.get_by_role("link", name="Open capture audit JSON")).to_have_attribute(
-            "href", re.compile(r"capture-health\?hours=24$"))
+            "href", re.compile(f"run={run_id}.*game={game_id}")
+        )
+        expect(
+            panel.get_by_role("link", name="Open capture audit JSON")
+        ).to_have_attribute("href", re.compile(r"capture-health\?hours=24$"))
         panel.get_by_text("Venue coverage in this window", exact=True).click()
         venue_rows = panel.get_by_role("region", name="Venue capture coverage by range")
-        expect(venue_rows.get_by_role("row").filter(has_text="Kalshi")).to_contain_text("Stale · 1 game")
-        expect(venue_rows.get_by_role("row").filter(has_text="Novig")).to_contain_text("9")
+        expect(venue_rows.get_by_role("row").filter(has_text="Kalshi")).to_contain_text(
+            "Stale · 1 game"
+        )
+        expect(venue_rows.get_by_role("row").filter(has_text="Novig")).to_contain_text(
+            "9"
+        )
 
         panel.get_by_label("Capture history").select_option("168")
         expect(panel.get_by_role("status")).to_contain_text("2 capture gaps")
         expect(panel).to_contain_text("Vegas Golden Knights at Seattle Kraken")
         expect(panel).to_contain_text("Official book receipt unavailable")
         expect(panel).to_contain_text("report reached its display limit")
-        expect(panel.get_by_role("link", name="Open capture audit JSON")).to_have_attribute(
-            "href", re.compile(r"capture-health\?hours=168$"))
+        expect(
+            panel.get_by_role("link", name="Open capture audit JSON")
+        ).to_have_attribute("href", re.compile(r"capture-health\?hours=168$"))
 
         page.clock.fast_forward(30_100)
         expect(panel).to_contain_text("Showing the last successful audit")
         expect(panel.get_by_role("status")).to_contain_text("2 capture gaps")
         page.clock.fast_forward(30_100)
-        expect(panel.get_by_role("status")).to_contain_text("No tracked games reached a T−10 check")
-        expect(panel.get_by_text("Showing the last successful audit", exact=False)).to_be_hidden()
+        expect(panel.get_by_role("status")).to_contain_text(
+            "No tracked games reached a T−10 check"
+        )
+        expect(
+            panel.get_by_text("Showing the last successful audit", exact=False)
+        ).to_be_hidden()
 
         page.get_by_role("link", name="Results by day", exact=True).click()
-        expect(panel.get_by_role("status")).to_have_text("T−10 capture health is unavailable.")
+        expect(panel.get_by_role("status")).to_have_text(
+            "T−10 capture health is unavailable."
+        )
         assert reads == [24, 168, 168, 168, 24]
         browser.close()
 
@@ -134,23 +204,46 @@ def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_fa
         pytest.param("webkit", "iPhone 13 Mini", 320, id="webkit-narrow"),
     ],
 )
-def test_official_campaign_shows_same_game_venue_coverage_before_results(engine, device, width):
+def test_official_campaign_shows_same_game_venue_coverage_before_results(
+    engine, device, width
+):
     endpoint = "/api/research/workspace"
     campaign_id, run_id = "a" * 64, "b" * 64
     day, title = "2026-11-29", "Test Away at Test Home"
     saved = dict(configuration(native_fixed_config()), id=campaign_id)
     entry = dict(
-        game_id="test-game", title=title, status="captured",
-        native_depth_status="official_depth_replayed", target_at=f"{day}T20:50:00Z",
-        native_source_gaps={"prophetx": "prophetx_production_affiliate_key_and_tournament_ids_required",
-                            "polymarket_us:spread": "throttled"},
-        native_retention_audit=dict(venues={
-            "novig": dict(observed_candidates=4, full_size_in_band_candidates=2, qualifying_candidates=1, exclusions={}),
-            "kalshi": dict(observed_candidates=3, full_size_in_band_candidates=2, qualifying_candidates=0,
-                          exclusions={"stale": 1}, control_exclusion_reason="net_ev_below_minimum"),
-            "polymarket_us": dict(observed_candidates=3, full_size_in_band_candidates=0, qualifying_candidates=0,
-                                 exclusions={"throttled": 3}),
-        }),
+        game_id="test-game",
+        title=title,
+        status="captured",
+        native_depth_status="official_depth_replayed",
+        target_at=f"{day}T20:50:00Z",
+        native_source_gaps={
+            "prophetx": "prophetx_production_affiliate_key_and_tournament_ids_required",
+            "polymarket_us:spread": "throttled",
+        },
+        native_retention_audit=dict(
+            venues={
+                "novig": dict(
+                    observed_candidates=4,
+                    full_size_in_band_candidates=2,
+                    qualifying_candidates=1,
+                    exclusions={},
+                ),
+                "kalshi": dict(
+                    observed_candidates=3,
+                    full_size_in_band_candidates=2,
+                    qualifying_candidates=0,
+                    exclusions={"stale": 1},
+                    control_exclusion_reason="net_ev_below_minimum",
+                ),
+                "polymarket_us": dict(
+                    observed_candidates=3,
+                    full_size_in_band_candidates=0,
+                    qualifying_candidates=0,
+                    exclusions={"throttled": 3},
+                ),
+            }
+        ),
     )
     selection = dict(game_id=entry["game_id"], venue="novig")
     games = list(game_rows([entry], [selection], [selection]))
@@ -169,16 +262,27 @@ def test_official_campaign_shows_same_game_venue_coverage_before_results(engine,
         elif path.endswith("/trades"):
             route.fulfill(json=dict(trades=[], venue_coverage=summary))
         elif "/days/" in path:
-            route.fulfill(json=dict(config=saved, modes=dict(fixed_profit=dict(run_id=run_id, snapshots=[]))))
+            route.fulfill(
+                json=dict(
+                    config=saved,
+                    modes=dict(fixed_profit=dict(run_id=run_id, snapshots=[])),
+                )
+            )
         elif path.endswith("/results"):
             route.fulfill(json=dict(status=dict(state="collecting")))
         elif path == f"{endpoint}/runs/{run_id}":
-            route.fulfill(json=dict(
-                run=dict(id=run_id, date=day),
-                definition=dict(campaign_id=campaign_id, sizing_mode="fixed_profit"),
-                report=dict(policy=saved, portfolios=dict(best_venue=dict(count=1))),
-                venue_coverage=dict(summary=summary, games=games),
-            ))
+            route.fulfill(
+                json=dict(
+                    run=dict(id=run_id, date=day),
+                    definition=dict(
+                        campaign_id=campaign_id, sizing_mode="fixed_profit"
+                    ),
+                    report=dict(
+                        policy=saved, portfolios=dict(best_venue=dict(count=1))
+                    ),
+                    venue_coverage=dict(summary=summary, games=games),
+                )
+            )
         else:
             route.fulfill(status=404)
 
@@ -198,34 +302,62 @@ def test_official_campaign_shows_same_game_venue_coverage_before_results(engine,
         browser_type = getattr(runtime, engine)
         if engine == "webkit" and not Path(browser_type.executable_path).exists():
             pytest.skip("WebKit is unavailable in the Chromium-only browser lane")
-        executable_path = os.getenv("PREDICT_CI_CHROMIUM") if engine == "chromium" else None
+        executable_path = (
+            os.getenv("PREDICT_CI_CHROMIUM") if engine == "chromium" else None
+        )
         browser = browser_type.launch(executable_path=executable_path)
-        page = browser.new_page(**{
-            **(runtime.devices[device] if device else {"is_mobile": True, "has_touch": True}),
-            "viewport": {"width": width, "height": 850},
-            "color_scheme": "dark",
-        })
+        page = browser.new_page(
+            **{
+                **(
+                    runtime.devices[device]
+                    if device
+                    else {"is_mobile": True, "has_touch": True}
+                ),
+                "viewport": {"width": width, "height": 850},
+                "color_scheme": "dark",
+            }
+        )
         page.goto(f"{base}/experiments?campaign={campaign_id}&view=trades")
         page.get_by_text("Review coverage", exact=True).click()
         aggregate = page.get_by_role("region", name="Venue coverage summary")
-        expect(aggregate.get_by_role("row", name=re.compile("Novig")).get_by_role("cell").nth(4)).to_have_text("1")
-        expect(aggregate.get_by_role("row", name=re.compile("Polymarket US"))).to_contain_text("Throttled · 3 sides")
+        expect(
+            aggregate.get_by_role("row", name=re.compile("Novig"))
+            .get_by_role("cell")
+            .nth(4)
+        ).to_have_text("1")
+        expect(
+            aggregate.get_by_role("row", name=re.compile("Polymarket US"))
+        ).to_contain_text("Throttled · 3 sides")
         expect_coverage_fits(aggregate)
-        exclusions = aggregate.get_by_role("row", name=re.compile("ProphetX")).locator("details")
+        exclusions = aggregate.get_by_role("row", name=re.compile("ProphetX")).locator(
+            "details"
+        )
         exclusions.locator("summary").click()
         expect(exclusions.get_by_role("listitem")).to_have_text(
             "Production affiliate key and tournament IDs required · 1 game"
         )
         expect_coverage_fits(aggregate)
-        page.goto(f"{base}/experiments?campaign={campaign_id}&view=daily&ledger_view=games&date={day}")
+        page.goto(
+            f"{base}/experiments?campaign={campaign_id}&view=daily&ledger_view=games&date={day}"
+        )
         page.get_by_text("Compare venues for a game").click()
         page.get_by_role("link", name=title, exact=True).click()
         details = page.get_by_role("region", name="Same-game venue coverage")
-        expect(page.get_by_role("heading", name=f"Venue coverage for {title}")).to_be_visible()
-        expect(details.get_by_role("row", name=re.compile("Kalshi"))).to_contain_text("Below EV floor")
-        expect(details.get_by_role("row", name=re.compile("Polymarket US"))).to_contain_text("No usable full-size offer")
-        expect(details.get_by_role("row", name=re.compile("Polymarket US"))).to_contain_text("Spread · Throttled")
-        expect(details.get_by_role("row", name=re.compile("ProphetX"))).to_contain_text("Production affiliate key and tournament IDs required")
+        expect(
+            page.get_by_role("heading", name=f"Venue coverage for {title}")
+        ).to_be_visible()
+        expect(details.get_by_role("row", name=re.compile("Kalshi"))).to_contain_text(
+            "Below EV floor"
+        )
+        expect(
+            details.get_by_role("row", name=re.compile("Polymarket US"))
+        ).to_contain_text("No usable full-size offer")
+        expect(
+            details.get_by_role("row", name=re.compile("Polymarket US"))
+        ).to_contain_text("Spread · Throttled")
+        expect(details.get_by_role("row", name=re.compile("ProphetX"))).to_contain_text(
+            "Production affiliate key and tournament IDs required"
+        )
         expect_coverage_fits(details)
         browser.close()
 

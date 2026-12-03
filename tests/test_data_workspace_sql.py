@@ -275,8 +275,10 @@ class DataWorkspaceSQL(PregameFixture):
         from tempfile import TemporaryDirectory
 
         from app.collection import original_receipts
+        from app.collection.sportsgameodds_adapter import parse_page
         from app.collection.sportsgameodds_transport import PageResponse
         from app.dashboard import data_browser
+        from app.storage.acquisition_snapshot import store_evidence
         from tests.test_sportsgameodds_collector import PARAMS
 
         source = page()
@@ -300,6 +302,9 @@ class DataWorkspaceSQL(PregameFixture):
             db.execute("""INSERT INTO public.market_pull_receipt(pull_id,attempt_id,receipt_sha256,received_at,membership)
                 VALUES ('browser-pull','browser-attempt',%s,%s,%s)""",
                 (digest, stamp(AT), Jsonb(dict(event_ids=[event['eventID']]))))
+            normalized = parse_page(original.body, AT)
+            store_evidence(db, 'browser-pull', dict(event=dict(title='Milwaukee Bucks at Orlando Magic'),
+                raw_quotes=normalized.quotes))
 
         app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
         data_browser.mount(app, self.connect)
@@ -308,6 +313,9 @@ class DataWorkspaceSQL(PregameFixture):
             path = Path(temporary)
             exact = original_receipts.capture(scope, original, root=path)
             later = original_receipts.capture(scope, replace(original, received_at='2026-11-17T20:02:00Z'), root=path)
+            neighboring_body = original.body + b' '
+            neighbor = original_receipts.capture(scope, replace(original, body=neighboring_body,
+                received_at='2026-11-17T20:03:00Z'), root=path)
             self.assertNotEqual(exact['id'], later['id'])
             self.assertEqual(exact['receipt_sha256'], later['receipt_sha256'])
             with patch.object(original_receipts, 'directory', return_value=path):
@@ -341,6 +349,25 @@ class DataWorkspaceSQL(PregameFixture):
                     self.assertEqual(await response.read(), original.body)
                     self.assertIn('attachment', response.headers['Content-Disposition'])
                     self.assertEqual((await client.get(base + 'original', params=dict(id='../fixture'))).status, 422)
+                    compressed = path / (digest + '.json.gz')
+                    damaged = bytearray(compressed.read_bytes())
+                    damaged[10] |= 0x06
+                    compressed.write_bytes(damaged)
+                    response = await client.get(base + 'pull', params=dict(pull='browser-pull'))
+                    self.assertEqual(response.status, 200, await response.text())
+                    degraded = await response.json()
+                    self.assertIsNone(degraded['snapshot_evidence'])
+                    self.assertTrue(degraded['rows'])
+                    retained = degraded['receipts'][0]
+                    self.assertIsNone(retained['original'])
+                    self.assertEqual(retained['receipt_sha256'], digest)
+                    self.assertEqual(retained['retention_reason'], 'original_receipt_integrity_or_manifest_failure')
+                    broken = await client.get(base + 'original', params=dict(id=exact['id'], download='1'))
+                    self.assertEqual(broken.status, 404)
+                    self.assertNotIn('Content-Disposition', broken.headers)
+                    available = await client.get(base + 'original', params=dict(id=neighbor['id'], download='1'))
+                    self.assertEqual(available.status, 200)
+                    self.assertEqual(await available.read(), neighboring_body)
         with self.connect() as db:
             retained = db.execute("""SELECT attempt_id, receipt_sha256 FROM public.market_pull_receipt
                 WHERE pull_id='browser-pull'""").fetchall()
