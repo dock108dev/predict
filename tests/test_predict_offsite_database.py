@@ -56,6 +56,7 @@ def backup_root(tmp_path, monkeypatch, recovery_certificate):
         lambda _path: SimpleNamespace(free=database.MIN_FREE_BYTES + 1024**3),
     )
     monkeypatch.setattr(database, "database_bytes", lambda: len(DAILY_BYTES))
+    monkeypatch.setattr(database, "protected_capture_pending", lambda: False)
     monkeypatch.setattr(database, "database_command", lambda *_: [
         sys.executable, "-c", f"import sys; sys.stdout.buffer.write({DAILY_BYTES!r})",
     ])
@@ -142,3 +143,21 @@ def test_busy_deploy_and_low_disk_defer_new_database_dump(backup_root, monkeypat
     ]
     assert storage.attempts == []
     assert list((root / "r2/database-spool").iterdir()) == []
+
+
+
+def test_daily_dump_rechecks_capture_priority_after_migration_upload(backup_root, monkeypatch):
+    root, ledger = backup_root
+    backups = root / "backups"
+    backups.mkdir()
+    (backups / "before-migration.fixture.dump").write_bytes(b"existing migration dump")
+    storage = FakeBucket()
+    checks = iter([False, True])
+    monkeypatch.setattr(database, "protected_capture_pending", lambda: next(checks))
+
+    result = database.upload_database(root, storage, ledger, now=NOW)
+
+    backup, = result["uploaded"]
+    assert backup["key"].startswith("databases/migrations/")
+    assert result["deferred"] == ["protected capture due"]
+    assert all("daily" not in key for key in storage.attempts)

@@ -21,6 +21,19 @@ MIN_FREE_BYTES = 6_000_000_000
 ENCODING_ALLOWANCE = 64 * 1024 * 1024
 BACKUP_TIMEOUT_SECONDS = 600
 DEPLOY_LOCK_WAIT_SECONDS = 15
+PROTECTION = """
+SET statement_timeout='4s';
+SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM ev_experiment_task t
+    JOIN ev_experiment_game g ON g.id=t.game_id AND g.schedule_id=t.schedule_id
+    WHERE t.checkpoint='late' AND t.state IN ('pending','claimed')
+      AND t.target_at<=statement_timestamp()+interval '12 minutes'
+      AND t.deadline_at>=statement_timestamp()-interval '1 minute'
+      AND g.event#>'{status,cancelled}' IS DISTINCT FROM 'true'::jsonb
+) THEN 1 ELSE 0 END;
+"""
+
+
 
 
 def object_key(name: str) -> str:
@@ -53,6 +66,12 @@ def database_command(program: str, *args: str) -> list[str]:
         "-h", "/run/predict-postgres", "-p", "55432", "-U", "prediction_arb",
         "-d", "prediction_arb", *args,
     ]
+
+
+def protected_capture_pending() -> bool:
+    command = database_command("psql", "-qXAt", "-v", "ON_ERROR_STOP=1", "-c", PROTECTION)
+    result = subprocess.run(command, text=True, capture_output=True, check=True, timeout=8)
+    return result.stdout.strip() != "0"
 
 
 def database_bytes() -> int:
@@ -229,6 +248,14 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
 
                     if verified(connection, object_key(spool.name)):
                         continue
+                    try:
+                        protected = protected_capture_pending()
+                    except (OSError, subprocess.SubprocessError):
+                        result["deferred"].append("protected capture state unavailable")
+                        break
+                    if protected:
+                        result["deferred"].append("protected capture due")
+                        break
                     if not spool_backup(spool, recipient, source=source):
                         result["deferred"].append(f"{backup_kind}: insufficient disk headroom")
                         continue

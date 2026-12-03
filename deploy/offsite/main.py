@@ -9,29 +9,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from database import upload_database
+from database import protected_capture_pending, upload_database
 from odds import upload_odds
 from r2_storage import R2Storage
 
 ROOT = Path('/srv/predict')
-PROTECTION = """
-SET statement_timeout='4s';
-SELECT CASE WHEN EXISTS (
-    SELECT 1 FROM ev_experiment_task t
-    JOIN ev_experiment_game g ON g.id=t.game_id AND g.schedule_id=t.schedule_id
-    WHERE t.checkpoint='late' AND t.state IN ('pending','claimed')
-      AND t.target_at<=statement_timestamp()+interval '8 minutes'
-      AND t.deadline_at>=statement_timestamp()-interval '1 minute'
-      AND g.event#>'{status,cancelled}' IS DISTINCT FROM 'true'::jsonb
-) THEN 1 ELSE 0 END;
-"""
-
-
-def protected_capture_pending():
-    command = ('docker', 'exec', '-i', 'predict-db-1', 'psql', '-qXAt', '-v', 'ON_ERROR_STOP=1',
-               '-h', '/run/predict-postgres', '-p', '55432', '-U', 'prediction_arb', '-d', 'prediction_arb')
-    result = subprocess.run(command, input=PROTECTION, text=True, capture_output=True, check=True, timeout=8)
-    return result.stdout.strip() != '0'
 
 
 def save_report(path, report):
