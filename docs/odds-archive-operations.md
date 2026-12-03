@@ -84,6 +84,16 @@ object by downloading and hashing the full payload. Each database backup has
 a verified SHA-256 sidecar in R2. A missed or failed upload
 stays pending for a later run.
 
+R2 retains the three newest verified database backups across daily and
+migration dumps. Before removing an older backup, the worker checks that
+three newer encrypted dumps and their matching checksum files are available.
+It then removes the older dump and its checksum file. The local receipt
+records the retirement so a later deployment can resume an interrupted
+removal without uploading the expired copy again. If the check fails,
+the worker reports the reason and pauses new database uploads until it
+can complete the rotation. Odds archives and database backups share the
+R2 storage budget.
+
 ```sh
 systemctl start predict-r2-upload.service
 systemctl list-timers predict-r2-upload.timer

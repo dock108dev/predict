@@ -13,6 +13,7 @@ from time import monotonic
 
 
 TRANSFER_TIMEOUT = 1800
+CONTROL_TIMEOUT = 30
 MAX_OBJECT_BYTES = 4 * 1024**3
 CHUNK_BYTES = 1024**2
 ACCOUNT_ENDPOINT = re.compile(r'https://[0-9a-f]{32}(?:\.eu)?\.r2\.cloudflarestorage\.com/?')
@@ -67,6 +68,23 @@ def _status(code, returncode, action, *, accepted):
         raise R2StorageError(f'R2 {action} transfer failed (curl exit {returncode})')
 
 
+def _head_headers(raw, code):
+    normalized = raw.replace(b'\r\n', b'\n')
+    if not normalized.endswith(b'\n\n'):
+        raise R2StorageError('R2 HEAD did not return complete response headers')
+    final = normalized[:-2].rsplit(b'\n\n', 1)[-1]
+    status_line, *header_lines = final.split(b'\n')
+    if not re.fullmatch(rb'HTTP/(?:1\.[01]|[23]) ' + code + rb'(?: [^\r\n]*)?', status_line):
+        raise R2StorageError('R2 HEAD response status did not match its headers')
+    headers = []
+    for line in header_lines:
+        name, separator, value = line.partition(b':')
+        if not separator or not re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name):
+            raise R2StorageError('R2 HEAD returned a malformed response header')
+        headers.append((name.lower(), value.strip(b' \t')))
+    return headers
+
+
 def _fingerprint(file):
     details = os.fstat(file.fileno())
     if not stat.S_ISREG(details.st_mode) or not 0 <= details.st_size <= MAX_OBJECT_BYTES:
@@ -95,12 +113,42 @@ class R2Storage:
             'aws-sigv4 = "aws:amz:auto:s3"\n'
         ).encode('ascii')
 
-    def _curl(self, key, *options):
+    def _curl(self, key, *options, timeout=None):
         return [
             'curl', '--disable', '--config', '-', '--silent', '--proto', '=https',
-            '--noproxy', '*', '--connect-timeout', '15', '--max-time', str(TRANSFER_TIMEOUT),
+            '--noproxy', '*', '--connect-timeout', '15', '--max-time',
+            str(TRANSFER_TIMEOUT if timeout is None else timeout),
             '--speed-limit', '4096', '--speed-time', '60', *options, '--url', f'{self._base}/{key}',
         ]
+
+    def _control(self, key, action, *options):
+        command = self._curl(key, *options, '--output', os.devnull, '--write-out', '%{http_code}',
+                             timeout=CONTROL_TIMEOUT)
+        try:
+            return subprocess.run(command, input=self._config, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  timeout=CONTROL_TIMEOUT + 5, check=False)
+        except subprocess.TimeoutExpired:
+            raise R2StorageError(f'R2 {action} timed out') from None
+        except OSError:
+            raise R2StorageError(f'R2 {action} could not start curl') from None
+
+    def object_size(self, key: str) -> int | None:
+        """Return the exact remote object length, or None after a verified 404."""
+        result = self._control(_key(key), 'HEAD', '--head', '--dump-header', '-')
+        code = result.stdout[-3:]
+        _status(code, result.returncode, 'HEAD', accepted={b'200', b'404'})
+        headers = _head_headers(result.stdout[:-3], code)
+        if code == b'404':
+            return None
+        lengths = [value for name, value in headers if name == b'content-length']
+        if len(lengths) != 1 or not re.fullmatch(rb'[0-9]{1,20}', lengths[0]):
+            raise R2StorageError('R2 HEAD did not return one valid Content-Length')
+        return int(lengths[0])
+
+    def delete(self, key: str) -> None:
+        """Delete one exact key, accepting an already absent object."""
+        result = self._control(_key(key), 'DELETE', '--request', 'DELETE')
+        _status(result.stdout, result.returncode, 'DELETE', accepted={b'204', b'404'})
 
     def _put(self, key, file, sha256):
         descriptor = file.fileno()

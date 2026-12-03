@@ -21,6 +21,7 @@ MIN_FREE_BYTES = 6_000_000_000
 ENCODING_ALLOWANCE = 64 * 1024 * 1024
 BACKUP_TIMEOUT_SECONDS = 600
 DEPLOY_LOCK_WAIT_SECONDS = 15
+DATABASE_BACKUPS_TO_KEEP = 3
 PROTECTION = """
 SET statement_timeout='4s';
 SELECT CASE WHEN EXISTS (
@@ -182,15 +183,12 @@ def upload_spool(connection: sqlite3.Connection, storage, spool: Path) -> dict |
     receipt = None
     if not verified(connection, key):
         receipt = storage.put_verified(spool, key)
-        checksum_key = f"{key}.sha256.json"
-        checksum = {"key": key, "sha256": receipt["sha256"], "bytes": receipt["bytes"]}
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", prefix=".database-checksum-", dir=spool.parent,
+            prefix=".database-checksum-", dir=spool.parent,
         ) as sidecar:
-            json.dump(checksum, sidecar, sort_keys=True, separators=(",", ":"))
-            sidecar.write("\n")
+            sidecar.write(checksum_payload(key, receipt["sha256"], receipt["bytes"]))
             sidecar.flush()
-            storage.put_verified(Path(sidecar.name), checksum_key)
+            storage.put_verified(Path(sidecar.name), checksum_key(key))
         with connection:
             connection.execute(
                 "INSERT INTO offsite_database (object_key, sha256, bytes, verified_at) VALUES (?, ?, ?, ?)",
@@ -201,8 +199,101 @@ def upload_spool(connection: sqlite3.Connection, storage, spool: Path) -> dict |
     return receipt
 
 
+def checksum_key(key: str) -> str:
+    return f"{key}.sha256.json"
+
+
+def checksum_payload(key: str, sha256: str, size: int) -> bytes:
+    value = {"key": key, "sha256": sha256, "bytes": size}
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+
+
+def database_receipt(row: sqlite3.Row) -> bool:
+    key, digest, size = row["object_key"], row["sha256"], row["bytes"]
+    if not (key and re.fullmatch(r"[0-9a-f]{64}", digest) and type(size) is int and size > 0):
+        return False
+    parts = key.split("/")
+    if len(parts) != 3 or parts[0] != "databases":
+        return False
+    try:
+        return object_key(f"{parts[1]}-{parts[2]}") == key
+    except ValueError:
+        return False
+
+
+def active_backups(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+    rows = connection.execute(
+        """SELECT object_key, sha256, bytes, retirement_started_at
+           FROM offsite_database WHERE retired_at IS NULL
+           ORDER BY verified_at DESC, (object_key LIKE 'databases/daily/%') DESC, object_key""",
+    )
+    return [row for row in rows if database_receipt(row)]
+
+
+class RetentionBlocked(RuntimeError):
+    """A remote backup no longer matches the evidence required for deletion."""
+
+
+def verify_remote_backup(storage, row: sqlite3.Row, directory: Path, *, partial=False) -> tuple[bool, bool]:
+    key = row["object_key"]
+    checksum = checksum_key(key)
+    dump_size = storage.object_size(key)
+    sidecar_size = storage.object_size(checksum)
+    if dump_size is None and sidecar_size is None and partial:
+        # An earlier run may have finished both deletes before recording retirement.
+        return False, False
+    if dump_size != row["bytes"] and not (dump_size is None and partial):
+        raise RetentionBlocked(f"database dump missing or size mismatch: {key}")
+    payload = checksum_payload(key, row["sha256"], row["bytes"])
+    if sidecar_size != len(payload):
+        raise RetentionBlocked(f"database checksum missing or size mismatch: {checksum}")
+    with tempfile.TemporaryDirectory(prefix=".database-retention-", dir=directory) as temporary:
+        storage.get_verified(checksum, Path(temporary) / "checksum", hashlib.sha256(payload).hexdigest())
+    return dump_size is not None, True
+
+
+def rotate_database_backups(connection: sqlite3.Connection, storage, directory: Path, result: dict) -> bool:
+    receipts = active_backups(connection)
+    ready = True
+    if len(receipts) > DATABASE_BACKUPS_TO_KEEP:
+        keep = receipts[:DATABASE_BACKUPS_TO_KEEP]
+        for old in reversed(receipts[DATABASE_BACKUPS_TO_KEEP:]):
+            key = old["object_key"]
+            try:
+                for newer in keep:
+                    verify_remote_backup(storage, newer, directory)
+                has_dump, has_checksum = verify_remote_backup(
+                    storage, old, directory, partial=old["retirement_started_at"] is not None,
+                )
+            except RetentionBlocked as error:
+                result["deferred"].append(f"database retention: {error}")
+                ready = False
+                break
+
+            # Persist the exact deletion intent before the first delete so an
+            # interrupted run can distinguish a partial retirement from lost evidence.
+            with connection:
+                connection.execute(
+                    """UPDATE offsite_database
+                       SET retirement_started_at = COALESCE(retirement_started_at, ?) WHERE object_key = ?""",
+                    (datetime.now(timezone.utc).isoformat(), key),
+                )
+            if has_dump:
+                storage.delete(key)
+            if has_checksum:
+                storage.delete(checksum_key(key))
+            with connection:
+                connection.execute(
+                    "UPDATE offsite_database SET retired_at = ? WHERE object_key = ?",
+                    (datetime.now(timezone.utc).isoformat(), key),
+                )
+            result["retired"].append(key)
+    result["kept"] = [row["object_key"] for row in active_backups(connection)]
+    return ready
+
+
 def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict:
-    """Send the newest migration dump and one online dump per UTC day."""
+    """Send database backups and retain the three newest verified R2 backups."""
     now = now.astimezone(timezone.utc)
     state = root / "r2"
     recipient = state / "recovery.crt"
@@ -210,21 +301,28 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
         raise FileNotFoundError("Missing off-site database recovery certificate")
     spool_directory = state / "database-spool"
     spool_directory.mkdir(mode=0o700, exist_ok=True)
-    result: dict[str, list] = {"uploaded": [], "deferred": []}
+    result: dict[str, list] = {"uploaded": [], "deferred": [], "kept": [], "retired": []}
     with closing(sqlite3.connect(ledger)) as connection:
+        connection.row_factory = sqlite3.Row
         with connection:
             connection.execute(
                 """CREATE TABLE IF NOT EXISTS offsite_database (
                     object_key TEXT PRIMARY KEY, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL,
-                    verified_at TEXT NOT NULL
+                    verified_at TEXT NOT NULL, retirement_started_at TEXT, retired_at TEXT
                 )""",
             )
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(offsite_database)")}
+            for column in ("retirement_started_at", "retired_at"):
+                if column not in columns:
+                    connection.execute(f"ALTER TABLE offsite_database ADD COLUMN {column} TEXT")
             connection.execute(
                 """CREATE TABLE IF NOT EXISTS offsite_migration_source (
                     source_identity TEXT PRIMARY KEY, sha256 TEXT NOT NULL
                 )""",
             )
 
+        if not rotate_database_backups(connection, storage, spool_directory, result):
+            return result
         for staging in spool_directory.glob("*.dump.partial"):
             if SPOOL_NAME.fullmatch(staging.with_suffix(".cms").name):
                 staging.unlink()
@@ -232,6 +330,8 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
             receipt = upload_spool(connection, storage, spool)
             if receipt is not None:
                 result["uploaded"].append(receipt)
+                if not rotate_database_backups(connection, storage, spool_directory, result):
+                    return result
 
         daily = spool_directory / f"daily-{now.date()}.dump.cms"
         for backup_kind in ("migrations", "daily"):
@@ -269,4 +369,6 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
             receipt = upload_spool(connection, storage, spool)
             if receipt is not None:
                 result["uploaded"].append(receipt)
+                if not rotate_database_backups(connection, storage, spool_directory, result):
+                    return result
     return result

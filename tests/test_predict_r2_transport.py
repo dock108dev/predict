@@ -30,6 +30,7 @@ assert url.netloc == "0" * 32 + ".r2.cloudflarestorage.com"
 key = url.path.removeprefix("/predict/")
 target = bucket / key
 conflict = False
+exit_code = 0
 if "--upload-file" in args:
     assert "If-None-Match: *" in args
     content = Path(args[args.index("--upload-file") + 1]).read_bytes()
@@ -40,6 +41,26 @@ if "--upload-file" in args:
         target.write_bytes(content)
     sys.stdout.write("412" if conflict else "200")
     verb = "PUT"
+elif "--head" in args:
+    assert args[args.index("--dump-header") + 1] == "-"
+    assert args[args.index("--write-out") + 1] == "%{http_code}"
+    verb = "HEAD"
+    code = os.environ.get("FAKE_R2_HEAD_STATUS", "200" if target.is_file() else "404")
+    headers = os.environ.get("FAKE_R2_HEAD_HEADERS")
+    if headers is None:
+        length = target.stat().st_size if target.is_file() else 0
+        headers = f"HTTP/2 {code} \\r\\nContent-Length: {length}\\r\\n\\r\\n"
+    sys.stdout.buffer.write((headers + code).encode("ascii"))
+    exit_code = int(os.environ.get("FAKE_R2_CONTROL_EXIT", "0"))
+elif "--request" in args:
+    assert args[args.index("--request") + 1] == "DELETE"
+    assert args[args.index("--write-out") + 1] == "%{http_code}"
+    verb = "DELETE"
+    code = os.environ.get("FAKE_R2_DELETE_STATUS", "204")
+    if code == "204":
+        target.unlink(missing_ok=True)
+    sys.stdout.write(code)
+    exit_code = int(os.environ.get("FAKE_R2_CONTROL_EXIT", "0"))
 else:
     assert args[args.index("--write-out") + 1] == "%{stderr}%{http_code}"
     verb = "GET"
@@ -48,9 +69,10 @@ else:
         sys.stderr.write("200")
     else:
         sys.stderr.write("404")
+        exit_code = 22
 with (bucket / ".requests").open("a") as log:
     log.write(json.dumps({"verb": verb, "key": key, "already_exists": conflict}) + "\\n")
-raise SystemExit(22 if verb == "GET" and not target.is_file() else 0)
+raise SystemExit(exit_code)
 """
 
 
@@ -129,6 +151,75 @@ def test_missing_remote_restore_reports_status_and_cleans_up(fake_store, tmp_pat
         storage.get_verified('missing.dump', destination, '0' * 64)
     assert not destination.exists()
     assert not list(tmp_path.glob('.predict-restore-*'))
+
+
+def test_head_returns_exact_size_and_authoritative_missing(fake_store, monkeypatch):
+    storage, bucket = fake_store
+    (bucket / 'snapshot.dump').write_bytes(b'archive')
+    assert storage.object_size('snapshot.dump') == 7
+    assert storage.object_size('missing.dump') is None
+
+    monkeypatch.setenv('FAKE_R2_HEAD_HEADERS',
+                       'HTTP/1.1 103 Early Hints\r\nContent-Length: 50\r\n\r\n'
+                       'HTTP/2 200 \r\ncOnTeNt-LeNgTh:\t7\r\n\r\n')
+    assert storage.object_size('snapshot.dump') == 7
+
+
+@pytest.mark.parametrize('headers', [
+    '',
+    'HTTP/2 200 \r\nContent-Length: 7\r\n',
+    'HTTP/2 200 \r\n\r\n',
+    'HTTP/2 200 \r\nContent-Length: invalid\r\n\r\n',
+    'HTTP/2 200 \r\nContent-Length: -7\r\n\r\n',
+    'HTTP/2 200 \r\nContent-Length: 7, 7\r\n\r\n',
+    'HTTP/2 200 \r\nContent-Length: 7\r\nContent-Length: 7\r\n\r\n',
+    'HTTP/2 200 \r\nContent-Length: 7\r\n Content-Length: 8\r\n\r\n',
+    'HTTP/2 404 \r\nContent-Length: 7\r\n\r\n',
+])
+def test_head_rejects_ambiguous_length_or_status(fake_store, monkeypatch, headers):
+    storage, _ = fake_store
+    monkeypatch.setenv('FAKE_R2_HEAD_STATUS', '200')
+    monkeypatch.setenv('FAKE_R2_HEAD_HEADERS', headers)
+    with pytest.raises(R2StorageError, match='R2 HEAD'):
+        storage.object_size('snapshot.dump')
+
+
+def test_head_refuses_403_or_failed_404(fake_store, monkeypatch):
+    storage, _ = fake_store
+    monkeypatch.setenv('FAKE_R2_HEAD_STATUS', '403')
+    with pytest.raises(R2StorageError, match='HEAD returned HTTP 403'):
+        storage.object_size('snapshot.dump')
+
+    monkeypatch.setenv('FAKE_R2_HEAD_STATUS', '404')
+    monkeypatch.setenv('FAKE_R2_CONTROL_EXIT', '28')
+    with pytest.raises(R2StorageError, match='HEAD transfer failed'):
+        storage.object_size('snapshot.dump')
+
+
+def test_delete_accepts_204_and_404(fake_store, monkeypatch):
+    storage, bucket = fake_store
+    remote = bucket / 'snapshot.dump'
+    remote.write_bytes(b'archive')
+    assert storage.delete(remote.name) is None
+    assert not remote.exists()
+    monkeypatch.setenv('FAKE_R2_DELETE_STATUS', '404')
+    assert storage.delete(remote.name) is None
+
+
+def test_delete_refuses_403_unexpected_success_or_failed_404(fake_store, monkeypatch):
+    storage, bucket = fake_store
+    remote = bucket / 'snapshot.dump'
+    remote.write_bytes(b'archive')
+    for code in ('403', '200'):
+        monkeypatch.setenv('FAKE_R2_DELETE_STATUS', code)
+        with pytest.raises(R2StorageError, match=f'DELETE returned HTTP {code}'):
+            storage.delete(remote.name)
+    assert remote.read_bytes() == b'archive'
+
+    monkeypatch.setenv('FAKE_R2_DELETE_STATUS', '404')
+    monkeypatch.setenv('FAKE_R2_CONTROL_EXIT', '28')
+    with pytest.raises(R2StorageError, match='DELETE transfer failed'):
+        storage.delete(remote.name)
 
 
 @pytest.mark.parametrize('key', ['/absolute', '../outside', 'dir//file', 'dir/%2e%2e/file', 'a?query', 'file\nnext'])

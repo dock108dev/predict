@@ -1,8 +1,9 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -21,6 +22,8 @@ class FakeBucket:
         self.values: dict[str, bytes] = {}
         self.attempts: list[str] = []
         self.interrupt = interrupt
+        self.interrupt_delete: str | None = None
+        self.deletions: list[str] = []
 
     def put_verified(self, source: Path, key: str) -> dict:
         data = source.read_bytes()
@@ -30,6 +33,26 @@ class FakeBucket:
             self.interrupt = None
             raise OSError("readback interrupted after accepting upload")
         return {"key": key, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+
+    def object_size(self, key: str) -> int | None:
+        value = self.values.get(key)
+        return len(value) if value is not None else None
+
+    def get_verified(self, key: str, destination: Path, expected_sha256: str) -> dict:
+        data = self.values[key]
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != expected_sha256:
+            raise OSError("remote checksum mismatch")
+        with destination.open("xb") as stream:
+            stream.write(data)
+        return {"key": key, "sha256": actual, "bytes": len(data)}
+
+    def delete(self, key: str) -> None:
+        self.deletions.append(key)
+        self.values.pop(key, None)
+        if key == self.interrupt_delete:
+            self.interrupt_delete = None
+            raise OSError("delete readback interrupted")
 
 
 @pytest.fixture(scope="module")
@@ -168,3 +191,105 @@ def test_daily_dump_rechecks_capture_priority_after_migration_upload(backup_root
     assert backup["key"].startswith("databases/migrations/")
     assert result["deferred"] == ["protected capture due"]
     assert all("daily" not in key for key in storage.attempts)
+
+
+def existing_backups(backup_root):
+    root, ledger = backup_root
+    backups = root / "backups"
+    backups.mkdir()
+    migration = backups / "before-migration.fixture.dump"
+    migration.write_bytes(b"old migration dump retained locally")
+    migration_key = f"databases/migrations/{hashlib.sha256(migration.read_bytes()).hexdigest()}.dump.cms"
+    oldest_daily = "databases/daily/2026-12-01.dump.cms"
+    recent_daily = "databases/daily/2026-12-02.dump.cms"
+    unrelated = "routine/v1/sportsgameodds/2026-12-01/unrelated.jsonl.zst"
+    storage = FakeBucket()
+    connection = sqlite3.connect(ledger)
+    with connection:
+        connection.execute(
+            "CREATE TABLE offsite_database (object_key TEXT PRIMARY KEY, sha256 TEXT, bytes INTEGER, verified_at TEXT)",
+        )
+        for key, timestamp in (
+            (migration_key, "2025-01-01T02:00:00+00:00"),
+            (oldest_daily, "2025-01-01T02:00:00+00:00"),
+            (recent_daily, "2025-01-02T02:00:00+00:00"),
+            (unrelated, "2025-01-03T02:00:00+00:00"),
+        ):
+            data = key.encode()
+            digest = hashlib.sha256(data).hexdigest()
+            storage.values[key] = data
+            storage.values[database.checksum_key(key)] = database.checksum_payload(key, digest, len(data))
+            connection.execute("INSERT INTO offsite_database VALUES (?, ?, ?, ?)", (key, digest, len(data), timestamp))
+    connection.close()
+    return storage, migration, migration_key, oldest_daily, recent_daily, unrelated
+
+
+def test_fourth_backup_rotates_oldest_verified_with_legacy_ledger_and_preserves_unrelated(backup_root):
+    root, ledger = backup_root
+    storage, local_migration, migration, oldest, recent, unrelated = existing_backups(backup_root)
+    report = database.upload_database(root, storage, ledger, now=NOW)
+
+    new, = [receipt["key"] for receipt in report["uploaded"]]
+    assert report["kept"] == [new, recent, oldest]
+    assert report["retired"] == [migration]
+    assert storage.deletions == [migration, database.checksum_key(migration)]
+    assert local_migration.read_bytes() == b"old migration dump retained locally"
+    assert unrelated in storage.values
+    assert database.checksum_key(unrelated) in storage.values
+    assert database.upload_database(root, storage, ledger, now=NOW)["uploaded"] == []
+    assert migration not in storage.attempts
+
+
+def test_failed_fourth_backup_does_not_rotate_an_earlier_backup(backup_root):
+    root, ledger = backup_root
+    storage, *_ = existing_backups(backup_root)
+    storage.interrupt = ".sha256.json"
+    with pytest.raises(OSError, match="readback interrupted"):
+        database.upload_database(root, storage, ledger, now=NOW)
+    assert storage.deletions == []
+
+
+@pytest.mark.parametrize("missing", ["recent_dump", "candidate_checksum"])
+def test_missing_backup_evidence_blocks_rotation(backup_root, missing):
+    root, ledger = backup_root
+    storage, _, migration, _, recent, _ = existing_backups(backup_root)
+    storage.values.pop(recent if missing == "recent_dump" else database.checksum_key(migration))
+    report = database.upload_database(root, storage, ledger, now=NOW)
+    assert storage.deletions == []
+    assert report["retired"] == []
+    assert any(reason.startswith("database retention: ") for reason in report["deferred"])
+
+    attempts = storage.attempts.copy()
+    following_day = database.upload_database(root, storage, ledger, now=NOW + timedelta(days=1))
+    assert following_day["deferred"] == report["deferred"]
+    assert following_day["uploaded"] == []
+    assert storage.attempts == attempts
+
+
+def test_checksum_with_equal_length_but_different_bytes_blocks_rotation(backup_root):
+    root, ledger = backup_root
+    storage, _, _, _, recent, _ = existing_backups(backup_root)
+    key = database.checksum_key(recent)
+    storage.values[key] = b"x" * len(storage.values[key])
+    with pytest.raises(OSError, match="remote checksum mismatch"):
+        database.upload_database(root, storage, ledger, now=NOW)
+    assert storage.deletions == []
+
+
+@pytest.mark.parametrize("after_sidecar", [False, True])
+def test_restart_completes_an_interrupted_retirement(backup_root, after_sidecar):
+    root, ledger = backup_root
+    storage, local_migration, migration, oldest, recent, _ = existing_backups(backup_root)
+    checksum = database.checksum_key(migration)
+    storage.interrupt_delete = checksum if after_sidecar else migration
+    with pytest.raises(OSError, match="delete readback interrupted"):
+        database.upload_database(root, storage, ledger, now=NOW)
+    assert migration not in storage.values
+    assert (checksum in storage.values) == (not after_sidecar)
+
+    report = database.upload_database(root, storage, ledger, now=NOW)
+    assert report["kept"] == ["databases/daily/2026-12-03.dump.cms", recent, oldest]
+    assert report["retired"] == [migration]
+    assert report["uploaded"] == []
+    assert storage.deletions == [migration, checksum]
+    assert local_migration.is_file()
