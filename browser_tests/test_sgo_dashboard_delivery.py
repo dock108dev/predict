@@ -175,6 +175,18 @@ class SGODashboardDelivery(PregameFixture):
                 separators=(",", ":"),
             )
 
+        held_scope = dict(sport="NCAAF", prefix="abcdef")
+        focused_admitted, release_focused = Event(), Event()
+        read_dashboard = native_trading.dashboard
+
+        def hold_scoped_read(db, **kwargs):
+            if kwargs.get("update_scope") == held_scope:
+                focused_admitted.set()
+                if not release_focused.wait(8):
+                    raise RuntimeError("Scoped read fixture waited for its release")
+            return read_dashboard(db, **kwargs)
+
+        self.enterContext(patch.object(native_trading, "dashboard", hold_scoped_read))
         provider = InjectedTestProvider()
         provider.status = lambda: {}
         with patch("app.dashboard.research_api.connect", self.connect):
@@ -226,7 +238,7 @@ class SGODashboardDelivery(PregameFixture):
               requestAnimationFrame(frame);
             })()""")
             origin = str(server.make_url("/"))
-            external, responses = [], []
+            external, responses, full_reads = [], [], []
             live_statuses = []
             tab.on(
                 "request",
@@ -252,13 +264,17 @@ class SGODashboardDelivery(PregameFixture):
             )
             tab.on("response", lambda value: live_statuses.append(value.status)
                    if urlparse(value.url).path == "/api/research/dashboard-live" else None)
+            tab.on("request", lambda value: full_reads.append(value)
+                   if urlparse(value.url).path == "/api/research/dashboard" else None)
+            unscoped = await tab.request.get(origin + "api/research/dashboard-live?view=upcoming")
+            self.assertEqual(unscoped.status, 503)
+            self.assertIn("capacity reached", (await unscoped.json())["error"])
             await tab.goto(origin)
             row = tab.locator("#dashboard-rows tr").first
             evidence = row.locator("button[data-exact-quote]").first
             fair = row.locator('td[data-label="Fair odds"]')
             ev = row.locator('td[data-label="EV"]')
             await expect(evidence).to_have_attribute("data-exact-quote", exact(initial))
-            self.assertEqual((await tab.request.get(origin + "api/research/dashboard-live?view=upcoming")).status, 503)
             first_page, second_page = [await (await tab.request.get(origin +
                 f"api/research/dashboard?view=upcoming&live=1&offset={offset}&limit=50")).json()
                 for offset in (0, 50)]
@@ -277,10 +293,37 @@ class SGODashboardDelivery(PregameFixture):
             opened = await original.text_content()
             self.assertIn("Original", opened)
 
-            unchanged, _ = await commit_reference(deepcopy(schedule))
+            def scoped_busy(response):
+                return (urlparse(response.url).path == "/api/research/dashboard-live"
+                        and response.status == 503 and response.headers.get("retry-after") == "1")
+
+            async def occupy_focused_admission():
+                while not release_focused.is_set():
+                    response = await tab.request.get(
+                        origin + "api/research/dashboard-live?update_sport=NCAAF&update_prefix=abcdef")
+                    if not scoped_busy(response):
+                        return response
+                    await asyncio.sleep(.025)
+
+            held = asyncio.create_task(occupy_focused_admission())
+            try:
+                self.assertTrue(await asyncio.to_thread(focused_admitted.wait, 5))
+                before_busy = len(full_reads)
+                async with tab.expect_response(scoped_busy):
+                    unchanged, _ = await commit_reference(deepcopy(schedule))
+                async with tab.expect_response(scoped_busy):
+                    await expect(follow).to_have_attribute("data-current-exact", exact(unchanged))
+                    await expect(evidence).to_have_attribute("data-exact-quote", exact(initial))
+                await expect(tab.locator("#dashboard-status")).to_contain_text("Showing the last successful read")
+                self.assertEqual(len(full_reads), before_busy)
+            finally:
+                release_focused.set()
+                held_response = await held
+            self.assertTrue(held_response and held_response.ok)
             await expect(evidence).to_have_attribute(
                 "data-exact-quote", exact(unchanged)
             )
+            self.assertEqual(len(full_reads), before_busy)
             await expect(follow).to_have_attribute(
                 "data-current-exact", exact(unchanged)
             )
@@ -345,7 +388,7 @@ class SGODashboardDelivery(PregameFixture):
             self.assertTrue(packets)
             self.assertTrue(any(packet.get("total", 0) > 512 for packet in packets))
             self.assertTrue(any(packet.get("update_scope") == {"sport": "NBA"} for packet in packets))
-            self.assertNotIn(503, live_statuses)
+            self.assertGreaterEqual(live_statuses.count(503), 2)
             self.assertTrue(
                 all(
                     packet["provider_requests"] == packet["scheduled_calculations"] == 0

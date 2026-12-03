@@ -1959,20 +1959,24 @@ async function refreshFocused(retry = false) {
       status.textContent = 'Live offers could not be checked. Showing the last successful read.';
       render(snapshot);
     }
-    if (error.status === 503 && !retry) {
-      // One catch-up is enough for every notice observed during admission pressure.
-      focusedAgain = false;
+    const retryAfter = Number(error.retryAfter) * 1000;
+    const scopeBusy = scoped && error.status === 503 && retryAfter > 0;
+    if (scopeBusy || (error.status === 503 && !retry)) {
+      // A busy scope keeps its pending invalidation. A full board read would
+      // contend with the focused read that is already holding admission.
+      if (!scopeBusy) focusedAgain = false;
+      const delay = scopeBusy ? Math.min(maxUpdatesDelay, retryAfter + Math.random() * focusedBatchDelay) : 1000;
       focusedRetry = setTimeout(() => {
         focusedRetry = undefined;
         if (supportsFocusedUpdates()) refreshFocused(true);
-      }, 1000);
+      }, delay);
     } else requestRefresh();
   } finally {
     if (focusedRead === controller) {
       focusedRead = undefined;
       if (focusedAgain && focusedRetry === undefined && supportsFocusedUpdates() && !closed && !document.hidden) {
         focusedAgain = false;
-        refreshFocused();
+        if (!scoped || pendingSports.size || fullReconciliation) refreshFocused();
       }
     }
   }
@@ -2044,7 +2048,9 @@ function connectUpdates() {
 
 async function get(path, params, signal) {
   const response = await fetch(path + '?' + new URLSearchParams(params), {cache: 'no-store', signal});
-  if (!response.ok) throw Object.assign(Error('Stored prices unavailable'), {status: response.status});
+  if (!response.ok) throw Object.assign(Error('Stored prices unavailable'), {
+    status: response.status, retryAfter: response.headers.get('Retry-After'),
+  });
   return response.json();
 }
 
