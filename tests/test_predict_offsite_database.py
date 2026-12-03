@@ -130,20 +130,27 @@ def test_incomplete_pg_dump_never_uploads(backup_root, monkeypatch):
     assert list((root / "r2/database-spool").iterdir()) == []
 
 
-def test_busy_deploy_and_low_disk_defer_new_database_dump(backup_root, monkeypatch):
+def test_busy_deploy_defers_migration_file_but_allows_online_dump(backup_root, monkeypatch):
     root, ledger = backup_root
     storage = FakeBucket()
     monkeypatch.setattr(database, "DEPLOY_LOCK_WAIT_SECONDS", 0)
     with (root / "deploy.lock").open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        assert database.upload_database(root, storage, ledger, now=NOW)["deferred"] == ["deploy lock busy"]
+        result = database.upload_database(root, storage, ledger, now=NOW)
+    assert result["deferred"] == ["migration backup: deploy lock busy"]
+    backup, = result["uploaded"]
+    assert backup["key"].startswith("databases/daily/")
+
+
+def test_low_disk_defers_new_database_dump(backup_root, monkeypatch):
+    root, ledger = backup_root
+    storage = FakeBucket()
     monkeypatch.setattr(database.shutil, "disk_usage", lambda _: SimpleNamespace(free=database.MIN_FREE_BYTES))
     assert database.upload_database(root, storage, ledger, now=NOW)["deferred"] == [
         "daily: insufficient disk headroom",
     ]
     assert storage.attempts == []
     assert list((root / "r2/database-spool").iterdir()) == []
-
 
 
 def test_daily_dump_rechecks_capture_priority_after_migration_upload(backup_root, monkeypatch):

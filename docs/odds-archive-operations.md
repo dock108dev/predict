@@ -75,7 +75,8 @@ recovery material. Bootstrap the timer once with `deploy/offsite/install.sh
 also disables the release's upload trigger.
 
 The job uploads the newest unverified pre-migration backup and one consistent
-online PostgreSQL dump per UTC day. OpenSSL encrypts the dumps before upload
+online PostgreSQL dump per UTC day. The online dump uses a PostgreSQL
+snapshot so it can proceed during an ordinary deployment. OpenSSL encrypts the dumps before upload
 using AES-256-GCM and the recovery certificate. Transfer retries use the
 same sealed bytes. The worker also uploads closed UTC days of routine odds
 history in small batches as canonical zstd shards. It verifies every remote

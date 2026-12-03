@@ -1,6 +1,6 @@
 """Create restart-safe encrypted PostgreSQL backups for the off-site worker."""
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import date, datetime, timezone
 import fcntl
 import hashlib
@@ -92,7 +92,7 @@ def encrypt(input_file, output_file, recipient: Path) -> None:
 
 
 def encrypt_daily(output_file, recipient: Path) -> None:
-    command = database_command("pg_dump", "-Fc", "-Z1")
+    command = database_command("pg_dump", "-Fc", "-Z1", "--lock-wait-timeout=15s")
     with subprocess.Popen(command, stdout=subprocess.PIPE) as dump:
         try:
             with dump.stdout as stream:
@@ -235,8 +235,11 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
 
         daily = spool_directory / f"daily-{now.date()}.dump.cms"
         for backup_kind in ("migrations", "daily"):
+            # The release lock protects migration files. The online dump takes
+            # a PostgreSQL snapshot and must allow ordinary deploys to proceed.
+            lock = shared_deploy_lock(root) if backup_kind == "migrations" else nullcontext()
             try:
-                with shared_deploy_lock(root):
+                with lock:
                     source = latest_migration(root) if backup_kind == "migrations" else None
                     if backup_kind == "migrations":
                         if source is None:
@@ -260,8 +263,8 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                         result["deferred"].append(f"{backup_kind}: insufficient disk headroom")
                         continue
             except BlockingIOError:
-                result["deferred"].append("deploy lock busy")
-                break
+                result["deferred"].append("migration backup: deploy lock busy")
+                continue
 
             receipt = upload_spool(connection, storage, spool, now)
             if receipt is not None:
