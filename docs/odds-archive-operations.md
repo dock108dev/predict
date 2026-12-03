@@ -56,6 +56,56 @@ mounted off-host archive remains usable with the same commands. Compaction
 reduces storage per receipt. Set capacity for the remaining archive growth
 when provisioning a destination.
 
+## Run verified R2 uploads after deployment
+
+Predict's server can upload independently of the GitHub Actions runner. A
+successful guarded deployment refreshes the installed uploader from the verified
+web image and queues its systemd service without waiting for network transfers.
+The timer also starts the job hourly at minute 37 UTC. A pending protected
+pregame capture takes priority. This upload job preserves the local copies and
+reports checksum mismatches as failures.
+
+The server requires a private bucket-scoped R2 key in
+`/srv/predict/r2/credentials.json`. This is a root-only file containing
+`endpoint`, `bucket`, `access_key_id` and `secret_access_key`. Install only
+the public recovery certificate on the server at
+`/srv/predict/r2/recovery.crt`. Store its private key with the operator's
+recovery material. Bootstrap the timer once with `deploy/offsite/install.sh
+--enable` from the checked release. Disabling `predict-r2-upload.timer`
+also disables the release's upload trigger.
+
+The job uploads the newest unverified pre-migration backup and one consistent
+online PostgreSQL dump per UTC day. OpenSSL encrypts the dumps before upload
+using AES-256-GCM and the recovery certificate. Transfer retries use the
+same sealed bytes. The worker also uploads closed UTC days of routine odds
+history in small batches as canonical zstd shards. It verifies every remote
+object by downloading and hashing the full payload. Each database backup has
+a verified SHA-256 sidecar in R2. A missed or failed upload
+stays pending for a later run.
+
+```sh
+systemctl start predict-r2-upload.service
+systemctl list-timers predict-r2-upload.timer
+journalctl -u predict-r2-upload.service -n 30
+python3 /srv/predict/r2/uploader.pyz --status
+```
+
+For a restore check, take an object key and its SHA-256 from the upload ledger
+or a successful run report. Download into a fresh path with
+`python3 /srv/predict/r2/uploader.pyz --restore-key KEY --sha256 SHA --output FILE`.
+For a database object, decrypt off the server with the matching certificate and
+private key.
+
+```sh
+openssl cms -decrypt -binary -inform DER -recip recovery.crt -inkey recovery.key   -in backup.dump.cms -out backup.dump
+pg_restore --list backup.dump
+```
+
+Use a disposable PostgreSQL database for periodic full restore checks. R2 upload
+status is independent of PostgreSQL and the on-host archive census. An uploaded
+closed-day shard can be downloaded to its corresponding path under a separate
+archive root for replay.
+
 ## Set up the off-host destination
 
 Provision a private NFSv4 export on a separate host or equivalent durable POSIX

@@ -37,7 +37,7 @@ def fingerprints(tree):
         if not entry:
             continue
         _, path = entry.split(b"\t", 1)
-        if path in WEB_FILES or path.startswith(b"app/dashboard/opportunity_static/"):
+        if path in WEB_FILES or path.startswith((b"app/dashboard/opportunity_static/", b"deploy/offsite/")):
             targets = ("web",)
         elif path in COLLECTOR_FILES:
             targets = ("collector",)

@@ -1,0 +1,53 @@
+"""The off-site job preserves capture priority and runs independent upload lanes."""
+
+import importlib
+import json
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture
+def job(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'deploy' / 'offsite'))
+    return importlib.import_module('main')
+
+
+def test_pending_protected_capture_defers_without_loading_credentials(tmp_path, job, monkeypatch):
+    state = tmp_path / 'r2'
+    state.mkdir()
+    monkeypatch.setattr(job, 'protected_capture_pending', lambda: True)
+    monkeypatch.setattr(job, 'R2Storage', lambda *_: pytest.fail('attempted to read credentials'))
+
+    result = job.upload(tmp_path, 'all', 3)
+
+    assert result['state'] == 'deferred'
+    assert result['reason'] == 'protected_capture_due'
+    assert json.loads((state / 'last-run.json').read_text()) == result
+
+
+def test_database_failure_still_uploads_odds_and_reports_failure(tmp_path, job, monkeypatch):
+    state = tmp_path / 'r2'
+    state.mkdir()
+    storage = object()
+    monkeypatch.setattr(job, 'protected_capture_pending', lambda: False)
+    monkeypatch.setattr(job, 'R2Storage', lambda credentials: storage)
+
+    def fail(*args, **kwargs):
+        raise OSError('fixture database backup failed')
+
+    calls = []
+
+    def odds(root, client, ledger, *, now, max_files):
+        calls.append((root, client, ledger, max_files))
+        return {'uploaded': 2, 'errors': []}
+
+    monkeypatch.setattr(job, 'upload_database', fail)
+    monkeypatch.setattr(job, 'upload_odds', odds)
+
+    result = job.upload(tmp_path, 'all', 3)
+
+    assert calls == [(tmp_path / 'odds-archive', storage, state / 'uploads.sqlite3', 3)]
+    assert result['state'] == 'failed'
+    assert result['errors'][0]['job'] == 'database'
+    assert result['odds']['uploaded'] == 2

@@ -24,4 +24,5 @@ CMD ["python", "-m", "app.storage.odds_archive_export"]
 
 FROM runtime AS web
 COPY deploy/compose.yml deploy/predict.Caddyfile deploy/release.sh deploy/managed-config.py deploy/image-cleanup.py deploy/managed/
+COPY deploy/offsite/ deploy/offsite/
 CMD ["python", "-m", "app.dashboard.web_runtime", "--host", "0.0.0.0", "--port", "8784"]

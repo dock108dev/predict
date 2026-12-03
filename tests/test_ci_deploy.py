@@ -170,6 +170,7 @@ def test_release_workflow_report_preserves_failed_stage_and_retains_artifact(
         ("deploy/compose.yml", {"web"}),
         ("deploy/predict.Caddyfile", {"web"}),
         ("deploy/release.sh", {"web"}),
+        ("deploy/offsite/main.py", {"web"}),
         ("deploy/managed-config.py", {"web"}),
         ("deploy/image-cleanup.py", {"web"}),
         ("app/dashboard/snapshot_api.py", set(ROLES)),

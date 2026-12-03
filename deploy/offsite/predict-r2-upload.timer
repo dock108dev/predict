@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Predict R2 uploads between deployments
+
+[Timer]
+OnCalendar=*-*-* *:37:00 UTC
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

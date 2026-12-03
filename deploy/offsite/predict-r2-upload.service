@@ -1,0 +1,19 @@
+[Unit]
+Description=Upload verified Predict backups and odds history to R2
+Wants=network-online.target
+After=network-online.target docker.service
+ConditionPathExists=/srv/predict/r2/credentials.json
+ConditionPathExists=/srv/predict/r2/recovery.crt
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /srv/predict/r2/uploader.pyz
+UMask=0077
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/predict/r2
+NoNewPrivileges=true
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=50min

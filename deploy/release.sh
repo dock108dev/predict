@@ -39,6 +39,18 @@ install_managed() {
     python3 -I "$staging/managed-config.py" install "$staging" "$release_root" "$CADDY_DIRECTORY"
 }
 
+queue_offsite_upload() {
+    if ! systemctl --quiet is-enabled predict-r2-upload.timer; then return 0; fi
+    local container result=0
+    mkdir "$staging/offsite" || return 1
+    container=$(docker create --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges --entrypoint /bin/true "${images[0]}") || return 1
+    docker cp "$container:/predict/deploy/offsite/." "$staging/offsite/" || result=1
+    docker rm "$container" >/dev/null || result=1
+    (( result == 0 )) || return 1
+    bash "$staging/offsite/install.sh" --refresh
+}
+
 cleanup_images() {
     python3 -I "$staging/image-cleanup.py" --root "$release_root" --apply
 }
@@ -327,6 +339,9 @@ release() {
     printf '%s\n' "$roles_settings" > applied-postgres-roles-env.tmp
     mv applied-postgres-roles-env.tmp applied-postgres-roles-env
     echo 'Verified images, managed host configuration and all configured service health.'
+    if ! queue_offsite_upload; then
+        echo 'Maintenance warning: could not queue the R2 upload; check the host timer.' >&2
+    fi
     if ! cleanup_images; then
         echo 'Maintenance warning: obsolete-image cleanup failed; the verified release remains installed.' >&2
     fi

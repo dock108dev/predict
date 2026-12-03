@@ -1,0 +1,198 @@
+"""Private, immutable R2 transfers for the Predict host."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import stat
+import subprocess
+import tempfile
+from time import monotonic
+
+
+TRANSFER_TIMEOUT = 1800
+MAX_OBJECT_BYTES = 4 * 1024**3
+CHUNK_BYTES = 1024**2
+ACCOUNT_ENDPOINT = re.compile(r'https://[0-9a-f]{32}(?:\.eu)?\.r2\.cloudflarestorage\.com/?')
+BUCKET_NAME = re.compile(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]')
+KEY_PART = re.compile(r'[A-Za-z0-9._-]+')
+SHA256 = re.compile(r'[0-9a-f]{64}')
+
+
+class R2StorageError(RuntimeError):
+    """A transfer or verification failed with a credential-free diagnostic."""
+
+
+def _credentials(settings):
+    try:
+        with Path(settings).open('rb') as file:
+            raw = file.read(16 * 1024 + 1)
+        if len(raw) > 16 * 1024:
+            raise ValueError
+        value = json.loads(raw)
+        fields = {'access_key_id', 'secret_access_key', 'bucket', 'endpoint'}
+        if not isinstance(value, dict) or set(value) != fields or not all(
+            isinstance(value[key], str) for key in fields
+        ):
+            raise ValueError
+        if (not re.fullmatch(r'[A-Za-z0-9._-]{1,256}', value['access_key_id'])
+                or not re.fullmatch(r'[A-Za-z0-9_+/.=-]{1,256}', value['secret_access_key'])
+                or not BUCKET_NAME.fullmatch(value['bucket'])
+                or not ACCOUNT_ENDPOINT.fullmatch(value['endpoint'])):
+            raise ValueError
+    except (OSError, UnicodeError, ValueError):
+        raise R2StorageError('R2 credentials could not be read or validated') from None
+    return value
+
+
+def _key(path):
+    if (not isinstance(path, str) or not 1 <= len(path) <= 1024
+            or any(part in ('.', '..') or not KEY_PART.fullmatch(part) for part in path.split('/'))):
+        raise R2StorageError('R2 object key must be a canonical relative path')
+    return path
+
+
+def _receipt(key, sha256, size):
+    return {'key': key, 'sha256': sha256, 'bytes': size}
+
+
+def _status(code, returncode, action, *, accepted):
+    if code not in accepted:
+        if re.fullmatch(rb'[1-5][0-9]{2}', code):
+            raise R2StorageError(f'R2 {action} returned HTTP {int(code)}')
+        raise R2StorageError(f'R2 {action} failed before a valid HTTP response (curl exit {returncode})')
+    if returncode:
+        raise R2StorageError(f'R2 {action} transfer failed (curl exit {returncode})')
+
+
+def _fingerprint(file):
+    details = os.fstat(file.fileno())
+    if not stat.S_ISREG(details.st_mode) or not 0 <= details.st_size <= MAX_OBJECT_BYTES:
+        raise R2StorageError('R2 upload requires a regular file within the single-object size limit')
+    size_and_mtime = (details.st_size, details.st_mtime_ns)
+    digest = hashlib.file_digest(file, 'sha256').hexdigest()
+    _check_source(file, size_and_mtime)
+    file.seek(0)
+    return digest, size_and_mtime
+
+
+def _check_source(file, expected):
+    details = os.fstat(file.fileno())
+    if (details.st_size, details.st_mtime_ns) != expected:
+        raise R2StorageError('Local R2 upload source changed during the transfer')
+
+
+class R2Storage:
+    """Upload exact files or restore them by their expected content digest."""
+
+    def __init__(self, settings: Path):
+        value = _credentials(settings)
+        self._base = f"{value['endpoint'].rstrip('/')}/{value['bucket']}"
+        self._config = (
+            f'user = "{value["access_key_id"]}:{value["secret_access_key"]}"\n'
+            'aws-sigv4 = "aws:amz:auto:s3"\n'
+        ).encode('ascii')
+
+    def _curl(self, key, *options):
+        return [
+            'curl', '--disable', '--config', '-', '--silent', '--proto', '=https',
+            '--noproxy', '*', '--connect-timeout', '15', '--max-time', str(TRANSFER_TIMEOUT),
+            '--speed-limit', '4096', '--speed-time', '60', *options, '--url', f'{self._base}/{key}',
+        ]
+
+    def _put(self, key, file, sha256):
+        descriptor = file.fileno()
+        descriptor_path = (Path('/proc/self/fd') if Path('/proc/self/fd').is_dir() else Path('/dev/fd'))
+        command = self._curl(
+            key, '--upload-file', str(descriptor_path / str(descriptor)), '--output', os.devnull,
+            '--header', 'If-None-Match: *', '--header', f'x-amz-content-sha256: {sha256}',
+            '--write-out', '%{http_code}',
+        )
+        try:
+            result = subprocess.run(command, input=self._config, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    pass_fds=(descriptor,), timeout=TRANSFER_TIMEOUT + 5, check=False)
+        except subprocess.TimeoutExpired:
+            raise R2StorageError('R2 PUT timed out') from None
+        except OSError:
+            raise R2StorageError('R2 PUT could not start curl') from None
+        _status(result.stdout.strip(), result.returncode, 'PUT', accepted={b'200', b'201', b'204', b'412'})
+
+    def _download(self, key, *, output=None, limit=MAX_OBJECT_BYTES):
+        command = self._curl(key, '--fail', '--max-filesize', str(limit), '--output', '-',
+                             '--write-out', '%{stderr}%{http_code}')
+        digest = hashlib.sha256()
+        size = 0
+        deadline = monotonic() + TRANSFER_TIMEOUT + 5
+        try:
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as transfer:
+                try:
+                    transfer.stdin.write(self._config)
+                    transfer.stdin.close()
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(transfer.stdout, selectors.EVENT_READ)
+                        while True:
+                            if not selector.select(max(0, deadline - monotonic())):
+                                raise R2StorageError('R2 GET timed out')
+                            chunk = os.read(transfer.stdout.fileno(), CHUNK_BYTES)
+                            if not chunk:
+                                break
+                            size += len(chunk)
+                            if size > limit:
+                                raise R2StorageError('R2 object exceeds expected size')
+                            digest.update(chunk)
+                            if output is not None:
+                                output.write(chunk)
+                    returncode = transfer.wait(timeout=max(0, deadline - monotonic()))
+                    _status(transfer.stderr.read().strip(), returncode, 'GET', accepted={b'200'})
+                finally:
+                    if transfer.poll() is None:
+                        transfer.kill()
+        except subprocess.TimeoutExpired:
+            raise R2StorageError('R2 GET timed out') from None
+        except OSError:
+            raise R2StorageError('R2 download could not be streamed') from None
+        return digest.hexdigest(), size
+
+    def put_verified(self, source: Path, key: str) -> dict:
+        """Create or confirm an immutable object, then hash a full GET."""
+        key = _key(key)
+        try:
+            descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(descriptor, 'rb') as file:
+                sha256, source_identity = _fingerprint(file)
+                self._put(key, file, sha256)
+                _check_source(file, source_identity)
+        except OSError:
+            raise R2StorageError('Local R2 upload source could not be read') from None
+        actual = self._download(key, limit=source_identity[0])
+        if actual != (sha256, source_identity[0]):
+            raise R2StorageError('R2 object differs from the local source')
+        return _receipt(key, sha256, actual[1])
+
+    def get_verified(self, key: str, destination: Path, expected_sha256: str) -> dict:
+        """Restore into a new file only after verifying the complete download."""
+        key = _key(key)
+        if not isinstance(expected_sha256, str) or not SHA256.fullmatch(expected_sha256):
+            raise R2StorageError('R2 restore requires an expected SHA-256 digest')
+        destination = Path(destination)
+        try:
+            with tempfile.NamedTemporaryFile(prefix='.predict-restore-', dir=destination.parent) as output:
+                sha256, size = self._download(key, output=output)
+                if sha256 != expected_sha256:
+                    raise R2StorageError('R2 restore digest did not match')
+                output.flush()
+                os.fsync(output.fileno())
+                os.link(output.name, destination)
+            directory = os.open(destination.parent, os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        except FileExistsError:
+            raise R2StorageError('R2 restore destination already exists') from None
+        except OSError:
+            raise R2StorageError('Verified R2 restore could not be published') from None
+        return _receipt(key, sha256, size)
