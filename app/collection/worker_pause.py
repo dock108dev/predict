@@ -12,6 +12,12 @@ class WorkerPause:
         signal.signal(signal.SIGUSR1, lambda *_: self.set(True))
         signal.signal(signal.SIGUSR2, lambda *_: self.set(False))
 
+    def finish(self):
+        # Python restores callable handlers to their default during shutdown.
+        # The supervisor can still send a final signal until it sees EOF.
+        signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+        signal.signal(signal.SIGUSR2, signal.SIG_IGN)
+
     def set(self, value):
         self.requested = value
 

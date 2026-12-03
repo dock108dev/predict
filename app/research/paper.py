@@ -503,9 +503,11 @@ def _native_scoped_candidates(db, entry, checkpoint, policy, bundle):
     entry.update({key: checkpoint.get(key) for key in ('requested_at', 'received_at', 'known_at', 'persisted_at')})
     entry['depth_receipt_id'] = bundle['id'] if bundle else None
     ref = policy['native_depth_refs'].get(entry['game_id'])
-    shadow, reason = paper_depth.native_inputs(db, entry, bundle, ref)
+    retained_original = ((checkpoint['snapshot'].get('acquisition') or {}).get('original_response') or {}
+                         if policy.get('decision_from_at') else None)
+    shadow, reason = paper_depth.native_inputs(db, entry, bundle, ref, retained_original=retained_original)
     if reason:
-        entry.update(exclusions={reason: 1}, native_depth_status=reason,
+        entry.update(exclusions={reason: 1}, native_depth_status=reason, official_depth_usable=False,
                      coverage=dict(incomplete=True, reason=reason))
         return [], entry['exclusions']
     evidence = shadow['official_shadow']
@@ -514,11 +516,13 @@ def _native_scoped_candidates(db, entry, checkpoint, policy, bundle):
     counted = Counter(gaps)
     for venue in audit.get('venues', {}).values():
         counted.update(venue['exclusions'])
+    usable = bool(tickets or gaps.get('net_ev_below_minimum'))
     entry.update(native_depth_status='official_depth_replayed', native_depth_receipt_id=shadow['id'],
+                 official_depth_usable=usable,
                  observed_offer_count=audit.get('observed_candidates', len(evidence['candidates'])),
                  evaluated_offers=len(evidence['candidates']), exclusions=dict(counted), tickets=len(tickets),
                  native_source_gaps=evidence['source_gaps'],
-                 coverage=dict(incomplete=bool(evidence['source_gaps'])))
+                 coverage=dict(incomplete=not usable or bool(evidence['source_gaps'])))
     if audit:
         entry['native_retention_audit'] = audit
     return tickets, dict(counted)
@@ -534,7 +538,8 @@ def _replay_games(db, day, at, policy, population):
     leagues = frozen_policy.get("leagues")
     replay_start = frozen_policy.get("retained_replay_start_at")
     prospective_start = frozen_policy.get("prospective_start_at")
-    begin = stamp(replay_start or prospective_start) if replay_start or prospective_start else None
+    start = frozen_policy.get("decision_from_at") or replay_start or prospective_start
+    begin = stamp(start) if start else None
     end = stamp(frozen_policy["decision_before"]) if frozen_policy.get("decision_before") else None
     games = list(db.execute("""SELECT g.* FROM public.ev_experiment_game g
         WHERE event->>'league'=ANY(%s) AND
@@ -614,7 +619,7 @@ def scoped_reports(db, day, policies, *, population=None, as_of=None, evidence=F
     shared = policies[0]
     frozen = shared or POLICY
     binding_fields = ("league", "leagues", "recovered_checkpoints", "defer_results",
-                      "retained_replay_start_at", "prospective_start_at", "decision_before")
+                      "retained_replay_start_at", "prospective_start_at", "decision_from_at", "decision_before")
     if any(policy is None or any(policy.get(key) != frozen.get(key) for key in binding_fields)
            for policy in policies[1:]):
         raise ValueError("paper_replay_checkpoint_policy_mismatch")

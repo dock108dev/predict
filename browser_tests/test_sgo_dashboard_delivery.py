@@ -102,6 +102,36 @@ class SGODashboardDelivery(PregameFixture):
             initial = db.execute(
                 "SELECT payload->'row' AS row FROM native_trading_snapshot"
             ).fetchone()["row"]
+            # Preserve the retained 513-head failure shape with complete,
+            # distinct groups across sports and enough rows for several pages.
+            filler = deepcopy(book)
+            filler["market_id"] = "large-slate-filler"
+            filler["_record"]["quote"]["source"]["native_market_id"] = filler["market_id"]
+            filler["levels"] = [dict(price=".70", quantity="200000")]
+            native_trading.publish(db, {"filler": filler}, at=at)
+            db.execute("""WITH copies AS MATERIALIZED (
+                SELECT o.*,source.payload_bytes,source.payload,source.created_at,
+                    CASE WHEN n<=256 THEN 'NBA' ELSE 'NHL' END test_sport,
+                    encode(sha256(convert_to('offer-'||n,'UTF8')),'hex') test_offer,
+                    encode(sha256(convert_to('snapshot-'||n,'UTF8')),'hex') test_snapshot
+                FROM native_trading_offer o JOIN native_trading_snapshot source ON source.id=o.snapshot_id
+                CROSS JOIN generate_series(1,512) n WHERE o.native_market_id=%s
+            ), saved AS (
+                INSERT INTO native_trading_snapshot (id,offer_id,created_at,payload_bytes,payload)
+                SELECT test_snapshot,test_offer,created_at,payload_bytes,
+                    payload || jsonb_build_object('row',payload->'row' || jsonb_build_object(
+                        'id',test_offer,'bet_id',test_offer,'league',test_sport,
+                        'pull_id','native:'||test_snapshot,'revision',test_snapshot))
+                FROM copies RETURNING id
+            )
+            INSERT INTO native_trading_offer (id,venue,native_event_id,native_market_id,native_outcome_id,
+                canonical_game_id,league,family,line_role,starts_at,discovered_at,published_at,
+                snapshot_id,book,record,game_link,book_valid_until,reference_valid_until,net_ev,active)
+            SELECT test_offer,venue,native_event_id,test_offer,native_outcome_id,canonical_game_id,
+                test_sport,family,line_role,starts_at,discovered_at,published_at,
+                saved.id,book,record,game_link || '{"status":"fixture_capacity"}'::jsonb,
+                book_valid_until,reference_valid_until,net_ev,active
+            FROM copies JOIN saved ON saved.id=copies.test_snapshot""", (filler["market_id"],))
 
         fee_cursor, _ = trader.reference_changes(None)
         listener = asyncio.create_task(trader.listen_sgo_references())
@@ -133,7 +163,10 @@ class SGODashboardDelivery(PregameFixture):
             return commit["row"], {
                 "receipt_ms": received.timestamp() * 1000,
                 "admission_ms": commit["admitted_at"].timestamp() * 1000,
+                "selection_ms": datetime.fromisoformat(attempt["selected_at"]).timestamp() * 1000,
                 "commit_ms": committed.timestamp() * 1000,
+                "publication_lock_ms": attempt["publication_lock_ms"],
+                "storage_lock_ms": attempt["storage_lock_ms"],
             }
 
         def exact(row):
@@ -194,6 +227,7 @@ class SGODashboardDelivery(PregameFixture):
             })()""")
             origin = str(server.make_url("/"))
             external, responses = [], []
+            live_statuses = []
             tab.on(
                 "request",
                 lambda value: (
@@ -216,14 +250,22 @@ class SGODashboardDelivery(PregameFixture):
                     else None
                 ),
             )
-            await tab.goto(
-                origin + "?board_sport=NBA&board_family=spread&board_venue=novig"
-            )
+            tab.on("response", lambda value: live_statuses.append(value.status)
+                   if urlparse(value.url).path == "/api/research/dashboard-live" else None)
+            await tab.goto(origin)
             row = tab.locator("#dashboard-rows tr").first
             evidence = row.locator("button[data-exact-quote]").first
             fair = row.locator('td[data-label="Fair odds"]')
             ev = row.locator('td[data-label="EV"]')
             await expect(evidence).to_have_attribute("data-exact-quote", exact(initial))
+            self.assertEqual((await tab.request.get(origin + "api/research/dashboard-live?view=upcoming")).status, 503)
+            first_page, second_page = [await (await tab.request.get(origin +
+                f"api/research/dashboard?view=upcoming&live=1&offset={offset}&limit=50")).json()
+                for offset in (0, 50)]
+            self.assertEqual(first_page["total"], second_page["total"])
+            self.assertEqual(first_page["rows"][0]["id"], initial["id"])
+            self.assertFalse({item["ranked_bet_id"] for item in first_page["rows"]}.intersection(
+                item["ranked_bet_id"] for item in second_page["rows"]))
             await row.evaluate("element => window.originalRow = element")
             await row.get_by_role("button", name=re.compile(r"^Follow")).click()
             follow = tab.locator("#dashboard-followed-current")
@@ -301,6 +343,9 @@ class SGODashboardDelivery(PregameFixture):
             packets = [await response.json() for response in responses]
             self.assertFalse(external)
             self.assertTrue(packets)
+            self.assertTrue(any(packet.get("total", 0) > 512 for packet in packets))
+            self.assertTrue(any(packet.get("update_scope") == {"sport": "NBA"} for packet in packets))
+            self.assertNotIn(503, live_statuses)
             self.assertTrue(
                 all(
                     packet["provider_requests"] == packet["scheduled_calculations"] == 0
@@ -334,12 +379,15 @@ class SGODashboardDelivery(PregameFixture):
                     if frame.get("exact") == exact(row):
                         first_frames.setdefault(frame["surface"], frame["at"])
                 self.assertEqual(set(first_frames), {"dashboard", "follow"})
-                receipt, admission, committed = (
-                    clocks[key] for key in ("receipt_ms", "admission_ms", "commit_ms")
+                receipt, admission, selected, committed = (
+                    clocks[key] for key in ("receipt_ms", "admission_ms", "selection_ms", "commit_ms")
                 )
                 measurements[kind] = dict(
                     receipt_to_admission_ms=round(admission - receipt, 1),
-                    admission_to_commit_ms=round(committed - admission, 1),
+                    admission_to_selection_ms=round(selected - admission, 1),
+                    selection_to_commit_ms=round(committed - selected, 1),
+                    publication_lock_ms=clocks["publication_lock_ms"],
+                    storage_lock_ms=clocks["storage_lock_ms"],
                     commit_to_frame_ms={
                         surface: round(frame - committed, 1)
                         for surface, frame in first_frames.items()
@@ -349,5 +397,11 @@ class SGODashboardDelivery(PregameFixture):
                         for surface, frame in first_frames.items()
                     },
                 )
+            for name in ("fanduel", "draftkings"):
+                books[name].update(available=True, lastUpdatedAt=datetime.now(timezone.utc).isoformat())
+            restored, _ = await commit_reference(withdrawn_page)
+            await expect(evidence).to_have_attribute("data-exact-quote", exact(restored))
+            await expect(follow).to_have_attribute("data-current-exact", exact(restored))
+            await expect(tab.locator("#dashboard-new-list button").first).to_contain_text("Novig")
             print(json.dumps(dict(sgo_frames=measurements)))
             await browser.close()

@@ -31,6 +31,15 @@ PARSER_VERSION = 'sgo-full-game-points-1'
 MAX_COMPRESSED_BYTES = 128 * 1024 * 1024
 MAX_RECEIPTS = 16_384
 MANIFEST_RUNWAY = 64 * 1024
+# December campaign runway, separate from the ordinary archive allocation.
+# The prior eight days averaged under 10 KiB per full-alt event and the
+# physical page p99 was under 50 KiB. Leave room for 4,096 physical pages
+# plus one worst-case transport response without reducing today's scope.
+PROTECTED_MAX_COMPRESSED_BYTES = 256 * 1024 * 1024
+PROTECTED_MAX_RECEIPTS = 4_096
+# The extra space covers gzip framing and incompressible DEFLATE expansion.
+PROTECTED_PAGE_RUNWAY = MAX_PAGE_BYTES + 64 * 1024
+PROTECTED_DIRECTORY = 'protected-tminus10'
 
 
 def directory(root=None):
@@ -144,6 +153,43 @@ def _record_gap(db, reason, received_at):
                   count=count+1,last_at=excluded.last_at''', (reason, received_at, received_at))
 
 
+def _compressed_usage(root):
+    return sum(path.stat().st_size for path in root.glob('*.json.gz'))
+
+
+def _protected_store_reason(error):
+    code = getattr(error, 'sqlite_errorcode', 0) & 255
+    if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        return 'protected_original_manifest_integrity'
+    return 'protected_original_storage_unavailable'
+
+
+def protected_capacity(*, root=None, append_bytes=0):
+    """Check a full response in the protected lane before a paid dispatch.
+
+    The collector already owns the request lock and durable account reservation
+    by its final check. Ordinary capture never writes this manifest or payload
+    namespace. Filesystem availability is rechecked when the bytes arrive.
+    """
+    root = directory(root) / PROTECTED_DIRECTORY
+    result = dict(required_response_bytes=PROTECTED_PAGE_RUNWAY)
+    try:
+        disk = disk_capacity(root, append_bytes + PROTECTED_PAGE_RUNWAY + MANIFEST_RUNWAY)
+        result.update(free_disk_bytes=disk['free_bytes'], required_disk_bytes=disk['required_bytes'])
+        if not disk['available']:
+            return dict(result, reason='protected_original_disk_floor')
+        with writable(root) as db:
+            count = db.execute('SELECT count(*) FROM receipt').fetchone()[0]
+            used = _compressed_usage(root)
+            result.update(available_entries=max(0, PROTECTED_MAX_RECEIPTS - count),
+                          available_compressed_bytes=max(0, PROTECTED_MAX_COMPRESSED_BYTES - used))
+            reason = ('protected_original_entry_capacity' if count >= PROTECTED_MAX_RECEIPTS else
+                      'protected_original_byte_capacity' if used + PROTECTED_PAGE_RUNWAY > PROTECTED_MAX_COMPRESSED_BYTES else None)
+    except (OSError, sqlite3.Error) as error:
+        reason = _protected_store_reason(error)
+    return dict(result, reason=reason)
+
+
 def _capture_integrity_gap(db, verify, path, unavailable):
     try:
         verify(path, unavailable['receipt_sha256'])
@@ -153,9 +199,12 @@ def _capture_integrity_gap(db, verify, path, unavailable):
     return None
 
 
-def capture(params, response, *, root=None, max_bytes=MAX_COMPRESSED_BYTES,
-            max_receipts=MAX_RECEIPTS):
+def capture(params, response, *, root=None, max_bytes=None, max_receipts=None, protected=False):
     """Retain HTTP-200 bytes once; identical retries never duplicate payloads."""
+    if max_bytes is None:
+        max_bytes = PROTECTED_MAX_COMPRESSED_BYTES if protected else MAX_COMPRESSED_BYTES
+    if max_receipts is None:
+        max_receipts = PROTECTED_MAX_RECEIPTS if protected else MAX_RECEIPTS
     if type(max_bytes) is not int or max_bytes < 0 or type(max_receipts) is not int or max_receipts < 0:
         raise ValueError('nonnegative retention bounds required')
     scope = safe_scope(params)
@@ -170,13 +219,17 @@ def capture(params, response, *, root=None, max_bytes=MAX_COMPRESSED_BYTES,
     digest = sha256(body).hexdigest()
     identity = sha256(encoded([digest, response.received_at, scope, PARSER_VERSION])).hexdigest()
     root = directory(root)
-    unavailable = dict(state='not_retained', reason='original_receipt_storage_error',
+    if protected:
+        root /= PROTECTED_DIRECTORY
+    unavailable = dict(state='not_retained', reason='protected_original_storage_unavailable' if protected else
+                       'original_receipt_storage_error',
                        receipt_sha256=digest, received_at=response.received_at)
+    integrity = (dict(unavailable, reason='protected_original_payload_integrity') if protected else unavailable)
     try:
         if not disk_capacity(root, MANIFEST_RUNWAY)['available']:
             # Even diagnostic metadata must preserve the floor. This refusal
             # remains visible in the collector heartbeat/request trace.
-            return dict(state='not_retained', reason='disk_free_floor', receipt_sha256=digest,
+            return dict(state='not_retained', reason='protected_original_disk_floor' if protected else 'disk_free_floor', receipt_sha256=digest,
                         received_at=response.received_at, manifest_written=False)
         with writable(root) as db:
             existing = db.execute('SELECT metadata FROM receipt WHERE id=?', (identity,)).fetchone()
@@ -184,18 +237,19 @@ def capture(params, response, *, root=None, max_bytes=MAX_COMPRESSED_BYTES,
             if existing:
                 prior = json.loads(existing['metadata'])
                 if prior['state'] == 'retained':
-                    return _capture_integrity_gap(db, _verified, path, unavailable) or prior
+                    verify = _read_payload if protected else _verified
+                    return _capture_integrity_gap(db, verify, path, integrity) or prior
                 return prior
             count = db.execute('SELECT count(*) FROM receipt').fetchone()[0]
-            reason = 'receipt_count_cap' if count >= max_receipts else None
+            reason = ('protected_original_entry_capacity' if protected else 'receipt_count_cap') if count >= max_receipts else None
             if reason is None:
                 payload = gzip.compress(body, compresslevel=6, mtime=0)
                 if not path.exists():
-                    used = sum(p.stat().st_size for p in root.glob('*.json.gz'))
+                    used = _compressed_usage(root)
                     if used + len(payload) > max_bytes:
-                        reason = 'compressed_byte_cap'
+                        reason = 'protected_original_byte_capacity' if protected else 'compressed_byte_cap'
                     elif shutil.disk_usage(root).free < FREE_DISK_BYTE_FLOOR + len(payload) + MANIFEST_RUNWAY:
-                        reason = 'disk_free_floor'
+                        reason = 'protected_original_disk_floor' if protected else 'disk_free_floor'
             metadata = dict(format=FORMAT, id=identity, provider='sportsgameodds',
                             receipt_sha256=digest, received_at=response.received_at,
                             parser_version=PARSER_VERSION, request_scope=scope,
@@ -204,6 +258,8 @@ def capture(params, response, *, root=None, max_bytes=MAX_COMPRESSED_BYTES,
                             state='not_retained' if reason else 'retained', reason=reason,
                             fields=field_census(body, params), normalized_link=dict(receipt_sha256=digest),
                             admission='not_inferred_from_retention')
+            if protected:
+                metadata['retention_lane'] = 'protected_tminus10'
             if reason:
                 _record_gap(db, reason, response.received_at)
             else:
@@ -215,23 +271,32 @@ def capture(params, response, *, root=None, max_bytes=MAX_COMPRESSED_BYTES,
                             out.flush()
                             os.fsync(out.fileno())
                         os.replace(temporary, path)
+                        if protected:
+                            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+                            try:
+                                os.fsync(fd)
+                            finally:
+                                os.close(fd)
+                            gap = _capture_integrity_gap(db, _read_payload, path, integrity)
+                            if gap is not None:
+                                return gap
                     finally:
                         if os.path.exists(temporary):
                             os.unlink(temporary)
                 else:
                     # An interrupted write or damaged payload must never become
                     # a claimed reprocessing witness on retry.
-                    gap = _capture_integrity_gap(db, _read_payload, path, unavailable)
+                    gap = _capture_integrity_gap(db, _read_payload, path, integrity)
                     if gap is not None:
                         return gap
-            if count < max_receipts:
+            if not reason or (not protected and count < max_receipts):
                 db.execute('INSERT INTO receipt VALUES (?,?,?,?)',
                            (identity, digest, response.received_at, encoded(metadata).decode()))
             return metadata
-    except (OSError, sqlite3.Error, EOFError, ValueError):
+    except (OSError, sqlite3.Error, EOFError, ValueError) as error:
         # Preserve paid accounting/admission, expose a retention failure. The
         # runtime heartbeat records this result even if its manifest is broken.
-        return unavailable
+        return dict(unavailable, reason=_protected_store_reason(error)) if protected else unavailable
 
 
 def _read_payload(path, digest):
@@ -258,10 +323,7 @@ def _verified(path, digest):
     return _verified_stat(str(path), digest, info.st_size, info.st_mtime_ns)
 
 
-def lookup(receipt_sha256, *, root=None):
-    if not isinstance(receipt_sha256, str) or not re.fullmatch('[0-9a-f]{64}', receipt_sha256):
-        return dict(state='not_recorded', reason='receipt_hash_unavailable', captures=[])
-    root = directory(root)
+def _lookup(receipt_sha256, root):
     try:
         db = readonly(root)
     except (OSError, sqlite3.Error):
@@ -289,8 +351,43 @@ def lookup(receipt_sha256, *, root=None):
         db.close()
 
 
-def read(receipt_id, *, root=None):
+def lookup(receipt_sha256, *, root=None):
+    if not isinstance(receipt_sha256, str) or not re.fullmatch('[0-9a-f]{64}', receipt_sha256):
+        return dict(state='not_recorded', reason='receipt_hash_unavailable', captures=[])
     root = directory(root)
+    ordinary = _lookup(receipt_sha256, root)
+    protected_root = root / PROTECTED_DIRECTORY
+    if not (protected_root / 'manifest.sqlite3').is_file():
+        return ordinary
+    protected = _lookup(receipt_sha256, protected_root)
+    if protected['state'] == 'not_recorded':
+        return ordinary
+    if ordinary['state'] == 'retained' and protected['state'] == 'retained':
+        captures = {row['id']: row for row in ordinary['captures'] + protected['captures']}
+        protected['captures'] = sorted(captures.values(), key=lambda row: (row['received_at'], row['id']))
+    return ordinary if protected['state'] != 'retained' and ordinary['state'] == 'retained' else protected
+
+
+def receipts_for_event_clock(received_at, event_id, *, root=None):
+    """Find exact single-event manifests for legacy attempts missing a receipt ID."""
+    root = directory(root)
+    matches = {}
+    for archive in (root, root / PROTECTED_DIRECTORY):
+        db = readonly(archive)
+        if db is None:
+            continue
+        try:
+            for row in db.execute('SELECT metadata FROM receipt WHERE received_at IN (?,?)',
+                                  (received_at, received_at.replace('+00:00', 'Z'))):
+                metadata = json.loads(row['metadata'])
+                if metadata['request_scope'].get('eventIDs') == event_id:
+                    matches[metadata['id']] = metadata
+        finally:
+            db.close()
+    return sorted(matches.values(), key=lambda item: (item['received_at'], item['id']))
+
+
+def _read(receipt_id, root):
     db = readonly(root)
     if db is None:
         raise KeyError('original receipt not recorded')
@@ -305,6 +402,22 @@ def read(receipt_id, *, root=None):
                                        metadata['receipt_sha256'])
     finally:
         db.close()
+
+
+def read(receipt_id, *, root=None):
+    root = directory(root)
+    first_error = None
+    for archive in (root / PROTECTED_DIRECTORY, root):
+        try:
+            return _read(receipt_id, archive)
+        except KeyError:
+            continue
+        except (OSError, EOFError, ValueError, sqlite3.Error) as error:
+            if first_error is None:
+                first_error = error
+    if first_error is not None:
+        raise first_error
+    raise KeyError('original receipt not recorded')
 
 
 def read_by_digest(receipt_sha256, *, root=None):
@@ -322,20 +435,19 @@ def read_by_digest(receipt_sha256, *, root=None):
     return None
 
 
-def status(*, root=None):
-    root = directory(root)
+def _status(root, *, byte_cap, receipt_cap):
     try:
         db = readonly(root)
     except (OSError, sqlite3.Error):
         return dict(state='unavailable', reason='original_receipt_manifest_unavailable')
     if db is None:
         return dict(state='not_started', captured_receipts=0, compressed_bytes=0, gaps=[],
-                    compressed_byte_cap=MAX_COMPRESSED_BYTES, receipt_cap=MAX_RECEIPTS)
+                    compressed_byte_cap=byte_cap, receipt_cap=receipt_cap)
     try:
         row = db.execute('SELECT count(*) AS count,min(received_at) AS first_at,max(received_at) AS last_at FROM receipt').fetchone()
         return dict(state='bounded_capture', captured_receipts=row['count'], first_at=row['first_at'],
-                    last_at=row['last_at'], compressed_bytes=sum(p.stat().st_size for p in root.glob('*.json.gz')),
-                    compressed_byte_cap=MAX_COMPRESSED_BYTES, receipt_cap=MAX_RECEIPTS,
+                    last_at=row['last_at'], compressed_bytes=_compressed_usage(root),
+                    compressed_byte_cap=byte_cap, receipt_cap=receipt_cap,
                     gaps=[dict(row) for row in db.execute('SELECT * FROM gap ORDER BY reason')],
                     retention='no_automatic_eviction', complete_history=False,
                     observed_at=datetime.now(timezone.utc).isoformat())
@@ -343,3 +455,11 @@ def status(*, root=None):
         return dict(state='unavailable', reason='original_receipt_manifest_unavailable')
     finally:
         db.close()
+
+
+def status(*, root=None):
+    root = directory(root)
+    ordinary = _status(root, byte_cap=MAX_COMPRESSED_BYTES, receipt_cap=MAX_RECEIPTS)
+    ordinary['protected_tminus10'] = _status(root / PROTECTED_DIRECTORY,
+        byte_cap=PROTECTED_MAX_COMPRESSED_BYTES, receipt_cap=PROTECTED_MAX_RECEIPTS)
+    return ordinary

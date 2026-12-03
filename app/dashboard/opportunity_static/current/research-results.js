@@ -27,7 +27,8 @@ const resultStates = {
   conflict:'Conflicting results', unresolved:'Result unresolved', canceled:'Canceled', cancelled:'Canceled',
   postponed:'Postponed', removed:'Removed',
 };
-const missingNativeBook = game => game.native_depth_status && game.native_depth_status !== 'official_depth_replayed';
+const missingNativeBook = game => game.official_depth_usable === false ||
+  game.native_depth_status && game.native_depth_status !== 'official_depth_replayed';
 const captured = game => ['captured', 'frozen', 'reconstructed'].includes(game.capture_status) && !missingNativeBook(game);
 const money = (value, signed = false) => value == null ? '—' : (signed && number(value) > 0 ? '+' : '') + usd(value);
 const ticketSelection = ticket => selection({...ticket, selection_label:ticket.label});
@@ -237,7 +238,9 @@ function scoreCell(result = {}) {
 
 function captureDescription(game, summary) {
   const state = captureStates[game.capture_status] || label(game.capture_status);
-  const description = missingNativeBook(game) ? 'Official order book unavailable'
+  const description = game.official_depth_usable === false && game.native_depth_status === 'official_depth_replayed'
+    ? 'Official executable depth unavailable'
+    : missingNativeBook(game) ? 'Official order book unavailable'
     : captured(game) ? (summary?.tickets ? '' : 'Zero qualifying trades')
     : ['pending', 'claimed'].includes(game.capture_status) ? 'Capture outstanding' : 'No retained T−10 evidence';
   const original = game.original_capture_status && game.original_capture_status !== game.capture_status
@@ -392,7 +395,9 @@ function gameView(game, portfolio, navigation, inspectTrade) {
     }));
   }
   if (!allTickets.length) {
-    const message = game.native_depth_status && game.native_depth_status !== 'official_depth_replayed'
+    const message = game.official_depth_usable === false && game.native_depth_status === 'official_depth_replayed'
+      ? 'The sportsbook capture is retained. Official executable depth could not be verified for this decision.'
+      : missingNativeBook(game)
       ? 'The original official order book is unavailable for this game.'
       : captured(game) ? 'No trades qualified under this portfolio’s saved selection rules.'
       : ['pending', 'claimed'].includes(game.capture_status) ? 'T−10 evidence is still pending for this game.'

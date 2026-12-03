@@ -4,6 +4,7 @@ from psycopg.types.json import Jsonb
 
 from app.comparison.pregame_reference import target
 from app.comparison.sgo_reference import BEST_BOOKS
+from .native_trading_values import PRIORITY_WINDOW
 
 CHANNEL = "predict_native_sgo_work"
 OFFER_LINE = """CASE WHEN o.family='moneyline' THEN ''
@@ -96,12 +97,33 @@ def enqueue(db, changes, *, received_at, receipt_sha256):
 
 
 def select(db, *, at, paused, limit):
-    """Pick pending work by original queue time within each priority."""
-    return db.execute("""SELECT w.offer_id,w.material FROM public.native_trading_sgo_work w
+    """Share each material turn between waiting and time-sensitive offers."""
+    waiting = (limit + 1) // 2
+    return db.execute("""WITH eligible AS MATERIALIZED (
+        SELECT w.offer_id,w.material,w.first_enqueued_at,o.net_ev,
+            (o.starts_at<=%(priority_until)s AND (o.net_ev>0 OR o.line_role='main')) IS TRUE urgent
+        FROM public.native_trading_sgo_work w
         JOIN public.native_trading_offer o ON o.id=w.offer_id
-        WHERE w.completed_at IS NULL AND o.active AND o.starts_at>%s AND NOT (o.venue=ANY(%s))
-        ORDER BY w.material DESC,w.first_enqueued_at,w.offer_id LIMIT %s""",
-        (at, sorted(paused), limit)).fetchall()
+        WHERE w.completed_at IS NULL AND o.active AND o.starts_at>%(at)s
+            AND NOT (o.venue=ANY(%(paused)s))
+    ), waiting AS MATERIALIZED (
+        SELECT offer_id FROM eligible WHERE material
+        ORDER BY first_enqueued_at,offer_id LIMIT %(waiting)s
+    ), time_sensitive AS MATERIALIZED (
+        SELECT offer_id FROM eligible WHERE material AND urgent
+            AND NOT EXISTS (SELECT 1 FROM waiting WHERE waiting.offer_id=eligible.offer_id)
+        ORDER BY (net_ev>0) DESC NULLS LAST,first_enqueued_at DESC,offer_id
+        LIMIT %(time_sensitive)s
+    )
+    SELECT e.offer_id,e.material,
+        CASE WHEN w.offer_id IS NOT NULL THEN 'waiting'
+             WHEN u.offer_id IS NOT NULL THEN 'time_sensitive' ELSE 'remainder' END lane
+    FROM eligible e
+    LEFT JOIN waiting w USING (offer_id) LEFT JOIN time_sensitive u USING (offer_id)
+    ORDER BY e.material DESC,(w.offer_id IS NOT NULL) DESC,(u.offer_id IS NOT NULL) DESC,
+        e.first_enqueued_at,e.offer_id LIMIT %(limit)s""",
+        dict(at=at, priority_until=at + PRIORITY_WINDOW, paused=sorted(paused),
+             limit=limit, waiting=waiting, time_sensitive=limit - waiting)).fetchall()
 
 
 def pending(db, *, at):

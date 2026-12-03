@@ -133,7 +133,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
 
         from app.collection.activity_collector import ActivityBudgetDelayed
         from app.collection.experiment_depth import ExperimentDepth
-        from app.collection.original_receipts import read
+        from app.collection.original_receipts import MAX_RECEIPTS, read, status, writable
         from app.collection.sportsgameodds_worker import SportsGameOddsWorker
         from app.research import records
         from app.research.capture_forecast import late_capture_forecast
@@ -151,6 +151,9 @@ class ExperimentAcquisitionSQL(PregameFixture):
             self.assertEqual(before['windows'][0]['planned_batch_sizes'], [2])
 
         service, worker, _ = self.worker(next(iter(bodies.values())))
+        with writable(worker.original_response_root) as manifest:
+            manifest.executemany('INSERT INTO receipt VALUES (?,?,?,?)',
+                                 ((str(i), '', at.isoformat(), '{}') for i in range(MAX_RECEIPTS)))
         service.activity_mode_enabled = True
         calls = []
         fetching = asyncio.Event()
@@ -216,6 +219,10 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertEqual(len({row['details']['original_response']['id'] for row in pulls}), 1)
         original, raw = read(pulls[0]['details']['original_response']['id'], root=worker.original_response_root)
         self.assertEqual(original['receipt_sha256'], pulls[0]['receipt_sha256'])
+        self.assertEqual(original['retention_lane'], 'protected_tminus10')
+        original_usage = status(root=worker.original_response_root)
+        self.assertEqual(original_usage['captured_receipts'], MAX_RECEIPTS)
+        self.assertEqual(original_usage['protected_tminus10']['captured_receipts'], 1)
         self.assertCountEqual([event['eventID'] for event in json.loads(raw)['data']], bodies)
         for row in pulls:
             self.assertEqual(row['membership']['event_ids'], [row['request_scope']['eventIDs']])
@@ -348,7 +355,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertEqual(json.loads(raw), response)
 
     async def test_paid_late_batch_with_damaged_original_settles_before_refusing_evidence(self):
-        from app.collection.original_receipts import capture, lookup
+        from app.collection.original_receipts import PROTECTED_DIRECTORY, capture, lookup
 
         at, bodies = self.late_pair()
         data = dict(success=True, data=[body['data'][0] for body in bodies.values()])
@@ -357,8 +364,8 @@ class ExperimentAcquisitionSQL(PregameFixture):
 
         async def fetch(params, key):
             page = await original_fetch(params, key)
-            capture(params, page, root=worker.original_response_root)
-            payload, = worker.original_response_root.glob('*.json.gz')
+            capture(params, page, root=worker.original_response_root, protected=True)
+            payload, = (worker.original_response_root / PROTECTED_DIRECTORY).glob('*.json.gz')
             damaged = bytearray(payload.read_bytes())
             damaged[10] |= 0b110
             payload.write_bytes(damaged)
@@ -378,13 +385,35 @@ class ExperimentAcquisitionSQL(PregameFixture):
             pulls = list(db.execute("SELECT details FROM market_pull WHERE state='failed' AND requested_at>=%s", (at,)))
             self.assertEqual(list(db.execute("SELECT kind FROM ev_experiment_record WHERE checkpoint='late'")),
                              [dict(kind='attempt')] * 2)
-        self.assertEqual(tasks, [dict(state='missed', attempts=1, last_reason='experiment_original_receipt_unavailable')] * 2)
+        self.assertEqual(tasks, [dict(state='missed', attempts=1, last_reason='protected_original_payload_integrity')] * 2)
         self.assertEqual(len(pulls), 2)
         evidence, = {pull['details']['receipt_sha256'] for pull in pulls}
         for pull in pulls:
-            self.assertEqual(pull['details']['original_response']['reason'], 'original_receipt_storage_error')
+            self.assertEqual(pull['details']['original_response']['reason'], 'protected_original_payload_integrity')
             self.assertEqual(pull['details']['batch']['charged_objects'], 2)
         self.assertEqual(lookup(evidence, root=worker.original_response_root)['state'], 'unavailable')
+
+    async def test_original_response_preflight_refuses_batch_without_charge(self):
+        from app.collection import original_receipts
+
+        at, bodies = self.late_pair()
+        data = dict(success=True, data=[body['data'][0] for body in bodies.values()])
+        service, worker, requests = self.worker(data)
+        scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect)
+        with (patch.object(acquisition, 'connect', self.connect),
+              patch.object(original_receipts, 'PROTECTED_MAX_COMPRESSED_BYTES', 1)):
+            self.assertTrue(await scheduler.tick())
+            self.assertFalse(await scheduler.tick())
+        self.assertEqual(requests, [])
+        accounting = worker.ledger.status(worker.window_id)
+        self.assertEqual((accounting['charged'], accounting['held'], accounting['interrupted']), (0, 0, 0))
+        with self.connect() as db:
+            tasks = list(db.execute("SELECT state,attempts,last_reason FROM ev_experiment_task WHERE checkpoint='late'"))
+            pulls = list(db.execute("SELECT details FROM market_pull WHERE state='refused' AND requested_at>=%s", (at,)))
+        self.assertEqual(tasks, [dict(state='refused', attempts=1, last_reason='protected_original_byte_capacity')] * 2)
+        self.assertEqual(len(pulls), 2)
+        for pull in pulls:
+            self.assertEqual(pull['details']['original_response_capacity']['available_compressed_bytes'], 1)
 
     async def test_rescheduled_member_cannot_publish_against_the_previous_deadline(self):
         _, bodies = self.late_pair()
@@ -410,6 +439,31 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertEqual(rows[revised]['state'], 'pending')
         self.assertIsNone(rows[revised]['late_id'])
         self.assertEqual(rows[revised]['target_at'], new_start - timedelta(minutes=10))
+
+    async def test_late_batch_rechecks_durable_claim_after_original_capacity_check(self):
+        from app.collection import original_receipts
+
+        _, bodies = self.late_pair()
+        service, worker, requests = self.worker(next(iter(bodies.values())))
+        scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect)
+        actual_capacity = original_receipts.protected_capacity
+        checks = []
+
+        def capacity_then_revoke(**kwargs):
+            result = actual_capacity(**kwargs)
+            checks.append(result)
+            if len(checks) == 2:
+                with self.connect() as db:
+                    db.execute("UPDATE ev_experiment_task SET state='cancelled',token=NULL WHERE checkpoint='late'")
+            return result
+
+        with (patch.object(acquisition, 'connect', self.connect),
+              patch.object(original_receipts, 'protected_capacity', side_effect=capacity_then_revoke)):
+            self.assertTrue(await scheduler.tick())
+        self.assertEqual(len(checks), 2)
+        self.assertEqual(requests, [])
+        status = worker.ledger.status(worker.window_id)
+        self.assertEqual((status['charged'], status['held'], status['interrupted']), (0, 0, 0))
 
     async def test_batch_rechecks_stop_after_account_read_and_spends_nothing(self):
         _, bodies = self.late_pair()

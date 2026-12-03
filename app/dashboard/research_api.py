@@ -340,10 +340,14 @@ def mount(app, *, campaigns_only=False):
             "view": ("upcoming", "ranked", "all", "fresh", "unavailable"),
             "sort": ("newest", "oldest"),
         }
+        scope_names = ("sport", "family", "venue")
+        scope_keys = {"update_" + name for name in (*scope_names, "prefix")} if focused else set()
+        update_scope = {name: query["update_" + name] for name in scope_names if "update_" + name in query}
         if (
             set(query)
             - paging
             - filters.keys()
+            - scope_keys
             - {"search", "min_depth_usd", "odds_min", "odds_max", "live", "pins"}
         ):
             raise PublicRequestError("Invalid Dashboard filters.")
@@ -354,6 +358,16 @@ def mount(app, *, campaigns_only=False):
             raise PublicRequestError("Unknown Dashboard filter.")
         if focused and query.get("view") not in (None, "", "upcoming", "ranked"):
             raise PublicRequestError("Focused updates require a ranked Dashboard.")
+        if (update_scope and "sport" not in update_scope) or any(
+            value not in filters[name] or query.get(name) not in (None, "", value)
+            for name, value in update_scope.items()
+        ):
+            raise PublicRequestError("Unknown Dashboard update scope.")
+        if "update_prefix" in query:
+            prefix = query["update_prefix"]
+            if not update_scope or not re.fullmatch(r"[0-9a-f]{1,64}", prefix):
+                raise PublicRequestError("Invalid Dashboard update scope prefix.")
+            update_scope["prefix"] = prefix
         search = query.get("search", "").strip()
         if len(search) > 120:
             raise PublicRequestError("Dashboard game search is too long.")
@@ -412,6 +426,7 @@ def mount(app, *, campaigns_only=False):
                         live_projection=live,
                         pins=pins,
                         focused=focused,
+                        update_scope=update_scope,
                         timings=timings,
                         **selection,
                     )
@@ -422,10 +437,13 @@ def mount(app, *, campaigns_only=False):
                         provider_requests=0,
                         scheduled_calculations=0,
                     )
+                    if update_scope:
+                        packet["update_scope"] = update_scope
                     packet.update(dashboard_books(db, at=at, sport=selection["sport"],
                                                   family=selection["family"], focused=focused, timings=timings))
                     if not focused and "positive_offers" in packet:
                         packet["focused_updates"] = True
+                        packet["focused_scopes"] = True
             return packet
 
         queued = monotonic()
@@ -434,12 +452,16 @@ def mount(app, *, campaigns_only=False):
             try:
                 value = await joined(work)
             except DashboardLiveCapacity:
+                if update_scope:
+                    raise web.HTTPConflict(reason="Dashboard update scope capacity reached.") from None
                 raise web.HTTPServiceUnavailable(reason="Live offer capacity reached. Reconcile the Dashboard.",
                     headers={"Retry-After": "1"}) from None
             started = monotonic()
             response = web.json_response(value, headers=HEADERS)
             timings["serialization"] = (monotonic() - started) * 1000
             if focused and len(response.body) > DASHBOARD_LIVE_MAX_BYTES:
+                if update_scope:
+                    raise web.HTTPConflict(reason="Dashboard update scope capacity reached.")
                 raise web.HTTPServiceUnavailable(reason="Live offer capacity reached. Reconcile the Dashboard.",
                     headers={"Retry-After": "1"})
         timings["handler"] = (monotonic() - request_started) * 1000

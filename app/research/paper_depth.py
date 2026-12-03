@@ -2,6 +2,7 @@
 
 from collections import Counter
 from fractions import Fraction as F
+from sqlite3 import Error as ReceiptIndexError
 
 from app.comparison.experiment_depth_execution import FIXED_PROFIT_VERSION as FIXED_PROFIT_VERSION
 from app.storage.experiment_depth import (
@@ -16,6 +17,17 @@ SCENARIOS = ("quoted", "novig_band", "no_novig_alternates", "depth")
 
 def receipt_ids(games):
     return {game["depth_receipt_id"] for game in games if game.get("depth_receipt_id")}
+
+
+def usable_official_depth(game):
+    """A saved shadow can explain a gap even if it could not support a paper decision."""
+    if (usable := game.get('official_depth_usable')) is not None:
+        return usable
+    if game.get('native_depth_status') != 'official_depth_replayed':
+        return False
+    # Older compact runs predate the explicit result; retain their recorded proof.
+    audit = game.get('native_retention_audit') or {}
+    return bool(game.get('tickets') or audit.get('full_size_in_band_venues'))
 
 
 def shadow_inputs(db, tasks, originals):
@@ -94,7 +106,7 @@ def _shadow_checkpoint(db, game, bundle, witness_id):
                 commit_observed_at=experiment.clock(row['commit_observed_at']), status=status)
 
 
-def native_inputs(db, game, bundle, ref):
+def native_inputs(db, game, bundle, ref, *, retained_original=None):
     """Require an original book receipt bound to the exact timely SGO checkpoint."""
     from app.storage import experiment_depth
 
@@ -106,6 +118,16 @@ def native_inputs(db, game, bundle, ref):
     witness = _shadow_checkpoint(db, game, bundle, ref['witness_id'])
     if witness['status'] != 'checkpoint_committed_by_deadline':
         return None, witness['status']
+    if retained_original is not None:
+        from app.collection import original_receipts
+
+        try:
+            saved, _ = original_receipts.read(retained_original['id'])
+            if (saved['receipt_sha256'] != witness['receipt_sha256']
+                    or stamp(saved['received_at']) != stamp(witness['received_at'])):
+                return None, 'official_original_response_mismatch'
+        except (KeyError, OSError, EOFError, ValueError, ReceiptIndexError):
+            return None, 'official_original_response_unavailable'
     shadow = experiment_depth.read_shadow_ids(db, [ref['shadow_id']])[ref['shadow_id']]
     if shadow['reason']:
         return None, shadow['reason']

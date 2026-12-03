@@ -8,7 +8,7 @@ import pytest
 from app.comparison.native_observation import PMUS_STREAM, STREAM_GAP, adopt, clock, dashboard_http_clock, revision
 from app.collection.native_trading import NativeTrading
 from app.collection.novig_experiment_depth import PublicBookDepth
-from app.collection.official_experiment_depth import _adopt_cutoff_book
+from app.collection.official_experiment_depth import _adopt_cutoff_book, _retained_paper_book
 from app.storage.store import stamp
 from tests.test_liquidity_execution import admitted
 
@@ -91,6 +91,24 @@ def test_current_paper_cutoff_preserves_venue_specific_same_image_reuse(venue, r
     cached = deepcopy(later)
     cached["receipts"][0]["headers"]["age"] = "29"
     assert _adopt_cutoff_book(prior, cached, cutoff) is prior
+
+
+def test_paper_stream_gap_preserves_original_clocks_without_claiming_valid_depth():
+    active = book()
+    lost = '2026-11-27T23:49:58Z'
+    gapped = dict(active, reason=STREAM_GAP, continuity_lost_at=lost, valid_until=lost,
+                  book_confirmation={'confirmed_at': lost})
+    retained = _retained_paper_book(gapped)
+    for field in ('reason', 'source_at', 'received_at', 'continuity_lost_at', 'valid_until'):
+        assert retained[field] == gapped[field]
+    assert 'book_confirmation' not in retained
+    assert _retained_paper_book(retained) == retained
+
+    proven = dict(gapped, continuity_prior_valid_until=active['valid_until'])
+    proven.pop('book_confirmation')
+    retained = _retained_paper_book(proven)
+    assert retained['reason'] is None
+    assert retained['valid_until'] == active['valid_until']
 
 
 def test_stream_gap_withdraws_only_the_matching_frame_and_requires_ordered_recovery():

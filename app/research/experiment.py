@@ -568,7 +568,9 @@ def fail_checkpoint(db, game_id, checkpoint, reason, *, token=None, at=None, dis
             if str(exc) not in ("experiment_task_not_claimed_or_superseded", "experiment_schedule_changed"):
                 raise
             return dict(state="superseded", game_id=game_id, checkpoint=checkpoint, reason=str(reason)[:160])
-        refused = records._retention_failure(ValueError(str(reason)))
+        refused = records._retention_failure(ValueError(str(reason))) or reason in {
+            'protected_original_entry_capacity', 'protected_original_byte_capacity', 'protected_original_disk_floor',
+        }
         state = "refused" if refused else "missed"
         db.execute("""UPDATE public.ev_experiment_task SET state=%s,token=NULL,last_reason=%s,
             refusals=refusals+%s,first_refused_at=CASE WHEN %s THEN COALESCE(first_refused_at,%s) ELSE first_refused_at END,

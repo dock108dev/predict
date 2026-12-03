@@ -337,6 +337,29 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         refs, priced_expiries = {}, {}
         notices = {}
         deferred_reason = None
+        prior_sql = """SELECT o.*, snap.book_evidence->>'admitted_at' evidence_admitted_at,
+                snap.dashboard_last_known, snap.fee_mode,
+                CASE WHEN saved.reference_as_of IS NULL THEN snap.reference
+                     ELSE jsonb_build_object('probability',snap.reference->'probability') END reference,
+                jsonb_build_object('id',o.id,'market_id',saved.market_id,'pull_id',saved.pull_id,
+                    'revision',o.snapshot_id,'venue',o.venue,'bet_id',saved.bet_id,'kickoff',saved.kickoff,
+                    'times',saved.times,'display',saved.display,'posted',saved.posted,
+                    'eligible_until',saved.eligible_until,'reference_as_of',saved.reference_as_of,
+                    'liquidity',jsonb_build_object(
+                        'reference_valid_until',saved.liquidity->'reference_valid_until',
+                        'best_level_purchase_usd',saved.liquidity->'best_level_purchase_usd')) previous_row
+            FROM public.native_trading_offer o
+            JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
+            LEFT JOIN LATERAL jsonb_to_record(s.payload)
+                snap("row" jsonb, book_evidence jsonb, dashboard_last_known jsonb, fee_mode jsonb,
+                     reference jsonb) ON true
+            LEFT JOIN LATERAL jsonb_to_record(snap."row")
+                saved(market_id text,pull_id text,bet_id text,kickoff text,times jsonb,display jsonb,
+                      posted jsonb,eligible_until text,reference_as_of text,liquidity jsonb) ON true
+            WHERE o.id=ANY(%s) ORDER BY o.id FOR UPDATE OF o"""
+        # An exact revaluation turn reads immutable admitted book images.
+        # Load their prior presentation witnesses in one SQL round trip.
+        priors = {row["id"]: row for row in db.execute(prior_sql, (list(observations),))} if reference_only else {}
 
         def remember(cid, reference_until, book):
             refs[cid] = reference_until
@@ -351,29 +374,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             if not record or not incoming.get("contract"):
                 continue
             cid = contract_id(record)
-            prior = db.execute(
-                """SELECT o.*, snap.book_evidence->>'admitted_at' evidence_admitted_at,
-                          snap.dashboard_last_known, snap.fee_mode,
-                          CASE WHEN saved.reference_as_of IS NULL THEN snap.reference
-                               ELSE jsonb_build_object('probability',snap.reference->'probability') END reference,
-                          jsonb_build_object('id',o.id,'market_id',saved.market_id,'pull_id',saved.pull_id,
-                              'revision',o.snapshot_id,'venue',o.venue,'bet_id',saved.bet_id,'kickoff',saved.kickoff,
-                              'times',saved.times,'display',saved.display,'posted',saved.posted,
-                              'eligible_until',saved.eligible_until,'reference_as_of',saved.reference_as_of,
-                              'liquidity',jsonb_build_object(
-                                  'reference_valid_until',saved.liquidity->'reference_valid_until',
-                                  'best_level_purchase_usd',saved.liquidity->'best_level_purchase_usd')) previous_row
-                   FROM public.native_trading_offer o
-                   JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
-                   LEFT JOIN LATERAL jsonb_to_record(s.payload)
-                      snap("row" jsonb, book_evidence jsonb, dashboard_last_known jsonb, fee_mode jsonb,
-                           reference jsonb) ON true
-                   LEFT JOIN LATERAL jsonb_to_record(snap."row")
-                      saved(market_id text,pull_id text,bet_id text,kickoff text,times jsonb,display jsonb,
-                            posted jsonb,eligible_until text,reference_as_of text,liquidity jsonb) ON true
-                   WHERE o.id=%s FOR UPDATE OF o""",
-                (cid,),
-            ).fetchone()
+            prior = priors.get(cid) if reference_only else db.execute(prior_sql, ([cid],)).fetchone()
             receipt = {
                 key: value for key, value in incoming.items() if not key.startswith("_")
             }

@@ -991,7 +991,8 @@ class NativeTrading:
             material = any(row["material"] for row in batch)
             timing = dict(selection_started_at=selection_started.isoformat(),
                           selected_at=self.now().isoformat(), selected_offers=selected,
-                          material=material, pending_heads=pending["n"])
+                          material=material, pending_heads=pending["n"],
+                          selection_lanes=dict(Counter(row.get("lane", "remainder") for row in batch)))
             result = await owned_thread(self.write, {}, timing=timing, reference_ids=selected,
                                         material=material)
             self.references.update(result.pop("references", {}))

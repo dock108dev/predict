@@ -7,8 +7,11 @@ const venueName=offer=>venue(offer.venue||offer.represented_venue||offer.book);
 const offerPrice=offer=>odds(offer.price,offer.price_units,offer.calculation_payload?.display?.posted_odds);
 const storedEV=offer=>percent(offer?.calculation?.net_ev_percent);
 export function capturedOdds(offer, reference=offer?.calculation_payload?.reference||offer?.reference) {
- const confirmed=storedEV(offer)!==null && reference?.available!==false;
- if (!confirmed || !reference) return {};
+ if(storedEV(offer)===null)return {};
+ return comparisonOdds(offer,reference);
+}
+function comparisonOdds(offer,reference) {
+ if(!reference || reference.available===false)return {};
  const side=reference.selected_outcome||offer.side;
  if(offer.side && side!==offer.side)return {};
  const prices=(reference.prices||[]).filter(price=>side && price.side===side && price.venue===reference.book);
@@ -192,7 +195,7 @@ export function renderNativeObservation(root, evidence, exact){
  const saved=evidence.native_offer, row=saved.row, book=saved.book;
  const quote=node('section'), quoteTitle=node('h3',selection(row));
  quote.append(quoteTitle);
- quote.append(oddsStrip(nativeVenuePrice(row),venue(row.venue),capturedOdds(row,saved.reference)));
+ quote.append(oddsStrip(nativeVenuePrice(row),venue(row.venue),comparisonOdds(row,saved.reference)));
  quote.append(node('p',`${row.league} · ${dateTime(row.kickoff)}`,'research-muted'));
  const clocks=node('dl',undefined,'market-inspector-summary');
  const proof=saved.book_evidence;
@@ -203,7 +206,9 @@ export function renderNativeObservation(root, evidence, exact){
    ['Evidence admitted',dateTime(proof.admitted_at)],['Valid through at capture',dateTime(proof.current_until)],
    ['Validity limited by',readable(proof.limiting_dependency)],
   ]:[]),
-  ['Published in Predict',dateTime(saved.calculated_at)],['Saved EV',percent(row.calculation?.net_ev_percent)||'Unavailable'],
+  ['Published in Predict',dateTime(saved.calculated_at)],['Saved EV',storedEV(row)||'Unavailable'],
+  ...(row.liquidity?.reason==='truncated' && row.liquidity.full_size_supported===false
+   ? [['Saved sizing','Unavailable · Insufficient proven depth']] : []),
   ['Captured fee treatment',saved.fee_mode?(saved.fee_mode.enabled?'Fees enabled':'Fees excluded'):'Unrecorded'],
  ])clocks.append(node('dt',name),node('dd',value));
  quote.append(clocks);

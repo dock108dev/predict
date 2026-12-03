@@ -21,11 +21,23 @@ ALL_SPORTS_VERSION = 'all-sports-paper-campaign-1'
 QUALITY_VERSION = 'paper-quote-age-at-receipt-1'
 REPLAY_FAILED = 'paper_campaign_replay_failed'
 WIN_10_CAMPAIGN = '521543a8363cd0a945e792726e387a23b2003e743fe7364945cd2ebfb5d65864'
+WIN_25_OFFICIAL_CAMPAIGN = '70fd98eb815f74c49e4b81751afdb1a1c174e8e6a7529f019e10d54169ec540a'
+WIN_25_REPORTING_START = '2026-12-01'
+WIN_25_REPLAY_START = '2026-12-01T15:50:00+00:00'
 EASTERN = ZoneInfo('America/New_York')
 VARIANTS = paper_results.VARIANTS
 MODES = ('fixed_profit', 'kelly')
 AGE_BUCKETS = ('up_to_60', 'over_60_to_300', 'over_300', 'unknown', 'future')
 DEFAULT_ODDS_EDGES = ('200', '300', '500', '1000')
+
+
+def _reporting_window(identity):
+    # Apply the verified Dec 1 anchor to new reports under the registered campaign.
+    # Its content-addressed configuration and earlier snapshots remain immutable.
+    if identity == WIN_25_OFFICIAL_CAMPAIGN:
+        return dict(reporting_start_date=WIN_25_REPORTING_START,
+                    active_retained_replay_start_at=WIN_25_REPLAY_START)
+    return {}
 
 
 def _cutoff(value):
@@ -352,6 +364,8 @@ def _definition(parent, job, population, recovery, fingerprint, mode, *, depth_r
     definition['question'] = f'Which {subject} T−10 paper opportunities qualify at {threshold}% minimum EV {sizing}?'
     policy = definition['policy']
     policy.update({key: config[key] for key in ('prospective_start_at', 'retained_replay_start_at') if key in config})
+    if job.get('decision_from_at'):
+        policy['decision_from_at'] = job['decision_from_at']
     if job.get('decision_before'):
         policy['decision_before'] = job['decision_before']
     if config['version'] == VERSION:
@@ -414,6 +428,7 @@ def tick(db):
             LEFT JOIN public.paper_campaign_retirement retirement ON retirement.campaign_id=c.id
             WHERE next_check_at<=%s AND (lease_until IS NULL OR lease_until<=%s) AND game_date<=%s
               AND d.campaign_id=ANY(%s)
+              AND (d.campaign_id<>%s OR d.game_date>=%s::date)
               AND (retirement.cutoff_at IS NULL OR
                   d.game_date <= (((retirement.cutoff_at + interval '10 minutes' - interval '1 microsecond')
                     AT TIME ZONE 'America/New_York')::date))
@@ -422,12 +437,16 @@ def tick(db):
                     c.payload->>'prospective_start_at'))::timestamptz + interval '10 minutes')
                     AT TIME ZONE 'America/New_York')::date))
             ORDER BY (game_date >= %s) DESC,next_check_at,game_date
-            FOR UPDATE OF d SKIP LOCKED LIMIT 1''', (now, now, today, active_ids, today-timedelta(days=2))).fetchone()
+            FOR UPDATE OF d SKIP LOCKED LIMIT 1''',
+            (now, now, today, active_ids, WIN_25_OFFICIAL_CAMPAIGN, WIN_25_REPORTING_START, today-timedelta(days=2))).fetchone()
         if job is None:
             return
         key = job['campaign_id'], job['game_date']
         db.execute('UPDATE public.paper_campaign_day SET lease_until=%s WHERE campaign_id=%s AND game_date=%s',
                    (lease_until, *key))
+    window = _reporting_window(key[0])
+    if str(key[1]) == window.get('reporting_start_date'):
+        job['decision_from_at'] = window['active_retained_replay_start_at']
     state, error, run_id, fingerprint = 'waiting_for_evidence', None, job['run_id'], job['fingerprint']
     replays = []
     shadow_refs, attached_runs = None, []
@@ -437,7 +456,7 @@ def tick(db):
             day = str(job['game_date'])
             prospective = job['config'].get('prospective_start_at')
             retained = job['config'].get('retained_replay_start_at')
-            begin = retained or prospective
+            begin = job.get('decision_from_at') or retained or prospective
             cutoff = job['cutoff_at']
             end = cutoff if cutoff and job['game_date'] == _target_day(cutoff - timedelta(microseconds=1)) else None
             job['decision_before'] = end.astimezone(timezone.utc).isoformat() if end else None
@@ -468,6 +487,8 @@ def tick(db):
                     inputs.append(dict(prospective_start_at=prospective, decision_before=job['decision_before']))
                 if retained:
                     inputs.append(retained)
+                if job.get('decision_from_at'):
+                    inputs.append(job['decision_from_at'])
                 depth_receipts, native_depth_refs = None, None
                 if depth_policy:
                     from app.storage import experiment_depth
@@ -726,7 +747,10 @@ def _snapshot_reports(db, run_ids):
         (SELECT jsonb_agg(jsonb_build_object('status',game->'status',
             'coverage',jsonb_build_object('incomplete',game#>'{coverage,incomplete}'),
             'sizing_exclusions',game->'sizing_exclusions','depth_comparison',game->'depth_comparison',
-            'depth_receipt_id',game->'depth_receipt_id','depth_metrics',game->'depth_metrics')) FROM
+            'depth_receipt_id',game->'depth_receipt_id','depth_metrics',game->'depth_metrics',
+            'native_depth_status',game->'native_depth_status','official_depth_usable',game->'official_depth_usable',
+            'native_retention_audit',jsonb_build_object('full_size_in_band_venues',game#>'{native_retention_audit,full_size_in_band_venues}'),
+            'tickets',game->'tickets')) FROM
             jsonb_array_elements(r.payload#>'{report,games}') game) games
         FROM public.research_workspace_run r WHERE r.id=ANY(%s)''', (list(run_ids),))
     return {row['id']: dict(games=row['games'] or [], portfolios=dict(all_venues=dict(tickets=row['tickets'])))
@@ -800,7 +824,7 @@ def sizing_run_detail(db, run, definition, report):
                                                      for v in report['policy']['portfolios']})
 
 
-def view(db, identity, variant=None, mode=None, *, game_date=None, include_comparison=True):
+def view(db, identity, variant=None, mode=None, *, game_date=None, include_comparison=True, history=False):
     if variant is not None and variant not in VARIANTS:
         raise workspace.SelectionError('Select Best venue or All qualifying venues.')
     if mode is not None and mode not in MODES:
@@ -809,18 +833,22 @@ def view(db, identity, variant=None, mode=None, *, game_date=None, include_compa
         LEFT JOIN public.paper_campaign_retirement r ON r.campaign_id=c.id WHERE c.id=%s''', (identity,)).fetchone()
     if not row:
         raise workspace.UnknownSelection('Unknown scheduled experiment.')
-    config = dict(row['payload'], **_retirement_fields(row))
+    reporting = _reporting_window(identity)
+    active_start = reporting.get('reporting_start_date') if game_date is None and not history else None
+    config = dict(row['payload'], **_retirement_fields(row), **reporting)
     legacy_depth = config.get('depth_policy') in (paper_depth.VERSION, paper_depth.ALL_SPORTS_VERSION)
+    native_depth = config.get('depth_policy') == paper_depth.NATIVE_CAMPAIGN_POLICY
     days, all_tickets, versions = [], [], []
     available_modes = modes(config)
     mode = mode if mode in available_modes else available_modes[0]
     variant = variant if variant in config['portfolios'] else config['portfolios'][0]
     now = queue.utc()
     today = now.astimezone(EASTERN).date()
-    history = _history(db, identity, game_date)
+    snapshots_by_day = _history(db, identity, game_date)
     day_rows = list(db.execute('''SELECT * FROM public.paper_campaign_day WHERE campaign_id=%s
-        AND (%s::date IS NULL OR game_date=%s) ORDER BY game_date''', (identity, game_date, game_date)))
-    run_ids = {day['game_date']: _mode_runs(history.get(day['game_date'], []), day['run_id'], available_modes[0])
+        AND (%s::date IS NULL OR game_date=%s) AND (%s::date IS NULL OR game_date>=%s)
+        ORDER BY game_date''', (identity, game_date, game_date, active_start, active_start)))
+    run_ids = {day['game_date']: _mode_runs(snapshots_by_day.get(day['game_date'], []), day['run_id'], available_modes[0])
                for day in day_rows}
     compare = include_comparison and config.get('kelly_comparison')
     report_ids = {run for runs in run_ids.values() for key, run in runs.items() if key == mode or compare}
@@ -848,7 +876,7 @@ def view(db, identity, variant=None, mode=None, *, game_date=None, include_compa
         if not include_comparison:
             runs = {mode: run_id} if run_id else {}
         snapshots = [dict(id=r['id'], recorded_at=r['recorded_at'].isoformat())
-                     for r in history.get(current_day, []) if r['mode'] == mode]
+                     for r in snapshots_by_day.get(current_day, []) if r['mode'] == mode]
         replay_state = day['state']
         if first_day and current_day < first_day and not run_id:
             replay_state = 'before_first_decision'
@@ -884,8 +912,13 @@ def view(db, identity, variant=None, mode=None, *, game_date=None, include_compa
                 if in_window:
                     depth_games.extend(source['games'])
             entry['captures'] = dict(Counter(g['status'] for g in source['games']))
-            usable = sum(entry['captures'].get(s, 0) for s in paper_results.CAPTURED)
+            usable_games = [game for game in source['games'] if game['status'] in paper_results.CAPTURED and
+                            (not native_depth or paper_depth.usable_official_depth(game))]
+            usable = len(usable_games)
             pending = sum(entry['captures'].get(s, 0) for s in ('pending', 'claimed'))
+            if native_depth:
+                entry['official_coverage'] = dict(tracked_games=len(source['games']), usable_games=usable,
+                                                  zero_trade_games=sum(not game.get('tickets') for game in usable_games))
             if usable:
                 complete = usable == len(source['games']) and all(
                     (game.get('coverage') or {}).get('incomplete') is False for game in source['games'])
@@ -940,15 +973,21 @@ def daily(db, identity, game_date, variant=None):
 
 def _ledger_capture(game, *, native_depth, legacy_depth, selected, now):
     status = game['status']
-    if status in ('cancelled', 'canceled', 'superseded_by_reschedule'):
+    if status in ('cancelled', 'canceled'):
+        return 'cancelled', game['reason'] or status
+    if status == 'superseded_by_reschedule':
         return 'excluded', game['reason'] or status
     if status in ('pending', 'claimed') or (status == 'no_task' and game['starts_at']
                                            and stamp(game['starts_at']) > now):
         return 'pending', game['reason'] or status
+    if status == 'refused':
+        return 'refused', game['reason'] or status
     if status not in paper_results.CAPTURED:
         return 'missing', game['reason'] or status
     if native_depth and game['native_depth_status'] != 'official_depth_replayed':
         return 'missing', game['native_depth_status'] or 'official_depth_receipt_unavailable'
+    if native_depth and not selected and not paper_depth.usable_official_depth(game):
+        return 'partial', 'official_executable_depth_unavailable'
     if legacy_depth and not game['depth_receipt_id']:
         return 'missing', 'public_book_receipt_unavailable'
     if game['incomplete'] is True:
@@ -956,7 +995,7 @@ def _ledger_capture(game, *, native_depth, legacy_depth, selected, now):
     return ('traded' if selected else 'zero'), None
 
 
-def trades(db, identity, variant=None, mode=None, *, export=False):
+def trades(db, identity, variant=None, mode=None, *, export=False, history=False):
     """Read selected trades and their published grades across current dated runs."""
     campaign = db.execute('''SELECT c.payload,r.cutoff_at,r.recorded_at retirement_recorded_at FROM public.paper_campaign c
         LEFT JOIN public.paper_campaign_retirement r ON r.campaign_id=c.id WHERE c.id=%s''', (identity,)).fetchone()
@@ -973,8 +1012,10 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
         raise workspace.SelectionError('Choose a portfolio saved for this experiment.')
     primary = available_modes[0]
     mode, variant = mode or primary, variant or config['portfolios'][0]
+    active_start = _reporting_window(identity).get('reporting_start_date') if not export and not history else None
     days = db.execute('''SELECT game_date,run_id FROM public.paper_campaign_day
-        WHERE campaign_id=%s AND run_id IS NOT NULL''', (identity,)).fetchall()
+        WHERE campaign_id=%s AND run_id IS NOT NULL AND (%s::date IS NULL OR game_date>=%s)''',
+        (identity, active_start, active_start)).fetchall()
     if mode == primary:
         run_ids = [day['run_id'] for day in days]
     else:
@@ -998,6 +1039,7 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
             'depth_receipt_id',game->'depth_receipt_id','depth_candidates',game->'depth_candidates',
             'depth_metrics',game->'depth_metrics','decision_mode',game->'decision_mode','reason',game->'reason',
             'native_depth_status',game->'native_depth_status','native_source_gaps',game->'native_source_gaps',
+            'official_depth_usable',game->'official_depth_usable','tickets',game->'tickets',
             'native_retention_audit',game->'native_retention_audit','starts_at',game->'starts_at',
             'target_at',game->'target_at','incomplete',game#>'{coverage,incomplete}',
             'coverage_reason',game#>'{coverage,reason}'))
@@ -1020,8 +1062,11 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
                     cohort = 'retained_replay' if stamp(game['target_at']) < stamp(cutoff) else 'prospective'
                 state, reason = _ledger_capture(game, native_depth=native_depth, legacy_depth=legacy_depth,
                                                 selected=game_id in selected_games, now=now)
-                captures.append(dict(game_id=game_id, title=game['title'], state=state, reason=reason,
-                    cohort=cohort or 'unspecified', game_date=str(day['game_date']), run_id=day['id']))
+                capture = dict(game_id=game_id, title=game['title'], state=state, reason=reason,
+                               cohort=cohort or 'unspecified', game_date=str(day['game_date']), run_id=day['id'])
+                if native_depth and state == 'partial' and game_id not in selected_games and paper_depth.usable_official_depth(game):
+                    capture['zero_trade_evidence'] = True
+                captures.append(capture)
         if native_depth:
             native_games.extend(paper_venue_coverage.game_rows(
                 (dict(game, game_id=game_id) for game_id, game in games.items()),
@@ -1110,7 +1155,8 @@ def trades(db, identity, variant=None, mode=None, *, export=False):
 
 
 def index(db, *, active_only=False):
-    campaigns = [dict(id=r['id'], **r['payload'], **_retirement_fields(r)) for r in db.execute('''
+    campaigns = [dict(id=r['id'], **r['payload'], **_retirement_fields(r), **_reporting_window(r['id']))
+                 for r in db.execute('''
         SELECT c.id,c.payload,r.cutoff_at,r.recorded_at retirement_recorded_at FROM public.paper_campaign c
         LEFT JOIN public.paper_campaign_retirement r ON r.campaign_id=c.id ORDER BY c.created_at DESC,c.id''')]
     if not active_only:

@@ -1,15 +1,23 @@
 """Exact shared current/zero matrix on disposable PostgreSQL; no providers."""
+import asyncio
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from functools import partial
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
 from app.collection.current_confirmation import Confirmations
 from app.storage import ordinary_publication
 from app.storage.coverage_latest import reconcile,read
 from app.storage.current_rows import CurrentRowStore
 from tests.test_broad_native_matrix_sql import NativeMatrixFixture
 from tests.broad_pipeline_fixtures import captured_core_matrix
-from unittest.mock import patch
-import json
 
 
 def confirmed(book,at,sequence=1):
@@ -30,6 +38,83 @@ def confirmed(book,at,sequence=1):
 
 
 class SharedCurrentComparisonsSQL(NativeMatrixFixture):
+    async def test_ordinary_owner_reads_last_good_and_commits_after_child_exit(self):
+        from app.collection import coverage_worker
+        from app.collection.background_work import BACKGROUND
+        from app.storage import ordinary_owner
+        from tests.latest_board_fixture import SOCKET
+
+        rows,books=await captured_core_matrix(self.at)
+        self.admit(rows,books)
+        self.publish()
+        with self.connect() as db:
+            before=ordinary_publication.status(db)
+        self.assertEqual(before['facts']['state'],'ready')
+        real_launch=asyncio.create_subprocess_exec
+        recovery_started=asyncio.Event()
+        recover=asyncio.Event()
+        launches=0
+        code=f"""
+from functools import partial
+from app.collection.ordinary_worker import main
+from app.storage import store
+store.connect = partial(store.connect, {self.name!r})
+raise SystemExit(main())
+"""
+
+        async def launch(*args,**kwargs):
+            nonlocal launches
+            launches+=1
+            if launches==1:
+                return await real_launch(sys.executable,'-c',
+                    'import os,signal; os.kill(os.getpid(),signal.SIGUSR2)',**kwargs)
+            recovery_started.set()
+            await recover.wait()
+            return await real_launch(sys.executable,'-c',code,*args[3:],
+                env=dict(os.environ,PREDICT_DB_SOCKET=SOCKET,PREDICT_DB_ROLE='prediction_arb'),**kwargs)
+
+        self.service.ingress=SimpleNamespace()
+        owner=ordinary_owner.OrdinaryOwner(self.service)
+        with TemporaryDirectory() as root, \
+             patch.object(ordinary_owner,'ROOT',Path(root)), \
+             patch.object(ordinary_owner,'TURN_INTERVAL_SECONDS',.05), \
+             patch.object(coverage_worker.asyncio,'create_subprocess_exec',side_effect=launch), \
+             patch.object(BACKGROUND,'acquisition_pressure',return_value=False), \
+             patch.object(BACKGROUND,'critical_acquisition_pressure',return_value=False):
+            await owner.start()
+            try:
+                await asyncio.wait_for(recovery_started.wait(),5)
+                self.assertEqual(owner.progress['ordinary']['worker_failure']['exit_status'],-signal.SIGUSR2)
+                with self.connect() as db:
+                    self.assertEqual(ordinary_publication.status(db),before)
+                last_good=await self.coherent()
+                self.assertEqual(last_good['global_totals']['displayed_observations'],72)
+                self.assertEqual(last_good['display_result_id'],before['result_id'])
+                self.at+=timedelta(seconds=1)
+                self.state.write(self.service)
+                changed=deepcopy(rows[0])
+                changed['quote']['times'].update(source_at=self.at.isoformat(),received_at=self.at.isoformat())
+                with self.connect() as db:
+                    CurrentRowStore(db).upsert_records([changed],now=self.at.isoformat())
+                recover.set()
+                async with asyncio.timeout(25):
+                    while True:
+                        with self.connect() as db:
+                            after=ordinary_publication.status(db)
+                        if after['generation']>before['generation'] and after['facts']['state']=='ready':
+                            break
+                        await asyncio.sleep(.05)
+                self.assertEqual(after['facts']['component_count'],after['facts']['expected_components'])
+                self.assertEqual(after['facts']['pending_components'],0)
+                self.assertNotEqual(after['result_id'],before['result_id'])
+                self.at=datetime.now(timezone.utc)
+                current=await self.coherent()
+                self.assertEqual(current['display_result_id'],after['result_id'])
+                self.assertEqual(current['publication_state'],'published')
+            finally:
+                recover.set()
+                await owner.close()
+
     async def test_complete_metadata_replaces_source_local_groups_without_losing_display(self):
         from app.storage import latest_board as archived
 

@@ -8,7 +8,10 @@ from unittest.mock import patch
 
 import pytest
 
-from app.collection.original_receipts import capture, encoded, lookup, read, status, writable
+from app.collection.original_receipts import (
+    PROTECTED_DIRECTORY, PROTECTED_PAGE_RUNWAY, capture, encoded, lookup,
+    protected_capacity, read, status, writable,
+)
 from app.collection.sportsgameodds_adapter import parse_page
 from app.collection.sportsgameodds_current_rows import current_rows
 from app.collection.sportsgameodds_transport import PageResponse
@@ -197,3 +200,42 @@ def test_worker_retention_follows_disposable_ledger_namespace(tmp_path):
     asyncio.run(worker.retain_original(PARAMS, receipt()))
     assert worker.metrics['original_receipt']['state'] == 'retained'
     assert status(root=tmp_path / 'original-responses')['captured_receipts'] == 1
+
+
+def test_protected_retention_survives_ordinary_saturation_and_reopens_both_lanes(tmp_path):
+    raw = receipt()
+    ordinary = capture(PARAMS, raw, root=tmp_path, max_receipts=1)
+    later = replace(raw, body=raw.body + b' ', received_at='2026-11-10T20:01:00Z')
+    assert capture(PARAMS, later, root=tmp_path, max_receipts=1)['reason'] == 'receipt_count_cap'
+    assert protected_capacity(root=tmp_path)['reason'] is None
+    saved = capture(PARAMS, later, root=tmp_path, protected=True, max_receipts=1)
+    assert capture(PARAMS, later, root=tmp_path, protected=True, max_receipts=1) == saved
+    assert read(saved['id'], root=tmp_path) == (saved, later.body)
+    assert lookup(saved['receipt_sha256'], root=tmp_path)['captures'] == [saved]
+    assert read(ordinary['id'], root=tmp_path) == (ordinary, raw.body)
+    usage = status(root=tmp_path)
+    assert usage['captured_receipts'] == usage['protected_tminus10']['captured_receipts'] == 1
+    assert usage['protected_tminus10']['compressed_bytes'] == saved['gzip_bytes']
+    assert usage['gaps'][0]['reason'] == 'receipt_count_cap'
+
+
+@pytest.mark.parametrize(('settings', 'reason'), [
+    ({'PROTECTED_MAX_RECEIPTS': 0}, 'protected_original_entry_capacity'),
+    ({'PROTECTED_MAX_COMPRESSED_BYTES': PROTECTED_PAGE_RUNWAY - 1}, 'protected_original_byte_capacity'),
+])
+def test_protected_preflight_distinguishes_entry_and_byte_limits(tmp_path, settings, reason):
+    with patch.multiple('app.collection.original_receipts', **settings):
+        assert protected_capacity(root=tmp_path)['reason'] == reason
+
+
+def test_preflight_checks_physical_disk_and_protected_manifest_independently(tmp_path):
+    with patch('app.collection.current_storage_policy.shutil.disk_usage', return_value=SimpleNamespace(free=0)):
+        assert protected_capacity(root=tmp_path)['reason'] == 'protected_original_disk_floor'
+    assert not (tmp_path / PROTECTED_DIRECTORY).exists()
+    assert protected_capacity(root=tmp_path)['reason'] is None
+    (tmp_path / PROTECTED_DIRECTORY / 'manifest.sqlite3').write_bytes(b'damaged manifest')
+    assert protected_capacity(root=tmp_path)['reason'] == 'protected_original_manifest_integrity'
+    raw = receipt()
+    ordinary = capture(PARAMS, raw, root=tmp_path)
+    assert lookup(ordinary['receipt_sha256'], root=tmp_path)['state'] == 'retained'
+    assert read(ordinary['id'], root=tmp_path) == (ordinary, raw.body)

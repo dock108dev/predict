@@ -7,6 +7,19 @@ import time
 
 
 def main():
+    from app.diagnostics import failure_details
+
+    try:
+        result = run_turn()
+    except Exception as exc:
+        result = dict(worker_error='ordinary_publication_failed', worker_failure=failure_details(exc), provider_requests=0)
+        print(json.dumps(result), flush=True)
+        return 1
+    print(json.dumps(result), flush=True)
+    return 0
+
+
+def run_turn():
     from app.storage import store
     from .coverage_worker import MAX_SECONDS, MAX_PROCESS_BYTES
     from .continuous import rss
@@ -18,9 +31,9 @@ def main():
     if hasattr(os,'nice'):os.nice(10)
     from .worker_pause import WorkerPause
     pause=WorkerPause();db=None
-    if '--cooperative-pause' in sys.argv[3:]:
+    cooperative = '--cooperative-pause' in sys.argv[3:]
+    if cooperative:
         pause.install()
-        print(json.dumps(dict(worker_ready='cooperative_pause')),flush=True)
 
     def stopped():
         if os.getppid() != parent: return True
@@ -29,13 +42,15 @@ def main():
         return False
 
     try:
+        if cooperative:
+            print(json.dumps(dict(worker_ready='cooperative_pause')),flush=True)
         with cancellation(lambda:pause.checkpoint(db,stopped)), store.connect() as db:
             result = turn(db,capture_cache=store.ROOT/'.local/ordinary-capture-structure.json')
-        result.update(worker_seconds=round(time.monotonic()-start,3), worker_peak_rss_bytes=rss())
-    except Exception as exc:
-        from app.diagnostics import failure_details
-        result = dict(worker_error='ordinary_publication_failed', worker_failure=failure_details(exc), provider_requests=0)
-    print(json.dumps(result), flush=True)
+    finally:
+        if cooperative:
+            pause.finish()
+    result.update(worker_seconds=round(time.monotonic()-start,3), worker_peak_rss_bytes=rss())
+    return result
 
 
-if __name__ == '__main__': main()
+if __name__ == '__main__': raise SystemExit(main())

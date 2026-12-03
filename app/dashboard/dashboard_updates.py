@@ -90,9 +90,14 @@ class DashboardUpdates:
         for notice in notices:
             for queue, (_, filters) in self.clients.items():
                 if all(notice[key] is None or notice[key] == value for key, value in filters.items()):
-                    pending[queue] = b"data: " + json.dumps(notice).encode() + b"\n\n"
-        for queue, event in pending.items():
-            self.offer(queue, event)
+                    pending.setdefault(queue, []).append(notice)
+        for queue, matches in pending.items():
+            previous = json.loads(queue.get_nowait().removeprefix(b"data: ")) if queue.full() else {}
+            sports = dict.fromkeys([*previous.get("sports", ()), *(item["sport"] for item in matches)])
+            event = {**matches[-1], "sports": list(sports)}
+            if previous.get("ready"):
+                event["ready"] = True
+            self.offer(queue, b"data: " + json.dumps(event).encode() + b"\n\n")
 
     async def listen(self):
         loop = asyncio.get_running_loop()

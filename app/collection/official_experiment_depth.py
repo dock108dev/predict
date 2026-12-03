@@ -171,6 +171,8 @@ def reuse_polymarket(exchanges, candidates, synchronized, *, at, cutoff):
 def _adopt_cutoff_book(prior, incoming, cutoff):
     if not prior.get('received_at'):
         return incoming
+    if prior.get('reason') == STREAM_GAP and not prior.get('continuity_lost_at'):
+        return prior
     book = adopt(prior, incoming)
     if (book is prior and prior['venue'] == 'kalshi' and not incoming.get('reason')
             and _fresh_book(incoming, at=cutoff, cutoff=cutoff)
@@ -200,7 +202,12 @@ def _retained_paper_book(book):
             {key: value for key, value in proof.items() if key not in ('subscription_id', 'runtime_id')}
             if proof.get('source') == PMUS_STREAM else proof for proof in receipts]
     if book.get('reason') == STREAM_GAP:
-        retained.update(reason=None, valid_until=book['continuity_prior_valid_until'])
+        prior = book.get('continuity_prior_valid_until')
+        if not prior:
+            if book.get('continuity_lost_at'):
+                retained['continuity_lost_at'] = book['continuity_lost_at']
+            return retained
+        retained.update(reason=None, valid_until=prior)
     if book.get('book_confirmation') and book.get('reason') not in WITHDRAWALS:
         original = book.get('source_at')
         expires = (stamp(original) + timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS)
@@ -245,6 +252,10 @@ def freeze(candidates, books, quotes, *, cutoff, gaps, enabled):
     for venue in VENUES:
         if not enabled(venue):
             gaps[venue] = 'source_paused'
-        elif not any(row['book']['venue'] == venue for row in output.values()):
-            gaps.setdefault(venue, 'official_occurrence_unobserved')
+        else:
+            observations = [row['book'] for row in output.values() if row['book']['venue'] == venue]
+            if not observations:
+                gaps.setdefault(venue, 'official_occurrence_unobserved')
+            elif all(book.get('reason') == STREAM_GAP for book in observations):
+                gaps.setdefault(venue, STREAM_GAP)
     return dict(candidates=output, source_gaps=gaps)

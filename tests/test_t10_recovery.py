@@ -2,7 +2,6 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
-import sqlite3
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -97,23 +96,27 @@ def test_shared_receipt_reconstructs_only_the_claimed_member():
 
 
 @pytest.mark.parametrize("rows,expected", [(1, True), (2, False), (0, False)])
-def test_old_failure_requires_unique_exact_manifest_receipt(rows, expected):
+def test_old_failure_requires_unique_exact_manifest_receipt(tmp_path, rows, expected):
+    from app.collection.sportsgameodds_transport import PageResponse
+
     game, checkpoint, attempt, metadata, raw = source()
+    archive = recovery.original_receipts
     attempt["details"] = dict(requested_at="2026-11-23T17:50:01Z", received_at=metadata["received_at"])
-    manifest = sqlite3.connect(":memory:")
-    manifest.row_factory = sqlite3.Row
-    manifest.execute("CREATE TABLE receipt(received_at TEXT,metadata TEXT)")
-    for _ in range(rows):
-        manifest.execute("INSERT INTO receipt VALUES (?,?)", (metadata["received_at"],json.dumps(metadata)))
+    scope = dict(metadata["request_scope"], oddID='points-home-game-sp-home', limit=1)
+    if rows:
+        archive.capture(scope, PageResponse(200, raw, metadata["received_at"], None), root=tmp_path, protected=True)
+    if rows == 2:
+        archive.capture(scope, PageResponse(200, raw + b' ', metadata["received_at"], None), root=tmp_path)
     # A nearby receipt must never stand in for the exact original time.
-    manifest.execute("INSERT INTO receipt VALUES (?,?)", ("2026-11-23T17:50:04Z",json.dumps(metadata)))
-    with patch.object(recovery.original_receipts, "readonly", return_value=manifest), patch.object(
-            recovery.original_receipts, "read", return_value=(metadata,raw)):
+    archive.capture(scope, PageResponse(200, raw, "2026-11-23T17:50:04Z", None), root=tmp_path)
+    with patch.object(archive, "directory", return_value=tmp_path):
         value = recovery.receipt_for_attempt(game, attempt, "immutable-attempt")
     assert bool(value) == expected
     if value:
-        enriched, original, _ = value
+        enriched, original, restored = value
         assert recovery.eligible_attempt(game, checkpoint, enriched, original)
+        assert original['retention_lane'] == 'protected_tminus10'
+        assert restored == raw
         assert enriched["details"]["pull_id"].startswith("retrospective-single-response:")
         assert "pull_id" not in attempt["details"]
 

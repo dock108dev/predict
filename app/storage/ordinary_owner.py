@@ -1,7 +1,7 @@
 """Ordinary mode of the existing board owner, replacing legacy calculation loops."""
 import asyncio
 from app.collection.background_work import AcquisitionDeferred
-from app.collection.coverage_worker import run
+from app.collection.coverage_worker import CalculationWorkerError, run
 from app.diagnostics import failure
 from .store import ROOT
 from .current_games import utc
@@ -61,9 +61,12 @@ class OrdinaryOwner:
                     deferred=True, reason='native_acquisition_catching_up')
             except Exception as exc:
                 if self.closed: return
-                failure(__name__, 'ordinary_publication', exc)
                 self.error = self.observation_error = 'ordinary_publication_failed'
                 self.progress['ordinary'] = dict(at=utc(), last_success_at=self.last_success_at, error=self.error)
+                if isinstance(exc, CalculationWorkerError):
+                    self.progress['ordinary']['worker_failure'] = exc.details
+                else:
+                    failure(__name__, 'ordinary_publication', exc)
             # A completed bounded turn with known remaining work need not spend
             # another two seconds polling. The shared lane rechecks acquisition
             # pressure and Stop before admitting every successor child.

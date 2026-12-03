@@ -308,3 +308,7 @@ def test_portfolio_status_explains_independent_grading_and_zero_trade_evidence()
     assert paper_results.portfolio_status(report, 'best_venue') == 'collecting'
     report['games'] = [dict(capture_status='missed')]
     assert paper_results.portfolio_status(report, 'best_venue') == 'no_usable_capture'
+    report['games'] = [dict(capture_status='captured', official_depth_usable=False)]
+    assert paper_results.portfolio_status(report, 'best_venue') == 'no_usable_capture'
+    report['games'].append(dict(capture_status='captured', official_depth_usable=True))
+    assert paper_results.portfolio_status(report, 'best_venue') == 'no_selected_tickets'

@@ -20,7 +20,7 @@ const tradePreferences=[...ledgerPreferences.filter(key=>key.startsWith('trade_'
 const dayViews=['daily','weekly','by-day'];
 const captureCohorts={prospective:'Prospective capture',retained_replay:'Original-book replay',unspecified:'Origin unrecorded'};
 const captureStates={missing:'Missed capture',partial:'Partial capture',zero:'Captured · no qualifying trades',
-  pending:'Awaiting capture',excluded:'Excluded from capture'};
+  pending:'Awaiting capture',refused:'Capture refused',cancelled:'Cancelled',excluded:'Excluded from capture'};
 let requestVersion=0;
 let syncTradeBookmark=null;
 let captureHealthPanel=null;
@@ -42,7 +42,7 @@ function defaultDate(config) {
   // Start with the latest elapsed game date for a campaign already in progress.
   const yesterday=new Date(gameDate.format(new Date())+'T12:00:00Z');
   yesterday.setUTCDate(yesterday.getUTCDate()-1);
-  return [config.start_date,yesterday.toISOString().slice(0,10),config.end_date].sort()[1];
+  return [config.reporting_start_date || config.start_date,yesterday.toISOString().slice(0,10),config.end_date].sort()[1];
 }
 
 function wantsDetails(query) {
@@ -117,6 +117,20 @@ function dayStatus(day) {
   if (!day.run_id || day.capture_state==='pending') return 'Capture in progress · awaiting T−10 odds';
   if (day.result_pending) return day.analysis ? 'Saved grades · update pending' : 'Selected trades saved · grades pending';
   return result[day.result_state] || 'Saved snapshot';
+}
+
+function datedCaptureCoverage(day) {
+  const official=day.official_coverage;
+  if(!official) return '';
+  const captures=day.captures;
+  const sportsbook=(captures.captured || 0)+(captures.reconstructed || 0);
+  const pending=(captures.pending || 0)+(captures.claimed || 0);
+  const missed=official.tracked_games-sportsbook-pending-(captures.refused || 0)-(captures.cancelled || 0);
+  return [`${count(official.usable_games)} of ${count(official.tracked_games)} with usable official depth`,
+    official.zero_trade_games && `${count(official.zero_trade_games)} with a valid zero-trade result`,
+    sportsbook && `${count(sportsbook)} sportsbook captures`,missed && `${count(missed)} missing`,
+    captures.refused && `${count(captures.refused)} refused`,captures.cancelled && `${count(captures.cancelled)} cancelled`,
+    pending && `${count(pending)} pending`].filter(Boolean).join(' · ');
 }
 
 function roiPercent(summary) {
@@ -209,9 +223,15 @@ function campaignEvidence(config, context, reports=[{mode:context.mode}]) {
   const history=node('details',undefined,'experiment-history');
   history.append(node('summary','History & evidence'),campaignRules(config,context));
   const links=node('div',undefined,'workspace-links');
+  const historyParams=context.history ? {history:'1'} : {};
   for (const report of reports) {
     const title=reports.length>1 ? 'Export '+sizingTitle(config,report.mode)+' campaign results' : 'Export campaign results';
-    links.append(action(title,campaignPath(context.campaign,context.variant,report.mode,{export:'1'})));
+    links.append(action(title,campaignPath(context.campaign,context.variant,report.mode,{export:'1',...historyParams})));
+  }
+  if(config.reporting_start_date) {
+    links.append(action('Export full trade history',campaignAPI(context.campaign)+'/trades?'+new URLSearchParams({
+      export:'1',variant:context.variant,mode:context.mode,
+    })));
   }
   const refresh=node('button','Refresh results');
   refresh.type='button';
@@ -235,7 +255,8 @@ function campaignResultSummary(summary, selected=summary?.tickets, captures={}) 
     const headline=selected ? 'Awaiting grades' : !summary ? 'No saved results yet' : 'No trades simulated';
     header.append(node('strong',headline,'experiment-campaign-pnl-value'));
     const details=selected ? `${count(selected)} selected · 0 graded`
-      : captures.zero && !captures.missing && !captures.partial ? 'Captured games produced zero qualifying trades.'
+      : captures.zero && !captures.missing && !captures.partial && !captures.refused && !captures.pending
+        ? 'Captured games produced zero qualifying trades.'
         : !Object.keys(captures).length ? 'No usable capture is recorded for this view yet.' : '';
     if (details) header.append(node('p',details,'experiment-campaign-expected'));
     return header;
@@ -255,14 +276,16 @@ function campaignResultSummary(summary, selected=summary?.tickets, captures={}) 
 function coverageLine(captures, compact=false) {
   if (!captures) return 'Capture coverage';
   const entries=Object.entries(captures);
-  const total=entries.reduce((sum,[state,value])=>sum+(state==='excluded' ? 0 : value),0);
+  const total=entries.reduce((sum,[state,value])=>sum+(['excluded','cancelled'].includes(state) ? 0 : value),0);
   const expected=total-(captures.pending || 0);
   const show=(value,singular,plural=singular+'s')=>value && `${count(value)} ${value===1 ? singular : plural}`;
   if (compact && expected) return [captures.missing && `${count(captures.missing)} of ${count(expected)} missed`,
+    show(captures.refused,'refused capture'),show(captures.cancelled,'cancelled game'),
     captures.partial && `${count(captures.partial)} partial`,captures.zero && `${count(captures.zero)} captured with zero trades`,
   ].filter(Boolean).join(' · ') || show(expected,'game captured','games captured');
   return [captures.missing && `${count(captures.missing)} of ${count(expected)} ${expected===1 ? 'game' : 'games'} missed a capture`,
     show(captures.partial,'partial capture'),show(captures.zero,'captured game with zero qualifying trades','captured games with zero qualifying trades'),
+    show(captures.refused,'refused capture'),show(captures.cancelled,'cancelled game'),
     show(captures.pending,'game awaiting capture','games awaiting capture'),show(captures.excluded,'excluded game'),
   ].filter(Boolean).join(' · ') || (total ? show(total,'game captured','games captured') : 'No saved game coverage yet');
 }
@@ -282,6 +305,7 @@ function campaignCoverage(container, captureCounts, captureDetails, context, coh
       ledger_view:'games',game:row.game_id,snapshot:'1'});
     item.append(link(row.title || 'Open saved game',saved),node('small',[
       displayDate.format(new Date(row.game_date+'T12:00:00Z')),captureStates[row.state],
+      row.zero_trade_evidence ? 'Zero qualifying trades on usable depth' : null,
       row.reason ? captureReason(row.reason) : null,
     ].filter(Boolean).join(' · ')));
     gaps.append(item);
@@ -308,9 +332,12 @@ function renderCampaignResults(body, reports, config, context) {
     const rows=days.map(day=>{
       const summary=day.analysis?.summary, selection=day.selection || summary;
       const status=dayStatus(day)+(day.capture_state==='partial' ? ' · Partial T−10' : '');
+      const coverage=datedCaptureCoverage(day);
+      const evidence=coverage ? node('div',status) : status;
+      if(coverage) evidence.append(node('small',' · '+coverage));
       const realized=roiPercent(summary);
       return [link(displayDate.format(new Date(day.date+'T12:00:00Z')),
-        url({...context.base,...context.filters,view:'daily',date:day.date,mode:context.mode})),status,
+        url({...context.base,...context.filters,view:'daily',date:day.date,mode:context.mode})),evidence,
         selection ? node('span',`${count(summary?.resolved ?? 0)} / ${count(selection.tickets)}`,'experiment-day-graded') : '—',
         money(summary?.pnl_usd),realized==='—' ? realized : node('span',realized,'experiment-day-roi'),
         ...(primary.depth_analysis ? [day.depth_analysis ? `${count(day.depth_analysis.scenarios.quoted.full_size)} / ${count(day.depth_analysis.scenarios.quoted.targeted_picks)}` : '—'] : [])];
@@ -373,7 +400,9 @@ function showResults(config, visible, context) {
     const state=context.retired ? 'Retired' : 'Retirement scheduled';
     panel.append(node('p',`${state} · ${decisionCutoff(cutoff)}. Saved runs and sporting grades remain available.`,'workspace-notice'));
   }
-  const dates=campaignDays(config).map(value=>[value,displayDate.format(new Date(value+'T12:00:00Z'))]);
+  const start=context.history ? config.start_date : config.reporting_start_date || config.start_date;
+  const dates=campaignDays(config).filter(value=>value>=start)
+    .map(value=>[value,displayDate.format(new Date(value+'T12:00:00Z'))]);
   const portfolios=(config.portfolios || Object.keys(portfolioTitles)).map(value=>[value,portfolioTitles[value]]);
   if (visible && !context.retired && context.activeCampaigns.length>1) {
     const picker=field('Experiment',context.activeCampaigns.map(item=>[item.id,item.name]),context.campaign,
@@ -384,9 +413,11 @@ function showResults(config, visible, context) {
     heading.append(picker);
   }
   if (context.retired && context.activeCampaigns.length) heading.append(link('Back to active experiments',url()));
-  const campaignDates=node('p',`${displayDate.formatRange(new Date(config.start_date+'T12:00:00Z'),
+  const campaignDates=node('p',`${displayDate.formatRange(new Date(start+'T12:00:00Z'),
     new Date(config.end_date+'T12:00:00Z'))} ET`,'experiment-campaign-dates');
   heading.append(campaignDates);
+  if(config.reporting_start_date) heading.append(link(context.history ? 'Active reporting period' : 'Full campaign history',
+    url({...context.base,history:context.history ? null : '1',date:null,view:context.allTrades ? 'trades' : 'by-day'})));
   const overview=node('section',undefined,'experiment-overview');
   const headline=node('div',undefined,'experiment-headline');
   headline.setAttribute('aria-live','polite');
@@ -656,6 +687,8 @@ function paintDay(body,data,config,context,detail) {
   body.replaceChildren(detail || node('p',context.visible ? dayStatus(day) : 'No saved snapshot','workspace-caption'));
   const totals=node('details',undefined,'experiment-totals');
   totals.append(node('summary','Daily totals'),comparisonTable(data,context),node('p',metricBasis,'workspace-caption'));
+  const coverage=datedCaptureCoverage(day);
+  if(coverage) totals.append(node('p',coverage,'workspace-caption'));
   if (day.depth_analysis) totals.append(depthComparison(day.depth_analysis,day.depth_followup_analysis));
   const history=campaignEvidence(config,context);
   const snapshotsPanel=node('details');
@@ -898,6 +931,8 @@ async function render({keepComparison=false,focus=null}={}) {
     if (version!==requestVersion) return;
     const dates=campaignDays(config);
     const wanted=selected?.run.date || query.get('date');
+    const historical=Boolean(config.reporting_start_date && (query.get('history')==='1' ||
+      (dates.includes(wanted) && wanted<config.reporting_start_date)));
     const date=dates.includes(wanted) ? wanted : defaultDate(config);
     const variant=configuredPortfolio(config,query.get('variant'));
     const detailRequested=wantsDetails(query);
@@ -906,7 +941,7 @@ async function render({keepComparison=false,focus=null}={}) {
     const day=!allTrades && Boolean(detailRequested || view==='daily' || (wanted && !['weekly','by-day'].includes(view)));
     const cumulative=!day && !allTrades;
     const games=day && (query.get('ledger_view')==='games' || query.has('game') || query.has('filter'));
-    const base={campaign:id,date:day ? date : undefined,variant,
+    const base={campaign:id,date:day ? date : undefined,variant,history:historical ? '1' : undefined,
       view:allTrades ? 'trades' : day ? 'daily' : 'by-day',...(!known ? {snapshot:'1'} : {})};
     if (known && !config.retirement && query.get('view')==='revise') {
       root.replaceChildren();
@@ -924,6 +959,7 @@ async function render({keepComparison=false,focus=null}={}) {
     const redirect=history.state?.experimentRedirect;
     const archiveHref=redirect?.campaign===id ? redirect.archiveHref : null;
     const context={base,campaign:id,date,variant,config,mode,sizingModes,day,cumulative,games,allTrades,activeCampaigns,retiredCampaigns,
+      history:historical,
       filters:ledgerSelection(query,tradePreferences),gameFilters:ledgerSelection(query,['game_sport','filter']),
       visible:Boolean(known),retired:isRetired(config,now),archiveHref,currentHref};
     let body=keepComparison && !redirected && root.querySelector('#experiment-comparison-body');
@@ -936,7 +972,21 @@ async function render({keepComparison=false,focus=null}={}) {
     }
     if (allTrades) {
       const params=new URLSearchParams({variant,mode});
-      const ledger=await readJSON(campaignAPI(id)+'/trades?'+params);
+      if(historical) params.set('history','1');
+      const path=campaignAPI(id)+'/trades?';
+      const ledger=await readJSON(path+params);
+      const trade=query.get('trade');
+      if(version===requestVersion && config.reporting_start_date && !historical && hash.test(trade || '') &&
+          !ledger.trades.some(row=>row.id===trade)) {
+        params.set('history','1');
+        const archive=await readJSON(path+params);
+        if(version!==requestVersion) return;
+        if(archive.trades.some(row=>row.id===trade)) {
+          history.replaceState(history.state,'',url({...Object.fromEntries(query),history:'1'}));
+          await render();
+          return;
+        }
+      }
       if (version!==requestVersion) return;
       paintCampaignTrades(body,ledger,context,query);
       setStatus();
@@ -944,7 +994,8 @@ async function render({keepComparison=false,focus=null}={}) {
     }
     placeCaptureHealth(body,context);
     if (cumulative) {
-      const reports=await Promise.all(sizingModes.map(mode=>readJSON(campaignPath(id,variant,mode))));
+      const options=historical ? {history:'1'} : {};
+      const reports=await Promise.all(sizingModes.map(mode=>readJSON(campaignPath(id,variant,mode,options))));
       if (version!==requestVersion) return;
       renderCampaignResults(body,reports,config,context);
       setStatus();

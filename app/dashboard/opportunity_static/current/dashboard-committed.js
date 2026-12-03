@@ -26,6 +26,10 @@ export function mergeCommittedOffers(snapshot, packet, {pins, snapshotPins, reco
     return refreshed && {...refreshed, upcoming: row.upcoming};
   };
   const base = reconciliation || snapshot;
+  const scope = packet.update_scope;
+  const inScope = row => row.league === scope.sport && (!scope.family || row.family === scope.family) &&
+    (!scope.venue || row.venue === scope.venue) && (!scope.prefix || row.id.startsWith(scope.prefix));
+  const priorPositive = scope ? (snapshot.positive_offers || []).filter(row => !inScope(row)) : [];
   const tracked = reconciliation ? [] : (snapshot.tracked_offers || []).filter(row =>
     !pins.has(row.id) && !emptyVenues.has(row.venue));
   const merged = {...base,
@@ -34,7 +38,7 @@ export function mergeCommittedOffers(snapshot, packet, {pins, snapshotPins, reco
       return first ? [{...first, other_quotes: rest}] : [];
     }),
     tracked_offers: [...tracked, ...packet.tracked_offers],
-    positive_offers: packet.positive_offers,
+    positive_offers: [...priorPositive, ...packet.positive_offers],
   };
   return {snapshot: merged, snapshotPins: reconciliation ? pins : new Set([...snapshotPins, ...pins])};
 }

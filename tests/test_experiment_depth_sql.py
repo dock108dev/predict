@@ -497,6 +497,8 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
 
         from app.collection import official_experiment_depth as official
         from app.collection.native_trading_identity import native_event, record, expected
+        from app.comparison.experiment_depth_execution import evaluate_official
+        from app.comparison.native_observation import STREAM_GAP
         from app.comparison.scanner_kalshi import resolve
         from app.research import paper_campaigns, paper_depth, paper_results, records, workspace
         from app.storage import paper_result_queue as queue
@@ -588,6 +590,23 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
                                      enabled=lambda _venue: True)
             self.assertEqual(shadow['candidates'][kalshi_key.removeprefix(official.PREFIX)]['book']['received_at'],
                              depth.clock(known))
+            # A stream interruption with no original validity proof is retained
+            # as a venue gap; it cannot suppress the other official evidence.
+            gapped_book = dict(planned[pmus_key]['book'], reason=STREAM_GAP, continuity_lost_at=depth.clock(known))
+            gapped = dict(planned, **{pmus_key: dict(planned[pmus_key], book=gapped_book)})
+            mixed = official.freeze(gapped, {kalshi_key: observed[kalshi_key]}, (),
+                                    cutoff=task['target_at'], gaps={}, enabled=lambda _venue: True)
+            self.assertEqual(mixed['source_gaps']['polymarket_us'], STREAM_GAP)
+            frozen_gap = mixed['candidates'][pmus_key.removeprefix(official.PREFIX)]
+            self.assertEqual(frozen_gap['book']['valid_until'], gapped_book['valid_until'])
+            self.assertEqual(frozen_gap['book']['received_at'], gapped_book['received_at'])
+            depth.normalize_shadow(task, origin_id=hashed('mixed-shadow'), known_at=known, evidence=mixed)
+            for key, expected_reason in ((pmus_key, STREAM_GAP), (kalshi_key, None)):
+                frozen = mixed['candidates'][key.removeprefix(official.PREFIX)]
+                execution = evaluate_official(frozen, at=task['target_at'], reference=frozen['reference'],
+                                              target='25', minimum='1/25')
+                self.assertEqual(execution['reason'], expected_reason)
+                self.assertEqual(execution['eligible'], expected_reason is None)
             with self.assertRaisesRegex(ValueError, 'experiment_depth_receipt_clock'):
                 late_reference = dict(candidate, reference=dict(prices=[dict(
                     source_at=depth.clock(known), received_at=depth.clock(task['target_at']+timedelta(seconds=1)))]))

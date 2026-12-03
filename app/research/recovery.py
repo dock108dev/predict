@@ -5,6 +5,7 @@ records carry their original receipt clocks and their actual database write time
 """
 from copy import deepcopy
 import json
+import sqlite3
 from types import SimpleNamespace
 
 from psycopg.types.json import Jsonb
@@ -54,17 +55,8 @@ def receipt_for_attempt(game, attempt, attempt_id):
         return attempt, metadata, body
     if not details.get("received_at") or not details.get("requested_at"):
         return None
-    manifest = original_receipts.readonly(original_receipts.directory())
-    if manifest is None:
-        return None
-    try:
-        moment = stamp(details["received_at"]).isoformat()
-        matches = [json.loads(row["metadata"]) for row in manifest.execute(
-            "SELECT metadata FROM receipt WHERE received_at IN (?,?)",
-            (moment, moment.replace("+00:00", "Z")))]
-        matches = [m for m in matches if m["request_scope"].get("eventIDs") == game["event"]["source_event_id"]]
-    finally:
-        manifest.close()
+    moment = stamp(details["received_at"]).isoformat()
+    matches = original_receipts.receipts_for_event_clock(moment, game["event"]["source_event_id"])
     if len(matches) != 1:
         return None
     metadata, body = original_receipts.read(matches[0]["id"])
@@ -138,7 +130,7 @@ def prepare(db, day, *, provider_ids=None, receipt_id=None):
             attempt = owner._value(index[row["id"]], index)
             try:
                 bound = receipt_for_attempt(game, attempt, row["id"])
-            except (KeyError, ValueError, OSError):
+            except (KeyError, ValueError, OSError, sqlite3.Error):
                 continue
             if bound is None:
                 continue

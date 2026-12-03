@@ -103,6 +103,8 @@ let focusedRead;
 let focusedReadAt;
 let focusedAgain = false;
 let focusedRetry;
+const pendingSports = new Set();
+const splitScopes = new Map();
 let fullReconciliation;
 let connectionEpoch = 0;
 let refreshTimer;
@@ -1874,6 +1876,46 @@ function adoptFocused(packet, pins, started, reconciliation) {
   scheduleDisplay();
 }
 
+function queueFocusedSports(sports) {
+  const sport = field('sport').value;
+  const allowed = sport ? [sport] : [...field('sport').options].map(option => option.value).filter(Boolean);
+  for (const value of sports || allowed) if (allowed.includes(value)) pendingSports.add(value);
+}
+
+function splitFocusedScope(scope, filters) {
+  for (const name of ['family', 'venue']) {
+    if (scope[name] || filters[name]) continue;
+    const options = [...field(name).options].map(option => option.value).filter(Boolean);
+    return options.map(value => ({...scope, [name]: value}));
+  }
+  return [...'0123456789abcdef'].map(value => ({...scope, prefix: (scope.prefix || '') + value}));
+}
+
+async function readFocusedScope(updateScope, filters, pins, controller, adopt) {
+  const id = JSON.stringify([filters.family, filters.venue, updateScope]);
+  if (updateScope && splitScopes.has(id)) {
+    for (const child of splitScopes.get(id)) await readFocusedScope(child, filters, pins, controller, adopt);
+    return;
+  }
+  const bounds = Object.fromEntries(Object.entries(updateScope || {}).map(([name, value]) => ['update_' + name, value]));
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+  const started = performance.now();
+  let packet;
+  try {
+    packet = await get('/api/research/dashboard-live', {...filters, ...bounds, ...(pins.size && {pins: [...pins].join(',')})}, signal);
+  } catch (error) {
+    if (error.status !== 409 || !updateScope || updateScope.prefix?.length === 64) throw error;
+    const children = splitFocusedScope(updateScope, filters);
+    splitScopes.set(id, children);
+    for (const child of children) await readFocusedScope(child, filters, pins, controller, adopt);
+    return;
+  }
+  if (updateScope && (!packet.update_scope || Object.entries(updateScope).some(([key, value]) => packet.update_scope[key] !== value))) {
+    throw Error('Unexpected Dashboard update scope');
+  }
+  adopt(packet, started);
+}
+
 async function refreshFocused(retry = false) {
   if (focusedRetry !== undefined) return;
   if (focusedRead) { focusedAgain = true; return; }
@@ -1883,21 +1925,35 @@ async function refreshFocused(retry = false) {
   const reconciliation = fullReconciliation;
   const pins = focusedPins(reconciliation);
   const {limit, offset, sort, ...scope} = dashboardParams();
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+  const scoped = snapshot.focused_scopes;
+  let sport;
   try {
-    const started = performance.now();
-    const packet = await get('/api/research/dashboard-live', {...scope, ...(pins.size && {pins: [...pins].join(',')})}, signal);
-    if (focusedRead !== controller || closed || document.hidden || snapshotKey !== key) return;
-    if (!Number.isFinite(Date.parse(packet.read_at)) || !Array.isArray(packet.tracked_offers) || !Array.isArray(packet.positive_offers) ||
-        (packet.confirmed_venue_books && !validVenueBookSummary(packet))) {
-      throw Error('Stored live offers unavailable');
+    const adopt = (packet, started) => {
+      if (focusedRead !== controller || closed || document.hidden || snapshotKey !== key) return;
+      if (!Number.isFinite(Date.parse(packet.read_at)) || !Array.isArray(packet.tracked_offers) || !Array.isArray(packet.positive_offers) ||
+          (packet.confirmed_venue_books && !validVenueBookSummary(packet))) {
+        throw Error('Stored live offers unavailable');
+      }
+      if (compareReadTimes(packet.read_at, snapshot.read_at) < 0 || compareReadTimes(packet.read_at, focusedReadAt) < 0) return;
+      const reconcile = reconciliation && reconciliation === fullReconciliation ? reconciliation : undefined;
+      if (reconcile) fullReconciliation = undefined;
+      adoptFocused(packet, pins, started, reconcile);
+    };
+    if (scoped) {
+      if (!pendingSports.size) queueFocusedSports();
+      // A notification received during this turn stays queued for the next
+      // snapshot, including a second invalidation of the same sport.
+      const turn = [...pendingSports];
+      for (sport of turn) {
+        pendingSports.delete(sport);
+        await readFocusedScope({sport}, scope, pins, controller, adopt);
+      }
+    } else {
+      await readFocusedScope(null, scope, pins, controller, adopt);
     }
-    if (compareReadTimes(packet.read_at, snapshot.read_at) < 0 || compareReadTimes(packet.read_at, focusedReadAt) < 0) return;
-    const reconcile = reconciliation && reconciliation === fullReconciliation ? reconciliation : undefined;
-    if (reconcile) fullReconciliation = undefined;
-    adoptFocused(packet, pins, started, reconcile);
   } catch (error) {
     if (focusedRead !== controller || closed || document.hidden) return;
+    if (sport) pendingSports.add(sport);
     if (snapshot && !boardReadFailed) {
       boardReadFailed = true;
       status.textContent = 'Live offers could not be checked. Showing the last successful read.';
@@ -1928,6 +1984,7 @@ function stopFocusedRead() {
   focusedRead?.abort();
   focusedRead = undefined;
   focusedAgain = false;
+  pendingSports.clear();
 }
 
 function cancelUpdateBatch() {
@@ -1957,9 +2014,14 @@ function connectUpdates() {
   if (!followed) for (const name of ['sport', 'family']) if (field(name).value) query.set(name, field(name).value);
   const stream = new EventSource('/api/research/dashboard-updates?' + query);
   updates = stream;
-  stream.onmessage = () => {
+  stream.onmessage = event => {
     if (updates !== stream) return;
     updatesDelay = initialUpdatesDelay;
+    if (snapshot?.focused_scopes) {
+      let notice;
+      try { notice = JSON.parse(event.data); } catch {}
+      queueFocusedSports(notice?.ready ? undefined : notice?.sports || (notice?.sport ? [notice.sport] : undefined));
+    }
     // Start a fixed window so sustained notices cannot postpone the next read.
     if (updateBatchTimer === undefined) {
       updateBatchTimer = setTimeout(() => refreshCommitted(true), supportsFocusedUpdates() ? focusedBatchDelay : updateBatchDelay);

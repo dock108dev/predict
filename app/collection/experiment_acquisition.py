@@ -217,7 +217,7 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
     from app.research.experiment import sql_runway_bytes
     from .current_storage_policy import SQL_BYTE_CAP, sql_usage, require_disk_space
     from .odds_http import BudgetStop
-    from .original_receipts import capture
+    from .original_receipts import capture, protected_capacity
     from .sportsgameodds_collector import GuardedPageCollector
     from .sportsgameodds_schedule import response_object_charge
 
@@ -226,8 +226,10 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
     params = batch_scope(batch) if batch else request_scope(task)
     reserved_bytes = sum(item.get('storage_reservation_bytes', 0) for item in (batch or [task]))
     append_bytes = 3 * reserved_bytes
+    late = task['checkpoint'] == 'late'
     pull_id = None
     receipt = {}
+    original_capacity = {}
     timings = dict(claimed_at=task.get('requested_at'), lane_entered_at=worker.now().isoformat())
     if batch:
         timings['manifest_ready_at'] = max(item['_manifest_ready_at'] for item in batch)
@@ -264,17 +266,18 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
             raise CheckpointUnavailable('protected_tminus10_capture_due')
         if batch:
             excluded = {item['token'] for item in batch if not authorized(worker, item, at=moment)}
-            if eligible is not None:
-                excluded.update(await eligible(batch, moment))
             if excluded:
                 raise BatchAuthorityChanged(excluded)
         elif not authorized(worker, task, at=moment):
             return False
-        elif eligible is not None:
-            value = eligible(task, moment)
-            if not (await value if inspect.isawaitable(value) else value):
-                return False
         await owned_thread(storage)
+        if late and (own_reserved or not original_capacity):
+            capacity = await owned_thread(protected_capacity, root=worker.original_response_root,
+                                          append_bytes=append_bytes)
+            original_capacity.update(capacity)
+            worker.metrics['experiment_original_capacity'] = capacity
+            if capacity['reason']:
+                raise CheckpointUnavailable(capacity['reason'], details={'original_response_capacity': capacity})
         reserved = (max(0, getattr(worker, 'experiment_reserved_objects', 0))
                     if task['checkpoint'] != 'late' else 0)
         # Rolling exposure already includes this request after the collector
@@ -288,23 +291,29 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
             if rate['available'] < reserved_requests or (not own_reserved and rate['available'] == reserved_requests):
                 raise CheckpointUnavailable('experiment_checkpoint_rate_headroom')
         if batch:
-            excluded = {item['token'] for item in batch if not authorized(worker, item, at=worker.now())}
+            # A reschedule can supersede a claim while storage checks are in flight.
+            excluded = await eligible(batch, worker.now()) if eligible is not None else set()
+            moment = worker.now()
+            excluded.update(item['token'] for item in batch if not authorized(worker, item, at=moment))
             if excluded:
                 raise BatchAuthorityChanged(excluded)
             return True
+        if eligible is not None:
+            value = eligible(task, worker.now())
+            if not (await value if inspect.isawaitable(value) else value):
+                return False
         return authorized(worker, task, at=worker.now())
 
     async def retain(request, response):
         timings['response_received_at'] = response.received_at
         receipt.update(await owned_thread(capture, request, response,
-                                          root=worker.original_response_root))
+                                          root=worker.original_response_root, protected=late))
         timings['original_retention_finished_at'] = worker.now().isoformat()
         worker.metrics['experiment_original_receipt'] = receipt
 
     async def reserved_check(params):
         return await check(params, own_reserved=True)
 
-    late = task['checkpoint'] == 'late'
     collector = GuardedPageCollector(worker.ledger, worker.window_id, TimedTransport(),
         controls=worker.controls, account_usage=usage,
         eligible=check, eligible_after_reservation=reserved_check, receipt_retainer=retain,
@@ -372,8 +381,14 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
             details['batch'] = dict(request_scope=params, size=len(batch),
                 response_event_ids=[event['event_id'] for event in page.events],
                 paid_event_requests=details.pop('paid_event_requests'), charged_objects=details.pop('charged_objects'))
-            if receipt.get('state') != 'retained' or receipt.get('receipt_sha256') != page.receipt_sha256:
-                raise CheckpointUnavailable('experiment_original_receipt_unavailable', details=details, dispatched=True)
+        if late:
+            details['original_response_capacity'] = original_capacity
+            if receipt.get('state') != 'retained':
+                raise CheckpointUnavailable(receipt.get('reason') or 'experiment_original_receipt_unavailable',
+                                            details=details, dispatched=True)
+            if receipt.get('receipt_sha256') != page.receipt_sha256:
+                raise CheckpointUnavailable('protected_original_payload_integrity', details=details, dispatched=True)
+        if batch:
             page = replace(page, physical_event_ids=tuple(details['batch']['response_event_ids']))
             worker.metrics['experiment_acquisition'] = details
             return dict(page=page, dispatch_at=dispatched_at, known_at=known_at, acquisition=details)

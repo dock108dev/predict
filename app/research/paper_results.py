@@ -256,6 +256,8 @@ def _game_context(game, source, known, current, occurrence, evidence):
     for key in ('native_depth_status', 'native_source_gaps'):
         if key in game:
             result[key] = game[key]
+    if game.get('native_depth_status'):
+        result['official_depth_usable'] = paper_depth.usable_official_depth(game)
     if "league" in game:
         result["league"] = game["league"]
     return result
@@ -558,9 +560,13 @@ def portfolio_status(report, variant):
     games = report["games"]
     if any(game["capture_status"] in ("pending", "claimed") for game in games):
         return "collecting"
-    if any(game["capture_status"] in CAPTURED for game in games):
+    if any(_usable_capture(game) for game in games):
         return "no_selected_tickets"
     return "no_usable_capture"
+
+
+def _usable_capture(game):
+    return game["capture_status"] in CAPTURED and game.get("official_depth_usable") is not False
 
 
 def build_report(run, contexts):
@@ -594,7 +600,7 @@ def build_report(run, contexts):
     coverage = dict((run.get("summary") or {}).get("coverage") or {})
     coverage.update(known_games=len(games),
         missing_capture_games=sum(g["capture_status"] not in CAPTURED | {"pending", "claimed"} for g in games),
-        zero_trade_games=sum(g["capture_status"] in CAPTURED and not portfolios[primary]["by_game"][g["game_id"]]["tickets"]
+        zero_trade_games=sum(_usable_capture(g) and not portfolios[primary]["by_game"][g["game_id"]]["tickets"]
                              for g in games),
         final_games=sum(g["result"]["state"] == "final" for g in games))
     summary = portfolios[primary]["summary"]
@@ -621,7 +627,7 @@ def build_report(run, contexts):
         report["sizing_policy"] = {key: policy[key] for key in ("sizing_mode", "sizing_rule", "target_profit_usd",
             "reference_bankroll_usd", "kelly_multiplier", "sizing_scale_usd", "minimum_ev", "minimum_stake_usd",
             "portfolio_rule", "portfolios", "market_scope", "alternate_odds_below", "depth_policy",
-            "depth_execution_version", "prospective_start_at", "decision_before")
+            "depth_execution_version", "prospective_start_at", "decision_from_at", "decision_before")
             if key in policy}
     return report
 

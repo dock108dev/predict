@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 from pathlib import Path
 import sys
@@ -11,6 +12,27 @@ import time
 MAX_PROCESS_BYTES=1024*1024*1024
 MAX_REPLY_BYTES=64*1024
 MAX_SECONDS=180
+
+
+class CalculationWorkerError(ValueError):
+    def __init__(self, returncode, ready, result):
+        super().__init__('coverage_worker_failed')
+        self.details = dict(exit_status=returncode, cooperative_ready=ready)
+        report = result.get('worker_failure') if isinstance(result, dict) else None
+        if not isinstance(report, dict):
+            return
+        exception = report.get('exception')
+        if isinstance(exception, str) and re.fullmatch(r'[a-zA-Z_][a-zA-Z_0-9]{0,79}', exception):
+            self.details['exception'] = exception
+        frames = report.get('frames')
+        if isinstance(frames, list):
+            self.details['frames'] = [
+                frame for frame in frames[-16:] if isinstance(frame, str)
+                and re.fullmatch(r'[a-zA-Z_0-9.-]{1,96}\.py:[0-9]{1,9}:[a-zA-Z_0-9<>]{1,96}', frame)
+            ]
+        sqlstate = report.get('sqlstate')
+        if isinstance(sqlstate, str) and re.fullmatch(r'[0-9A-Z]{5}', sqlstate):
+            self.details['sqlstate'] = sqlstate
 
 
 def resume_arguments(module, arguments):
@@ -117,15 +139,18 @@ async def run(stopped, *, root, module=None, arguments=(), on_progress=None, wai
         body=await reply
         if len(body)>MAX_REPLY_BYTES:raise ValueError('coverage_worker_reply_capacity')
         await asyncio.wait_for(process.wait(),5)
-        if process.returncode:raise ValueError('coverage_worker_failed')
-        result=json.loads(body)
+        try:
+            result=json.loads(body)
+        except (ValueError, UnicodeError):
+            if not process.returncode:
+                raise ValueError('coverage_worker_invalid') from None
+            result=None
+        if process.returncode or (isinstance(result,dict) and result.get('worker_error')):
+            error=CalculationWorkerError(process.returncode,ready,result)
+            logging.getLogger(__name__).error('calculation_worker failed; module=%s diagnostic=%s',
+                module or __name__,json.dumps(error.details,ensure_ascii=True))
+            raise error
         if not isinstance(result,dict):raise ValueError('coverage_worker_invalid')
-        if result.get('worker_error'):
-            # Only our child-authored safe frame record crosses the diagnostic
-            # boundary. Never expose exception messages through owner status.
-            logging.getLogger(__name__).error('calculation_worker failed; diagnostic=%s',
-                json.dumps(result.get('worker_failure', {}),ensure_ascii=True))
-            raise ValueError('coverage_worker_failed')
         if pausable or cooperative:result.update(worker_pauses=pauses,worker_paused_seconds=paused_seconds,
             worker_pause_mode='transaction_safe_checkpoints' if cooperative else 'process_suspension')
         result['worker_admission_wait_seconds']=round(admission_seconds,6)

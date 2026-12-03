@@ -23,8 +23,8 @@ from .native_trading_values import (
 )
 
 
-# The focused packet is a complete set. Above its work or wire limits, the
-# caller must reconcile with the full board instead of adopting a partial set.
+# Each focused packet contains the complete positive set for its scope.
+# Exact pins can also be read across scopes in the same snapshot.
 DASHBOARD_LIVE_MAX_HEADS = 512
 DASHBOARD_LIVE_MAX_BYTES = 512 * 1024
 
@@ -586,6 +586,7 @@ def dashboard(
     live_projection=False,
     pins=(),
     focused=False,
+    update_scope=None,
     timings=None,
     **_,
 ):
@@ -613,6 +614,8 @@ def dashboard(
         sort_age=sort in ("newest", "oldest"),
         pins=list(pins),
     )
+    if update_scope:
+        parameters.update({f"update_{name}": value for name, value in update_scope.items()})
     search_filter = ""
     if search:
         from .research_catalog import game_search
@@ -635,6 +638,15 @@ def dashboard(
           AND (%(family)s::text IS NULL OR o.family=%(family)s)
           AND (%(venue)s::text IS NULL OR o.venue=%(venue)s)"""
     scope_filter = selected_venues + search_filter
+    update_filter = ""
+    if update_scope:
+        update_filter = "".join(
+            f" AND o.{column}=%(update_{name})s" for name, column in (
+                ("sport", "league"), ("family", "family"), ("venue", "venue"),
+            ) if name in update_scope
+        )
+        if "prefix" in update_scope:
+            update_filter += " AND starts_with(o.id,%(update_prefix)s)"
     horizon_filter = "o.starts_at>%(at)s AND o.starts_at<=%(until)s"
     schedule_changed = _schedule_changed("o.game_link")
     book_eligible = f"(o.book_reason IS NULL AND COALESCE(o.lifecycle_until>%(at)s,true) AND NOT {schedule_changed})"
@@ -655,12 +667,12 @@ def dashboard(
         ))
         membership = (
             f"WHERE ((({horizon_filter}) AND o.active AND {book_eligible}"
-            f" AND o.reference_valid_until IS NOT NULL AND ({scope_filter}) AND {qualifies})"
+            f" AND o.reference_valid_until IS NOT NULL AND ({scope_filter}{update_filter}) AND {qualifies})"
             " OR o.id=ANY(%(pins)s)) LIMIT %(read_limit)s"
         )
         candidate_heads = (f"(({horizon_filter}) AND o.active AND o.reference_valid_until IS NOT NULL"
-                           f" AND ({selected_venues})) OR o.id=ANY(%(pins)s)")
-        in_scope = f", ({scope_filter}) IS TRUE in_scope"
+                           f" AND ({selected_venues}{update_filter})) OR o.id=ANY(%(pins)s)")
+        in_scope = f", ({scope_filter}{update_filter}) IS TRUE in_scope"
     else:
         membership = (
             f"WHERE (NOT %(fresh_only)s OR (o.active AND {book_eligible}))"

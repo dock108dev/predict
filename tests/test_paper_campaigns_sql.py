@@ -23,6 +23,50 @@ class CampaignSQL(ResearchWorkspaceFixture):
                 public.research_workspace_run,public.paper_result_input CASCADE''')
             db.execute('INSERT INTO public.ev_experiment_accounting(singleton) VALUES (true) ON CONFLICT DO NOTHING')
 
+    async def test_official_campaign_reports_from_december_and_keeps_november_runs(self):
+        from app.research import experiment
+
+        await super().asyncSetUp()
+        identity = campaigns.WIN_25_OFFICIAL_CAMPAIGN
+        payload = dict(campaigns.configuration(native_fixed_config(
+            retained_replay_start_at='2026-11-29T11:50:00-05:00')), discoverable=True)
+        day_old, day_active = '2026-11-30', '2026-12-01'
+        with (self.connect() as db, patch.object(queue, 'utc', side_effect=lambda: self.at),
+              patch.object(queue, '_late_capture_due', return_value=False)):
+            self.advance(db, stamp('2026-11-30T14:00:00Z'))
+            db.execute('INSERT INTO public.paper_campaign VALUES (%s,%s,%s,%s)',
+                       (identity, self.at, Jsonb(payload), len(encoded(payload))))
+            db.execute('''INSERT INTO public.paper_campaign_day(campaign_id,game_date,next_check_at)
+                VALUES (%s,%s,%s),(%s,%s,%s)''',
+                (identity, day_old, self.at, identity, day_active, self.at))
+            experiment.discover(db, [self.game('old', '2026-11-30T16:00:00Z')], at=self.at)
+            self.advance(db, stamp('2026-11-30T23:00:00Z'))
+            # Simulate the original registration before the later reporting window was applied.
+            with patch.object(campaigns, 'WIN_25_OFFICIAL_CAMPAIGN', 'a'*64):
+                old_run = campaigns.tick(db)
+            assert old_run
+            old = workspace._run(db, old_run)['payload']
+            old_export = campaigns.trades(db, identity, export=True)
+            self.advance(db, stamp('2026-12-01T14:00:00Z'))
+            experiment.discover(db, [
+                self.game('before-december-anchor', '2026-12-01T15:30:00Z'),
+                self.game('at-december-anchor', '2026-12-01T16:00:00Z'),
+            ], at=self.at)
+            self.advance(db, stamp('2026-12-02T02:00:00Z'))
+            active_run = campaigns.tick(db)
+            assert active_run
+            snapshot = workspace._run(db, active_run)['payload']
+            assert [game['title'] for game in snapshot['report']['games']] == ['Away at at-december-anchor']
+            assert snapshot['report']['policy']['decision_from_at'] == campaigns.WIN_25_REPLAY_START
+            assert snapshot['report']['policy']['prospective_start_at'] == payload['prospective_start_at']
+            assert [row['date'] for row in campaigns.view(db, identity)['days']] == [day_active]
+            assert [row['date'] for row in campaigns.view(db, identity, history=True)['days']] == [day_old, day_active]
+            assert campaigns.daily(db, identity, day_old)['modes']['fixed_profit']['run_id'] == old_run
+            assert workspace._run(db, old_run)['payload'] == old
+            assert len(campaigns.trades(db, identity)['capture_details']) == 1
+            assert len(campaigns.trades(db, identity, history=True)['capture_details']) == 2
+            assert campaigns.trades(db, identity, export=True)['trades'] == old_export['trades']
+
     async def test_capture_health_reads_exact_timely_witnesses_and_saved_passes(self):
         from aiohttp import web
         from aiohttp.test_utils import TestClient, TestServer

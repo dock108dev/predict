@@ -1,5 +1,6 @@
 """Coverage subprocess output, Stop and lifetime bounds; no SQL or providers."""
 import asyncio
+import json
 import sys
 import signal
 import time
@@ -195,7 +196,7 @@ def test_coverage_admission_wait_is_bounded_and_starts_only_when_clear(tmp_path,
     asyncio.run(exercise_admission())
 
 
-@pytest.mark.parametrize('module_name',['coverage_worker','financial_worker'])
+@pytest.mark.parametrize('module_name',['coverage_worker','financial_worker','ordinary_worker'])
 def test_child_failure_preserves_safe_locations(module_name,tmp_path,capsys):
     import importlib
     import json
@@ -207,10 +208,13 @@ def test_child_failure_preserves_safe_locations(module_name,tmp_path,capsys):
          patch.object(BACKGROUND,'limit',BACKGROUND.limit), \
          patch.object(BACKGROUND,'runway',BACKGROUND.runway), \
          patch.object(store,'connect',side_effect=OSError('SECRET database payload')):
-        module.main()
+        status=module.main()
     wire=capsys.readouterr().out
     result=json.loads(wire.strip().splitlines()[-1])
-    assert result['worker_error']==module_name+'_failed'
+    expected = 'ordinary_publication_failed' if module_name == 'ordinary_worker' else module_name+'_failed'
+    assert result['worker_error']==expected
+    if module_name == 'ordinary_worker':
+        assert status == 1
     assert result['worker_failure']['exception']=='OSError'
     assert any(module_name+'.py' in f for f in result['worker_failure']['frames'])
     assert 'SECRET' not in wire
@@ -227,6 +231,66 @@ def test_parent_logs_child_failure_without_public_message(tmp_path,caplog):
     asyncio.run(exercise())
     assert 'worker.py:12:run' in caplog.text
     assert 'SECRET' not in caplog.text
+
+
+@pytest.mark.parametrize('returncode',[17,-signal.SIGKILL])
+def test_ordinary_exit_preserves_status_and_only_bounded_safe_evidence(tmp_path,caplog,returncode):
+    async def exercise():
+        from app.collection.background_work import BACKGROUND
+        launch=asyncio.create_subprocess_exec
+        report=dict(exception='OSError',frames=['worker.py:12:run']*20+['SECRET http://example.com'],
+                    sqlstate='42P01', raw='SECRET body')
+        code = ('import os,sys,signal; '
+                'print(\'{"worker_ready": "cooperative_pause"}\',flush=True); '
+                f'print({json.dumps(dict(worker_failure=report))!r},flush=True); '
+                'sys.stderr.write("SECRET stderr\\n"); sys.stderr.flush(); ')
+        code += f'sys.exit({returncode})' if returncode > 0 else 'os.kill(os.getpid(), signal.SIGKILL)'
+        async def start(*args,**kwargs):return await launch(sys.executable,'-c',code,**kwargs)
+        with patch.object(worker.asyncio,'create_subprocess_exec',side_effect=start), \
+             patch.object(BACKGROUND,'acquisition_pressure',return_value=False), \
+             patch.object(BACKGROUND,'critical_acquisition_pressure',return_value=False):
+            with pytest.raises(worker.CalculationWorkerError) as failure:
+                await worker.run(lambda:False,root=tmp_path,module='app.collection.ordinary_worker')
+        assert failure.value.details == dict(exit_status=returncode,cooperative_ready=True,
+            exception='OSError',frames=['worker.py:12:run']*15,sqlstate='42P01')
+    asyncio.run(exercise())
+    assert f'"exit_status": {returncode}' in caplog.text
+    assert 'SECRET' not in caplog.text
+
+
+@pytest.mark.parametrize('late_signal',[signal.SIGUSR1,signal.SIGUSR2])
+def test_completed_ordinary_worker_survives_resume_or_pause_during_shutdown(tmp_path,late_signal):
+    async def exercise():
+        from app.collection.background_work import BACKGROUND
+        launch=asyncio.create_subprocess_exec
+        code=f"""
+import atexit, os, signal, sys
+from contextlib import nullcontext
+from app.collection.ordinary_worker import main
+from app.storage import ordinary_publication, store
+
+def late_signal():
+    # Place the supervisor's last delivery after Python has reset callable handlers.
+    signum = {int(late_signal)}
+    if callable(signal.getsignal(signum)):
+        signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(),signum)
+
+atexit.register(late_signal)
+store.connect = lambda: nullcontext(None)
+ordinary_publication.turn = lambda *args, **kwargs: dict(published=True)
+raise SystemExit(main())
+"""
+
+        async def start(*args,**kwargs):
+            return await launch(sys.executable,'-c',code,*args[3:],**kwargs)
+
+        with patch.object(worker.asyncio,'create_subprocess_exec',side_effect=start), \
+             patch.object(BACKGROUND,'acquisition_pressure',return_value=False), \
+             patch.object(BACKGROUND,'critical_acquisition_pressure',return_value=False):
+            result=await worker.run(lambda:False,root=tmp_path,module='app.collection.ordinary_worker')
+        assert result['published']
+    asyncio.run(exercise())
 
 
 def test_repeated_cancellation_joins_cleanup(tmp_path):

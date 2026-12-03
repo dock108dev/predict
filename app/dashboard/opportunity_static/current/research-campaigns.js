@@ -156,11 +156,16 @@ export function ruleSummary(config) {
       : config.depth_policy===allSportsDepthPolicy ? 'NFL, NCAAF, NBA, NCAAB, MLB and NHL'
         : gameScopes[config.scope] || gameScopes['mens-d1'],
     'Game dates':`${config.start_date} through ${config.end_date}, inclusive (Eastern)`,
+    ...(config.reporting_start_date ? {
+      'Active reporting starts':`${config.reporting_start_date} Eastern`,
+      'Active retained T−10 cutoff':decisionCutoff(config.active_retained_replay_start_at),
+    } : {}),
     ...(config.retained_replay_start_at ? {
       'First retained T−10 decision':decisionCutoff(config.retained_replay_start_at),
     } : {}),
     ...(config.prospective_start_at ? {
-      [config.retained_replay_start_at ? 'Scheduled capture starts' : 'First eligible T−10 decision']:
+      [config.reporting_start_date ? 'Original prospective capture cutoff' : config.retained_replay_start_at
+        ? 'Scheduled capture starts' : 'First eligible T−10 decision']:
         decisionCutoff(config.prospective_start_at),
     } : {}),
     ...(config.retirement ? {'Retirement cutoff':decisionCutoff(config.retirement.cutoff_at)} : {}),
