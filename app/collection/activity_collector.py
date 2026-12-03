@@ -33,6 +33,16 @@ def bounded_failure_reason(error):
     return type(error).__name__
 
 
+def check_monitor_window(run, page):
+    """Accept the full paid page only when every event belongs to the run."""
+    start = stamp(run["scope_start_at"])
+    end = stamp(run["scope_end_at"]) if run["scope_end_at"] else None
+    for event in page.events:
+        starts = stamp(event["starts_at"])
+        if starts < start or (end is not None and starts > end):
+            raise ValueError("returned_event_outside_collection_window")
+
+
 def budget_admit(ledger, window_id, requested, at):
     """Read exposure, never alter or release a reservation/hold to fit a mode."""
     if ledger is None or window_id is None:
@@ -149,14 +159,6 @@ class ActivityCollector:
             page = await worker._fetch(params)
         finally:
             worker.collection_run = previous
-        start = stamp(job["run"]["scope_start_at"])
-        end = stamp(job["run"]["scope_end_at"]) if job["run"]["scope_end_at"] else None
-        if any(
-            stamp(event["starts_at"]) < start
-            or (end and stamp(event["starts_at"]) > end)
-            for event in page.events
-        ):
-            raise ValueError("returned_event_outside_collection_window")
         job["seen"].update(event["event_id"] for event in page.events)
         return page
 
@@ -282,8 +284,7 @@ class ActivityCollector:
                 self.retry_at = at + timedelta(seconds=60)
                 return
             except (LockNotAvailable, QueryCanceled) as exc:
-                # Admission may have succeeded already. Preserve the partial
-                # run and its receipts without replaying the current page.
+                # Keep earlier pages if storage interrupted this turn.
                 failure(__name__, "ordinary_monitor_storage_interrupted", exc)
                 await self.save(job, state="partial", reason="ordinary_storage_busy")
                 self.monitor = None

@@ -102,11 +102,11 @@ class CurrentPregameSQL(PregameFixture):
                 self.assertEqual(sizes.status, 200, await sizes.text())
                 self.assertTrue(any(row["full_size"] for row in (await sizes.json())["coverage"]))
 
-    async def test_home_dashboard_ranks_native_execution_against_its_exact_saved_reference(self):
+    async def test_retained_pull_amount_uses_its_exact_reference_and_expires(self):
         from datetime import timedelta
 
         from app.comparison import execution_contract, fee_mode
-        from app.storage import current_pregame_depth, market_board
+        from app.storage import acquisition_snapshot, current_pregame_depth, market_board
         from tests.test_market_snapshot_arbs_sql import SnapshotArbsSQL
 
         at = stamp(AT)
@@ -114,13 +114,11 @@ class CurrentPregameSQL(PregameFixture):
         source = page()
         for odd in source['data'][0]['odds'].values():
             odd['byBookmaker']['prophetx']['odds'] = '-200'
-        options = dict(at=at, until=at+timedelta(hours=24), freshness_seconds=1800, venue='prophetx')
-        with self.connect() as db:
+        with self.connect() as db, db.transaction(force_rollback=True):
             self.ingest(db, source)
             self.process(db)
             pull, _ = SnapshotArbsSQL.capture(self, db, source)
             fee_mode.set_enabled(db, False)
-            self.assertEqual(market_board.dashboard(db, **options)['total'], 0)
             current = db.execute('''SELECT p.contract_id,p.record,k.revision FROM public.current_pregame_price p
                 JOIN public.current_contract_storage k ON k.id=p.contract_id
                 WHERE p.payload->>'venue'='prophetx' AND p.payload->>'main'='true'
@@ -138,24 +136,28 @@ class CurrentPregameSQL(PregameFixture):
                         receipt=receipt, known_at=at, valid_until=expiry)
             self.assertEqual(current_pregame_depth.publish(db, [item], at=at), 1)
             with db.transaction():
-                db.execute('SET TRANSACTION READ ONLY')
-                ranked, = market_board.dashboard(db, **options)['rows']
-                self.assertEqual(ranked['pull_id'], pull)
-                self.assertLess(Fraction(ranked['calculation']['net_ev_ratio']), 0)
-                self.assertGreater(Fraction(ranked['liquidity']['modeled_net_ev']), 0)
-                self.assertEqual(stamp(ranked['eligible_until']), expiry)
-                saved = market_board.detail(db, market_id=ranked['market_id'], pull_id=pull,
-                                            offer_id=ranked['id'], revision=ranked['revision'])
+                snapshot = acquisition_snapshot.read_snapshot(db, pull)
+                selected = next(item for item in snapshot['offers']
+                                if (item.get('calculation_payload') or {}).get('id') == current['contract_id'])
+                offer = market_board.offer(snapshot, selected, pull)
+                game_id = snapshot.get('canonical_game_id') or 'source:sportsgameodds:' + snapshot['source_event']['event_id']
+                market_id = '|'.join((game_id, offer['family'], offer['period']))
+                saved = market_board.detail(db, market_id=market_id, pull_id=pull,
+                                            offer_id=offer['id'], revision=offer['revision'])
+                self.assertLess(Fraction(saved['selected_offer']['calculation']['net_ev_ratio']), 0)
                 self.assertNotIn('liquidity', saved)
                 modeled, proof = market_board.dashboard_liquidity(db, saved, at=at, stake='25')
                 self.assertEqual(modeled['modeled_stake_usd'], '25')
                 self.assertEqual(proof['market_id'], 'native-strike')
+                self.assertGreater(Fraction(modeled['modeled_net_ev']), 0)
+                self.assertEqual(stamp(modeled['valid_until']), expiry)
                 coverage = current_pregame_depth.coverage(db, at=at, venue='prophetx')
                 self.assertEqual(sum(group['full_size'] for group in coverage['coverage']), 1)
                 self.assertEqual(sum(group['ev_assessable'] for group in coverage['coverage']), 1)
                 self.assertEqual(coverage['provider_requests'], 0)
-            self.assertEqual(market_board.dashboard(db, **dict(options, at=expiry))['total'], 0)
-            db.execute('TRUNCATE public.market_pull CASCADE')
+            expired, proof = market_board.dashboard_liquidity(db, saved, at=expiry, stake='25')
+            self.assertEqual(expired['reason'], 'stale_book')
+            self.assertIsNone(proof)
 
     async def test_research_amounts_are_read_only_and_bind_price_fee_reference(self):
         from app.storage.pregame_research import research, ChangedInputs
@@ -164,7 +166,6 @@ class CurrentPregameSQL(PregameFixture):
         from app.dashboard import current_pregame_api
         from aiohttp import web
         from aiohttp.test_utils import TestClient, TestServer
-        from psycopg.types.json import Jsonb
 
         at = stamp(AT)
         with self.connect() as db:

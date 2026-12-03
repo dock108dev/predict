@@ -194,11 +194,16 @@ jobs:
           PREDICT_CI_REPORT_ROOT: test-results/browser
         run: |
           mkdir -p test-results/browser
-          python -m pytest -q browser_tests --ignore=browser_tests/test_paper_campaign_integration.py \
-            --ignore=browser_tests/test_data_game_snapshot.py \
+          targets=$(python -c 'from scripts.ci.lane_targets import SQL_BROWSER; print("\n".join(sorted(SQL_BROWSER)))')
+          mapfile -t sql_browser <<< "$targets"
+          ignore_sql=()
+          for target in "${sql_browser[@]}"; do
+            ignore_sql+=("--ignore=$target")
+          done
+          python -m pytest -q browser_tests "${ignore_sql[@]}" \
             --junitxml=test-results/browser/junit.xml
           python scripts/ci/postgres.py --report-dir test-results/browser/workspace-sql \
-            --tests browser_tests/test_paper_campaign_integration.py browser_tests/test_data_game_snapshot.py
+            --tests "${sql_browser[@]}"
       - name: Browser summary
         if: always()
         env:

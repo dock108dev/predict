@@ -713,13 +713,16 @@ def test_offer_and_reference_evidence_share_one_bounded_ingress(tmp_path,study_f
              patch('app.storage.sportsgameodds_reference.prepare_page', return_value=[reference]), \
              patch('app.storage.sportsgameodds_reference.prepare_frames', return_value=frames), \
              patch('app.collection.sportsgameodds_study.observe',side_effect=OSError('fixture study failure')):
-            await worker._publish(page,include_alternates=study_fails)
+            await worker._publish(page, include_alternates=study_fails)
+            admission_at = worker.now()
+            await worker._sample_admitted_page(page, admission_at, include_alternates=study_fails)
         assert len(saved) == 1
         assert saved[0]['source'] == 'sportsgameodds'
         assert saved[0]['records'] == [record]
         assert saved[0]['sgo_reference_rows'] == [reference]
         assert saved[0]['sgo_event_frames'] == frames
         assert saved[0]['complete_venues'] == []
+        assert worker.metrics['last_clock_sample_admitted_at'] == admission_at.isoformat()
         if study_fails:
             assert worker.metrics['late_pregame_study']['state'] == 'measurement_unavailable'
         else:

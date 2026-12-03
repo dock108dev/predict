@@ -165,7 +165,8 @@
     "tests/test_experiment_depth_sql.py": "Required in scripts/ci/postgres.py against disposable PostgreSQL 16: immutable public depth receipts, exact schedule and cutoff, and protected SGO isolation.",
     "tests/test_native_trading_sql.py": "Required in disposable PostgreSQL 16: committed native offers, source-local occurrence identity, exact saved book evidence, passive reads and reference refresh.",
     "tests/test_dashboard_pmus_stream_sql.py": "Required in disposable PostgreSQL 16: an off-hours Polymarket US main verifies, publishes and expires at its original clock without inventing a fair reference.",
-    "tests/test_dashboard_pair_sql.py": "Required in disposable PostgreSQL 16: two pinned native books, simultaneous validity, settlement conflicts, exact gross and fee cashflows, and passive read validation."
+    "tests/test_dashboard_pair_sql.py": "Required in disposable PostgreSQL 16: two pinned native books, simultaneous validity, settlement conflicts, exact gross and fee cashflows, and passive read validation.",
+    "tests/test_dashboard_focus_sql.py": "Required in disposable PostgreSQL 16: exact committed offer reads, venue-book scope and focused valuation without writes."
   },
   "archival_nodes": {
     "tests/test_moneyline.py::CapturedMoneylineTests": "Historical production listing/rule hashes require removed capture corpus; synthetic matcher and settlement classes remain required.",
@@ -186,6 +187,19 @@
     "tests/test_segmented.py::Segments::test_real_575_exact_across_metadata_and_stream_boundaries": "Archived 575-book journal oracle; synthetic rotation, corruption, resource, crash and ownership controls remain required.",
     "tests/test_segmented.py::SavedCalculations::test_saved_calculations_exact_after_segmented_reopening": "Archived multi-game saved calculation corpus; authored session projection and saved UI controls remain required.",
     "tests/test_segmented.py::CrashBoundaries::test_native_dependencies_and_clocks_fail_closed": "Archived native dependency journal; synthetic native replay and clock controls remain required."
+  },
+  "preflight_optional_skips": {
+    "browser_tests/test_desk_navigation.py::test_phone_comparison_return[webkit]": "Install the optional WebKit browser to exercise Safari navigation locally",
+    "browser_tests/test_paper_campaigns.py::test_official_campaign_shows_same_game_venue_coverage_before_results[webkit-iphone-15]": "WebKit is unavailable in the Chromium-only browser lane",
+    "browser_tests/test_paper_campaigns.py::test_official_campaign_shows_same_game_venue_coverage_before_results[webkit-narrow]": "WebKit is unavailable in the Chromium-only browser lane",
+    "browser_tests/test_paper_results.py::test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence[webkit-iphone-13-mini]": "Install the optional WebKit browser to exercise iPhone layouts locally",
+    "browser_tests/test_paper_results.py::test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence[webkit-iphone-15]": "Install the optional WebKit browser to exercise iPhone layouts locally",
+    "browser_tests/test_predict_usability.py::test_missing_final_keeps_exact_game_and_separate_capture_status[webkit-iphone-13-mini]": "Install the optional WebKit browser to exercise iPhone layouts locally",
+    "browser_tests/test_predict_usability.py::test_missing_final_keeps_exact_game_and_separate_capture_status[webkit-iphone-15]": "Install the optional WebKit browser to exercise iPhone layouts locally",
+    "browser_tests/test_predict_usability.py::test_missing_final_keeps_exact_game_and_separate_capture_status[webkit-320px]": "Install the optional WebKit browser to exercise iPhone layouts locally",
+    "tests/test_ci_environment.py::IsolationTests::test_directory_relative_reads_distinguish_disposable_and_private_state": "Linux descriptor-relative audit regression",
+    "tests/test_kalshi_fee_renderer.py::test_renderer_extracts_real_pdf_and_hashes_original_bytes": "Poppler is a renderer deployment dependency",
+    "tests/test_sc09_bulk_sql.py::Checkpoints::test_repeat_converted_native_catalogs_over_equal_populations": "Requires bounded captured recovery population"
   },
   "quality": [
     "tests/test_ci_fast_checks.py",

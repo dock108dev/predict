@@ -166,12 +166,13 @@ def _membership(page):
 
 def accept(db, page, *, final_details=None, ordinary=False):
     """Store the child ledger attempt and exact accepted response membership."""
+    from app.research.experiment import _admit as admit, _lock
+
     if not page.pull_id or not page.attempt_id or not page.received_at:
         raise ValueError('acquisition_membership_unverified')
     membership = _membership(page)
     with db.transaction():
-        details_bytes = len(encoded(final_details)) * 2 + 256 if final_details else 0
-        _admit(db, 2 * len(encoded(membership)) + 256 + details_bytes, ordinary=ordinary)
+        _lock(db)
         previous = db.execute('''SELECT receipt_sha256,received_at,membership FROM public.market_pull_receipt
             WHERE pull_id=%s AND attempt_id=%s''',(page.pull_id,page.attempt_id)).fetchone()
         if previous:
@@ -179,6 +180,8 @@ def accept(db, page, *, final_details=None, ordinary=False):
                     or previous['received_at'] != stamp(page.received_at) or previous['membership'] != membership):
                 raise ValueError('acquisition_response_membership_contradictory')
             return
+        details_bytes = len(encoded(final_details)) * 2 + 256 if final_details else 0
+        admit(db, 2 * len(encoded(membership)) + 256 + details_bytes, ordinary=ordinary)
         db.execute('''INSERT INTO public.market_pull_receipt
             (pull_id,attempt_id,receipt_sha256,received_at,membership) VALUES(%s,%s,%s,%s,%s)''',
             (page.pull_id,page.attempt_id,page.receipt_sha256,page.received_at,Jsonb(membership)))
@@ -198,6 +201,14 @@ def accept_ordinary_page(db, page, retrieval):
         accept(db, page, final_details=details, ordinary=True)
         if details is not None:
             finish(db, page.pull_id, 'partial', details=details)
+
+
+def reject_ordinary_page(db, page, *, reason, followed_cursor):
+    """Record the paid response identity without granting accepted membership."""
+    response = dict(attempt_id=page.attempt_id, receipt_sha256=page.receipt_sha256,
+                    received_at=page.received_at, returned_events=len(page.events))
+    finish(db, page.pull_id, 'partial' if followed_cursor else 'refused',
+           details=dict(reason=reason, rejected_response=response))
 
 
 def finish(db, pull_id, state, *, details=None):
@@ -352,22 +363,26 @@ def store_evidence(db, pull_id, snapshot, *, prepared=None):
     return len(body)
 
 
+class SnapshotEvidenceUnavailable(ValueError):
+    """The exact archived normalized snapshot cannot be verified or read."""
+
+
 def _snapshot_body(db, pull_id):
     row = db.execute('SELECT body,sha256,raw_bytes FROM public.market_pull_evidence WHERE pull_id=%s',
                      (pull_id,)).fetchone()
     if not row:
-        raise ValueError('market_snapshot_evidence_missing')
+        raise SnapshotEvidenceUnavailable('market_snapshot_evidence_missing')
     from app.research.records import EVIDENCE_RESPONSE_BYTE_CAP
     if not 0 < row['raw_bytes'] <= EVIDENCE_RESPONSE_BYTE_CAP:
-        raise ValueError('market_snapshot_evidence_capacity')
+        raise SnapshotEvidenceUnavailable('market_snapshot_evidence_capacity')
     decoder = zlib.decompressobj()
     try:
         body = decoder.decompress(bytes(row['body']), row['raw_bytes']+1)
     except zlib.error as error:
-        raise ValueError('market_snapshot_evidence_integrity') from error
+        raise SnapshotEvidenceUnavailable('market_snapshot_evidence_integrity') from error
     if (len(body) != row['raw_bytes'] or not decoder.eof or decoder.unused_data
             or sha256(body).hexdigest() != row['sha256']):
-        raise ValueError('market_snapshot_evidence_integrity')
+        raise SnapshotEvidenceUnavailable('market_snapshot_evidence_integrity')
     return body
 
 
@@ -406,7 +421,11 @@ def snapshot_offers(db, pull_id):
 
 def read_snapshot(db, pull_id, family=None):
     """Read immutable canonical evidence, verifying its bounded byte identity."""
-    snapshot = json.loads(_snapshot_body(db, pull_id))
+    body = _snapshot_body(db, pull_id)
+    try:
+        snapshot = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SnapshotEvidenceUnavailable('market_snapshot_evidence_structure') from error
     if family is not None:
         snapshot = dict(snapshot,
             offers=[offer for offer in snapshot['offers'] if offer['record']['market_identity']['family'] == family],

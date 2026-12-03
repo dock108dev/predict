@@ -12,6 +12,17 @@ import subprocess
 import sys
 import tempfile
 
+from lane_targets import (
+    BROWSER_SETUP,
+    DASHBOARD_FOCUS_SQL,
+    DASHBOARD_WORKSPACE_BROWSER,
+    SGO_EXPERIMENT_SQL,
+    SGO_MONITOR_SQL,
+    SQL_BROWSER,
+    native_dashboard_path,
+    workspace_browser,
+)
+
 ROOT = Path(__file__).resolve().parents[2]
 SQL = [
     "tests/test_current_pregame_sql.py",
@@ -26,6 +37,8 @@ SQL = [
     "tests/test_broad_native_matrix_sql.py",
 ]
 SGO_SQL = [
+    SGO_EXPERIMENT_SQL,
+    SGO_MONITOR_SQL,
     "tests/test_sgo_delivery_sql.py",
     "tests/test_sportsgameodds_ingress_sql.py",
     "tests/test_sportsgameodds_reference_sql.py",
@@ -38,7 +51,8 @@ WORKSPACE_SQL = [
     "tests/test_paper_experiments_sql.py",
 ]
 SELECTABLE_SQL = set(SQL + SGO_SQL + WORKSPACE_SQL) | {
-    "tests/test_database_roles_sql.py"
+    DASHBOARD_FOCUS_SQL,
+    "tests/test_database_roles_sql.py",
 }
 BOARD_BROWSER = [
     "browser_tests/test_pregame_current.py",
@@ -140,6 +154,8 @@ def plan(root, paths, *, full=False):
         elif path.startswith("docs/") or (len(p.parts) == 1 and p.suffix == ".md"):
             docs = True
             continue
+        matched_browser = workspace_browser(path)
+        browser.update(matched_browser)
         if not (root / path).is_file():
             broad = True
             reasons.append(f"Deleted/renamed input {path}: dependency reach uncertain")
@@ -164,6 +180,20 @@ def plan(root, paths, *, full=False):
         elif path in SELECTABLE_SQL:
             sql.add(path)
             reasons.append(f"Changed SQL test {path}")
+        elif native_dashboard_path(path):
+            unit.update(
+                portable
+                & {
+                    "tests/test_native_trading.py",
+                    "tests/test_native_trading_prophetx.py",
+                    "tests/test_native_observation.py",
+                }
+            )
+            sql.update({DASHBOARD_FOCUS_SQL, "tests/test_native_trading_sql.py"})
+            browser.add(DASHBOARD_WORKSPACE_BROWSER)
+            reasons.append(f"Native trading and focused Dashboard reads: {path}")
+        elif path in BROWSER_SETUP and path.startswith("requirements-browser."):
+            reasons.append(f"Locked Chromium smoke for browser dependencies: {path}")
         elif (
             path.startswith("tests/test_")
             and p.suffix == ".py"
@@ -198,7 +228,7 @@ def plan(root, paths, *, full=False):
             sql.update(SQL)
             browser.update(BOARD_BROWSER)
             reasons.append(f"Pregame calculation/storage/UI consumers: {path}")
-        elif path.startswith(
+        elif path == "app/collection/activity_collector.py" or path.startswith(
             ("app/collection/sportsgameodds_", "app/storage/sportsgameodds_")
         ):
             unit.update(by_name["sportsgameodds"])
@@ -207,6 +237,17 @@ def plan(root, paths, *, full=False):
             sql.update(SGO_SQL)
             browser.update(BOARD_BROWSER)
             reasons.append(f"SGO admission and downstream consumers: {path}")
+        elif path == "app/collection/original_receipts.py":
+            unit.update(
+                {
+                    "tests/test_original_receipts.py",
+                    "tests/test_sportsgameodds_collector.py",
+                }
+            )
+            sql.add(SGO_EXPERIMENT_SQL)
+            reasons.append(
+                f"Original archive recovery and acquisition evidence: {path}"
+            )
         else:
             broad = True
             reasons.append(
@@ -215,10 +256,18 @@ def plan(root, paths, *, full=False):
     python = sys.executable
     commands = []
     if broad:
+        sql_browser = sorted(path for path in SQL_BROWSER if (root / path).is_file())
         commands = [
             [python, "scripts/ci/run_checks.py"],
             [python, "scripts/ci/postgres.py"],
-            [python, "-m", "pytest", "-q", "browser_tests"],
+            [
+                python,
+                "-m",
+                "pytest",
+                "-q",
+                "browser_tests",
+                *("--ignore=" + path for path in sql_browser),
+            ],
             [
                 python,
                 "-m",
@@ -228,6 +277,8 @@ def plan(root, paths, *, full=False):
                 *sorted(unit - portable - set(policy["quality"])),
             ],
         ]
+        if sql_browser:
+            commands.append([python, "scripts/ci/postgres.py", "--tests", *sql_browser])
         docs = True
     else:
         if unit:
@@ -240,8 +291,19 @@ def plan(root, paths, *, full=False):
             commands.append([python, "-m", "pytest", "-q", *exclusions, *sorted(unit)])
         if sql:
             commands.append([python, "scripts/ci/postgres.py", "--tests", *sorted(sql)])
-        if browser:
-            commands.append([python, "-m", "pytest", "-q", *sorted(browser)])
+        if browser & SQL_BROWSER:
+            commands.append(
+                [
+                    python,
+                    "scripts/ci/postgres.py",
+                    "--tests",
+                    *sorted(browser & SQL_BROWSER),
+                ]
+            )
+        if browser - SQL_BROWSER:
+            commands.append(
+                [python, "-m", "pytest", "-q", *sorted(browser - SQL_BROWSER)]
+            )
     if docs:
         commands.append([python, "scripts/ci/docs.py"])
     return dict(
@@ -271,8 +333,14 @@ def main(argv=None):
     parser.add_argument(
         "--full", action="store_true", help="All registered behavior lanes"
     )
+    parser.add_argument("--paths", nargs="*", help="Check explicit changed paths")
     args = parser.parse_args(argv)
-    comparison, paths = changes(ROOT, args.base)
+    if args.paths is not None:
+        if args.base:
+            parser.error("Use either --base or --paths")
+        comparison, paths = "explicit paths", args.paths
+    else:
+        comparison, paths = changes(ROOT, args.base)
     selected = dict(comparison=comparison, **plan(ROOT, paths, full=args.full))
     # Diagnostic only, never trusted as selection input or proof of a pass.
     output = ROOT / ".local/test-affected"
@@ -282,7 +350,7 @@ def main(argv=None):
         selected["report_dir"] = str(report)
         for index, command in enumerate(selected["commands"]):
             if "scripts/ci/postgres.py" in command:
-                command.extend(["--report-dir", str(report / "postgres")])
+                command.extend(["--report-dir", str(report / f"postgres-{index}")])
             elif command[1:3] == ["-m", "pytest"]:
                 command.append(f"--junitxml={report / f'pytest-{index}.xml'}")
             elif "scripts/ci/run_checks.py" in command:

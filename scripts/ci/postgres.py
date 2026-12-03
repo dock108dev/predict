@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+from lane_targets import DASHBOARD_FOCUS_SQL
+
 
 def postgres_tools(pg_config, allow_other=False):
     """Resolve one installation and reject accidental compatibility-only runs."""
@@ -314,6 +316,7 @@ def main(argv=None):
                     "tests/test_native_trading_sql.py",
                     "tests/test_dashboard_pmus_stream_sql.py",
                     "tests/test_dashboard_pair_sql.py",
+                    DASHBOARD_FOCUS_SQL,
                 ]
             )
             if args.tests:

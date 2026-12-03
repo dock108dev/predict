@@ -149,7 +149,10 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
                 fee_mode={"enabled": False},
                 requested_gross_payout_per_leg_usd="10",
                 saved_overlap={"start": at.isoformat(), "end": kickoff},
-                legs=[comparison(chicago), comparison(minnesota, interrupted=interrupted)],
+                legs=[
+                    comparison(chicago),
+                    comparison(minnesota, interrupted=interrupted),
+                ],
             )
             if interrupted:
                 result["reason"] = "one_or_both_legs_unavailable"
@@ -217,8 +220,12 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
         expect(second.get_by_text("$0.20", exact=True)).to_be_visible()
         expect(second.get_by_text("Fees excluded.", exact=False)).to_be_visible()
         page.clock.fast_forward(21_000)
-        expect(second.get_by_text("Lowest modeled net receipt", exact=True)).to_be_visible()
-        expect(second.get_by_text("The saved books no longer overlap.", exact=True)).to_have_count(0)
+        expect(
+            second.get_by_text("Lowest modeled net receipt", exact=True)
+        ).to_be_visible()
+        expect(
+            second.get_by_text("The saved books no longer overlap.", exact=True)
+        ).to_have_count(0)
         second.get_by_role("button", name="Check both legs").click()
         away = second.get_by_role(
             "heading", name="Minnesota · Minnesota at Chicago · Kalshi", exact=True

@@ -1,6 +1,5 @@
 """Frozen pull scope replacement, exact headline selection and passive exports."""
 
-from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from unittest import skipUnless
 from unittest.mock import MagicMock, patch
@@ -23,7 +22,6 @@ from app.collection.sportsgameodds_transport import ODD_IDS
 AT = '2026-11-22T22:00:02Z'
 SCOPE = dict(eventIDs='source-game',bookmakerID=','.join(REQUEST_BOOKS),
     oddID=','.join(ODD_IDS),includeAltLines=True)
-CBB_GAME = 'South Carolina Gamecocks at Arizona State Sun Devils'
 
 
 def captured_offer(*, ev='1/10', line='-3', venue='kalshi', main='main', family='spread', side='home'):
@@ -37,61 +35,6 @@ def captured_offer(*, ev='1/10', line='-3', venue='kalshi', main='main', family=
     elif family == 'total':
         value['record']['selection']['predicate'] = side
     return value
-
-
-def cbb_offers():
-    return [captured_offer(family=family, side=side, line=line, venue=venue, ev=ev)
-            for family, side, line, venues in (
-                ('moneyline', 'home', None, [('novig', '1/5'), ('kalshi', '1/10')]),
-                ('spread', 'home', '-3.5', [('kalshi', '1/12'), ('novig', '1/14')]),
-                ('total', 'over', '152.5', [('prophetx', '1/16'), ('kalshi', '1/18')]),
-            ) for venue, ev in venues]
-
-
-def test_dashboard_exact_groups_survive_legacy_projections_without_merging_other_contracts():
-    from app.comparison.acquisition import validate
-
-    offers = cbb_offers()
-    different_line = captured_offer(line='-4.5', venue='novig', ev='1/30')
-    different_period = captured_offer(line='-3.5', venue='novig', ev='1/31')
-    different_period['record']['market_identity']['period'] = 'first_half'
-    different_rules = captured_offer(line='-3.5', venue='novig', ev='1/32')
-    different_rules['record']['market_identity']['rules'] = 'regulation_only'
-    snapshot = dict(event=dict(title=CBB_GAME), offers=[*offers,different_line,different_period,different_rules])
-    pull = 'south-carolina-arizona-state-pull'
-    provenance = dict(pull_id=pull,attempt_id='accepted:'+pull,
-        receipt_sha256='fixture-receipt:'+pull,received_at=AT)
-    for item in snapshot['offers']:
-        item['record']['comparison_source_metadata']['acquisition'] = dict(provenance)
-        item['calculation_payload']['reference']['required_input_prices'] = [
-            dict(acquisition=dict(provenance),received_at=AT) for _ in range(4)]
-        item['calculation_payload']['acquisition'] = validate([dict(provenance) for _ in range(5)])
-    compact = acquisition.compact_snapshot(snapshot, pull)
-    candidates = [dict(quote=item['display_offer'], outcome_key=None, game_id='canonical-cbb-game',
-                      event_id='source-game', game=CBB_GAME, league='NCAAB', eligible_until=AT, display={},
-                      start_at=AT, family=item['display_offer']['family'], period=item['display_offer']['period'],
-                      pull_id=pull, effective_ev=item['display_offer']['calculation']['net_ev_ratio'],
-                      liquidity=dict(status='unknown', reason='book_unobserved'), line_role='main')
-                  for item in compact['offers']]
-    db = MagicMock()
-    db.execute.return_value.fetchone.return_value = dict(entries=candidates[::-1], price_available=True,
-        inputs_unavailable=False, pull_incomplete=False, expired_positive=False)
-    at = stamp(AT)
-    options = dict(at=at, until=at + timedelta(hours=24), freshness_seconds=1800, sport='NCAAB')
-    with patch('app.comparison.fee_mode.read', return_value=dict(enabled=False)), \
-            patch('app.storage.acquisition_snapshot.read_snapshot', return_value=snapshot) as read:
-        legacy = market_board.dashboard(db, **options)
-        read.assert_called_once_with(db, pull)
-        read.reset_mock()
-        for candidate, item in zip(candidates, compact['offers']):
-            candidate['outcome_key'] = item['dashboard_outcome_key']
-        assert legacy == market_board.dashboard(db, **options)
-        paged = market_board.dashboard(db, **options, limit=2, offset=1)
-        read.assert_not_called()
-    assert legacy['total'] == paged['total'] == 6
-    assert [row['venue'] for row in legacy['rows'][:3]] == ['novig', 'kalshi', 'prophetx']
-    assert [len(row['other_quotes']) for row in legacy['rows']] == [1, 1, 1, 0, 0, 0]
-    assert paged['rows'] == legacy['rows'][1:3]
 
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
@@ -283,109 +226,6 @@ class MarketBoardSQL(LatestBoardFixture):
             older = market_board.detail(db,market_id=spread['id'],pull_id=previous)
             self.assertEqual(older['offers'][0]['calculation']['status'],'positive')
             self.assertIn(narrow,{item['pull_id'] for item in older['history']})
-
-    async def test_dashboard_ranks_offers_and_withholds_stale_or_partial_evidence(self):
-        from app.comparison import fee_mode
-        from app.storage.current_rows import event_id
-        from app.storage.sportsgameodds_reference import quote_identity
-
-        at = stamp(AT)
-        until = at + timedelta(hours=24)
-        options = dict(at=at, until=until, freshness_seconds=1800)
-        with self.connect() as db:
-            fee_mode.set_enabled(db, False)
-            pull = self.start(db)
-            self.publish(db, pull, captured_offer(ev='1/10'),
-                         captured_offer(ev='1/5', venue='novig'), captured_offer(ev='-1/5', venue='prophetx'),
-                         captured_offer(ev='1/2', line='-4', main='alternate'))
-            with db.transaction():
-                db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-                first = market_board.dashboard(db, **options, limit=1)
-                second = market_board.dashboard(db, **options, offset=1, limit=1)
-            self.assertEqual(first['total'], 1)
-            high, = first['rows']
-            self.assertEqual(second['rows'], [])
-            low, negative = high['other_quotes']
-            self.assertEqual((high['venue'], low['venue'], negative['venue']), ('novig', 'kalshi', 'prophetx'))
-            filtered = market_board.dashboard(db, **options, sport='NBA', family='spread', venue='kalshi', limit=1)
-            self.assertEqual((filtered['total'], filtered['rows']),
-                (1, [dict(low, bet_id=high['bet_id'], other_quotes=[])]))
-            self.assertEqual(market_board.dashboard(db, **options, sport='NHL')['total'], 0)
-            self.assertEqual(market_board.dashboard(db, **options, family='total')['total'], 0)
-            self.assertEqual(market_board.dashboard(db, **options, venue='prophetx')['total'], 0)
-            self.assertEqual(stamp(high['kickoff']), stamp('2026-11-23T01:00:00Z'))
-            original = market_board.detail(db, market_id=high['market_id'], pull_id=high['pull_id'],
-                                          offer_id=high['id'], revision=high['revision'])
-            self.assertEqual(original['selected_offer']['calculation']['net_ev_ratio'], '1/5')
-            self.assertEqual(stamp(high['eligible_until']), at + timedelta(minutes=30))
-            stale = market_board.dashboard(db, **dict(options, at=at + timedelta(minutes=30)))
-            self.assertEqual(stale['total'], 0)
-            self.assertTrue(stale['availability']['expired_positive'])
-            fee_mode.set_enabled(db, True)
-            repriced = market_board.dashboard(db, **options)
-            self.assertEqual(repriced['total'], 0)
-            self.assertTrue(repriced['availability']['expired_positive'])
-            fee_mode.set_enabled(db, False)
-
-            quote = quote_identity('source-game', 'fanduel', 'withdrawn-home-spread', '-3')
-            db.execute('''INSERT INTO public.sgo_quote_revision
-                       (id,event_id,bookmaker_id,revision,source_order,received_order,expires_at,facts,is_current)
-                       VALUES(%s,'source-game','fanduel','known',0,0,%s,%s,true)''',
-                       (quote, until, Jsonb(dict(market='spread', period='full_game', side='home', line='-3', available=False))))
-            withdrawn = market_board.dashboard(db, **options)
-            self.assertEqual(withdrawn['total'], 0)
-            self.assertTrue(withdrawn['availability']['expired_positive'])
-            # Explicitly retained withdrawal affects current eligibility only.
-            self.assertEqual(original['selected_offer'], market_board.detail(
-                db, market_id=high['market_id'], pull_id=pull, offer_id=high['id'], revision=high['revision'])['selected_offer'])
-            db.execute('DELETE FROM public.sgo_quote_revision WHERE id=%s', (quote,))
-
-            known = event_id('sportsgameodds', 'source-game')
-            db.execute('''INSERT INTO public.current_event
-                       (id,provider,native_event_id,competition,scheduled_start,expires_order,revision,facts)
-                       VALUES(%s,'sportsgameodds','source-game','NBA',%s,0,'known','{"status":{"started":true}}')''',
-                       (known, high['kickoff']))
-            started = market_board.dashboard(db, **options)
-            self.assertEqual(started['total'], 0)
-            self.assertTrue(started['availability']['expired_positive'])
-            db.execute('DELETE FROM public.current_event WHERE id=%s', (known,))
-
-            newer = self.start(db)
-            acquisition.finish(db, newer, 'partial', details={'reason': 'fixture_incomplete'})
-            pending = market_board.dashboard(db, **options)
-            self.assertEqual(pending['total'], 0)
-            self.assertTrue(pending['availability']['inputs_unavailable'])
-
-    async def test_dashboard_south_carolina_arizona_state_six_quotes_for_three_bets(self):
-        self.assert_cbb_grouped_dashboard(legacy_projection=False)
-
-    async def test_dashboard_south_carolina_arizona_state_groups_legacy_projections(self):
-        self.assert_cbb_grouped_dashboard(legacy_projection=True)
-
-    def assert_cbb_grouped_dashboard(self, *, legacy_projection):
-        from app.comparison import fee_mode
-
-        at = stamp(AT)
-        options = dict(at=at, until=at + timedelta(hours=24), freshness_seconds=1800, sport='NCAAB')
-        with self.connect() as db:
-            fee_mode.set_enabled(db, False)
-            pull = self.start(db, game=CBB_GAME, league='NCAAB')
-            self.publish(db, pull, *cbb_offers(), game=CBB_GAME, league='NCAAB',
-                         legacy_projection=legacy_projection)
-            board = market_board.dashboard(db, **options)
-            self.assertEqual(board['total'], 3)
-            self.assertEqual([row['family'] for row in board['rows']], ['moneyline', 'spread', 'total'])
-            self.assertEqual([row['venue'] for row in board['rows']], ['novig', 'kalshi', 'prophetx'])
-            self.assertEqual([len(row['other_quotes']) for row in board['rows']], [1, 1, 1])
-            self.assertEqual({row['game'] for row in board['rows']}, {CBB_GAME})
-            self.assertEqual(market_board.dashboard(db, **options, limit=1, offset=1)['rows'], board['rows'][1:2])
-            filtered = market_board.dashboard(db, **options, venue='kalshi', limit=1)
-            self.assertEqual((filtered['total'], filtered['rows'][0]['venue']), (3, 'kalshi'))
-            self.assertEqual(filtered['rows'][0]['other_quotes'], [])
-            saved = board['rows'][0]['other_quotes'][0]
-            evidence = market_board.detail(db, market_id=saved['market_id'], pull_id=saved['pull_id'],
-                                           offer_id=saved['id'], revision=saved['revision'])
-            self.assertEqual(evidence['selected_offer']['venue'], 'kalshi')
 
     async def test_delayed_old_completion_cannot_overwrite_new_complete_missing_inputs(self):
         with self.connect() as db:

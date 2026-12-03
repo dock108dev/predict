@@ -13,10 +13,10 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from time import sleep
 from unittest import skipUnless
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from app.collection import original_receipts
-from app.collection.activity_collector import ActivityCollector, ModeStore
+from app.collection.activity_collector import ActivityBudgetDelayed, ActivityCollector, ModeStore
 from app.collection.current_database import DatabaseIngressSink, DatabasePipeline
 from app.collection.current_policy import DEFAULT
 from app.collection.current_service import CurrentService
@@ -96,7 +96,8 @@ class PageTransport:
         await asyncio.sleep(HTTP_SECONDS)
         received = clock()
         self.receipts.append(dict(receipt_sha256=sha256(body).hexdigest(),
-                                  transport_started_at=started.isoformat(), received_at=received.isoformat()))
+                                  transport_started_at=started.isoformat(), received_at=received.isoformat(),
+                                  charged_objects=max(1, len(json.loads(body)['data']))))
         return PageResponse(200, body, received.isoformat(), None, http_seconds=elapsed(started, received))
 
     async def close(self):
@@ -140,6 +141,217 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
             db.executemany('INSERT INTO receipt VALUES (?,?,?,?)',
                            ((f'fixture-{i}', f'{i:064x}', clock().isoformat(), '{}')
                             for i in range(original_receipts.MAX_RECEIPTS)))
+
+    async def monitor_fixture(self, *, full_archive=False):
+        transport = PageTransport()
+        reset_at = clock() + timedelta(days=1)
+
+        async def usage(_):
+            return dict(at=clock(), tier='fixture', limit=100_000,
+                        used=100 + sum(receipt['charged_objects'] for receipt in transport.receipts),
+                        requests_per_minute=60, reset_at=reset_at)
+
+        worker = SportsGameOddsWorker(self.service, key_loader=lambda: 'monitor-fixture', usage_reader=usage,
+            transport=transport, ledger_path=self.directory/'objects.sqlite3', study_path=self.directory/'study.sqlite3')
+        self.addAsyncCleanup(worker.close)
+        if full_archive:
+            self.fill_archive(worker.original_response_root)
+        await worker.initialize()
+        monitor = ActivityCollector(worker, store=ModeStore(self.connect_with_runtime_limits))
+        monitor.initialized = True
+        return worker, transport, monitor
+
+    def monitor_facts(self):
+        with self.connect() as db:
+            return tuple(list(db.execute(query)) for query in (
+                'SELECT event_id,facts FROM current_sgo_event_frame ORDER BY event_id',
+                'SELECT id,facts FROM current_sgo_reference ORDER BY id',
+                'SELECT * FROM native_trading_sgo_work ORDER BY offer_id',
+            ))
+
+    async def test_monitor_rejects_paid_window_violations_before_admission(self):
+        from app.storage.native_trading_sgo_work import enqueue
+
+        worker, transport, monitor = await self.monitor_fixture()
+        charged = 0
+        for mixed in (False, True):
+            with self.subTest(mixed=mixed):
+                status = await monitor.status()
+                job = monitor.monitor = await monitor.new_job('monitor', status)
+                monitor.retry_at = None
+                run = job['run']
+                boundary = authored_events(clock())
+                for index, key in enumerate(('scope_start_at', 'scope_end_at')):
+                    boundary[index]['eventID'] = f'boundary-{mixed}-{index}'
+                    boundary[index]['status']['startsAt'] = run[key]
+                transport.bodies.append(json.dumps(dict(data=boundary, success=True, nextCursor='valid-cursor')).encode())
+                await monitor.tick()
+                charged += 2
+                first = worker.metrics['recent_page_clocks'][-1]
+                expected_members = {event['eventID'] for event in boundary}
+                self.assertEqual(job['seen'], expected_members)
+                self.assertEqual(job['traversal'].next_cursor, 'valid-cursor')
+                self.assertEqual(first['state'], 'complete')
+                self.assertEqual(first['admission_state'], 'committed')
+
+                before = self.monitor_facts()
+                # The lower boundary is a valid run member. Its already-started
+                # quotes follow the normal pregame cutoff. The upper boundary
+                # publishes both the event and its reference rows.
+                self.assertIn(boundary[1]['eventID'], {row['event_id'] for row in before[0]})
+                self.assertIn(boundary[1]['eventID'], {row['facts']['event_id'] for row in before[1]})
+                schedule = worker.events.copy()
+                outside = authored_events(clock())
+                outside[0]['eventID'] = f'outside-{mixed}'
+                outside[0]['status']['startsAt'] = (stamp(run['scope_end_at']) + timedelta(seconds=1)).isoformat()
+                rejected = outside if mixed else outside[:1]
+                body = json.dumps(dict(data=rejected, success=True, nextCursor='reject-cursor')).encode()
+                digest = sha256(body).hexdigest()
+                transport.bodies.append(body)
+                with patch('app.storage.native_trading_sgo_work.enqueue', wraps=enqueue) as enqueue_work:
+                    await monitor.tick()
+                    enqueue_work.assert_not_called()
+                charged += len(rejected)
+
+                self.assertIsNone(monitor.monitor)
+                self.assertEqual(job['seen'], expected_members)
+                self.assertEqual(job['traversal'].next_cursor, 'valid-cursor')
+                self.assertEqual(worker.events, schedule)
+                self.assertEqual(self.monitor_facts(), before)
+                trace = worker.metrics['recent_page_clocks'][-1]
+                self.assertEqual(trace['state'], 'scope_rejected')
+                self.assertEqual(trace['receipt_sha256'], digest)
+                self.assertEqual(trace['pull_id'], first['pull_id'])
+                ledger = worker.ledger.status(worker.window_id)
+                self.assertEqual((ledger['charged'], ledger['held']), (charged, 0))
+                self.assertEqual(original_receipts.read_by_digest(digest, root=worker.original_response_root), body)
+                with self.connect() as db:
+                    pull = db.execute('SELECT state,details FROM market_pull WHERE pull_id=%s', (trace['pull_id'],)).fetchone()
+                    accepted = list(db.execute('SELECT attempt_id,receipt_sha256,membership FROM market_pull_receipt WHERE pull_id=%s',
+                                               (trace['pull_id'],)))
+                    activity = db.execute('SELECT state,reason,event_count,progress FROM activity_collection_run WHERE id=%s',
+                                          (run['id'],)).fetchone()
+                self.assertEqual(pull['state'], 'partial')
+                self.assertEqual(pull['details']['next_cursor_hash'], sha256(b'valid-cursor').hexdigest())
+                self.assertEqual(pull['details']['rejected_response']['attempt_id'], trace['attempt_id'])
+                self.assertEqual(pull['details']['rejected_response']['receipt_sha256'], digest)
+                self.assertEqual(accepted, [dict(attempt_id=first['attempt_id'], receipt_sha256=first['receipt_sha256'],
+                                                 membership=dict(event_ids=sorted(expected_members), next_cursor_present=True))])
+                self.assertEqual((activity['state'], activity['reason'], activity['event_count'], activity['progress']['cursor']),
+                                 ('partial', 'returned_event_outside_collection_window', 2, 'valid-cursor'))
+
+    async def test_postcommit_diagnostics_and_receipt_index_have_independent_outcomes(self):
+        worker, transport, monitor = await self.monitor_fixture()
+        status = await monitor.status()
+        job = monitor.monitor = await monitor.new_job('monitor', status)
+        events = authored_events(clock())
+        transport.bodies.append(json.dumps(dict(data=events[:1], success=True, nextCursor='second-page')).encode())
+        with (patch('app.collection.sportsgameodds_worker.clock_sample', side_effect=RuntimeError('fixture sampler')),
+              patch.object(monitor, 'save', AsyncMock(wraps=monitor.save)) as save):
+            await monitor.monitor_turn(status)
+            save.assert_awaited_once()
+        trace = worker.metrics['recent_page_clocks'][-1]
+        self.assertEqual(trace['admission_state'], 'committed')
+        self.assertEqual(trace['state'], 'complete')
+        self.assertEqual(trace['clock_sample'], dict(state='unavailable', reason='RuntimeError'))
+        self.assertEqual(job['traversal'].next_cursor, 'second-page')
+        self.assertEqual(set(worker.events), {events[0]['eventID']})
+        self.assertEqual(len(transport.receipts), 1)
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT attempt_id,receipt_sha256 FROM market_pull_receipt WHERE pull_id=%s',
+                                       (trace['pull_id'],)).fetchone(),
+                             dict(attempt_id=trace['attempt_id'], receipt_sha256=trace['receipt_sha256']))
+        self.assertIsNotNone(original_receipts.read_by_digest(trace['receipt_sha256'], root=worker.original_response_root))
+
+        retain = worker._retain_pull
+        indexed = []
+
+        def fail_until_retry(page, retrieval):
+            indexed.append((page.attempt_id, page.receipt_sha256))
+            if len(indexed) <= 2:
+                raise OSError('fixture receipt index failure')
+            retain(page, retrieval)
+
+        transport.bodies.append(json.dumps(dict(data=events[1:], success=True)).encode())
+        with patch.object(worker, '_retain_pull', fail_until_retry):
+            await monitor.monitor_turn(status)
+            index_trace = worker.metrics['recent_page_clocks'][-1]
+            self.assertEqual(index_trace['state'], 'admission_complete_receipt_index_pending')
+            self.assertEqual(index_trace['admission_state'], 'committed')
+            self.assertEqual(index_trace['receipt_index_error'], 'OSError')
+            self.assertEqual(set(worker.events), {event['eventID'] for event in events})
+            before = self.monitor_facts()
+            with self.connect() as db:
+                self.assertIsNone(db.execute('SELECT attempt_id FROM market_pull_receipt WHERE attempt_id=%s',
+                                             (index_trace['attempt_id'],)).fetchone())
+            with self.assertRaisesRegex(ActivityBudgetDelayed, 'ordinary_receipt_index_pending'):
+                await worker._fetch(worker.params(league=LEAGUE, starts_after=job['run']['scope_start_at']))
+            self.assertEqual(len(transport.receipts), 2)
+            self.assertTrue(await worker._finish_receipt_index())
+        self.assertEqual(indexed, [(index_trace['attempt_id'], index_trace['receipt_sha256'])] * 3)
+        self.assertEqual(index_trace['state'], 'complete')
+        self.assertEqual(self.monitor_facts(), before)
+        self.assertEqual(len(transport.receipts), 2)
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT receipt_sha256 FROM market_pull_receipt WHERE attempt_id=%s',
+                                       (index_trace['attempt_id'],)).fetchone()['receipt_sha256'], index_trace['receipt_sha256'])
+
+    async def test_precommit_failure_and_stop_preserve_paid_accounting_without_publication(self):
+        from threading import Event
+
+        from app.collection.data_runtime import DataRuntime
+
+        worker, transport, monitor = await self.monitor_fixture()
+        before = self.monitor_facts()
+        status = await monitor.status()
+        events = authored_events(clock())
+        for stopping in (False, True):
+            with self.subTest(stopping=stopping):
+                job = monitor.monitor = await monitor.new_job('monitor', status)
+                body = json.dumps(dict(data=events[:1], success=True, fixture_stop=stopping)).encode()
+                transport.bodies.append(body)
+                if not stopping:
+                    with (patch('app.storage.sportsgameodds_reference.upsert_frames', side_effect=ValueError('fixture rollback')),
+                          self.assertRaisesRegex(RuntimeError, 'provider page admission interrupted')):
+                        await monitor.monitor_turn(status)
+                else:
+                    runtime = DataRuntime(service=self.service, connector=self.connect_with_runtime_limits)
+                    entered, release = asyncio.Event(), Event()
+                    loop = asyncio.get_running_loop()
+
+                    def hold_before_commit(*_):
+                        loop.call_soon_threadsafe(entered.set)
+                        if not release.wait(5):
+                            raise TimeoutError('fixture did not release paused admission')
+
+                    with patch.object(self.service.sink, 'stage_cohort', hold_before_commit):
+                        dispatch = asyncio.create_task(monitor.monitor_turn(status))
+                        try:
+                            await asyncio.wait_for(entered.wait(), 5)
+                            stop = asyncio.create_task(runtime.control('stop', {}))
+                            await asyncio.sleep(0)
+                            self.assertTrue(self.service.globally_stopped)
+                        finally:
+                            release.set()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await dispatch
+                        await stop
+                    self.assertEqual(self.state.retained_controls(), (set(), True))
+
+                trace = worker.metrics['recent_page_clocks'][-1]
+                self.assertEqual(trace['state'], 'interrupted')
+                self.assertNotIn('admission_state', trace)
+                self.assertFalse(job['seen'] or worker.events or job['traversal'].next_cursor)
+                self.assertEqual(self.monitor_facts(), before)
+                self.assertEqual(original_receipts.read_by_digest(trace['receipt_sha256'], root=worker.original_response_root), body)
+                self.assertEqual(len(transport.receipts), 2 if stopping else 1)
+                ledger = worker.ledger.status(worker.window_id)
+                self.assertEqual((ledger['charged'], ledger['held']), (len(transport.receipts), 0))
+                with self.connect() as db:
+                    self.assertEqual(db.execute('SELECT state FROM market_pull WHERE pull_id=%s',
+                                               (trace['pull_id'],)).fetchone()['state'], 'cancelled' if stopping else 'failed')
+                    self.assertIsNone(db.execute('SELECT 1 FROM market_pull_receipt WHERE attempt_id=%s',
+                                                 (trace['attempt_id'],)).fetchone())
 
     def seed_native(self, at):
         observations = {}
@@ -254,19 +466,7 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
             receipt_to_commit_seconds=elapsed(transport.receipts[-1]['received_at'], sample['sql_committed_at']))
 
     async def test_consecutive_ordinary_monitor_receipts(self):
-        transport = PageTransport()
-        reset_at = clock() + timedelta(days=1)
-
-        async def usage(_):
-            return dict(at=clock(), tier='fixture', limit=100_000, used=100 + 2*len(transport.receipts),
-                        requests_per_minute=60, reset_at=reset_at)
-
-        worker = SportsGameOddsWorker(self.service, key_loader=lambda:'monitor-fixture', usage_reader=usage,
-                    transport=transport, ledger_path=self.directory/'objects.sqlite3', study_path=self.directory/'study.sqlite3')
-        self.addAsyncCleanup(worker.close)
-        self.fill_archive(worker.original_response_root)
-        await worker.initialize()
-        monitor = ActivityCollector(worker, store=ModeStore(self.connect_with_runtime_limits))
+        worker, transport, monitor = await self.monitor_fixture(full_archive=True)
         at = clock()
         status = await monitor.status()
         job = await monitor.new_job('monitor', status)

@@ -1,0 +1,56 @@
+"""Shared ownership for focused Dashboard, Data and browser setup checks."""
+
+DASHBOARD_FOCUS_SQL = "tests/test_dashboard_focus_sql.py"
+DASHBOARD_PAIR_BROWSER = "browser_tests/test_dashboard_pair.py"
+DASHBOARD_WORKSPACE_BROWSER = "browser_tests/test_dashboard_workspace.py"
+DATA_BROWSER = {
+    "browser_tests/test_data_game_snapshot.py",
+    "browser_tests/test_personal_data_workspace.py",
+}
+SETTINGS_BROWSER = "browser_tests/test_activity_mode_ui.py"
+SGO_MONITOR_SQL = "tests/test_sgo_monitor_admission_sql.py"
+SGO_EXPERIMENT_SQL = "tests/test_experiment_acquisition_sql.py"
+SQL_BROWSER = {
+    DASHBOARD_WORKSPACE_BROWSER,
+    "browser_tests/test_data_game_snapshot.py",
+    "browser_tests/test_paper_campaign_integration.py",
+    "browser_tests/test_sgo_dashboard_delivery.py",
+}
+
+CURRENT = "app/dashboard/opportunity_static/current/"
+BROWSER_SETUP = {
+    "requirements-browser.in",
+    "requirements-browser.txt",
+    ".github/actions/setup/action.yml",
+    ".github/workflows/ci.yml",
+    ".github/workflows/full-validation.yml",
+    ".nvmrc",
+}
+
+
+def native_dashboard_path(path):
+    return path.startswith("app/storage/native_trading")
+
+
+def workspace_browser(path):
+    targets = set()
+    if path in BROWSER_SETUP:
+        # This journey launches Chromium through the installed Playwright lock.
+        targets.add(DASHBOARD_PAIR_BROWSER)
+    if path.startswith(CURRENT + "data-") or path in {
+        CURRENT + "data.html",
+        CURRENT + "data.js",
+        "app/dashboard/data_browser.py",
+        "app/dashboard/research_api.py",
+        "app/storage/market_board.py",
+        "app/storage/research_catalog.py",
+    }:
+        targets.update(DATA_BROWSER)
+    if path in {CURRENT + "settings.js", CURRENT + "settings.html"}:
+        targets.add(SETTINGS_BROWSER)
+    if path.startswith(CURRENT + "dashboard-") or path in {
+        CURRENT + "dashboard.js",
+        CURRENT + "research-tools.js",
+    }:
+        targets.add(DASHBOARD_WORKSPACE_BROWSER)
+    return targets

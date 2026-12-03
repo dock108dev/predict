@@ -16,7 +16,7 @@ from app.collection.native_trading_identity import native_event, record, expecte
 from app.comparison import fee_mode
 from app.dashboard.request_guard import dashboard_guard
 from app.dashboard.research_api import CatalogReads, mount
-from app.storage import native_trading
+from app.storage import native_trading, native_trading_dashboard
 from app.storage.store import stamp
 from tests.latest_board_fixture import SOCKET
 from tests.pregame_fixture import AT, PregameFixture, page
@@ -585,7 +585,7 @@ class NativeTradingSQL(PregameFixture):
                     dict(view="ranked", min_depth_usd="50", odds_max=200),
                 ):
                     full = projection(at, **selection)
-                    with patch.object(native_trading, "_retained_dashboard_depth",
+                    with patch.object(native_trading_dashboard, "_retained_dashboard_depth",
                                       side_effect=AssertionError("focused read cannot scan retained history")):
                         focus = projection(at, focused=True, **selection)
                     self.assertEqual(focus["filters"], full["filters"])
@@ -1038,7 +1038,11 @@ class NativeTradingSQL(PregameFixture):
             self.ingest(db, page())
             source, fresh = native_book(db, at)
             books = {"fresh": fresh}
-            for name, line in (("same-bet", "-1.5"), ("different-bet", "-2.5")):
+            for name, line, overtime in (
+                ("same-bet", "-1.5", None),
+                ("different-bet", "-2.5", None),
+                ("regulation-only", "-1.5", "excluded"),
+            ):
                 stale = deepcopy(fresh)
                 stale.update(
                     market_id=name,
@@ -1052,25 +1056,29 @@ class NativeTradingSQL(PregameFixture):
                 )
                 record["selection"]["signed_line"] = line
                 stale["contract"].update(expected(record))
+                if overtime:
+                    stale["contract"]["settlement"]["overtime"] = overtime
                 books[name] = stale
-            self.assertEqual(native_trading.publish(db, books, at=at)["published"], 3)
+            self.assertEqual(native_trading.publish(db, books, at=at)["published"], 4)
             scope = dict(at=at, until=at + native_trading.HORIZON, view="all", limit=1)
             first = native_trading.dashboard(db, **scope)
             second = native_trading.dashboard(db, **scope, offset=1)
-            self.assertEqual((first["total"], second["total"]), (2, 2))
+            third = native_trading.dashboard(db, **scope, offset=2)
+            self.assertEqual((first["total"], second["total"], third["total"]), (3, 3, 3))
             (row,) = first["rows"]
             (other,) = row["other_quotes"]
             self.assertEqual(row["book_status"], "fresh")
             self.assertEqual(other["book_status"], "fresh")
             self.assertEqual(other["native_source"]["native_market_id"], "same-bet")
             self.assertNotEqual(other["revision"], row["revision"])
-            (row,) = second["rows"]
-            self.assertEqual(row["native_source"]["native_market_id"], "different-bet")
-            self.assertEqual(row["other_quotes"], [])
+            separate = [row for packet in (second, third) for row in packet["rows"]]
+            self.assertEqual({row["native_source"]["native_market_id"] for row in separate},
+                             {"different-bet", "regulation-only"})
+            self.assertTrue(all(not row["other_quotes"] for row in separate))
 
             fresh_scope = dict(scope, view="fresh", search=source["title"])
             fresh_view = native_trading.dashboard(db, **fresh_scope)
-            self.assertEqual(fresh_view["total"], 2)
+            self.assertEqual(fresh_view["total"], 3)
             self.assertEqual(len(fresh_view["rows"][0]["other_quotes"]), 1)
             self.assertEqual(
                 native_trading.dashboard(
@@ -1080,9 +1088,8 @@ class NativeTradingSQL(PregameFixture):
             )
             oldest = native_trading.dashboard(db, **scope, sort="oldest")
             newest = native_trading.dashboard(db, **scope, sort="newest")
-            self.assertEqual(
-                oldest["rows"][0]["native_source"]["native_market_id"], "different-bet"
-            )
+            self.assertIn(oldest["rows"][0]["native_source"]["native_market_id"],
+                          {"different-bet", "regulation-only"})
             self.assertEqual(
                 newest["rows"][0]["native_source"]["native_market_id"],
                 "native-fixture-market",

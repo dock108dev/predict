@@ -124,6 +124,10 @@ function renderPull(value, query) {
   if (eventId) pullDetail.append(collectionLinks(null, query, true, eventId));
   if (query.get('receipt')) return;
   pullRows.append(node('h3', 'Records in this pull'));
+  if (value.snapshot_evidence) {
+    pullRows.append(node('p', 'Quote snapshot archive unavailable. Request scope and physical receipt evidence remain available above.'));
+    return;
+  }
   if (!value.rows.length) {
     pullRows.append(node('p', pull.sha256 ? 'No records match these filters.' : 'Open an original response above to inspect received records.'));
     return;

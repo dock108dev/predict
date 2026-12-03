@@ -33,8 +33,12 @@ The stream follows committed storage and incurs no provider calls from the page.
 - **Diagnostics** contains the PostgreSQL table browser and Men’s D1
   reconciliation, including recorded evidence decisions.
 
-These pages and their exports read stored evidence. When original bytes are
-missing, Data still shows any available normalized record.
+These pages and their exports read stored evidence. If the SQL quote archive
+fails verification, the exact market and odds pull still show the available
+scope, pull and receipt details with an archive-integrity status. Offers,
+calculations and exports that depend on that snapshot are unavailable. When
+original provider bytes fail verification, available normalized and Experiment
+records remain visible. An original download requires the verified exact bytes.
 
 ## Experiments
 
@@ -75,6 +79,8 @@ the displayed clocks for the two segments in **Games and coverage**. See
 Open the collection status in the top bar to see the last odds receipt, next
 scheduled pull, a current problem if one exists, and the link to controls.
 Stop, Resume and source Pause use committed authority and accounting guards.
+The Settings view keeps the acknowledged control state until a fresh operating
+status read replaces it. Schedule and storage readings can finish independently.
 Current collection problems, actionable credits and holds, and fee treatment
 are on the controls page. Diagnostics holds job history, storage, reference
 inventory and operating records. The collection schedule continues with the

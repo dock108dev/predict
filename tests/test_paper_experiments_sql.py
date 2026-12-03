@@ -90,7 +90,7 @@ class ResearchWorkspaceFixture(LatestBoardFixture):
                     title=f"Away at {key}", home="home", away="away",
                     starts_at=starts, status={"cancelled": cancelled})
 
-    def capture(self, db, label, game):
+    def capture(self, db, label, game, *, receipt_sha256=None):
         from app.research import experiment
 
         task = experiment.due(db, at=self.at)[0]
@@ -103,6 +103,8 @@ class ResearchWorkspaceFixture(LatestBoardFixture):
         event = dict(home="home", away="away", competition="NCAAB", scheduled_start=game["starts_at"])
         snapshot = dict(event=event, source_event=dict(event_id=game["source_event_id"]),
                         offers=offers, coverage=dict(incomplete=False))
+        if receipt_sha256 is not None:
+            snapshot["receipt_sha256"] = receipt_sha256
         capture = experiment.capture(db, task["game_id"], label, snapshot, token=task["token"],
             requested_at=self.at, received_at=self.at, known_at=self.at)
         self.assertEqual(capture["state"], "captured")
@@ -208,6 +210,65 @@ class CorrectedRecoverySQL(ResearchWorkspaceFixture):
             self.assertEqual(exclusion["teams"][0]["division"], "non_d1")
             self.assertEqual(original["report"]["portfolios"]["all_venues"]["count"], 4)
             self.assertEqual(workspace.run_detail(db, original["run"]["id"]), original)
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class FrozenOriginalWorkspaceSQL(ResearchWorkspaceFixture):
+    async def test_frozen_game_evidence_survives_damaged_original_receipt(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from app.collection import original_receipts
+        from app.collection.sportsgameodds_transport import PageResponse
+        from app.dashboard import research_workspace_api
+        from app.dashboard.request_guard import dashboard_guard
+        from app.research import experiment, paper, workspace
+
+        game = self.game("archive-damaged", "2026-11-23T18:00:00Z")
+        body = b'{"success":true,"data":[]}'
+        with TemporaryDirectory() as temporary, self.connect() as db, \
+                patch.object(paper.math, "calculate", side_effect=linear):
+            root = Path(temporary)
+            experiment.discover(db, [game], at=self.at)
+            self.capture(db, "early", game)
+            self.advance(db, stamp("2026-11-23T17:50:00Z"))
+            scope = dict(fixtures.SCOPE, eventIDs=game["source_event_id"], limit=1)
+            receipt = original_receipts.capture(scope,
+                PageResponse(200, body, self.at.isoformat(), None), root=root)
+            self.capture(db, "late", game, receipt_sha256=receipt["receipt_sha256"])
+            replay = workspace.replay(db, "2026-11-23", workspace.PILOT_VERSION, {})
+            game_id = replay["report"]["games"][0]["game_id"]
+            endpoint = f'{research_workspace_api.BASE}/runs/{replay["run"]["id"]}/evidence/{game_id}'
+            app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
+            research_workspace_api.mount(app, campaigns_only=True)
+            with patch.object(original_receipts, "directory", return_value=root), \
+                    patch.object(research_workspace_api, "connect", self.connect):
+                async with TestClient(TestServer(app)) as client:
+                    export = await client.get(endpoint + "?export=1")
+                    self.assertEqual(export.status, 200)
+                    healthy_bytes = await export.read()
+                    healthy_export = await export.json()
+                    self.assertEqual(healthy_export["original_response"]["state"], "retained")
+                    reopened = await client.get(endpoint + "?export=1")
+                    self.assertEqual(await reopened.read(), healthy_bytes)
+                    original = await client.get(endpoint + "?raw=1")
+                    self.assertEqual(original.status, 200)
+                    self.assertEqual(await original.read(), body)
+
+                    compressed = root / (receipt["receipt_sha256"] + ".json.gz")
+                    damaged = bytearray(compressed.read_bytes())
+                    damaged[10] |= 0x06
+                    compressed.write_bytes(damaged)
+                    response = await client.get(endpoint + "?export=1")
+                    self.assertEqual(response.status, 200, await response.text())
+                    degraded = await response.json()
+                    for field in ("game", "checkpoint", "receipt_sha256", "root_ids", "records"):
+                        self.assertEqual(degraded[field], healthy_export[field], field)
+                    self.assertEqual(degraded["original_response"]["state"], "unavailable")
+                    self.assertEqual(degraded["provider_requests"], 0)
+                    unavailable = await client.get(endpoint + "?raw=1")
+                    self.assertEqual(unavailable.status, 404)
+                    self.assertNotIn("Content-Disposition", unavailable.headers)
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")

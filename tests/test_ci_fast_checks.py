@@ -4,6 +4,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
+from xml.etree.ElementTree import Element, SubElement, tostring
 from zipfile import ZipFile
 
 import pytest
@@ -114,6 +115,7 @@ def test_dated_offer_export_changes_check_streaming_and_digest(path):
 @pytest.mark.parametrize(
     "path",
     (
+        "app/collection/activity_collector.py",
         "app/collection/current_database.py",
         "app/collection/sportsgameodds_worker.py",
         "app/storage/sportsgameodds_reference.py",
@@ -125,6 +127,13 @@ def test_sgo_admission_and_reference_changes_check_both_sql_contracts(path):
     sql = command(selected(path), "postgres")
     assert "tests/test_sportsgameodds_ingress_sql.py" in sql
     assert "tests/test_sportsgameodds_reference_sql.py" in sql
+    assert "tests/test_sgo_monitor_admission_sql.py" in sql
+
+
+def test_worker_changes_select_the_full_portable_worker_contract():
+    result = selected("app/collection/sportsgameodds_worker.py")
+    assert "tests/test_sportsgameodds_worker.py" in command(result, "portable")
+    assert "tests/test_pregame_cohorts_sql.py" in command(result, "postgres")
 
 
 def test_prose_filenames_do_not_select_runtime_sql():
@@ -494,6 +503,39 @@ def test_exact_audit_path_mappings_run_in_the_owning_lane():
     assert module.DASHBOARD_PAIR_SQL in command(dashboard, "postgres")
 
 
+def test_native_trading_selects_dashboard_focus_in_exact_and_broadened_plans():
+    module = load("fast_checks")
+    target = "tests/test_dashboard_focus_sql.py"
+    for plan in (
+        selected("app/storage/native_trading.py"),
+        selected(target),
+        module.plan(ROOT, [], broad=True),
+    ):
+        assert target in command(plan, "postgres")
+        assert target not in command(plan, "portable")
+
+
+def test_data_javascript_uses_both_exact_browser_journeys():
+    assert selected("app/dashboard/opportunity_static/current/data-market.js")[
+        "browser"
+    ] == [
+        "browser_tests/test_data_game_snapshot.py",
+        "browser_tests/test_personal_data_workspace.py",
+    ]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "requirements-browser.txt",
+        "requirements-browser.in",
+        ".github/actions/setup/action.yml",
+    ],
+)
+def test_browser_dependencies_and_setup_select_chromium_smoke(path):
+    assert selected(path)["browser"] == ["browser_tests/test_dashboard_pair.py"]
+
+
 def test_changed_test_files_use_correct_lanes():
     module = load("fast_checks")
     portable = "tests/test_catalog_admission.py"
@@ -787,9 +829,129 @@ def test_candidate_preflight_keeps_the_exact_portable_suite_without_browser_or_s
     ]
 
 
+@pytest.mark.parametrize(
+    "fault,message",
+    [
+        (None, None),
+        ("missing", "portable.xml"),
+        ("malformed", "JUnit"),
+        ("empty", "zero test cases"),
+        ("all-skipped", "no executed cases"),
+        ("required-skip", "Required case skipped"),
+        ("wrong-optional-reason", "Required case skipped"),
+        ("missing-target", "No executed required cases"),
+        ("missing-shard", "shard-2"),
+        ("subprocess", None),
+    ],
+)
+def test_candidate_preflight_requires_complete_executed_case_evidence(
+    monkeypatch, tmp_path, fault, message
+):
+    from types import SimpleNamespace
+
+    module = load("fast_checks")
+    selected = dict(
+        browser=["browser_tests/test_paper_results.py"],
+        commands=[
+            ("portable", ["python", "-m", "pytest", "tests/test_portable.py"]),
+            (
+                "postgres",
+                [
+                    "python",
+                    "scripts/ci/postgres.py",
+                    "--report-dir",
+                    "ignored",
+                    "--tests",
+                    *(f"tests/test_postgres_{index}.py" for index in range(8)),
+                ],
+            ),
+        ],
+    )
+
+    def run(args, *, cwd):
+        if "--junitxml" in args:
+            report = Path(args[-1])
+            if fault == "missing":
+                return SimpleNamespace(returncode=0)
+            if fault == "subprocess":
+                return SimpleNamespace(returncode=7)
+            targets = ["tests/test_portable.py"]
+        else:
+            directory = Path(args[args.index("--report-dir") + 1])
+            if fault == "missing-shard" and directory.name == "shard-2":
+                return SimpleNamespace(returncode=0)
+            directory.mkdir(parents=True)
+            targets = args[args.index("--tests") + 1 :]
+            (directory / "targets.json").write_text(json.dumps(targets))
+            report = directory / "junit.xml"
+        suite = Element("testsuite", errors="0", failures="0")
+        if fault == "malformed" and report.name == "portable.xml":
+            report.write_text("<invalid/>")
+            return SimpleNamespace(returncode=0)
+        if fault == "empty" and report.name == "portable.xml":
+            targets = []
+        if fault == "missing-target" and report.parent.name == "shard-2":
+            targets = targets[1:]
+        for target in targets:
+            classname = target.removesuffix(".py").replace("/", ".")
+            case = SubElement(suite, "testcase", classname=classname, name="test_ok")
+            if target == "tests/test_portable.py" and fault == "all-skipped":
+                SubElement(case, "skipped", message="socket missing")
+            if fault == "required-skip" and target == "tests/test_portable.py":
+                case = SubElement(
+                    suite, "testcase", classname=classname, name="test_required"
+                )
+                SubElement(case, "skipped", message="socket missing")
+            if target == "browser_tests/test_paper_results.py":
+                case = SubElement(
+                    suite,
+                    "testcase",
+                    classname=classname,
+                    name="test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence[webkit-iphone-15]",
+                )
+                SubElement(
+                    case,
+                    "skipped",
+                    message=(
+                        "Unexpected crash suppression"
+                        if fault == "wrong-optional-reason"
+                        else "Install the optional WebKit browser to exercise iPhone layouts locally"
+                    ),
+                )
+        suite.set("tests", str(len(suite)))
+        suite.set("skipped", str(len(suite.findall("testcase/skipped"))))
+        report.write_bytes(tostring(suite))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    code = module.preflight_checks(
+        selected, tmp_path, include_sql=True, include_portable=True
+    )
+    assert code == (0 if not fault else 7 if fault == "subprocess" else 1)
+    metrics = json.loads((tmp_path / "metrics.json").read_text())
+    assert metrics["overall"] == ("PASS" if not fault else "FAIL")
+    if message:
+        assert any(message in row.get("error", "") for row in metrics["evidence"])
+    if not fault:
+        assert {row["name"] for row in metrics["evidence"]} == {
+            "portable",
+            "browser",
+            "postgres-1",
+            "postgres-2",
+        }
+        assert metrics["evidence"][0]["tests"]["skipped"] == 1
+
+
+@pytest.mark.parametrize(
+    "missing_lane,variable",
+    [
+        ("Portable", "RELEASE_PORTABLE_VERIFIED_SHA"),
+        ("PostgreSQL", "RELEASE_POSTGRES_VERIFIED_SHA"),
+    ],
+)
 @pytest.mark.parametrize("proof", [None, "a" * 40, "b" * 40])
-def test_hosted_release_requires_its_exact_portable_preflight(
-    monkeypatch, tmp_path, proof
+def test_hosted_release_requires_its_exact_preflight(
+    monkeypatch, tmp_path, proof, missing_lane, variable
 ):
     module = load("fast_checks")
     sha = "b" * 40
@@ -813,10 +975,12 @@ def test_hosted_release_requires_its_exact_portable_preflight(
         ),
     )
     monkeypatch.setenv("RELEASE_POSTGRES_VERIFIED_SHA", sha)
+    monkeypatch.setenv("RELEASE_PORTABLE_VERIFIED_SHA", sha)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
-    monkeypatch.delenv("RELEASE_PORTABLE_VERIFIED_SHA", raising=False)
-    if proof is not None:
-        monkeypatch.setenv("RELEASE_PORTABLE_VERIFIED_SHA", proof)
+    if proof is None:
+        monkeypatch.delenv(variable)
+    else:
+        monkeypatch.setenv(variable, proof)
     observed = []
 
     def run(commands, *, root):
@@ -825,7 +989,7 @@ def test_hosted_release_requires_its_exact_portable_preflight(
 
     monkeypatch.setattr(module, "run_checks", run)
     if proof != sha:
-        with pytest.raises(ValueError, match="[Pp]ortable.*preflight"):
+        with pytest.raises(ValueError, match=f"(?i){missing_lane}.*preflight"):
             module.main([])
         assert not observed
     else:

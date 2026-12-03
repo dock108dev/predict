@@ -65,6 +65,11 @@ class FixtureService:
 
     async def start(self, store):self.starts += 1;self.store = store
     async def close(self):self.closed = True;self.dispatch = False
+
+    @property
+    def cleanup_complete(self):
+        return self.closed and not self.cleanup_errors
+
     def status(self, *, accounting=None):return dict(runtime_id=self.runtime_id,candidate_digest=self.digest,issues=[],exclusions=[])
     def status_accounting(self):return {}
 

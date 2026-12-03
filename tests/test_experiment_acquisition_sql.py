@@ -347,6 +347,45 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertLessEqual(datetime.fromisoformat(detail['dispatch_at']), datetime.fromisoformat(witness['received_at']))
         self.assertEqual(json.loads(raw), response)
 
+    async def test_paid_late_batch_with_damaged_original_settles_before_refusing_evidence(self):
+        from app.collection.original_receipts import capture, lookup
+
+        at, bodies = self.late_pair()
+        data = dict(success=True, data=[body['data'][0] for body in bodies.values()])
+        service, worker, requests = self.worker(data)
+        original_fetch = worker.transport.fetch
+
+        async def fetch(params, key):
+            page = await original_fetch(params, key)
+            capture(params, page, root=worker.original_response_root)
+            payload, = worker.original_response_root.glob('*.json.gz')
+            damaged = bytearray(payload.read_bytes())
+            damaged[10] |= 0b110
+            payload.write_bytes(damaged)
+            return page
+
+        worker.transport.fetch = fetch
+        scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect)
+        with patch.object(acquisition, 'connect', self.connect):
+            self.assertTrue(await scheduler.tick())
+            self.assertFalse(await scheduler.tick())
+        request, = requests
+        self.assertCountEqual(request['eventIDs'].split(','), bodies)
+        accounting = worker.ledger.status(worker.window_id)
+        self.assertEqual((accounting['charged'], accounting['held'], accounting['interrupted']), (2, 0, 0))
+        with self.connect() as db:
+            tasks = list(db.execute("SELECT state,attempts,last_reason FROM ev_experiment_task WHERE checkpoint='late'"))
+            pulls = list(db.execute("SELECT details FROM market_pull WHERE state='failed' AND requested_at>=%s", (at,)))
+            self.assertEqual(list(db.execute("SELECT kind FROM ev_experiment_record WHERE checkpoint='late'")),
+                             [dict(kind='attempt')] * 2)
+        self.assertEqual(tasks, [dict(state='missed', attempts=1, last_reason='experiment_original_receipt_unavailable')] * 2)
+        self.assertEqual(len(pulls), 2)
+        evidence, = {pull['details']['receipt_sha256'] for pull in pulls}
+        for pull in pulls:
+            self.assertEqual(pull['details']['original_response']['reason'], 'original_receipt_storage_error')
+            self.assertEqual(pull['details']['batch']['charged_objects'], 2)
+        self.assertEqual(lookup(evidence, root=worker.original_response_root)['state'], 'unavailable')
+
     async def test_rescheduled_member_cannot_publish_against_the_previous_deadline(self):
         _, bodies = self.late_pair()
         stable, revised = bodies
@@ -486,6 +525,8 @@ class ExperimentAcquisitionSQL(PregameFixture):
                                    request_scope=params, next_cursor='fixture-cursor')
                 snapshots.accept_ordinary_page(db, received, None)
                 self.assertEqual(records.retention_usage(db)['market_page_reserved_bytes'], 0)
+                with patch.object(snapshots, 'ORDINARY_INTAKE_RESERVE_BYTES', 0):
+                    snapshots.accept_ordinary_page(db, received, None)
                 self.assertEqual(snapshots.begin(db, dict(params, cursor='fixture-cursor'), at=now), pull_id)
                 allocated = records.retention_usage(db)
                 self.assertEqual(allocated['market_page_reserved_bytes'], snapshots.ORDINARY_PAGE_BYTES)

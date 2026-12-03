@@ -279,169 +279,6 @@ def dashboard_outcome_key(identity):
         for name in ('family', 'period', 'outcome', 'line', 'settlement'))])
 
 
-def _retained_outcome_keys(db, pull_id):
-    from app.research.ev_movement import exact_bet_identity
-    from .acquisition_snapshot import read_snapshot
-
-    try:
-        snapshot = read_snapshot(db, pull_id)
-    except ValueError:
-        # An unavailable witness cannot establish cross-venue equivalence.
-        return {}
-    keys = {}
-    for value in snapshot['offers']:
-        identity = exact_bet_identity(value['record'])
-        display = value.get('display_offer') or {}
-        exact_id = display.get('id', identity['id'])
-        revision = display.get('revision') or value.get('evidence_revision') or hashed([pull_id, value])
-        keys[exact_id, revision] = dashboard_outcome_key(identity)
-    return keys
-
-
-def _dashboard_groups(db, values):
-    grouped = {}
-    retained_keys = {}
-    for value in values:
-        details = value['quote']
-        pull_id = value['pull_id']
-        outcome_key = value['outcome_key']
-        if not outcome_key:
-            if pull_id not in retained_keys:
-                retained_keys[pull_id] = _retained_outcome_keys(db, pull_id)
-            outcome_key = retained_keys[pull_id].get((details['id'], details['revision']), details['id'])
-        key = (value['game_id'], value['start_at'], value['family'], value['period'], outcome_key)
-        group = grouped.setdefault(key, {})
-        # Keep the highest eligible observation for a venue, including when
-        # one occurrence has more than one authentic provider event link.
-        group.setdefault(details['venue'], value)
-    groups = [(key, list(venues.values())) for key, venues in grouped.items()]
-    return [(key, group) for key, group in groups if Fraction(group[0]['effective_ev']) > 0]
-
-
-def _dashboard_quote(value):
-    quote = value['quote']
-    # Exact evidence reads reopen the immutable pull and require its ID and revision.
-    return dict(id=quote['id'], revision=quote['revision'], pull_id=value['pull_id'],
-        market_id=value['game_id']+'|'+value['family']+'|'+value['period'], game=value['game'],
-        league=value['league'], eligible_until=value['eligible_until'], kickoff=value['start_at'],
-        family=value['family'], period=value['period'], venue=quote['venue'], selection_label=quote['outcome'],
-        line=quote['line'], times=quote['times'], display=value['display'] or {},
-        posted=dict(value=quote['price'], units=quote['price_units']), calculation=quote['calculation'],
-        liquidity=value['liquidity'], line_role=value['line_role'])
-
-
-def dashboard(db, *, at, until, freshness_seconds, offset=0, limit=30, sport=None, family=None, venue=None):
-    """Rank exact offers after applying the latest current native execution projection."""
-    from app.comparison.fee_mode import read as read_fee_mode
-    from .pregame_known_withdrawals import phase_closed, reference_known_unavailable
-
-    candidates, args = _offer_guards({'venue': venue, 'include_alternates': '1'})
-    filters = [(expression, value) for expression, value in ((SPORT, sport), ('s.family', family)) if value]
-    scope_conditions = ''.join(f' AND {expression}=%s' for expression, _ in filters)
-    # Mature compact projections retain the winning reference book and exact side
-    # and line even when the individual source IDs live in compressed evidence.
-    # Match that same pair when checking a later explicit withdrawal.
-    line = """(split_part(o.value#>>'{display_offer,line}','/',1)::numeric /
-        COALESCE(NULLIF(split_part(o.value#>>'{display_offer,line}','/',2),''),'1')::numeric)"""
-    sql = LATEST_SCOPES + """,
-        read_clock AS (SELECT %s::timestamptz AS at),
-        upcoming AS MATERIALIZED (
-          SELECT s.*, """ + KICKOFF + """ start_at, """ + SPORT + """ league,
-            known.scheduled_start::timestamptz confirmed_start,
-            COALESCE(""" + phase_closed('known') + """,false) phase_closed,
-            """ + _game_identity_sql('s','s.started_order','s.details') + """ game_id
-          FROM current_scope s
-          LEFT JOIN public.current_event known
-            ON known.provider='sportsgameodds' AND known.native_event_id=s.event_id
-          WHERE """ + KICKOFF + """ BETWEEN %s AND %s""" + scope_conditions + """
-        ), eligible AS MATERIALIZED (
-          SELECT s.event_id,s.family,s.period,s.pull_id,s.game_id,s.details,s.snapshot->'event' event,
-            s.start_at,s.state,s.league,
-            winner.best,winner.net_ev,winner.effective_ev,winner.liquidity,winner.eligible_until,
-            winner.depth_until,winner.current AND winner.eligible_until>(SELECT at FROM read_clock) current
-          FROM upcoming s LEFT JOIN LATERAL (
-            SELECT o.value best, """ + NET_EV + """ net_ev,
-              CASE WHEN o.projection->>'effective_ev' IS NOT NULL
-                  THEN (o.projection->>'effective_ev')::numeric
-                WHEN o.projection#>>'{result,size_status}' IN ('partial_size','confirmed_empty','above_limit') THEN 0
-                ELSE """ + NET_EV + """ END effective_ev,
-              CASE WHEN o.projection IS NOT NULL
-                  THEN o.projection->'result' || jsonb_build_object('valid_until',o.valid_until,
-                     'published_at',o.published_at,'book_known_at',o.known_at)
-                ELSE jsonb_build_object('status','unknown','size_status','unknown',
-                  'reason',CASE WHEN o.receipt_id IS NULL THEN 'book_unobserved'
-                    WHEN NOT o.book_current THEN 'stale_book' ELSE 'reference_revision_changed' END,
-                  'intended_stake_usd','100') END liquidity,
-              CASE WHEN o.projection IS NOT NULL AND o.projection->'result'->>'status'<>'unknown'
-                   THEN o.valid_until END depth_until,
-              LEAST(s.start_at,(o.value#>>'{calculation_payload,acquisition,received_from}')::timestamptz
-                + %s*interval '1 second') eligible_until,
-              (NOT s.phase_closed AND (s.confirmed_start IS NULL OR s.confirmed_start=s.start_at)
-                AND (o.value#>>'{calculation_payload,acquisition,received_until}')::timestamptz<=%s
-                AND COALESCE((o.value#>>'{calculation_payload,fee_mode,enabled}')::boolean,
-                  (s.snapshot#>>'{fee_mode,enabled}')::boolean,true)=%s
-                AND NOT EXISTS (SELECT 1 FROM public.current_contract_storage known
-                  WHERE known.id=o.value#>>'{calculation_payload,id}' AND known.active=false)
-                AND NOT EXISTS (SELECT 1 FROM public.current_offer_storage known
-                  LEFT JOIN public.sgo_line_presence lp ON lp.quote_id=known.sgo_quote_id
-                  WHERE known.contract_id=o.value#>>'{calculation_payload,id}'
-                    AND (known.facts->>'state'='unavailable' OR lp.expired))
-                AND NOT EXISTS (SELECT 1 FROM public.current_sgo_reference r
-                  WHERE r.event_id=s.event_id AND r.bookmaker_id=o.value#>>'{calculation_payload,reference,book}'
-                    AND r.facts->>'market'=s.family AND r.facts->>'period'=s.period
-                    AND (s.family='moneyline' OR (r.facts->>'line')::numeric=""" + line + """ * CASE
-                      WHEN s.family='spread' AND r.facts->>'side'<>o.value#>>'{display_offer,side}' THEN -1 ELSE 1 END)
-                    AND """ + reference_known_unavailable('r.id') + """)) current
-            FROM LATERAL (
-              SELECT v.value,d.receipt_id,d.valid_until,d.published_at,d.known_at,
-                     book.book_current,book.projection
-              FROM jsonb_array_elements(COALESCE(s.snapshot->'offers','[]'::jsonb)) v(value)
-              LEFT JOIN public.current_contract_storage identity ON identity.id=v.value#>>'{calculation_payload,id}' AND identity.active
-              LEFT JOIN public.current_pregame_depth d ON d.contract_id=identity.id AND d.contract_revision=identity.revision
-              LEFT JOIN LATERAL (SELECT d.valid_until>(SELECT at FROM read_clock)
-                        AND d.known_at<=(SELECT at FROM read_clock) AND d.published_at<=(SELECT at FROM read_clock) book_current,
-                        CASE WHEN d.valid_until>(SELECT at FROM read_clock) AND d.known_at<=(SELECT at FROM read_clock)
-                              AND d.published_at<=(SELECT at FROM read_clock)
-                          THEN d.valuations->('dashboard:'||s.pull_id||':'||(v.value#>>'{display_offer,revision}')) END projection
-              ) book ON true
-              WHERE v.value#>>'{main,status}'='main' OR (book.projection->>'effective_ev')::numeric>0
-              -- Keep the cheap line/book selection ahead of the per-offer
-              -- acquisition and sportsbook withdrawal evidence reads.
-              OFFSET 0
-            ) o
-            WHERE s.state='complete' AND o.value#>>'{record,market_identity,family}'=s.family
-              AND o.value#>>'{record,market_identity,period}'=s.period AND """ + candidates + """
-          ) winner ON true
-          WHERE s.start_at>%s AND (s.confirmed_start IS NULL OR s.confirmed_start>%s)
-        ), positive_scopes AS (
-          SELECT DISTINCT game_id,start_at,family,period FROM eligible WHERE current AND effective_ev>0
-        ), current_offers AS (
-          SELECT event_id,family,period,pull_id,game_id,COALESCE(event->>'title',details#>>'{event,title}',event_id) game,
-            start_at,league,LEAST(eligible_until,depth_until) eligible_until,best->'display_offer' quote,
-            effective_ev::text,liquidity,best#>>'{main,status}' line_role,
-            best->>'dashboard_outcome_key' outcome_key,best#>'{calculation_payload,display}' display
-          FROM eligible JOIN positive_scopes USING(game_id,start_at,family,period)
-          WHERE current
-        )
-        SELECT COALESCE(bool_or(best IS NOT NULL AND current),false) price_available,
-          COALESCE(bool_or(best IS NULL),false) inputs_unavailable,
-          COALESCE(bool_or(state<>'complete'),false) pull_incomplete,
-          COALESCE(bool_or(net_ev>0 AND NOT current),false) expired_positive,
-          (SELECT jsonb_agg(current_offers) FROM current_offers) entries
-        FROM eligible"""
-    data = db.execute(sql, (at, at, until, *(value for _, value in filters), freshness_seconds, at, read_fee_mode(db)['enabled'],
-        *args, at, at)).fetchone()
-    offers = sorted(data['entries'] or [], key=lambda value: (
-        -Fraction(value['effective_ev']), value['event_id'], value['family'],
-        value['quote']['venue'], value['quote']['id'], value['quote']['revision']))
-    groups = _dashboard_groups(db, offers)
-    rows = [dict(_dashboard_quote(quotes[0]), bet_id=hashed(key),
-                 other_quotes=[_dashboard_quote(value) for value in quotes[1:]])
-            for key, quotes in groups[offset:offset + limit]]
-    return dict(rows=rows, total=len(groups), offset=offset, availability={key:data[key]
-        for key in ('price_available','inputs_unavailable','pull_incomplete','expired_positive')})
-
-
 def dashboard_liquidity(db, detail, *, at, stake='100'):
     """Reprice the exact current Dashboard quote without changing saved evidence."""
     from app.collection.activity_mode import DEFAULT_SETTINGS
@@ -602,7 +439,7 @@ def _captured_comparison(item, scope, accepted):
     return dict(status='matched', key=dashboard_outcome_key(identity))
 
 
-def row(db, value):
+def row(db, value, *, unavailable_reason=None):
     snapshot = value.get('snapshot') or {}
     headline = offer(snapshot, value['best'], value['pull_id']) if value.get('best') else None
     previous = db.execute('''SELECT s.pull_id,s.state,s.coverage,
@@ -628,7 +465,7 @@ def row(db, value):
         state=value['state'], received_at=(snapshot.get('times') or {}).get('received_at'),
         requested_at=value['requested_at'].isoformat(), headline=headline,
         fee_mode=snapshot.get('fee_mode'),
-        reason=None if headline else (
+        reason=None if headline else unavailable_reason or (
             'Capture in progress' if value['state']=='in_progress' else
             missing if value['state']=='complete' else
             (value.get('details') or {}).get('reason') or value['state'].replace('_',' ').title()),
@@ -664,9 +501,16 @@ def detail(db, *, market_id, pull_id, offer_id=None, revision=None):
             break
     if selected is None:
         raise PublicRequestError('Unknown market in the selected acquisition; selection was not substituted.')
-    from .acquisition_snapshot import read_snapshot
+    from .acquisition_snapshot import SnapshotEvidenceUnavailable, read_snapshot
 
-    snapshot = read_snapshot(db,pull_id,selected['family']) if selected.get('snapshot') else {}
+    snapshot_evidence = None
+    try:
+        snapshot = read_snapshot(db,pull_id,selected['family']) if selected.get('snapshot') else {}
+    except SnapshotEvidenceUnavailable as error:
+        snapshot = {}
+        snapshot_evidence = dict(state='unavailable', reason=str(error))
+        # These clocks and the identity come from the independent SQL scope.
+        selected['snapshot'] = dict(times=selected['snapshot'].get('times'))
     offers = [offer(snapshot,item,pull_id) for item in snapshot.get('offers',[])
               if item['record']['market_identity']['family']==selected['family']
               and item['record']['market_identity']['period']==selected['period']]
@@ -691,7 +535,7 @@ def detail(db, *, market_id, pull_id, offer_id=None, revision=None):
             item['calculation'] = dict(status='unavailable',net_ev_ratio=None,net_ev_percent=None,
                 reason='Acquisition '+selected['state'].replace('_',' ')+'; no current numeric comparison')
     exact = next((item for item in offers if item['id']==offer_id),None) if offer_id else None
-    if offer_id and (exact is None or not revision or exact['revision']!=revision):
+    if snapshot_evidence is None and offer_id and (exact is None or not revision or exact['revision']!=revision):
         raise PublicRequestError('Exact captured offer or revision differs; selection was not substituted.')
     eligible = [(index,item) for index,item in enumerate(offers)
         if item['main_role']=='main' and item['calculation']['net_ev_ratio'] is not None]
@@ -707,10 +551,11 @@ def detail(db, *, market_id, pull_id, offer_id=None, revision=None):
         WHERE s.event_id=%s AND s.family=%s AND s.period=%s
         ORDER BY p.started_order DESC LIMIT 100''',
         (selected['event_id'],selected['family'],selected['period'])).fetchall()
-    selected_row = row(db,selected)
+    selected_row = row(db,selected,
+        unavailable_reason='Quote snapshot archive unavailable' if snapshot_evidence else None)
     if selected_row.get('headline'):
         selected_row['headline'] = offer_summary(selected_row['headline'])
-    return dict(schema='predict-market-evidence-1', row=selected_row, offers=[offer_summary(item) for item in offers],
+    value = dict(schema='predict-market-evidence-1', row=selected_row, offers=[offer_summary(item) for item in offers],
         selected_offer=exact, reference_inputs=[item for item in snapshot.get('references',[])
             if (item.get('facts') or item).get('market')==selected['family']
             and (item.get('facts') or item).get('venue') in SPORTSBOOKS],
@@ -719,3 +564,7 @@ def detail(db, *, market_id, pull_id, offer_id=None, revision=None):
         acquisition=dict(pull_id=pull_id,request_scope=selected['request_scope'],details=selected['details'],
             coverage=selected['coverage'],state=selected['state']),
         provider_requests=0, scheduled_calculations=0)
+    if snapshot_evidence is not None:
+        value.update(snapshot_evidence=snapshot_evidence, snapshot=None,
+            requested_offer=dict(id=offer_id, revision=revision) if offer_id else None)
+    return value
