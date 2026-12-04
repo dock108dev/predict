@@ -28,6 +28,10 @@ DASHBOARD_RETRY_SECONDS = 5
 # Allows a common kickoff cluster across leagues while network clients
 # independently bound concurrent requests and snapshots per venue.
 MAX_GAMES_IN_FLIGHT = 16
+SHADOW_CAPACITY_REASONS = frozenset((
+    'experiment_depth_shadow_capacity', 'research_retention_capacity',
+    'research_sql_runway', 'current_observation_disk_free_floor',
+))
 
 
 def targets(db, at, *, exclude=()):
@@ -221,6 +225,7 @@ class ExperimentDepth:
         self.shadow_stage = DepthStage(self.stage.path.with_name(self.stage.path.stem + '-shadow.sqlite3'))
         self.shadow_jobs = set()
         self.shadow_publisher = None
+        self.prepared_shadows = {}
         self.stage_ready = False
         self.kalshi_catalog = Catalog()
         self.dashboard = None
@@ -697,16 +702,17 @@ class ExperimentDepth:
 
     def _stage_shadow(self, task, origin, known, evidence, reason):
         self.shadow_stage.initialize()
+        packed = task.get('native_capture', False)
         try:
             payload = storage.normalize_shadow(task, origin_id=origin, known_at=known, evidence=evidence,
-                                               reason=reason, packed=not reason and task.get('native_capture', False))
+                                               reason=reason, packed=packed)
             if len(encoded(payload)) > storage.MAX_BYTES:
                 reason = 'experiment_depth_shadow_capacity'
         except (ArithmeticError, KeyError, RecursionError, TypeError, ValueError) as exc:
             failure(__name__, 'experiment_official_shadow_stage', exc)
             reason = 'experiment_depth_shadow_evidence_invalid'
         if reason:
-            payload = storage.normalize_shadow(task, origin_id=origin, known_at=known, reason=reason)
+            payload = storage.normalize_shadow(task, origin_id=origin, known_at=known, reason=reason, packed=packed)
         return self.shadow_stage.put(payload, task['deadline_at'], self.now())
 
     def _persist(self, payload):
@@ -733,24 +739,23 @@ class ExperimentDepth:
         self.stage.finish(entry, reason, saved_id)
         return reason, saved_id
 
-    def _publish_shadow_staged(self, entry):
+    def _publish_shadow_staged(self, entry, prepared=None):
         saved = None
         try:
-            payload = self.shadow_stage.load(entry)
+            if prepared is None:
+                prepared = self._prepare_shadow_staged(entry)
         except InvalidStagedReceipt as exc:
             reason = str(exc)
         else:
             with self.connector() as db:
                 try:
-                    saved = storage.publish_shadow(db, payload, protect_checkpoint=True)
+                    saved = storage.publish_prepared_shadow(db, prepared, protect_checkpoint=True)
                 except (ValueError, BudgetStop) as exc:
                     reason = str(exc)
-                    if reason not in ('experiment_depth_shadow_capacity', 'research_retention_capacity',
-                                      'research_sql_runway', 'current_observation_disk_free_floor'):
+                    if reason not in SHADOW_CAPACITY_REASONS:
                         raise
-                    disposition = storage.normalize_shadow(payload, origin_id=payload['origin_id'],
-                                                           known_at=self.now(), reason=reason)
-                    saved = storage.publish_shadow(db, disposition, protect_checkpoint=True)
+                    disposition = self._shadow_disposition(prepared.payload, reason)
+                    saved = storage.publish_prepared_shadow(db, disposition, protect_checkpoint=True)
             if saved is None:
                 reason = 'experiment_depth_shadow_original_unavailable'
             else:
@@ -760,34 +765,127 @@ class ExperimentDepth:
         self.shadow_stage.finish(entry, reason, saved_id)
         return reason, saved_id
 
-    async def _drain_shadow(self, at):
-        if not self.shadow_stage.path.exists() or not self.enabled() or self._near_checkpoint():
-            return
-        await owned_thread(self.shadow_stage.initialize)
-        entries = await asyncio.to_thread(self.shadow_stage.entries)
+    def _prepare_shadow_staged(self, entry):
+        payload = self.shadow_stage.load(entry)
+        try:
+            return storage.prepare_shadow(payload)
+        except ValueError as exc:
+            if str(exc) != 'experiment_depth_shadow_capacity':
+                raise
+            return self._shadow_disposition(payload, str(exc))
+
+    def _shadow_disposition(self, payload, reason):
+        disposition = storage.normalize_shadow(payload, origin_id=payload['origin_id'], known_at=self.now(),
+            reason=reason, packed=payload.get('storage_policy') == storage.NATIVE_CAMPAIGN_POLICY)
+        return storage.prepare_shadow(disposition)
+
+    def _publish_first_staged(self, entry, original_entry, prepared, deadline):
+        original = self.stage.load(original_entry) if original_entry is not None else None
+        with self.connector() as db:
+            try:
+                saved = storage.publish_first(db, original, prepared, deadline)
+            except (ValueError, BudgetStop) as exc:
+                if str(exc) not in SHADOW_CAPACITY_REASONS:
+                    raise
+                disposition = self._shadow_disposition(prepared.payload, str(exc))
+                saved = storage.publish_first(db, original, disposition, deadline)
+        origin = prepared.payload['origin_id']
+        if original_entry is not None:
+            self.stage.finish(original_entry, 'published', origin)
+        reason = saved['reason'] or ('published' if saved['id'] == prepared.identity else 'existing_receipt')
+        self.shadow_stage.finish(entry, reason, saved['id'])
+        return reason, saved['id']
+
+    async def _publish_official_staged(self, entry, original, prepared, deadline):
+        if prepared.payload.get('storage_policy') == storage.NATIVE_CAMPAIGN_POLICY:
+            try:
+                return await owned_thread(self._publish_first_staged, entry, original, prepared, deadline)
+            except BlockingIOError as exc:
+                if str(exc) not in ('experiment_depth_shadow_checkpoint_unverified',
+                                    'experiment_depth_shadow_original_pending'):
+                    raise
+            except ValueError as exc:
+                if str(exc) != 'experiment_depth_shadow_origin_mismatch':
+                    raise
+        # Keep replay evidence even when migration-era staging or an invalid
+        # source witness cannot support a live decision for this game.
+        if self.now() < deadline or self._near_checkpoint():
+            return None
+        if original is not None:
+            reason, identity = await owned_thread(self._publish_staged, original)
+            if identity is None:
+                await owned_thread(self.shadow_stage.finish, entry, reason)
+                return reason, None
+        return await owned_thread(self._publish_shadow_staged, entry, prepared)
+
+    async def _drain_shadow(self, entries, originals, at):
+        async def prepare(entry, deadline):
+            identity = entry['receipt_id']
+            try:
+                prepared = self.prepared_shadows.get(identity)
+                if prepared is None:
+                    prepared = await owned_thread(self._prepare_shadow_staged, entry)
+                    self.prepared_shadows[identity] = prepared
+                    if len(self.prepared_shadows) > MAX_GAMES_IN_FLIGHT:
+                        del self.prepared_shadows[next(iter(self.prepared_shadows))]
+            except InvalidStagedReceipt as exc:
+                await owned_thread(self.shadow_stage.finish, entry, str(exc))
+                return None
+            except Exception as exc:
+                failure(__name__, 'experiment_shadow_prepare', exc)
+                self.progress['shadow_reason'] = type(exc).__name__
+                return None
+            return entry, deadline, prepared
+
+        current_ids = {entry['receipt_id'] for entry in entries}
+        self.prepared_shadows = {key: prepared for key, prepared in self.prepared_shadows.items() if key in current_ids}
+        jobs = []
         for entry in entries:
             deadline = _stage_deadline(entry)
             if deadline is None:
                 await owned_thread(self.shadow_stage.finish, entry, 'experiment_depth_stage_deadline')
-                return
-            if deadline <= at:
+            elif stamp(entry['target_at']) <= at:
+                jobs.append(asyncio.create_task(prepare(entry, deadline)))
+        try:
+            for job in asyncio.as_completed(jobs):
+                work = await job
+                if not self.enabled():
+                    return
+                if work is None:
+                    continue
+                entry, deadline, prepared = work
+                original = originals.get(tuple(entry[key] for key in KEY[:3]))
                 try:
-                    reason, saved_id = await owned_thread(self._publish_shadow_staged, entry)
+                    if original is not None and _stage_deadline(original) != deadline:
+                        raise InvalidStagedReceipt('experiment_depth_stage_deadline')
+                    saved = await self._publish_official_staged(entry, original, prepared, deadline)
                 except BlockingIOError as exc:
                     self.progress['shadow_reason'] = str(exc)
+                except InvalidStagedReceipt as exc:
+                    await owned_thread(self.stage.finish, original, str(exc))
+                    await owned_thread(self.shadow_stage.finish, entry, str(exc))
+                    self.prepared_shadows.pop(entry['receipt_id'], None)
                 except Exception as exc:
                     failure(__name__, 'experiment_shadow_persist', exc)
-                    self.progress['shadow_reason'] = str(exc)
+                    self.progress['shadow_reason'] = type(exc).__name__
                 else:
-                    self.progress.update(shadow_disposition=reason, shadow_saved_id=saved_id, shadow_reason=None)
-                return
+                    if saved is not None:
+                        reason, saved_id = saved
+                        self.prepared_shadows.pop(entry['receipt_id'], None)
+                        self.progress.update(shadow_disposition=reason, shadow_saved_id=saved_id, shadow_reason=None)
+        finally:
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
 
-    async def _drain_staged(self, staged, at):
+    async def _drain_staged(self, staged, at, paired=()):
         from app.research.records import _retention_failure
 
         decisions = {tuple(entry[key] for key in KEY[:3]) for entry in staged if entry['kind'] == 'decision'}
         ready = []
         for entry in staged:
+            if tuple(entry[key] for key in KEY[:3]) in paired:
+                continue
             if entry['kind'] == 'followup' and tuple(entry[key] for key in KEY[:3]) in decisions:
                 continue
             deadline = _stage_deadline(entry)
@@ -848,7 +946,19 @@ class ExperimentDepth:
                 job.cancel()
             self.progress = dict(self.progress, state='paused', active=len(self.running), pending=len(staged))
             return
-        await self._drain_staged(staged, at)
+        shadow_entries = []
+        if self.shadow_stage.path.exists():
+            await owned_thread(self.shadow_stage.initialize)
+            shadow_entries = await asyncio.to_thread(self.shadow_stage.entries)
+        paired = {tuple(entry[key] for key in KEY[:3]) for entry in shadow_entries}
+        if shadow_entries and (self.shadow_publisher is None or self.shadow_publisher.done()):
+            originals = {tuple(entry[key] for key in KEY[:3]): entry for entry in staged if entry['kind'] == 'decision'}
+            self.shadow_publisher = asyncio.create_task(self._drain_shadow(shadow_entries, originals, at),
+                                                       name='predict-experiment-shadow-publish')
+            self.shadow_publisher.add_done_callback(self._shadow_finished)
+        elif not shadow_entries and (self.shadow_publisher is None or self.shadow_publisher.done()):
+            self.prepared_shadows.clear()
+        await self._drain_staged(staged, at, paired)
         # Every in-flight game can stage one decision and one separate follow-up.
         capacity = min(MAX_GAMES_IN_FLIGHT, (MAX_PENDING_BUNDLES - len(staged)) // 2) - len(self.running)
         if capacity > 0:
@@ -857,10 +967,6 @@ class ExperimentDepth:
             for task in upcoming[:capacity]:
                 key = (task['game_id'], task['schedule_id'])
                 self.running[key] = asyncio.create_task(self._capture(client, task))
-        original_due = any((deadline := _stage_deadline(row)) is None or deadline <= at for row in staged)
-        if not original_due and (self.shadow_publisher is None or self.shadow_publisher.done()):
-            self.shadow_publisher = asyncio.create_task(self._drain_shadow(at), name='predict-experiment-shadow-publish')
-            self.shadow_publisher.add_done_callback(self._shadow_finished)
         self.progress = dict(self.progress, active=len(self.running), pending=len(staged))
 
     async def run(self):

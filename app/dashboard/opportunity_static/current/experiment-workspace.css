@@ -181,6 +181,10 @@
 .experiment-capture-health .experiment-capture-status { margin-block:.25rem; font-weight:650; }
 .experiment-capture-health > a { display:inline-block; margin-block-start:.2rem; }
 .experiment-capture-health summary { cursor:pointer; }
+.experiment-first-decision-rows { display:grid; gap:.4rem; list-style:none; margin:.4rem 0; padding:0; }
+.experiment-first-decision-rows > li { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.2rem 1rem; }
+.experiment-first-decision-rows > li + li { border-block-start:1px solid var(--line); padding-block-start:.4rem; }
+.experiment-first-decision-rows details { font-size:.875rem; }
 .experiment-capture-groups,.experiment-capture-games { margin:.25rem 0; padding-inline-start:1rem; }
 .experiment-capture-groups > li + li,.experiment-capture-games > li + li { margin-block-start:.4rem; }
 .experiment-venue-coverage { min-width:0; margin-block:.7rem; }

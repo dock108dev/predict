@@ -10,7 +10,7 @@ from app.storage.store import hashed
 
 from .ev_movement import exact_bet_identity
 
-RETENTION_POLICY = 'official-native-win25-retention-1'
+RETENTION_POLICY = 'official-native-win25-retention-2'
 
 
 def _within_odds_band(price):
@@ -18,7 +18,7 @@ def _within_odds_band(price):
 
 
 def retained_candidates(evidence, target_at):
-    """Keep every selection with full-size EV plus one explanatory control per otherwise empty venue."""
+    """Keep each qualifier and one reviewed below-EV or complete shortage control per empty venue."""
     original = evidence['candidates']
     venues, kept, controls, failures = {}, {}, {}, {}
     for contract_id, candidate in sorted(original.items()):
@@ -51,12 +51,14 @@ def retained_candidates(evidence, target_at):
             continue
         reason = result.get('reason') or result['status']
         failures[contract_id] = venue, reason
-        if result['status'] == 'below_ev_floor':
-            rank = book.get('complete') is not True, -F(result['modeled_net_ev']), contract_id
+        below_ev = result['status'] == 'below_ev_floor'
+        if below_ev or (result['status'] == 'partial_size' and book.get('complete') is True):
+            rank = (not below_ev, book.get('complete') is not True,
+                    -F(result.get('modeled_net_ev') or 0), contract_id)
             if venue not in controls or rank < controls[venue]:
                 controls[venue] = rank
 
-    for venue, (_, _, contract_id) in sorted(controls.items()):
+    for venue, (_, _, _, contract_id) in sorted(controls.items()):
         stats = venues[venue]
         if stats['qualifying_candidates']:
             continue
@@ -146,7 +148,7 @@ def _admit(candidate, contract_id, checkpoint, shadow, known_at):
     return _line_role(record, reference, family, saved_line)
 
 
-def candidates(shadow, entry, checkpoint, policy):
+def candidates(shadow, entry, checkpoint, policy, *, excluded_contracts=None):
     """Price exact official candidates and report reasons a candidate could not qualify."""
     from . import paper
 
@@ -198,5 +200,8 @@ def candidates(shadow, entry, checkpoint, policy):
                 portfolio_selection=dict(line_role=role, tier=role, line_role_basis=role_basis),
                 witness=dict(original_offer=offer, sized_calculation=sized, native_contract_id=contract_id)))
         except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
-            exclusions[str(exc) if isinstance(exc, ValueError) else 'native_evidence_incomplete'] += 1
+            reason = str(exc) if isinstance(exc, ValueError) else 'native_evidence_incomplete'
+            exclusions[reason] += 1
+            if excluded_contracts is not None:
+                excluded_contracts[contract_id] = reason
     return tickets, dict(exclusions)

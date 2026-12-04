@@ -156,6 +156,99 @@ const captureReasons={
 const cutTime=value=>validCutoff(value) ? decisionCutoff(value) : 'Not recorded';
 export const captureReason=code=>code.split('; ').map(part=>captureReasons[part] || coverageReason(part)).join(' · ');
 
+const firstStates={trade:'Paper trade',pass:'Pass',source_failure:'Source failure',
+  evidence_failure:'Evidence failure',deadline_miss:'Decision deadline missed'};
+const firstReasons={ev_below_floor:'Below the EV floor',qualified_paper_trade:'Qualified at the live decision',
+  insufficient_displayed_size:'Insufficient displayed size',quote_expired:'Quote expired before the decision',
+  no_usable_official_offer:'No verified official offer',
+  official_evidence_not_available_by_deadline:'Official evidence missed the decision deadline',
+  first_decision_not_committed_by_deadline:'The decision missed its processing deadline'};
+const firstClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',
+  hour:'numeric',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
+const exactClock=value=>value ? firstClock.format(new Date(value)) : 'Unrecorded';
+
+function firstDecisionRows(rows) {
+  const list=node('ul',undefined,'experiment-first-decision-rows');
+  for (const row of rows) {
+    const item=node('li');
+    item.dataset.firstDecisionGame=row.game_id;
+    item.dataset.firstDecisionState=row.state;
+    item.dataset.firstDecisionTarget=row.target_at;
+    item.dataset.firstDecisionAt=row.decided_at;
+    const detail=node('div');
+    const reason=firstReasons[row.reason] || captureReason(row.reason);
+    detail.append(node('strong',row.title),node('p',`${firstStates[row.state]} · ${reason}`));
+    for (const ticket of row.payload?.tickets || []) {
+      if (!ticket.venue) continue;
+      const selection=[ticket.label,ticket.line,ticket.posted_odds].filter(value=>value!=null).join(' ');
+      detail.append(node('p',`${coverageVenue(ticket.venue)} · ${selection} · ${pct(ticket.ev)} EV · ${money(ticket.stake_usd)} paper stake`));
+    }
+    const audit=node('details');
+    audit.append(node('summary',`Decided ${exactClock(row.decided_at)}`),pairs({
+      'T−10 checkpoint':exactClock(row.target_at),'Source deadline':exactClock(row.deadline_at),
+      'Source commit':exactClock(row.source_commit_at),'Official evidence recorded':exactClock(row.official_recorded_at),
+      ...(row.quote_expires_at ? {'Quote expiry':exactClock(row.quote_expires_at)} : {}),
+    }));
+    item.append(detail,audit);
+    list.append(item);
+  }
+  return list;
+}
+
+export function firstDecisions(endpoint,campaign) {
+  const section=node('section',undefined,'experiment-capture-health experiment-first-decisions');
+  const title=node('h3','First paper decisions');
+  title.id='experiment-first-decision-title';
+  section.setAttribute('aria-labelledby',title.id);
+  const status=node('p','Reading first paper decisions…','workspace-caption');
+  status.setAttribute('role','status');
+  const outcomes=node('div');
+  const earlier=node('details'), earlierTitle=node('summary','Earlier games');
+  earlier.append(earlierTitle);
+  earlier.hidden=true;
+  const evidence=link('Open first-decision audit JSON',endpoint);
+  evidence.hidden=true;
+  section.append(title,status,outcomes,earlier,evidence);
+  let request, closed=false, rendered=null;
+  async function refresh() {
+    if (closed || request || document.hidden || !section.isConnected) return;
+    const active=new AbortController();
+    request=active;
+    try {
+      const value=await readJSON(endpoint,{signal:AbortSignal.any([active.signal,AbortSignal.timeout(5000)])});
+      if (closed || request!==active) return;
+      if (value.campaign_id!==campaign || !Array.isArray(value.decisions)) throw Error();
+      const rows=value.decisions;
+      const message=rows.length ? `${count(rows.length)} recorded${value.truncated ? ' · Choose a date for more' : ''}` : 'No first paper decisions recorded in this window.';
+      if (status.textContent!==message) status.textContent=message;
+      evidence.hidden=false;
+      const revision=JSON.stringify(rows.map(({game_id,schedule_id,target_at,decided_at})=>[game_id,schedule_id,target_at,decided_at]));
+      if (rendered===revision) return;
+      rendered=revision;
+      const latest=rows[0]?.target_at;
+      const current=rows.filter(row=>row.target_at===latest), previous=rows.filter(row=>row.target_at!==latest);
+      outcomes.replaceChildren(...(latest ? [node('p','T−10 '+exactClock(latest),'workspace-caption'),firstDecisionRows(current)] : []));
+      earlier.hidden=!previous.length;
+      earlier.replaceChildren(earlierTitle,...(previous.length ? [firstDecisionRows(previous)] : []));
+    } catch {
+      if (closed || request!==active) return;
+      const message=rendered===null ? 'First paper decisions are temporarily unavailable.' : 'Showing the last first paper decisions. Refresh is temporarily unavailable.';
+      if (status.textContent!==message) status.textContent=message;
+    } finally {
+      if (request===active) request=null;
+    }
+  }
+  const interval=window.setInterval(refresh,2000);
+  document.addEventListener('visibilitychange',refresh);
+  return {section,refresh,close:()=>{
+    closed=true;
+    request?.abort();
+    window.clearInterval(interval);
+    document.removeEventListener('visibilitychange',refresh);
+    section.remove();
+  }};
+}
+
 function captureCount(value,singular,plural=singular+'s') {
   return `${count(value)} ${value===1 ? singular : plural}`;
 }

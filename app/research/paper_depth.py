@@ -140,6 +140,43 @@ def native_inputs(db, game, bundle, ref, *, retained_original=None):
     return shadow, None
 
 
+LIVE_PASS_REASONS = (
+    ('net_ev_below_minimum', 'ev_below_floor'),
+    ('partial_size', 'insufficient_displayed_size'),
+    ('insufficient_displayed_size', 'insufficient_displayed_size'),
+    ('positive_net_win_unavailable', 'insufficient_displayed_size'),
+    ('depth_below_minimum_order', 'insufficient_displayed_size'),
+)
+
+
+def live_candidates(shadow, entry, checkpoint, policy):
+    """Price cutoff inputs and retain the expiry of a qualifier or pass control."""
+    from . import paper_native
+
+    excluded_contracts = {}
+    tickets, excluded = paper_native.candidates(shadow, entry, checkpoint, policy,
+                                               excluded_contracts=excluded_contracts)
+    records = shadow['official_shadow']['candidates']
+
+    def expiry(contract_id):
+        candidate = records[contract_id]
+        return min(map(stamp, (candidate['book']['valid_until'], candidate['reference_valid_until'],
+                               entry['starts_at'])))
+
+    for ticket in tickets:
+        ticket['quote_expires_at'] = expiry(ticket['witness']['native_contract_id'])
+    retained_counts = (shadow.get('retention_audit') or {}).get('exclusions') or {}
+    counts = Counter(excluded)
+    counts.update(retained_counts)
+    # The audit describes the whole pre-filtered native inventory. Only an
+    # exact retained candidate can certify a completed live evaluation.
+    control = next((dict(contract_id=identity, exclusion=code, reason=reason,
+                         quote_expires_at=expiry(identity).isoformat())
+                    for code, reason in LIVE_PASS_REASONS
+                    for identity, exclusion in excluded_contracts.items() if exclusion == code), None)
+    return tickets, dict(counts), control
+
+
 def official_shadow(db, game, bundle, ref):
     from app.comparison.experiment_depth_execution import evaluate_official
     from app.storage import experiment_depth

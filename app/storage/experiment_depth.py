@@ -1,4 +1,5 @@
 """Append-only public depth, linked to the paper decision's exact schedule."""
+from dataclasses import dataclass
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from fractions import Fraction
@@ -268,7 +269,7 @@ def normalize_shadow(task, *, origin_id, known_at, evidence=None, reason=None, p
         raise ValueError('experiment_depth_shadow_evidence_missing')
     payload = normalize(task, known_at=known_at, observations={}, kind=SHADOW_KIND, origin_id=origin_id,
                         reason=reason, official_shadow=evidence)
-    if packed and not reason:
+    if packed:
         payload['storage_policy'] = NATIVE_CAMPAIGN_POLICY
     return payload
 
@@ -323,10 +324,16 @@ def publish(db, payload, *, protect_checkpoint=False):
     return dict(payload, id=identity)
 
 
-def publish_shadow(db, payload, *, protect_checkpoint=False):
-    """Admit the optional envelope only after its exact original commits."""
-    from app.research import experiment, records
+@dataclass(frozen=True)
+class PreparedShadow:
+    payload: dict
+    identity: str
+    body: bytes
+    packed: bool
 
+
+def prepare_shadow(payload):
+    """Validate and pack the staged body without holding a database writer."""
     if payload['kind'] != SHADOW_KIND:
         raise ValueError('experiment_depth_shadow_policy')
     validate(payload)
@@ -354,12 +361,73 @@ def publish_shadow(db, payload, *, protect_checkpoint=False):
         stored_body = compressed if len(compressed) < len(body) else body
     else:
         stored_body = body
+    return PreparedShadow(payload, sha256(body).hexdigest(), stored_body, packed)
+
+
+def _shadow_by_origin(db, origin):
+    return db.execute('''SELECT id,payload,payload_bytes,checkpoint_id,recorded_at
+        FROM public.ev_experiment_depth_shadow WHERE original_id=%s''', (origin,)).fetchone()
+
+
+def _late_task(db, game, schedule, target):
+    return db.execute('''SELECT t.result_id,t.state FROM public.ev_experiment_task t
+        JOIN public.ev_experiment_game g ON (g.id,g.schedule_id)=(t.game_id,t.schedule_id)
+        WHERE (t.game_id,t.schedule_id,t.target_at,t.checkpoint)=(%s,%s,%s,'late') AND g.state<>'cancelled' ''',
+        (game, schedule, target)).fetchone()
+
+
+def _admit_shadow(db, prepared, base_bytes=0):
+    from app.research import experiment, records
+
+    payload, body = prepared.payload, prepared.body
+    if payload['reason']:
+        if len(body) > records.DISPOSITION_SLOT_BYTES:
+            raise ValueError('experiment_depth_shadow_disposition_capacity')
+        if base_bytes:
+            experiment._admit(db, base_bytes)
+        experiment._storage_runway(db, base_bytes + len(body))
+    else:
+        # Legacy envelopes charge canonical bytes. Native envelopes share the
+        # physical allowance and count the stored size of prior evidence.
+        used = db.execute('''SELECT coalesce(sum(CASE WHEN %s THEN pg_column_size(payload)
+            ELSE payload_bytes END),0) n FROM public.ev_experiment_depth_shadow WHERE reason IS NULL''',
+            (prepared.packed,)).fetchone()['n']
+        if used + len(body) > records.OBSERVATION_BYTE_CAP:
+            raise ValueError('experiment_depth_shadow_capacity')
+        experiment._admit(db, base_bytes + len(body))
+
+
+def _insert_shadow(db, prepared, checkpoint):
+    payload, body = prepared.payload, prepared.body
+    return db.execute('''INSERT INTO public.ev_experiment_depth_shadow
+        (id,original_id,checkpoint_id,game_id,schedule_id,target_at,known_at,payload_bytes,reason,payload)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING recorded_at''',
+        (prepared.identity, payload['origin_id'], checkpoint, payload['game_id'], payload['schedule_id'],
+         stamp(payload['target_at']), stamp(payload['known_at']), len(body), payload['reason'],
+         Jsonb(body, dumps=bytes))).fetchone()['recorded_at']
+
+
+def _try_writer(db):
+    from app.research import records
+
+    for lock in (records.CURRENT_LOCK, records.LOCK):
+        if not db.execute('SELECT pg_try_advisory_xact_lock(%s) held', (lock,)).fetchone()['held']:
+            raise BlockingIOError('experiment_depth_writer_busy')
+
+
+def publish_shadow(db, payload, *, protect_checkpoint=False):
+    """Admit the optional envelope only after its exact original commits."""
+    return publish_prepared_shadow(db, prepare_shadow(payload), protect_checkpoint=protect_checkpoint)
+
+
+def publish_prepared_shadow(db, prepared, *, protect_checkpoint=False):
+    from app.research import experiment
+
+    payload = prepared.payload
     origin = payload['origin_id']
     game, schedule, target = payload['game_id'], payload['schedule_id'], stamp(payload['target_at'])
     with db.transaction():
-        for lock in (records.CURRENT_LOCK, records.LOCK):
-            if not db.execute('SELECT pg_try_advisory_xact_lock(%s) held', (lock,)).fetchone()['held']:
-                raise BlockingIOError('experiment_depth_writer_busy')
+        _try_writer(db)
         if protect_checkpoint:
             from app.collection.mens_d1_jobs import _late_capture_due
 
@@ -368,41 +436,98 @@ def publish_shadow(db, payload, *, protect_checkpoint=False):
         original = db.execute('''SELECT id FROM public.ev_experiment_depth
             WHERE (game_id,schedule_id,target_at,kind)=(%s,%s,%s,'decision')''',
             (game, schedule, target)).fetchone()
-        task = db.execute('''SELECT t.result_id,t.state FROM public.ev_experiment_task t
-            JOIN public.ev_experiment_game g ON g.id=t.game_id AND g.schedule_id=t.schedule_id
-            WHERE (t.game_id,t.schedule_id,t.target_at,t.checkpoint)=(%s,%s,%s,'late') AND g.state<>'cancelled' ''',
-            (game, schedule, target)).fetchone()
+        task = _late_task(db, game, schedule, target)
         if original is None:
             if task:
                 raise BlockingIOError('experiment_depth_shadow_original_pending')
             return None
         if original['id'] != origin:
             return None
-        existing = db.execute('''SELECT id,payload,payload_bytes,checkpoint_id,recorded_at
-            FROM public.ev_experiment_depth_shadow WHERE original_id=%s''', (origin,)).fetchone()
-        if existing:
-            return _shadow_bundle(existing)
-        if task and task['state'] in ('pending', 'claimed'):
-            raise BlockingIOError('experiment_depth_shadow_checkpoint_pending')
-        checkpoint = task['result_id'] if task and task['state'] == 'captured' else None
-        if payload['reason']:
-            if len(body) > records.DISPOSITION_SLOT_BYTES:
-                raise ValueError('experiment_depth_shadow_disposition_capacity')
-            experiment._storage_runway(db, len(body))
-        else:
-            # Keep the legacy canonical-byte gate. Lossless native campaign
-            # envelopes share the same physical storage allowance and charge
-            # the stored sizes of both prior and new evidence against it.
-            used = db.execute('''SELECT coalesce(sum(CASE WHEN %s THEN pg_column_size(payload)
-                ELSE payload_bytes END),0) n FROM public.ev_experiment_depth_shadow WHERE reason IS NULL''',
-                (packed,)).fetchone()['n']
-            if used + len(stored_body) > records.OBSERVATION_BYTE_CAP:
-                raise ValueError('experiment_depth_shadow_capacity')
-            experiment._admit(db, len(stored_body))
-        identity = sha256(body).hexdigest()
-        row = db.execute('''INSERT INTO public.ev_experiment_depth_shadow
-            (id,original_id,checkpoint_id,game_id,schedule_id,target_at,known_at,payload_bytes,reason,payload)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING recorded_at''',
-            (identity, origin, checkpoint, game, schedule, target,
-             stamp(payload['known_at']), len(stored_body), payload['reason'], Jsonb(stored_body, dumps=bytes))).fetchone()
-    return dict(payload, id=identity, checkpoint_id=checkpoint, recorded_at=clock(row['recorded_at']))
+        existing = _shadow_by_origin(db, origin)
+        if not existing:
+            if task and task['state'] in ('pending', 'claimed'):
+                raise BlockingIOError('experiment_depth_shadow_checkpoint_pending')
+            checkpoint = task['result_id'] if task and task['state'] == 'captured' else None
+            _admit_shadow(db, prepared)
+            recorded = _insert_shadow(db, prepared, checkpoint)
+    if existing:
+        return _shadow_bundle(existing)
+    return dict(prepared.payload, id=prepared.identity, checkpoint_id=checkpoint, recorded_at=clock(recorded))
+
+
+def _timely_checkpoint(db, game, schedule, target, deadline):
+    return db.execute('''SELECT w.checkpoint_id,w.commit_observed_at
+        FROM public.ev_experiment_task t
+        JOIN public.ev_experiment_game g ON (g.id,g.schedule_id)=(t.game_id,t.schedule_id)
+        JOIN public.ev_experiment_record r ON r.id=t.result_id AND r.id=g.late_id AND r.game_id=g.id
+        JOIN public.ev_experiment_checkpoint_commit w ON
+            (w.checkpoint_id,w.game_id,w.schedule_id,w.target_at,w.deadline_at,w.checkpoint_recorded_at)=
+            (r.id,t.game_id,t.schedule_id,t.target_at,t.deadline_at,r.recorded_at)
+        WHERE (t.game_id,t.schedule_id,t.target_at,t.deadline_at)=(%s,%s,%s,%s)
+          AND t.checkpoint='late' AND t.state='captured' AND g.state<>'cancelled'
+          AND r.kind='checkpoint' AND r.checkpoint='late'
+          AND (r.payload#>>'{summary,target_at}')::timestamptz=t.target_at
+          AND (r.payload#>>'{summary,deadline_at}')::timestamptz=t.deadline_at
+          AND w.commit_observed_at<=t.deadline_at''', (game, schedule, target, deadline)).fetchone()
+
+
+def publish_first(db, original, prepared, deadline):
+    """Commit an exact original and its official envelope in one writer turn."""
+    from app.collection.mens_d1_jobs import PRESSURE_FLOOR
+    from app.research import experiment
+
+    payload = prepared.payload
+    game, schedule, target = payload['game_id'], payload['schedule_id'], stamp(payload['target_at'])
+    deadline = stamp(deadline)
+    origin = payload['origin_id']
+    base = encoded(original) if original is not None else b''
+    if original is not None and ((original['game_id'], original['schedule_id'], stamp(original['target_at']),
+            original['kind']) != (game, schedule, target, 'decision') or sha256(base).hexdigest() != origin):
+        raise ValueError('experiment_depth_shadow_origin_mismatch')
+    if len(base) > MAX_BYTES:
+        raise ValueError('experiment_depth_retention_limit')
+    # An already committed pair remains acknowledged after a restart, even
+    # while another protected capture has the shared writer.
+    existing = db.execute('''SELECT id,checkpoint_id,recorded_at,reason
+        FROM public.ev_experiment_depth_shadow
+        WHERE (original_id,game_id,schedule_id,target_at)=(%s,%s,%s,%s)''',
+        (origin, game, schedule, target)).fetchone()
+    if existing:
+        return existing
+    if not _timely_checkpoint(db, game, schedule, target, deadline):
+        raise BlockingIOError('experiment_depth_shadow_checkpoint_unverified')
+    with db.transaction():
+        _try_writer(db)
+        witness = _timely_checkpoint(db, game, schedule, target, deadline)
+        if not witness:
+            raise BlockingIOError('experiment_depth_shadow_checkpoint_unverified')
+        now = experiment._dbclock(db)
+        # Same-wave peers keep their own reservations and writer priority.
+        # A separately timed capture retains its full protected writer window.
+        if db.execute('''SELECT EXISTS(SELECT 1 FROM public.ev_experiment_task
+              WHERE checkpoint='late' AND state IN ('pending','claimed')
+                AND target_at<>%s AND target_at<=%s AND deadline_at>=%s) busy''',
+              (target, now + PRESSURE_FLOOR, now)).fetchone()['busy']:
+            raise BlockingIOError('protected_tminus10_capture_due')
+        saved = db.execute('''SELECT id FROM public.ev_experiment_depth
+            WHERE (game_id,schedule_id,target_at,kind)=(%s,%s,%s,'decision')''',
+            (game, schedule, target)).fetchone()
+        if saved and saved['id'] != origin:
+            raise ValueError('experiment_depth_shadow_origin_mismatch')
+        if saved:
+            # Another publisher may have committed after the unlocked check.
+            existing = db.execute('''SELECT id,checkpoint_id,recorded_at,reason
+                FROM public.ev_experiment_depth_shadow WHERE original_id=%s''', (origin,)).fetchone()
+            if existing:
+                return existing
+        elif not base:
+            raise BlockingIOError('experiment_depth_shadow_original_pending')
+        _admit_shadow(db, prepared, 0 if saved else len(base))
+        if not saved:
+            db.execute('''INSERT INTO public.ev_experiment_depth
+                (id,game_id,schedule_id,target_at,kind,cutoff_at,known_at,payload_bytes,payload)
+                VALUES (%s,%s,%s,%s,'decision',%s,%s,%s,%s)''',
+                (origin, game, schedule, target, target, stamp(original['known_at']), len(base), Jsonb(base, dumps=bytes)))
+        checkpoint = witness['checkpoint_id']
+        recorded = _insert_shadow(db, prepared, checkpoint)
+    return dict(id=prepared.identity, checkpoint_id=checkpoint, recorded_at=recorded, reason=payload['reason'])

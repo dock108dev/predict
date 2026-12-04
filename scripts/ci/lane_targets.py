@@ -10,10 +10,12 @@ DATA_BROWSER = {
 SETTINGS_BROWSER = "browser_tests/test_activity_mode_ui.py"
 SGO_MONITOR_SQL = "tests/test_sgo_monitor_admission_sql.py"
 SGO_EXPERIMENT_SQL = "tests/test_experiment_acquisition_sql.py"
+PAPER_FIRST_DECISION_BROWSER = "browser_tests/test_paper_first_decision_wave.py"
 SQL_BROWSER = {
     DASHBOARD_WORKSPACE_BROWSER,
     "browser_tests/test_data_game_snapshot.py",
     "browser_tests/test_paper_campaign_integration.py",
+    PAPER_FIRST_DECISION_BROWSER,
     "browser_tests/test_sgo_dashboard_delivery.py",
 }
 

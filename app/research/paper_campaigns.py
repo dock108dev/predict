@@ -13,6 +13,11 @@ from app.collection.current_policy import SPORTS
 from app.storage import paper_result_queue as queue
 from app.storage.store import encoded, hashed, stamp
 from . import mens_d1, paper, paper_depth, paper_evidence, paper_results, paper_venue_coverage, records, workspace
+from .paper_first_decisions import (
+    pending_first_decisions as pending_first_decisions,
+    read_first_decisions as read_first_decisions,
+    record_first_decision as record_first_decision,
+)
 
 VERSION = 'ncaab-paper-campaign-1'
 SIZING_VERSION = 'ncaab-paper-campaign-2'

@@ -4,7 +4,7 @@ import {coverageURL} from './mens-d1-coverage.js';
 import {campaignTradeLedger,campaignTradeEvidence,oddsBreakdown,renderResults} from './research-results.js';
 import {qualityComparison} from './research-quality.js';
 import {renderRun,renderSavedEvidence} from './research-run.js';
-import {captureHealth,captureReason,depthCandidates,depthComparison,depthDecisions,depthTrade,gameVenueCoverage,venueCoverage} from './experiment-depth.js';
+import {captureHealth,captureReason,depthCandidates,depthComparison,depthDecisions,depthTrade,firstDecisions,gameVenueCoverage,venueCoverage} from './experiment-depth.js';
 
 const endpoint='/api/research/workspace';
 // The saved Win $10 campaign has a fixed-profit results page. Other campaigns use their own rules.
@@ -24,6 +24,7 @@ const captureStates={missing:'Missed capture',partial:'Partial capture',zero:'Ca
 let requestVersion=0;
 let syncTradeBookmark=null;
 let captureHealthPanel=null;
+let firstDecisionPanel=null;
 
 const present=values=>Object.fromEntries(Object.entries(values).filter(([,value])=>value!=null));
 const url=(overrides={})=>{
@@ -505,6 +506,27 @@ function closeCaptureHealth() {
   captureHealthPanel=null;
 }
 
+function placeFirstDecisions(body, context) {
+  const {campaign,config}=context;
+  if (config.depth_policy!==nativeDepthPolicy || !config.prospective_start_at) {
+    closeFirstDecisions();
+    return;
+  }
+  const date=context.day ? context.date : null;
+  const endpoint=campaignAPI(campaign)+'/first-decisions'+(date ? '?'+new URLSearchParams({date}) : '');
+  if (firstDecisionPanel?.endpoint!==endpoint) {
+    closeFirstDecisions();
+    firstDecisionPanel={endpoint,...firstDecisions(endpoint,campaign)};
+  }
+  if (body.previousElementSibling!==firstDecisionPanel.section) body.before(firstDecisionPanel.section);
+  void firstDecisionPanel.refresh();
+}
+
+function closeFirstDecisions() {
+  firstDecisionPanel?.close();
+  firstDecisionPanel=null;
+}
+
 function placeCaptureHealth(body, context, coverage=null) {
   const {campaign,config}=context;
   if (!context.visible || context.retired || config.depth_policy!==nativeDepthPolicy || !config.prospective_start_at) {
@@ -871,6 +893,7 @@ async function render({keepComparison=false,focus=null}={}) {
   const isCreate=['create','schedule'].includes(query.get('view'));
   if (isCreate || query.get('view')==='revise' ||
       (query.has('campaign') && captureHealthPanel?.campaign!==query.get('campaign'))) closeCaptureHealth();
+  if (isCreate || query.get('view')==='revise') closeFirstDecisions();
   if (source.open) source.close();
   if (isCreate) {
     root.replaceChildren();
@@ -913,6 +936,7 @@ async function render({keepComparison=false,focus=null}={}) {
     }
     if (selected && !selected.definition.campaign_id) {
       closeCaptureHealth();
+      closeFirstDecisions();
       setStatus();
       await showArchive(selected,query,version);
       return;
@@ -920,6 +944,7 @@ async function render({keepComparison=false,focus=null}={}) {
     const id=query.get('campaign') || selected?.definition.campaign_id || activeCampaigns[0]?.id;
     if (!id) {
       closeCaptureHealth();
+      closeFirstDecisions();
       root.replaceChildren(node('p',retiredCampaigns.length ? 'No active experiments.' :
         'No saved experiments are available. Create an experiment to replay retained paper data.'));
       if (retiredCampaigns.length) root.append(retiredExperiments(retiredCampaigns));
@@ -970,6 +995,7 @@ async function render({keepComparison=false,focus=null}={}) {
       if (restoreFocus && focus.id) byId(focus.id)?.focus({preventScroll:true});
       body=heading.querySelector('#experiment-comparison-body');
     }
+    placeFirstDecisions(body,context);
     if (allTrades) {
       const params=new URLSearchParams({variant,mode});
       if(historical) params.set('history','1');

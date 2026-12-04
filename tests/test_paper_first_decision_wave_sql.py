@@ -1,0 +1,352 @@
+"""Exercise the first-decision wave against disposable PostgreSQL and real writer locks."""
+
+import asyncio
+import json
+import os
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import skipUnless
+from unittest.mock import patch
+
+import psycopg
+from psycopg import sql
+from psycopg.types.json import Jsonb
+
+from app.collection.experiment_depth import ExperimentDepth
+from app.comparison.execution_contract import expected
+from app.research import experiment, paper_campaigns, paper_first_decisions
+from app.storage import acquisition_snapshot, experiment_depth
+from app.storage.store import encoded, hashed, stamp
+from tests.latest_board_fixture import SOCKET, LatestBoardFixture
+from tests.test_paper_campaigns import native_fixed_config
+from tests.test_paper_native import decision
+
+
+# December 3 7:50 PM envelope bytes and audited candidate counts, ordered by
+# stage arrival. Reconstructed contents include independently bound books.
+SHADOW_LOAD = ((1013, 0), (2235681, 102), (2253913, 102), (1186973, 98),
+               (8272069, 392), (1167887, 70), (934485, 76), (1263804, 76),
+               (722294, 70), (3500533, 220), (1184536, 74), (1577220, 96))
+
+
+def fixture_game(label, target):
+    return dict(provider='sportsgameodds', source_event_id=label,
+                event_id=hashed(label), league='NCAAB', home='home', away='away',
+                title=f'{label} at Home', starts_at=experiment.clock(target + timedelta(minutes=10)),
+                status={})
+
+
+def fixture_capture(db, claim, at):
+    event = claim['event']
+    at_text = experiment.clock(at)
+    snapshot = dict(event=dict(home=event['home'], away=event['away'],
+                    competition=event['league'], scheduled_start=event['starts_at']),
+                    times=dict(received_at=at_text, known_at=at_text),
+                    source_event=dict(event_id=event['source_event_id']),
+                    offers=[], coverage=dict(incomplete=False))
+    checkpoint = experiment.capture(db, claim['game_id'], claim['checkpoint'], snapshot,
+                                    token=claim['token'], requested_at=at, received_at=at,
+                                    known_at=at, defer_comparison=True)
+    assert checkpoint['state'] == 'captured', checkpoint
+    return checkpoint
+
+
+def witness(db, claim, checkpoint, received):
+    """Use the real post-commit witness matcher with reconstructed source receipts."""
+    event_id = claim['event']['source_event_id']
+    pull_id, attempt_id, digest = (hashed([event_id, label]) for label in ('pull', 'attempt', 'receipt'))
+    details = dict(attempt_id=attempt_id, receipt_sha256=digest,
+                   checkpoint_identity=dict(id=checkpoint['id'], schedule_id=claim['schedule_id']),
+                   timings=dict(checkpoint_recorded_at=checkpoint['recorded_at']))
+    with db.transaction():
+        db.execute('''INSERT INTO public.market_pull(pull_id,requested_at,request_scope,state,details)
+            VALUES(%s,%s,%s,'complete',%s)''', (pull_id, received, Jsonb(dict(eventIDs=event_id)), Jsonb(details)))
+        db.execute('''INSERT INTO public.market_pull_receipt
+            (pull_id,attempt_id,receipt_sha256,received_at,membership) VALUES (%s,%s,%s,%s,%s)''',
+            (pull_id, attempt_id, digest, received, Jsonb(dict(event_ids=[event_id]))))
+    assert acquisition_snapshot.observe_checkpoint_commit(
+        db, pull_id, checkpoint_id=checkpoint['id'], game_id=claim['game_id'],
+        schedule_id=claim['schedule_id'], target_at=claim['target_at'], deadline_at=claim['deadline_at'])
+
+
+def fixture_campaign(db, target):
+    day = paper_campaigns._target_day(target).isoformat()
+    body = native_fixed_config(start_date=day, end_date=day, prospective_start_at=experiment.clock(target))
+    config = dict(paper_campaigns.configuration(body), discoverable=True)
+    campaign = hashed(config)
+    db.execute('UPDATE public.paper_first_decision_epoch SET active_at=%s', (target,))
+    db.execute('INSERT INTO public.paper_campaign VALUES (%s,%s,%s,%s)',
+               (campaign, target, Jsonb(config), len(encoded(config))))
+    db.execute('INSERT INTO public.paper_campaign_day(campaign_id,game_date) VALUES (%s,%s)', (campaign, day))
+    return campaign
+
+
+def fixture_collector(connector, path):
+    worker = SimpleNamespace(controls=lambda: dict(stopped=False, source_paused=False),
+                             now=experiment.utc, experiment_late_windows=[])
+    service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set(),
+                              workers={'sportsgameodds': worker})
+    collector = ExperimentDepth(service, connector=connector, stage_path=path)
+    collector.stage.initialize()
+    collector.shadow_stage.initialize()
+    return collector
+
+
+def stage_pair(collector, claim, case, *, expected_bytes=None, candidate_count=1):
+    target = stamp(claim['target_at'])
+    start = experiment.clock(target + timedelta(minutes=10))
+    known = target - timedelta(seconds=1)
+    source_id = claim['event']['source_event_id']
+    base = experiment_depth.normalize(claim, known_at=known, observations={},
+                                     reason='official_campaign_shadow_only')
+    origin = collector.stage.put(base, claim['deadline_at'], known)
+    if case == 'evidence_failure':
+        shadow = experiment_depth.normalize_shadow(claim, origin_id=origin, known_at=known,
+            reason='official_feed_gap', packed=True)
+    else:
+        probability = '.40' if case in ('trade', 'expired') else '.26'
+        book, *_ = decision(probability=probability)
+        candidate, = book['official_shadow']['candidates'].values()
+        record = candidate['record']
+        record['event']['scheduled_start'] = start
+        receipt = candidate['book']
+        expiry = experiment.clock(target + timedelta(seconds=1 if case == 'expired' else 29))
+        observed_at = experiment.clock(known)
+        receipt['contract']['starts_at'] = start
+        receipt.update(received_at=observed_at, source_at=observed_at, valid_until=expiry,
+                       receipts=[dict(path='/fixture/book', requested_at=observed_at, received_at=observed_at)])
+        candidate.update(catalog_committed_at=None, book_committed_at=None, reference_valid_until=expiry)
+        candidate['game_link'].update(sgo_event_id=source_id, sgo_start=start)
+        candidate['reference'].update(event_id=source_id,
+            prices=[dict(source_at=observed_at, received_at=observed_at) for _ in range(2)])
+        identity = expected(record)['contract_id']
+        candidates = {identity: candidate}
+        for index in range(candidate_count - 1):
+            # Reconstructed extra books pass identity validation and staging.
+            market = f'rejected-fixture-book-{index}'
+            rejected_record = dict(record, quote=dict(record['quote'],
+                source=dict(record['quote']['source'], native_market_id=market)))
+            rejected = dict(candidate, record=rejected_record, reason='fixture_book_unavailable',
+                            book=dict(receipt, market_id=market, expanded_fixture_data=''))
+            candidates[expected(rejected_record)['contract_id']] = rejected
+        evidence = dict(candidates=candidates, source_gaps={})
+        shadow = experiment_depth.normalize_shadow(claim, origin_id=origin, known_at=known,
+                                                    evidence=evidence, packed=True)
+        if expected_bytes:
+            rejected = [row['book'] for row in shadow['official_shadow']['candidates'].values()
+                        if row.get('reason') == 'fixture_book_unavailable']
+            padding, remainder = divmod(expected_bytes - len(encoded(shadow)), len(rejected))
+            for index, extra_book in enumerate(rejected):
+                extra_book['expanded_fixture_data'] = 'x' * (padding + int(index < remainder))
+            assert len(encoded(shadow)) == expected_bytes
+    collector.shadow_stage.put(shadow, claim['deadline_at'], known)
+    return shadow
+
+
+async def publish_turn(collector):
+    await collector.tick(None)
+    if collector.shadow_publisher:
+        await collector.shadow_publisher
+
+
+def decisions_turn(connector):
+    with connector() as db:
+        return [paper_first_decisions.record_first_decision(db, row)
+                for row in paper_first_decisions.pending_first_decisions(db)]
+
+
+def committed_rows(db, campaign):
+    return db.execute('''SELECT d.*,clock_timestamp() AS first_commit_observed_at,
+            g.source_event_id FROM public.paper_first_decision d
+        JOIN public.ev_experiment_game g ON g.id=d.game_id
+        WHERE d.campaign_id=%s ORDER BY g.source_event_id''', (campaign,)).fetchall()
+
+
+def observed_official_commits(db):
+    return {row['game_id']: row['seen'] for row in db.execute('''SELECT game_id,
+        statement_timestamp() AS seen FROM public.ev_experiment_depth_shadow''')}
+
+
+class WaveFixture(LatestBoardFixture):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        with self.connect() as db:
+            db.execute('''TRUNCATE public.ev_experiment_game,public.ev_experiment_record,public.paper_campaign,
+                public.research_workspace_run,public.paper_result_input,public.market_pull CASCADE''')
+            db.execute('INSERT INTO public.ev_experiment_accounting(singleton) VALUES (true) ON CONFLICT DO NOTHING')
+        folder = TemporaryDirectory(prefix='predict-first-decision-')
+        self.addCleanup(folder.cleanup)
+        self.stage_path = Path(folder.name) / 'stage.sqlite3'
+
+    def prepare_wave(self, target, labels, *, overlapping=False):
+        early = target - timedelta(minutes=2)
+        events = [fixture_game(label, target) for label in labels]
+        if overlapping:
+            events.append(fixture_game('protected-overlap', target + timedelta(seconds=2)))
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target)
+            experiment.discover(db, events, at=early)
+            while early_claims := experiment.due(db, at=early, limit=len(events)):
+                for claim in early_claims:
+                    fixture_capture(db, claim, early)
+            claims = {}
+            while late_claims := experiment.due(db, at=target + timedelta(seconds=2), late_only=True,
+                                                 limit=len(events)):
+                claims.update({claim['event']['source_event_id']: claim for claim in late_claims})
+        assert set(claims) == {event['source_event_id'] for event in events}
+        return campaign, claims
+
+    def restart_collector(self):
+        return fixture_collector(self.connect, self.stage_path)
+
+
+@skipUnless(SOCKET, 'Disposable PostgreSQL required')
+class FirstDecisionWaveSQL(WaveFixture):
+    async def test_concurrent_wave_uses_exact_witness_and_survives_commit_before_acknowledgement(self):
+        cases = dict([('evidence_failure', 'evidence_failure'), ('trade', 'trade'), ('expired', 'expired'),
+                      ('slow', 'pass'), *((f'pass-{index}', 'pass') for index in range(8))])
+        target = experiment.utc().replace(microsecond=0) - timedelta(seconds=4)
+        campaign, claims = self.prepare_wave(target, list(cases), overlapping=True)
+        collector = self.restart_collector()
+        with self.connect() as db:
+            for (label, case), (size, count) in zip(cases.items(), SHADOW_LOAD, strict=True):
+                claim = claims[label]
+                stage_pair(collector, claim, case, expected_bytes=size if count else None, candidate_count=count)
+                if label != 'slow':
+                    received = experiment._dbclock(db)
+                    checkpoint = fixture_capture(db, claim, received)
+                    witness(db, claim, checkpoint, received)
+        assert sum(row['payload_bytes'] for row in collector.shadow_stage.entries()) >= 24_000_000
+
+        # The neighboring protected claim is independent of the 12-game wave.
+        await publish_turn(collector)
+        self.assertEqual(collector.progress['shadow_reason'], 'protected_tminus10_capture_due')
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) n FROM public.ev_experiment_depth_shadow').fetchone()['n'], 0)
+            overlap = claims['protected-overlap']
+            received = experiment._dbclock(db)
+            # A successful real checkpoint closes the guard. The fixture
+            # scope starts at the earlier wave, so finish this extra before
+            # inspecting only the cohort under test.
+            fixture_capture(db, overlap, received)
+
+        with self.connect() as writer, writer.transaction():
+            experiment._lock(writer)
+            await publish_turn(collector)
+            self.assertEqual(collector.progress['shadow_reason'], 'experiment_depth_writer_busy')
+        self.assertEqual(len(collector.shadow_stage.entries()), 12)
+
+        # Stop one stage acknowledgement after PostgreSQL commits. The worker
+        # has an independent SQL reader and can decide before collector recovery.
+        original_finish = collector.shadow_stage.finish
+        trade_game = claims['trade']['game_id']
+
+        def lost_ack(entry, *args):
+            if entry['game_id'] == trade_game:
+                raise OSError('fixture_interrupted_after_commit')
+            return original_finish(entry, *args)
+
+        with patch.object(collector.shadow_stage, 'finish', side_effect=lost_ack):
+            await publish_turn(collector)
+        with self.connect() as db:
+            official_seen = observed_official_commits(db)
+            self.assertEqual(len(official_seen), 11)
+            pending = {row['game_id']: row for row in paper_first_decisions.pending_first_decisions(db)}
+            self.assertEqual(len(pending), 11)
+            self.assertNotIn(claims['slow']['game_id'], pending)
+        self.assertEqual(len([row for row in await asyncio.to_thread(decisions_turn, self.connect) if row]), 11)
+        with self.connect() as db:
+            self.assertIsNone(paper_first_decisions.record_first_decision(db, pending[trade_game]))
+            decisions_seen = {row['game_id']: row['first_commit_observed_at'] for row in committed_rows(db, campaign)}
+        self.assertTrue(any(row['game_id'] == trade_game for row in collector.shadow_stage.entries()))
+
+        resumed = self.restart_collector()
+        await publish_turn(resumed)
+        self.assertEqual([row['game_id'] for row in resumed.shadow_stage.entries()], [claims['slow']['game_id']])
+        with self.connect() as db:
+            received = experiment._dbclock(db)
+            checkpoint = fixture_capture(db, claims['slow'], received)
+            witness(db, claims['slow'], checkpoint, received)
+        await publish_turn(resumed)
+        slow_game = claims['slow']['game_id']
+        with self.connect() as db:
+            official_seen[slow_game] = observed_official_commits(db)[slow_game]
+        self.assertEqual(len([row for row in await asyncio.to_thread(decisions_turn, self.connect) if row]), 1)
+        self.assertEqual(resumed.shadow_stage.entries(), [])
+        with self.connect() as db:
+            rows = {row['source_event_id']: row for row in committed_rows(db, campaign)}
+            self.assertEqual(len(rows), 12)
+            self.assertEqual((rows['trade']['state'], rows['trade']['reason']), ('trade', 'qualified_paper_trade'))
+            self.assertEqual((rows['expired']['state'], rows['expired']['reason']), ('pass', 'quote_expired'))
+            self.assertEqual((rows['evidence_failure']['state'], rows['evidence_failure']['reason']),
+                             ('evidence_failure', 'official_feed_gap'))
+            self.assertLess(rows['trade']['decided_at'], rows['trade']['quote_expires_at'])
+            self.assertGreaterEqual(rows['expired']['decided_at'], rows['expired']['quote_expires_at'])
+            for label, row in rows.items():
+                if cases[label] == 'pass':
+                    self.assertEqual((row['state'], row['reason']), ('pass', 'ev_below_floor'))
+                self.assertLessEqual(row['source_commit_at'], row['deadline_at'])
+                self.assertLessEqual(row['source_commit_at'], row['official_recorded_at'])
+                self.assertLessEqual(row['official_recorded_at'], row['decided_at'])
+                self.assertLessEqual(row['decided_at'], row['deadline_at'] + timedelta(seconds=30))
+                row['official_commit_observed_at'] = official_seen[row['game_id']]
+                if row['game_id'] in decisions_seen:
+                    row['first_commit_observed_at'] = decisions_seen[row['game_id']]
+            self.assertLess(max(row['decided_at'] for label, row in rows.items() if label != 'slow'),
+                            rows['slow']['source_commit_at'])
+        if os.environ.get('PREDICT_FIRST_WAVE_REPORT'):
+            payload = json.dumps(dict(fixture='reconstructed_stage_load', outcomes=rows), default=str)
+            print('FIRST_WAVE_TIMING ' + payload, flush=True)
+
+    async def test_late_recovery_and_source_failure_keep_their_original_outcomes(self):
+        target = experiment.utc().replace(microsecond=0) - timedelta(minutes=2)
+        historical = target + timedelta(seconds=2)
+        with self.connect() as db:
+            db.execute(sql.SQL('ALTER TABLE public.ev_experiment_record ALTER COLUMN recorded_at SET DEFAULT {}')
+                       .format(sql.Literal(historical)))
+        with patch.object(experiment, '_dbclock', return_value=historical):
+            campaign, claims = self.prepare_wave(target, ['late', 'failed-source'])
+            with self.connect() as db:
+                checkpoint = fixture_capture(db, claims['late'], historical)
+                claim = claims['failed-source']
+                failed = experiment.fail_checkpoint(db, claim['game_id'], 'late', 'source_http_503',
+                                                    token=claim['token'], at=historical, dispatched=True)
+                self.assertEqual(failed['state'], 'missed')
+        # Reconstruct the historical post-commit clock for the timed-out
+        # occurrence. This is the only deliberately backdated witness.
+        claim = claims['late']
+        with self.connect() as db:
+            db.execute('''INSERT INTO public.ev_experiment_checkpoint_commit
+                VALUES (%s,%s,%s,%s,%s,%s,'fixture-pull','fixture-attempt',%s,%s,%s)''',
+                (checkpoint['id'], claim['game_id'], claim['schedule_id'], claim['target_at'], claim['deadline_at'],
+                 checkpoint['recorded_at'], hashed('fixture-receipt'), historical, historical + timedelta(milliseconds=1)))
+        self.assertEqual(len([row for row in decisions_turn(self.connect) if row]), 2)
+        collector = self.restart_collector()
+        stage_pair(collector, claim, 'trade')
+        await publish_turn(collector)
+        with self.connect() as db:
+            rows = {row['source_event_id']: row for row in committed_rows(db, campaign)}
+            self.assertEqual((rows['failed-source']['state'], rows['failed-source']['reason']),
+                             ('source_failure', 'source_http_503'))
+            self.assertEqual((rows['late']['state'], rows['late']['reason']),
+                             ('deadline_miss', 'official_evidence_not_available_by_deadline'))
+            self.assertIsNone(rows['late']['shadow_id'])
+            shadow, = db.execute('SELECT id FROM public.ev_experiment_depth_shadow').fetchall()
+            self.assertEqual(paper_first_decisions.pending_first_decisions(db), [])
+            with self.assertRaises(psycopg.DatabaseError), db.transaction():
+                db.execute("UPDATE public.paper_first_decision SET state='trade' WHERE campaign_id=%s", (campaign,))
+            from app.research import workspace
+
+            with patch.object(paper_campaigns.queue, 'utc', return_value=target + timedelta(minutes=10)):
+                run = paper_campaigns.tick(db)
+            self.assertIsNotNone(run)
+            replay = workspace.run_detail(db, run, export=True)
+            recovered = next(game for game in replay['report']['games'] if game['game_id'] == claim['game_id'])
+            self.assertEqual(recovered['native_depth_receipt_id'], shadow['id'])
+            self.assertEqual(recovered['native_depth_status'], 'official_depth_replayed')
+            self.assertEqual(len(replay['report']['portfolios']['best_venue']['tickets']), 1)
+            decision_after_replay = next(row for row in committed_rows(db, campaign) if row['game_id'] == claim['game_id'])
+            self.assertEqual(decision_after_replay['state'], 'deadline_miss')
+            self.assertEqual(decision_after_replay['decided_at'], rows['late']['decided_at'])

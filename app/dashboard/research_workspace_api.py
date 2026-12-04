@@ -34,11 +34,12 @@ def _identity(value):
 
 def mount(app, *, campaigns_only=False):
     gate = asyncio.Semaphore(2)
+    first_decision_gate = asyncio.Semaphore(1)
     dated_export = asyncio.Lock()
     jobs = {}
     active = None
 
-    async def work(fn, *args, read_only=True, timeout=45, **kwargs):
+    async def work(fn, *args, read_only=True, timeout=45, lane=gate, **kwargs):
         def operation():
             with connect() as db:
                 db.execute("SET statement_timeout='10s'")
@@ -49,7 +50,7 @@ def mount(app, *, campaigns_only=False):
                     return fn(db, *args, **kwargs)
 
         try:
-            async with asyncio.timeout(timeout), gate:
+            async with asyncio.timeout(timeout), lane:
                 return await joined_thread(__name__, "research_workspace_after_cancellation", operation)
         except workspace.UnknownSelection as exc:
             raise web.HTTPNotFound(reason=str(exc)) from None
@@ -120,6 +121,14 @@ def mount(app, *, campaigns_only=False):
         if set(query) - {'hours'} or len(query) != len(set(query)) or hours not in ('24', '168'):
             raise PublicRequestError('Choose a 24-hour or 7-day capture window.')
         value = await work(paper_capture_health.read, _identity(request.match_info['campaign_id']), int(hours))
+        return _response(value)
+
+    async def campaign_first_decisions(request):
+        query = request.query
+        if set(query) - {'date'} or len(query) != len(set(query)):
+            raise PublicRequestError('Choose a single game date.')
+        value = await work(paper_campaigns.read_first_decisions, _identity(request.match_info['campaign_id']),
+                           day=query.get('date'), timeout=5, lane=first_decision_gate)
         return _response(value)
 
     async def run(request):
@@ -290,6 +299,7 @@ def mount(app, *, campaigns_only=False):
     app.router.add_get(BASE + '/campaigns/{campaign_id}/days/{game_date}', campaign_day)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/trades', campaign_trades)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/capture-health', campaign_capture_health)
+    app.router.add_get(BASE + '/campaigns/{campaign_id}/first-decisions', campaign_first_decisions)
     app.router.add_get(BASE + "/result-evidence/{result_id}", result_evidence)
     app.router.add_get(BASE + "/runs/{run_id}", run)
     app.router.add_get(BASE + "/runs/{run_id}/official-shadow/{game_id}", official_shadow)

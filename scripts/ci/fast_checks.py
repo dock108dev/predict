@@ -18,6 +18,7 @@ from lane_targets import (
     DASHBOARD_FOCUS_SQL,
     DASHBOARD_PAIR_BROWSER,
     DATA_BROWSER,
+    PAPER_FIRST_DECISION_BROWSER,
     SGO_EXPERIMENT_SQL,
     SGO_MONITOR_SQL,
     native_dashboard_path,
@@ -57,6 +58,7 @@ SQL_SGO = {
     "tests/test_sportsgameodds_reference_sql.py",
 }
 SQL_DATABASE_ROLES = "tests/test_database_roles_sql.py"
+PAPER_FIRST_DECISION_SQL = "tests/test_paper_first_decision_wave_sql.py"
 SQL_MONITOR = "tests/test_pregame_cohorts_sql.py"
 OFFER_EXPORT = "tests/test_research_offer_export_api.py"
 ASSET_ALLOWLIST = "tests/test_ev09_asset_delivery.py::Assets::test_workspace_asset_route_serves_only_registered_files"
@@ -250,6 +252,16 @@ def plan(root, paths, *, broad=False):
             "app/storage/migrations/129_experiment_depth_receipt_capacity.sql",
         ):
             sql.add(HYBRID_REPLAY)
+        if path in (
+            "app/collection/experiment_depth.py",
+            "app/storage/experiment_depth.py",
+            "app/storage/migrations/135_paper_first_decision.sql",
+            "app/research/paper_first_decisions.py",
+            "app/research/paper_result_worker.py",
+            "app/dashboard/research_workspace_api.py",
+        ) or path.startswith("app/dashboard/opportunity_static/current/experiment-"):
+            sql.add(PAPER_FIRST_DECISION_SQL)
+            browser.update({PAPER_FIRST_DECISION_BROWSER, "browser_tests/test_paper_campaign_integration.py"})
         if path in (
             "app/collection/original_receipts.py",
             "tests/test_original_receipts.py",

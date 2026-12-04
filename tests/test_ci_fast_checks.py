@@ -583,6 +583,12 @@ def test_database_role_changes_check_sql_permissions_and_release_guards():
     assert "tests/test_ci_fast_release.py" in command(result, "portable")
 
 
+def test_first_decision_changes_check_postgres_and_experiments_journey():
+    result = selected("app/research/paper_first_decisions.py")
+    assert "tests/test_paper_first_decision_wave_sql.py" in command(result, "postgres")
+    assert "browser_tests/test_paper_first_decision_wave.py" in result["browser"]
+
+
 def test_api_changes_check_passive_data_and_export_behavior():
     assert "tests/test_experiment_api.py" in command(
         selected("app/dashboard/experiment_api.py"), "portable"
