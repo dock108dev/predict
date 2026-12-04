@@ -196,6 +196,30 @@ found four current exact NBA offers and a working Follow on the baseline.
 It made eight passive reads with zero provider requests or calculations.
 The first preflight had no contemporaneous source-to-frame observation.
 
+Recovery used the actual verified R2 sidecar for the December 3 daily point.
+Its 1,823,487,955 ciphertext bytes matched SHA-256 in a streaming read, and the
+matching off-host copy restored in an empty UTF-8 PostgreSQL 16 cluster. The
+restored database contained 12 campaigns, 431 saved runs and 5,027 result
+reports. The exact 134 migration digests matched before applying 135 forward.
+After role provisioning, the ordinary `predict_web` app returned HTTP 200 for
+health, Experiments and the campaign index. No collector started.
+
+The separately archived quota state still had 20 uncertain attempts covering
+55 units of exposure, and it predates the active SGO window table. The current
+ledger snapshot had a different unresolved reservation population. In a
+disposable restart, retaining seven held objects prevented unsafe window start.
+An empty ledger against the same provider usage would have missed those holds.
+Recovery therefore requires the latest quiesced accounting and staged receipts
+to reconcile against SQL before enabling dispatch. Evidence is under
+`.local/predict-audit-backup-20261203/`.
+
+The final focused backup run passed 99 cases and the integrated source-only
+offsite run passed 315 portable cases. The combined preflight passed 571
+portable, 96 PostgreSQL 16 and 50 Chromium cases before the last offsite
+negative control was added. The Mac restarted the ordinary web app on port
+8786 and Chromium opened Dashboard, Data, Experiments and Settings. The
+existing remote-owner marker keeps collection on Hetzner.
+
 ## Previous assignment: restore the official-liquidity experiment and finish live reliability
 
 The installed baseline is `c10207f471cb68ffcba0c04553ac72fec2c3258b`.
