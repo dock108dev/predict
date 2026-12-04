@@ -13,7 +13,9 @@ from app.storage.current_rows import contract_id
 from tests.test_trade_desk import quote
 
 
-def test_price_only_publication_keeps_novig_fee_without_pinnacle_until_review_expires():
+def test_price_only_publication_keeps_novig_fee_without_pinnacle_until_review_expires(monkeypatch):
+    # This archived Novig fee fixture retains its original aggregate authority.
+    monkeypatch.setattr('app.storage.ordinary_projection.aggregate_provider', lambda _: 'the_odds_api')
     review = basis('novig', at=instant('2026-11-09T20:00:00Z'))
     end = instant(review['review_before'])
     at = end - timedelta(seconds=1)

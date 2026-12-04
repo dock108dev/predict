@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 
 from app.collection import public_fee_refresh as refresh
+from app.comparison.source_clock import CURRENT_DESK_MAX_AGE_SECONDS
 from app.fees import product_schedules as products
 from app.fees.evidence import applies
 from app.storage.store import stamp
@@ -157,10 +158,13 @@ def test_prospective_polymarket_review_reaches_current_ordinary_offers(monkeypat
     assert publish(renewed_at + timedelta(days=2), renewed)['trade_fee']['available']
 
 
-def test_ordinary_projection_withholds_changed_terms_but_keeps_frozen_capture():
+def test_ordinary_projection_withholds_changed_terms_but_keeps_frozen_capture(monkeypatch):
     from app.storage import ordinary_publication as live
     from app.storage.current_rows import contract_id
     from tests.test_trade_desk import quote
+
+    # Reopen the original aggregate-only Novig fee exhibit with its saved source authority.
+    monkeypatch.setattr('app.storage.ordinary_projection.aggregate_provider', lambda _: 'the_odds_api')
     key='novig:pregame_straight'; body=(ROOT/products.PRODUCTS[key]['reference']).read_bytes()
     state=attempt(key,body)
     changed=attempt(key,body.replace(b'No fee',b'One fee',1),state=state,at=AT+timedelta(seconds=1))
@@ -175,12 +179,14 @@ def test_ordinary_projection_withholds_changed_terms_but_keeps_frozen_capture():
         epoch='epoch',id='capture',games=[],references=[],sources={},issues=[],capture_seconds=0,
         fee_products={key:state})
     result=live.prices(inputs,{'revision':'settings'})
-    assert result['rows'][0]['current_authority']['price']['current_until']==row['start_at']
+    assert result['rows'][0]['current_authority']['price']['current_until']==(
+        AT+timedelta(seconds=CURRENT_DESK_MAX_AGE_SECONDS)).isoformat()
     captured=result['rows'][0]['trade_fee']
     assert captured['available'] and captured['evidence']['reviewed_at']==AT.isoformat()
     projected=live.project(result,deps,dict(healthy=True,active=True,fee_products={key:changed}),
         {'novig':{'state':'available'},'pinnacle':{'state':'unavailable'}},
         at=AT+timedelta(seconds=1),policy='policy',epoch='epoch')['rows'][0]
+    assert projected['price_current']
     assert projected['trade_fee']['reason']==products.REVIEW_REQUIRED
     assert projected['conditional_trade_benchmark']['reason']==products.REVIEW_REQUIRED
     assert result['rows'][0]['trade_fee']==captured

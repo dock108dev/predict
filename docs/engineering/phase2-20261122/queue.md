@@ -243,6 +243,17 @@ No eligible material receipt fell inside this scope. The natural delivery target
 still needs an eligible receipt and frame. Pilot evidence is under
 `.local/cleanup-audit-paper-20261203/dashboard-integrated.Zzvk38/`.
 
+The completed local offline diagnostic executed 566 checks and exposed nine
+failing modules. The repaired fixtures cover the single-argument accounting
+projection, shared Dashboard SQL snapshot, retired aggregate selection, the
+native expiry boundary, and fee examples at the original price clock. The
+last six fixture modules passed together with 67 tests and 32 subtests.
+The shared retained-board repair passed 36 PostgreSQL cases including the
+selected-input, result-dependency, and Dashboard consumers. It supplies the
+historic scope only in the retained fixture. The ordinary installed provider
+selection stays current. The original Full artifacts remain available for the
+failing reports, and the superseded release was cancelled before deployment.
+
 ## Previous assignment: restore the official-liquidity experiment and finish live reliability
 
 The installed baseline is `c10207f471cb68ffcba0c04553ac72fec2c3258b`.

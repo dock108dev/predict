@@ -138,15 +138,16 @@ def test_selected_coefficient_quantity_and_native_series_conflicts_fail_closed()
 
 
 def test_current_projection_withholds_pinnacle_without_rewriting_retained_proof():
-    inp=retained()[1];at=stamp('2026-11-04T23:30:00Z')
+    inp=retained()[1];at=stamp(inp['captured_at'])
     retained_result=calculate(inp)
     retained_row=next(r for r in retained_result['rows'] if r['venue']=='polymarket_us'
                       and r['gross_return_percent'] is not None)
     before=deepcopy(retained_row)
     result=live.bind(deepcopy(retained_result),inp,'ready')
     selected=next(r for r in result['rows'] if r['id']==retained_row['id'])
-    # Author a valid price clock to isolate the benchmark change from latency.
-    selected['current_authority']['price'].update(reasons=[], current_until=(at+timedelta(hours=1)).isoformat())
+    # Author a short price lease at capture time to isolate reference authority.
+    # Keep the original source clock, which independently bounds the lease.
+    selected['current_authority']['price'].update(reasons=[], current_until=(at+timedelta(seconds=1)).isoformat())
     owner=dict(healthy=True,active=True)
     states={'polymarket_us':{'state':'available'}}
     read=live.project(result,inp['dependencies'],owner,states,at=at,policy=inp['policy_identity'],epoch=inp['epoch'])

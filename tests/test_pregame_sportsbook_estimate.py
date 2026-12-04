@@ -144,6 +144,8 @@ def test_aggregate_pregame_uses_exact_same_frame_pair_before_finance(monkeypatch
 
 def test_native_pregame_desk_uses_current_books_before_the_slate_catches_up(monkeypatch):
     clock = AT - timedelta(seconds=3)
+    book_lifetime = 30
+    book_deadline = clock + timedelta(seconds=book_lifetime)
     records = []
     for venue, cost in [('kalshi', '0.42'), ('polymarket_us', '0.46')]:
         records.append(dict(
@@ -157,7 +159,7 @@ def test_native_pregame_desk_uses_current_books_before_the_slate_catches_up(monk
                             native_outcome_id='away'),
                 original=dict(value=cost, units='usd_per_contract', payout='1', payout_units='USD'),
                 times=dict(source_at=clock.isoformat(), received_at=AT.isoformat()),
-                freshness_policy=dict(maximum_age_seconds=30))))
+                freshness_policy=dict(maximum_age_seconds=book_lifetime))))
     deps = {contract_id(record): ['price', 'contract', 'event'] for record in records}
 
     books = {contract_id(record): dict(book_id='book', book_revision='revision', quantity_units='contracts',
@@ -188,7 +190,7 @@ def test_native_pregame_desk_uses_current_books_before_the_slate_catches_up(monk
         assert offer['current'] and offer['live_native_desk']
         assert offer['book_size']['quantity'] == '20'
         assert offer['fair_reference']['books'] == ['draftkings']
-        assert offer['current_until'] == START.isoformat()
+        assert offer['current_until'] == book_deadline.isoformat()
         assert Fraction(offer['value']) == 100 * (Fraction(36, 77) / Fraction(q['original']['value']) - 1)
     assert projected['rows'][0]['id'] == 'native-current:' + contract_id(records[0])
     selected, = overlay(None, data, owner, states, at=AT, contract=contract_id(records[0]))['rows']
@@ -208,11 +210,13 @@ def test_native_pregame_desk_uses_current_books_before_the_slate_catches_up(monk
         browsed, = page(current, dict(query, ranked='', browse_odds='1'), ('ev', None, 0, 10))['rows']
         assert browsed['id'] == group['id']
         assert {offer['venue'] for offer in browsed['offers']} == {'kalshi', 'polymarket_us'}
-    expired = overlay(None, data, owner, states, at=AT + timedelta(seconds=31))['rows']
-    stopped = overlay(None, data, dict(owner, global_stopped=True), states, at=AT)['rows']
-    assert {row['venue'] for row in expired} == {'kalshi', 'polymarket_us'}
+    last_current = overlay(None, data, owner, states, at=book_deadline - timedelta(microseconds=1))['rows']
+    assert {row['venue'] for row in last_current} == {'kalshi', 'polymarket_us'}
     assert all(row['posted_price'] and row['price_current'] and row['times']['source_at'] == clock.isoformat()
-               for row in expired)
+               for row in last_current)
+    expired = overlay(None, data, owner, states, at=book_deadline)
+    assert not expired['rows'] and expired['publication']['current_prices'] == 0
+    stopped = overlay(None, data, dict(owner, global_stopped=True), states, at=AT)['rows']
     assert all(not row['price_current'] for row in stopped)
     assert [offer['venue'] for offer in overlay(None, data,
         dict(owner, paused_sources=['kalshi']), states, at=AT)['rows']] == ['polymarket_us']

@@ -19,8 +19,18 @@ class CapabilityInventory(unittest.TestCase):
         for cell in core:
             self.assertTrue(cell['normalization_supported'])
             self.assertEqual(cell['comparison_supported'],cell['source']!='pinnacle')
-            self.assertEqual(cell['acquisition_provider'],cell['source'] if cell['source'] in ('kalshi','polymarket_us') else 'the_odds_api')
+            self.assertEqual(
+                cell['acquisition_provider'],
+                cell['source'] if cell['source'] in ('kalshi', 'polymarket_us') else 'disabled',
+            )
         self.assertEqual(config,before)
+        for selection, provider in (('the_odds_api', 'disabled'), ('sportsgameodds', 'sportsgameodds')):
+            with self.subTest(selection=selection):
+                selected = inventory(dict(config, aggregate_provider=selection))
+                self.assertEqual(
+                    {cell['acquisition_provider'] for cell in selected if cell['source_role'] != 'native'},
+                    {provider},
+                )
 
     def test_encountered_types_and_periods_stay_explicit_without_claiming_acquisition(self):
         cells=inventory(DEFAULT,[dict(league='NBA',source='kalshi',family='team_total',period='first_quarter')])

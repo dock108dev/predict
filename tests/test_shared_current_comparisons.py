@@ -72,8 +72,14 @@ class SharedSourceClock(unittest.TestCase):
             with self.subTest(venue=venue):
                 q,at=self.quote(venue);original=deepcopy(q)
                 clock=datetime.fromisoformat(q['book_confirmation']['confirmed_at'])
-                for age,expected in ((29.999999,[]),(30,[]),(30.000001,['source_expired'])):
-                    self.assertEqual(assess(q,clock+timedelta(seconds=age))['reasons'],expected)
+                deadline = clock + timedelta(seconds=30)
+                for age, expected in ((29.999999, []), (30, ['source_expired']), (30.000001, ['source_expired'])):
+                    result = assess(q, clock + timedelta(seconds=age))
+                    self.assertEqual(result['reasons'], expected)
+                    self.assertEqual(result['clock_at'], q['book_confirmation']['confirmed_at'])
+                    self.assertEqual(result['basis'], q['book_confirmation']['basis'])
+                    self.assertEqual(result['current_until'], deadline.isoformat())
+                    self.assertEqual(result['limiting_dependency'], 'price_age')
                 self.assertEqual(q,original)
                 q['times']['source_at']=(at+timedelta(days=1)).isoformat()
                 self.assertIn('source_future',assess(q,at+timedelta(seconds=2))['reasons'])
