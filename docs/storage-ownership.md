@@ -28,6 +28,8 @@ retains its own provider provenance.
 | Personal decisions and quote history | The separate private SQLite journal owns original decision snapshots, append-only corrections and observed closes. Source PostgreSQL remains read-only to the journal sampler. | [My Bets, opportunity logging, consistent exports and backup](bet-journal.md). |
 | Owner appearance | The separate private preferences SQLite file owns the applied palette, colors and appearance. Browser state is a cache; an uncommitted first save is not an applied preference. | [Appearance persistence and recovery](ui-design.md#composition-and-responsive-behavior), private `/api/appearance`. |
 | Operations and policy evidence | `data_runtime` and `data_runtime_command` own Stop, pauses, heartbeat, and control acknowledgments. `current_row_state` holds reset epoch, committed source status, and refresh ordering. `delivery_clock` holds delivery telemetry. `public_fee_schedule` holds reviewed fee evidence and `schema_migration` records the upgrade history. | Admin, runtime authority, delivery diagnostics, and calculation. |
+| First paper decisions | `paper_first_decision` owns one immutable first outcome per campaign, game, schedule and checkpoint target. Protected capture commits the evidence before the dispatcher evaluates it. | The live First paper decisions panel and its evidence exports. |
+| Paper replay and grades | Campaign daily replay saves frozen run snapshots. Sporting results and the grading queue preserve versioned results on their own cadence. | Experiments trade and day ledgers, History & evidence, and exports. |
 | Odds history | The opt-in collector stages admitted pregame material changes and their source witnesses in `odds_archive_*`. An independent worker verifies immutable off-host shards before acknowledging their staged membership. In-game quotes are working data, with exact evidence retained for saved or pinned inspections. | [Archive verification and replay](odds-archive-operations.md). |
 
 ## Remaining working relations
@@ -38,8 +40,11 @@ migration ledger. Migration 092 adds five bounded archive tables.
 SQL read views, partitions, and sequences on demand. The views expose the
 existing query shapes without additional stored copies.
 
-Provider accounting lives separately in the existing guarded ledger and quota
-files. Historical comparison review pins and leases protect their exact inputs.
+Provider accounting lives separately in the collector's guarded ledger and
+quota files, including SportsGameOdds reservations and unresolved charges.
+The collector owns writes to saved state and protected staging. The web role
+reads retained evidence through a read-only mount and submits supported controls
+through PostgreSQL. Historical review pins and leases protect their exact inputs.
 The working database uses compact calculation packets and versioned display
 fragments. Filters sort eligible values from the publication. A custom arbitrage
 stake uses the same payoff function at the requested amount. Native and
@@ -69,13 +74,12 @@ and checksum prefix before running pending scripts in one transaction.
 If it reports an unfamiliar version or changed checksum, check the source
 version and database target before retrying.
 
-Rehearse recovery by restoring the dump to an empty separate database on the
-matching PostgreSQL major version with `pg_restore --exit-on-error
---single-transaction`. Check the migration ledger, saved review hashes, and
-durable Stop and pause state against the restore point. Repeat those checks
-after the forward upgrade. A restored database requires the matching
-application version. Keep any later provider accounting records and the
-upgraded data available if investigating a rollback.
+Use the [off-host restore workflow](odds-archive-operations.md#off-host-restore)
+to verify a checksum and load an empty PostgreSQL 16 cluster. Verify the
+migration ledger, saved run hashes, and durable Stop and pause state. Compare
+the restored source work with the preserved collector spool, originals, quota
+and account records. Keep later records available during rollback and reconcile
+any request with uncertain charge or completion before resuming dispatch.
 
 Native metadata conversion proceeds in bounded maintenance turns. Legacy inline
 rows remain readable while they convert. Existing capacity limits still apply.

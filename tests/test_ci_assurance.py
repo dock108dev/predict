@@ -194,6 +194,24 @@ class RequiredGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Local-only"):
                     module.validate(root)
 
+    def test_project_docs_require_real_markdown_anchors(self):
+        from unittest.mock import patch
+
+        module = load("docs")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            guide = root / "guide.md"
+            reference = root / "reference.md"
+            reference.write_text("# Owner's backup\n\n```sh\n# example\n```\n")
+            with patch.object(module, "DOCUMENTS", ("guide.md", "reference.md")):
+                guide.write_text(
+                    "# Restore\n\n[Restore](#restore) [Backup](reference.md#owners-backup)"
+                )
+                module.validate(root)
+                guide.write_text("[Backup](reference.md#example)")
+                with self.assertRaisesRegex(ValueError, "Missing maintained anchor"):
+                    module.validate(root)
+
     def test_project_docs_reject_links_to_an_ignored_local_artifact(self):
         from subprocess import run
         from unittest.mock import patch

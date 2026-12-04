@@ -10,7 +10,7 @@ from aiohttp import web
 
 from app.collection import original_receipts
 from app.collection.sportsgameodds_adapter import parse_page
-from app.storage.acquisition_snapshot import SnapshotEvidenceUnavailable, read_snapshot
+from app.storage.acquisition_snapshot import SnapshotEvidenceUnavailable, pull_failure_reason, read_snapshot
 from app.storage.market_board import offer
 from app.storage.mens_d1_coverage import PUBLIC_SOURCE, SOURCE
 from app.storage.store import connect, encoded, stamp
@@ -99,6 +99,8 @@ def pull_page(db, query):
         """, (*params, PAGE_SIZE + 1, query['offset'])).fetchall()
     for row in rows:
         row['requested_at'] = row['requested_at'].isoformat()
+        if row['reason'] is not None:
+            row['reason'] = pull_failure_reason(row['reason'])
     return entry_page(rows, query['offset'])
 
 
@@ -141,6 +143,9 @@ def selected_pull(db, query):
     if not pull:
         raise web.HTTPNotFound(reason='This acquisition attempt is unavailable.')
     pull['requested_at'] = pull['requested_at'].isoformat()
+    for key in ('reason', 'last_failed_cursor_attempt'):
+        if pull['details'].get(key) is not None:
+            pull['details'][key] = pull_failure_reason(pull['details'][key])
     offset = query['offset']
     receipts = db.execute("""
         SELECT attempt_id,receipt_sha256,received_at,membership
@@ -164,7 +169,7 @@ def selected_pull(db, query):
         try:
             snapshot = read_snapshot(db, query['pull'])
         except SnapshotEvidenceUnavailable as error:
-            snapshot_evidence = dict(state='unavailable', reason=str(error))
+            snapshot_evidence = dict(state='unavailable', reason=error.reason)
         else:
             rows = pull_quotes(snapshot, pull, query)
     value = entry_page(rows[offset:offset + RECORD_PAGE_SIZE + 1], offset, RECORD_PAGE_SIZE)

@@ -20,6 +20,7 @@ def load(name):
 def readiness_evidence(root, sha="a" * 40, run="10", attempt="1"):
     """Author complete run artifacts without executing product or workflow code."""
     import json
+    from xml.etree.ElementTree import Element, SubElement, tostring
 
     module = load("required_evidence")
     junit = '<testsuite tests="1"><testcase name="authored" time="0.01"/></testsuite>'
@@ -48,6 +49,35 @@ def readiness_evidence(root, sha="a" * 40, run="10", attempt="1"):
             )
             junit_path.parent.mkdir(exist_ok=True)
             junit_path.write_text(junit)
+        if lane == "ci-browser":
+            sql = path / "workspace-sql"
+            sql.mkdir()
+            targets = sorted(module.SQL_BROWSER)
+            (sql / "targets.json").write_text(json.dumps(targets))
+            required = module.required_browser_targets(targets)
+            cases = [
+                target
+                for target in required
+                if not any(other.startswith(target + "::") for other in required)
+            ]
+            report = Element(
+                "testsuite",
+                tests=str(len(cases)),
+                failures="0",
+                errors="0",
+                skipped="0",
+            )
+            for target in cases:
+                source, *parts = target.split("::")
+                name = parts.pop() if parts else "test_authored"
+                module_name = source.removesuffix(".py").replace("/", ".")
+                SubElement(
+                    report,
+                    "testcase",
+                    classname=".".join([module_name, *parts]),
+                    name=name,
+                )
+            (sql / "junit.xml").write_bytes(tostring(report))
         if shard:
             (path / "toolchain.json").write_text(
                 json.dumps(

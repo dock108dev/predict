@@ -14,20 +14,54 @@ from browser_tests.test_research_workspace import record, research_http_fixture
 
 def test_native_data_keeps_exact_odds_when_saved_sizing_and_ev_are_unavailable():
     # Fields from the retained HCU at Louisiana Under 133.5 export.
-    row = dict(game="HCU at UL", league="NCAAB", side="under", selection_label="Under", line="267/2", family="total",
-               venue="novig", kickoff="2026-12-03T01:00:00Z", posted=dict(native_price_probability="0.52"),
-               display=dict(posted_odds="-108", fair_odds="-145", net_ev=None),
-               calculation=dict(status="unavailable", net_ev_percent=None),
-               liquidity=dict(reason="truncated", full_size_supported=False))
-    reference = dict(book="caesars", selected_outcome="under", fair_odds="-145", probability="391/661",
-                     prices=[dict(venue="caesars", side="over", price_american="+130"),
-                             dict(venue="caesars", side="under", price_american="-170")])
-    exact = dict(market="canonical:pregame:fixture|total|full_game", pull="native:"+"b"*64,
-                 offer="a"*64, revision="b"*64)
-    row.update(market_id=exact["market"], pull_id=exact["pull"], id=exact["offer"], revision=exact["revision"])
-    export_query = dict(market_id=[exact["market"]], pull_id=[exact["pull"]], offer_id=[exact["offer"]],
-                        revision=[exact["revision"]])
-    saved = dict(row=row, reference=reference, book={}, calculated_at="2026-12-03T00:05:23.776541+00:00")
+    row = dict(
+        game="HCU at UL",
+        league="NCAAB",
+        side="under",
+        selection_label="Under",
+        line="267/2",
+        family="total",
+        venue="novig",
+        kickoff="2026-12-03T01:00:00Z",
+        posted=dict(native_price_probability="0.52"),
+        display=dict(posted_odds="-108", fair_odds="-145", net_ev=None),
+        calculation=dict(status="unavailable", net_ev_percent=None),
+        liquidity=dict(reason="truncated", full_size_supported=False),
+    )
+    reference = dict(
+        book="caesars",
+        selected_outcome="under",
+        fair_odds="-145",
+        probability="391/661",
+        prices=[
+            dict(venue="caesars", side="over", price_american="+130"),
+            dict(venue="caesars", side="under", price_american="-170"),
+        ],
+    )
+    exact = dict(
+        market="canonical:pregame:fixture|total|full_game",
+        pull="native:" + "b" * 64,
+        offer="a" * 64,
+        revision="b" * 64,
+    )
+    row.update(
+        market_id=exact["market"],
+        pull_id=exact["pull"],
+        id=exact["offer"],
+        revision=exact["revision"],
+    )
+    export_query = dict(
+        market_id=[exact["market"]],
+        pull_id=[exact["pull"]],
+        offer_id=[exact["offer"]],
+        revision=[exact["revision"]],
+    )
+    saved = dict(
+        row=row,
+        reference=reference,
+        book={},
+        calculated_at="2026-12-03T00:05:23.776541+00:00",
+    )
     packet = dict(native_offer=saved, provider_requests=0, scheduled_calculations=0)
 
     def serve(route):
@@ -38,13 +72,18 @@ def test_native_data_keeps_exact_odds_when_saved_sizing_and_ev_are_unavailable()
             route.fulfill(path=ASSETS / Path(location.path).name)
         elif location.path == "/api/research/market-export":
             assert parse_qs(location.query) == export_query
-            route.fulfill(json=packet, headers={"Content-Disposition": 'attachment; filename="exact.json"'})
+            route.fulfill(
+                json=packet,
+                headers={"Content-Disposition": 'attachment; filename="exact.json"'},
+            )
         else:
             route.fulfill(status=404)
 
     with research_http_fixture(serve) as base, sync_playwright() as runtime:
         browser = runtime.chromium.launch()
-        page = browser.new_page(viewport={"width": 390, "height": 660}, accept_downloads=True)
+        page = browser.new_page(
+            viewport={"width": 390, "height": 660}, accept_downloads=True
+        )
         page.goto(base + "/data?" + urlencode(exact))
         detail = page.locator("#game-content")
         expect(detail.get_by_role("heading", name="Under 133.5")).to_be_visible()
@@ -52,8 +91,12 @@ def test_native_data_keeps_exact_odds_when_saved_sizing_and_ev_are_unavailable()
         expect(strip).to_contain_text("-170")
         expect(strip).to_contain_text("Caesars")
         expect(strip).to_contain_text("-145")
-        expect(detail.locator(".market-inspector-summary")).to_contain_text("Insufficient proven depth")
-        assert detail.locator('dt:has-text("Saved EV") + dd').inner_text() == "Unavailable"
+        expect(detail.locator(".market-inspector-summary")).to_contain_text(
+            "Insufficient proven depth"
+        )
+        assert (
+            detail.locator('dt:has-text("Saved EV") + dd').inner_text() == "Unavailable"
+        )
         with page.expect_download() as downloaded:
             detail.get_by_role("link", name="Export this exact observation").click()
         assert json.loads(Path(downloaded.value.path()).read_bytes()) == packet
@@ -61,7 +104,11 @@ def test_native_data_keeps_exact_odds_when_saved_sizing_and_ev_are_unavailable()
         saved["reference"] = None
         page.reload()
         expect(strip.get_by_text("Unavailable", exact=True)).to_have_count(2)
-        expect(detail.get_by_text("No verified sportsbook comparison was captured", exact=False)).to_be_visible()
+        expect(
+            detail.get_by_text(
+                "No verified sportsbook comparison was captured", exact=False
+            )
+        ).to_be_visible()
         browser.close()
 
 

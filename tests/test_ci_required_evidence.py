@@ -40,6 +40,8 @@ class RequiredEvidenceTests(unittest.TestCase):
             "missing-check",
             "hidden-failure",
             "missing-junit",
+            "missing-sql-browser-junit",
+            "missing-win-target-case",
             "extra-shard",
         ):
             with self.subTest(defect=defect), tempfile.TemporaryDirectory() as folder:
@@ -52,6 +54,20 @@ class RequiredEvidenceTests(unittest.TestCase):
                     shutil.rmtree(sql)
                 elif defect == "malformed":
                     metrics.write_text("{broken")
+                elif defect == "missing-sql-browser-junit":
+                    (paths[("ci-browser", None)] / "workspace-sql/junit.xml").unlink()
+                elif defect == "missing-win-target-case":
+                    from xml.etree import ElementTree
+
+                    report_path = (
+                        paths[("ci-browser", None)] / "workspace-sql/junit.xml"
+                    )
+                    report = ElementTree.parse(report_path).getroot()
+                    report.remove(
+                        report.find("testcase[@name='test_win_target_on_phone']")
+                    )
+                    report.set("tests", str(len(report)))
+                    ElementTree.ElementTree(report).write(report_path)
                 elif defect in ("zero", "failed", "skipped"):
                     case = (
                         ""

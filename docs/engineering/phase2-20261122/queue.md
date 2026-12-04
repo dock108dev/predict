@@ -1,6 +1,202 @@
 # Phase 2 completion and deferred backlog
 
-## Active assignment: restore the official-liquidity experiment and finish live reliability
+## Active assignment: publish the official-liquidity experiment's first decision on time
+
+The December 3 baseline is `f89c9f1827c4d6d9caa308e61bf816d5f4e2a8d7`
+on `main` and in the three healthy installed roles.
+[CI recovery](https://github.com/dock108dev/predict/actions/runs/47233721806)
+recorded the installed digests. Use the active Win $25 Official Liquidity
+campaign `ddce527031ed1cbc3761b5010b7e942a1ca7cfddd950867bf3cf70eb891b0d3d`
+with its inclusive December 3, 7:50 PM Eastern cutoff. The prior campaign
+retired at that cutoff and its saved runs remain available.
+
+All 12 7:50 PM source checkpoints committed by 7:51 PM. Their official inputs
+were staged before 7:50 PM. The first post-checkpoint campaign replay showed
+12 missing, and the 8:35 PM replay included all 12. At 10:05 PM, the nine
+9:50 PM official records were already published and still showed as missing
+in the campaign. Its 10:12 PM replay picked them up. At that check the campaign
+had 25 partial, zero missing, one pending and zero paper trades. The checked
+evidence identifies same-slate publication ordering, shared writer contention,
+and the 15-minute replay cadence as separate delays.
+
+The lead owns capture publication, exact per-game decision delivery, signed-in
+verification, and deployment of the integrated change. Publish a game’s matched
+base and official evidence when its protected capture allows, then make the
+committed receipt drive the first paper decision. Keep the frozen inputs,
+decision timestamp and first outcome durable so later research replays can
+change sizing or selection rules against the available evidence. Record input
+failure, a completed pass and an internal decision deadline miss distinctly.
+Preserve the existing T−9 source commit deadline, quote expiry, storage guards,
+venue and sizing rules, campaign history, and acquisition controls.
+
+Reproduce the observed 12-game burst in disposable PostgreSQL with shared
+writer contention, an overlapping protected capture, and duplicate or retried
+publication. Use retained inputs where available and label synthetic load. Trace
+the exact capture, first decision commit and first visible Experiments outcome
+through one naturally due installed wave. Report first-pass timing and any
+misses independently from later replay recovery. Dashboard performance and R2
+retention remain separate assignments. Evidence is retained under
+`.local/win25-reset-20261203-1950/` and `.local/dashboard-watch-20261203/`.
+
+### December 3 baseline trace
+
+Upstream `main`, the three healthy installed roles, and CI run `47233721806`
+all matched `f89c9f1827c4d6d9caa308e61bf816d5f4e2a8d7`. For the 7:50 PM
+wave, source commit witnesses ran from 7:50:08.969 through 7:50:46.301 PM
+Eastern. The 12 expanded official envelopes totalled 24,300,408 staged bytes.
+SQL recorded the official rows from 8:01:48.219 through 8:16:29.367 PM.
+The 8:15:48.494 PM replay snapshot missed two rows that reached SQL before
+that replay finished. The 8:35:21 PM campaign observation included all 12.
+The nine 9:50 PM official rows reached SQL by 10:00:31.061 PM. The 10:05:32
+PM campaign still showed nine missing, and the 10:12:25 PM observation
+included the nine. The earlier runs and first-cutover history remain saved.
+
+The recorded source deadline and its 30-second visible-outcome benchmark
+are per checkpoint. The production timing check follows the first eligible
+naturally due wave through signed-in Experiments paint, then records the
+per-game clocks and any missed or failed outcomes. The first due checkpoint
+listed during baseline verification was December 4 at 3:50 PM Eastern.
+
+### First-decision implementation and qualification
+
+Candidate `939054178268609baeae3ab189fff4df57854249` is on `main`.
+The [guarded release](https://github.com/dock108dev/predict/actions/runs/47262044745)
+deployed this exact revision on the healthy web, collector, and archive by
+10:56 PM Eastern December 3. The migration 135 epoch is 10:55:29.905 PM.
+Hosted validation passed 533 portable, 68 PostgreSQL, and four Chromium
+checks, plus 30 subtests. CodeQL passed for Python, JavaScript, and Actions.
+The [normal push](https://github.com/dock108dev/predict/actions/runs/47262045757)
+passed checks and published the images. Its host handoff refused the pending
+schema and left the running services unchanged. The previous
+[guarded run](https://github.com/dock108dev/predict/actions/runs/47261806392)
+was cancelled before deployment when a browser case found that a poll could
+collapse an overlapping checkpoint before its first visible frame.
+
+Each ready game can commit its exact original and official envelope together
+after the timed sportsbook commit is witnessed. The worker prices from that
+committed pair and appends one outcome for the campaign, game, schedule, and
+checkpoint target. The normal Experiments screen reads it automatically. The
+daily replay and grader keep their saved results and their own timing. The new
+ledger starts prospectively at migration time.
+
+The core implementation passed 533 portable, 68 PostgreSQL, and four Chromium
+checks, plus 30 subtests. The reconstructed 12-game pressure test uses the
+observed 24.3 MB expanded stage sizes and 1,376 auditable candidate counts.
+An overlapping protected capture and the shared writer initially held
+publication. Eleven games reached a first outcome before the slow game's
+source commit. All 12 decision rows were observed committed by T−10 plus
+6.068 seconds. The fixture trade was decided at +5.919 seconds with a +29
+second quote expiry. The expired case stayed a pass. The final browser fixture
+showed both outcomes on the same normal poll for two protected targets two
+seconds apart. First paint was T−10 +6.590 seconds for the trade and +4.590
+seconds for the pass. The predecessor failed this distinct-target visibility check.
+A late replay recovered a qualifying trade while the recorded live outcome
+stayed a deadline miss. The fixture also preserves a source HTTP failure and
+an official evidence failure as separate outcomes.
+
+Twenty-one exact compact envelopes from the two December 3 production waves
+were integrity-checked. The older expanded stage bodies had already drained.
+The reopened compact envelopes contained zero qualified candidates and zero
+validated pass controls. Reconstructed timing, known trade evidence, and the
+read-only retained-input checks are in `.local/paper-first-decision-20261204/`.
+
+The before and after SQL comparison matched all 85 saved-run payload digests
+across the three official-liquidity campaigns. Campaign configuration,
+creation and retirement clocks matched. Collection reported dispatch enabled,
+no source pauses, and no Stop. Hosted receipts and the installed schema
+check are in `.local/win25-first-decision/`.
+
+The signed-in production preflight showed the First paper decisions panel
+and its audit link at 10:56:18 PM Eastern. The active campaign endpoint
+returned HTTP 200. Its first live row is due with the next eligible protected
+capture, Jarvis Christian at Prairie View A&M, December 4 at 3:50 PM Eastern.
+The early capture is complete. The source deadline is 3:51 PM and the first
+visible benchmark is 3:51:30 PM. The read-only observer is armed and will
+write the result here. Its 5:50 PM fallback runs only if the first wave yields
+no timely auditable pass or trade. A one-time follow-up in the same task reads
+the observation receipt. The preflight screenshot and observer receipts
+are in `.local/paper-first-decision-20261204/`.
+
+<!-- win25-first-decision-observation -->
+
+## December 3 cleanup audit remediation assignment
+
+The read-only audit baseline was `939054178268609baeae3ab189fff4df57854249`.
+The lead owns implementation, pod coordination, integration, and verification in
+the existing `main` checkout. Recheck the installed revision and the two active
+live assignments before starting. Preserve the first-decision observer and its
+receipts, the active campaign and saved runs, protection and accounting records,
+and the existing Stop and source-pause choices.
+
+- Make migration dumps safe to publish and make R2 retirement depend on valid,
+  verified recovery points. Surface database backup deferrals and rehearse
+  isolated recovery with the independent accounting state reconciled before
+  collection can resume.
+- Supervise first-decision dispatch and distinguish evaluation, committed SQL
+  visibility, and first visible frame. Preserve immutable per-target outcomes,
+  protected capture priority, and independent daily replay and grading.
+- Qualify the portable, SQL, and browser lanes and their focused selectors.
+  Resolve the current extended-suite catalog and formatting failures. Check
+  effective GitHub rules and measure duplicate candidate work before proposing
+  any release-policy or validation-reuse change.
+- Restrict web writes to the filesystem state it owns, sanitize unexpected
+  acquisition failures, and verify the current PostgreSQL and proxy boundaries.
+  Reconcile Next Steps, operating guides, and authoritative decision values.
+  Extract oversized responsibilities where a tested boundary supports it.
+
+Close each finding with evidence on the integrated revision. Record local,
+hosted, and natural operating evidence in this queue when each is available.
+The naturally due first-decision observation and the Dashboard delivery target
+retain their own acceptance evidence. Continue independent engineering if live
+traffic or a production authority dependency leaves a gap.
+
+### Remediation evidence
+
+The Mac checkout, upstream `main`, and three healthy installed roles initially
+matched `939054178268609baeae3ab189fff4df57854249`. The queue was the sole
+working diff. The existing first-decision observer was still armed and had
+four preflight and history receipts, with no captured live outcome yet.
+
+| Finding | Disposition and evidence |
+| --- | --- |
+| Interrupted dump and R2 drift | The guarded release writes and flushes a hidden partial file before publishing its final name. A killed `pg_dump` left a published partial on the predecessor. The uploader now validates legacy archive contents and streams SHA-256 over the remote ciphertext and sidecars before retiring a point. Regressions cover equal-length drift, interrupted pair deletion, and upgrading with a partial retirement plus only two qualifying replacements. The job reports a block with its reason and last eligible upload verification time. |
+| First-decision worker and clocks | In the real worker entry point on disposable PostgreSQL 16, a dispatcher thread died while a grade committed and two decisions stayed pending. The supervisor now logs a safe diagnostic and recovers those targets while grading continues. The reconstructed browser wave witnessed a trade at T−10 +5.546 s evaluation, +5.556 s independent SQL visibility, and +7.347 s first frame. The overlapping pass measured +4.564 s, +4.572 s, and +5.347 s. Protected capture, ambiguous commit retry, expiry, and daily replay are exercised separately. Migration 135 stays intact and Experiments reads its deadline from the API. |
+| Collector files, diagnostics, and proxy | Managed Compose keeps the same state paths and gives web a read-only mount. The collector keeps writable ledger and staging authority. An acquisition regression reproduced a raw exception in stored details, and a Data regression reproduced a historical raw exception in an API response. New writes use safe reasons and retain operational evidence. Data projects historical reasons safely while preserving the originals. Disposable PostgreSQL qualified dedicated grants. The installed 2.6.2 Caddy accepts `basicauth`, rejects `basic_auth`, and has the local admin listener used by systemd reload. The installed roles still use the legacy PostgreSQL identity. The dedicated role cutover has its own explicit authorization in the Hetzner procedure. |
+| Focused and extended checks | The catalog now owns first-decision portable and SQL fixtures. A standalone pytest run reported two win-target skips. The focused source-only run executed both cases in PostgreSQL-backed Chromium, and Full evidence requires their separate report. Source-only first-decision and offsite preflight passed with the selected regression modules. Effective `main` rules reported zero rules and no classic protection. The matching historical push and guarded runs selected identical targets and repeated about 54 and 69 seconds of preflight. Cross-run reuse stays disabled. Their deployment outcomes differed and there is no cross-run check for a changed installed base or changed required coverage. |
+| Guides and maintainability | Repaired the Next Steps links and the stale UI design anchor. The maintained doc checker now verifies heading fragments. The workspace, paper, storage, and Hetzner guides describe the active campaign, decision ledger and daily replay, and off-host restore and accounting. Dashboard delegates the posted win-target rendering to a dedicated asset. The phone and split-view checks cover all three choices, supported and insufficient depth, and API rejection of an out-of-contract amount. |
+
+The Dashboard options intentionally mirror the posted-target API policy so the
+first click needs no configuration fetch. The browser regression compares the
+visible choices with accepted and rejected POSTs. The browser's independent
+30-second first-decision constant was removed. The immutable migration still
+enforces the original decision window on stored rows. The remaining Dashboard
+module owns refresh, focus and exact inspection together. The native Dashboard
+SQL read/quote module and the depth execution module retain their transaction and
+bounded cashflow cases. The acquisition worker retains its protected dispatch
+and settlement flow. A second extraction would expand those regression surfaces
+without resolving an audit failure. Win-target and delivery browsers share the
+native-book and pregame SQL fixtures, and the first-decision browser uses the
+protected wave fixture. Keep those consumers in disposable PostgreSQL and their
+reports independent from the portable lane.
+
+The Compose rehearsal upgraded the existing web mount, replaced web, restarted
+the collector, and rolled back. It retained the SQL Stop acknowledgment and
+source pause and the ledger's two charged and three held objects. Web received
+`EROFS` opening the ledger for write, while the collector kept write access.
+Signed-in Chromium through Caddy reopened a historical failed pull and downloaded
+the exact retained original with its matching SHA-256. The standalone proxy
+smoke confirmed anonymous Data returned 401 and foreign Origin returned 403.
+The upstream received the rewritten local Host and Origin without Authorization
+or Cookie. Evidence is under `.local/predict-audit-remediation-20261203/isolation/`.
+
+The first-decision wave evidence is under `.local/cleanup-audit-paper-20261203/`.
+The consolidated local and focused source-only receipts are under
+`.local/cleanup-audit-20261203/`. The signed-in 390 px natural Dashboard preflight
+found four current exact NBA offers and a working Follow on the baseline.
+It made eight passive reads with zero provider requests or calculations.
+The first preflight had no contemporaneous source-to-frame observation.
+
+## Previous assignment: restore the official-liquidity experiment and finish live reliability
 
 The installed baseline is `c10207f471cb68ffcba0c04553ac72fec2c3258b`.
 [Guarded CI](https://github.com/dock108dev/predict/actions/runs/47022506086)

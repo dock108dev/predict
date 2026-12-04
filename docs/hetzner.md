@@ -66,6 +66,11 @@ browser origins remain refused. After signing in, normal routes and downloads
 work through the same proxy. Authorization and Cookie credentials are stripped before
 forwarding to the application.
 
+The installed Caddy 2.6 series uses `basicauth`. Validate the deployed
+site against the host's binary before changing that directive. The systemd
+reload command uses Caddy's admin API on `127.0.0.1:2019`. Keep this listener
+on loopback so managed releases can validate and reload the proxy.
+
 ```sh
 curl -sS -D - -o /dev/null https://predict.dock108.dev/favicon.ico
 curl -sS -D - -o /dev/null https://predict.dock108.dev/
@@ -77,13 +82,14 @@ curl -sS -D - -o /dev/null https://predict.dock108.dev/api/bet-journal
 
 ## Releases
 
-Push to `main` to run **CI**. Its single private-beta job performs focused
-data/calculation/deployment checks, builds or reuses cached role images, exercises
-the private proxy, publishes pinned digests and
-deploys through the restricted SSH connection. The runner budget is two minutes;
-GitHub queue time is separate. Failed checks stop the release, and main is
-rechecked before build and server handoff so an older revision cannot replace
-newer work. Full historical regression and user-journey suites are manual-only.
+Push to `main` to run **CI**. The candidate job selects and verifies the
+affected portable, PostgreSQL, and Chromium cases. The release job checks
+the exact candidate evidence, exercises the private proxy, builds or reuses
+role images, publishes pinned digests, and deploys through restricted SSH.
+The ordinary release job has two minutes. Candidate validation and GitHub
+queue time are measured separately. Failed checks stop the release, and main is
+rechecked before build and server handoff. Full validation is manual.
+[CI contract](CI.md)
 
 For manual rescue, select **Run workflow** on **CI**, choosing `main`, or use
 `gh workflow run ci.yml --ref main`. The same focused checks run first. Optional
@@ -113,6 +119,17 @@ Keep this directory and the forced command root-owned. Subsequent managed files
 come from the validated web-image bundle. The forced command validates the role
 and build inputs of each Predict image digest; it accepts no arbitrary remote
 command or destination path.
+
+Web reads the existing state directory through a read-only mount. The collector
+keeps its existing writable files, including the SportsGameOdds ledger, protected
+originals, and staging. An image rollback can reuse the same paths. The separate
+PostgreSQL role cutover below controls SQL privileges.
+
+An authorized schema maintenance run flushes its completed pre-migration dump
+and publishes it atomically. Preserve unpublished and questionable legacy dumps
+for investigation. To restore from loss of the server, follow the off-host
+checksum and disposable restore steps, then reconcile the separate acquisition
+and accounting state before resuming dispatch. [Off-host restore](odds-archive-operations.md#off-host-restore)
 
 For the personal Monitor/Live deployment, install and run the committed
 `deploy/configure-retention.sh` as root before dispatching the image release.
@@ -446,9 +463,9 @@ requires transferring the latest state and accounting deliberately.
 
 The one-time server cleanup keeps older migration backups and the retired
 application's data in a private off-host archive on the Mac. These copies and the
-live odds archive are different records. Preserve the off-host archive; it is not
-temporary build output. A long-term automated off-host destination remains a
-separate storage choice.
+live odds archive are different records. Preserve the Mac archive alongside
+the automated encrypted R2 backups and verified archive shards.
+[Off-host operations](odds-archive-operations.md)
 
 ## Current-row cutover
 

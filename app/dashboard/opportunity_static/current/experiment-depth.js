@@ -186,6 +186,7 @@ function firstDecisionRows(rows) {
     const audit=node('details');
     audit.append(node('summary',`Decided ${exactClock(row.decided_at)}`),pairs({
       'T−10 checkpoint':exactClock(row.target_at),'Source deadline':exactClock(row.deadline_at),
+      'First visible deadline':exactClock(row.decision_deadline_at),
       'Source commit':exactClock(row.source_commit_at),'Official evidence recorded':exactClock(row.official_recorded_at),
       ...(row.quote_expires_at ? {'Quote expiry':exactClock(row.quote_expires_at)} : {}),
     }));
@@ -228,7 +229,8 @@ export function firstDecisions(endpoint,campaign) {
     try {
       const value=await readJSON(endpoint,{signal:AbortSignal.any([active.signal,AbortSignal.timeout(5000)])});
       if (closed || request!==active) return;
-      if (value.campaign_id!==campaign || !Array.isArray(value.decisions)) throw Error();
+      if (value.campaign_id!==campaign || !Array.isArray(value.decisions) ||
+          value.decisions.some(row=>!Number.isFinite(Date.parse(row.decision_deadline_at)))) throw Error();
       const rows=value.decisions;
       const message=rows.length ? `${count(rows.length)} recorded${value.truncated ? ' · Choose a date for more' : ''}` : 'No first paper decisions recorded in this window.';
       if (status.textContent!==message) status.textContent=message;
@@ -239,7 +241,7 @@ export function firstDecisions(endpoint,campaign) {
       const latest=Date.parse(rows[0]?.target_at), current=[], previous=[];
       for (const [index,row] of rows.entries()) {
         const fresh=rendered!==null && !known.has(identities[index]);
-        const overlaps=latest<=Date.parse(row.deadline_at)+30_000;
+        const overlaps=latest<=Date.parse(row.decision_deadline_at);
         (fresh || overlaps ? current : previous).push(row);
       }
       rendered=revision;

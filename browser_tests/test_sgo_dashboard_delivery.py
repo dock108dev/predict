@@ -106,10 +106,13 @@ class SGODashboardDelivery(PregameFixture):
             # distinct groups across sports and enough rows for several pages.
             filler = deepcopy(book)
             filler["market_id"] = "large-slate-filler"
-            filler["_record"]["quote"]["source"]["native_market_id"] = filler["market_id"]
+            filler["_record"]["quote"]["source"]["native_market_id"] = filler[
+                "market_id"
+            ]
             filler["levels"] = [dict(price=".70", quantity="200000")]
             native_trading.publish(db, {"filler": filler}, at=at)
-            db.execute("""WITH copies AS MATERIALIZED (
+            db.execute(
+                """WITH copies AS MATERIALIZED (
                 SELECT o.*,source.payload_bytes,source.payload,source.created_at,
                     CASE WHEN n<=256 THEN 'NBA' ELSE 'NHL' END test_sport,
                     encode(sha256(convert_to('offer-'||n,'UTF8')),'hex') test_offer,
@@ -131,7 +134,9 @@ class SGODashboardDelivery(PregameFixture):
                 test_sport,family,line_role,starts_at,discovered_at,published_at,
                 saved.id,book,record,game_link || '{"status":"fixture_capacity"}'::jsonb,
                 book_valid_until,reference_valid_until,net_ev,active
-            FROM copies JOIN saved ON saved.id=copies.test_snapshot""", (filler["market_id"],))
+            FROM copies JOIN saved ON saved.id=copies.test_snapshot""",
+                (filler["market_id"],),
+            )
 
         fee_cursor, _ = trader.reference_changes(None)
         listener = asyncio.create_task(trader.listen_sgo_references())
@@ -163,7 +168,10 @@ class SGODashboardDelivery(PregameFixture):
             return commit["row"], {
                 "receipt_ms": received.timestamp() * 1000,
                 "admission_ms": commit["admitted_at"].timestamp() * 1000,
-                "selection_ms": datetime.fromisoformat(attempt["selected_at"]).timestamp() * 1000,
+                "selection_ms": datetime.fromisoformat(
+                    attempt["selected_at"]
+                ).timestamp()
+                * 1000,
                 "commit_ms": committed.timestamp() * 1000,
                 "publication_lock_ms": attempt["publication_lock_ms"],
                 "storage_lock_ms": attempt["storage_lock_ms"],
@@ -262,11 +270,25 @@ class SGODashboardDelivery(PregameFixture):
                     else None
                 ),
             )
-            tab.on("response", lambda value: live_statuses.append(value.status)
-                   if urlparse(value.url).path == "/api/research/dashboard-live" else None)
-            tab.on("request", lambda value: full_reads.append(value)
-                   if urlparse(value.url).path == "/api/research/dashboard" else None)
-            unscoped = await tab.request.get(origin + "api/research/dashboard-live?view=upcoming")
+            tab.on(
+                "response",
+                lambda value: (
+                    live_statuses.append(value.status)
+                    if urlparse(value.url).path == "/api/research/dashboard-live"
+                    else None
+                ),
+            )
+            tab.on(
+                "request",
+                lambda value: (
+                    full_reads.append(value)
+                    if urlparse(value.url).path == "/api/research/dashboard"
+                    else None
+                ),
+            )
+            unscoped = await tab.request.get(
+                origin + "api/research/dashboard-live?view=upcoming"
+            )
             self.assertEqual(unscoped.status, 503)
             self.assertIn("capacity reached", (await unscoped.json())["error"])
             await tab.goto(origin)
@@ -275,13 +297,22 @@ class SGODashboardDelivery(PregameFixture):
             fair = row.locator('td[data-label="Fair odds"]')
             ev = row.locator('td[data-label="EV"]')
             await expect(evidence).to_have_attribute("data-exact-quote", exact(initial))
-            first_page, second_page = [await (await tab.request.get(origin +
-                f"api/research/dashboard?view=upcoming&live=1&offset={offset}&limit=50")).json()
-                for offset in (0, 50)]
+            first_page, second_page = [
+                await (
+                    await tab.request.get(
+                        origin
+                        + f"api/research/dashboard?view=upcoming&live=1&offset={offset}&limit=50"
+                    )
+                ).json()
+                for offset in (0, 50)
+            ]
             self.assertEqual(first_page["total"], second_page["total"])
             self.assertEqual(first_page["rows"][0]["id"], initial["id"])
-            self.assertFalse({item["ranked_bet_id"] for item in first_page["rows"]}.intersection(
-                item["ranked_bet_id"] for item in second_page["rows"]))
+            self.assertFalse(
+                {item["ranked_bet_id"] for item in first_page["rows"]}.intersection(
+                    item["ranked_bet_id"] for item in second_page["rows"]
+                )
+            )
             await row.evaluate("element => window.originalRow = element")
             await row.get_by_role("button", name=re.compile(r"^Follow")).click()
             follow = tab.locator("#dashboard-followed-current")
@@ -294,16 +325,21 @@ class SGODashboardDelivery(PregameFixture):
             self.assertIn("Original", opened)
 
             def scoped_busy(response):
-                return (urlparse(response.url).path == "/api/research/dashboard-live"
-                        and response.status == 503 and response.headers.get("retry-after") == "1")
+                return (
+                    urlparse(response.url).path == "/api/research/dashboard-live"
+                    and response.status == 503
+                    and response.headers.get("retry-after") == "1"
+                )
 
             async def occupy_focused_admission():
                 while not release_focused.is_set():
                     response = await tab.request.get(
-                        origin + "api/research/dashboard-live?update_sport=NCAAF&update_prefix=abcdef")
+                        origin
+                        + "api/research/dashboard-live?update_sport=NCAAF&update_prefix=abcdef"
+                    )
                     if not scoped_busy(response):
                         return response
-                    await asyncio.sleep(.025)
+                    await asyncio.sleep(0.025)
 
             held = asyncio.create_task(occupy_focused_admission())
             try:
@@ -312,9 +348,15 @@ class SGODashboardDelivery(PregameFixture):
                 async with tab.expect_response(scoped_busy):
                     unchanged, _ = await commit_reference(deepcopy(schedule))
                 async with tab.expect_response(scoped_busy):
-                    await expect(follow).to_have_attribute("data-current-exact", exact(unchanged))
-                    await expect(evidence).to_have_attribute("data-exact-quote", exact(initial))
-                await expect(tab.locator("#dashboard-status")).to_contain_text("Showing the last successful read")
+                    await expect(follow).to_have_attribute(
+                        "data-current-exact", exact(unchanged)
+                    )
+                    await expect(evidence).to_have_attribute(
+                        "data-exact-quote", exact(initial)
+                    )
+                await expect(tab.locator("#dashboard-status")).to_contain_text(
+                    "Showing the last successful read"
+                )
                 self.assertEqual(len(full_reads), before_busy)
             finally:
                 release_focused.set()
@@ -387,7 +429,11 @@ class SGODashboardDelivery(PregameFixture):
             self.assertFalse(external)
             self.assertTrue(packets)
             self.assertTrue(any(packet.get("total", 0) > 512 for packet in packets))
-            self.assertTrue(any(packet.get("update_scope") == {"sport": "NBA"} for packet in packets))
+            self.assertTrue(
+                any(
+                    packet.get("update_scope") == {"sport": "NBA"} for packet in packets
+                )
+            )
             self.assertGreaterEqual(live_statuses.count(503), 2)
             self.assertTrue(
                 all(
@@ -423,7 +469,13 @@ class SGODashboardDelivery(PregameFixture):
                         first_frames.setdefault(frame["surface"], frame["at"])
                 self.assertEqual(set(first_frames), {"dashboard", "follow"})
                 receipt, admission, selected, committed = (
-                    clocks[key] for key in ("receipt_ms", "admission_ms", "selection_ms", "commit_ms")
+                    clocks[key]
+                    for key in (
+                        "receipt_ms",
+                        "admission_ms",
+                        "selection_ms",
+                        "commit_ms",
+                    )
                 )
                 measurements[kind] = dict(
                     receipt_to_admission_ms=round(admission - receipt, 1),
@@ -441,10 +493,18 @@ class SGODashboardDelivery(PregameFixture):
                     },
                 )
             for name in ("fanduel", "draftkings"):
-                books[name].update(available=True, lastUpdatedAt=datetime.now(timezone.utc).isoformat())
+                books[name].update(
+                    available=True, lastUpdatedAt=datetime.now(timezone.utc).isoformat()
+                )
             restored, _ = await commit_reference(withdrawn_page)
-            await expect(evidence).to_have_attribute("data-exact-quote", exact(restored))
-            await expect(follow).to_have_attribute("data-current-exact", exact(restored))
-            await expect(tab.locator("#dashboard-new-list button").first).to_contain_text("Novig")
+            await expect(evidence).to_have_attribute(
+                "data-exact-quote", exact(restored)
+            )
+            await expect(follow).to_have_attribute(
+                "data-current-exact", exact(restored)
+            )
+            await expect(
+                tab.locator("#dashboard-new-list button").first
+            ).to_contain_text("Novig")
             print(json.dumps(dict(sgo_frames=measurements)))
             await browser.close()

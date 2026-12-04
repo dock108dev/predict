@@ -2,6 +2,11 @@
 
 DASHBOARD_FOCUS_SQL = "tests/test_dashboard_focus_sql.py"
 DASHBOARD_PAIR_BROWSER = "browser_tests/test_dashboard_pair.py"
+DASHBOARD_WIN_TARGET_BROWSER = "browser_tests/test_dashboard_win_target.py"
+DASHBOARD_WIN_TARGET_CASES = tuple(
+    f"{DASHBOARD_WIN_TARGET_BROWSER}::DashboardWinTarget::{name}"
+    for name in ("test_win_target_on_phone", "test_win_target_in_split_view")
+)
 DASHBOARD_WORKSPACE_BROWSER = "browser_tests/test_dashboard_workspace.py"
 DATA_BROWSER = {
     "browser_tests/test_data_game_snapshot.py",
@@ -12,12 +17,20 @@ SGO_MONITOR_SQL = "tests/test_sgo_monitor_admission_sql.py"
 SGO_EXPERIMENT_SQL = "tests/test_experiment_acquisition_sql.py"
 PAPER_FIRST_DECISION_BROWSER = "browser_tests/test_paper_first_decision_wave.py"
 SQL_BROWSER = {
+    DASHBOARD_WIN_TARGET_BROWSER,
     DASHBOARD_WORKSPACE_BROWSER,
     "browser_tests/test_data_game_snapshot.py",
     "browser_tests/test_paper_campaign_integration.py",
     PAPER_FIRST_DECISION_BROWSER,
     "browser_tests/test_sgo_dashboard_delivery.py",
 }
+
+
+def required_browser_targets(targets):
+    if DASHBOARD_WIN_TARGET_BROWSER in targets:
+        return [*targets, *DASHBOARD_WIN_TARGET_CASES]
+    return targets
+
 
 CURRENT = "app/dashboard/opportunity_static/current/"
 BROWSER_SETUP = {
@@ -28,6 +41,15 @@ BROWSER_SETUP = {
     ".github/workflows/full-validation.yml",
     ".nvmrc",
 }
+WIN_TARGET_SOURCES = {
+    CURRENT + "dashboard.js",
+    CURRENT + "dashboard-win-target.js",
+    CURRENT + "research-tools.js",
+    "app/dashboard/research_api.py",
+    "app/comparison/experiment_depth_execution.py",
+    "app/comparison/fixed_profit.py",
+    "app/storage/native_trading_dashboard.py",
+}
 
 
 def native_dashboard_path(path):
@@ -36,6 +58,8 @@ def native_dashboard_path(path):
 
 def workspace_browser(path):
     targets = set()
+    if path in WIN_TARGET_SOURCES:
+        targets.add(DASHBOARD_WIN_TARGET_BROWSER)
     if path in BROWSER_SETUP:
         # This journey launches Chromium through the installed Playwright lock.
         targets.add(DASHBOARD_PAIR_BROWSER)

@@ -3,6 +3,8 @@
 from pathlib import Path
 import re
 import subprocess
+import unicodedata
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCUMENTS = (
@@ -70,9 +72,41 @@ DOCUMENTS = (
 )
 
 
+def anchors(source):
+    """Collect GitHub-style heading fragments and explicit HTML anchors."""
+    found = set(re.findall(r'<a\b[^>]*\b(?:id|name)=["\']([^"\']+)["\']', source))
+    headings = set()
+    fence = None
+    for line in source.splitlines():
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if marker:
+            token = marker[1]
+            if not fence:
+                fence = token
+            elif token.startswith(fence) and not line[marker.end() :].strip():
+                fence = None
+            continue
+        heading = re.match(r"^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)
+        if fence or not heading:
+            continue
+        title = re.sub(r"\[([^]]+)\]\([^)]*\)", r"\1", heading[1])
+        slug = "".join(
+            char
+            for char in title.lower().replace(" ", "-")
+            if char in "-_" or unicodedata.category(char)[0] in "LMN"
+        )
+        key, duplicate = slug, 0
+        while key in headings:
+            duplicate += 1
+            key = f"{slug}-{duplicate}"
+        headings.add(key)
+    return found | headings
+
+
 def validate(root):
     root = root.resolve()
     local_links = {}
+    fragments = {}
     for name in DOCUMENTS:
         document = root / name
         if not document.is_file():
@@ -81,10 +115,11 @@ def validate(root):
         if re.search(r"/(?:Users|home)/[^/\s]+/", source):
             raise ValueError("Personal filesystem path in maintained document: " + name)
         for target in re.findall(r"\]\(([^)]+)\)", source):
-            if target.startswith(("https://", "http://", "mailto:", "#")):
+            if target.startswith(("https://", "http://", "mailto:")):
                 continue
-            reference = Path(target.split("#")[0])
-            path = (document.parent / reference).resolve()
+            filename, _, fragment = target.partition("#")
+            reference = Path(filename)
+            path = (document.parent / reference).resolve() if filename else document
             if (
                 reference.is_absolute()
                 or not path.is_relative_to(root)
@@ -107,6 +142,11 @@ def validate(root):
                 raise ValueError(
                     f"Local-only reference in maintained link: {name}: {target}"
                 )
+            if fragment and path.suffix == ".md":
+                if path not in fragments:
+                    fragments[path] = anchors(path.read_text())
+                if unquote(fragment) not in fragments[path]:
+                    raise ValueError(f"Missing maintained anchor: {name}: {target}")
             if relative.parts:
                 local_links.setdefault(relative.as_posix(), (name, target))
 

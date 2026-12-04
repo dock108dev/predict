@@ -55,7 +55,9 @@ services:
       PREDICT_DB_ROLE: ${PREDICT_WEB_DB_ROLE:-prediction_arb}
       PREDICT_DB_PASSWORD_FILE: /run/predict-db-password
     volumes:
-      - ./state:/predict/.local
+      # Data reads exact originals here. Collection and accounting write
+      # through the collector's separate view of the same existing directory.
+      - ./state:/predict/.local:ro
       - ./socket:/run/predict-postgres:ro
       - type: bind
         source: ${PREDICT_WEB_DB_SECRET:-/dev/null}

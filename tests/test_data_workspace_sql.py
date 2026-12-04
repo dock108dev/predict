@@ -373,6 +373,40 @@ class DataWorkspaceSQL(PregameFixture):
                 WHERE pull_id='browser-pull'""").fetchall()
             self.assertEqual(retained, [dict(attempt_id='browser-attempt', receipt_sha256=digest)])
 
+    async def test_acquisition_browser_preserves_the_attempt_without_returning_legacy_exception_text(self):
+        from app.dashboard import data_browser
+
+        private = 'FileNotFoundError: /private/fixture/account'
+        with self.connect() as db:
+            db.execute("""INSERT INTO public.market_pull(pull_id,requested_at,request_scope,state,details)
+                VALUES ('legacy-private-pull',%s,%s,'failed',%s),
+                       ('known-refused-pull',%s,%s,'refused',%s)""", (
+                stamp(AT), Jsonb(dict(eventIDs='legacy-event')),
+                Jsonb(dict(reason=private, dispatch_at=AT, attempt_id='paid-attempt')),
+                stamp(AT), Jsonb(dict(eventIDs='known-event')), Jsonb(dict(reason='research_sql_runway')),
+            ))
+        app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
+        data_browser.mount(app, self.connect)
+        base = '/api/research/data/'
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(base + 'pulls')
+            self.assertEqual(response.status, 200, await response.text())
+            reasons = {row['pull_id']: row['reason'] for row in (await response.json())['rows']}
+            for pull, expected in (('legacy-private-pull', 'acquisition_failure_unclassified'),
+                                   ('known-refused-pull', 'research_sql_runway')):
+                self.assertEqual(reasons[pull], expected)
+                response = await client.get(base + 'pull', params=dict(pull=pull))
+                self.assertEqual(response.status, 200, await response.text())
+                value = (await response.json())['pull']
+                self.assertEqual(value['details']['reason'], expected)
+                self.assertNotIn(private, await response.text())
+                if pull == 'legacy-private-pull':
+                    self.assertEqual(value['details']['dispatch_at'], AT)
+                    self.assertEqual(value['details']['attempt_id'], 'paid-attempt')
+        with self.connect() as db:
+            retained = db.execute("SELECT details->>'reason' AS reason FROM market_pull WHERE pull_id='legacy-private-pull'").fetchone()
+            self.assertEqual(retained['reason'], private)
+
     async def test_reference_book_prices_never_enter_numeric_trading_filters_or_exports(self):
         with self.connect() as db:
             self.ingest_linked(db, page())

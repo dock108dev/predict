@@ -10,6 +10,7 @@ from threading import Event, Thread
 from psycopg import Error
 
 from app.collection.odds_http import BudgetStop
+from app.diagnostics import failure
 from app.research import market_census, paper_campaigns
 from app.storage import paper_result_queue as queue
 from app.storage.store import connect
@@ -54,6 +55,21 @@ def run_first_decisions(stop, *, connector=connect):
             stop.wait(FIRST_POLL_SECONDS)
 
 
+def _supervise_first_decisions(stop):
+    while not stop.is_set():
+        try:
+            run_first_decisions(stop)
+        except Exception as error:
+            failure(__name__, 'paper_first_dispatch', error)
+        else:
+            if stop.is_set():
+                return
+            LOG.warning('First paper decision dispatcher exited; retrying')
+        # Pending occurrences live in SQL, so a new dispatch loop can recover
+        # after the previous executor's in-flight transactions have settled.
+        stop.wait(FIRST_POLL_SECONDS)
+
+
 def run(stop, *, connector=connect):
     repair_at = queue.utc()
     census_priority = ()
@@ -87,7 +103,7 @@ def main():
     stop = Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    first = Thread(target=run_first_decisions, args=(stop,), name='paper-first-dispatch', daemon=True)
+    first = Thread(target=_supervise_first_decisions, args=(stop,), name='paper-first-dispatch', daemon=True)
     first.start()
     try:
         run(stop)

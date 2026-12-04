@@ -38,14 +38,10 @@ class FakeBucket:
         value = self.values.get(key)
         return len(value) if value is not None else None
 
-    def get_verified(self, key: str, destination: Path, expected_sha256: str) -> dict:
-        data = self.values[key]
-        actual = hashlib.sha256(data).hexdigest()
-        if actual != expected_sha256:
+    def verify_object(self, key: str, expected_sha256: str, expected_size: int) -> None:
+        data = self.values.get(key)
+        if data is None or len(data) != expected_size or hashlib.sha256(data).hexdigest() != expected_sha256:
             raise OSError("remote checksum mismatch")
-        with destination.open("xb") as stream:
-            stream.write(data)
-        return {"key": key, "sha256": actual, "bytes": len(data)}
 
     def delete(self, key: str) -> None:
         self.deletions.append(key)
@@ -80,6 +76,7 @@ def backup_root(tmp_path, monkeypatch, recovery_certificate):
     )
     monkeypatch.setattr(database, "database_bytes", lambda: len(DAILY_BYTES))
     monkeypatch.setattr(database, "protected_capture_pending", lambda: False)
+    monkeypatch.setattr(database, "migration_archive_valid", lambda stream: not stream.read().startswith(b"truncated"))
     monkeypatch.setattr(database, "database_command", lambda *_: [
         sys.executable, "-c", f"import sys; sys.stdout.buffer.write({DAILY_BYTES!r})",
     ])
@@ -193,6 +190,26 @@ def test_daily_dump_rechecks_capture_priority_after_migration_upload(backup_root
     assert all("daily" not in key for key in storage.attempts)
 
 
+def test_migration_source_modified_during_encryption_never_publishes(backup_root, monkeypatch):
+    root, ledger = backup_root
+    backups = root / "backups"
+    backups.mkdir()
+    source = backups / "before-migration.fixture.dump"
+    source.write_bytes(b"first bytes")
+    storage = FakeBucket()
+    encrypt = database.encrypt
+
+    def mutate_then_encrypt(original, output, recipient):
+        source.write_bytes(b"other bytes")
+        encrypt(original, output, recipient)
+
+    monkeypatch.setattr(database, "encrypt", mutate_then_encrypt)
+    with pytest.raises(RuntimeError, match="changed during encryption"):
+        database.upload_database(root, storage, ledger, now=NOW)
+    assert not storage.attempts
+    assert not list((root / "r2/database-spool").iterdir())
+
+
 def existing_backups(backup_root):
     root, ledger = backup_root
     backups = root / "backups"
@@ -271,9 +288,27 @@ def test_checksum_with_equal_length_but_different_bytes_blocks_rotation(backup_r
     storage, _, _, _, recent, _ = existing_backups(backup_root)
     key = database.checksum_key(recent)
     storage.values[key] = b"x" * len(storage.values[key])
-    with pytest.raises(OSError, match="remote checksum mismatch"):
-        database.upload_database(root, storage, ledger, now=NOW)
+    report = database.upload_database(root, storage, ledger, now=NOW)
+    assert report["retention_blocked"] == f"{key}: remote checksum mismatch"
     assert storage.deletions == []
+
+
+def test_encrypted_dump_with_equal_length_but_different_bytes_blocks_rotation(backup_root):
+    root, ledger = backup_root
+    storage, _, migration, _, recent, _ = existing_backups(backup_root)
+    storage.values[recent] = b"x" * len(storage.values[recent])
+    report = database.upload_database(root, storage, ledger, now=NOW)
+
+    assert report["deferred"] and report["retired"] == []
+    assert report["retention_blocked"] == f"{recent}: remote checksum mismatch"
+    assert report["last_verified_backup_at"]
+    assert storage.deletions == []
+    assert migration in storage.values and database.checksum_key(migration) in storage.values
+    attempts = storage.attempts.copy()
+    following_day = database.upload_database(root, storage, ledger, now=NOW + timedelta(days=1))
+    assert following_day["last_verified_backup_at"] == report["last_verified_backup_at"]
+    assert following_day["uploaded"] == []
+    assert storage.attempts == attempts
 
 
 @pytest.mark.parametrize("after_sidecar", [False, True])
@@ -282,8 +317,8 @@ def test_restart_completes_an_interrupted_retirement(backup_root, after_sidecar)
     storage, local_migration, migration, oldest, recent, _ = existing_backups(backup_root)
     checksum = database.checksum_key(migration)
     storage.interrupt_delete = checksum if after_sidecar else migration
-    with pytest.raises(OSError, match="delete readback interrupted"):
-        database.upload_database(root, storage, ledger, now=NOW)
+    blocked = database.upload_database(root, storage, ledger, now=NOW)
+    assert "delete readback interrupted" in blocked["retention_blocked"]
     assert migration not in storage.values
     assert (checksum in storage.values) == (not after_sidecar)
 
@@ -293,3 +328,105 @@ def test_restart_completes_an_interrupted_retirement(backup_root, after_sidecar)
     assert report["uploaded"] == []
     assert storage.deletions == [migration, checksum]
     assert local_migration.is_file()
+
+
+def test_legacy_invalid_migration_files_spools_and_remote_receipts_remain_preserved(backup_root):
+    root, ledger = backup_root
+    storage, migration, previous_key, _, _, _ = existing_backups(backup_root)
+    invalid = migration.with_name("before-migration.invalid.dump")
+    invalid.write_bytes(b"truncated archive with surviving catalog")
+    invalid_digest = hashlib.sha256(invalid.read_bytes()).hexdigest()
+    bad_key = f"databases/migrations/{invalid_digest}.dump.cms"
+    bad_object = b"encrypted truncated archive"
+    storage.values[bad_key] = bad_object
+    bad_sha = hashlib.sha256(bad_object).hexdigest()
+    sidecar = database.checksum_payload(bad_key, bad_sha, len(bad_object))
+    storage.values[database.checksum_key(bad_key)] = sidecar
+    with sqlite3.connect(ledger) as connection:
+        connection.execute("INSERT INTO offsite_database VALUES (?, ?, ?, ?)", (
+            bad_key, bad_sha, len(bad_object), "2026-12-03T23:00:00+00:00",
+        ))
+    spool_dir = root / "r2/database-spool"
+    spool_dir.mkdir()
+    bad_spool = spool_dir / f"migrations-{invalid_digest}.dump.cms"
+    bad_spool.write_bytes(bad_object)
+    partial = migration.with_name(".before-migration.partial.fixture")
+    partial.write_bytes(b"unpublished archive")
+
+    report = database.upload_database(root, storage, ledger, now=NOW)
+
+    assert report["unqualified_migrations"] == [invalid.name]
+    assert report["unqualified_backups"] == [bad_key]
+    assert report["unqualified_spools"] == [bad_spool.name]
+    assert len(report["kept"]) == 3
+    assert report["retired"] == [previous_key]
+    assert bad_key not in storage.attempts
+    assert storage.values[bad_key] == bad_object
+    assert storage.values[database.checksum_key(bad_key)] == sidecar
+    assert bad_spool.read_bytes() == bad_object
+    assert invalid.read_bytes() == b"truncated archive with surviving catalog"
+    assert partial.read_bytes() == b"unpublished archive"
+
+
+def test_restarted_retirement_checks_replacements_again_before_deleting_sidecar(backup_root):
+    root, ledger = backup_root
+    storage, _, migration, _, recent, _ = existing_backups(backup_root)
+    checksum = database.checksum_key(migration)
+    storage.interrupt_delete = migration
+    assert database.upload_database(root, storage, ledger, now=NOW)["retention_blocked"]
+    storage.values[recent] = b"x" * len(storage.values[recent])
+
+    report = database.upload_database(root, storage, ledger, now=NOW)
+
+    assert report["retention_blocked"] == f"{recent}: remote checksum mismatch"
+    assert report["retired"] == []
+    assert report["retirement_pending"] == [migration]
+    assert migration not in report["kept"] and recent not in report["kept"]
+    assert storage.deletions == [migration]
+    assert checksum in storage.values
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_upgrade_can_fill_missing_valid_replacement_and_resume_partial_retirement(backup_root, drift):
+    root, ledger = backup_root
+    storage, local_migration, migration, oldest, recent, _ = existing_backups(backup_root)
+    local_migration.unlink()
+    storage.values.pop(oldest)
+    fourth = "databases/daily/2026-12-03.dump.cms"
+    data = b"fourth uploaded by the legacy job"
+    digest = hashlib.sha256(data).hexdigest()
+    storage.values[fourth] = data
+    storage.values[database.checksum_key(fourth)] = database.checksum_payload(fourth, digest, len(data))
+    with sqlite3.connect(ledger) as connection:
+        connection.execute("ALTER TABLE offsite_database ADD COLUMN retirement_started_at TEXT")
+        connection.execute("UPDATE offsite_database SET retirement_started_at = ? WHERE object_key = ?", (
+            "2026-12-03T22:20:00+00:00", oldest,
+        ))
+        connection.execute(
+            """INSERT INTO offsite_database (object_key,sha256,bytes,verified_at) VALUES (?, ?, ?, ?)""",
+            (fourth, digest, len(data), "2026-12-03T22:00:00+00:00"),
+        )
+
+    incomplete = database.upload_database(root, storage, ledger, now=NOW)
+    assert incomplete["retirement_pending"] == [oldest]
+    assert incomplete["retirement_pending_reason"] == "fewer than three eligible replacement backups"
+    assert incomplete["kept"] == [fourth, recent]
+    assert not storage.deletions
+
+    if drift:
+        storage.values[recent] = b"x" * len(storage.values[recent])
+    report = database.upload_database(root, storage, ledger, now=NOW + timedelta(days=1))
+    if drift:
+        assert report["retention_blocked"] == f"{recent}: remote checksum mismatch"
+        assert report["kept"] == [fourth]
+        assert report["retirement_pending"] == [oldest]
+        assert not storage.attempts and not storage.deletions
+        assert database.checksum_key(oldest) in storage.values
+        return
+    new, = report["uploaded"]
+    assert report["unqualified_backups"] == [migration]
+    assert report["kept"] == [new["key"], fourth, recent]
+    assert report["retirement_pending"] == []
+    assert report["retired"] == [oldest]
+    assert storage.deletions == [database.checksum_key(oldest)]
+    assert migration in storage.values and database.checksum_key(migration) in storage.values

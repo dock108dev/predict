@@ -28,6 +28,51 @@ ORDINARY_PAGE_LEASE = timedelta(minutes=2)
 # membership here. Leave a bounded reserve for them if saved research fills up.
 ORDINARY_INTAKE_RESERVE_BYTES = 64 * 1024 * 1024
 
+# Acquisition history predates the safe projection. Match known producer
+# values exactly so old exception messages cannot pass as reason codes.
+UNCLASSIFIED_FAILURE = 'acquisition_failure_unclassified'
+UNEXPECTED_EXPERIMENT_FAILURE = 'experiment_acquisition_unexpected_failure'
+PULL_FAILURE_REASONS = frozenset({
+    UNCLASSIFIED_FAILURE, UNEXPECTED_EXPERIMENT_FAILURE,
+    'background_memory_capacity', 'background_source_busy', 'background_source_capacity',
+    'capture_cancelled', 'current_observation_disk_free_floor', 'operational_object_budget',
+    'experiment_authority_or_window_closed', 'experiment_causal_clock_order',
+    'experiment_checkpoint_event_identity', 'experiment_checkpoint_kind',
+    'experiment_checkpoint_persistence_after_deadline', 'experiment_checkpoint_rate_headroom',
+    'experiment_checkpoint_window_missed', 'experiment_early_baseline_already_frozen',
+    'experiment_early_outside_24h_window', 'experiment_event_not_returned',
+    'experiment_future_receipt', 'experiment_original_receipt_unavailable',
+    'experiment_rate_window_missed', 'experiment_response_after_deadline',
+    'experiment_response_event_scope', 'experiment_response_not_pregame',
+    'experiment_schedule_changed', 'experiment_source_event_required',
+    'experiment_source_not_initialized', 'experiment_task_not_claimed_or_superseded',
+    'protected_tminus10_capture_due', 'protected_original_byte_capacity',
+    'protected_original_disk_floor', 'protected_original_entry_capacity',
+    'protected_original_manifest_integrity', 'protected_original_payload_integrity',
+    'protected_original_storage_unavailable',
+    'research_disposition_capacity', 'research_record_capacity',
+    'research_retention_capacity', 'research_sql_runway', 'transport_does_not_retain_error_bodies',
+    'sgo_account_object_allowance', 'sgo_account_request_limit', 'sgo_account_reservation_pending',
+    'sgo_account_usage_unreconciled', 'sgo_daily_pacing', 'sgo_protected_checkpoint_headroom',
+    'sgo_provider_interval_limit', 'sgo_provider_interval_usage_stale',
+    'sgo_provider_interval_usage_unreported', 'sgo_provider_rate_limited',
+    'collection paused or rate limited', 'collection stopped or source paused',
+    'provider page could not be parsed', 'provider request outcome uncertain',
+    'provider response unsuccessful', 'response size exceeded', 'sensitive response suppressed',
+    'unsupported response encoding',
+    'discovery_cursor_closed; moving_scope_omissions_uncertain', 'discovery_cursor_walk_unstable',
+    'discovery_page_limit_reached', 'returned_event_outside_collection_window', 'working_surface_only',
+    # The ordinary reader also exposes bounded exception class names written
+    # by its separate page owner. Unknown historical names use the fallback.
+    'AccountAdmissionDelayed', 'ActivityBudgetDelayed', 'CancelledError',
+    'DiscoveryScopeMismatch', 'InvalidProviderPage', 'PregameWindowClosed',
+    'RejectedCursor', 'RuntimeError', 'TransportFailure', 'ValueError',
+})
+
+
+def pull_failure_reason(reason, *, fallback=UNCLASSIFIED_FAILURE):
+    return reason if isinstance(reason, str) and reason in PULL_FAILURE_REASONS else fallback
+
 
 def _admit(db, size, *, ordinary=False):
     from app.research.experiment import _admit as admit, _lock
@@ -365,6 +410,13 @@ def store_evidence(db, pull_id, snapshot, *, prepared=None):
 
 class SnapshotEvidenceUnavailable(ValueError):
     """The exact archived normalized snapshot cannot be verified or read."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason if reason in {
+            'market_snapshot_evidence_missing', 'market_snapshot_evidence_capacity',
+            'market_snapshot_evidence_integrity', 'market_snapshot_evidence_structure',
+        } else 'market_snapshot_evidence_unavailable'
 
 
 def _snapshot_body(db, pull_id):

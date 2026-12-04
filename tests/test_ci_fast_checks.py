@@ -257,6 +257,7 @@ def test_guarded_dispatch_includes_failed_application_commit_and_test_followup(
     plan = module.plan(ROOT, second["paths"])
     assert plan["browser"] == [
         module.DASHBOARD_PAIR_BROWSER,
+        "browser_tests/test_dashboard_win_target.py",
         "browser_tests/test_dashboard_workspace.py",
     ]
     assert followup_path in command(plan, "portable")
@@ -498,6 +499,7 @@ def test_exact_audit_path_mappings_run_in_the_owning_lane():
     dashboard = selected("app/dashboard/opportunity_static/current/dashboard.js")
     assert dashboard["browser"] == [
         module.DASHBOARD_PAIR_BROWSER,
+        "browser_tests/test_dashboard_win_target.py",
         "browser_tests/test_dashboard_workspace.py",
     ]
     assert module.DASHBOARD_PAIR_SQL in command(dashboard, "postgres")
@@ -583,10 +585,44 @@ def test_database_role_changes_check_sql_permissions_and_release_guards():
     assert "tests/test_ci_fast_release.py" in command(result, "portable")
 
 
-def test_first_decision_changes_check_postgres_and_experiments_journey():
-    result = selected("app/research/paper_first_decisions.py")
+@pytest.mark.parametrize(
+    "path",
+    [
+        "app/research/paper_first_decisions.py",
+        "app/research/paper_result_worker.py",
+        "app/dashboard/opportunity_static/current/experiment-depth.js",
+    ],
+)
+def test_first_decision_changes_check_postgres_and_experiments_journey(path):
+    result = selected(path)
+    assert "tests/test_paper_first_decisions.py" in command(result, "portable")
     assert "tests/test_paper_first_decision_wave_sql.py" in command(result, "postgres")
     assert "browser_tests/test_paper_first_decision_wave.py" in result["browser"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "app/dashboard/opportunity_static/current/research-tools.js",
+        "app/dashboard/opportunity_static/current/dashboard-win-target.js",
+        "app/dashboard/research_api.py",
+        "app/storage/native_trading_dashboard.py",
+        "app/comparison/fixed_profit.py",
+    ],
+)
+def test_win_target_source_selects_the_disposable_browser_cases(path):
+    module = load("lane_targets")
+    target = module.DASHBOARD_WIN_TARGET_BROWSER
+    assert target in selected(path)["browser"]
+    assert target in module.SQL_BROWSER
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["deploy/offsite/database.py", "deploy/offsite/main.py", "deploy/release.sh"],
+)
+def test_backup_source_selects_the_retention_and_job_contracts(path):
+    assert load("fast_checks").OFFSITE_TESTS <= set(command(selected(path), "portable"))
 
 
 def test_api_changes_check_passive_data_and_export_behavior():
@@ -596,6 +632,9 @@ def test_api_changes_check_passive_data_and_export_behavior():
     assert "tests/test_data_workspace_client.py" in command(
         selected("app/dashboard/opportunity_static/current/data.js"), "portable"
     )
+    assert "tests/test_data_workspace_sql.py" in command(
+        selected("app/dashboard/data_browser.py"), "postgres"
+    )
 
 
 def test_deploy_changes_check_rollback_healthy_services_and_private_configuration():
@@ -603,6 +642,10 @@ def test_deploy_changes_check_rollback_healthy_services_and_private_configuratio
     pure = command(result, "portable")
     assert "tests/test_ci_fast_release.py" in pure
     assert "tests/test_ci_image_cleanup.py" in pure
+    assert (
+        "tests/test_ci_deploy.py::test_managed_bundle_rejects_writable_web_owner_state"
+        in pure
+    )
     assert (
         "tests/test_ci_deploy.py::test_proxy_reload_failure_restores_files_and_rolls_back_changed_web"
         in pure

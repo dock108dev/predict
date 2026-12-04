@@ -260,6 +260,9 @@ def read_first_decisions(db, identity, *, day=None):
           AND (%s::date IS NULL OR d.target_at<(((%s::date+1)::timestamp
             AT TIME ZONE 'America/New_York')-interval '10 minutes'))
         ORDER BY d.target_at DESC,d.game_id LIMIT 513''', (identity, day, day, day)).fetchall()
-    decisions = [{key: value.isoformat() if isinstance(value, datetime) else value
-                  for key, value in row.items()} for row in rows[:512]]
+    decisions = [
+        dict({key: value.isoformat() if isinstance(value, datetime) else value for key, value in row.items()},
+             decision_deadline_at=(row['deadline_at'] + VISIBLE_BUDGET).isoformat())
+        for row in rows[:512]
+    ]
     return dict(campaign_id=identity, date=day, decisions=decisions, truncated=len(rows) > 512)

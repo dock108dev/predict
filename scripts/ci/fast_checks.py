@@ -22,6 +22,7 @@ from lane_targets import (
     SGO_EXPERIMENT_SQL,
     SGO_MONITOR_SQL,
     native_dashboard_path,
+    required_browser_targets,
     workspace_browser,
 )
 from required_evidence import validate_focused_junit
@@ -59,6 +60,13 @@ SQL_SGO = {
 }
 SQL_DATABASE_ROLES = "tests/test_database_roles_sql.py"
 PAPER_FIRST_DECISION_SQL = "tests/test_paper_first_decision_wave_sql.py"
+PAPER_FIRST_DECISION_UNIT = "tests/test_paper_first_decisions.py"
+OFFSITE_TESTS = {
+    "tests/test_predict_offsite_database.py",
+    "tests/test_predict_offsite_job.py",
+    "tests/test_predict_offsite_odds.py",
+    "tests/test_predict_r2_transport.py",
+}
 SQL_MONITOR = "tests/test_pregame_cohorts_sql.py"
 OFFER_EXPORT = "tests/test_research_offer_export_api.py"
 ASSET_ALLOWLIST = "tests/test_ev09_asset_delivery.py::Assets::test_workspace_asset_route_serves_only_registered_files"
@@ -123,6 +131,7 @@ DOMAINS = {
         "tests/test_ci_deploy.py::test_fast_release_of_unchanged_schema_uses_no_backup",
         "tests/test_ci_deploy.py::test_wrong_image_label_fails_before_compose",
         "tests/test_ci_deploy.py::test_managed_bundle_refuses_a_different_owner_database_before_rollout",
+        "tests/test_ci_deploy.py::test_managed_bundle_rejects_writable_web_owner_state",
         "tests/test_ci_deploy.py::test_success_installs_managed_configuration_after_all_service_health",
         "tests/test_ci_deploy.py::test_proxy_reload_failure_restores_files_and_rolls_back_changed_web",
         "tests/test_ci_deploy.py::test_archive_health_failure_is_a_failed_release_even_after_rollback",
@@ -191,6 +200,10 @@ def plan(root, paths, *, broad=False):
             "uv.lock",
         ):
             scopes.add("deploy")
+        if path.startswith("deploy/offsite/") or path == "deploy/release.sh":
+            pure.update(OFFSITE_TESTS)
+        if path in ("deploy/release.sh", "deploy/offsite/database.py"):
+            pure.add("tests/test_ci_deploy.py")
         if path.startswith("app/collection/"):
             scopes.add("collection")
             sql.add(SGO_EXPERIMENT_SQL)
@@ -260,8 +273,14 @@ def plan(root, paths, *, broad=False):
             "app/research/paper_result_worker.py",
             "app/dashboard/research_workspace_api.py",
         ) or path.startswith("app/dashboard/opportunity_static/current/experiment-"):
+            pure.add(PAPER_FIRST_DECISION_UNIT)
             sql.add(PAPER_FIRST_DECISION_SQL)
-            browser.update({PAPER_FIRST_DECISION_BROWSER, "browser_tests/test_paper_campaign_integration.py"})
+            browser.update(
+                {
+                    PAPER_FIRST_DECISION_BROWSER,
+                    "browser_tests/test_paper_campaign_integration.py",
+                }
+            )
         if path in (
             "app/collection/original_receipts.py",
             "tests/test_original_receipts.py",
@@ -502,7 +521,12 @@ def plan(root, paths, *, broad=False):
             sql.add("tests/test_sql_fixture_template.py")
         if path == "app/dashboard/multi_game_server.py":
             pure.add("tests/test_ev09_asset_delivery.py::Assets")
-        if path in ("app/storage/research_catalog.py", "app/dashboard/research_api.py"):
+        if path in (
+            "app/dashboard/data_browser.py",
+            "app/dashboard/research_api.py",
+            "app/storage/acquisition_snapshot.py",
+            "app/storage/research_catalog.py",
+        ):
             sql.update(
                 {
                     "tests/test_data_workspace_sql.py",
@@ -891,7 +915,10 @@ def preflight_evidence(commands, optional_skips):
                 raise ValueError(
                     "Disposable runner targets differ from the selected plan"
                 )
-            result["tests"] = validate_focused_junit(report, targets, optional_skips)
+            required = (
+                required_browser_targets(targets) if name == "browser" else targets
+            )
+            result["tests"] = validate_focused_junit(report, required, optional_skips)
         except (OSError, ValueError, ParseError) as exc:
             result.update(status="FAIL", error=str(exc))
         evidence.append(result)

@@ -55,6 +55,32 @@ cleanup_images() {
     python3 -I "$staging/image-cleanup.py" --root "$release_root" --apply
 }
 
+publish_migration_backup() {
+    local partial backup
+    partial=$(mktemp backups/.before-migration.partial.XXXXXXXX) || return 1
+    backup="backups/before-migration.${partial##*.}.dump"
+    if ! compose exec -T db pg_dump -h /run/predict-postgres -U prediction_arb -p 55432 -Fc -Z1 -d prediction_arb > "$partial" ||
+        [[ ! -s $partial ]]; then
+        rm -f -- "$partial"
+        return 1
+    fi
+    python3 -I - "$partial" "$backup" <<'PY'
+import os
+import sys
+
+partial, backup = sys.argv[1:]
+with open(partial, "rb") as file:
+    os.fsync(file.fileno())
+os.link(partial, backup)
+os.unlink(partial)
+directory = os.open(os.path.dirname(backup), os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(directory)
+finally:
+    os.close(directory)
+PY
+}
+
 verify_health() {
     local service container health
     for service in "$@"; do
@@ -188,7 +214,7 @@ failed_release() {
 }
 
 release() {
-    local header registry_user registry_token index extra label pending backup
+    local header registry_user registry_token index extra label pending
     local host_changed=0 archive_was_running='' collector_was_running='' registry_config staging
     local archive_settings archive_changed=0 archive_rollout=0 unhealthy_service='unknown' fast_release=0
     local split_roles=0 profile roles_settings roles_changed=0
@@ -288,9 +314,8 @@ release() {
         archive_was_running=${archive_was_running:-$(compose ps --status running --quiet archive)}
         compose stop web collector
         [[ -z $archive_was_running ]] || compose stop archive
-        backup=$(mktemp backups/before-migration.XXXXXXXX.dump)
-        if ! compose exec -T db pg_dump -h /run/predict-postgres -U prediction_arb -p 55432 -Fc -Z1 -d prediction_arb > "$backup"; then
-            rm -f -- "$backup"
+        if ! publish_migration_backup; then
+            echo 'Could not publish a complete migration backup.' >&2
             resume_previous
             return 1
         fi

@@ -128,6 +128,18 @@ def test_duplicate_different_bytes_is_a_conflict(fake_store, tmp_path):
     assert bad_object.read_bytes() == b'evil'
 
 
+def test_streaming_verification_rejects_same_length_remote_drift(fake_store):
+    storage, bucket = fake_store
+    remote = bucket / 'snapshot.dump'
+    remote.write_bytes(b'good')
+    expected_sha = hashlib.sha256(b'good').hexdigest()
+    assert storage.verify_object(remote.name, expected_sha, 4) is None
+    remote.write_bytes(b'evil')
+
+    with pytest.raises(R2StorageError, match='does not match its verified SHA-256 and size'):
+        storage.verify_object(remote.name, expected_sha, 4)
+
+
 def test_restore_does_not_publish_bad_or_replace_existing_file(fake_store, tmp_path):
     storage, bucket = fake_store
     (bucket / 'snapshot.dump').write_bytes(b'archive')

@@ -84,15 +84,17 @@ object by downloading and hashing the full payload. Each database backup has
 a verified SHA-256 sidecar in R2. A missed or failed upload
 stays pending for a later run.
 
-R2 retains the three newest verified database backups across daily and
-migration dumps. Before removing an older backup, the worker checks that
-three newer encrypted dumps and their matching checksum files are available.
-It then removes the older dump and its checksum file. The local receipt
-records the retirement so a later deployment can resume an interrupted
-removal without uploading the expired copy again. If the check fails,
-the worker reports the reason and pauses new database uploads until it
-can complete the rotation. Odds archives and database backups share the
-R2 storage budget.
+R2 retains three verified recovery points across daily and migration dumps.
+Before retirement, reverify the retained ciphertext against its associated
+checksum. An equal-length corrupt object fails that check. Keep questionable
+legacy migration dumps outside rotation and preserve the files and receipts for
+follow-up. The local job receipt records retirement progress so an interrupted
+deletion can resume safely. If upgraded evidence leaves fewer than three
+complete replacements for a pending retirement, a new verified backup can
+fill that gap before the job deletes anything. A current integrity failure
+blocks uploads and deletions. The result records the blocking reason and the
+last successful verification time from an eligible upload receipt. Odds
+archives and database backups share the R2 storage budget.
 
 ```sh
 systemctl start predict-r2-upload.service
@@ -101,25 +103,39 @@ journalctl -u predict-r2-upload.service -n 30
 python3 /srv/predict/r2/uploader.pyz --status
 ```
 
-For a restore check, take an object key and its SHA-256 from the upload ledger
-or a successful run report. Download into a fresh path with
+### Off-host restore
+
+For a restore check, obtain the object key and SHA-256 from the verified
+off-host sidecar and confirm they match the upload receipt. Download into a fresh path with
 `python3 /srv/predict/r2/uploader.pyz --restore-key KEY --sha256 SHA --output FILE`.
 For a database object, decrypt off the server with the matching certificate and
 private key.
 
 ```sh
-openssl cms -decrypt -binary -inform DER -recip recovery.crt -inkey recovery.key   -in backup.dump.cms -out backup.dump
+openssl cms -decrypt -binary -inform DER -recip recovery.crt -inkey recovery.key \
+  -in backup.dump.cms -out backup.dump
 pg_restore --list backup.dump
+PGOPTIONS='-c session_replication_role=replica' \
+  pg_restore --exit-on-error --single-transaction --no-owner --no-privileges \
+    --dbname "$DISPOSABLE_DATABASE_URL" backup.dump
 ```
 
-Use a disposable PostgreSQL database for periodic full restore checks. Keep
-application triggers from firing while loading the already persisted rows by
-setting `PGOPTIONS="-c session_replication_role=replica"` on the superuser
-`pg_restore` command. Open the verification connection with its normal settings
-after the load. R2 upload
-status is independent of PostgreSQL and the on-host archive census. An uploaded
-closed-day shard can be downloaded to its corresponding path under a separate
-archive root for replay.
+Use an empty disposable PostgreSQL 16 database and a disposable superuser URL
+for the rehearsal. Trigger suppression applies only to the load of persisted rows.
+Verify with normal connection settings after the load. Compare applied migration
+digests, saved campaign and replay hashes, first decisions, staged receipts and
+Stop/pause authority against the recovery point. Check that a selected record can
+be reopened through the matching app revision. Reapply the qualified runtime SQL
+roles before starting services on a fresh host.
+
+The PostgreSQL archive is separate from the collector's provider ledger, account
+windows, quota, reserved work, holds, originals and staging. Preserve the newest
+available protected state from each store. Keep dispatch stopped until checked
+checkpoint and source receipts reconcile with staged work and ledger entries.
+Resolve or hold every ambiguous charge, preserve pauses and Stop, and verify the
+account window and available headroom before resuming under the saved policy.
+An uploaded closed-day odds shard can be downloaded to its corresponding path
+under a separate archive root for replay.
 
 ## Set up the off-host destination
 

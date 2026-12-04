@@ -220,6 +220,12 @@ class R2Storage:
             raise R2StorageError('R2 object differs from the local source')
         return _receipt(key, sha256, actual[1])
 
+    def verify_object(self, key: str, expected_sha256: str, expected_size: int) -> None:
+        """Hash the current object without making a local copy."""
+        actual = self._download(_key(key), limit=expected_size)
+        if actual != (expected_sha256, expected_size):
+            raise R2StorageError('R2 object does not match its verified SHA-256 and size')
+
     def get_verified(self, key: str, destination: Path, expected_sha256: str) -> dict:
         """Restore into a new file only after verifying the complete download."""
         key = _key(key)

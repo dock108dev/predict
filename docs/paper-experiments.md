@@ -5,26 +5,28 @@ day** for saved selections and results, **Games and coverage** for incomplete
 inputs, and **History & evidence** for immutable versions and exports.
 [Workspace navigation](personal-data-workspace.md#experiments)
 
-## Win $25 native liquidity
+## Win $25 official liquidity
 
-The saved **Win $25 · Native Liquidity · Nov 27–29** campaign covers all six
-supported leagues with the `public-book-win25-2` policy. It requires at least
-4% unrounded EV for full-game spreads and totals. It chooses one executable
-trade per game, preferring main lines. Verified alternates are eligible below
-+400 American odds. The model sizes from admitted book depth and the captured
-fee terms toward $25 modeled net win profit.
+The active **Win $25 · Official Liquidity · Dec 3, 7:50 PM ET** campaign covers
+all six supported leagues through December 31, 2026. The prospective cutoff is
+inclusive. The `official-native-book-win25-1` policy sizes toward $25 modeled
+net win profit from the official retained book and captured fee terms. It
+requires at least 4% unrounded EV and selects at most one side and one total
+per game, preferring main lines. Earlier campaigns and their saved results
+remain in History & evidence with their original rules.
 
-The November 27 replay uses original evidence from the 1:50 p.m. Eastern cutoff.
-From 8:50 p.m. Eastern, the campaign uses normally scheduled T−10 native
-receipts. The T−9 deadline controls whether an observation qualifies. Receipt
-IDs, source clocks and cutoff evidence support each decision. Later SQL staging
-or retry can publish an admitted receipt with its original decision clocks.
-An absent receipt remains visible as a coverage gap. Saved runs and grades
-retain their original inputs and revisions.
+**First paper decisions** shows the immutable outcome for each campaign,
+game, schedule and checkpoint target after the exact sportsbook and official
+evidence reaches SQL. The recorded T−9 source deadline and the first-decision
+deadline travel with each target. The panel updates automatically and exposes
+trade, auditable pass, evidence failure or deadline miss. A quote must still
+be valid at evaluation. The prospective decision ledger begins at migration 135.
 
-Migration 129 supports receipts up to 8 MiB. The collector stages admitted
-receipts durably until SQL publication. Preserve the live staging spool and existing
-database throughout an image fallback. [Collector recovery on Hetzner](hetzner.md#collector-recovery-after-the-win-25-receipt-expansion)
+Daily replay independently reads retained inputs, saves its own result versions,
+and attaches sporting grades when they arrive. Late publication can add evidence
+to a replay while the first decision keeps its original outcome. Preserve the
+protected original archive and staging spool with the database during an image
+fallback. [Collector recovery on Hetzner](hetzner.md#collector-recovery-after-the-win-25-receipt-expansion)
 
 ## Legacy NCAAB backtest
 
@@ -66,7 +68,7 @@ decoding the full quote population again. This shortcut requires terminal tasks,
 deferred results and unchanged game membership, schedule, checkpoint pointers,
 capture states and attempt records; a changed source or definition is replayed.
 
-## Selection and sizing
+## Legacy selection and sizing
 
 Only a valid frozen late checkpoint qualifies. The existing collector targets
 T−10 with a T−10 through T−9 engineering window. Missed, refused, corrected-baseline

@@ -111,6 +111,18 @@ class DashboardWinTarget(PregameFixture):
                 )
                 assert first["modeled_net_ev"] is not None
                 await expect(target).to_have_value("25")
+                assert await target.locator("option").evaluate_all(
+                    "options => options.map(option => option.value)"
+                ) == ["25", "50", "100"]
+                unsupported = await tab.request.post(
+                    str(server.make_url(amount_path)),
+                    data={**checks[0], "target_profit_usd": "30"},
+                    headers={"Origin": str(server.make_url("/")).rstrip("/")},
+                )
+                assert unsupported.status == 422
+                assert (
+                    "Choose a $25, $50, or $100 win target" in await unsupported.text()
+                )
                 await expect(
                     dialog.get_by_text("EV before fees", exact=True)
                 ).to_be_visible()

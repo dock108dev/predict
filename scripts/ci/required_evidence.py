@@ -7,6 +7,7 @@ import subprocess
 from xml.etree.ElementTree import ParseError
 
 from reporting import case_status, junit
+from lane_targets import SQL_BROWSER, required_browser_targets
 from signals_context import actions, inherited_artifact_attempts
 from signals_evidence import artifacts
 
@@ -156,7 +157,20 @@ def validate(artifact, lane, shard):
         if names != ["browser" if lane == "ci-browser" else "postgres"]:
             raise ValueError("Behavior report check inventory is incomplete")
         passing_junit(path / "junit.xml")
-        if lane == "storage":
+        if lane == "ci-browser":
+            sql = path / "workspace-sql"
+            targets = json.loads((sql / "targets.json").read_text())
+            if targets != sorted(SQL_BROWSER):
+                raise ValueError(
+                    "Disposable browser targets differ from the registered lane"
+                )
+            policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
+            validate_focused_junit(
+                sql / "junit.xml",
+                required_browser_targets(targets),
+                policy["preflight_optional_skips"],
+            )
+        else:
             toolchain = json.loads((path / "toolchain.json").read_text())
             if not isinstance(toolchain, dict) or (
                 toolchain.get("shard_index"),

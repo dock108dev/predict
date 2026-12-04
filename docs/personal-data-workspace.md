@@ -23,6 +23,9 @@ the selected sport and bet type. A notice causes a read of committed prices.
 If the stream drops, the board keeps polling and reconnects. The saved pull and
 native book clocks remain available in the quote inspector during reconnect.
 The stream follows committed storage and incurs no provider calls from the page.
+Open a fresh ranked native offer to model a $25, $50 or $100 net win at its
+posted ask. The inspector shows the required stake and displayed liquidity at
+that price, including a shortage when the target exceeds supported size.
 
 ## Data
 
@@ -67,12 +70,13 @@ displayed with the editable choices. Results stay paper only. Exact legacy run
 links still open saved evidence.
 [Paper experiment rules](paper-experiments.md)
 
-**Win $25 · Native Liquidity · Nov 27–29** uses the all-sports native-book
-policy for spreads and totals, at least 4% EV, and one trade per game. Its
-original-book replay starts November 27 at 1:50 p.m. Eastern. Its prospective
-capture segment starts the same day at 8:50 p.m. Eastern. Compare coverage and
-the displayed clocks for the two segments in **Games and coverage**. See
-**History & evidence** for the retained receipt chain and saved exports.
+**Win $25 · Official Liquidity · Dec 3, 7:50 PM ET** is the active campaign.
+**First paper decisions** shows the first outcome from each eligible protected
+checkpoint as the collector commits it. The panel can show overlapping targets
+together and links their evidence. **All trades**, **By day**, and **History &
+evidence** show the independent daily replay, grading, and saved exports.
+An outcome recovered by a later replay keeps its original first-decision status.
+[Official liquidity rules](paper-experiments.md#win-25-official-liquidity)
 
 ## Collection controls
 

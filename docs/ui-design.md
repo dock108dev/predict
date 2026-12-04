@@ -215,7 +215,7 @@ verified live execution size require separate capabilities.
 ## Verification
 
 Use the focused checks in [Development](development.md#focused-checks) and
-[CI](CI.md#selecting-local-cases). Browser fixtures cover row and math actions,
+[CI](CI.md#local-reproduction). Browser fixtures cover row and math actions,
 single-layer game/comparison return, empty/failed reads, late filter responses, retained filters,
 update-check failures, price formats and narrow layouts. SQL cases use disposable
 PostgreSQL for grouping, exact matching, reference independence, fee expiry,

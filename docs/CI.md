@@ -121,6 +121,9 @@ execution uses disposable fixtures. Set `PG_CONFIG` to PostgreSQL 16's
 locked Playwright environment and Chromium from the Full validation setup.
 Browser lock and hosted setup edits select a Chromium smoke. The local affected
 selector runs SQL-backed browser targets inside the disposable PostgreSQL harness.
+Full and focused validation require both Dashboard win-target cases to execute
+in the PostgreSQL-backed Chromium lane. The two reports for Full validation
+retain the offline browser cases and the separate disposable SQL browser cases.
 
 For a specific changed owner, running its narrow regression directly remains
 appropriate. Full local subsystem routing and explicit extended assurance remain
@@ -138,3 +141,15 @@ probability quality and trading results.
 Measure the complete job, including setup and release, against the two-minute
 budget. Cold downloads, runner queue and exceptional migration work must remain
 visible. Preserve backups and data guards while optimizing measured bottlenecks.
+
+On December 3, 2026, GitHub reported zero effective rules for `main` and no
+classic branch protection. The candidate and release dependency above is the
+deployment gate. The push and guarded runs for `93905417` selected the same
+22 paths against the same installed base. They spent 54 and 69 seconds on
+selected preflight, and their release checks took 4.6 and 5.2 seconds. The push
+passed preflight but stopped at the host's pending-schema guard. The guarded
+run independently verified and deployed the candidate. Both modes continue to
+run their own checks. A cross-run reuse contract would need exact candidate,
+policy, installed comparison, target coverage, and successful report identities.
+[Push run](https://github.com/dock108dev/predict/actions/runs/47262045757) ·
+[Guarded run](https://github.com/dock108dev/predict/actions/runs/47262044745)

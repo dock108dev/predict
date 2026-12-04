@@ -64,7 +64,14 @@ def upload(root, only, max_odds_files):
                     else:
                         if report[name].get('errors'):
                             report['errors'].append(dict(job=name, error='one_or_more_uploads_failed'))
-                report['state'] = 'failed' if report['errors'] else 'completed'
+                if report['errors']:
+                    report['state'] = 'failed'
+                elif report.get('database', {}).get('retention_blocked'):
+                    report.update(state='blocked', reason='database_retention_blocked')
+                elif report.get('database', {}).get('retirement_pending_reason'):
+                    report.update(state='deferred', reason='database_replacements_pending')
+                else:
+                    report['state'] = 'completed'
         report['finished_at'] = datetime.now(timezone.utc).isoformat()
         save_report(report_path, report)
     return report
@@ -98,4 +105,4 @@ def main():
     os.umask(0o077)
     report = upload(args.root, args.only, args.max_odds_files)
     print(json.dumps(report), flush=True)
-    return int(report['state'] == 'failed')
+    return int(report['state'] in ('blocked', 'failed'))

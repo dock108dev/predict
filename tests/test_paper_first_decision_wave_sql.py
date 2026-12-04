@@ -4,8 +4,10 @@ import asyncio
 import json
 import os
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
@@ -16,8 +18,8 @@ from psycopg.types.json import Jsonb
 
 from app.collection.experiment_depth import ExperimentDepth
 from app.comparison.execution_contract import expected
-from app.research import experiment, paper_campaigns, paper_first_decisions
-from app.storage import acquisition_snapshot, experiment_depth
+from app.research import experiment, paper_campaigns, paper_first_decisions, paper_result_worker, workspace
+from app.storage import acquisition_snapshot, experiment_depth, paper_result_queue
 from app.storage.store import encoded, hashed, stamp
 from tests.latest_board_fixture import SOCKET, LatestBoardFixture
 from tests.test_paper_campaigns import native_fixed_config
@@ -205,6 +207,81 @@ class WaveFixture(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class FirstDecisionWaveSQL(WaveFixture):
+    async def test_worker_entry_point_recovers_dispatch_without_stopping_grading(self):
+        target = experiment.utc().replace(microsecond=0) - timedelta(seconds=4)
+        campaign, claims = self.prepare_wave(target, ['trade', 'pass'], offsets={'pass': 2})
+        collector = self.restart_collector()
+        with self.connect() as db:
+            for label, claim in claims.items():
+                stage_pair(collector, claim, label)
+                received = experiment._dbclock(db)
+                checkpoint = fixture_capture(db, claim, received)
+                witness(db, claim, checkpoint, received)
+            run_id = workspace.replay(db, '2026-11-23', workspace.PILOT_VERSION, {})['run']['id']
+            self.assertTrue(paper_result_queue.read(db, run_id, status_only=True)['pending'])
+        await publish_turn(collector)
+
+        stop, failed, allow_retry, retrying, graded = (Event() for _ in range(5))
+        original_pending = paper_campaigns.pending_first_decisions
+        original_grade = paper_result_queue.process_one
+
+        def fail_once(db):
+            pending = original_pending(db)
+            if not failed.is_set():
+                self.assertEqual(len(pending), 2)
+                failed.set()
+                raise RuntimeError('fixture-private-error-detail')
+            if not allow_retry.wait(8):
+                raise AssertionError('grading did not finish while dispatch was down')
+            retrying.set()
+            return pending
+
+        def grade(db):
+            if not failed.wait(8):
+                raise AssertionError('dispatcher did not reach the injected error')
+            result = original_grade(db)
+            if not paper_result_queue.read(db, run_id, status_only=True)['pending']:
+                graded.set()
+            return result
+
+        dispatch = partial(paper_result_worker.run_first_decisions, connector=self.connect)
+        grader = partial(paper_result_worker.run, connector=self.connect)
+        with (patch.object(paper_result_worker.os, 'nice'),
+              patch.object(paper_result_worker.signal, 'signal'),
+              patch.object(paper_result_worker, 'Event', return_value=stop),
+              patch.object(paper_result_worker, 'run_first_decisions', dispatch),
+              patch.object(paper_result_worker, 'run', grader),
+              patch.object(paper_campaigns, 'pending_first_decisions', side_effect=fail_once),
+              patch.object(paper_result_queue, 'process_one', side_effect=grade),
+              self.assertLogs(paper_result_worker.__name__, level='WARNING') as logs):
+            worker = Thread(target=paper_result_worker.main)
+            worker.start()
+            try:
+                self.assertTrue(graded.wait(8), 'independent grade must finish despite dispatcher failure')
+                with self.connect() as db:
+                    self.assertEqual(committed_rows(db, campaign), [])
+                    self.assertIsNotNone(paper_result_queue.read(db, run_id)['version'])
+                allow_retry.set()
+                self.assertTrue(retrying.wait(4), 'dispatcher did not retry after its fatal poll')
+                for _ in range(80):
+                    with self.connect() as db:
+                        rows = committed_rows(db, campaign)
+                    if len(rows) == 2:
+                        break
+                    stop.wait(0.05)
+                self.assertEqual({row['state'] for row in rows}, {'trade', 'pass'})
+            finally:
+                allow_retry.set()
+                stop.set()
+                worker.join(8)
+            self.assertFalse(worker.is_alive())
+        self.assertTrue(any('paper_first_dispatch' in entry and 'RuntimeError' in entry for entry in logs.output))
+        self.assertNotIn('fixture-private-error-detail', '\n'.join(logs.output))
+        with self.connect() as db:
+            self.assertEqual(paper_first_decisions.pending_first_decisions(db), [])
+            self.assertEqual([row['decided_at'] for row in committed_rows(db, campaign)],
+                             [row['decided_at'] for row in rows])
+
     async def test_concurrent_wave_uses_exact_witness_and_survives_commit_before_acknowledgement(self):
         cases = dict([('evidence_failure', 'evidence_failure'), ('trade', 'trade'), ('expired', 'expired'),
                       ('slow', 'pass'), *((f'pass-{index}', 'pass') for index in range(8))])
@@ -257,6 +334,21 @@ class FirstDecisionWaveSQL(WaveFixture):
             pending = {row['game_id']: row for row in paper_first_decisions.pending_first_decisions(db)}
             self.assertEqual(len(pending), 11)
             self.assertNotIn(claims['slow']['game_id'], pending)
+        with self.connect() as writer, writer.transaction():
+            experiment._lock(writer)
+            self.assertEqual(await asyncio.to_thread(decisions_turn, self.connect), [None] * 11)
+            with self.connect() as reader:
+                self.assertEqual(committed_rows(reader, campaign), [])
+        with self.assertRaisesRegex(RuntimeError, 'interrupted before commit'):
+            with self.connect() as writer, writer.transaction():
+                evaluated = paper_first_decisions.record_first_decision(writer, pending[trade_game])
+                self.assertEqual(evaluated['state'], 'trade')
+                with self.connect() as reader:
+                    self.assertEqual(committed_rows(reader, campaign), [])
+                raise RuntimeError('interrupted before commit')
+        with self.connect() as reader:
+            self.assertEqual(committed_rows(reader, campaign), [])
+            self.assertEqual(len(paper_first_decisions.pending_first_decisions(reader)), 11)
         self.assertEqual(len([row for row in await asyncio.to_thread(decisions_turn, self.connect) if row]), 11)
         with self.connect() as db:
             self.assertIsNone(paper_first_decisions.record_first_decision(db, pending[trade_game]))
@@ -304,6 +396,12 @@ class FirstDecisionWaveSQL(WaveFixture):
     async def test_late_recovery_and_source_failure_keep_their_original_outcomes(self):
         target = experiment.utc().replace(microsecond=0) - timedelta(minutes=2)
         historical = target + timedelta(seconds=2)
+
+        def restore_record_clock():
+            with self.connect() as db:
+                db.execute('ALTER TABLE public.ev_experiment_record ALTER COLUMN recorded_at SET DEFAULT clock_timestamp()')
+
+        self.addCleanup(restore_record_clock)
         with self.connect() as db:
             db.execute(sql.SQL('ALTER TABLE public.ev_experiment_record ALTER COLUMN recorded_at SET DEFAULT {}')
                        .format(sql.Literal(historical)))
@@ -338,8 +436,6 @@ class FirstDecisionWaveSQL(WaveFixture):
             self.assertEqual(paper_first_decisions.pending_first_decisions(db), [])
             with self.assertRaises(psycopg.DatabaseError), db.transaction():
                 db.execute("UPDATE public.paper_first_decision SET state='trade' WHERE campaign_id=%s", (campaign,))
-            from app.research import workspace
-
             with patch.object(paper_campaigns.queue, 'utc', return_value=target + timedelta(minutes=10)):
                 run = paper_campaigns.tick(db)
             self.assertIsNotNone(run)

@@ -231,7 +231,7 @@ def release_host(tmp_path):
     (payload / "compose.yml").write_text("original-compose\n")
     (payload / "predict.Caddyfile").write_text("candidate-proxy\n")
 
-    def configuration():
+    def configuration(*, read_only_web=False):
         def bind(source, target, readonly=False):
             return dict(
                 type="bind",
@@ -259,7 +259,7 @@ def release_host(tmp_path):
                 web=dict(
                     environment=dict(PREDICT_DATABASE_CAP_GIB="4"),
                     ports=[dict(host_ip="127.0.0.1", published="8784", target=8784)],
-                    volumes=[bind("state", "/predict/.local"), socket],
+                    volumes=[bind("state", "/predict/.local", read_only_web), socket],
                 ),
                 collector=dict(
                     environment=dict(PREDICT_DATABASE_CAP_GIB="4"),
@@ -294,10 +294,20 @@ def release_host(tmp_path):
         cleanup_failure=False,
         fast=False,
         split_roles=False,
+        web_state_fault=None,
+        interrupted_dump=False,
     ):
         import os
 
-        config = configuration()
+        config = configuration(read_only_web=web_state_fault != "writable")
+        if web_state_fault == "bypass":
+            config["services"]["web"]["volumes"].append(
+                dict(
+                    type="bind",
+                    source=str(tmp_path / "state"),
+                    target="/alternate-state",
+                )
+            )
         if split_roles:
             for role in ROLES:
                 service = config["services"][role]
@@ -366,6 +376,7 @@ old_web=$5
 bad_archive=$6
 unhealthy_reused=$7
 cleanup_failure=$8
+interrupted_dump=$9
 CADDY_DIRECTORY="$PWD/caddy"
 cleanup_images() { echo cleanup-images >> invocations; [[ $cleanup_failure == 0 ]]; }
 docker() {
@@ -389,7 +400,12 @@ docker() {
                 config)
                     if [[ $compose_path == *'.release.'* ]]; then cat candidate-compose.json; else cat previous-compose.json; fi ;;
                 ps) echo "fixture-${*: -1}" ;;
-                exec) echo dump ;;
+                exec)
+                    echo dump
+                    if [[ $interrupted_dump == 1 && $* == *' pg_dump '* ]]; then
+                        kill -KILL "$$"
+                    fi
+                    ;;
                 run)
                     if [[ $* == *' python -c '* ]]; then
                         if [[ $PREDICT_WEB_IMAGE == "$old_web" ]]; then echo 0; else echo "$pending_fixture"; fi
@@ -415,6 +431,7 @@ release
                 str(int(bad_archive)),
                 unhealthy_reused,
                 str(int(cleanup_failure)),
+                str(int(interrupted_dump)),
             ],
             cwd=tmp_path,
             input=request,
@@ -518,7 +535,21 @@ def test_forward_migration_backs_up_and_releases_together(release_host):
     assert len(stops) == 2 and max(stops) < backup < migrate < rollout
     assert "-Fc -Z1" in commands[backup]
     assert not any("stop db" in line for line in commands)
+    (dump,) = (installed.parent / "backups").glob("before-migration.*.dump")
+    assert dump.read_text() == "dump\n"
     assert installed.read_text() == image_env(candidate)
+
+
+def test_interrupted_release_does_not_publish_a_partial_migration_dump(release_host):
+    previous, _, installed, image_env, run = release_host
+    result, commands = run(changed=set(ROLES), pending=1, interrupted_dump=True)
+    assert result.returncode == -9
+    directory = installed.parent / "backups"
+    assert not list(directory.glob("before-migration.*.dump"))
+    (partial,) = directory.glob(".before-migration.partial.*")
+    assert partial.read_text() == "dump\n"
+    assert not any(command.endswith("app.storage migrate") for command in commands)
+    assert installed.read_text() == image_env(previous)
 
 
 def test_wrong_image_label_fails_before_compose(release_host):
@@ -550,6 +581,16 @@ def test_managed_bundle_refuses_a_different_owner_database_before_rollout(releas
     assert (
         installed.parent / "caddy/predict.Caddyfile"
     ).read_text() == "original-proxy\n"
+
+
+@pytest.mark.parametrize("fault", ["writable", "bypass"])
+def test_managed_bundle_rejects_writable_web_owner_state(release_host, fault):
+    previous, _, installed, image_env, run = release_host
+    result, commands = run(changed={"web"}, web_state_fault=fault)
+    assert result.returncode != 0
+    assert "Managed host configuration validation failed" in result.stderr
+    assert not any(" up " in line or " stop " in line for line in commands)
+    assert installed.read_text() == image_env(previous)
 
 
 def test_fast_release_refuses_pending_schema_before_touching_services(release_host):

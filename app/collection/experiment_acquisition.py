@@ -14,11 +14,13 @@ from datetime import datetime, timedelta, timezone
 import inspect
 
 from app.storage.store import ROOT, connect, hashed, stamp
+from app.storage.acquisition_snapshot import UNEXPECTED_EXPERIMENT_FAILURE, pull_failure_reason
 from app.comparison.reference_scope import REQUEST_BOOKS
-from app.diagnostics import failure as report_failure
+from app.diagnostics import failure as report_failure, failure_details
 from app.research.experiment import LATE_BATCH_SIZE
 from .bulk_checkpoint import owned_thread
-from .current_policy import aggregate_provider, aggregate_scope
+from .current_policy import PregameWindowClosed, aggregate_provider, aggregate_scope
+from .sportsgameodds_collector import AccountAdmissionDelayed, DailyObjectPacing
 from .sportsgameodds_transport import ODD_IDS
 
 VERSION = 'first-observed-24h-tminus10-acquisition-1'
@@ -71,6 +73,23 @@ class CheckpointStorageUnavailable(CheckpointUnavailable):
     """The pre-dispatch storage check could not fit this request scope."""
 
 
+def _failure_evidence(exc, operation, details=None):
+    evidence = dict(details or {})
+    if isinstance(exc, CheckpointUnavailable):
+        evidence.update(exc.details)
+    if isinstance(exc, asyncio.CancelledError):
+        reason = 'capture_cancelled'
+    elif isinstance(exc, PregameWindowClosed):
+        reason = 'experiment_authority_or_window_closed'
+    else:
+        code = exc.reason_code if isinstance(exc, AccountAdmissionDelayed) else str(exc)
+        reason = pull_failure_reason(code, fallback=UNEXPECTED_EXPERIMENT_FAILURE)
+    if reason == UNEXPECTED_EXPERIMENT_FAILURE and 'failure' not in evidence:
+        report_failure(__name__, operation, exc)
+        evidence['failure'] = failure_details(exc)
+    return dict(evidence, reason=reason)
+
+
 def _start_pull(task, params, at):
     from app.storage.acquisition_snapshot import start
     with connect() as db:
@@ -92,7 +111,7 @@ async def _close_failed_pull(pull_id, state, details):
 
 
 def _cancelled_evidence(exc):
-    return dict(reason='capture_cancelled') | getattr(exc, 'checkpoint_details', {})
+    return dict(getattr(exc, 'checkpoint_details', {}), reason='capture_cancelled')
 
 
 def request_scope(task):
@@ -258,7 +277,7 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
         try:
             require_disk_space(ROOT / '.local/postgres', append_bytes=append_bytes)
         except BudgetStop as exc:
-            raise CheckpointStorageUnavailable(str(exc)) from exc
+            raise CheckpointStorageUnavailable('current_observation_disk_free_floor') from exc
 
     async def check(_params, *, own_reserved=False):
         moment = worker.now()
@@ -350,21 +369,20 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
         details = dict(request_scope=params, original_response=receipt,
             dispatch_at=dispatched_at.isoformat() if dispatched else None,
             failed_at=worker.now().isoformat(), timings=timings)
-        details.update(getattr(exc, 'details', {}) or {})
+        details = _failure_evidence(exc, 'checkpoint_acquisition', details)
         cancelled = isinstance(exc, asyncio.CancelledError)
         if cancelled:
             exc.checkpoint_details = details
-        reason = str(exc)[:160] or type(exc).__name__
         if pull_id:
             await _close_failed_pull(pull_id, 'cancelled' if cancelled else 'failed' if dispatched else 'refused',
-                                     details | dict(reason=reason))
+                                     details)
         if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
             raise
         if isinstance(exc, CheckpointUnavailable):
             exc.dispatched = dispatched
             exc.details = details
             raise
-        raise CheckpointUnavailable(reason, dispatched=dispatched, details=details) from exc
+        raise CheckpointUnavailable(details['reason'], dispatched=dispatched, details=details) from exc
     finally:
         if late and not request_locked:
             worker.experiment_late_waiting = False
@@ -411,7 +429,7 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
         if pull_id:
             await _close_failed_pull(pull_id,
                 'cancelled' if isinstance(exc, asyncio.CancelledError) else 'failed',
-                dict(getattr(exc, 'details', None) or details, reason=str(exc)[:160] or type(exc).__name__))
+                _failure_evidence(exc, 'checkpoint_response', details))
         raise
 
 
@@ -601,8 +619,8 @@ class ExperimentAcquisition:
                 return saved
 
     async def _failed_turn(self, worker, task, exc, acquired=None):
-        reason = str(exc)[:160] or type(exc).__name__
-        details = getattr(exc, 'details', None) or (acquired or {}).get('acquisition')
+        details = _failure_evidence(exc, 'checkpoint_turn', (acquired or {}).get('acquisition'))
+        reason = details['reason']
         dispatched = getattr(exc, 'dispatched', acquired is not None)
         try:
             failure = await owned_thread(self._fail, task, reason, at=worker.now(),
@@ -612,7 +630,7 @@ class ExperimentAcquisition:
             failure = dict(state='unrecorded', reason=reason, dispatched=dispatched, details=details)
         if task.get('_pull_id'):
             await _close_failed_pull(task['_pull_id'], 'failed' if dispatched else 'refused',
-                                     dict(details or {}, reason=reason))
+                                     details)
         self.progress = dict(self.progress, state='degraded', last_failure=failure,
                              last_completed_at=worker.now().isoformat())
 
@@ -628,8 +646,6 @@ class ExperimentAcquisition:
                                  last_completed_at=worker.now().isoformat())
 
     async def _capture_batch(self, worker, tasks):
-        from .sportsgameodds_collector import AccountAdmissionDelayed, DailyObjectPacing
-
         members = []
         started_at = worker.now().isoformat()
         for task in tasks:
@@ -751,8 +767,9 @@ class ExperimentAcquisition:
             except Exception as exc:
                 # Discovery errors must not starve already declared T-10 work.
                 # Its own fresh authority, timing and capacity checks still run.
+                evidence = _failure_evidence(exc, 'checkpoint_discovery')
                 self.progress = dict(state='degraded', version=VERSION,
-                    discovery_reason=str(exc)[:160] or type(exc).__name__)
+                    discovery_reason=evidence['reason'])
         protected = late_protection_active(worker)
         if protected:
             tasks = await owned_thread(self._claim_late, worker.now())
@@ -809,8 +826,8 @@ class ExperimentAcquisition:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                report_failure(__name__, 'early_tminus10_experiment', exc)
-                self.progress = dict(state='unavailable', version=VERSION, reason=str(exc)[:160])
+                self.progress = dict(state='unavailable', version=VERSION,
+                                     **_failure_evidence(exc, 'early_tminus10_experiment'))
             await asyncio.sleep(1)
 
     async def close(self):

@@ -189,6 +189,26 @@ def test_failed_pull_cleanup_preserves_cancellation_and_dispatch_clock(tmp_path)
     asyncio.run(scenario())
 
 
+def test_unexpected_transport_failure_records_safe_reason_and_keeps_the_hold(tmp_path, caplog):
+    async def scenario():
+        worker, task, _, _ = setup(tmp_path)
+        sensitive = 'dsn=private-fixture.invalid request-token=private-fixture'
+        worker.transport.fetch = AsyncMock(side_effect=OSError(sensitive))
+        with (storage_patches(), patch.object(acquisition, '_end_pull') as close,
+              pytest.raises(acquisition.CheckpointUnavailable) as raised):
+            await acquisition.acquire(worker, task)
+        pull, state, details = close.call_args.args
+        assert (pull, state) == ('fixture-pull', 'failed')
+        assert details['reason'] == 'experiment_acquisition_unexpected_failure'
+        assert details['failure']['exception'] == 'OSError' and details['failure']['frames']
+        assert raised.value.dispatched and details['dispatch_at']
+        assert sensitive not in json.dumps(details) + str(raised.value) + caplog.text
+        accounting = worker.ledger.status(worker.window_id)
+        assert (accounting['held'], accounting['charged'], accounting['interrupted']) == (1, 0, 0)
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize('revoke_at', [3,4])
 def test_authority_revoked_after_usage_or_reservation_never_dispatches(tmp_path, revoke_at):
     async def scenario():
@@ -312,7 +332,7 @@ def test_source_metadata_failure_cannot_starve_already_due_checkpoint(tmp_path):
                 patch.object(acquisition,'acquire',AsyncMock(return_value=acquired)):
             await scheduler.tick()
         assert scheduler.progress['last_saved']['state'] == 'captured'
-        assert scheduler.progress['discovery_reason'] == 'bad source metadata'
+        assert scheduler.progress['discovery_reason'] == 'experiment_acquisition_unexpected_failure'
         assert not worker.page_in_progress and not worker.experiment_late_waiting
     asyncio.run(scenario())
 

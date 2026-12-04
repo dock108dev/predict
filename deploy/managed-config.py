@@ -77,7 +77,7 @@ def validate_compose(candidate, previous, root):
         raise ValueError("Predict web must remain on the private loopback port")
     protected = {
         "db": ("/var/lib/postgresql/data", "/run/predict-postgres"),
-        "web": ("/predict/.local", "/run/predict-postgres"),
+        "web": ("/run/predict-postgres",),
         "collector": ("/predict/.local", "/run/predict-postgres", "/run/predict-secrets"),
         "archive": ("/run/predict-postgres", "/archive"),
     }
@@ -93,9 +93,18 @@ def validate_compose(candidate, previous, root):
         or candidate["volumes"]["postgres"] != previous.get("volumes", {}).get("postgres")
     ):
         raise ValueError("The existing PostgreSQL volume must remain unchanged")
+    state = "/predict/.local"
+    old_web_state = mount(old["web"], state)
+    if old_web_state[:2] != ("bind", root + "/state"):
+        raise ValueError("The existing private owner state must remain mounted")
+    if mount(services["web"], state) != ("bind", root + "/state", True):
+        raise ValueError("Predict web must have read-only access to the existing private owner state")
+    allowed_web_mounts = {state, "/run/predict-postgres", "/run/predict-db-password"}
+    if any(item.get("target") not in allowed_web_mounts for item in services["web"].get("volumes", [])):
+        raise ValueError("Predict web cannot add an unrecognized mount")
+    if mount(services["collector"], state) != ("bind", root + "/state", False):
+        raise ValueError("The collector must retain write access to the existing private owner state")
     for role in ("web", "collector"):
-        if mount(services[role], "/predict/.local") != ("bind", root + "/state", False):
-            raise ValueError("The existing private owner state must remain mounted")
         if str(services[role].get("environment", {}).get("PREDICT_DATABASE_CAP_GIB")) != "4":
             raise ValueError("The existing SQL storage guard must remain configured")
     if mount(services["collector"], "/run/predict-secrets") != ("bind", root + "/provider-secrets", True):
