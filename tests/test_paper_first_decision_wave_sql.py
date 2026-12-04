@@ -180,9 +180,10 @@ class WaveFixture(LatestBoardFixture):
         self.addCleanup(folder.cleanup)
         self.stage_path = Path(folder.name) / 'stage.sqlite3'
 
-    def prepare_wave(self, target, labels, *, overlapping=False):
+    def prepare_wave(self, target, labels, *, overlapping=False, offsets=None):
         early = target - timedelta(minutes=2)
-        events = [fixture_game(label, target) for label in labels]
+        offsets = offsets or {}
+        events = [fixture_game(label, target + timedelta(seconds=offsets.get(label, 0))) for label in labels]
         if overlapping:
             events.append(fixture_game('protected-overlap', target + timedelta(seconds=2)))
         with self.connect() as db:
@@ -192,8 +193,8 @@ class WaveFixture(LatestBoardFixture):
                 for claim in early_claims:
                     fixture_capture(db, claim, early)
             claims = {}
-            while late_claims := experiment.due(db, at=target + timedelta(seconds=2), late_only=True,
-                                                 limit=len(events)):
+            latest = target + timedelta(seconds=max((2, *offsets.values())))
+            while late_claims := experiment.due(db, at=latest, late_only=True, limit=len(events)):
                 claims.update({claim['event']['source_event_id']: claim for claim in late_claims})
         assert set(claims) == {event['source_event_id'] for event in events}
         return campaign, claims

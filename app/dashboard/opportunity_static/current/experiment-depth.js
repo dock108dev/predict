@@ -195,6 +195,17 @@ function firstDecisionRows(rows) {
   return list;
 }
 
+function firstDecisionGroups(rows) {
+  const groups=new Map();
+  for (const row of rows) {
+    if (!groups.has(row.target_at)) groups.set(row.target_at,[]);
+    groups.get(row.target_at).push(row);
+  }
+  return [...groups].flatMap(([target,games])=>[
+    node('p','T−10 '+exactClock(target),'workspace-caption'),firstDecisionRows(games),
+  ]);
+}
+
 export function firstDecisions(endpoint,campaign) {
   const section=node('section',undefined,'experiment-capture-health experiment-first-decisions');
   const title=node('h3','First paper decisions');
@@ -209,7 +220,7 @@ export function firstDecisions(endpoint,campaign) {
   const evidence=link('Open first-decision audit JSON',endpoint);
   evidence.hidden=true;
   section.append(title,status,outcomes,earlier,evidence);
-  let request, closed=false, rendered=null;
+  let request, closed=false, rendered=null, known=new Set();
   async function refresh() {
     if (closed || request || document.hidden || !section.isConnected) return;
     const active=new AbortController();
@@ -222,12 +233,18 @@ export function firstDecisions(endpoint,campaign) {
       const message=rows.length ? `${count(rows.length)} recorded${value.truncated ? ' · Choose a date for more' : ''}` : 'No first paper decisions recorded in this window.';
       if (status.textContent!==message) status.textContent=message;
       evidence.hidden=false;
-      const revision=JSON.stringify(rows.map(({game_id,schedule_id,target_at,decided_at})=>[game_id,schedule_id,target_at,decided_at]));
+      const identities=rows.map(({game_id,schedule_id,target_at,decided_at})=>JSON.stringify([game_id,schedule_id,target_at,decided_at]));
+      const revision=JSON.stringify(identities);
       if (rendered===revision) return;
+      const latest=Date.parse(rows[0]?.target_at), current=[], previous=[];
+      for (const [index,row] of rows.entries()) {
+        const fresh=rendered!==null && !known.has(identities[index]);
+        const overlaps=latest<=Date.parse(row.deadline_at)+30_000;
+        (fresh || overlaps ? current : previous).push(row);
+      }
       rendered=revision;
-      const latest=rows[0]?.target_at;
-      const current=rows.filter(row=>row.target_at===latest), previous=rows.filter(row=>row.target_at!==latest);
-      outcomes.replaceChildren(...(latest ? [node('p','T−10 '+exactClock(latest),'workspace-caption'),firstDecisionRows(current)] : []));
+      known=new Set(identities);
+      outcomes.replaceChildren(...firstDecisionGroups(current));
       earlier.hidden=!previous.length;
       earlier.replaceChildren(earlierTitle,...(previous.length ? [firstDecisionRows(previous)] : []));
     } catch {

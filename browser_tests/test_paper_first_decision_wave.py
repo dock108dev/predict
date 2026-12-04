@@ -42,7 +42,7 @@ OBSERVE_PAINT = """() => {
 class FirstDecisionBrowser(WaveFixture):
     async def test_experiments_paints_first_paper_outcomes_without_manual_replay(self):
         target = experiment.utc().replace(microsecond=0) - timedelta(seconds=4)
-        campaign, claims = self.prepare_wave(target, ['Trade', 'Pass'])
+        campaign, claims = self.prepare_wave(target, ['Trade', 'Pass'], offsets={'Pass': 2})
         collector = self.restart_collector()
         with self.connect() as db:
             database_roles.enable(db)
@@ -96,6 +96,7 @@ class FirstDecisionBrowser(WaveFixture):
                     rows = committed_rows(db, campaign)
                 self.assertEqual(len(rows), 2)
                 self.assertEqual({row['state'] for row in rows}, {'trade', 'pass'})
+                self.assertEqual({row['target_at'] for row in rows}, {target, target + timedelta(seconds=2)})
                 for row in rows:
                     game = row['game_id']
                     visible = stamp(painted[game]['at'])
