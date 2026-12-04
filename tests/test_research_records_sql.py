@@ -259,10 +259,14 @@ class ResearchSQL(PregameFixture):
                             odd["byBookmaker"][book].update(available=False, lastUpdatedAt="2026-11-17T19:59:30Z")
             self.ingest(db, data); self.process(db)
             db.execute("DELETE FROM current_pregame_price WHERE game_key=%s", (second["event_id"],))
-            with patch.object(records, "OBSERVATION_BYTE_CAP", 4096):
+            # The cap falls between the full and reduced evidence bodies, so
+            # the turn must continue past the larger case's capacity refusal.
+            with patch.object(records, "OBSERVATION_BYTE_CAP", 40 * 1024):
                 first = records.automatic_turn(db, at=stamp(AT))
                 self.assertEqual(first["refused_observations"], 1)
                 self.assertEqual(first["new_observations"], 1)
+                saved = db.execute("SELECT case_key FROM research_record WHERE kind='observation'").fetchone()
+                self.assertEqual(saved["case_key"], second["case_key"])
                 again = records.automatic_turn(db, at=stamp(AT)+timedelta(seconds=30))
                 self.assertEqual(again["new_observations"], 0)
                 self.assertEqual(again["unchanged"], 1)

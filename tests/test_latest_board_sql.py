@@ -707,7 +707,7 @@ class LatestBoardSQL(LatestBoardFixture):
         self.assertEqual(self.state.read()['states']['kalshi']['state'],'available')
 
     async def test_sql_only_publication_affected_reuse_restart_and_authoritative_economics(self):
-        result=self.reconcile();self.assertTrue(result['published'],result);self.assertEqual(result['computed'],2)
+        result=self.reconcile();self.assertTrue(result['published'],result);self.assertEqual(result['computed'],2,result)
         before=self.rows();self.assertEqual(len(before),2)
         from app.dashboard.comparison_board import expand_financial
         first=expand_financial(deepcopy(before[self.first['game_key']]['facts']['boards']['ev']))

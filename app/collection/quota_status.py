@@ -94,9 +94,9 @@ class AccountProjection:
         from multiprocessing import get_context
         self.pool=ProcessPoolExecutor(max_workers=1,mp_context=get_context('spawn'),initializer=status_priority)
 
-    async def read(self,*args):
+    async def read(self, directory):
         import asyncio
-        future=asyncio.wrap_future(self.pool.submit(account_projection,*args))
+        future=asyncio.wrap_future(self.pool.submit(account_projection, directory))
         try:return await asyncio.shield(future)
         except asyncio.CancelledError:
             await asyncio.gather(future,return_exceptions=True)

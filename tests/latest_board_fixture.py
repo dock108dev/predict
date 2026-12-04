@@ -13,7 +13,7 @@ from uuid import uuid4
 import psycopg
 from psycopg import sql
 
-from app.collection.current_policy import DEFAULT
+from app.collection.current_policy import DEFAULT, aggregate_provider
 from app.collection.runtime_client import RuntimeClient
 from app.collection.runtime_status import RuntimeState
 from app.storage.store import Store, open_retained, stamp
@@ -69,6 +69,15 @@ def _migrated_template(db, connector):
 class RetainedBoardClient(RuntimeClient):
     """Exercise the archived board transport in disposable fixtures."""
     remote_runtime = False
+
+
+def retained_aggregate_provider(config):
+    # The sealed board corpus includes The Odds API's original price and fee
+    # witnesses. Replay that historical setting only in the retained board
+    # reader. Installed policy still excludes the retired source everywhere.
+    if (config or {}).get('aggregate_provider') == 'the_odds_api':
+        return 'the_odds_api'
+    return aggregate_provider(config)
 
 
 @lru_cache(maxsize=1)
@@ -150,9 +159,12 @@ class LatestBoardFixture(IsolatedAsyncioTestCase):
         admission=patch('app.collection.background_work.BACKGROUND',BackgroundWork(sampler=lambda:64*1024*1024))
         admission.start();self.addCleanup(admission.stop)
         self.at=stamp(AT)
+        retained_config = dict(deepcopy(DEFAULT), aggregate_provider='the_odds_api')
+        source = patch('app.storage.latest_board.aggregate_provider', side_effect=retained_aggregate_provider)
+        source.start();self.addCleanup(source.stop)
         for target, policy in (
-            ('app.collection.current_policy.load', DEFAULT),
-            ('app.collection.runtime_client.load', DEFAULT),
+            ('app.collection.current_policy.load', retained_config),
+            ('app.collection.runtime_client.load', retained_config),
             ('app.storage.latest_board.load', DEFAULT_POLICY),
             ('app.dashboard.comparison_board_api.load', DEFAULT_POLICY),
         ):
@@ -169,7 +181,7 @@ class LatestBoardFixture(IsolatedAsyncioTestCase):
         ):
             change=patch(target,side_effect=callback);change.start();self.addCleanup(change.stop)
         self.first,self.second,self.records=deepcopy(two_games())
-        self.service=SimpleNamespace(runtime_id='fixture-'+uuid4().hex,config=deepcopy(DEFAULT),
+        self.service=SimpleNamespace(runtime_id='fixture-'+uuid4().hex,config=deepcopy(retained_config),
             states={v:dict(state='available') for v in ('kalshi','polymarket_us','novig','prophetx','pinnacle')},
             dispatch=True,background_calculations=dict(board='running'),
             status=lambda:dict(issues=[],exclusions=[],database=dict(state='available')))

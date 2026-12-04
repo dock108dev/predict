@@ -260,17 +260,20 @@ class CapturedAssociation(TestCase):
         metrics['invalid_current_market_ids']=['m']
         self.assertEqual(status(row,owner),'last_known')
 
-    def test_aggregate_refresh_is_separate_and_stop_keeps_last_known(self):
-        from app.storage.raw_prices import status,source_information,state_expression
-        row=dict(kind='featured',venue='novig')
-        owner=dict(active=True,healthy=True,status=dict(quota=dict(next_due_at='2099-01-01T00:00:00Z')))
-        with __import__('unittest.mock',fromlist=['patch']).patch('app.storage.raw_prices.datetime') as clock:
-            clock.now.return_value.hour=12
-            self.assertEqual(status(row,owner),'aggregate')
-            clock.now.return_value.hour=1
-            self.assertEqual(status(row,owner),'last_known')
-            self.assertEqual(source_information(owner,'novig')['refresh_status'],'outside_operating_hours')
-        self.assertEqual(source_information(owner,'novig')['refresh_seconds'],900)
-        self.assertEqual(status(row,dict(owner,global_stopped=True)),'last_known')
-        expression,args=state_expression(dict(owner,global_stopped=True))
-        self.assertEqual(args[0],'last_known')
+    def test_retained_aggregate_stays_last_known_with_live_or_stopped_owner(self):
+        from app.storage.raw_prices import source_information, state_expression, status
+
+        row = dict(kind='featured', venue='novig')
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped):
+                owner = dict(
+                    active=True, healthy=True, global_stopped=stopped,
+                    status=dict(quota=dict(next_due_at='2099-01-01T00:00:00Z')),
+                )
+                self.assertEqual(status(row, owner), 'last_known')
+                source = source_information(owner, row['venue'])
+                self.assertEqual(source['refresh_status'], 'last_known')
+                self.assertFalse(source['source_age_is_receipt_age'])
+                self.assertNotIn('refresh_seconds', source)
+                _, args = state_expression(owner)
+                self.assertEqual(args[0], 'last_known')

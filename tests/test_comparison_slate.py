@@ -1,8 +1,9 @@
 """Authored slate units and installed Dashboard HTTP boundary checks."""
 
 from datetime import datetime, timezone
+from fractions import Fraction
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 from urllib.parse import urlparse
 
 from aiohttp import ClientSession
@@ -90,21 +91,38 @@ class DashboardLoopback(IsolatedAsyncioTestCase):
         self.addCleanup(self.provider.acquire.assert_not_called)
 
     async def test_read_forwards_scope_and_uses_bounded_sql_snapshot(self):
-        from app.storage.native_trading import HORIZON
+        from app.storage.native_trading import (
+            DASHBOARD_MIN_DEPTH_USD, DASHBOARD_ODDS_MAX, DASHBOARD_ODDS_MIN, HORIZON,
+        )
 
+        book_status = self.enterContext(patch(
+            "app.storage.native_trading.dashboard_books",
+            return_value={"venue_books": []},
+        ))
         response = await self.client.get(self.path, params={
             "sport": "NCAAB", "family": "spread", "venue": "novig",
             "view": "all", "offset": 2, "limit": 5,
         })
         self.assertEqual(response.status, 200)
-        self.assertEqual(await response.json(), {
+        payload = await response.json()
+        pre_read_ms = payload.pop("pre_read_ms")
+        self.assertIsInstance(pre_read_ms, int)
+        self.assertGreaterEqual(pre_read_ms, 0)
+        self.assertEqual(payload, {
             "schema": "predict-dashboard-1", "rows": [], "offset": 2, "total": 2,
             "read_at": AT.isoformat(), "provider_requests": 0,
-            "scheduled_calculations": 0,
+            "scheduled_calculations": 0, "venue_books": [],
         })
         self.read.assert_called_once_with(
             self.db, at=AT, until=AT + HORIZON, sport="NCAAB", family="spread",
             venue="novig", view="all", offset=2, limit=5,
+            search=None, sort=None, min_depth_usd=Fraction(DASHBOARD_MIN_DEPTH_USD),
+            odds_min=DASHBOARD_ODDS_MIN, odds_max=DASHBOARD_ODDS_MAX,
+            live_projection=False, pins=[], focused=False, update_scope={}, timings=ANY,
+        )
+        book_status.assert_called_once_with(
+            self.db, at=AT, sport="NCAAB", family="spread", focused=False,
+            timings=self.read.call_args.kwargs["timings"],
         )
         self.db.transaction.assert_called_once_with()
         self.assertEqual(

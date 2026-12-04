@@ -19,6 +19,7 @@ from app.collection.current_policy import DEFAULT
 from app.collection.runtime_client import RuntimeClient
 from app.collection.runtime_status import RuntimeState
 from app.comparison.capabilities import SPORTS,CORE_FAMILIES
+from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
 from app.storage.current_rows import CurrentRowStore
 from app.storage import ordinary_publication as ordinary
 from tests import test_latest_board_sql as fixtures
@@ -288,11 +289,11 @@ class BroadNativeMatrixSQL(NativeMatrixFixture):
                     counts=read(db,at=self.at.isoformat())['global_totals']
                 self.assertEqual(counts['displayed_current_comparison_directions'],current_directions)
 
-                self.at+=timedelta(seconds=31);self.state.write(self.service)
+                self.at+=timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS+1);self.state.write(self.service)
                 result=await client.get('/api/comparison-current',params=query)
                 self.assertEqual(result.status,200,await result.text());aged=await result.json()
                 retained = [q for group in aged['rows'] for q in offers(group)]
-                self.assertTrue(all(q['current'] for q in retained))
+                self.assertFalse(any(q['current'] for q in retained))
                 self.assertEqual(len(retained), expected_prices)
                 self.assertEqual(clocks(retained), clocks(prices))
                 if full_game:

@@ -16,6 +16,7 @@ from unittest.mock import patch
 from app.comparison import native_scoring_scope as scope
 from app.comparison.combined_native import normalize
 from app.comparison.current_dependencies import digest
+from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
 from app.collection.v1_comparison import _bind_v1
 from app.dashboard.comparison_board import entries, gross_comparison, age_gross_comparison
 from app.storage.comparison_board import ReadContext
@@ -226,11 +227,13 @@ class NativeScoringRegistry(TestCase):
                     captured = gross_comparison(quote, group, event, state, at, current_only=True)
                     self.assertEqual(captured['display_status'], 'current')
                     before = deepcopy(captured)
-                    age_gross_comparison(captured, at + timedelta(seconds=30))
+                    deadline = at + timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS)
+                    before_deadline = deadline - timedelta(microseconds=1)
+                    age_gross_comparison(captured, before_deadline)
                     self.assertEqual(captured['display_status'], 'current')
-                    self.assertTrue(gross_comparison(quote, group, event, state, at + timedelta(seconds=30), current_only=True)['available'])
-                    self.assertFalse(gross_comparison(quote, group, event, state, at + timedelta(seconds=30, microseconds=1), current_only=True)['available'])
-                    age_gross_comparison(captured, at + timedelta(seconds=30, microseconds=1))
+                    self.assertTrue(gross_comparison(quote, group, event, state, before_deadline, current_only=True)['available'])
+                    self.assertFalse(gross_comparison(quote, group, event, state, deadline, current_only=True)['available'])
+                    age_gross_comparison(captured, deadline)
                     self.assertEqual(captured['display_status'], 'last_known')
                     for actual, original in zip(captured['inputs'], before['inputs']):
                         for field in ('quote_id', 'native_side', 'original', 'times', 'selection'):

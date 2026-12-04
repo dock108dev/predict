@@ -78,10 +78,21 @@ class CurrentSlateLifecycle(LatestBoardFixture):
              patch('app.collection.current_database.utc', return_value=self.at.isoformat()):
             sink.prepare(row, self.service.states)
 
-    async def test_admitted_sgo_live_price_serves_before_ordinary_head(self):
+    def admit_sgo_page(self, raw, received_at):
         from app.collection.sportsgameodds_adapter import parse_page
         from app.collection.sportsgameodds_current_rows import current_rows
         from app.storage.sportsgameodds_reference import prepare_frames, prepare_page
+
+        page = parse_page(json.dumps(raw).encode(), received_at)
+        records, _ = current_rows(page, page.receipt_sha256)
+        references = prepare_page(page)
+        self.admit_aggregate(dict(type='current_aggregate_records', source='sportsgameodds',
+            sport='NBA', records=records, sgo_reference_rows=references,
+            sgo_event_frames=prepare_frames(page, references), receipt_sha256=page.receipt_sha256,
+            event_scopes={event['event_id']: 'NBA' for event in page.events},
+            complete_venues=[], received_at=received_at), sports=['NBA'])
+
+    async def test_admitted_sgo_live_price_serves_before_ordinary_head(self):
         from tests.test_sportsgameodds_adapter import response
 
         self.service.config['live_enabled'] = True
@@ -95,21 +106,11 @@ class CurrentSlateLifecycle(LatestBoardFixture):
         first = dict(odd['byBookmaker']['book'], lastUpdatedAt=source_at)
         odd['byBookmaker'] = dict(novig=first, prophetx=dict(first, odds='+104'), kalshi=first)
 
-        def admit(received_at):
-            page = parse_page(json.dumps(raw).encode(), received_at)
-            records, _ = current_rows(page, page.receipt_sha256)
-            references = prepare_page(page)
-            self.admit_aggregate(dict(type='current_aggregate_records', source='sportsgameodds',
-                sport='NBA', records=records, sgo_reference_rows=references,
-                sgo_event_frames=prepare_frames(page, references), receipt_sha256=page.receipt_sha256,
-                event_scopes={event['eventID']: 'NBA'}, complete_venues=[], received_at=received_at), sports=['NBA'])
-
-        admit((self.at - timedelta(seconds=1)).isoformat())
-        # Same original source clock, newer receipt. The independently
-        # selected reference retains the first price. The executable display
-        # owner has the exact linked revision for the amended price.
+        self.admit_sgo_page(raw, (self.at - timedelta(seconds=2)).isoformat())
+        # A newer receipt may confirm an identical price. A different price
+        # requires advancement of the source's own clock.
         odd['byBookmaker']['novig'] = dict(first, odds='+106')
-        admit(self.at.isoformat())
+        self.admit_sgo_page(raw, (self.at - timedelta(seconds=1)).isoformat())
         app = web.Application()
         snapshot_api.mount(app)
         query = dict(layout='desk', view='odds', browse_odds='1', phase='live', lines='all', summary='1')
@@ -122,6 +123,16 @@ class CurrentSlateLifecycle(LatestBoardFixture):
                 self.assertEqual(board['publication']['current_prices'], 2)
                 offers = {o['venue']: o for row in board['rows'] for o in row['offers']}
                 self.assertEqual(set(offers), {'novig', 'prophetx'})
+                self.assertEqual(offers['novig']['odds']['american'], '-110')
+
+                source_at = (self.at - timedelta(seconds=1)).isoformat()
+                odd['byBookmaker']['novig']['lastUpdatedAt'] = source_at
+                self.admit_sgo_page(raw, self.at.isoformat())
+                response = await client.get('/api/comparison-current', params=query)
+                self.assertEqual(response.status, 200, await response.text())
+                board = await response.json()
+                self.assertEqual(board['generation'], 0)
+                offers = {o['venue']: o for row in board['rows'] for o in row['offers']}
                 novig = offers['novig']
                 self.assertEqual(novig['odds']['american'], '+106')
                 self.assertEqual((novig['source_clock_at'], novig['received_at']), (source_at, self.at.isoformat()))
@@ -278,41 +289,53 @@ class CurrentSlateLifecycle(LatestBoardFixture):
                 )
 
     async def test_live_route_requires_post_start_original_price(self):
+        from tests.test_sportsgameodds_adapter import response
+
         self.service.config['live_enabled'] = True
-        self.state.write(self.service)
+        raw = response()
+        event, = raw['data']
+        event['eventID'] = 'post-kickoff-live-clock'
+        kickoff = self.at - timedelta(seconds=2)
+        event['status'].update(startsAt=kickoff.isoformat(), started=True, live=True)
+        event['teams']['home']['names']['long'] = 'Detroit Pistons'
+        event['teams']['away']['names']['long'] = 'Boston Celtics'
+        odd, = event['odds'].values()
+        original = dict(odd['byBookmaker']['book'],
+                        lastUpdatedAt=(kickoff - timedelta(seconds=1)).isoformat())
+        odd['byBookmaker'] = {'novig': original}
+        self.admit_sgo_page(raw, self.at.isoformat())
+
         with self.connect() as db:
-            turn = live.turn(db)
-            self.assertTrue(turn['published'], turn)
-            head = live.status(db)
-            row = db.execute('SELECT result FROM comparison_snapshot_result WHERE id=%s', (head['result_id'],)).fetchone()
-            result = snapshot_api.snapshots.unpack(row['result'], lazy=True, db=db)
-        source = next(r['source'] for r in result['rows'] if r['venue'] == 'novig' and r['market']['period'] == 'full_game')
-        records = [r for r in self.records if r['quote']['source']['provider'] == source['provider']
-                   and r['quote']['source']['native_event_id'] == source['native_event_id']]
-        self.assertTrue(records)
-        self.at = stamp(records[0]['event']['scheduled_start']) + timedelta(seconds=2)
-        for record in records:
-            record['event']['status'] = dict(live=True, observed_at=self.at.isoformat())
-            record['quote']['times'].update(source_at=self.at.isoformat(), received_at=self.at.isoformat())
-            record['quote'].get('provider_clocks', {}).update(book=self.at.isoformat(), market=self.at.isoformat())
-        self.state.write(self.service)
-        self.admit(records)
-        with self.connect() as db:
-            turn = live.turn(db)
-            self.assertTrue(turn['published'], turn)
+            stored = db.execute("""SELECT e.facts->'status' AS status,o.source_at
+                FROM current_event e JOIN current_contract c ON e.id=c.event_id
+                JOIN current_offer o ON c.id=o.contract_id
+                WHERE e.native_event_id=%s AND c.venue='novig'""", (event['eventID'],)).fetchone()
+            self.assertTrue(stored['status']['live'])
+            self.assertLess(stamp(stored['source_at']), kickoff)
+            self.assertTrue(live.turn(db)['published'])
+
         app = web.Application()
         snapshot_api.mount(app)
-        query = dict(layout='desk', view='odds', browse_odds='1', phase='live', lines='all', summary='1')
+        query = dict(layout='desk', view='odds', browse_odds='1', phase='live', lines='all', summary='1', refresh='1')
         with patch.object(snapshot_api, 'connect', self.connect):
             async with TestClient(TestServer(app)) as client:
-                response = await client.get('/api/comparison-current', params=query)
-                board = await response.json()
-                live_quotes = [o for row in board['rows'] for o in row['offers']]
+                shown = await client.get('/api/comparison-current', params=query)
+                self.assertEqual(shown.status, 200, await shown.text())
+                self.assertFalse((await shown.json())['rows'])
+
+                self.at += timedelta(seconds=1)
+                original['lastUpdatedAt'] = self.at.isoformat()
+                self.admit_sgo_page(raw, self.at.isoformat())
+                with self.connect() as db:
+                    self.assertTrue(live.turn(db)['published'])
+                shown = await client.get('/api/comparison-current', params=query)
+                self.assertEqual(shown.status, 200, await shown.text())
+                board = await shown.json()
+                live_quotes = [offer for row in board['rows'] for offer in row['offers']]
                 self.assertTrue(live_quotes, board)
-                self.assertTrue(all(o['current'] and o['game_state'] == 'live' for o in live_quotes))
-                self.assertTrue(all(stamp(o['source_clock_at']) >= stamp(records[0]['event']['scheduled_start'])
-                                    for o in live_quotes))
+                self.assertTrue(all(offer['current'] and offer['game_state'] == 'live'
+                                    and stamp(offer['source_clock_at']) >= kickoff for offer in live_quotes))
                 self.at += timedelta(seconds=16)
                 self.state.write(self.service)
-                response = await client.get('/api/comparison-current', params=query)
-                self.assertFalse((await response.json())['rows'])
+                shown = await client.get('/api/comparison-current', params=query)
+                self.assertFalse((await shown.json())['rows'])

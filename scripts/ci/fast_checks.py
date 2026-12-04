@@ -293,6 +293,10 @@ def plan(root, paths, *, broad=False):
             pure.add("tests/test_sportsgameodds_collector.py")
         if path == "app/collection/sportsgameodds_worker.py":
             pure.add("tests/test_sportsgameodds_worker.py")
+        if path == "app/collection/quota_status.py":
+            pure.update(
+                {"tests/test_accounting_process.py", "tests/test_current_quota.py"}
+            )
         if path in (
             "app/collection/current_service.py",
             "app/collection/data_runtime.py",

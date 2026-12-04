@@ -220,6 +220,29 @@ negative control was added. The Mac restarted the ordinary web app on port
 8786 and Chromium opened Dashboard, Data, Experiments and Settings. The
 existing remote-owner marker keeps collection on Hetzner.
 
+Hosted Full validation surfaced stale contract fixtures after the catalog and
+format checks passed. Its global history name filtered the authored ordinary CI
+runs out of seven reporting tests. The history settings now apply only to the
+advisory step that reads them. The next hosted quality report passed all 341
+reporting cases with no skips. Extended fixtures also needed the current
+read-only accounting call, explicit replay authority for retired Odds API
+inputs, the exclusive native quote deadline, a refusal cap between the measured
+evidence sizes, and the visible More filters entry point. The underlying
+retention, authority, timing, and data-read assertions remain covered. The
+initial failed reports are retained with the focused regression results.
+
+[CI run 47266620535](https://github.com/dock108dev/predict/actions/runs/47266620535)
+installed `d3a82cd93102e8b504caaaf4188068a2b3900617` on all three healthy roles.
+Web had a read-only state mount and collector retained write access. All three
+campaign configurations and 85 prior saved-run payload hashes matched. The
+installed uploader's database, job, and transport files matched source SHA-256.
+Signed-in Experiments showed the First paper decisions panel and saved history.
+The exact installed Dashboard pilot had four visible NBA offers and an open
+Follow, with 27 successful passive reads and no provider calls or calculations.
+No eligible material receipt fell inside this scope. The natural delivery target
+still needs an eligible receipt and frame. Pilot evidence is under
+`.local/cleanup-audit-paper-20261203/dashboard-integrated.Zzvk38/`.
+
 ## Previous assignment: restore the official-liquidity experiment and finish live reliability
 
 The installed baseline is `c10207f471cb68ffcba0c04553ac72fec2c3258b`.
