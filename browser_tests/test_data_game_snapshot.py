@@ -1,9 +1,11 @@
 """Filtered Market history through the real catalog and disposable SQL."""
 
+import asyncio
 from copy import deepcopy
 from datetime import timedelta
 from functools import partial
 import json
+from tempfile import TemporaryDirectory
 from time import monotonic
 from unittest import skipUnless
 from unittest.mock import patch
@@ -13,7 +15,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 
-from app.dashboard import data_browser, research_api
+from app.dashboard import data_browser, market_history, research_api
+from app.dashboard.prepared_views import PreparedViews
 from app.dashboard.request_guard import dashboard_guard
 from app.storage import native_trading
 from app.storage.store import stamp
@@ -47,7 +50,7 @@ class DataGameSnapshot(PregameFixture):
         with self.connect() as db:
             db.execute("TRUNCATE public.market_pull CASCADE")
 
-    def workspace(self):
+    def workspace(self, prepared=None):
         reads = research_api.CatalogReads(self.connect)
         app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
 
@@ -71,8 +74,86 @@ class DataGameSnapshot(PregameFixture):
                 partial(data_browser.mount, connector=self.connect),
             ),
         ):
-            research_api.mount(app, campaigns_only=True)
+            research_api.mount(app, campaigns_only=True, prepared=prepared)
         return app, reads
+
+    async def test_recent_market_landing_is_prepared_and_pages_same_capture_version(self):
+        with TemporaryDirectory() as root:
+            prepared = PreparedViews(root)
+            app, reads = self.workspace(prepared)
+            empty = market_history.build_market_history(self.connect)
+            assert empty['rows'] == []
+            with self.connect() as db:
+                old = self.start(db, game='Earlier high EV')
+                self.publish(db, old, test_market_board_sql.captured_offer(ev='22357/10000'),
+                             game='Earlier high EV')
+                with patch.object(test_market_board_sql, 'AT', '2026-11-22T22:02:00Z'):
+                    recent = self.start(db, scope=dict(test_market_board_sql.SCOPE, eventIDs='recent'),
+                                        game='Newest saved game')
+
+                    def missing_reference(item):
+                        item['calculation_payload'].pop('reference')
+                        item['reason'] = 'reference_exact_pair_unavailable'
+
+                    self.publish(db, recent, test_market_board_sql.captured_offer(venue='novig'),
+                                 game='Newest saved game', event_id='recent', state='partial', transform=missing_reference)
+            first = market_history.build_market_history(self.connect, empty)
+            assert stamp(first['range_end']) == stamp('2026-11-22T22:02:00Z')
+            assert {row['pull_id'] for row in first['rows'][:3]} == {recent}
+            saved_price = next(row for row in first['rows'] if row['pull_id'] == recent and row['saved_price'])
+            assert saved_price['saved_price']['venue'] == 'novig'
+            assert not saved_price['reference_saved'] and not saved_price['calculation_saved']
+            assert market_history.build_market_history(self.connect, first) is None
+
+            async with TestServer(app) as server, async_playwright() as pw:
+                browser = await pw.chromium.launch()
+                list_url = str(server.make_url('/api/research/markets'))
+                data_url = str(server.make_url('/data'))
+                desktop = await browser.new_page(viewport={'width': 1280, 'height': 800})
+                mobile = await browser.new_page(viewport={'width': 390, 'height': 650}, is_mobile=True, has_touch=True)
+                with patch.object(reads, 'connector', side_effect=AssertionError('passive market page opened SQL')) as sql:
+                    warming = await (await desktop.request.get(list_url)).json()
+                    assert warming['snapshot_state'] == 'preparing' and warming['rows'] == []
+                    prepared.publish(market_history.NAME, empty)
+                    zero = await (await desktop.request.get(list_url)).json()
+                    assert zero['snapshot_state'] == 'ready' and zero['rows'] == []
+                    prepared.publish(market_history.NAME, first)
+                    requests = []
+                    for page in (desktop, mobile):
+                        page.on('request', lambda request: requests.append(urlsplit(request.url).path))
+                    await asyncio.gather(desktop.goto(data_url), mobile.goto(data_url))
+                    for page in (desktop, mobile):
+                        await expect(page.locator('#catalog-status')).to_contain_text('newest first')
+                        await expect(page.locator('#catalog-rows tr').first).to_contain_text('Newest saved game')
+                        await expect(page.locator('#catalog-rows')).to_contain_text('Novig')
+                        await expect(page.locator('#catalog-rows')).to_contain_text('Partial capture')
+                        await expect(page.locator('#catalog-rows')).not_to_contain_text('+223.57%')
+                    await expect(mobile.locator('#data-filter-panel')).not_to_have_attribute('open', '')
+                    await expect(mobile.locator('#catalog-rows tr').first).to_be_in_viewport()
+                    desktop_version, mobile_version = await asyncio.gather(
+                        desktop.evaluate('window.predictDataPage.token'), mobile.evaluate('window.predictDataPage.token'))
+                    assert desktop_version == mobile_version
+                    assert requests.count('/api/research/markets') == 2
+                    assert '/api/research/read' not in requests and not reads.frames
+
+                    prepared.publish(market_history.NAME, None, failed=True)
+                    await desktop.reload()
+                    await expect(desktop.locator('#catalog-status')).to_contain_text('Showing the last saved view')
+                    assert await desktop.evaluate('window.predictDataPage.token') == desktop_version
+                    prepared.publish(market_history.NAME, dict(first, rows=first['rows'][3:]))
+                    continuation = await (await desktop.request.get(list_url, params=dict(
+                        token=desktop_version, limit=1, offset=1))).json()
+                    assert continuation['token'] == desktop_version and continuation['rows'] == first['rows'][1:2]
+                    assert not sql.called
+                original = saved_price['saved_price']
+                export = await desktop.request.get(str(server.make_url('/api/research/market-export')), params=dict(
+                    token=desktop_version, market_id=saved_price['id'], pull_id=recent,
+                    offer_id=original['id'], revision=original['revision']))
+                assert export.ok, await export.text()
+                selected = (await export.json())['selected_offer']
+                assert (selected['id'], selected['revision'], selected['price']) == (
+                    original['id'], original['revision'], original['price'])
+                await browser.close()
 
     async def test_damaged_quote_snapshot_keeps_market_and_odds_pull_evidence(self):
         title = "Away at Home"

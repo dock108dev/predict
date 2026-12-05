@@ -99,7 +99,14 @@ def validate_compose(candidate, previous, root):
         raise ValueError("The existing private owner state must remain mounted")
     if mount(services["web"], state) != ("bind", root + "/state", True):
         raise ValueError("Predict web must have read-only access to the existing private owner state")
-    allowed_web_mounts = {state, "/run/predict-postgres", "/run/predict-db-password"}
+    prepared = "/predict/prepared"
+    if candidate.get("volumes", {}).get("prepared") != {"name": "predict_prepared"}:
+        raise ValueError("Prepared views require the dedicated Predict volume")
+    if mount(services["web"], prepared) != ("volume", "prepared", False):
+        raise ValueError("Predict web must use the dedicated prepared views mount")
+    if services["web"].get("environment", {}).get("PREDICT_PREPARED_VIEWS") != prepared:
+        raise ValueError("Predict web must publish prepared views to the dedicated mount")
+    allowed_web_mounts = {state, prepared, "/run/predict-postgres", "/run/predict-db-password"}
     if any(item.get("target") not in allowed_web_mounts for item in services["web"].get("volumes", [])):
         raise ValueError("Predict web cannot add an unrecognized mount")
     if mount(services["collector"], state) != ("bind", root + "/state", False):
@@ -112,6 +119,9 @@ def validate_compose(candidate, previous, root):
     for role in ("web", "archive"):
         if any(item.get("target") == "/run/predict-secrets" for item in services[role].get("volumes", [])):
             raise ValueError("Provider credentials cannot be mounted into " + role)
+    for role in ("db", "collector", "archive"):
+        if any(item.get("source") == "prepared" for item in services[role].get("volumes", [])):
+            raise ValueError("Prepared views are private to the web role")
 
 
 def stage_caddy(main, site, destination):

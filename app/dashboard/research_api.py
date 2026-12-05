@@ -17,6 +17,7 @@ from app.collection.runtime_status import read_runtime
 from app.comparison.reference_scope import PROVIDER, public_scope
 from app.storage import research_catalog as catalog
 from app.storage.store import connect, encoded
+from . import market_history
 from .dashboard_updates import DashboardUpdates
 from .desk_delivery import timing_header
 from .local_security import HEADERS, PublicRequestError
@@ -26,6 +27,43 @@ CATALOG_READ_CAPACITY = 4
 # The existing browser deadline is 15s and a SQL statement can consume 10s.
 # Wait within that allowance without admitting more concurrent read owners.
 CATALOG_ADMISSION_WAIT_SECONDS = 4
+DASHBOARD_PAGE_SIZE = 50
+
+
+def _dashboard_packet(connector, selection, options, *, timings, focused=False, coverage_path=False,
+                      request_started=None):
+    from app.storage.native_trading import HORIZON, coverage, dashboard, dashboard_books
+
+    transaction_started = monotonic()
+    with connector() as db, db.transaction():
+        pre_read_ms = int((monotonic() - request_started) * 1000) if request_started is not None else None
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        db.execute("SET LOCAL statement_timeout='2s'" if focused else "SET LOCAL statement_timeout='10s'")
+        db.execute("SET LOCAL jit='off'")
+        at = db.execute("SELECT transaction_timestamp() at").fetchone()["at"]
+        timings['transaction_setup'] = (monotonic() - transaction_started) * 1000
+        if coverage_path:
+            return coverage(db, at=at, **selection)
+        packet = dashboard(db, at=at, until=at + HORIZON, focused=focused, timings=timings,
+                           **selection, **options)
+        packet.update(schema='predict-dashboard-live-1' if focused else 'predict-dashboard-1',
+                      read_at=at.isoformat(), provider_requests=0, scheduled_calculations=0)
+        if pre_read_ms is not None:
+            packet['pre_read_ms'] = pre_read_ms
+        if update_scope := options.get('update_scope'):
+            packet['update_scope'] = update_scope
+        packet.update(dashboard_books(db, at=at, sport=selection['sport'], family=selection['family'],
+                                      focused=focused, timings=timings))
+        if not focused and 'positive_offers' in packet:
+            packet.update(focused_updates=True, focused_scopes=True)
+        return packet
+
+
+def build_dashboard(connector=connect, *, timings=None):
+    """Build the structural first page from one committed read-only snapshot."""
+    return _dashboard_packet(connector, dict(sport=None, family=None, venue=None),
+                             dict(view='upcoming', limit=DASHBOARD_PAGE_SIZE, live_projection=True, landing=True),
+                             timings={} if timings is None else timings)
 
 
 class CatalogReads(RawReads):
@@ -140,7 +178,7 @@ class CatalogReads(RawReads):
     def market(self, query, frozen=False, follow_identity=None):
         from app.storage import market_board
 
-        if query.get('token'):
+        if query.get('token') and not query['token'].startswith(market_history.TOKEN_PREFIX):
             with self.lock:
                 self.cleanup()
                 frame = self.frames.get(query.get('token'))
@@ -189,15 +227,14 @@ class CatalogReads(RawReads):
                 return dict(value, captured_at=frame['at'])
 
 
-def mount(app, *, campaigns_only=False):
+def mount(app, *, campaigns_only=False, prepared=None):
     from .data_browser import mount as mount_data_browser
     from .paper_api import mount as mount_paper
     from .research_workspace_api import mount as mount_workspace
     mount_data_browser(app)
     mount_paper(app)
-    mount_workspace(app, campaigns_only=campaigns_only)
+    mount_workspace(app, campaigns_only=campaigns_only, prepared=prepared)
     reads = CatalogReads(connect)
-    updates = DashboardUpdates(reads.connector)
     gate = asyncio.Semaphore(CATALOG_READ_CAPACITY)
     # Busy ordinary reads, including the exact inspector, cannot delay
     # either priority path. Preserve bounded work with no priority waiters.
@@ -240,6 +277,8 @@ def mount(app, *, campaigns_only=False):
     async def joined(fn, *args):
         from app.owned_work import joined_thread
         return await joined_thread(__name__, 'catalog_read_after_cancellation', fn, *args)
+
+    updates = DashboardUpdates(reads.connector)
 
     async def life(_):
         async def cleanup():
@@ -286,8 +325,8 @@ def mount(app, *, campaigns_only=False):
             raise PublicRequestError('Unknown reference scope.')
         if query.get('include_alternates') not in (None, '', '1'):
             raise PublicRequestError('Unknown alternate selection.')
-        if query.get('sort') not in (None, '', 'ev_desc', 'ev_asc'):
-            raise PublicRequestError('Unknown market EV order.')
+        if query.get('sort') not in (None, '', 'capture_desc', 'ev_desc', 'ev_asc'):
+            raise PublicRequestError('Unknown market order.')
         if query.get('provider') not in (None, '', PROVIDER) and query.get('reference_scope') != 'all':
             raise PublicRequestError('Other source records require explicit historical selection.')
         if detail and not all(query.get(key) for key in ('token', 'id', 'revision')):
@@ -307,6 +346,8 @@ def mount(app, *, campaigns_only=False):
 
     async def markets(request):
         validate(request.query)
+        if prepared is not None and market_history.uses_prepared(request.query):
+            return market_history.page(prepared, request.query)
         async with admission():
             value = await joined(reads.markets, dict(request.query))
         return web.json_response(value, headers=HEADERS)
@@ -323,10 +364,6 @@ def mount(app, *, campaigns_only=False):
             DASHBOARD_ODDS_MAX,
             DASHBOARD_ODDS_MIN,
             DashboardLiveCapacity,
-            HORIZON,
-            coverage,
-            dashboard as read_dashboard,
-            dashboard_books,
             dashboard_price,
         )
 
@@ -394,57 +431,24 @@ def mount(app, *, campaigns_only=False):
             ) from None
 
         timings = {}
+        selection = {name: query.get(name) or None for name in ('sport', 'family', 'venue')}
+        options = dict(view=query.get('view'), offset=int(query.get('offset', 0)), limit=int(query.get('limit', 30)),
+                       search=search or None, sort=query.get('sort'), min_depth_usd=stake,
+                       odds_min=odds_min, odds_max=odds_max, live_projection=live, pins=pins, update_scope=update_scope)
+        if (prepared is not None and request.path == '/api/research/dashboard' and live and not pins
+                and options['view'] == 'upcoming' and options['offset'] == 0 and options['limit'] == DASHBOARD_PAGE_SIZE
+                and not (search or options['sort'] or any(selection.values()))
+                and stake == parse_amount(DASHBOARD_MIN_DEPTH_USD)
+                and (odds_min, odds_max) == (DASHBOARD_ODDS_MIN, DASHBOARD_ODDS_MAX)):
+            response = prepared.response('dashboard', request.headers.get('If-None-Match'))
+            response.headers['Server-Timing'] = timing_header({'handler': (monotonic() - request_started) * 1000})
+            return response
+
+        coverage_path = request.path == '/api/research/dashboard-coverage'
 
         def work():
-            selection = {
-                name: query.get(name) or None for name in ("sport", "family", "venue")
-            }
-            transaction_started = monotonic()
-            with reads.connector() as db:
-                pre_read_ms = int((monotonic() - request_started) * 1000)
-                with db.transaction():
-                    db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    db.execute("SET LOCAL statement_timeout='2s'" if focused
-                               else "SET LOCAL statement_timeout='10s'")
-                    db.execute("SET LOCAL jit='off'")
-                    at = db.execute("SELECT transaction_timestamp() at").fetchone()["at"]
-                    timings["transaction_setup"] = (monotonic() - transaction_started) * 1000
-                    if request.path == "/api/research/dashboard-coverage":
-                        return coverage(db, at=at, **selection)
-                    packet = read_dashboard(
-                        db,
-                        at=at,
-                        until=at + HORIZON,
-                        view=query.get("view"),
-                        offset=int(query.get("offset", 0)),
-                        limit=int(query.get("limit", 30)),
-                        search=search or None,
-                        sort=query.get("sort"),
-                        min_depth_usd=stake,
-                        odds_min=odds_min,
-                        odds_max=odds_max,
-                        live_projection=live,
-                        pins=pins,
-                        focused=focused,
-                        update_scope=update_scope,
-                        timings=timings,
-                        **selection,
-                    )
-                    packet.update(
-                        schema="predict-dashboard-live-1" if focused else "predict-dashboard-1",
-                        read_at=at.isoformat(),
-                        pre_read_ms=pre_read_ms,
-                        provider_requests=0,
-                        scheduled_calculations=0,
-                    )
-                    if update_scope:
-                        packet["update_scope"] = update_scope
-                    packet.update(dashboard_books(db, at=at, sport=selection["sport"],
-                                                  family=selection["family"], focused=focused, timings=timings))
-                    if not focused and "positive_offers" in packet:
-                        packet["focused_updates"] = True
-                        packet["focused_scopes"] = True
-            return packet
+            return _dashboard_packet(reads.connector, selection, options, timings=timings, focused=focused,
+                                     coverage_path=coverage_path, request_started=request_started)
 
         queued = monotonic()
         async with admission(priority="focused" if focused else None):
@@ -616,8 +620,9 @@ def mount(app, *, campaigns_only=False):
     async def release(request):
         if set(request.query) != {'token'}:
             raise PublicRequestError('Catalog token required.')
-        async with admission():
-            await joined(reads.close, request.query['token'])
+        if not request.query['token'].startswith(market_history.TOKEN_PREFIX):
+            async with admission():
+                await joined(reads.close, request.query['token'])
         return web.json_response(dict(released=True, provider_requests=0))
 
     async def coverage(request):

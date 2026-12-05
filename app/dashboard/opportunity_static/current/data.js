@@ -1,4 +1,4 @@
-import {marketRow,renderMarket,renderMarketInput,renderNativeObservation} from './data-market.js';
+import {marketRow,recentCaptureRow,renderMarket,renderMarketInput,renderNativeObservation} from './data-market.js';
 import {dateTime,venue as bookName,percent,odds,selection} from './workspace-format.js';
 import {dashboardReturnHref} from './dashboard-position.js';
 import {dashboardHref} from './workspace-nav.js';
@@ -14,7 +14,9 @@ const known=value=>value==null||value===''?'Not recorded':String(value);
 const readable=value=>known(value).replaceAll('_',' ');
 let frame=null,frameKey=null,selectedGame=null,displayedGameId=null,returnPosition=null,busy=false,loading=false,loadQueued=false,sequence=0,inputCleanup=null,savedCleanup=null,suppressInputClose=false,suppressExperimentClose=false;
 let marketPosition=null;
+let recentFiltersOpened=false;
 const state=()=>new URLSearchParams(location.search);
+const preparedToken=token=>Boolean(token?.startsWith('market-history:'));
 const rowsPerPage=query=>['25','50','100'].includes(query.get('data_rows')) ? query.get('data_rows') : '50';
 function link(text,query){const value=node('a',text,'research-button');value.href='/data?'+query;return value;}
 function navigate(query,replace=false){history[replace?'replaceState':'pushState'](null,'','/data'+(query.size?'?'+query:''));window.dispatchEvent?.(new Event('predict:data-selection'));load();}
@@ -23,7 +25,7 @@ function appliedFilters(query,historical){
  const filters=new URLSearchParams();
  for(const key of [...Object.values(fields),'include_alternates','event_id']){
   if(key==='view'||historical&&['sort','include_alternates'].includes(key))continue;
-  const value=query.get(key)||(key==='sport'?query.get('league'):key==='sort'?'ev_desc':null);
+  const value=query.get(key)||(key==='sport'?query.get('league'):key==='sort'?'capture_desc':null);
   if(value?.trim())filters.set(key,value.trim());
  }
  filters.sort();
@@ -40,7 +42,7 @@ function sync(){
  for(const [id,key]of Object.entries(fields))$(id).value=query.get(key)||'';
  if(!query.has('sport')&&query.has('league'))$('sport').value=query.get('league');
  $('alternates').checked=query.get('include_alternates')==='1';
- $('sort').value=query.get('sort')||'ev_desc';
+ $('sort').value=query.get('sort')||'capture_desc';
  $('data-rows').value=rowsPerPage(query);
  $('data-view').value=query.get('view')||'';
  $('provider').placeholder=historyView?'All retained sources':'SportsGameOdds';
@@ -50,6 +52,25 @@ function sync(){
 function scopeSummary(scope,query){const provider=query.get('provider'),historical=query.get('reference_scope')==='all';$('reference-summary').textContent=provider&&provider!=='sportsgameodds'?`Historical ${provider} evidence. Active collection uses SportsGameOdds; original saved source identities stay inspectable.`:!provider&&historical?'Stored observations across retained sources.':historical?'SportsGameOdds · all retained sportsbook reference observations. Historical inputs keep their original capture scope.':`SportsGameOdds · four trading markets, ${scope?.books?.length||10} sportsbook references.`;if(scope?.books){const books=[...scope.books.map(item=>[item.id,item.label]),...(scope.trading_venues||[]).map(id=>[({polymarket_us:'polymarket',prophetx:'prophetexchange'})[id]||id,id])];$('books').replaceChildren(...books.map(([id,label])=>{const option=node('option');option.value=id;option.label=label;return option;}));}}
 function feeSummary(mode){$('fee-mode-summary').textContent=mode?(mode.enabled?'New calculations: fees enabled · captures keep their recorded fee assumption.':'New calculations: Fees OFF · captures keep their recorded fee assumption.'):'Each retained calculation keeps its captured fee assumption.';}
 function controls(){const visible=window.predictDataPage;for(const id of ['apply','clear','refresh'])$(id).disabled=busy;$('previous').disabled=busy||!visible||visible.offset===0;$('next').disabled=busy||!visible||visible.next_offset==null;$('catalog').setAttribute('aria-busy',String(busy));}
+function resultHeadings(recent,historical){
+ const table=$('catalog-table');
+ $('catalog').setAttribute('aria-label',recent?'Recent market captures':historical?'Retained game observations':'Market comparisons');
+ table.classList.toggle('data-market-comparisons',!historical);
+ table.classList.toggle('data-recent-captures',recent);
+ const headings=recent?['Game / market','Saved venue price','Evidence','Capture']:
+  historical?['Game / start','Trading markets','Sportsbook references','Historical evidence','Open','']:
+  ['Market','Venue odds','Sportsbook odds','Fair odds','Screening EV','Capture'];
+ table.querySelectorAll('th').forEach((heading,index)=>{heading.hidden=index>=headings.length;heading.textContent=headings[index]||'';});
+}
+function recentStatus(value){
+ if(value.snapshot_state==='expired')return 'This page of captures expired. Show latest captures to start from the newest page.';
+ if(value.snapshot_state==='preparing')return 'Recent market captures are being prepared.';
+ if(value.snapshot_state==='unavailable')return 'Recent market captures are temporarily unavailable.';
+ const range=value.range_start===value.range_end? dateTime(value.range_end):`${dateTime(value.range_start)} to ${dateTime(value.range_end)}`;
+ const summary=value.total?`${value.total.toLocaleString()} recent ${value.total===1?'market':'markets'} · ${range} · newest first`:
+  'No market captures in the recent window. Use the game or date filters to search older captures.';
+ return value.snapshot_state==='delayed'?`Showing the last saved view. ${summary}`:summary;
+}
 function clearCatalog(){
  window.predictDataPage=null;
  $('catalog-rows').replaceChildren();
@@ -177,17 +198,15 @@ function load(){
 async function runLoad(version){
  loading=true;const query=sync();feeSummary(null);busy=true;controls();$('catalog-status').textContent='Reading stored data…';$('game-detail').hidden=true;selectedGame=null;
  const native=Boolean(query.get('pull')?.startsWith('native:'));
- $('catalog-filters').hidden=native;
+ $('data-filter-panel').hidden=native;
  const catalogStatus=$('catalog-status').parentElement;
  if(catalogStatus)catalogStatus.hidden=native;
  $('close-game').textContent=native?'Browse Market History':query.has('market')?'Back to markets':'Back to games';
  $('catalog').hidden=native||Boolean(query.get('game')||query.get('game_key'));$('game-pagination').hidden=$('catalog').hidden;
  const historical=Boolean(query.get('view')==='history'||query.get('game')||query.get('game_key')||query.get('bet'));
- const catalogTable=$('catalog-table');
- catalogTable.classList.toggle('data-market-comparisons',!historical);
- const headings=historical?['Game / start','Trading markets','Sportsbook references','Historical evidence','Open','']:
-  ['Market','Venue odds','Sportsbook odds','Fair odds','Screening EV','Capture'];
- catalogTable.querySelectorAll('th').forEach((heading,index)=>heading.textContent=headings[index]);
+ $('refresh-recent').hidden=true;
+ $('refresh').hidden=false;
+ resultHeadings(frame?.schema==='predict-market-history-1'&&!historical,historical);
  if(!query.get('offer')&&!query.get('bet')&&!query.get('saved_bet')&&!((query.has('result_id')||query.has('game_capture')||query.has('dataset'))&&(query.has('id')||query.has('bet_id')||query.has('quote_key')||query.has('selection')||query.has('line')))&&!(hasSavedSession(query)&&query.get('contract'))&&$('input-detail').open){suppressInputClose=true;$('input-detail').close();}if(query.get('capture')!=='checkpoints'&&$('experiment-detail').open){suppressExperimentClose=true;closeExperiment();}
  try{
   if(native){
@@ -215,21 +234,34 @@ async function runLoad(version){
   }
   let value;if(token&&frame?.token===token&&matchingPage)value=frame;else{try{value=await readList(true);}catch(error){if(!token||!error.snapshotExpired||version!==sequence)throw error;value=await readList(false);}}
   if(version!==sequence)return;
-  function showCatalog(){frame=value;frameKey=key;feeSummary(value.fee_mode);window.predictDataPage=value;scopeSummary(value.reference_scope,query);const current=state();current.set('token',value.token);history.replaceState(null,'','/data?'+current);
-   $('catalog-rows').replaceChildren(...value.rows.map(row=>legacy?gameRow(row):marketRow(row,current,openCatalogSelection)));
+  function showCatalog(){frame=value;frameKey=key;feeSummary(value.fee_mode);window.predictDataPage=value;scopeSummary(value.reference_scope,query);
+   const recent=value.schema==='predict-market-history-1', current=state();
+   if(value.token)current.set('token',value.token);
+   const display=new URLSearchParams(current);
+   if(recent&&offset===0&&!query.has('market'))display.delete('token');
+   history.replaceState(null,'','/data?'+display);
+   resultHeadings(recent,historical);
+   $('refresh-recent').hidden=!recent;
+   $('refresh').hidden=recent;
+   if(recent&&!recentFiltersOpened){
+    recentFiltersOpened=true;
+    if(matchMedia('(max-width: 760px)').matches)$('data-filter-panel').open=false;
+   }
+   $('catalog-rows').replaceChildren(...value.rows.map(row=>legacy?gameRow(row):recent?recentCaptureRow(row,current,openCatalogSelection):marketRow(row,current,openCatalogSelection)));
    if(!query.has('game')&&!query.has('game_key')&&!query.has('market'))restoreCatalogPosition(key,offset);
-   $('catalog-status').textContent=`${value.total.toLocaleString()} ${legacy?(value.total===1?'game':'games'):(value.total===1?'market':'markets')}${query.get('calculation_status')?' · '+readable(query.get('calculation_status'))+' EV filter':''}`;
-   $('catalog-snapshot').textContent=`${legacy?'Historical source evidence':'Stored comparisons'} as of ${dateTime(value.captured_at)}.${legacy?' This view does not establish current snapshot eligibility.':' Refresh to read newer captures.'}`;
-   $('page').textContent=value.total?`${value.offset+1}–${value.offset+value.rows.length} of ${value.total}`:'No market comparisons match these filters.';
+   $('catalog-status').textContent=recent?recentStatus(value):`${value.total.toLocaleString()} ${legacy?(value.total===1?'game':'games'):(value.total===1?'market':'markets')}${query.get('calculation_status')?' · '+readable(query.get('calculation_status'))+' EV filter':''}`;
+   $('catalog-snapshot').textContent=recent?(value.captured_at?`Prepared ${dateTime(value.captured_at)}. Prices and comparisons are saved at capture.`:''):
+    `${legacy?'Historical source evidence':'Stored comparisons'} as of ${dateTime(value.captured_at)}.${legacy?' This view does not establish current snapshot eligibility.':' Refresh to read newer captures.'}`;
+   $('page').textContent=value.rows.length?`${value.offset+1}–${value.offset+value.rows.length} of ${value.total}`:recent?'':'No market comparisons match these filters.';
   }
   showCatalog();
   async function readSelection(endpoint,request){
-   request.set('token',value.token);
+   if(value.token)request.set('token',value.token);
    try{return await get(endpoint+request);}catch(error){
     if(!error.snapshotExpired||version!==sequence)throw error;
     value=await readList(false);
     if(version!==sequence)return;
-    showCatalog();request.set('token',value.token);
+    showCatalog();if(value.token)request.set('token',value.token);else request.delete('token');
     return get(endpoint+request);
    }
   }
@@ -275,11 +307,12 @@ $('catalog-filters').onsubmit=event=>{
  navigate(q);
 };
 $('clear').onclick=()=>navigate(new URLSearchParams());$('refresh').onclick=()=>{const q=state();q.delete('token');navigate(q,true);};
-for(const [id,direction]of [['previous',-1],['next',1]])$(id).onclick=()=>{const q=state(),offset=Number(q.get('offset')||0);q.set('offset',String(direction>0?frame.next_offset:Math.max(0,offset-Number(rowsPerPage(q)))));for(const key of ['market','market_tab','pull','offer','game','bet','revision','capture','record_offset'])q.delete(key);navigate(q);};
+$('refresh-recent').onclick=()=>{const q=state();for(const key of ['token','offset'])q.delete(key);navigate(q,true);};
+for(const [id,direction]of [['previous',-1],['next',1]])$(id).onclick=()=>{const q=state(),offset=Number(q.get('offset')||0);q.set('offset',String(direction>0?frame.next_offset:Math.max(0,offset-Number(rowsPerPage(q)))));if(frame.token)q.set('token',frame.token);for(const key of ['market','market_tab','pull','offer','game','bet','revision','capture','record_offset'])q.delete(key);navigate(q);};
 $('close-game').onclick=()=>{const q=state();for(const key of ['market','market_tab','pull','offer','game','game_key','bet','revision','capture','record_offset','result_id','game_capture','dataset','saved_bet','selection','line','id','bet_id','quote_key','session','hash','cutoff','contract','candidate','reference','quantity','scenario','probability','basis','rule_version'])q.delete(key);navigate(q);};
 $('close-detail').onclick=()=>$('input-detail').close();
 $('input-detail').addEventListener('close',()=>{inputCleanup?.();inputCleanup=null;if(suppressInputClose){suppressInputClose=false;return;}const q=state();for(const key of ['offer','bet','revision','saved_bet','selection','line','id','bet_id','quote_key','contract'])q.delete(key);if(!hasSavedSession(q))q.delete('capture');history.pushState(null,'','/data?'+q);restoreMarketPosition(q);});
 $('experiment-detail').addEventListener('close',()=>{if(suppressExperimentClose){suppressExperimentClose=false;return;}const q=state();if(q.get('capture')==='checkpoints'){q.delete('capture');q.delete('case');history.pushState(null,'','/data?'+q);}});
-window.addEventListener('pagehide',()=>{if(frame?.token)fetch('/api/research/read?token='+encodeURIComponent(frame.token),{method:'DELETE',headers:{'Content-Type':'application/json'},keepalive:true});});
+window.addEventListener('pagehide',()=>{if(frame?.token&&!preparedToken(frame.token))fetch('/api/research/read?token='+encodeURIComponent(frame.token),{method:'DELETE',headers:{'Content-Type':'application/json'},keepalive:true});});
 window.addEventListener('popstate',load);
 load();

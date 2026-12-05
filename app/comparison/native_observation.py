@@ -1,6 +1,7 @@
 """Native book identity and ordering, independent of calculation and receipt clocks."""
 
 from email.utils import parsedate_to_datetime
+from fractions import Fraction
 
 from app.storage.store import exact_time, hashed, stamp
 
@@ -201,7 +202,13 @@ def adopt(previous, incoming, *, confirm_http=False, confirm_direct=False, dashb
         return previous
     if (dashboard and incoming.get("catalog_only") and not previous.get("catalog_only", False)
             and not previous.get("reason")):
-        return previous
+        # A newer exact Novig catalog ask can contradict the old ladder.
+        # Keep richer depth when the tops agree or the catalog is incomplete.
+        current, replacement = previous.get('levels'), incoming.get('levels')
+        if (incoming.get('venue') != 'novig' or not current or not replacement
+                or Fraction(current[0]['price']) == Fraction(replacement[0]['price'])
+                or not _new_http_confirmation(previous, incoming, dashboard=True)):
+            return previous
     if previous.get("reason") == STREAM_GAP:
         before, after = clock(previous), clock(incoming)
         valid_order = (before is not None and after is not None

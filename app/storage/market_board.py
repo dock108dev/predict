@@ -121,6 +121,9 @@ def _population(filters, primary_order):
     status_clause = {'positive': 'net_ev>0', 'negative': 'net_ev<0', 'zero': 'net_ev=0',
                      'unavailable': 'net_ev IS NULL', 'reference_only': 'false'}.get(status)
     status_where = ' WHERE ' + status_clause if status_clause else ''
+    capture_clock = """,COALESCE((s.snapshot#>>'{times,received_at}')::timestamptz,
+        (s.snapshot#>>'{times,captured_at}')::timestamptz,p.requested_at) capture_at""" if filters.get('sort') == 'capture_desc' else ''
+    capture_field = ',s.capture_at' if capture_clock else ''
     # Choose the newest covering scope by keys before opening its snapshot.
     # Rank with the validated stored fraction and keep only the winner's index.
     query = """WITH latest AS MATERIALIZED (
@@ -134,12 +137,12 @@ def _population(filters, primary_order):
         COALESCE(c.canonical_game_id,p.details#>>'{event,canonical_game_id}') canonical_game_id,
         COALESCE(c.event->>'title',p.details#>>'{event,title}',l.event_id) title,
         COALESCE(c.event->>'competition',p.details#>>'{event,league}') sport,
-        COALESCE(c.event->>'scheduled_start',p.details#>>'{event,starts_at}')::timestamptz start_at
+        COALESCE(c.event->>'scheduled_start',p.details#>>'{event,starts_at}')::timestamptz start_at""" + capture_clock + """
       FROM latest l JOIN public.market_pull_scope s USING(pull_id,event_id,family,period)
       JOIN public.market_pull p USING(pull_id)
       LEFT JOIN LATERAL jsonb_to_record(s.snapshot) c(event jsonb,offers jsonb,canonical_game_id text) ON true
     ), ranked AS (
-      SELECT s.pull_id,s.event_id,s.family,s.period,s.started_order,s.canonical_game_id,s.title,s.sport,s.start_at,
+      SELECT s.pull_id,s.event_id,s.family,s.period,s.started_order,s.canonical_game_id,s.title,s.sport,s.start_at""" + capture_field + """,
         winner.offer_index,winner.net_ev
       FROM (SELECT * FROM scope_fields""" + scope_where + """) s LEFT JOIN LATERAL (
         SELECT o.ordinal-1 offer_index,
@@ -181,8 +184,12 @@ def _population(filters, primary_order):
 def markets(db, filters, *, offset=0, limit=50, reference_prices=None):
     order = 'ASC' if filters.get('sort') == 'ev_asc' else 'DESC'
     primary_order = ' ORDER BY net_ev ' + order + ' NULLS LAST,start_at NULLS LAST'
+    if filters.get('sort') == 'capture_desc':
+        primary_order = ' ORDER BY capture_at DESC,started_order DESC,net_ev IS NULL,event_id,family,period'
     query, args = _population(filters, primary_order)
     ordering = primary_order + ',id'
+    result_order = (' ORDER BY capture_at DESC,page.started_order DESC,net_ev IS NULL,event_id,family,period,id'
+                    if filters.get('sort') == 'capture_desc' else ordering)
     # The count and page use the same exact ranked population. Carry the
     # count even for an empty page. Resolve prior canonical IDs only within
     # the requested prefix including ties, then load the full page snapshots.
@@ -191,7 +198,7 @@ def markets(db, filters, *, offset=0, limit=50, reference_prices=None):
       SELECT page.*,total.total,s.state,s.snapshot,p.requested_at,p.details
       FROM (SELECT count(*) total FROM qualified) total LEFT JOIN page ON true
       LEFT JOIN public.market_pull_scope s USING(pull_id,event_id,family,period)
-      LEFT JOIN public.market_pull p USING(pull_id)''' + ordering, (*args, offset + limit, limit, offset)).fetchall()
+      LEFT JOIN public.market_pull p USING(pull_id)''' + result_order, (*args, offset + limit, limit, offset)).fetchall()
     rows = []
     pending_prices = defaultdict(list)
     cache = OrderedDict() if reference_prices is None else reference_prices

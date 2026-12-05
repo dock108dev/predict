@@ -40,7 +40,7 @@ export function targetProfitSummary(modeled) {
     } else if (modeled.amount_read_failed) {
       status.textContent = 'Liquidity check failed.';
     } else if (!supported) {
-      status.textContent = depth.reason === 'native_book_gap' ? 'Size needs recheck.' :
+      status.textContent = ['native_book_gap', 'native_book_confirmation_expired'].includes(depth.reason) ? 'Size needs recheck.' :
         depth.reason === 'native_game_started' ? 'Game started.' :
         depth.reason === 'confirmed_empty' ? 'No liquidity at this price.' : 'Target size unavailable.';
     } else if (expected === null) {

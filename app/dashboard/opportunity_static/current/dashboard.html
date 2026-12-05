@@ -23,16 +23,21 @@
   <main class="board-wrap" id="dashboard-main">
     <div class="dashboard-layout">
     <div class="dashboard-panes">
-    <section class="dashboard-board" aria-labelledby="dashboard-title">
+    <section class="dashboard-board" aria-labelledby="dashboard-opportunities">
     <header class="workspace-page-heading dashboard-heading">
-      <div><h1 id="dashboard-title">Dashboard</h1><small id="dashboard-fee-note" hidden>EV excludes fees</small></div>
-      <button id="dashboard-reload" type="button">Reload Dashboard</button>
+      <div>
+        <h1 id="dashboard-opportunities">Upcoming markets</h1>
+        <div class="dashboard-heading-meta">
+          <p id="dashboard-saved-as-of" class="dashboard-snapshot-clock" hidden><span></span> <time></time></p>
+          <a id="dashboard-reference-issue" href="#dashboard-support">Reference issue</a>
+        </div>
+      </div>
+      <button id="dashboard-reload" type="button" aria-label="Refresh Dashboard">Refresh</button>
     </header>
-    <section aria-labelledby="dashboard-opportunities">
-      <h2 id="dashboard-opportunities" class="sr-only">Upcoming markets</h2>
+    <div class="dashboard-results">
       <form id="dashboard-filters" class="dashboard-filters" aria-label="Opportunity filters">
-        <div class="dashboard-find-game"><label for="dashboard-search">Game</label><div><input id="dashboard-search" name="search" type="search" maxlength="120" placeholder="Team or matchup"><button id="dashboard-search-submit" type="submit" formnovalidate>Find game</button></div></div>
-        <div class="dashboard-view-filter"><label for="dashboard-view">Show</label><select id="dashboard-view" name="view"><option value="">Upcoming markets</option><option value="ranked">Ranked EV</option><option value="all">Latest saved snapshot</option><option value="fresh">Fresh prices</option><option value="unavailable">Fresh prices with EV unavailable</option></select></div>
+        <div class="dashboard-find-game"><label for="dashboard-search" class="sr-only">Game</label><div><input id="dashboard-search" name="search" type="search" maxlength="120" placeholder="Team or matchup"><button id="dashboard-search-submit" type="submit" aria-label="Search games" formnovalidate>Search</button></div></div>
+        <div class="dashboard-view-filter"><label for="dashboard-view" class="sr-only">Show</label><select id="dashboard-view" name="view"><option value="">All upcoming</option><option value="ranked">Ranked EV</option><option value="all">Latest saved snapshot</option><option value="fresh">Fresh prices</option><option value="unavailable">Fresh prices with EV unavailable</option></select></div>
         <details class="dashboard-more-filters">
           <summary>Filters</summary>
           <div class="dashboard-filter-fields">
@@ -41,26 +46,25 @@
             <div><label for="dashboard-venue">Venue</label><select id="dashboard-venue" name="venue"><option value="">All venues</option><option value="kalshi">Kalshi</option><option value="polymarket_us">Polymarket US</option><option value="novig">Novig</option><option value="prophetx">ProphetX</option></select></div>
             <div><label for="dashboard-rows-count">Rows per page</label><select id="dashboard-rows-count" name="rows"><option>25</option><option selected>50</option><option>100</option></select></div>
             <div><label for="dashboard-mobile-sort">Sort by</label><select id="dashboard-mobile-sort" name="sort"><option value="">EV (high to low)</option><option value="newest">Newest quote first</option><option value="oldest">Oldest quote first</option></select></div>
+            <details id="dashboard-live-filters" class="dashboard-live-filters">
+              <summary>Change live thresholds</summary>
+              <div>
+                <label for="dashboard-min-depth">Minimum executable amount ($)<input id="dashboard-min-depth" name="min_depth_usd" type="number" min="0.01" max="1000000" step="0.01" value="25" required></label>
+                <label for="dashboard-odds-min">Shortest posted odds<input id="dashboard-odds-min" name="odds_min" type="number" min="-100000" max="100000" step="1" value="-300" required></label>
+                <label for="dashboard-odds-max">Longest posted odds<input id="dashboard-odds-max" name="odds_max" type="number" min="-100000" max="100000" step="1" value="300" required></label>
+                <button id="dashboard-apply-thresholds" type="submit">Apply thresholds</button>
+              </div>
+            </details>
           </div>
         </details>
         <button id="dashboard-clear" type="button" hidden>Clear filters</button>
       </form>
-      <p id="dashboard-applied" class="dashboard-applied"></p>
-      <details id="dashboard-live-filters" class="dashboard-live-filters">
-        <summary>Change live thresholds</summary>
-        <div>
-          <label for="dashboard-min-depth">Minimum executable amount ($)<input id="dashboard-min-depth" form="dashboard-filters" name="min_depth_usd" type="number" min="0.01" max="1000000" step="0.01" value="25" required></label>
-          <label for="dashboard-odds-min">Shortest posted odds<input id="dashboard-odds-min" form="dashboard-filters" name="odds_min" type="number" min="-100000" max="100000" step="1" value="-300" required></label>
-          <label for="dashboard-odds-max">Longest posted odds<input id="dashboard-odds-max" form="dashboard-filters" name="odds_max" type="number" min="-100000" max="100000" step="1" value="300" required></label>
-          <button id="dashboard-apply-thresholds" form="dashboard-filters" type="submit">Apply thresholds</button>
-        </div>
-      </details>
-      <section id="dashboard-new-offers" class="dashboard-new-offers" aria-labelledby="dashboard-new-title">
-        <h3 id="dashboard-new-title">New +EV</h3>
-        <div id="dashboard-new-list" aria-live="polite"></div>
-      </section>
-      <p id="dashboard-status" role="status" aria-live="polite">Reading stored calculations…</p>
-      <p id="dashboard-saved-as-of" class="dashboard-applied" hidden></p>
+      <div class="dashboard-board-meta">
+        <p id="dashboard-applied" class="dashboard-applied"></p>
+        <p id="dashboard-ranked-count" class="dashboard-ranked-count" hidden></p>
+        <small id="dashboard-fee-note" hidden>EV excludes fees</small>
+      </div>
+      <p id="dashboard-status" role="status" aria-live="polite">Reading odds snapshot…</p>
       <a id="dashboard-game-history" href="/data" hidden>Find this game in Market History</a>
       <div id="dashboard-recovery" class="dashboard-recovery" hidden>
         <button id="dashboard-retry" type="button">Retry this view</button>
@@ -68,7 +72,7 @@
       </div>
       <div id="dashboard-table" class="dashboard-table-wrap" hidden>
         <table class="catalog-table dashboard-table" role="table" aria-labelledby="dashboard-opportunities">
-          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Game</th><th scope="col" role="columnheader">Market</th><th id="dashboard-venue-heading" scope="col" role="columnheader">Best venue</th><th id="dashboard-posted-heading" scope="col" role="columnheader">Ask</th><th id="dashboard-fair-heading" scope="col" role="columnheader">Fair odds</th><th id="dashboard-ev-heading" scope="col" role="columnheader" aria-sort="descending">Net EV</th><th id="dashboard-book-heading" scope="col" role="columnheader">Executable size</th><th id="dashboard-age-heading" scope="col" role="columnheader" aria-sort="none"><button id="dashboard-sort-age" type="button">Quote age</button></th></tr></thead>
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Game</th><th scope="col" role="columnheader">Bet</th><th id="dashboard-venue-heading" scope="col" role="columnheader">Best venue</th><th id="dashboard-posted-heading" scope="col" role="columnheader">Ask</th><th id="dashboard-fair-heading" scope="col" role="columnheader">Fair odds</th><th id="dashboard-ev-heading" scope="col" role="columnheader" aria-sort="descending">Net EV</th><th id="dashboard-book-heading" scope="col" role="columnheader">Executable size</th><th id="dashboard-age-heading" scope="col" role="columnheader" aria-sort="none"><button id="dashboard-sort-age" type="button">Quote age</button></th></tr></thead>
           <tbody id="dashboard-rows" role="rowgroup"></tbody>
         </table>
       </div>
@@ -77,9 +81,13 @@
         <span id="dashboard-page" aria-live="polite"></span>
         <button id="dashboard-next" type="button">Next</button>
       </nav>
+      <section id="dashboard-new-offers" class="dashboard-new-offers" aria-labelledby="dashboard-new-title" hidden>
+        <h2 id="dashboard-new-title">New +EV</h2>
+        <div id="dashboard-new-list" aria-live="polite"></div>
+      </section>
       <button id="dashboard-open-snapshot" type="button" hidden>Open latest saved snapshot</button>
       <section id="dashboard-schedule-only" aria-labelledby="dashboard-schedule-title" hidden>
-        <h3 id="dashboard-schedule-title">Scheduled games without venue offers</h3>
+        <h2 id="dashboard-schedule-title">Scheduled games without venue offers</h2>
         <ul id="dashboard-schedule-games"></ul>
       </section>
       <details class="dashboard-recent-evidence" id="dashboard-recent-evidence" hidden>
@@ -87,30 +95,31 @@
         <p>Open the saved evidence for a quote that left the current list.</p>
         <ul id="dashboard-recent-quotes"></ul>
       </details>
+    </div>
+    <details class="dashboard-support" id="dashboard-support">
+      <summary>Coverage &amp; diagnostics</summary>
+      <p id="dashboard-board-coverage" hidden></p>
+      <p class="workspace-reference-collection" data-reference-collection role="status" hidden></p>
+      <section id="dashboard-venue-books" class="dashboard-venue-books" aria-labelledby="dashboard-venue-books-title" hidden>
+        <h2 id="dashboard-venue-books-title">Venue markets</h2>
+        <ul id="dashboard-venue-list"></ul>
+      </section>
       <details class="dashboard-liquidity-coverage" id="dashboard-liquidity-coverage">
         <summary>Liquidity coverage</summary>
         <button id="dashboard-liquidity-refresh" type="button">Refresh coverage</button>
         <p id="dashboard-liquidity-status" role="status"></p>
         <div id="dashboard-liquidity-content"></div>
       </details>
-    </section>
-    <section id="dashboard-venue-books" class="dashboard-venue-books" aria-labelledby="dashboard-venue-books-title" hidden>
-      <h2 id="dashboard-venue-books-title">Venue markets</h2>
-      <ul id="dashboard-venue-list"></ul>
-    </section>
-    <p class="workspace-reference-collection" data-reference-collection role="status" hidden></p>
-    <details class="dashboard-diagnostics" id="diagnostics">
-      <summary>Diagnostics</summary>
-      <ul>
-        <li><a href="/data?evidence=mens-d1&amp;scope=mens-d1">Men’s D1 coverage and reconciliation</a></li>
-        <li><a href="/settings#mens-d1-jobs">Men’s D1 collection jobs</a></li>
-      </ul>
+      <details class="dashboard-diagnostics" id="diagnostics">
+        <summary>Diagnostics</summary>
+        <ul>
+          <li><a href="/data?evidence=mens-d1&amp;scope=mens-d1">Men’s D1 coverage and reconciliation</a></li>
+          <li><a href="/settings#mens-d1-jobs">Men’s D1 collection jobs</a></li>
+        </ul>
+      </details>
     </details>
     </section>
     <section class="dashboard-offer-pane" aria-label="Offer research">
-      <div class="dashboard-offer-empty">
-        <p>Choose an offer to check EV and liquidity.</p>
-      </div>
       <dialog id="dashboard-inspector" class="dashboard-inspector" aria-labelledby="dashboard-inspector-title">
         <div class="dashboard-inspector-head">
           <button id="dashboard-back" type="button" aria-label="Close" autofocus>‹ Markets</button>

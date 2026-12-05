@@ -99,6 +99,8 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         page = browser.new_page(viewport={"width": 390, "height": 850})
         page.route("**/*", serve)
         page.goto("http://predict.fixture/")
+        reference_issue = page.get_by_role("link", name="Reference issue", exact=True)
+        reference_issue.click()
         native_books = page.get_by_role("region", name="Venue markets")
         expect(native_books.get_by_text("1 priced", exact=True)).to_be_visible()
         banner = page.locator("[data-reference-collection]")
@@ -118,6 +120,7 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         collection.click()
         collection.click()
         expect(banner).to_be_hidden()
+        expect(reference_issue).to_be_hidden()
         expect(
             page.get_by_text("Sportsbook references ready (SportsGameOdds)", exact=True)
         ).to_be_visible()

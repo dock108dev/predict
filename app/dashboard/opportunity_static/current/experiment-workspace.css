@@ -45,6 +45,11 @@
 .experiment-comparison > .workspace-variant :is(a,button):hover { color:var(--p-accent); }
 .experiment-comparison > .workspace-variant a[aria-current] { color:var(--p-accent); border-bottom-color:currentColor; }
 .experiment-overview { margin-block:.5rem; border:1px solid var(--line); border-radius:.5rem; }
+.experiment-prepared > h2 { margin:0; font-size:1.15rem; }
+.experiment-prepared-summary { padding:.65rem .75rem; }
+.experiment-prepared-summary :is(h3,p,ul) { margin:.25rem 0; }
+.experiment-prepared-summary .experiment-prepared-gaps { padding-inline-start:1.1rem; color:var(--muted); }
+.experiment-prepared .experiment-date-table td small { display:block; }
 .experiment-comparison .experiment-campaign-coverage { margin:0; }
 .experiment-campaign-coverage > summary {
   display:flex;

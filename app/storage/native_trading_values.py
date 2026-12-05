@@ -128,10 +128,15 @@ def projection(
     price = F(levels[0]["price"]) if levels else None
     evidence = book_evidence or native_book(book, at=at, known_at=at)
     deadline = evidence["current_until"]
+    execution_until = dashboard_execution_until(book)
+    if execution_until is not None and (deadline is None or execution_until < stamp(deadline)):
+        execution_deadline, execution_limit = execution_until.isoformat(), "book_confirmation"
+    else:
+        execution_deadline, execution_limit = deadline, evidence["limiting_dependency"]
     valuation = eligibility_window(at, deadlines=(
-        (evidence["limiting_dependency"], deadline), ("sportsbook_reference", reference_until),
+        (execution_limit, execution_deadline), ("sportsbook_reference", reference_until),
     ))
-    calculation_book = dict(book, valid_until=deadline, reason=evidence["reason"])
+    calculation_book = dict(book, valid_until=execution_deadline, reason=evidence["reason"])
     inputs = dict(at=at, probability=(ref or {}).get("probability"), expected=expected(record),
                   fees_enabled=fee_mode is None or fee_mode["enabled"])
     if target_profit is not None:
@@ -143,7 +148,7 @@ def projection(
         result["fee_mode"] = fee_mode
     result.update(
         _present(result),
-        valid_until=deadline,
+        valid_until=execution_deadline,
         published_at=at.isoformat(),
         reference_valid_until=None
         if reference_until is None
@@ -255,6 +260,11 @@ def dashboard_price(odds):
     return F(100, odds + 100) if odds > 0 else F(-odds, 100 - odds)
 
 
+def dashboard_execution_until(book):
+    """Bound Novig HTTP depth without expiring the observed quote at that clock."""
+    return stamp(book["valid_until"]) if book.get("venue") == "novig" and "catalog_only" in book else None
+
+
 def _dashboard_depth(row, evidence, *, at, stake, mode):
     book, record, ref = evidence["book"], evidence["record"], evidence["reference"]
     effective_until = row.get("ranked_until")
@@ -262,6 +272,8 @@ def _dashboard_depth(row, evidence, *, at, stake, mode):
         effective_until = stamp(evidence["book_valid_until"] or book["valid_until"])
         if row.get("book_valid_until"):
             effective_until = min(effective_until, row["book_valid_until"])
+    if execution_until := dashboard_execution_until(book):
+        effective_until = min(effective_until, execution_until)
     effective_until = effective_until.isoformat()
     result = evaluate_at_stake(
         dict(book, valid_until=effective_until),

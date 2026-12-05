@@ -36,6 +36,23 @@ export function oddsStrip(venuePrice, name, comparison) {
 const stateLabel=row=>({in_progress:'Capture in progress',running:'Capture in progress',partial:'Partial capture',failed:'Capture failed',cancelled:'Capture cancelled',coverage_uncertain:'Coverage uncertain',legacy_unverified:'Acquisition membership unverified'})[row.state]||readable(row.reason||row.state);
 const oddsPullPath=pull=>'/data?'+new URLSearchParams({evidence:'pulls',pull});
 function action(text,query,onNavigate){const a=node('a',text,'research-button');a.href='/data?'+query;a.onclick=event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();onNavigate(query);};return a;}
+export function recentCaptureRow(row,query,onNavigate){
+ const tr=node('tr');tr.dataset.market=row.id;
+ const offer=row.saved_price;
+ cell(tr,'Game / market',row.title,[row.sport,readable(row.family),offer&&selection(offer)].filter(Boolean).join(' · '));
+ cell(tr,'Saved venue price',offer?offerPrice(offer):'No price saved',offer&&venueName(offer),
+  offer?.main_role==='alternate'?'Alternate line':null);
+ const evidence=row.calculation_saved?'Calculation saved':row.reference_saved?'Reference saved':'No matching reference';
+ cell(tr,'Evidence',evidence,row.calculation_saved?(offer.fee_mode?.enabled?'Fees included':offer.fee_mode?'Fees excluded':null):null,
+  offer?.reference?.book&&venue(offer.reference.book));
+ const capture=cell(tr,'Capture',dateTime(row.received_at||row.requested_at),
+  row.state==='complete'?'Saved':stateLabel(row),row.received_at?null:'Attempt time');
+ const exact=new URLSearchParams(query);
+ for(const key of ['game','game_key','bet','revision','offer','market_tab'])exact.delete(key);
+ exact.set('market',row.id);exact.set('pull',row.pull_id);
+ capture.append(action('Offers & history',exact,onNavigate));
+ return tr;
+}
 export function marketRow(row,query,onNavigate){
  const tr=node('tr');tr.dataset.market=row.id;const offer=row.headline;
  const comparison=capturedOdds(offer);

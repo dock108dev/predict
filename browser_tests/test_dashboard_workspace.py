@@ -390,8 +390,8 @@ class DashboardFollowBooks(PregameFixture):
 
                     hold.set()
                     await asyncio.gather(
-                        fast.get_by_role("button", name="Reload Dashboard").click(),
-                        legacy.get_by_role("button", name="Reload Dashboard").click(),
+                        fast.get_by_role("button", name="Refresh Dashboard").click(),
+                        legacy.get_by_role("button", name="Refresh Dashboard").click(),
                     )
                     pending = [
                         asyncio.create_task(
@@ -713,7 +713,7 @@ class DashboardFollowBooks(PregameFixture):
                 )
                 if phone:
                     await tab.get_by_role("searchbox", name="Game").fill("Orlando")
-                    await tab.get_by_role("button", name="Find game").click()
+                    await tab.get_by_role("button", name="Search games").click()
                     await expect(button).to_be_in_viewport()
                 await expect(button).to_be_visible()
                 row_top = (await button.bounding_box())["y"]
@@ -998,6 +998,7 @@ class DashboardCommittedBooks(LatestBoardFixture):
                     "() => dashboardNotices.some(notice => notice.ready)"
                 )
                 await expect(page.locator("#dashboard-rows > tr")).to_have_count(0)
+                await page.locator("#dashboard-support > summary").click()
                 venue_books = page.get_by_role("region", name="Venue markets")
                 await expect(venue_books.get_by_role("listitem")).to_have_count(4)
                 coverage = page.locator("#dashboard-liquidity-coverage")
@@ -1314,6 +1315,7 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
         };""")
         page.route("**/*", serve)
         page.goto("http://predict.fixture/?board_sport=NBA")
+        page.locator("#dashboard-support > summary").click()
         card = page.locator('[data-venue="novig"]')
         count = card.locator("[data-fresh]")
         arrivals = page.locator("#dashboard-new-list button")
@@ -1336,7 +1338,7 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
 
         hold_full = True
         with page.expect_request("**/api/research/dashboard?*"):
-            page.get_by_role("button", name="Reload Dashboard").click()
+            page.get_by_role("button", name="Refresh Dashboard").click()
         delayed = held(1, "full")
         follow_seconds = 7
         page.evaluate("updateStream.onmessage({data:'{}'})")
@@ -1473,7 +1475,6 @@ def test_upcoming_keeps_quiet_books_and_negative_ev_through_other_kickoff():
         table = page.get_by_role("table", name="Upcoming markets")
         expect(table).to_contain_text("Early matchup")
         expect(table).to_contain_text("-20.00%")
-        expect(table.get_by_text("Live EV", exact=True)).to_be_visible()
         expect(table).to_contain_text("$100.00 at posted odds or better")
 
         page.clock.run_for(5_000)
@@ -1481,7 +1482,7 @@ def test_upcoming_keeps_quiet_books_and_negative_ev_through_other_kickoff():
         slate = page.get_by_role("region", name="Next 24 hours")
         expect(slate).to_contain_text("Later matchup")
         expect(slate).not_to_contain_text("Early matchup")
-        expect(table).not_to_contain_text("Early matchup")
+        expect(table).to_have_count(0)
         pending[0].fulfill(json=packet(future, 5, 1))
         expect(table).to_contain_text("Later matchup")
         expect(table).to_contain_text("$100.00 at posted odds or better")
@@ -1746,7 +1747,7 @@ def test_dashboard_reconnects_and_coalesces_fallback_while_catching_up(venue):
                     "() => streams[0]?.readyState === EventSource.CLOSED"
                 )
                 await expect(
-                    page.get_by_role("button", name="Reload Dashboard")
+                    page.get_by_role("button", name="Refresh Dashboard")
                 ).to_be_enabled()
                 await expect(page.locator("#dashboard-rows > tr")).to_have_count(0)
                 assert len(stream_scopes) == len(board_scopes) == 1
@@ -1761,7 +1762,7 @@ def test_dashboard_reconnects_and_coalesces_fallback_while_catching_up(venue):
                 quote = page.get_by_role("button", name=re.compile(r"View evidence$"))
                 await expect(quote).to_be_visible()
                 await expect(
-                    page.get_by_role("button", name="Reload Dashboard")
+                    page.get_by_role("button", name="Refresh Dashboard")
                 ).to_be_enabled()
                 assert len(board_scopes) == 3 and not failed_reads
                 assert stream_scopes == [expected_scope] * 2
@@ -1783,7 +1784,7 @@ def test_dashboard_reconnects_and_coalesces_fallback_while_catching_up(venue):
                 # The reconnect delivers the same accepted frame after the old
                 # receipt deadline. A quote remains until committed state changes.
                 await expect(
-                    page.get_by_role("button", name="Reload Dashboard")
+                    page.get_by_role("button", name="Refresh Dashboard")
                 ).to_be_enabled()
                 await expect(quote).to_be_visible()
                 await page.locator(".dashboard-more-filters > summary").click()
@@ -2374,6 +2375,8 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         expect(trigger).to_be_focused()
         expect(table).to_be_visible()
         coverage = page.locator("#dashboard-liquidity-coverage")
+        expect(coverage).to_be_hidden()
+        page.locator("#dashboard-support > summary").click()
         coverage.get_by_text("Liquidity coverage", exact=True).click()
         expect(coverage.get_by_role("cell", name="30.0%", exact=True)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
@@ -2447,9 +2450,10 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         expect(game_rows).to_have_count(3)
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         mode["state"] = "partial"
-        page.get_by_role("button", name="Reload Dashboard").click()
+        page.get_by_role("button", name="Refresh Dashboard").click()
         expect(status).to_have_text("Some odds pulls are incomplete.")
         expect(other_trigger).to_be_visible()
+        page.locator("#dashboard-support > summary").click()
         diagnostics = page.locator("#diagnostics")
         diagnostics.get_by_text("Diagnostics", exact=True).click()
         expect(
@@ -2465,9 +2469,8 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
             ("failed", "Live offers could not be read."),
         ]:
             mode["state"] = state
-            page.get_by_role("button", name="Reload Dashboard").click()
+            page.get_by_role("button", name="Refresh Dashboard").click()
             expect(status).to_contain_text(text)
-            expect(page.locator("#dashboard-table")).not_to_have_attribute("hidden", "")
             expect(
                 game_rows.locator('.dashboard-quoted-ev[data-sign="positive"]')
             ).to_have_count(0)
@@ -2740,6 +2743,7 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
         assert "official-home" in transfer.value.path().read_text()
         dialog.get_by_role("button", name="Close", exact=True).click()
         coverage = page.locator("#dashboard-liquidity-coverage")
+        page.locator("#dashboard-support > summary").click()
         coverage.get_by_text("Liquidity coverage", exact=True).click()
         expect(coverage.get_by_text("24-hour slate and next 2 hours")).to_be_visible()
         expect(
@@ -3277,7 +3281,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         page.locator(".dashboard-more-filters > summary").click()
         page.get_by_label("Rows per page").select_option("25")
         expect(live).to_have_count(0)
-        expect(page.locator("#dashboard-table")).not_to_have_attribute("hidden", "")
+        expect(page.locator("#dashboard-table")).to_be_hidden()
         expect(page.locator("#dashboard-status")).to_be_in_viewport()
 
         # A cold read can carry a saved calculation from a different revision
@@ -3520,7 +3524,7 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
         assert evidence[0]["revision"] == [washington["revision"]]
         assert len(evidence) == 1
         dialog.get_by_role("button", name="Close", exact=True).click()
-        page.get_by_role("button", name="Reload Dashboard").focus()
+        page.get_by_role("button", name="Refresh Dashboard").focus()
         page.clock.run_for(5_000)
         expect(rows.first).to_have_attribute("data-bet", "washington")
 
@@ -3539,7 +3543,7 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
             ),
         )
         frames[0] = dict(revived, other_quotes=[replacement])
-        page.get_by_role("button", name="Reload Dashboard").click()
+        page.get_by_role("button", name="Refresh Dashboard").click()
         expect(winner_button).to_be_visible()
         expect(rows).to_have_count(4)
         assert not failures
@@ -3597,7 +3601,7 @@ def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
         page.goto("http://predict.fixture/?board_sport=NBA&board_family=moneyline")
         game = page.get_by_role("searchbox", name="Game")
         game.fill("Minnesota at Chicago")
-        page.get_by_role("button", name="Find game").click()
+        page.get_by_role("button", name="Search games").click()
         expect(page.get_by_label("Show", exact=True)).to_have_value("")
         ranked_rows = page.locator("#dashboard-rows > tr")
         expect(ranked_rows).to_have_attribute("data-bet", "main")
@@ -3642,6 +3646,7 @@ def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
         assert reads[-1]["sort"] == "newest"
         expect(page.get_by_label("Show", exact=True)).to_have_value("fresh")
 
+        page.locator("#dashboard-support > summary").click()
         page.get_by_role("button", name="Show fresh Novig prices").click()
         expect(page.get_by_label("Venue", exact=True)).to_have_value("novig")
         expect(table).to_be_visible()
@@ -3809,21 +3814,21 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         table = page.get_by_role("table", name="Upcoming markets")
         expect(table).to_be_visible()
         applied = page.locator("#dashboard-applied")
-        expect(applied).to_have_text(
-            "Next 24 hours · EV high to low · Ranked offers require at least $25 executable at posted odds or better · −300 to +300 inclusive"
-        )
+        expect(applied).to_have_text("Next 24h · $25+ at ask to rank · −300 to +300")
         assert reads[0] == dict(limit="50", offset="0", view="upcoming", live="1")
         ev_cells = table.locator('[data-label="EV"]')
         expect(ev_cells).to_have_text(["+3.00%", "-2.00%"])
         expect(table.locator('[data-label="Executable size"]')).to_have_text(
             ["$864.08 at posted odds or better", "$134.91 at posted odds or better"]
         )
+        expect(page.get_by_text("Change live thresholds", exact=True)).to_be_hidden()
+        page.locator(".dashboard-more-filters > summary").click()
         page.get_by_text("Change live thresholds", exact=True).click()
         page.locator("#dashboard-min-depth").fill("50.50")
         page.locator("#dashboard-odds-min").fill("-250")
         page.locator("#dashboard-odds-max").fill("250")
         page.get_by_role("button", name="Apply thresholds").click()
-        expect(applied).to_contain_text("$50.50 executable")
+        expect(applied).to_contain_text("$50.50+ at ask")
         expect(page.locator("#dashboard-status")).to_contain_text(
             "required executable amount"
         )
@@ -3878,7 +3883,7 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         dialog.get_by_role("button", name="Close", exact=True).click()
         expect(opener).to_be_focused()
         fail = True
-        page.get_by_role("button", name="Reload Dashboard").click()
+        page.get_by_role("button", name="Refresh Dashboard").click()
         expect(page.locator("#dashboard-status")).to_contain_text(
             "Showing the last successful read."
         )
@@ -3952,6 +3957,7 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
         assert all(query["view"] == ["all"] for query in broad_requests)
 
         coverage = page.locator("#dashboard-liquidity-coverage")
+        page.locator("#dashboard-support > summary").click()
         coverage.get_by_text("Liquidity coverage", exact=True).click()
         status = coverage.get_by_role("status")
         retry = coverage.get_by_role("button", name="Refresh coverage")
@@ -3979,6 +3985,147 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
         )
         expect(table).to_have_count(0)
         assert coverage_requests[-1] == {"venue": ["novig"]}
+
+
+def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices():
+    from playwright.sync_api import expect, sync_playwright
+
+    now = datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc)
+    browser_time = now - timedelta(hours=4)
+    built = now - timedelta(seconds=7)
+    reads = []
+    exact_reads = []
+    row = dict(
+        offer(),
+        market_id="fixture-market",
+        pull_id="fixture-pull",
+        revision="fixture-revision",
+        kickoff=(now + timedelta(hours=1)).isoformat(),
+        display=dict(posted_odds="+120", fair_odds="+100", net_ev="+10.00%"),
+        posted=dict(value="120", units="american_odds"),
+        calculation=dict(
+            status="positive", net_ev_percent="10", as_of=built.isoformat()
+        ),
+        liquidity=dict(status="full_size", modeled_stake_usd="125"),
+        times=dict(source_at=built.isoformat()),
+    )
+    refreshed_at = now + timedelta(seconds=75)
+    refreshed = dict(
+        row,
+        revision="rechecked-revision",
+        pull_id="rechecked-pull",
+        display=dict(posted_odds="+115", fair_odds="+100", net_ev="+7.50%"),
+        posted=dict(value="115", units="american_odds"),
+        calculation=dict(status="positive", net_ev_percent="7.5"),
+        execution_valid_until=(refreshed_at + timedelta(seconds=1)).isoformat(),
+    )
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            reads.append(route)
+            if len(reads) == 1:
+                route.fulfill(
+                    json=dict(snapshot_state="preparing", reason="prepared_view_preparing"),
+                )
+            else:
+                latest = len(reads) >= 4
+                frame_at = refreshed_at if latest else built
+                route.fulfill(
+                    json=dict(
+                        rows=[refreshed if latest else row],
+                        total=1,
+                        live_total=1,
+                        offset=0,
+                        focused_updates=True,
+                        snapshot_state="delayed" if len(reads) == 3 else "ready",
+                        snapshot_built_at=frame_at.isoformat(),
+                        read_at=frame_at.isoformat(),
+                        served_at=(
+                            now + timedelta(seconds={2: 15, 3: 45}.get(len(reads), 75))
+                        ).isoformat(),
+                        snapshot_valid_until=(
+                            now + timedelta(seconds=120 if latest else 45)
+                        ).isoformat(),
+                    )
+                )
+        elif url.path == "/api/research/dashboard-live":
+            exact_reads.append(parse_qs(url.query))
+            route.fulfill(
+                json=dict(
+                    read_at=refreshed_at.isoformat(),
+                    tracked_offers=[refreshed],
+                    positive_offers=[],
+                )
+            )
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True)
+        page.add_init_script("window.EventSource = undefined")
+        page.clock.install(time=browser_time - timedelta(seconds=1))
+        page.clock.pause_at(browser_time)
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/")
+        status = page.locator("#dashboard-status")
+        table = page.locator("#dashboard-table")
+        snapshot_clock = page.locator("#dashboard-saved-as-of")
+        expect(status).to_have_text(
+            "Preparing the first odds snapshot."
+        )
+        expect(table).to_be_hidden()
+        expect(snapshot_clock).to_be_hidden()
+        assert len(reads) == 1
+
+        page.clock.run_for(15_000)
+        expect(snapshot_clock).to_contain_text("Board snapshot")
+        expect(snapshot_clock.locator("time")).to_have_attribute(
+            "datetime", built.isoformat()
+        )
+        expect(table.get_by_text("+120", exact=True)).to_be_visible()
+        expect(table.get_by_text("$125.00 supported", exact=True)).to_be_visible()
+        expect(
+            table.locator('.dashboard-quoted-ev[data-sign="positive"]')
+        ).to_have_count(1)
+        expect(page.locator("#dashboard-ranked-count")).to_have_text("1 ranked")
+
+        with page.expect_request("**/api/research/dashboard?*"):
+            page.clock.run_for(30_000)
+        expect(snapshot_clock).to_contain_text("Last saved board")
+        expect(status).to_have_text(
+            "Odds refresh is delayed. Showing the last saved board."
+        )
+        expect(table.get_by_text("+120", exact=True)).to_be_visible()
+        expect(table.get_by_text("Size needs recheck", exact=True)).to_be_visible()
+        expect(
+            table.locator('.dashboard-quoted-ev[data-sign="positive"]')
+        ).to_have_count(0)
+        expect(table.get_by_text("Last calculated EV", exact=True)).to_be_visible()
+        expect(page.locator("#dashboard-ranked-count")).to_be_hidden()
+        page.clock.run_for(30_000)
+        expect(table.get_by_text("+115", exact=True)).to_be_visible()
+        expect(table.get_by_text("+7.50%", exact=True)).to_be_visible()
+        expect(snapshot_clock).to_contain_text("Board snapshot")
+        assert all(
+            "pins" not in parse_qs(urlparse(route.request.url).query) for route in reads
+        )
+        assert exact_reads == []
+        page.clock.run_for(1_000)
+        expect(table.get_by_text("+7.50%", exact=True)).to_be_visible()
+        expect(table.get_by_text("Estimate", exact=True)).to_be_visible()
+        expect(table.get_by_text("Recheck size", exact=True)).to_be_visible()
+        expect(page.locator("#dashboard-ranked-count")).to_have_text(
+            "1 ranked · 1 needs recheck"
+        )
+        assert len(reads) == 4
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+        browser.close()
 
 
 def test_exact_native_amount_check_reopens_without_reviving_interrupted_depth():
@@ -4154,7 +4301,7 @@ def test_exact_native_amount_check_reopens_without_reviving_interrupted_depth():
                 row, revision="new-exact-revision", pull_id="native:new-exact-revision"
             )
         ]
-        page.get_by_role("button", name="Reload Dashboard", exact=True).click()
+        page.get_by_role("button", name="Refresh Dashboard", exact=True).click()
         expect(evidence).to_have_attribute(
             "data-exact-quote", re.compile("new-exact-revision")
         )

@@ -74,6 +74,68 @@ def native_book(db, at):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_newer_novig_catalog_ask_displaces_expired_conflicting_exact_book(self):
+        from email.utils import format_datetime
+
+        at = stamp(AT)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            _, book = native_book(db, at)
+            fee_mode.set_enabled(db, False)
+            book.update(catalog_only=False, sequence=1188, source_at=None,
+                        levels=[dict(price='0.405', quantity='20000')],
+                        receipts=[dict(status=200, date=format_datetime(at, usegmt=True),
+                            received_at=at.isoformat(), sequence=1188,
+                            path=f"/v3/public/catalog/markets/{book['market_id']}/book")])
+            deadline = stamp(book['valid_until'])
+            checked = deadline + timedelta(seconds=1)
+
+            def catalog(price, source=checked):
+                return dict(book, catalog_only=True, sequence=None, levels=[dict(price=price, quantity='50000')],
+                            received_at=checked.isoformat(), valid_until=(checked + timedelta(seconds=15)).isoformat(),
+                            receipts=[dict(status=200, date=format_datetime(source, usegmt=True),
+                                received_at=checked.isoformat(), path='/v3/public/catalog/markets')])
+
+            def dashboard(clock, **kwargs):
+                return native_trading.dashboard(db, at=clock, until=clock + native_trading.HORIZON,
+                                                view='upcoming', live_projection=True, **kwargs)
+
+            with patch('app.storage.native_trading.reference', return_value=(
+                    dict(probability='0.446', fair_odds='+124', book='pinnacle'), checked + timedelta(minutes=1), None)):
+                self.assertEqual(native_trading.publish(db, {'under': book}, at=at)['published'], 1)
+                (first,) = dashboard(at)['rows']
+                query = dict(offer_id=first['id'], market_id=first['market_id'], pull_id=first['pull_id'],
+                             revision=first['revision'], amount='25')
+                self.assertEqual(first['execution_valid_until'], deadline.isoformat())
+                before = native_trading.detail(db, query, at=at, stake='25')
+                self.assertEqual(before['liquidity']['status'], 'full_size')
+                self.assertEqual(before['preview_offer']['eligible_until'], deadline.isoformat())
+
+                aged = dashboard(checked, pins=[first['id']])
+                (old,) = aged['tracked_offers']
+                self.assertEqual(old['display']['posted_odds'], '+147')
+                self.assertEqual(old['execution_valid_until'], deadline.isoformat())
+                self.assertEqual(old['calculation']['status'], 'unavailable')
+                self.assertEqual(old['liquidity']['reason'], 'native_book_confirmation_expired')
+                self.assertEqual(aged['valuation_coverage']['execution_recheck'], 1)
+                self.assertEqual(aged['positive_offers'], [])
+                self.assertEqual(aged['rows'][0]['last_calculation']['posted_odds'], '+147')
+                elapsed = native_trading.detail(db, query, at=checked, stake='25')
+                self.assertEqual(elapsed['liquidity']['reason'], 'native_book_confirmation_expired')
+                self.assertEqual(elapsed['preview_offer']['book_status'], 'needs_recheck')
+                self.assertEqual(elapsed['preview_offer']['display']['posted_odds'], '+147')
+                self.assertEqual(native_trading.publish(db, {'under': catalog('81/200')}, at=checked)['published'], 0)
+                self.assertEqual(native_trading.publish(db, {'under': catalog('0.46', at)}, at=checked)['published'], 0)
+
+                self.assertEqual(native_trading.publish(db, {'under': catalog('0.46')}, at=checked)['published'], 1)
+                (changed,) = dashboard(checked)['rows']
+                self.assertEqual(changed['display']['posted_odds'], '+117')
+                self.assertEqual(changed['calculation']['status'], 'negative')
+                self.assertNotEqual(changed['revision'], first['revision'])
+                frozen = native_trading.detail(db, query, at=checked, frozen=True)
+                self.assertEqual(frozen['native_offer']['book']['sequence'], 1188)
+                self.assertEqual(frozen['native_offer']['row']['display']['posted_odds'], '+147')
+
     async def test_distant_reference_target_uses_accepted_check_and_retained_book(self):
         from app.collection.native_reference_refresh import REFRESH_PERIOD, targets
 

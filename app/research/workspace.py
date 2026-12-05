@@ -29,6 +29,14 @@ class UnknownSelection(SelectionError):
     pass
 
 
+class ReplayAdmissionError(SelectionError):
+    """A safe, durable replay disposition produced by a storage guard."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def game_day(value):
     try:
         if date.fromisoformat(value).isoformat() == value:
@@ -308,13 +316,16 @@ def _admit(db, size):
     from app.collection.current_storage_policy import SQL_BYTE_CAP, require_disk_space, sql_usage
 
     if size > records.EVALUATION_RECORD_BYTE_CAP:
-        raise SelectionError("The replay exceeds the saved research evaluation size limit.")
+        raise ReplayAdmissionError('replay_evaluation_size_limit',
+                                   'The replay exceeds the saved research evaluation size limit.')
     used = records.retention_usage(db)
     append_runway = experiment.sql_runway_bytes(size)
     if used["total"] + used["reserved"] + append_runway > records.TOTAL_BYTE_CAP:
-        raise SelectionError("Research retention is full. Existing captures and saved runs were preserved.")
+        raise ReplayAdmissionError('replay_research_retention_full',
+                                   'Research retention is full. Existing captures and saved runs were preserved.')
     if sql_usage(db) + append_runway > SQL_BYTE_CAP:
-        raise SelectionError("Database storage has insufficient runway for this replay.")
+        raise ReplayAdmissionError('replay_database_storage_limit',
+                                   'Database storage has insufficient runway for this replay.')
     require_disk_space(ROOT / ".local/postgres", append_bytes=size * 3)
 
 

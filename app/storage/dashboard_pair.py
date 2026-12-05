@@ -3,6 +3,8 @@
 from app.comparison import dashboard_pair, fee_mode
 from app.comparison.native_evidence import native_book
 from . import native_trading
+from .native_trading_dashboard import BOOK_CONFIRMATION_EXPIRED
+from .native_trading_values import dashboard_execution_until
 from .store import stamp
 
 
@@ -85,4 +87,6 @@ def _reason(row, book, at):
         return "native_book_gap"
     if not row["exact_current_book"]:
         return "native_observation_superseded"
+    if (deadline := dashboard_execution_until(book)) and deadline <= at:
+        return BOOK_CONFIRMATION_EXPIRED
     return None

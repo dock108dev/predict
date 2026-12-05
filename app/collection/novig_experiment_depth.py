@@ -12,6 +12,7 @@ import time
 
 import httpx
 
+from app.comparison.experiment_depth_execution import NOVIG_PHASE_FEE_VERSION
 from app.comparison.sgo_native_binding import UUID
 from app.storage.store import stamp
 from .novig_v3_public import HOST, MAX_BODY
@@ -34,7 +35,7 @@ EVENT_FRESH_SECONDS = 15
 EVENT_STATES = frozenset(('OPEN_PREGAME', 'CLOSED_PREGAME', 'OPEN_INGAME',
                           'SETTLED', 'FINAL', 'DELAYED', 'CANCELED'))
 MARKET_STATES = frozenset(('OPEN', 'CLOSED', 'SETTLED'))
-FEE_SOURCE = 'https://docs.novig.com/api/concepts/fees#from-december-1-2026'
+FEE_SOURCE = 'https://docs.novig.com/api/concepts/fees#read-the-rate-from-the-market'
 CUTOVER_DATE_UTC = datetime(2026, 12, 1, tzinfo=timezone.utc)
 CUTOVER_DATE_ET = CUTOVER_DATE_UTC + timedelta(hours=5)
 HTTP_EVIDENCE = ('date', 'age', 'cache-control', 'etag', 'x-cache', 'warning', 'retry-after', 'x-request-id')
@@ -374,6 +375,17 @@ def _fee(terms, cutoff=None):
     fee = dict(model='novig_v3', coefficient=None, round_usd='1/100000',
                source=FEE_SOURCE, terms=terms)
     if cutoff is None:
+        return dict(fee, reason='fee_schedule_unverified')
+    if isinstance(terms, dict) and ('preGame' in terms or 'live' in terms):
+        try:
+            phase = terms['preGame']
+            coefficient = Fraction(0) if phase is None else Fraction(phase['coefficient'])
+            if phase is not None and not isinstance(phase['coefficient'], str):
+                raise ValueError('invalid pregame coefficient')
+            if 0 <= coefficient <= 1:
+                return dict(fee, coefficient=str(coefficient), version=NOVIG_PHASE_FEE_VERSION)
+        except (ArithmeticError, KeyError, TypeError, ValueError):
+            pass
         return dict(fee, reason='fee_schedule_unverified')
     charged = terms.get('charged') if isinstance(terms, dict) else None
     try:

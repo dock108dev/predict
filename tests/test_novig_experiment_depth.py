@@ -235,6 +235,24 @@ def test_fee_cutover_fails_closed_if_date_or_market_terms_are_unverified():
     assert novig._fee(pregame, novig.CUTOVER_DATE_ET)['coefficient'] == '3/100'
 
 
+def test_current_catalog_uses_the_pregame_phase_even_when_the_flat_terms_repeat_live():
+    cutoff = novig.CUTOVER_DATE_ET + timedelta(days=3)
+    bind = dict(binding(), starts_at=(cutoff + timedelta(minutes=10)).isoformat())
+    terms = {'preGame': {'coefficient': '0.03', 'makerCredit': '0'},
+             'live': {'coefficient': '0.06', 'makerCredit': '0.1'},
+             'coefficient': '0.06', 'makerCredit': '0.1', 'charged': 'WHEN_LIVE'}
+    proof = receipt(cutoff)
+    row = dict(market(bind, dict(price='0.75', qty=4000)), fee=terms, receipt=proof)
+    book = novig.catalog_depth(bind, novig.PublicEventDepth({bind['market_id']: row}, (proof,)), cutoff)
+    assert book['reason'] is None
+    assert book['fee']['coefficient'] == '3/100'
+    assert book['fee']['version'] == novig.NOVIG_PHASE_FEE_VERSION
+    assert book['fee']['terms'] == terms
+    assert novig._fee(dict(terms, preGame=None), cutoff)['coefficient'] == '0'
+    assert novig._fee(dict(terms, preGame={'coefficient': True}), cutoff)['reason'] == 'fee_schedule_unverified'
+    assert novig._fee({key: value for key, value in terms.items() if key != 'preGame'}, cutoff)['reason'] == 'fee_schedule_unverified'
+
+
 def test_paginated_event_is_one_invocation_and_second_market_keeps_own_receipt(monkeypatch):
     monkeypatch.setattr(novig, 'REQUEST_SPACING_SECONDS', 0)
     first, second = binding(), binding(3, '-16.5')

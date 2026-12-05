@@ -16,6 +16,7 @@ from . import (
     workspace_sessions,
 )
 from .local_security import IMPORT_BODY_LIMIT
+from .prepared_views import PreparedViews
 from .request_guard import dashboard_guard
 from .workspace_collection import mount as mount_collection
 
@@ -41,7 +42,7 @@ WORKSPACE_ASSETS = frozenset("""
 _WORKSPACE_ASSET_PATHS = {name: ASSETS / name for name in WORKSPACE_ASSETS}
 
 
-def create_app(provider, owner):
+def create_app(provider, owner, *, prepared=None):
     app = web.Application(
         middlewares=[dashboard_guard(provider, logger=__name__),
                      workspace_routes.compatibility_middleware()],
@@ -53,7 +54,9 @@ def create_app(provider, owner):
     current_pregame_api.mount(app, health_only=True)
     activity_mode_api.mount(app, read_only=True)
     admin_database.mount(app)
-    research_api.mount(app, campaigns_only=True)
+    if prepared is None and getattr(provider, 'remote_runtime', False):
+        prepared = PreparedViews()
+    research_api.mount(app, campaigns_only=True, prepared=prepared)
     snapshot_api.mount(app, retained_only=True)
     replay_api.mount(app)
     raw_price_api.mount(app)

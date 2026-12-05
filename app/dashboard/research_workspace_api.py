@@ -32,7 +32,7 @@ def _identity(value):
     return value
 
 
-def mount(app, *, campaigns_only=False):
+def mount(app, *, campaigns_only=False, prepared=None):
     gate = asyncio.Semaphore(2)
     first_decision_gate = asyncio.Semaphore(1)
     dated_export = asyncio.Lock()
@@ -66,6 +66,12 @@ def mount(app, *, campaigns_only=False):
         if request.query:
             raise PublicRequestError("The research workspace takes no filters.")
         return _response(await work(workspace.index))
+
+    async def landing(request):
+        query = request.query
+        if set(query) - {'version'} or len(query) != len(set(query)):
+            raise PublicRequestError('Results can be filtered from the experiment details.')
+        return prepared.response('experiments', known_version=query.get('version'))
 
     async def campaigns(request):
         if request.query:
@@ -292,6 +298,8 @@ def mount(app, *, campaigns_only=False):
         app.router.add_get(BASE, index)
         app.router.add_post(BASE + "/runs", replay)
         app.router.add_get(BASE + "/mens-d1-jobs/{job_id}", replay_status)
+    if prepared is not None:
+        app.router.add_get(BASE + '/landing', landing)
     app.router.add_get(BASE + '/campaigns', campaigns)
     app.router.add_post(BASE + '/campaigns', campaigns)
     app.router.add_get(BASE + '/campaigns/{campaign_id}', campaign)

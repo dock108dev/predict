@@ -54,11 +54,13 @@ services:
       <<: *runtime-environment
       PREDICT_DB_ROLE: ${PREDICT_WEB_DB_ROLE:-prediction_arb}
       PREDICT_DB_PASSWORD_FILE: /run/predict-db-password
+      PREDICT_PREPARED_VIEWS: /predict/prepared
     volumes:
       # Data reads exact originals here. Collection and accounting write
       # through the collector's separate view of the same existing directory.
       - ./state:/predict/.local:ro
       - ./socket:/run/predict-postgres:ro
+      - prepared:/predict/prepared
       - type: bind
         source: ${PREDICT_WEB_DB_SECRET:-/dev/null}
         target: /run/predict-db-password
@@ -146,6 +148,7 @@ networks:
 
 volumes:
   postgres:
+  prepared:
 
 secrets:
   postgres-bootstrap:

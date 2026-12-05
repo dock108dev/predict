@@ -4,7 +4,7 @@ import {coverageURL} from './mens-d1-coverage.js';
 import {campaignTradeLedger,campaignTradeEvidence,oddsBreakdown,renderResults} from './research-results.js';
 import {qualityComparison} from './research-quality.js';
 import {renderRun,renderSavedEvidence} from './research-run.js';
-import {captureHealth,captureReason,depthCandidates,depthComparison,depthDecisions,depthTrade,firstDecisions,gameVenueCoverage,venueCoverage} from './experiment-depth.js';
+import {captureHealth,captureReason,depthCandidates,depthComparison,depthDecisions,depthTrade,firstDecisions,gameVenueCoverage,recentFirstDecisions,venueCoverage,verifiedDecisionWave} from './experiment-depth.js';
 
 const endpoint='/api/research/workspace';
 // The saved Win $10 campaign has a fixed-profit results page. Other campaigns use their own rules.
@@ -25,6 +25,7 @@ let requestVersion=0;
 let syncTradeBookmark=null;
 let captureHealthPanel=null;
 let firstDecisionPanel=null;
+let stopLanding=null;
 
 const present=values=>Object.fromEntries(Object.entries(values).filter(([,value])=>value!=null));
 const url=(overrides={})=>{
@@ -38,6 +39,17 @@ const quantity=value=>value==null ? '—' : count(value);
 const action=(name,destination)=>link(name,destination,'research-button');
 const gameDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
 const displayDate=new Intl.DateTimeFormat('en-US',{timeZone:'UTC',month:'short',day:'numeric',year:'numeric'});
+const easternClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',
+  hour:'numeric',minute:'2-digit',timeZoneName:'short'});
+const dateLabel=value=>displayDate.format(new Date(value+'T12:00:00Z'));
+const easternAt=value=>easternClock.format(new Date(value));
+const unit=(value,singular,plural=singular+'s')=>`${count(value || 0)} ${value===1 ? singular : plural}`;
+const replayReasons={
+  replay_evaluation_size_limit:'Replay report exceeded its size limit',
+  replay_research_retention_full:'Research retention is full',
+  replay_database_storage_limit:'Database storage limit reached',
+  replay_disk_free_floor:'The host reached its disk space floor',
+};
 
 function defaultDate(config) {
   // Start with the latest elapsed game date for a campaign already in progress.
@@ -106,7 +118,7 @@ function dayStatus(day) {
     unresolved:'Unresolved grades',
     collecting:'Capturing or grading',
   };
-  if (day.error) return 'Replay failed';
+  if (day.error) return ['Replay failed',replayReasons[day.error],day.run_id && 'Earlier result retained'].filter(Boolean).join(' · ');
   if (day.result_error) return day.analysis ? 'Saved grades · grading update failed' : 'Grading failed';
   if (day.replay_state==='before_first_decision') return 'Before the first decision cutoff';
   if (day.replay_state==='retired') return 'Retired before this game date';
@@ -258,6 +270,8 @@ function campaignResultSummary(summary, selected=summary?.tickets, captures={}) 
     const details=selected ? `${count(selected)} selected · 0 graded`
       : captures.zero && !captures.missing && !captures.partial && !captures.refused && !captures.pending
         ? 'Captured games produced zero qualifying trades.'
+        : captures.missing || captures.partial || captures.refused
+          ? 'Some games lacked the evidence needed to qualify. See coverage for the gaps.'
         : !Object.keys(captures).length ? 'No usable capture is recorded for this view yet.' : '';
     if (details) header.append(node('p',details,'experiment-campaign-expected'));
     return header;
@@ -280,10 +294,14 @@ function coverageLine(captures, compact=false) {
   const total=entries.reduce((sum,[state,value])=>sum+(['excluded','cancelled'].includes(state) ? 0 : value),0);
   const expected=total-(captures.pending || 0);
   const show=(value,singular,plural=singular+'s')=>value && `${count(value)} ${value===1 ? singular : plural}`;
-  if (compact && expected) return [captures.missing && `${count(captures.missing)} of ${count(expected)} missed`,
-    show(captures.refused,'refused capture'),show(captures.cancelled,'cancelled game'),
-    captures.partial && `${count(captures.partial)} partial`,captures.zero && `${count(captures.zero)} captured with zero trades`,
-  ].filter(Boolean).join(' · ') || show(expected,'game captured','games captured');
+  if (compact && expected) {
+    const elapsed=[captures.missing && `${count(captures.missing)} of ${count(expected)} missed`,
+      show(captures.refused,'refused capture'),show(captures.cancelled,'cancelled game'),
+      captures.partial && `${count(captures.partial)} with incomplete trade evidence`,
+      captures.zero && `${count(captures.zero)} captured with zero trades`,
+    ].filter(Boolean).join(' · ') || show(expected,'game captured','games captured');
+    return [elapsed,captures.pending && `${count(captures.pending)} awaiting capture`].filter(Boolean).join(' · ');
+  }
   return [captures.missing && `${count(captures.missing)} of ${count(expected)} ${expected===1 ? 'game' : 'games'} missed a capture`,
     show(captures.partial,'partial capture'),show(captures.zero,'captured game with zero qualifying trades','captured games with zero qualifying trades'),
     show(captures.refused,'refused capture'),show(captures.cancelled,'cancelled game'),
@@ -516,9 +534,11 @@ function placeFirstDecisions(body, context) {
   const endpoint=campaignAPI(campaign)+'/first-decisions'+(date ? '?'+new URLSearchParams({date}) : '');
   if (firstDecisionPanel?.endpoint!==endpoint) {
     closeFirstDecisions();
-    firstDecisionPanel={endpoint,...firstDecisions(endpoint,campaign)};
+    const landing=!date && context.activeCampaigns[0]?.id===campaign ? '/api/research/workspace/landing' : null;
+    firstDecisionPanel={endpoint,...firstDecisions(endpoint,campaign,date,landing)};
   }
-  if (body.previousElementSibling!==firstDecisionPanel.section) body.before(firstDecisionPanel.section);
+  const anchor=body.parentElement.querySelector('.experiment-overview') || body;
+  if (anchor.previousElementSibling!==firstDecisionPanel.section) anchor.before(firstDecisionPanel.section);
   void firstDecisionPanel.refresh();
 }
 
@@ -545,7 +565,7 @@ function placeCaptureHealth(body, context, coverage=null) {
       ...captureHealth(campaignAPI(campaign)+'/capture-health',campaign,gameHref)};
   }
   if (coverage && captureHealthPanel.section.parentElement!==coverage) coverage.append(captureHealthPanel.section);
-  if (!coverage && body.previousElementSibling!==captureHealthPanel.section) body.before(captureHealthPanel.section);
+  if (!coverage && body.nextElementSibling!==captureHealthPanel.section) body.after(captureHealthPanel.section);
   if (fresh) void captureHealthPanel.refresh();
 }
 
@@ -886,8 +906,229 @@ async function showArchive(selected,query,version) {
   await openDetail(section,selected,query,context,version);
 }
 
+function liveTotals(states) {
+  const recorded=Object.values(states).reduce((sum,value)=>sum+value,0);
+  const blocked=(states.source_failure || 0)+(states.evidence_failure || 0)+(states.deadline_miss || 0);
+  return {recorded,blocked,passes:states.pass || 0,trades:states.trade || 0};
+}
+
+function savedCoverage(saved) {
+  return [`${count(saved.usable)} of ${count(saved.tracked)} games with usable inputs`,
+    saved.blocked && unit(saved.blocked,'blocked game'),saved.pending && unit(saved.pending,'game awaiting capture','games awaiting capture'),
+  ].filter(Boolean).join(' · ');
+}
+
+function landingDayStatus(day) {
+  if (day.replay_error) return ['Replay failed',replayReasons[day.replay_error]].filter(Boolean).join(' · ');
+  if (day.state==='replaying') return 'Replay in progress';
+  if (day.state==='deferred_for_capture') return 'Replay waiting for protected capture';
+  if (day.state==='before_first_decision') return 'Before the first decision cutoff';
+  if (day.state==='replay_queued') return 'Replay queued';
+  if (day.grading_error) return 'Grading update failed';
+  if (!day.saved) return 'Awaiting saved replay';
+  const {summary,usable,pending}=day.saved;
+  if (summary.tickets) {
+    if (day.grading_pending && summary.resolved) return 'Grades updating · last grades shown';
+    if (summary.resolved===summary.tickets) return 'Graded';
+    return summary.resolved ? 'Partially graded' : 'Awaiting grades';
+  }
+  if (pending) return 'Capture pending';
+  return usable ? 'No qualifying paper trades' : 'No usable inputs saved';
+}
+
+function preparedDateRows(result, base) {
+  const rows=result.days.map(day=>{
+    const {saved,decisions}=day;
+    const live=liveTotals(decisions);
+    const outcome=node('div',landingDayStatus(day));
+    if (day.replay_error) outcome.append(node('small',` · Attempted ${easternAt(day.checked_at)}`));
+    if (saved) outcome.append(node('small',` · ${savedCoverage(saved)}`));
+    if (day.replay_error && saved) outcome.append(node('small',` · Earlier result saved ${easternAt(saved.saved_at)}`));
+    if (live.recorded) outcome.append(node('small',` · ${unit(live.passes,'verified pass','verified passes')}, ${unit(day.live_tickets,'live paper trade')}, ${unit(live.blocked,'blocked first decision')}`));
+    return [link(dateLabel(day.date),url({...base,view:'daily',date:day.date})),outcome,
+      saved ? `${count(saved.summary.resolved)} / ${count(saved.summary.tickets)}` : '—',
+      saved?.summary.resolved ? money(saved.summary.pnl_usd) : '—',roiPercent(saved?.summary)];
+  });
+  if (!rows.length) return node('p','No Eastern game dates have reached the campaign window.','workspace-caption');
+  const dates=table(['Date (ET)','Outcome and evidence','Graded / selected','Paper P/L','Realized ROI'],rows);
+  dates.classList.add('experiment-date-table');
+  dates.tabIndex=0;
+  dates.setAttribute('role','region');
+  dates.setAttribute('aria-label','Results by date');
+  dates.querySelector('table').setAttribute('role','table');
+  for (const row of dates.querySelectorAll('tr')) row.setAttribute('role','row');
+  for (const cell of dates.querySelectorAll('th')) cell.setAttribute('role','columnheader');
+  for (const cell of dates.querySelectorAll('td')) cell.setAttribute('role','cell');
+  return dates;
+}
+
+function paintPreparedExperiment(value, byDay) {
+  const {campaigns,result}=value;
+  if (!result) {
+    root.replaceChildren(node('p','No active experiments.'));
+    if (campaigns.length) root.append(retiredExperiments(campaigns));
+    return null;
+  }
+  const config=campaigns.find(campaign=>campaign.id===result.campaign_id);
+  const base={campaign:config.id,mode:result.mode,variant:result.variant};
+  const panel=card(config.name);
+  panel.classList.add('experiment-comparison','experiment-prepared');
+  panel.append(node('p',`${dateLabel(config.start_date)} – ${dateLabel(config.end_date)} · Eastern time`,'experiment-campaign-dates'));
+  const nav=node('nav',undefined,'workspace-variant');
+  nav.setAttribute('aria-label','Experiment results');
+  const overview=link('Overview',url());
+  const dates=link('By day',url({view:'by-day'}));
+  dates.setAttribute('aria-label','Results by day');
+  (byDay ? dates : overview).setAttribute('aria-current','page');
+  nav.append(overview,dates,link('Trade ledger',url({...base,view:'trades'})));
+  panel.append(nav);
+  let health;
+  if (byDay) panel.append(preparedDateRows(result,base));
+  else {
+    const status=node('section',undefined,'experiment-overview experiment-prepared-summary');
+    status.setAttribute('aria-label','Campaign outcome');
+    const {coverage,saved_summary:summary,saved_days:days,live}=result;
+    const liveCounts=liveTotals(live.counts);
+    const headline=summary.tickets ? campaignResultSummary(summary) : node('h3',
+      liveCounts.trades ? 'Live paper trades recorded' : days || liveCounts.recorded ? 'No paper trades selected' : 'Awaiting the first saved result');
+    status.append(headline);
+    if (days) status.append(node('p',`${savedCoverage(coverage)} in saved results, ${dateLabel(result.start)} – ${dateLabel(result.end)}.`));
+    else status.append(node('p','Saved input coverage will appear after the first replay finishes.'));
+    const firstDecisions=node('section',undefined,'experiment-prepared-decisions');
+    firstDecisions.setAttribute('aria-label','First paper decisions');
+    if (live.since) firstDecisions.append(node('p',liveCounts.recorded
+      ? `${unit(liveCounts.passes,'verified pass','verified passes')} · ${unit(live.tickets,'live paper trade')} · ${unit(liveCounts.blocked,'blocked first decision')} across ${unit(liveCounts.recorded,'recorded decision')} since ${easternAt(live.since)}.`
+      : `No first paper decisions recorded since ${easternAt(live.since)}.`));
+    status.append(firstDecisions);
+    const latest=result.days.find(day=>day.replay_error || day.saved);
+    if (latest) status.append(node('p',[`${dateLabel(latest.date)} · ${landingDayStatus(latest)}`,
+      latest.replay_error && `attempted ${easternAt(latest.checked_at)}`,
+      latest.saved && `${latest.replay_error ? 'earlier result' : 'result'} saved ${easternAt(latest.saved.saved_at)}`,
+    ].filter(Boolean).join(' · ')));
+    if (live.preview.length) {
+      const [first]=live.preview;
+      const state={trade:'Paper trade',pass:'Verified pass',source_failure:'Sportsbook capture blocked',
+        evidence_failure:'Evidence blocked',deadline_miss:'Decision deadline missed'}[first.state];
+      status.append(node('p',`Latest first decision · ${state} · ${first.title || 'Tracked game'} · ${easternAt(first.decided_at)}`));
+      const wave=verifiedDecisionWave(live.preview);
+      if (wave.childElementCount) firstDecisions.append(wave);
+    }
+    if (result.saved_reasons.length || live.reasons.length) {
+      const gaps=node('ul',undefined,'experiment-prepared-gaps');
+      for (const [label,reasons] of [['Saved input gaps',result.saved_reasons],['First-decision blockers',live.reasons]]) {
+        if (reasons.length) gaps.append(node('li',`${label} · ${reasons.map(([reason,n])=>`${count(n)} ${captureReason(reason)}`).join(' · ')}`));
+      }
+      status.append(gaps);
+    }
+    panel.append(status);
+  }
+  if (value.snapshot_built_at) panel.append(node('p',`Prepared ${easternAt(value.snapshot_built_at)}`,'workspace-caption'));
+  const context={base,campaign:config.id,mode:result.mode,variant:result.variant,retiredCampaigns:campaigns.filter(item=>isRetired(item,Date.now()))};
+  const evidence=campaignEvidence(config,context);
+  const analysis=node('div',undefined,'workspace-links');
+  analysis.append(action('Detailed campaign results',url({...base,view:'by-day'})),
+    action('Games and coverage',url({...base,view:'daily',date:defaultDate(config),ledger_view:'games'})));
+  evidence.append(analysis);
+  const auditPath=campaignAPI(config.id);
+  if (result.live.preview.length) evidence.append(recentFirstDecisions(result.live.preview,auditPath+'/first-decisions'));
+  if (config.depth_policy===nativeDepthPolicy && config.prospective_start_at) {
+    const audit=node('details');
+    audit.append(node('summary','Rolling capture health'));
+    health=captureHealth(auditPath+'/capture-health',config.id,
+      game=>game.saved_state==='published' && hash.test(game.run_id || '') && hash.test(game.game_id || '')
+        ? url({...base,date:game.game_date,run:game.run_id,view:'daily',ledger_view:'games',game:game.game_id,snapshot:'1'}) : null,
+      {poll:false});
+    audit.append(health.section);
+    audit.addEventListener('toggle',()=>{if (audit.open) void health.refresh();});
+    evidence.append(audit);
+  }
+  const active=campaigns.filter(item=>!isRetired(item,Date.now()));
+  if (active.length>1) evidence.append(field('Experiment',active.map(item=>[item.id,item.name]),config.id,
+    campaign=>change({campaign,view:byDay ? 'by-day' : 'trades'}),'experiment-choice'));
+  if (config.retirement) evidence.append(node('p',`Retirement scheduled · ${easternAt(config.retirement.cutoff_at)}`,'workspace-caption'));
+  else evidence.append(link('Edit experiment',url({...base,view:'revise'})),retirementForm(config.id));
+  panel.append(evidence);
+  root.replaceChildren(panel);
+  return health;
+}
+
+async function renderPrepared(query, version) {
+  const view=query.get('view');
+  const options=['view','campaign','mode','variant'];
+  if ((view && view!=='by-day') || [...query.keys()].some(key=>!options.includes(key)) ||
+      query.size!==new Set(query.keys()).size) return false;
+  let timer, request, snapshot, snapshotState, pending, health;
+  const byDay=view==='by-day';
+  const stop=()=>{
+    if (stopLanding===stop) stopLanding=null;
+    clearTimeout(timer);
+    request?.abort();
+    health?.close();
+    document.removeEventListener('visibilitychange',visibility);
+  };
+  const visibility=()=>{if (!document.hidden && !request) void refresh();};
+  function paintPending() {
+    if (!pending || root.querySelector('details[open]') || root.contains(document.activeElement)) return;
+    health?.close();
+    health=paintPreparedExperiment(pending,byDay);
+    pending=null;
+  }
+  async function refresh() {
+    clearTimeout(timer);
+    if (document.hidden || request || version!==requestVersion) return true;
+    request=new AbortController();
+    try {
+      const suffix=snapshot ? '?'+new URLSearchParams({version:snapshot}) : '';
+      const response=await fetch(endpoint+'/landing'+suffix,{cache:'no-store',
+        signal:AbortSignal.any([request.signal,AbortSignal.timeout(6000)])});
+      if (version!==requestVersion) return true;
+      if (!snapshot && response.status===404) {
+        stop();
+        return false;
+      }
+      if (response.status===304) {snapshotState='ready'; paintPending(); setStatus(); return true;}
+      const value=await response.json();
+      if (version!==requestVersion) return true;
+      if (!Array.isArray(value.campaigns)) {
+        setStatus(value.snapshot_state==='preparing' ? 'Preparing campaign results…' : 'Campaign results are temporarily unavailable.');
+        return true;
+      }
+      if (!snapshot && [['campaign','campaign_id'],['mode','mode'],['variant','variant']].some(([key,field])=>
+         query.has(key) && query.get(key)!==value.result?.[field])) {
+        stop();
+        return false;
+      }
+      if (value.snapshot_version!==snapshot || value.snapshot_state!==snapshotState) {
+        const first=!snapshot;
+        if (first || value.snapshot_version!==snapshot) pending=value;
+        snapshot=value.snapshot_version;
+        snapshotState=value.snapshot_state;
+        if (first) {
+          health=paintPreparedExperiment(value,byDay);
+          pending=null;
+        }
+      }
+      paintPending();
+      setStatus(value.snapshot_state==='delayed' ? 'Refresh delayed. Showing the last prepared campaign results.' : '');
+    } catch {
+      if (version===requestVersion) setStatus(snapshot ? 'Refresh unavailable. Showing the last prepared campaign results.' : 'Campaign results are temporarily unavailable.');
+    } finally {
+      request=null;
+      if (version===requestVersion && stopLanding===stop) timer=window.setTimeout(refresh,10000);
+    }
+    return true;
+  }
+  closeCaptureHealth();
+  closeFirstDecisions();
+  stopLanding=stop;
+  document.addEventListener('visibilitychange',visibility);
+  return refresh();
+}
+
 async function render({keepComparison=false,focus=null}={}) {
   const version=++requestVersion;
+  stopLanding?.();
+  stopLanding=null;
   syncTradeBookmark=null;
   let query=new URLSearchParams(location.search);
   const isCreate=['create','schedule'].includes(query.get('view'));
@@ -906,6 +1147,7 @@ async function render({keepComparison=false,focus=null}={}) {
   }
   setStatus('Reading experiments…');
   try {
+    if (await renderPrepared(query,version) || version!==requestVersion) return;
     const {campaigns,successors={}}=await readJSON(endpoint+'/campaigns');
     if (version!==requestVersion) return;
     const now=Date.now();

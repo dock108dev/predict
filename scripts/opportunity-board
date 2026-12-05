@@ -109,7 +109,7 @@ def start_role(role, folder, args):
                     port += 1
         else:
             raise SystemExit('No free loopback port')
-        command += ['app.dashboard.opportunity_board', '--port', str(port)]
+        command += ['app.dashboard.web_runtime', '--local', '--port', str(port)]
     environment={'PATH': '/usr/bin:/bin', 'PYTHONUNBUFFERED': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
     if role=='data' and sys.platform=='darwin':
         # Use Darwin's allocator so freed catalog pages can reduce resident

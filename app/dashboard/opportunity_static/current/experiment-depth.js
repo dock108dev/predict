@@ -39,6 +39,11 @@ const venueCoverageReasons={
   official_occurrence_unobserved:'Official market unobserved',
   official_depth_receipt_unavailable:'Official book receipt unavailable',
   official_executable_depth_unavailable:'Official executable depth unavailable',
+  fee_schedule_unverified:'Venue fee could not be verified',
+  kalshi_fee_review_unavailable:'Kalshi fee review unavailable',
+  polymarket_us_current_terms_unreviewed:'Polymarket US fee terms need review',
+  reference_exact_pair_unavailable:'Missing reference prices for the exact line',
+  reference_two_trusted_books_required:'Fewer than two trusted reference books',
   official_original_response_unavailable:'Original sportsbook response unavailable',
   official_original_response_mismatch:'Original sportsbook receipt differs from the saved checkpoint',
   experiment_depth_shadow_cutoff:'Official capture missed the cutoff',
@@ -139,6 +144,9 @@ const captureReasons={
   sportsbook_commit_missing:'Sportsbook commit proof missing',
   sportsbook_commit_invalid:'Sportsbook commit proof invalid',
   sportsbook_commit_late:'Sportsbook checkpoint committed late',
+  research_retention_capacity_before_dispatch:'Research storage limit reached before capture',
+  experiment_checkpoint_persistence_after_deadline:'Sportsbook capture saved after the cutoff',
+  experiment_checkpoint_window_missed:'Sportsbook capture window missed',
   sgo_provider_interval_limit:'SportsGameOdds provider limit reached',
   sgo_account_usage_unreconciled:'SportsGameOdds account usage unreconciled',
   protected_original_entry_capacity:'Protected original response entry limit reached',
@@ -158,6 +166,9 @@ export const captureReason=code=>code.split('; ').map(part=>captureReasons[part]
 
 const firstStates={trade:'Paper trade',pass:'Pass',source_failure:'Source failure',
   evidence_failure:'Evidence failure',deadline_miss:'Decision deadline missed'};
+const firstStateCounts={trade:['paper trade'],pass:['verified pass','verified passes'],
+  evidence_failure:['lacked evidence','lacked evidence'],source_failure:['sportsbook capture failure'],
+  deadline_miss:['missed the processing deadline','missed the processing deadline']};
 const firstReasons={ev_below_floor:'Below the EV floor',qualified_paper_trade:'Qualified at the live decision',
   insufficient_displayed_size:'Insufficient displayed size',quote_expired:'Quote expired before the decision',
   no_usable_official_offer:'No verified official offer',
@@ -207,7 +218,32 @@ function firstDecisionGroups(rows) {
   ]);
 }
 
-export function firstDecisions(endpoint,campaign) {
+export function recentFirstDecisions(rows, endpoint) {
+  const details=node('details');
+  details.append(node('summary','Recent first decisions'),...firstDecisionGroups(rows),
+    link('Open first-decision audit JSON',endpoint));
+  return details;
+}
+
+export function verifiedDecisionWave(rows) {
+  const newestTarget=Math.max(...rows.map(row=>Date.parse(row.target_at)));
+  return firstDecisionRows(rows.filter(row=>(row.state==='trade' || row.state==='pass') &&
+    Date.parse(row.decision_deadline_at)>=newestTarget));
+}
+
+function firstDecisionSummary(rows, date, truncated, prepared) {
+  if (!rows.length) return `No first paper decisions recorded ${date ? 'for this game date' : 'since yesterday'} (Eastern time).`;
+  const totals=Object.fromEntries(Object.keys(firstStateCounts).map(state=>[state,prepared?.counts[state] || 0]));
+  if (!prepared) for (const {state} of rows) totals[state]++;
+  const values=Object.entries(firstStateCounts).filter(([state])=>state==='trade' || state==='pass' || totals[state])
+    .map(([state,labels])=>captureCount(totals[state],...labels));
+  const population=Object.values(totals).reduce((sum,value)=>sum+value,0);
+  const window=prepared?.since ? `since ${exactClock(prepared.since)}` : date ? 'for this date' : 'since yesterday';
+  return [`${count(population)} recorded ${window}`, ...values,
+    truncated && 'Choose a game date for more'].filter(Boolean).join(' · ');
+}
+
+export function firstDecisions(endpoint,campaign,date,landing) {
   const section=node('section',undefined,'experiment-capture-health experiment-first-decisions');
   const title=node('h3','First paper decisions');
   title.id='experiment-first-decision-title';
@@ -215,26 +251,51 @@ export function firstDecisions(endpoint,campaign) {
   const status=node('p','Reading first paper decisions…','workspace-caption');
   status.setAttribute('role','status');
   const outcomes=node('div');
+  const skipped=node('details'), skippedTitle=node('summary','Why games were skipped');
+  skipped.hidden=true;
+  skipped.append(skippedTitle);
   const earlier=node('details'), earlierTitle=node('summary','Earlier games');
   earlier.append(earlierTitle);
   earlier.hidden=true;
-  const evidence=link('Open first-decision audit JSON',endpoint);
-  evidence.hidden=true;
-  section.append(title,status,outcomes,earlier,evidence);
-  let request, closed=false, rendered=null, known=new Set();
+  const audit=link('Open first-decision audit JSON',endpoint);
+  audit.hidden=true;
+  section.append(title,status,outcomes,skipped,earlier,audit);
+  let request, closed=false, rendered=null, known=new Set(), timer, version, message;
   async function refresh() {
     if (closed || request || document.hidden || !section.isConnected) return;
+    clearTimeout(timer);
     const active=new AbortController();
     request=active;
     try {
-      const value=await readJSON(endpoint,{signal:AbortSignal.any([active.signal,AbortSignal.timeout(5000)])});
+      const signal=AbortSignal.any([active.signal,AbortSignal.timeout(5000)]);
+      let value, prepared;
+      if (landing) {
+        const parameters=version ? '?'+new URLSearchParams({version}) : '';
+        const response=await fetch(landing+parameters,{cache:'no-store',signal});
+        if (response.status===304) {
+          if (message && status.textContent!==message) status.textContent=message;
+          return;
+        }
+        if (response.status===404) landing=null;
+        else if (response.ok) {
+          const frame=await response.json();
+          if (frame.result?.campaign_id===campaign) {
+            if (frame.snapshot_state==='delayed' && rendered!==null) throw Error();
+            prepared=frame.result.live;
+            version=frame.snapshot_version;
+            value={campaign_id:campaign,decisions:prepared.preview};
+          } else if (Array.isArray(frame.campaigns)) landing=null;
+        }
+      }
+      if (!value && rendered===null) value=await readJSON(endpoint,{signal});
+      if (!value) return;
       if (closed || request!==active) return;
       if (value.campaign_id!==campaign || !Array.isArray(value.decisions) ||
           value.decisions.some(row=>!Number.isFinite(Date.parse(row.decision_deadline_at)))) throw Error();
       const rows=value.decisions;
-      const message=rows.length ? `${count(rows.length)} recorded${value.truncated ? ' · Choose a date for more' : ''}` : 'No first paper decisions recorded in this window.';
+      message=firstDecisionSummary(rows,date,value.truncated,prepared);
       if (status.textContent!==message) status.textContent=message;
-      evidence.hidden=false;
+      audit.hidden=false;
       const identities=rows.map(({game_id,schedule_id,target_at,decided_at})=>JSON.stringify([game_id,schedule_id,target_at,decided_at]));
       const revision=JSON.stringify(identities);
       if (rendered===revision) return;
@@ -246,7 +307,11 @@ export function firstDecisions(endpoint,campaign) {
       }
       rendered=revision;
       known=new Set(identities);
-      outcomes.replaceChildren(...firstDecisionGroups(current));
+      const decided=current.filter(row=>row.state==='trade' || row.state==='pass');
+      const failed=current.filter(row=>row.state!=='trade' && row.state!=='pass');
+      outcomes.replaceChildren(...firstDecisionGroups(decided));
+      skipped.hidden=!failed.length;
+      skipped.replaceChildren(skippedTitle,...firstDecisionGroups(failed));
       earlier.hidden=!previous.length;
       earlier.replaceChildren(earlierTitle,...(previous.length ? [firstDecisionRows(previous)] : []));
     } catch {
@@ -255,14 +320,14 @@ export function firstDecisions(endpoint,campaign) {
       if (status.textContent!==message) status.textContent=message;
     } finally {
       if (request===active) request=null;
+      if (landing && !closed) timer=window.setTimeout(refresh,10000);
     }
   }
-  const interval=window.setInterval(refresh,2000);
-  document.addEventListener('visibilitychange',refresh);
+  if (landing) document.addEventListener('visibilitychange',refresh);
   return {section,refresh,close:()=>{
     closed=true;
     request?.abort();
-    window.clearInterval(interval);
+    clearTimeout(timer);
     document.removeEventListener('visibilitychange',refresh);
     section.remove();
   }};
@@ -293,7 +358,7 @@ function captureGroup(group,gameHref) {
   return item;
 }
 
-export function captureHealth(endpoint,campaign,gameHref) {
+export function captureHealth(endpoint,campaign,gameHref,{poll=true}={}) {
   const section=node('section',undefined,'experiment-capture-health');
   const heading=node('h3','T−10 capture health');
   heading.id='experiment-capture-health-title';
@@ -409,12 +474,12 @@ export function captureHealth(endpoint,campaign,gameHref) {
   };
   show(undefined,true);
   notice.hidden=true;
-  const interval=window.setInterval(refresh,30000);
-  document.addEventListener('visibilitychange',refresh);
+  const interval=poll && window.setInterval(refresh,30000);
+  if(poll) document.addEventListener('visibilitychange',refresh);
   return {section,refresh,close:()=>{
     closed=true;
     request?.abort();
-    window.clearInterval(interval);
+    if(interval) window.clearInterval(interval);
     document.removeEventListener('visibilitychange',refresh);
     section.remove();
   }};

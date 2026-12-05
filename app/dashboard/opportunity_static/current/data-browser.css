@@ -44,6 +44,8 @@
 }
 #data-main .data-filters .catalog-checkbox input { min-height: 0; }
 #data-main .data-catalog-status { margin-block: .35rem; font-size: .875rem; }
+#data-filter-panel > summary { display: none; }
+#data-filter-panel:not([open]) > summary { display: block; min-height: 36px; align-content: center; cursor: pointer; color: var(--p-accent); }
 
 #catalog .data-market-comparisons { table-layout: fixed; font-size: .875rem; }
 #catalog .data-market-comparisons th { color: var(--muted); background: var(--p-alternate); font-size: .8rem; }
@@ -55,6 +57,8 @@
 #catalog .data-market-comparisons td .research-button { min-height: 36px; padding: .25rem .4rem; white-space: normal; }
 #catalog .data-market-comparisons .market-ev { display: inline-flex; min-height: 36px; align-items: center; }
 #catalog .data-market-comparisons a:hover { text-decoration: underline; }
+#catalog .data-recent-captures th:first-child { width: 32%; }
+#catalog .data-recent-captures th:last-child { width: 24%; }
 .data-odds-strip {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -74,6 +78,7 @@
   #data-main .data-filters .catalog-advanced:not([open]) { grid-column: -2 / -1; justify-self: end; }
 }
 @media (max-width: 760px) {
+  #data-filter-panel > summary { display: block; min-height: 36px; align-content: center; cursor: pointer; color: var(--p-accent); }
   #catalog .data-market-comparisons thead { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #catalog .data-market-comparisons tbody tr {
     display: grid;
@@ -91,6 +96,7 @@
   #catalog .data-market-comparisons td:first-child { grid-column: 1 / -1; }
   #catalog .data-market-comparisons td:first-child::before { content: none; }
   #catalog .data-market-comparisons td:last-child { grid-column: 2 / -1; }
+  #catalog .data-recent-captures td:last-child { grid-column: auto; }
 }
 @media (max-width: 560px) {
   .workbench-page .workspace-page-heading:has(#data-diagnostics) { display: flex; }

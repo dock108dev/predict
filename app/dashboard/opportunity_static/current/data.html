@@ -28,6 +28,7 @@
 </details>
 </div>
 <div id="data-observations">
+<details id="data-filter-panel" open><summary>Find a game or filter</summary>
 <form id="catalog-filters" class="catalog-filters data-filters">
 <label>Game<input id="search" name="search" type="search" placeholder="Team, event or market ID" maxlength="150"></label>
 <label>Sport<select id="sport" name="sport"><option value="">All sports</option><option>NFL</option><option>NCAAF</option><option>NBA</option><option>NCAAB</option><option>MLB</option><option>NHL</option></select></label>
@@ -36,7 +37,7 @@
 <div class="catalog-actions"><button id="apply" type="submit">Apply filters</button><button id="clear" type="button">Clear</button><button id="refresh" type="button">Refresh stored data</button></div>
 <details class="catalog-advanced"><summary>More filters</summary><div class="catalog-advanced-fields">
 <label>Calculation<select id="calculation" name="calculation_status" aria-label="Calculation"><option value="">Every status</option><option value="positive">Positive EV</option><option value="negative">Negative</option><option value="zero">Zero</option><option value="unavailable">Unavailable</option><option value="reference_only">Reference prices only</option></select></label>
-<label>EV order<select id="sort" name="sort"><option value="ev_desc">Highest first</option><option value="ev_asc">Lowest first</option></select></label>
+<label>Sort by<select id="sort" name="sort"><option value="capture_desc">Most recent capture</option><option value="ev_desc">Highest historical EV</option><option value="ev_asc">Lowest historical EV</option></select></label>
 <input id="view" name="view" type="hidden">
 <label>Source<input id="provider" name="provider" type="search" list="data-providers" placeholder="All retained sources" maxlength="100"></label>
 <datalist id="data-providers"><option value="sportsgameodds" label="SportsGameOdds"><option value="the_odds_api" label="The Odds API"><option value="kalshi" label="Kalshi"><option value="polymarket_us" label="Polymarket US"><option value="novig" label="Novig"><option value="prophetx" label="ProphetX"></datalist>
@@ -52,8 +53,10 @@
 <label>Maximum source age (minutes)<input id="age" name="max_age_minutes" type="number" min="1" max="525600" step="1" placeholder="Any age"></label>
 </div></details>
 </form>
+</details>
 <div class="data-catalog-status">
-<p id="catalog-status" role="status">Reading market comparisons…</p>
+<p id="catalog-status" role="status">Opening saved captures…</p>
+<button id="refresh-recent" type="button" hidden>Show latest captures</button>
 <details><summary>Source details</summary><p id="reference-summary" class="research-muted"></p>
 <p id="fee-mode-summary" class="research-muted"></p><p id="catalog-snapshot" class="research-muted"></p></details>
 </div>

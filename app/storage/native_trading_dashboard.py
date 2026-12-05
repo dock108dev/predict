@@ -20,7 +20,7 @@ from .native_trading_values import (
     DASHBOARD_EVIDENCE_AGE, DASHBOARD_LAST_SEEN, DASHBOARD_MIN_DEPTH_USD,
     DASHBOARD_ODDS_MAX, DASHBOARD_ODDS_MIN, HORIZON, PRIORITY_WINDOW,
     _dashboard_depth, _default_dashboard_calculation, _default_dashboard_inputs,
-    _reference_as_of, _saved_dashboard_values, dashboard_price, projection,
+    _reference_as_of, _saved_dashboard_values, dashboard_execution_until, dashboard_price, projection,
 )
 
 
@@ -31,6 +31,12 @@ DASHBOARD_LIVE_MAX_BYTES = 512 * 1024
 
 
 BOOK_GAP = "native_book_gap"
+BOOK_CONFIRMATION_EXPIRED = "native_book_confirmation_expired"
+
+
+def _execution_deadline_sql(book="o.book", venue="o.venue"):
+    return (f"CASE WHEN {venue}='novig' AND {book} ? 'catalog_only'"
+            f" THEN ({book}->>'valid_until')::timestamptz END")
 
 
 def _dashboard_book_eligible(book="o.book", at="%(at)s"):
@@ -94,10 +100,11 @@ def _reference_changed(reference):
     )"""
 
 
-def _source_event(game_link):
+def _source_event(game_link=None):
+    event_key = f"{game_link}->>'sgo_event_id'" if game_link else "o.sgo_event_id"
     return (
         " LEFT JOIN public.current_event source_event ON source_event.provider='sportsgameodds'"
-        f" AND source_event.native_event_id={game_link}->>'sgo_event_id' "
+        f" AND source_event.native_event_id={event_key} "
     )
 
 
@@ -108,10 +115,11 @@ def _schedule_changed(game_link):
     )
 
 
-def _game_closed(game_link, clock_parameter="%s"):
+def _game_closed(game_link=None, clock_parameter="%s"):
+    start = f"{game_link}->>'sgo_start'" if game_link else "o.sgo_start::text"
     return (
         "COALESCE(" + phase_closed("source_event") + " OR "
-        f"COALESCE(source_event.scheduled_start,{game_link}->>'sgo_start')::timestamptz"
+        f"COALESCE(source_event.scheduled_start,{start})::timestamptz"
         f"<={clock_parameter},false)"
     )
 
@@ -130,6 +138,8 @@ def _current_reference(row):
 
 
 def _dashboard_row(row, found):
+    if until := found.get('execution_valid_until'):
+        row['execution_valid_until'] = until.astimezone(timezone.utc).isoformat()
     if found.get("show_upcoming") or found.get("show_witnesses"):
         values = {
             **(found["dashboard_last_known"] or {}),
@@ -204,12 +214,16 @@ def _dashboard_row(row, found):
     if not fresh:
         row["liquidity"] = unknown(found["book_reason"] or "book_unobserved")
     else:
-        row["liquidity"].update(valid_until=lifecycle_until, book_valid_until=lifecycle_until,
+        execution = found.get("execution_valid_until")
+        book_until = min(found["ranked_until"], execution).isoformat() if execution else lifecycle_until
+        row["liquidity"].update(valid_until=book_until, book_valid_until=book_until,
                                 reference_valid_until=lifecycle_until if not _current_reference(found) and
                                 found["reference_valid_until"] else None)
+        if found.get("execution_expired"):
+            row["liquidity"] = unknown(BOOK_CONFIRMATION_EXPIRED)
     if not (fresh or gap) or found["valuation_gap"]:
         row["display"]["fair_odds"] = None
-    if not fresh or found["valuation_gap"] or found.get("upcoming_unranked"):
+    if not fresh or found["valuation_gap"] or found.get("upcoming_unranked") or found.get("execution_expired"):
         row["display"]["net_ev"] = None
         row["calculation"].update(
             status="unavailable", net_ev_ratio=None, net_ev_percent=None
@@ -249,6 +263,9 @@ def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
         if not row["fresh"] or not price:
             continue
         coverage["priced"] += 1
+        if row.get("execution_expired"):
+            coverage["execution_recheck"] = coverage.get("execution_recheck", 0) + 1
+            continue
         if not longest <= F(price) <= shortest:
             continue
         coverage["in_odds_range"] += 1
@@ -285,6 +302,8 @@ def _dashboard_exclusion(row, *, stake, shortest, longest):
         return row["book_reason"] or "book_unobserved"
     if not row["posted_probability"]:
         return "confirmed_empty" if row["book_observed"] else "book_unobserved"
+    if row.get("execution_expired"):
+        return BOOK_CONFIRMATION_EXPIRED
     if not longest <= F(row["posted_probability"]) <= shortest:
         return "odds_outside_range"
     if F(row["best_level_purchase_usd"] or 0) < stake:
@@ -466,17 +485,17 @@ def _scheduled_dashboard_games(db, *, at, until, sport, family, venue, search):
                   WHERE e.provider='sportsgameodds' AND e.native_event_id=f.event_id)
         ), offered AS (
             SELECT DISTINCT ON (event_id)
-                COALESCE(o.game_link->>'sgo_event_id',o.venue || ':' || o.native_event_id) event_id,
-                o.league,o.starts_at kickoff,o.id offer_id
-            FROM public.native_trading_offer o """
-        + _source_event("o.game_link")
+                COALESCE(o.sgo_event_id,o.venue || ':' || o.native_event_id) event_id,
+                o.league,o.starts_at kickoff,o.offer_id
+            FROM public.native_trading_book_summary o """
+        + _source_event()
         + """ WHERE o.starts_at>%s AND o.starts_at<=%s
               AND o.published_at<=%s AND o.league=ANY(%s)
               AND (%s::text IS NULL OR o.family=%s)
               AND (%s::text IS NULL OR o.venue=%s)
               AND NOT """
-        + _game_closed("o.game_link")
-        + """ ORDER BY event_id,o.starts_at,o.id
+        + _game_closed()
+        + """ ORDER BY event_id,o.starts_at,o.offer_id
         ), games AS (
             SELECT s.*,o.event_id IS NOT NULL has_offers FROM schedule s LEFT JOIN offered o USING(event_id)
             WHERE %s::boolean OR o.event_id IS NOT NULL
@@ -495,6 +514,25 @@ def _scheduled_dashboard_games(db, *, at, until, sport, family, venue, search):
     ).fetchall()
     return games
 
+
+def _landing_heads(db, *, at, until, limit):
+    """Keep the exact ranking population and bound the observed-only first-page tail."""
+    return db.execute(
+        """WITH window_heads AS MATERIALIZED (
+            SELECT o.offer_id,head.reference_valid_until IS NOT NULL AS has_reference,
+                row_number() OVER (ORDER BY o.starts_at,head.line_role<>'main',
+                    NOT (o.active AND o.reason IS NULL AND COALESCE(o.lifecycle_until>%(at)s,true)),
+                    o.priced IS NOT TRUE,o.offer_id) AS position
+            FROM public.native_trading_book_summary o
+            JOIN public.native_trading_offer head ON head.id=o.offer_id
+            """ + _source_event() + """
+            WHERE o.starts_at>%(at)s AND o.starts_at<=%(until)s AND o.published_at<=%(at)s
+              AND NOT """ + _game_closed(clock_parameter="%(at)s") + """
+        ) SELECT count(*) AS offers,
+            ARRAY(SELECT offer_id FROM window_heads WHERE has_reference OR position<=%(fallback)s) AS selected
+        FROM window_heads""",
+        dict(at=at, until=until, fallback=limit * len(VENUES)),
+    ).fetchone()
 
 
 class DashboardLiveCapacity(ValueError):
@@ -556,6 +594,8 @@ def _dashboard_live_packet(tracked, positive, displayed, last_calculations):
         ev = row["net_ev"]
         arrivals.append(dict(
             {key: offer[key] for key in keys},
+            **({'execution_valid_until': until.astimezone(timezone.utc).isoformat()}
+               if (until := row.get('execution_valid_until')) else {}),
             ranked_bet_id=hashed(_dashboard_bet_key(row)),
             ranked_until=row["ranked_until"].isoformat(),
             eligible_until=row["ranked_until"].isoformat(),
@@ -587,6 +627,7 @@ def dashboard(
     live_projection=False,
     pins=(),
     focused=False,
+    landing=False,
     update_scope=None,
     timings=None,
     **_,
@@ -681,11 +722,19 @@ def dashboard(
         )
         candidate_heads = f"(({horizon_filter}) OR o.id=ANY(%(pins)s)) AND ({selected_venues})"
         in_scope = ""
+    landing_heads = None
+    if landing:
+        start = monotonic()
+        landing_heads = _landing_heads(db, at=at, until=parameters['until'], limit=limit)
+        timings['landing_heads'] = (monotonic() - start) * 1000
+        parameters['landing_heads'] = landing_heads['selected']
+        candidate_heads = f"({candidate_heads}) AND o.id=ANY(%(landing_heads)s)"
+        start = monotonic()
     interrupted = _stream_interrupted("book.receipt_source", "o.venue", "book.received_at::timestamptz")
     # Fence the small focused head set before PostgreSQL joins snapshot JSON.
     # The full board can stream its broader in-scope heads through the joins.
     # Read committed book facts for both; load depth only to classify an unpriced current offer.
-    head_strategy = "MATERIALIZED" if focused else "NOT MATERIALIZED"
+    head_strategy = "MATERIALIZED" if focused or landing else "NOT MATERIALIZED"
     rows = db.execute(
         f"""WITH scoped_heads AS {head_strategy} (
           SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.starts_at,o.line_role,
@@ -709,6 +758,7 @@ def dashboard(
                    OR (o.book->>'complete')::boolean IS TRUE) IS TRUE
              ELSE false END book_observed,
         {book_eligible} book_eligible,
+        {_execution_deadline_sql()} execution_valid_until,
         o.lifecycle_until,
         o.line_role,rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
         COALESCE((o.game_link->>'sgo_start')::timestamptz,o.starts_at) occurrence_start,
@@ -769,12 +819,14 @@ def dashboard(
         gap = _current_reference(found) or (
             "fee_mode_changed" if found["fee_mode"] != mode else None
         )
+        expiry = found['execution_valid_until']
+        execution_expired = expiry is not None and expiry <= at
         net_ev = (
             F(found["net_ev_ratio"])
-            if fresh and not gap and found["net_ev_ratio"] is not None
+            if fresh and not gap and not execution_expired and found["net_ev_ratio"] is not None
             else None
         )
-        item = dict(found, fresh=fresh, valuation_gap=gap, net_ev=net_ev)
+        item = dict(found, fresh=fresh, valuation_gap=gap, net_ev=net_ev, execution_expired=execution_expired)
         if found["id"] in pinned_ids:
             tracked[found["id"]] = item
         if not (found["game_closed"] or found["outside_window"]):
@@ -804,7 +856,7 @@ def dashboard(
                 )
     elif view == "fresh":
         current = [
-            row for row in current if row["fresh"] and row["posted_odds"] is not None
+            row for row in current if row["fresh"] and not row["execution_expired"] and row["posted_odds"] is not None
         ]
     elif view == "unavailable":
         current = [
@@ -935,7 +987,7 @@ def dashboard(
         # original admitted valuation at the default stake for visible rows
         # only, using the same frozen inputs and booking time as that image.
         missing = {row["snapshot_id"]: row for row in (*visible, *tracked.values())
-                   if not row.get("dashboard_depth") and not row["fresh"]
+                   if not row.get("dashboard_depth") and (not row["fresh"] or row.get("execution_expired"))
                    and not row["game_closed"] and not row["outside_window"]
                    and (row["id"], _dashboard_bet_key(row)) not in last_calculations
                    and _default_dashboard_inputs(displayed[row["snapshot_id"]]["view"])}
@@ -971,7 +1023,7 @@ def dashboard(
         total=len(grouped),
         **({"live_total": live_total} if parameters["qualified"] else {}),
         offset=offset,
-        stored_offers=len(rows),
+        stored_offers=landing_heads['offers'] if landing_heads else len(rows),
         filters=dict(
             min_depth_usd=wire(F(min_depth_usd)), odds_min=odds_min, odds_max=odds_max
         )
@@ -988,6 +1040,8 @@ def dashboard(
     if live_projection and qualified:
         packet.update(_dashboard_live_packet(tracked, positive, displayed, last_calculations))
         packet["fee_mode"] = mode
+    if landing_heads and landing_heads['offers'] > len(landing_heads['selected']):
+        packet['landing_sampled'] = True
     timings["presentation"] = (monotonic() - start) * 1000
     if upcoming:
         start = monotonic()
@@ -1107,10 +1161,17 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
     ref = None if invalid else value["reference"]
     reason = invalid or value.get("reference_reason")
     book_until = _book_lifecycle_deadline(book, kickoff)
-    if not row["book_current"] or book_until <= at or row["book_reason"]:
-        book_reason = row["book_reason"] or ("native_observation_superseded"
-                                            if not row["book_current"] else "native_market_halted")
-        if preview_requested and row["book_current"] and book_reason == BOOK_GAP and row["published_at"] <= at:
+    execution_until = dashboard_execution_until(book)
+    book_reason = row['book_reason']
+    if not row['book_current']:
+        book_reason = book_reason or 'native_observation_superseded'
+    elif book_until <= at:
+        book_reason = book_reason or 'native_market_halted'
+    elif execution_until and execution_until <= at:
+        book_reason = book_reason or BOOK_CONFIRMATION_EXPIRED
+    if book_reason:
+        if (preview_requested and row['book_current'] and book_reason in (BOOK_GAP, BOOK_CONFIRMATION_EXPIRED)
+                and row['published_at'] <= at):
             output["liquidity_evidence"] = book
             output["preview_offer"] = dict(
                 {field: value["row"][field] for field in (
@@ -1119,9 +1180,12 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
                 )},
                 book_status="needs_recheck",
                 eligible_until=book_until.isoformat(), reference=ref,
+                **({'execution_valid_until': execution_until.isoformat()} if execution_until else {}),
                 last_calculation=(value.get("dashboard_last_known") or {}).get("last_calculation"),
             )
         return unavailable(book_reason)
+    if execution_until:
+        book_until = min(book_until, execution_until)
 
     mode = read_fee_mode(db)
     if preview_requested:
@@ -1149,7 +1213,8 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
         if preview.get("limit_price") is None and target_profit is None:
             return unavailable(preview.get("reason") or "book_unobserved")
         valid_until = book_until.isoformat()
-        limit_reason = "kickoff" if book_until == kickoff else "market_lifecycle"
+        limit_reason = ("book_confirmation" if book_until == execution_until else
+                        "kickoff" if book_until == kickoff else "market_lifecycle")
         preview.update(published_at=row["published_at"].isoformat(),
                        valid_until=valid_until, book_valid_until=valid_until)
         if preview.get("reason") == "fee_rounding_ambiguous" and target_profit is None:
@@ -1167,6 +1232,7 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
             book_status="fresh",
             eligible_until=valid_until,
             eligible_until_reason=limit_reason,
+            **({'execution_valid_until': execution_until.isoformat()} if execution_until else {}),
             reference=ref,
         )
     else:
@@ -1306,13 +1372,16 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
 
     mode = read_fee_mode(db)
     schedule_changed = _schedule_changed("o.game_link")
-    eligible = "o.active AND " + _dashboard_book_eligible() + " AND NOT " + schedule_changed
+    execution = _execution_deadline_sql()
+    eligible = (f"o.active AND {_dashboard_book_eligible()} AND NOT {schedule_changed}"
+                f" AND COALESCE(({execution})>%(at)s,true)")
     rows = db.execute(
         f"""SELECT o.venue,o.league,o.family,o.line_role,o.native_event_id,o.native_market_id,
         o.starts_at,o.active,o.reference_valid_until, {eligible} book_eligible,
         o.game_link->>'status' match_status,o.game_link->>'reason' match_reason,
         CASE WHEN {schedule_changed} THEN 'native_schedule_changed'
-             ELSE {_dashboard_book_reason()} END book_reason,book.fee->>'reason' fee_reason,
+             ELSE COALESCE({_dashboard_book_reason()}, CASE WHEN ({execution})<=%(at)s
+                           THEN '{BOOK_CONFIRMATION_EXPIRED}' END) END book_reason,book.fee->>'reason' fee_reason,
         book.contract#>>'{{settlement,reason}}' settlement_reason,
         (book.levels NOT IN ('[]'::jsonb,'null'::jsonb) OR book.complete='true'::jsonb) IS TRUE book_observed,
         snap.reference_reason,

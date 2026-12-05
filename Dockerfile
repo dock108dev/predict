@@ -23,6 +23,9 @@ FROM runtime AS archive
 CMD ["python", "-m", "app.storage.odds_archive_export"]
 
 FROM runtime AS web
+USER root
+RUN install -d -o 10001 -g 10001 -m 0700 /predict/prepared
+USER 10001:10001
 COPY deploy/compose.yml deploy/predict.Caddyfile deploy/release.sh deploy/managed-config.py deploy/image-cleanup.py deploy/managed/
 COPY deploy/offsite/ deploy/offsite/
 CMD ["python", "-m", "app.dashboard.web_runtime", "--host", "0.0.0.0", "--port", "8784"]

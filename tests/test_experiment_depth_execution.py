@@ -1,9 +1,10 @@
 from fractions import Fraction as F
+from math import ceil
 
 import pytest
 
 from app.comparison import scanner_kalshi
-from app.comparison.experiment_depth_execution import evaluate, needs_book
+from app.comparison.experiment_depth_execution import NOVIG_PHASE_FEE_VERSION, evaluate, needs_book
 from tests.test_paper_experiments import frozen_priced
 from tests.test_scanner_kalshi import AT as KALSHI_AT, inputs as kalshi_inputs
 
@@ -52,6 +53,24 @@ def test_multi_price_fill_and_immutable_receipt_witness():
     assert F(calculation["raw"]["net_ev"]) == F(disposition["modeled_net_ev"])
     assert F(calculation["fee"]["cashflows"]["win"]["net_receipt_usd"]) == F("32.67")
     assert F(calculation["fee"]["cashflows"]["loss"]["net_profit_usd"]) == -F("7.6675")
+
+
+def test_phase_fee_prices_one_weighted_fill_across_resting_orders():
+    book = receipt(("0.20", 1000, 150, 850), ("0.25", 3000), coefficient=".03")
+    book['fee']['version'] = NOVIG_PHASE_FEE_VERSION
+    disposition, calculation = price(book, ev='.20')
+    assert disposition['status'] == 'full_size' and disposition['eligible']
+    assert calculation is not None
+    quantity = 3290
+    purchase = F('2') + (quantity - 1000) * F('.0025')
+    average = purchase * 100 / quantity
+    fee = F(ceil(F('.03') * purchase * (1 - average) * 100_000), 100_000)
+    assert disposition['modeled_native_quantity'] == str(quantity)
+    [fill] = disposition['modeled_fills']
+    assert F(fill['price']) == average
+    assert F(fill['fee_usd']) == F(disposition['modeled_fee_usd']) == fee
+    assert fill['order_split'] == 'volume_weighted_fill'
+    assert not needs_book(book, quote_price=F('.25'), minimum=F('.04'), probability=F('.30'))
 
 
 @pytest.mark.parametrize("observed,status,reason", [

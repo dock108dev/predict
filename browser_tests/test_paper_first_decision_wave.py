@@ -12,6 +12,8 @@ from unittest.mock import patch
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 
+from app.dashboard import prepared_worker
+from app.dashboard.prepared_views import PreparedViews
 from app.dashboard.workspace_app import create_app
 from app.research import experiment, paper_first_decisions, paper_result_worker
 from app.storage import database_roles
@@ -61,7 +63,9 @@ class FirstDecisionBrowser(WaveFixture):
         provider = InjectedTestProvider()
         provider.database_mode = True
         provider.status = lambda: {}
-        server = TestServer(create_app(provider, owner()))
+        prepared = PreparedViews(self.stage_path.parent / "prepared")
+        prepared.root.mkdir()
+        server = TestServer(create_app(provider, owner(), prepared=prepared))
         await server.start_server()
         self.addAsyncCleanup(server.close)
         stop = Event()
@@ -94,7 +98,7 @@ class FirstDecisionBrowser(WaveFixture):
             self.addCleanup(stop.set)
             self.addCleanup(allow_commit.release, len(claims))
 
-        path = f"/experiments?campaign={campaign}&view=trades"
+        path = "/experiments"
         with (
             patch.dict(os.environ, {"PREDICT_DB_ROLE": database_roles.WEB}),
             patch(
@@ -102,6 +106,20 @@ class FirstDecisionBrowser(WaveFixture):
                 side_effect=lambda: connect(self.name),
             ),
         ):
+            def connector():
+                return connect(self.name)
+
+            build = prepared_worker._builders()["experiments"]
+            source = prepared_worker._builder_connector("experiments", connector)
+            prepared.publish("experiments", build(source, {}, {}))
+            preparation = Thread(
+                target=prepared_worker.run,
+                args=(stop, prepared),
+                kwargs={"connector": connector, "builders": {"experiments": build}},
+            )
+            preparation.start()
+            self.addCleanup(preparation.join, 6)
+            self.addCleanup(stop.set)
             async with async_playwright() as pw:
                 browser = await pw.chromium.launch(
                     executable_path=os.getenv("PREDICT_CI_CHROMIUM")
@@ -111,13 +129,14 @@ class FirstDecisionBrowser(WaveFixture):
                 api_reply = asyncio.get_running_loop().create_future()
 
                 async def capture_api_reply(response):
-                    if response.ok and "/first-decisions" in response.url:
+                    if response.ok and "/api/research/workspace/landing" in response.url:
                         value = await response.json()
+                        decisions = (value.get("result") or {}).get("live", {}).get("preview", [])
                         if (
-                            len(value["decisions"]) == len(claims)
+                            len(decisions) == len(claims)
                             and not api_reply.done()
                         ):
-                            api_reply.set_result(value["decisions"])
+                            api_reply.set_result(decisions)
 
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.on("request", lambda req: requests.append((req.method, req.url)))
@@ -173,7 +192,10 @@ class FirstDecisionBrowser(WaveFixture):
                             evaluated_at,
                             observed["first_commit_observed_at"],
                         )
-                await expect(section).to_contain_text("2 recorded")
+                earliest_deadline = min(stamp(claim["deadline_at"]) for claim in claims.values())
+                visible_by = earliest_deadline + paper_first_decisions.VISIBLE_BUDGET
+                remaining_ms = max(1, int((visible_by - experiment.utc()).total_seconds() * 1000))
+                await expect(section).to_contain_text("2 recorded decisions", timeout=remaining_ms)
                 for claim in claims.values():
                     row = section.locator(
                         f'[data-first-decision-game="{claim["game_id"]}"]'
@@ -231,6 +253,7 @@ class FirstDecisionBrowser(WaveFixture):
                     )
                 self.assertEqual(errors, [])
                 self.assertTrue(all(method == "GET" for method, _ in requests))
+                self.assertFalse(any("/api/research/workspace/campaigns" in url for _, url in requests))
                 self.assertEqual(
                     sum(url == str(server.make_url(path)) for _, url in requests), 1
                 )

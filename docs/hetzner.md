@@ -125,6 +125,13 @@ keeps its existing writable files, including the SportsGameOdds ledger, protecte
 originals, and staging. An image rollback can reuse the same paths. The separate
 PostgreSQL role cutover below controls SQL privileges.
 
+Web also owns the `predict_prepared` volume for derived landing views. A single
+read-only preparation worker publishes complete versions for Dashboard,
+Experiments, and Market history. Experiments and By day share a version. Web
+restart and replacement can serve the last good versions from this volume.
+The worker logs build time, output size and deferrals during protected capture.
+Private owner state and PostgreSQL use their existing mounts.
+
 An authorized schema maintenance run flushes its completed pre-migration dump
 and publishes it atomically. Preserve unpublished and questionable legacy dumps
 for investigation. To restore from loss of the server, follow the off-host

@@ -25,7 +25,7 @@ export function oldestLeg(pair){
  return 'Older leg: '+(minutes<60?minutes+'m':Math.floor(minutes/60)+'h '+minutes%60+'m')+' ago';
 }
 const inactiveBooks = new Set([
-  'native_book_gap', 'native_observation_superseded', 'identity_revision_changed',
+  'native_book_gap', 'native_book_confirmation_expired', 'native_observation_superseded', 'identity_revision_changed',
   'native_identity_changed', 'native_identity_expired', 'native_schedule_changed', 'native_game_started', 'fee_mode_changed',
   'native_market_withdrawn', 'native_market_halted',
 ]);
@@ -65,15 +65,17 @@ function dashboardResult(result, now) {
   const validUntil = bookEndsFirst ? depth.valid_until : offerUntil || depth?.valid_until;
   const deadline = Date.parse(validUntil);
   const closed = deadline <= now;
+  const confirmationExpired = Date.parse(result.preview_offer?.execution_valid_until) <= now;
   const inactive = closed || inactiveBooks.has(depth?.reason);
   if (inactive) {
     return {deadline: Infinity, inactive, model: {
       ...result,
-      preview_offer: depth?.reason === 'native_book_gap' ? result.preview_offer : null,
+      preview_offer: depth?.reason === 'native_book_gap' || confirmationExpired ? result.preview_offer : null,
       liquidity_book_inactive: true,
       liquidity: {
         status: 'unknown', size_status: 'unknown',
-        reason: depth?.reason || (fixedProfit && (bookEndsFirst || result.preview_offer?.eligible_until_reason === 'market_lifecycle')
+        reason: depth?.reason || (confirmationExpired ? 'native_book_confirmation_expired'
+          : fixedProfit && (bookEndsFirst || result.preview_offer?.eligible_until_reason === 'market_lifecycle')
           ? 'native_market_halted' : 'native_game_started'),
         intended_stake_usd: depth?.intended_stake_usd,
         book_received_at: depth?.book_received_at || depth?.book_known_at,
@@ -91,6 +93,7 @@ function dashboardResult(result, now) {
 function dashboardFeedback(depth, requestedAmount) {
   const reason = depth?.reason;
   if (reason === 'native_book_gap') return 'Size needs recheck after a feed interruption.';
+  if (reason === 'native_book_confirmation_expired') return 'The book confirmation expired. Recheck the venue price and size.';
   if (reason === 'native_observation_superseded') {
     return 'The saved book changed. Current liquidity is unknown.';
   }

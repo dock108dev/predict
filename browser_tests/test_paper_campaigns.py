@@ -24,6 +24,83 @@ from browser_tests.test_pregame_current import ASSETS
 from tests.test_paper_campaigns import config, fixed_config, native_fixed_config, ticket
 
 
+def test_prepared_overview_and_by_day_share_saved_failure_and_visible_decisions():
+    started = '2026-12-04T00:50:00Z'
+    built = '2026-12-05T01:49:00Z'
+    checked = '2026-12-05T01:48:29Z'
+    saved_at = '2026-12-04T23:53:29Z'
+    campaign_id = 'a' * 64
+    campaign = dict(configuration(native_fixed_config()), id=campaign_id)
+    coverage = dict(tracked=45, usable=2, blocked=38, pending=5)
+    summary = _summary([])
+    day = dict(date='2026-12-04', state='failed', replay_error='replay_research_retention_full', checked_at=checked,
+               saved=dict(saved_at=saved_at, run_id='b'*64, summary=summary, **coverage),
+               decisions=dict(evidence_failure=10))
+    result = dict(campaign_id=campaign_id, mode='fixed_profit', variant='best_venue', start='2026-12-03',
+                  end='2026-12-04', days=[day], saved_summary=summary, saved_days=1, coverage=coverage,
+                  saved_reasons=[['official_executable_depth_unavailable', 38]],
+                  live=dict(since=started, counts=dict(evidence_failure=10),
+                            reasons=[['fee_schedule_unverified', 10]], preview=[]))
+    frames = [dict(snapshot_state='ready', snapshot_version='a', snapshot_built_at=built,
+                   campaigns=[campaign], result=result)]
+    reads = []
+
+    def serve(route):
+        address = urlsplit(route.request.url)
+        path = address.path
+        if path.startswith('/view/current/'):
+            route.fulfill(path=ASSETS / Path(path).name)
+        elif path == '/experiments':
+            route.fulfill(path=ASSETS / 'experiment-workspace.html')
+        elif path == '/api/research/workspace/landing':
+            version = parse_qs(address.query).get('version', [None])[0]
+            reads.append((path, version))
+            if version == frames[-1]['snapshot_version'] and frames[-1]['snapshot_state'] == 'ready':
+                route.fulfill(status=304)
+            else:
+                route.fulfill(json=frames[-1])
+        else:
+            if path.startswith('/api/research/workspace/'):
+                reads.append((path, None))
+            route.fulfill(status=404)
+
+    with research_http_fixture(serve) as base, sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        phone = browser.new_page(viewport=dict(width=390, height=844))
+        phone.clock.install()
+        phone.goto(base + '/experiments')
+        outcome = phone.get_by_role('region', name='Campaign outcome')
+        expect(outcome.get_by_text('No paper trades selected')).to_be_visible()
+        expect(outcome).to_contain_text('2 of 45 games with usable inputs · 38 blocked games · 5 games awaiting capture')
+        expect(outcome).to_contain_text('0 verified passes')
+        expect(outcome).to_contain_text('Research retention is full')
+        expect(outcome).to_contain_text('earlier result saved Dec 4, 6:53 PM EST')
+        assert phone.locator('body').evaluate('(body) => body.scrollWidth') == 390
+
+        desktop = browser.new_page(viewport=dict(width=1280, height=850))
+        desktop.goto(base + '/experiments?view=by-day')
+        row = desktop.get_by_role('region', name='Results by date').get_by_role('row').last
+        expect(row).to_contain_text('Replay failed · Research retention is full')
+        expect(row).to_contain_text('Earlier result saved Dec 4, 6:53 PM EST')
+        expect(desktop.get_by_text('Rolling capture health')).to_be_hidden()
+
+        response = dict(frames[-1], snapshot_version='b', result=dict(result,
+                        live=dict(result['live'], counts=dict(result['live']['counts'], **{'pass': 1}))))
+        frames.append(response)
+        phone.clock.fast_forward(11000)
+        expect(outcome).to_contain_text('1 verified pass')
+        frames.append(dict(response, snapshot_state='delayed'))
+        phone.clock.fast_forward(11000)
+        expect(phone.get_by_role('status').filter(has_text='Refresh delayed')).to_be_visible()
+        expect(outcome).to_contain_text('earlier result saved Dec 4, 6:53 PM EST')
+        frames.append(response)
+        phone.clock.fast_forward(11000)
+        expect(phone.get_by_role('status').filter(has_text='Refresh delayed')).to_be_hidden()
+        expect(outcome).to_contain_text('1 verified pass')
+        assert reads == [('/api/research/workspace/landing', version) for version in (None, None, 'a', 'b', 'b')]
+        browser.close()
+
+
 def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_failure():
     endpoint = "/api/research/workspace/campaigns"
     campaign_id, run_id, game_id = "a" * 64, "b" * 64, "d" * 64
@@ -107,6 +184,29 @@ def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_fa
         24: iter([(200, health), (503, {})]),
         168: iter([(200, week), (503, {}), (200, empty)]),
     }
+    first_decision_base = dict(
+        schedule_id="a" * 64,
+        target_at=cutoff,
+        deadline_at=deadline,
+        decision_deadline_at="2026-11-30T20:51:30Z",
+        decided_at="2026-11-30T20:50:32Z",
+    )
+    decisions = [
+        dict(
+            first_decision_base,
+            game_id="b" * 64,
+            title="Houston at Oklahoma City",
+            state="evidence_failure",
+            reason="fee_schedule_unverified",
+        ),
+        dict(
+            first_decision_base,
+            game_id="c" * 64,
+            title="New Orleans at Minnesota",
+            state="source_failure",
+            reason="research_retention_capacity_before_dispatch",
+        ),
+    ]
     reads = []
 
     def serve(route):
@@ -125,8 +225,16 @@ def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_fa
             reads.append(hours)
             status, report = next(responses[hours])
             route.fulfill(status=status, json=report)
+        elif path == f"{endpoint}/{campaign_id}/first-decisions":
+            route.fulfill(json=dict(campaign_id=campaign_id, decisions=decisions))
         elif path.endswith("/trades"):
-            route.fulfill(json=dict(trades=[]))
+            route.fulfill(
+                json=dict(
+                    trades=[],
+                    summary=dict(tickets=0),
+                    capture_counts=dict(partial=1, pending=2),
+                )
+            )
         elif path == f"{endpoint}/{campaign_id}":
             route.fulfill(json=dict(days=[], mode="fixed_profit"))
         else:
@@ -139,6 +247,26 @@ def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_fa
         page = browser.new_page(viewport={"width": 390, "height": 850})
         page.clock.install()
         page.goto(f"{base}/experiments?campaign={campaign_id}&view=trades")
+        first = page.get_by_role("region", name="First paper decisions")
+        expect(first.get_by_role("status")).to_contain_text(
+            "0 paper trades · 0 verified passes · 1 lacked evidence · 1 sportsbook capture failure"
+        )
+        expect(page.get_by_role("group", name="Campaign results")).to_contain_text(
+            "Some games lacked the evidence needed to qualify"
+        )
+        expect(page.locator(".experiment-coverage-note")).to_contain_text(
+            "1 with incomplete trade evidence · 2 awaiting capture"
+        )
+        expect(first.get_by_text("Houston at Oklahoma City")).to_be_hidden()
+        first.get_by_text("Why games were skipped").click()
+        expect(
+            first.get_by_text("Venue fee could not be verified", exact=False)
+        ).to_be_visible()
+        expect(
+            first.get_by_text(
+                "Research storage limit reached before capture", exact=False
+            )
+        ).to_be_visible()
         rules = page.locator(".experiment-active-rules")
         expect(rules).to_contain_text("First retained T−10 decision")
         expect(rules).to_contain_text("Scheduled capture starts")

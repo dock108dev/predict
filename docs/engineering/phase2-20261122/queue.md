@@ -1,5 +1,101 @@
 # Phase 2 completion and deferred backlog
 
+## Predict landing pages and prepared data
+
+The owner's lead and pod own the hosted Dashboard, Experiments overview, By day,
+and Data as one implementation and release. Each default screen answers its main
+question on first view, using a prepared result. The December 4 signed-in
+Chrome walkthrough from 8:26 to 8:36 PM Eastern is the production baseline.
+`df55be212a7b08138a51bc65dd3dc1a44b468efe` was installed with migration 135;
+recheck the running revision against `main` before integrating the existing
+local Dashboard and Experiments work.
+
+An untouched Dashboard issued six full reads in 79 seconds. Each ran for about
+12 seconds, with three HTTP 503 responses and three browser cancellations.
+PostgreSQL timed out in full eligibility. The board eventually painted on the
+last visit, placing an 18 h 47 min old Novig quote first as Live EV. Data's
+first market-list read timed out and its second took 9.07 seconds. A successful
+read held a paging transaction for about two minutes, and the first historical
+row was a November 28 EV outlier. The host was at zero idle CPU in 85 of 96
+five-second samples, including quiet user periods. Experiments fetched first
+decisions 30 times in 61 seconds while showing the same 26 decisions. The
+By day table reported a December 4 replay failure below the capture audit.
+Browser and server receipts are under `.local/dashboard-runtime-20261204/`.
+
+The landing pages should show usable current prices and quote age, the actual
+campaign result and coverage, outcomes by date, and recently saved markets and
+capture time. Build these views independently of browser traffic. Keep genuine
+failure, aged evidence, incomplete coverage, no qualifying result and zero
+rows legible. Continue exact quote updates and preserve history, controls,
+provider budgets, reservations and protected checkpoints. Finish local and
+hosted verification on the released revision through the existing CI path.
+
+The implementation uses one background read lane and private, versioned first
+views. A web request reads a completed version. Market history pages within that
+version and opens exact captured inputs on demand. Dashboard uses the committed
+exact-update stream independently of the board build. Experiments and By day use
+the same published campaign result, with a separate population for timely
+first decisions and a dated result for each saved replay. PostgreSQL remains the
+authority for original evidence, controls, and immutable campaign results.
+
+## December 4 Dashboard and Experiments usability
+
+The signed-in Dashboard on `df55be21` aborted its first request after 12 seconds
+and showed the generic live-offer error. Independent ordinary requests for the
+same 50-row page completed in 15.55–17.22 seconds. The retained 7:42 PM Eastern
+read had 9,611 priced offers, 556 with an eligible reference after the price and
+size filters, 539 ranked bets and 86 positive offers. Eligibility, valuation and
+schedule reads took 6.77 s, 3.78 s and 2.36 s. Admission took under a millisecond.
+The first Novig row combined a book confirmed 17 hours 43 minutes earlier with
+a sportsbook reference checked that evening. Its stored Under 36.5 ask was
+40.5¢ (+147) on sequence 1188. The ordinary Novig detail and complete catalog
+both showed 46¢ (+117) around 7:44 PM Eastern. With the same fair odds, the
+change crossed from positive to negative estimated EV before fees. The older
+publisher kept the detailed book whenever a catalog member arrived. A newer
+ordered Novig catalog ask can now replace a contradictory top price using
+only that catalog's evidence. Matching or older catalog prices preserve the
+detailed ladder. The scheduled reason this exact market missed a new detailed
+read remains unknown.
+
+The local web process now prepares the default Dashboard in a bounded read-only
+loop. Ordinary first-page requests share the completed image. An expired or
+failed refresh retains dated prices, and the UI marks execution size and EV for
+recheck. Novig's own book validity now governs executable sizing in Details,
+Follow and the pair check. A ranked estimate retains its price and distinct
+confirmation time after that validity ends. Exact focused reads still confirm
+tracked offers. The first screen keeps search, view, quote age, odds, EV and
+available size accessible. Filters and coverage expand when needed. Custom
+searches and later pages use SQL.
+
+The managed Mac app separately hit a missing-table error on schema 104.
+A private pre-migration dump was checked, all 31 pending migrations applied,
+and the runtime and command fingerprint matched. The restarted beta at
+`127.0.0.1:8786` serves the retained-state routes and prebuilt Dashboard.
+Its database has zero current market heads and campaigns. The hosted collector
+remains the acquisition owner. Chromium replayed the actual hosted board at
+390 and 1280 px with preserved quote and reference clocks.
+
+Experiments now summarizes first decisions, evidence and deadline outcomes
+above trades. The installed December 4 sample showed 19 first decisions,
+12 evidence failures, three sportsbook capture failures, four decision
+deadline misses, zero verified passes and zero paper trades. The 3:50 PM
+Eastern task refused its research reservation before dispatch. Three of the
+four 6:50 PM misses had committed source and official evidence. The fourth
+also missed the official freeze deadline. Concurrent collector lock failures
+do not identify the exact per-game wait.
+
+Novig's public payload exposed phase-specific fees while deprecated flat
+fields repeated the live rate, causing 1,075 fee exclusions across 35 audited
+games. The local collector reads the pregame phase and prices a new multi-order
+fill at its volume-weighted price with one rounded fee. Saved legacy pricing
+keeps its original contract. [Provider fee contract](https://docs.novig.com/api/concepts/fees#read-the-rate-from-the-market)
+
+The improvements run locally. Hosted evidence measures the existing image
+and supplies browser replay inputs. Hosted saturation, capture capacity and
+decision timing still need operating evidence on a deployed candidate. Local
+evidence is under `.local/dashboard-runtime-20261204/` and
+`.local/experiment-quintessence-20261204/`.
+
 ## Active assignment: publish the official-liquidity experiment's first decision on time
 
 The December 3 baseline is `f89c9f1827c4d6d9caa308e61bf816d5f4e2a8d7`
@@ -253,6 +349,60 @@ selected-input, result-dependency, and Dashboard consumers. It supplies the
 historic scope only in the retained fixture. The ordinary installed provider
 selection stays current. The original Full artifacts remain available for the
 failing reports, and the superseded release was cancelled before deployment.
+
+### Installed integrated revision
+
+[CI run 47268247803](https://github.com/dock108dev/predict/actions/runs/47268247803)
+deployed `df55be212a7b08138a51bc65dd3dc1a44b468efe`. Web, collector, and
+archive reported healthy with that exact image revision. Focused preflight
+passed 471 portable, 112 PostgreSQL, and four Chromium cases. The release
+passed private-proxy checks and the host acknowledged the rollout in 54.444 s.
+The actual web and collector state mounts were read-only and writable,
+respectively. All 85 saved-run hashes and three campaign configurations still
+matched the baseline. Applied migration 135 retained its original checksum and
+epoch. Dispatch was enabled with no Stop or source pauses, matching the base.
+
+The ordinary R2 service completed its first job with the repaired uploader
+with three qualifying backups, no pending retirement and no integrity block.
+Its last verified time was December 3, 10:57:22 PM Eastern. The retirement and
+drift fault checks used disposable storage. No live retirement was due in
+that job. Exact uploader and host receipts sit in the local audit directory.
+
+Signed-in Experiments passed on the installed revision. The same natural
+observer is armed for December 4 at 3:50 PM Eastern on `df55be21`. The 5:50 PM
+fallback runs only if the first wave supplies no timely auditable pass or
+trade. The baseline observer receipts remain in place. Consolidated
+[Full validation](https://github.com/dock108dev/predict/actions/runs/47268247296)
+and [CodeQL](https://github.com/dock108dev/predict/actions/runs/47268247542)
+passed on the exact integrated revision. Full readiness accepted all required
+reports. Offline passed 4,468 cases with nine recorded skips. PostgreSQL 16
+passed 784 cases across four shards with one documented retained-population
+skip. Chromium passed 157 portable and 42 PostgreSQL-backed cases. Eight
+documented WebKit-only cases skipped in the portable Chromium lane. The two
+Dashboard win-target cases, the first-decision frame, and the exact
+Dashboard/Follow delivery test all passed in the SQL-backed browser lane.
+Source lint and format, workflow and secret checks, dependency audits,
+documentation, package smoke, and disposable Compose also passed. Retained
+reports are in `.local/predict-audit-remediation-20261203/hosted-full-isolation/47268247296/`.
+
+The signed-in 390 px Dashboard and Follow watch covered the ordinary 11:50 PM
+Eastern Monitor slot on the exact installed revision. One physical
+San Antonio–Dallas confirmation affected four exact offers. Three Dashboard
+reference acknowledgments appeared in 8.018 s and the watched Follow in
+7.951 s. The fourth, a Novig moneyline, reached SQL at 10.179 s and has no
+matching confirmation frame in the receipt. The join records that as a
+confirmation miss. The slot finished with 31 events and yielded zero eligible
+material reprices or withdrawals for the scoped offers. Reported material p95
+therefore stays open under the existing target. The watch made 522 passive
+HTTP 200 reads with zero provider requests or scheduled calculations and closed
+after the slot and its existing drain. The joined receipt is in
+`.local/cleanup-audit-paper-20261203/dashboard-final.614uR9/monitor-pilot/`.
+
+Installed Data returned 401 before sign-in and 200 after sign-in. Chromium
+opened More filters and exposed Calculation. Caddy returned 403 for the
+foreign Origin. Signed-in Settings and its ordinary controls status returned
+HTTP 200 and reported the preserved Stop and pause state. These receipts are
+under `.local/cleanup-audit-20261203/`.
 
 ## Previous assignment: restore the official-liquidity experiment and finish live reliability
 

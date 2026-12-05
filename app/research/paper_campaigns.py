@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from psycopg.types.json import Jsonb
 
 from app.collection.current_policy import SPORTS
+from app.collection.odds_http import BudgetStop
 from app.storage import paper_result_queue as queue
 from app.storage.store import encoded, hashed, stamp
 from . import mens_d1, paper, paper_depth, paper_evidence, paper_results, paper_venue_coverage, records, workspace
@@ -25,6 +26,8 @@ ALL_SPORTS = 'all-sports'
 ALL_SPORTS_VERSION = 'all-sports-paper-campaign-1'
 QUALITY_VERSION = 'paper-quote-age-at-receipt-1'
 REPLAY_FAILED = 'paper_campaign_replay_failed'
+REPLAY_FAILURE_CODES = frozenset((REPLAY_FAILED, 'replay_evaluation_size_limit', 'replay_research_retention_full',
+                                  'replay_database_storage_limit', 'replay_disk_free_floor'))
 WIN_10_CAMPAIGN = '521543a8363cd0a945e792726e387a23b2003e743fe7364945cd2ebfb5d65864'
 WIN_25_OFFICIAL_CAMPAIGN = '70fd98eb815f74c49e4b81751afdb1a1c174e8e6a7529f019e10d54169ec540a'
 WIN_25_REPORTING_START = '2026-12-01'
@@ -550,7 +553,12 @@ def tick(db):
     except Exception as exc:
         from app.diagnostics import failure
         failure(__name__, 'paper_campaign_day_failed', exc)
-        _finish(db, job, lease_until, 'failed', job['run_id'], job['fingerprint'], REPLAY_FAILED)
+        reason = REPLAY_FAILED
+        if isinstance(exc, workspace.ReplayAdmissionError):
+            reason = replay_failure(exc.code)
+        elif isinstance(exc, BudgetStop) and str(exc) == 'current_observation_disk_free_floor':
+            reason = 'replay_disk_free_floor'
+        _finish(db, job, lease_until, 'failed', job['run_id'], job['fingerprint'], reason)
         return None
     # An optional attachment has its own transaction and capacity admission.
     # The campaign's original report and day pointer are already committed.
@@ -580,6 +588,10 @@ def _finish(db, job, lease_until, state, run_id, fingerprint, error):
         state=%s,last_error=%s,run_id=%s,fingerprint=%s,updated_at=%s
         WHERE campaign_id=%s AND game_date=%s AND lease_until=%s''',
         (now+interval, state, error, run_id, fingerprint, now, job['campaign_id'], job['game_date'], lease_until))
+
+
+def replay_failure(reason):
+    return (reason if reason in REPLAY_FAILURE_CODES else REPLAY_FAILED) if reason else None
 
 
 def select(tickets, minimum, variant, portfolio_rule=None):
@@ -892,7 +904,7 @@ def view(db, identity, variant=None, mode=None, *, game_date=None, include_compa
         elif replay_state == 'scheduled' and current_day <= today:
             replay_state = 'replay_queued'
         entry = dict(date=str(current_day), run_id=run_id, run_ids=runs, state=day['state'],
-                     replay_state=replay_state, error=REPLAY_FAILED if day['last_error'] else None,
+                     replay_state=replay_state, error=replay_failure(day['last_error']),
                      next_check_at=max(day['next_check_at'], datetime.combine(current_day, time.min, EASTERN)).isoformat(),
                      checked_at=day['updated_at'].isoformat(), snapshots=snapshots,
                      retrospective=current_day <= row['created_at'].astimezone(EASTERN).date(),
@@ -1000,6 +1012,16 @@ def _ledger_capture(game, *, native_depth, legacy_depth, selected, now):
     return ('traded' if selected else 'zero'), None
 
 
+def _ledger_grade(ticket, publication):
+    if publication is None:
+        stake = F(ticket.get('cash_commitment_usd', ticket['stake_usd']))
+        profit = ticket.get('expected_profit_exact_usd')
+        publication = paper_results._money(dict(grade=dict(state='pending')),
+            stake=stake, expected_profit=F(profit) if profit is not None else stake * F(ticket['ev']),
+            return_=None, pnl=None)
+    return dict(publication, game_id=ticket['game_id'])
+
+
 def trades(db, identity, variant=None, mode=None, *, export=False, history=False):
     """Read selected trades and their published grades across current dated runs."""
     campaign = db.execute('''SELECT c.payload,r.cutoff_at,r.recorded_at retirement_recorded_at FROM public.paper_campaign c
@@ -1099,14 +1121,9 @@ def trades(db, identity, variant=None, mode=None, *, export=False, history=False
                     decisions.append(dict(context, **game['depth_comparison']))
                 candidates.extend(dict(candidate, **context) for candidate in (game.get('depth_candidates') or []))
         for ticket in day['frozen'] or ():
-            publication = graded.get(ticket['id'])
-            result_id = day['result_id'] if publication else None
-            if publication is None:
-                stake = F(ticket.get('cash_commitment_usd', ticket['stake_usd']))
-                profit = ticket.get('expected_profit_exact_usd')
-                publication = paper_results._money(dict(grade=dict(state='pending')),
-                    stake=stake, expected_profit=F(profit) if profit is not None else stake * F(ticket['ev']),
-                    return_=None, pnl=None)
+            grade = graded.get(ticket['id'])
+            result_id = day['result_id'] if grade else None
+            publication = _ledger_grade(ticket, grade)
             game = games.get(ticket['game_id'], {})
             entry = {key:ticket.get(key) for key in ('id', 'game_id', 'family', 'period', 'side', 'label', 'line',
                 'venue', 'posted_odds', 'ev', 'probability', 'screen_ev')}

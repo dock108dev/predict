@@ -1,7 +1,9 @@
 """Authored slate units and installed Dashboard HTTP boundary checks."""
 
-from datetime import datetime, timezone
+import asyncio
+from datetime import datetime, timedelta, timezone
 from fractions import Fraction
+from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import ANY, MagicMock, patch
 from urllib.parse import urlparse
@@ -175,3 +177,71 @@ class DashboardLoopback(IsolatedAsyncioTestCase):
         self.assertEqual(await response.json(), {"error": "Local data unavailable"})
         self.connect.assert_called_once_with()
         self.read.assert_called_once()
+
+
+class DashboardLandingSnapshot(IsolatedAsyncioTestCase):
+    async def test_landing_reads_prepared_frame_during_refresh_failure_and_restart(self):
+        from app.dashboard.prepared_views import PreparedViews
+        from app.dashboard.research_api import build_dashboard
+        from app.dashboard.workspace_app import create_app as create_workspace
+
+        path = '/api/research/dashboard?view=upcoming&limit=50&offset=0&live=1'
+        at = datetime.now(timezone.utc)
+        db = MagicMock()
+        db.execute.return_value.fetchone.side_effect = [{'at': at}, {'at': at + timedelta(seconds=1)}]
+        connection = MagicMock()
+        connection.__enter__.return_value = db
+        connect = self.enterContext(patch('app.dashboard.research_api.connect', return_value=connection))
+        self.enterContext(patch('app.storage.native_trading.dashboard_books', return_value={}))
+        read = self.enterContext(patch('app.storage.native_trading.dashboard', side_effect=[
+            dict(rows=[{'posted': '+125'}], total=1, offset=0, positive_offers=[]),
+            dict(rows=[{'posted': '+130'}], total=1, offset=0, positive_offers=[]),
+        ]))
+        directory = self.enterContext(TemporaryDirectory())
+        producer = PreparedViews(directory)
+        provider = InjectedTestProvider()
+        provider.database_mode = provider.remote_runtime = True
+
+        def app():
+            return create_workspace(provider, owner(), prepared=PreparedViews(directory))
+
+        async def get(client):
+            async with client.get(path) as response:
+                self.assertEqual(response.status, 200)
+                return await response.json()
+
+        async with TestClient(TestServer(app())) as client:
+            self.assertEqual((await get(client))['snapshot_state'], 'preparing')
+            connect.assert_not_called()
+            producer.publish('dashboard', build_dashboard(connect))
+            frames = await asyncio.gather(*(get(client) for _ in range(6)))
+            frame = frames[0]
+            self.assertTrue(all(copy['rows'] == [{'posted': '+125'}] for copy in frames))
+            self.assertEqual(len({copy['snapshot_version'] for copy in frames}), 1)
+            self.assertIsNone(frame.get('pre_read_ms'))
+            self.assertEqual(frame['read_at'], frame['snapshot_built_at'])
+            self.assertGreater(datetime.fromisoformat(frame['served_at']), at)
+            self.assertEqual((frame['provider_requests'], frame['scheduled_calculations']), (0, 0))
+            validator = {'If-None-Match': f'"{frame["snapshot_version"]}"'}
+            async with client.get(path, headers=validator) as response:
+                self.assertEqual(response.status, 304)
+                self.assertEqual(await response.read(), b'')
+            connect.assert_called_once_with()
+
+        producer.publish('dashboard', None, failed=True)
+        async with TestClient(TestServer(app())) as client:
+            async with client.get(path, headers=validator) as response:
+                self.assertEqual(response.status, 200)
+                delayed = await response.json()
+            self.assertEqual(delayed['snapshot_state'], 'delayed')
+            self.assertEqual(delayed['snapshot_version'], frame['snapshot_version'])
+            self.assertEqual(delayed['read_at'], frame['read_at'])
+            self.assertEqual(delayed['rows'], frame['rows'])
+            connect.assert_called_once_with()
+            producer.publish('dashboard', build_dashboard(connect))
+            refreshed = await get(client)
+            self.assertEqual(refreshed['snapshot_state'], 'ready')
+            self.assertEqual(refreshed['rows'], [{'posted': '+130'}])
+            self.assertNotEqual(refreshed['snapshot_version'], frame['snapshot_version'])
+            self.assertEqual(read.call_count, connect.call_count)
+            self.assertEqual(read.call_count, 2)
