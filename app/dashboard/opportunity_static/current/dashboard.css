@@ -176,6 +176,7 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
 .dashboard-inspector .amount-presets { display: flex; gap: .25rem; }
 
 .dashboard-layout { container: dashboard / inline-size; }
+html:has(#dashboard-main) { overflow-anchor: none; }
 .dashboard-board, .dashboard-offer-pane { min-width: 0; }
 .dashboard-board { container: dashboard-board / inline-size; }
 .dashboard-panes { max-width: 70rem; margin-inline: auto; }

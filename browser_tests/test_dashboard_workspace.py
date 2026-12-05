@@ -486,7 +486,7 @@ class DashboardFollowBooks(PregameFixture):
                     publish(None, 5, 12)
                     await expect(arrival).to_have_count(0)
                     await expect(follow).to_contain_text("No displayed size")
-                    await expect(row).to_contain_text("Last calculated EV")
+                    await expect(row).to_contain_text("EV unavailable")
                     focused_data = [await response.json() for response in fast_packets]
                     assert focused_data and all(
                         packet["provider_requests"] == 0 for packet in focused_data
@@ -1456,8 +1456,8 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
             route.fulfill(json=dict(
                 update_scope=scope,
                 read_at=clock(len(attempts) / 100),
-                tracked_offers=[quote("NBA", "a", "9") if scope["sport"] == "NBA" else nba,
-                                quote("NHL", "b", str(10 + hockey_updates))],
+                tracked_offers=[quote("NBA", "a", "9"), quote("NHL", "b", str(10 + hockey_updates))]
+                if scope["sport"] == "NBA" else [quote("NHL", "b", str(10 + hockey_updates))],
                 positive_offers=[],
             ))
         elif (asset := ASSETS / Path(url.path).name).is_file():
@@ -1487,13 +1487,13 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
             page.clock.run_for(100)
 
         notice("NBA", "NHL")
-        expect(status).to_have_text("Live updates delayed for NBA. Those quotes need a recheck.")
+        expect(status).to_have_text("Live updates delayed for NBA.")
         expect(page.locator("#dashboard-saved-as-of")).to_contain_text("Board snapshot")
-        expect(basketball.get_by_text("Live EV unavailable", exact=True)).to_be_visible()
-        expect(basketball.get_by_text("Size needs recheck", exact=True)).to_be_visible()
+        expect(basketball.get_by_text("+8.00%", exact=True)).to_be_visible()
+        expect(basketball.get_by_text("$125.00 supported", exact=True)).to_be_visible()
         expect(hockey.get_by_text("+11.00%", exact=True)).to_be_visible()
         expect(hockey.get_by_text("$125.00 supported", exact=True)).to_be_visible()
-        expect(ranked).to_have_text("1 ranked · 1 needs recheck")
+        expect(ranked).to_have_text("2 ranked")
 
         notice("NHL")
         expect(hockey.get_by_text("+12.00%", exact=True)).to_be_visible()
@@ -1504,9 +1504,9 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
                                   "update_family=spread" in response.url):
             page.clock.run_for(1_100)
         assert attempts[-3:] == [("NBA", None), ("NBA", "moneyline"), ("NBA", "spread")]
-        expect(basketball.get_by_text("Live EV unavailable", exact=True)).to_be_visible()
+        expect(basketball.get_by_text("+9.00%", exact=True)).to_be_visible()
         expect(hockey.get_by_text("+12.00%", exact=True)).to_be_visible()
-        expect(ranked).to_have_text("1 ranked · 1 needs recheck")
+        expect(ranked).to_have_text("2 ranked")
 
         phase = "recovered"
         page.clock.run_for(2_400)
@@ -2896,7 +2896,7 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
             fresh_row.locator('td[data-label="Book status"] [data-book-state="fresh"]')
         ).to_have_text("Current book")
         expect(
-            interrupted_row.get_by_text("Size needs recheck", exact=False)
+            interrupted_row.get_by_text("Size unavailable", exact=True)
         ).to_be_visible()
         expect(interrupted_row.get_by_text("supported", exact=False)).to_have_count(0)
         expect(unobserved_row.locator('td[data-label="Book status"]')).to_have_text(
@@ -3165,9 +3165,9 @@ def test_open_dashboard_amount_retains_through_cache_window_then_rechecks_same_s
         expect(latest).to_contain_text("Last evaluation · $500.00")
         expect(latest).to_contain_text("3:00:21 PM ET")
         expect(latest).to_contain_text(
-            "Feed continuity was interrupted. Size needs recheck."
+            "Current size unavailable during a venue feed interruption."
         )
-        expect(status).to_have_text("Size needs recheck after a feed interruption.")
+        expect(status).to_have_text("Current size unavailable during a venue feed interruption.")
         output.get_by_text("Earlier size estimate", exact=True).click()
         expect(output.get_by_text("Modeled cash", exact=True)).to_be_visible()
         amount.get_by_role("button", name="$100", exact=True).click()
@@ -3380,8 +3380,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
             expect(page.locator("#dashboard-status")).to_contain_text(
                 "Showing the last successful read."
             )
-            expect(table.get_by_text("Saved quote", exact=True)).to_be_visible()
-            expect(table.get_by_text("Live EV unavailable", exact=True)).to_be_visible()
+            expect(table.get_by_text("+0.28%", exact=True)).to_be_visible()
             expect(table).to_contain_text("$99.63 supported")
             page.clock.run_for(19_000)
             state.update(failed=False, delay=True)
@@ -3429,12 +3428,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         expect(table).to_contain_text("Last seen")
         expect(table).to_contain_text(last_status)
         expect(table).to_contain_text(posted)
-        previous = table.locator(".dashboard-last-calculated")
-        expect(previous).to_contain_text("+0.28%")
-        expect(previous).to_contain_text("Last calculated EV")
-        expect(previous.get_by_role("link")).to_have_attribute(
-            "href", re.compile("revision=original-revision")
-        )
+        expect(table).to_contain_text("EV unavailable")
         expect(
             table.locator('.dashboard-quoted-ev[data-sign="positive"]')
         ).to_have_count(0)
@@ -3487,7 +3481,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         ).to_have_attribute("data-age-at", now.isoformat())
         state.update(rows=[], read_at=cutoff)
         page.clock.run_for(1_000)
-        expect(table).to_contain_text("EV unavailable")
+        expect(table).to_have_count(0)
         page.locator(".dashboard-more-filters > summary").click()
         page.get_by_label("Rows per page").select_option("25")
         expect(live).to_have_count(0)
@@ -3524,14 +3518,18 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
             ],
         )
         reconnect()
-        expect(previous).to_contain_text("-0.18%")
-        expect(previous).to_contain_text("at +108")
         expect(table.locator('[data-label="Posted odds"]')).to_contain_text("+300")
-        expect(previous.get_by_role("link")).to_have_attribute(
-            "href", re.compile("revision=original-revision")
-        )
         expect(live).to_have_attribute(
             "data-exact-quote", re.compile("unranked-revision")
+        )
+        live.click()
+        dialog.locator(INSPECTOR_DETAILS).click()
+        dialog.get_by_text("Price and evidence", exact=True).click()
+        previous = dialog.locator(".dashboard-last-calculated")
+        expect(previous).to_contain_text("-0.18%")
+        expect(previous).to_contain_text("at +108")
+        expect(previous.get_by_role("link")).to_have_attribute(
+            "href", re.compile("revision=original-revision")
         )
 
 
@@ -4203,6 +4201,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
     exact_reads = []
     row = dict(
         offer(),
+        id="a" * 64,
         market_id="fixture-market",
         pull_id="fixture-pull",
         revision="fixture-revision",
@@ -4225,6 +4224,14 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
         calculation=dict(status="positive", net_ev_percent="7.5"),
         execution_valid_until=(refreshed_at + timedelta(seconds=1)).isoformat(),
     )
+    continuing = [dict(
+        row, id=f"{index:064x}", bet_id=f"continuing-{index}", selection_label=f"Continuing offer {index}",
+        display=dict(posted_odds="+125", fair_odds="+110", net_ev="+8.00%"),
+        posted=dict(value="125", units="american_odds"),
+        calculation=dict(status="positive", net_ev_percent="8"),
+    ) for index in range(1, 21)]
+    expired = dict(refreshed, book_status="unobserved", eligibility_reason="native_book_confirmation_expired",
+                   calculation=dict(status="unavailable"), display=dict(posted_odds=None, net_ev=None, fair_odds=None))
 
     def serve(route):
         url = urlparse(route.request.url)
@@ -4245,9 +4252,9 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
                 frame_at = refreshed_at if latest else built
                 route.fulfill(
                     json=dict(
-                        rows=[refreshed if latest else row],
-                        total=1,
-                        live_total=1,
+                        rows=[refreshed if latest else row, *continuing],
+                        total=21,
+                        live_total=21,
                         valuation_coverage=dict(priced=11, execution_recheck=8),
                         offset=0,
                         focused_updates=True,
@@ -4267,8 +4274,8 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
             exact_reads.append(parse_qs(url.query))
             route.fulfill(
                 json=dict(
-                    read_at=refreshed_at.isoformat(),
-                    tracked_offers=[refreshed],
+                    read_at=(refreshed_at + timedelta(seconds=1)).isoformat(),
+                    tracked_offers=[expired, *continuing],
                     positive_offers=[],
                 )
             )
@@ -4306,7 +4313,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
 
         page.clock.run_for(15_000)
         expect(loading).to_be_hidden()
-        expect(snapshot_clock).to_contain_text("Last saved board" if legacy_frame else "Board snapshot")
+        expect(snapshot_clock).to_contain_text("Last published board" if legacy_frame else "Board snapshot")
         expect(snapshot_clock.locator("time")).to_have_attribute(
             "datetime", built.isoformat()
         )
@@ -4314,52 +4321,45 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
         expect(board_coverage).to_be_hidden()
         page.locator("#dashboard-support > summary").click()
         expect(board_coverage).to_be_visible()
-        expect(board_coverage).to_have_text("At board check · 11 priced offers reviewed · 8 need a venue recheck")
+        expect(board_coverage).to_have_text("At board check · 11 priced offers reviewed · 8 without current venue confirmation")
         positive = table.locator('.dashboard-quoted-ev[data-sign="positive"]')
-        expect(positive).to_have_count(0 if legacy_frame else 1)
+        expect(positive).to_have_count(0 if legacy_frame else 21)
         if legacy_frame:
-            expect(table.get_by_text("Size needs recheck", exact=True)).to_be_visible()
+            expect(table.get_by_text("Size unavailable", exact=True)).to_have_count(21)
             expect(page.locator("#dashboard-ranked-count")).to_be_hidden()
             expect(reference_estimate).to_be_hidden()
         else:
-            expect(table.get_by_text("$125.00 supported", exact=True)).to_be_visible()
-            expect(page.locator("#dashboard-ranked-count")).to_have_text("1 ranked")
+            expect(table.get_by_text("$125.00 supported", exact=True)).to_have_count(21)
+            expect(page.locator("#dashboard-ranked-count")).to_have_text("21 ranked")
             expect(reference_estimate).to_be_visible()
 
+        page.evaluate("document.activeElement.blur(); window.scrollTo(0, 420)")
         with page.expect_request("**/api/research/dashboard?*"):
             page.clock.run_for(30_000)
-        expect(snapshot_clock).to_contain_text("Last saved board")
+        expect(snapshot_clock).to_contain_text("Last published board")
         expect(status).to_have_text(
-            "Odds refresh is delayed. Showing the last saved board."
+            "Board refresh delayed. Showing last published offers."
         )
         expect(table.get_by_text("+120", exact=True)).to_be_visible()
-        expect(table.get_by_text("Size needs recheck", exact=True)).to_be_visible()
-        expect(
-            table.locator('.dashboard-quoted-ev[data-sign="positive"]')
-        ).to_have_count(0)
-        expect(table.get_by_text("Last calculated EV", exact=True)).to_be_visible()
-        calculated = table.locator(".dashboard-calculation-time time")
-        expect(calculated).to_have_attribute("datetime", built.isoformat())
-        if width == 1113:
-            assert calculated.evaluate("time => time.getClientRects().length") == 1
-        expect(page.locator("#dashboard-ranked-count")).to_be_hidden()
-        expect(reference_estimate).to_be_hidden()
+        expect(positive).to_have_count(0 if legacy_frame else 21)
+        assert page.evaluate("window.scrollY") == 420
         page.clock.run_for(30_000)
         expect(table.get_by_text("+115", exact=True)).to_be_visible()
         expect(table.get_by_text("+7.50%", exact=True)).to_be_visible()
+        expect(positive.first).to_have_text("+8.00%")
         expect(snapshot_clock).to_contain_text("Board snapshot")
+        assert page.evaluate("window.scrollY") == 420
         assert all(
             "pins" not in parse_qs(urlparse(route.request.url).query) for route in reads
         )
         assert exact_reads == []
         page.clock.run_for(1_000)
-        expect(table.get_by_text("+7.50%", exact=True)).to_be_visible()
-        expect(table.get_by_text("Estimate", exact=True)).to_be_visible()
-        expect(table.get_by_text("Recheck size", exact=True)).to_be_visible()
-        expect(page.locator("#dashboard-ranked-count")).to_have_text(
-            "0 ranked · 1 needs recheck"
-        )
-        expect(reference_estimate).to_be_hidden()
+        expect(positive).to_have_count(20)
+        expect(table.get_by_text("Venue confirmation expired", exact=True)).to_be_visible()
+        expect(table.get_by_text("+7.50%", exact=True)).to_have_count(0)
+        expect(page.locator("#dashboard-ranked-count")).to_have_text("20 ranked")
+        assert len(exact_reads) == 1
+        assert page.evaluate("window.scrollY") == 420
         assert len(reads) == 4
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         browser.close()
@@ -4517,7 +4517,7 @@ def test_exact_native_amount_check_reopens_without_reviving_interrupted_depth():
         dialog.get_by_role("button", name="$100", exact=True).click()
         expect(latest).to_contain_text("$100.00 · Nov 29, 2026, 12:14:44 AM ET")
         expect(latest).to_contain_text(
-            "Feed continuity was interrupted. Size needs recheck."
+            "Current size unavailable during a venue feed interruption."
         )
         expect(details).not_to_contain_text("$86.50")
         earlier = dialog.locator(".amount-saved-calculation")

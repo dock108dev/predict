@@ -11,7 +11,7 @@ const reasons = {
   depth_settlement_unverified: 'Venue settlement terms could not be verified',
   fee_rounding_ambiguous: 'Venue fee rounding is ambiguous',
   fee_schedule_unverified: 'Venue fee schedule could not be verified',
-  native_book_confirmation_expired: 'Venue quote needs recheck',
+  native_book_confirmation_expired: 'Venue confirmation expired',
   native_book_gap: 'Venue feed interrupted',
   native_reference_publication_busy: 'Sportsbook odds saved. EV update delayed by storage contention',
   native_snapshot_capacity: 'EV update needs snapshot space',

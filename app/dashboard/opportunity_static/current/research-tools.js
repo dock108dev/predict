@@ -92,8 +92,8 @@ function dashboardResult(result, now) {
 
 function dashboardFeedback(depth, requestedAmount) {
   const reason = depth?.reason;
-  if (reason === 'native_book_gap') return 'Size needs recheck after a feed interruption.';
-  if (reason === 'native_book_confirmation_expired') return 'The book confirmation expired. Recheck the venue price and size.';
+  if (reason === 'native_book_gap') return 'Current size unavailable during a venue feed interruption.';
+  if (reason === 'native_book_confirmation_expired') return 'Current size unavailable. The venue confirmation expired.';
   if (reason === 'native_observation_superseded') {
     return 'The saved book changed. Current liquidity is unknown.';
   }
@@ -124,7 +124,7 @@ function dashboardFeedback(depth, requestedAmount) {
 function evaluationDisposition(depth) {
   const state = depth?.size_status || depth?.status;
   switch (depth?.reason) {
-    case 'native_book_gap': return 'Feed continuity was interrupted. Size needs recheck.';
+    case 'native_book_gap': return 'Current size unavailable during a venue feed interruption.';
     case 'native_observation_superseded': return 'The saved book was replaced. This check did not obtain a current book.';
     case 'identity_revision_changed':
     case 'native_identity_changed':

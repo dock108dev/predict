@@ -23,7 +23,7 @@ const reasons = {
   exceptional_settlement_conflict: 'The saved venue rules give different treatment for a cancellation or exceptional settlement.',
   books_do_not_overlap_at_read: 'The saved books were not usable together at the time of this check.',
   book_validity_clock_unverified: 'One or both saved books have no verified validity window.',
-  native_book_gap: 'Size needs recheck.',
+  native_book_gap: 'Current size unavailable during a venue feed interruption.',
   book_not_yet_published: 'The saved book was published after this check.',
   native_observation_superseded: 'A different book replaced this exact saved quote.',
   native_offer_withdrawn: 'The venue quote was withdrawn.',

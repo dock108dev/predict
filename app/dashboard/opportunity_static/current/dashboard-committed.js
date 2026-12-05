@@ -3,6 +3,12 @@
 export const betKey = row => row.ranked_bet_id || row.bet_id || row.id;
 export const venueOfferKey = row => JSON.stringify([betKey(row), row.venue, row.id]);
 
+export function withPreparedCompatibility(packet) {
+  if (!packet.snapshot_built_at || packet.schema !== 'predict-dashboard-1') return packet;
+  const mark = row => ({...row, legacy_execution: true});
+  return {...packet, rows: packet.rows.map(row => ({...mark(row), other_quotes: (row.other_quotes || []).map(mark)}))};
+}
+
 export function compareReadTimes(left, right) {
   if (!right) return 1;
   // Date.parse discards the last three digits of PostgreSQL's microseconds.
@@ -21,7 +27,11 @@ export function mergeCommittedOffers(snapshot, packet, {pins, snapshotPins, reco
     if (!pins.has(row.id) && !reconciliation && !venueEmpty) return row;
     const key = venueOfferKey(row);
     const candidate = matching.get(key);
-    const refreshed = resolvePinned(prior.get(key) || row,
+    const previous = prior.get(key) || row;
+    // A partial read can omit the exact offer. Keep its published result
+    // until the source supplies a replacement or confirms the venue is empty.
+    if (!candidate && !venueEmpty) return previous;
+    const refreshed = resolvePinned(previous,
       venueEmpty && !candidate?.eligibility_reason ? undefined : candidate, now, true);
     return refreshed && {...refreshed, upcoming: row.upcoming};
   };

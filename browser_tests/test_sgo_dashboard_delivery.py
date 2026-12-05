@@ -294,7 +294,7 @@ class SGODashboardDelivery(PregameFixture):
             fair = row.locator('td[data-label="Fair odds"]')
             ev = row.locator('td[data-label="EV"]')
             await expect(evidence).to_have_attribute("data-exact-quote", exact(initial))
-            await expect(fair).to_contain_text("Sportsbook price")
+            await expect(fair).to_have_text(initial["display"]["fair_odds"])
             first_page, second_page = [
                 await (
                     await tab.request.get(
@@ -368,11 +368,11 @@ class SGODashboardDelivery(PregameFixture):
             await expect(follow).to_have_attribute(
                 "data-current-exact", exact(unchanged)
             )
-            await expect(fair.locator("small").filter(has_text="Last checked")).to_have_attribute(
-                "data-as-of", reconfirmed["checked_at"]
-            )
-            await expect(fair.locator("small").filter(has_text="Sportsbook price")).to_have_attribute(
-                "data-as-of", initial["reference_as_of"]
+            await expect(follow).to_contain_text("Sportsbook checked")
+            await expect(follow).to_contain_text("Sportsbook price")
+            await tab.wait_for_function(
+                "at => window.sgoFollowResult?.preview_offer?.reference_as_of === at",
+                arg=initial["reference_as_of"],
             )
             self.assertEqual(unchanged["revision"], initial["revision"])
             self.assertEqual(unchanged["display"], initial["display"])
@@ -421,9 +421,8 @@ class SGODashboardDelivery(PregameFixture):
             await expect(evidence).to_have_attribute(
                 "data-exact-quote", exact(withdrawn)
             )
-            await expect(ev).to_contain_text("Last calculated EV")
-            await expect(ev).to_contain_text("Live EV unavailable")
-            await expect(ev).to_contain_text(re.compile(r"sportsbook reference", re.I))
+            await expect(ev).to_have_text("EV unavailable")
+            await expect(ev.locator('[title]')).to_have_attribute("title", re.compile(r"sportsbook reference", re.I))
             await expect(ev).not_to_contain_text(last_known)
             await expect(fair).to_contain_text("Saved fair odds")
             await expect(follow).not_to_have_attribute(
@@ -567,25 +566,24 @@ class SGODashboardDelivery(PregameFixture):
                 commit_to_frame_ms={surface: round(frame - native_committed.timestamp() * 1000, 1)
                                     for surface, frame in first_native_frames.items()},
             )
-            await expect(follow).to_contain_text("Quote needs recheck")
+            await expect(follow).to_contain_text("Venue confirmation expired")
             await expect(follow).to_contain_text("Last observed")
             await expect(follow).not_to_have_attribute("data-current-exact", exact(short))
-            await expect(ev).to_contain_text("Live EV unavailable")
+            await expect(ev).to_contain_text("EV unavailable")
             await expect(posted).to_contain_text("31%")
             history = await browser.new_page(viewport={"width": 1113, "height": 844})
             await history.goto(origin + history_url(short))
             await expect(history.get_by_text("Published Dashboard EV", exact=True)).to_be_visible()
             await expect(history.get_by_text(published_ev, exact=True)).to_be_visible()
             await history.close()
-            await tab.get_by_role("searchbox", name="Game", exact=True).fill("Orlando Magic")
             async with tab.expect_response(
                 lambda response: response.ok and urlparse(response.url).path == "/api/research/dashboard"
-                and parse_qs(urlparse(response.url).query).get("search") == ["Orlando Magic"]
+                and parse_qs(urlparse(response.url).query).get("sport") == ["NBA"]
             ) as filter_read:
-                await tab.get_by_role("button", name="Search games").click()
+                await tab.get_by_role("combobox", name="Sport", exact=True).select_option("NBA")
             filtered = await (await filter_read.value).json()
-            await expect(tab.locator("#dashboard-applied")).to_contain_text("Orlando Magic")
-            await expect(row).to_contain_text("Orlando Magic")
+            await expect(tab.locator("#dashboard-applied")).to_contain_text("NBA")
+            self.assertTrue(all(item["league"] == "NBA" for item in filtered["rows"]))
             self.assertEqual(filtered["provider_requests"], 0)
             self.assertEqual(filtered["scheduled_calculations"], 0)
             provider_http.assert_not_awaited()
