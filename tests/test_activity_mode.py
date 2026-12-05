@@ -589,7 +589,7 @@ def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_che
             if "eventIDs" not in params:
                 return await original_fetch(params)
             requests.append(params)
-            return SimpleNamespace(received_at=worker.at.isoformat(), events=(), quotes=())
+            return Page((), (), None, received_at=worker.at.isoformat())
 
         worker._fetch = fetch
         owner = ActivityCollector(worker, store=store, refresh_references=refresh.NativeReferenceRefresh(worker))
@@ -654,7 +654,8 @@ def test_reference_refresh_batches_consecutive_due_events_and_yields_to_monitor(
                 return Page((), (), None)
             exact.append(params)
             worker.at += timedelta(seconds=18)
-            return SimpleNamespace(received_at=worker.at.isoformat(), events=(), quotes=())
+            events = dict(event_id='no_price'), dict(event_id='first-renamed', aliases=['first'])
+            return Page(events if len(exact) == 1 else (), (), 'provider-cursor', received_at=worker.at.isoformat())
 
         worker._fetch = fetch
         refresh_lane = refresh.NativeReferenceRefresh(worker)
@@ -664,6 +665,8 @@ def test_reference_refresh_batches_consecutive_due_events_and_yields_to_monitor(
         assert [(params["eventIDs"], params["limit"]) for params in exact] == [("no_price,first", 2)]
         assert "includeAltLines" not in exact[0]
         assert admissions == [2] and not worker.calls
+        assert worker.metrics['dashboard_reference_refresh']['state'] == 'ready'
+        assert worker.metrics['dashboard_reference_refresh']['next_cursor_present'] is True
 
         await owner.tick()
         assert len(worker.calls) == 1 and "leagueID" in worker.calls[0][1]
@@ -672,6 +675,7 @@ def test_reference_refresh_batches_consecutive_due_events_and_yields_to_monitor(
         worker.at += refresh.REQUEST_SPACING
         await owner.tick()
         assert exact[1]["includeAltLines"] is True
+        assert worker.metrics['dashboard_reference_refresh']['state'] == 'partial'
         worker.at += refresh.REQUEST_SPACING
         await owner.tick()
         assert [(params["eventIDs"], params["limit"]) for params in exact] == [

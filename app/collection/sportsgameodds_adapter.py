@@ -141,6 +141,24 @@ class Page:
     receipt_timings: dict[str, float] | None = None
 
 
+def exact_event_retrieval(requested, events, next_cursor):
+    """Describe explicit event membership independently of odds and pagination."""
+    returned = {event['event_id'] for event in events}
+    aliases = {}
+    for event in events:
+        for alias in event.get('aliases', ()):
+            if alias in requested and alias not in returned:
+                aliases.setdefault(alias, set()).add(event['event_id'])
+    resolved_aliases = {alias: next(iter(replacements)) for alias, replacements in aliases.items()
+                        if len(replacements) == 1}
+    omitted = requested.difference(returned, resolved_aliases)
+    unexpected = returned.difference(requested, resolved_aliases.values()) if requested else set()
+    return dict(requested_event_ids=sorted(requested), returned_event_ids=sorted(returned),
+                resolved_aliases=resolved_aliases, omitted_requested_event_ids=sorted(omitted),
+                unexpected_event_ids=sorted(unexpected), next_cursor_present=bool(next_cursor),
+                state='unresolved_requested_members' if omitted or unexpected else 'all_requested_members_returned')
+
+
 def clock_sample(page, *, admitted_at=None):
     """Count receipt and admission clock stages for source-local observations."""
     from app.comparison.game_phase import LIVE_SECONDS, sgo_event_status, sporting_phase

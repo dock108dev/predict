@@ -16,7 +16,7 @@ from time import monotonic
 
 from .current_ingress import call, operation
 from .current_policy import ROOT, PregameWindowClosed, aggregate_scope, live_enabled
-from .sportsgameodds_adapter import PROPHETX_BOOKMAKER_ID, Traversal, clock_sample
+from .sportsgameodds_adapter import PROPHETX_BOOKMAKER_ID, Traversal, clock_sample, exact_event_retrieval
 from .sportsgameodds_collector import (
     AccountAdmissionDelayed, DailyObjectPacing, DiscoveryScopeMismatch, GuardedPageCollector,
     InvalidProviderPage, RejectedCursor,
@@ -576,21 +576,11 @@ class SportsGameOddsWorker:
                     alternate[target] += getattr(page, field)
                 alternate['largest_page_bytes'] = max(alternate['largest_page_bytes'], page.payload_bytes)
             requested = set(params.get('eventIDs', '').split(',')) - {''}
-            returned = {event['event_id'] for event in page.events}
-            aliases = {}
-            for event in page.events:
-                for alias in event.get('aliases', ()):
-                    if alias in requested and alias not in returned:
-                        aliases.setdefault(alias, set()).add(event['event_id'])
-            resolved_aliases = {alias: next(iter(replacements)) for alias, replacements in aliases.items()
-                                if len(replacements) == 1}
-            omitted = requested.difference(returned, resolved_aliases)
-            unexpected = returned.difference(requested, resolved_aliases.values()) if requested else set()
-            retrieval = dict(requested_event_ids=sorted(requested), returned_event_ids=sorted(returned),
-                             resolved_aliases=resolved_aliases, omitted_requested_event_ids=sorted(omitted),
-                             unexpected_event_ids=sorted(unexpected), next_cursor_present=bool(page.next_cursor),
-                             state='unresolved_requested_members' if omitted or unexpected else 'all_requested_members_returned'
-                             ) if requested else None
+            retrieval = exact_event_retrieval(requested, page.events, page.next_cursor) if requested else None
+            event_membership = retrieval or {}
+            resolved_aliases = event_membership.get('resolved_aliases', {})
+            omitted = event_membership.get('omitted_requested_event_ids', ())
+            unexpected = set(event_membership.get('unexpected_event_ids', ()))
             events = tuple(event for event in page.events if event['event_id'] not in unexpected)
             # A paid response is not a successfully admitted observation until
             # the source-revocable ingress transaction succeeds. Stage schedule

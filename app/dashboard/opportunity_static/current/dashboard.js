@@ -51,6 +51,7 @@ const recentList = byId('dashboard-recent-quotes');
 const coverage = byId('dashboard-liquidity-coverage');
 const support = byId('dashboard-support');
 const boardCoverage = byId('dashboard-board-coverage');
+const referenceEstimate = byId('dashboard-reference-estimate');
 const coverageStatus = byId('dashboard-liquidity-status');
 const coverageContent = byId('dashboard-liquidity-content');
 const coverageRefresh = byId('dashboard-liquidity-refresh');
@@ -1771,23 +1772,18 @@ function renderVenueBooks(venues = []) {
   const names = [...new Set([...details.keys(), ...confirmed.keys()])];
   venueBooks.hidden = names.length === 0;
   const followProof = followAgainstVenueZero();
-  const saved = savedBoard() || failedSports.has(field('sport').value);
   const summary = names.map(venue => {
-    const {expiries = [], access = {}, known_markets: known} = details.get(venue) || {};
+    const {expiries = [], access = {}, known_markets: known,
+      last_priced_book_received_at: depthReceived} = details.get(venue) || {};
     const current = confirmed.get(venue);
-    let count, text, lastVerified;
+    let count, previousCount;
     if (current) {
       const newerExactProof = followProof?.venue === venue && followProof.order > 0;
-      if (!newerExactProof) {
-        count = current.confirmed_priced_markets;
-        text = saved ? `${count} priced at last check` : `${count} confirmed priced ${count === 1 ? 'market' : 'markets'}`;
-      } else {
-        lastVerified = `Last verified ${current.confirmed_priced_markets} at ${evidenceClock(evidence.read_at)}`;
-      }
+      if (!newerExactProof) count = current.confirmed_priced_markets;
+      else previousCount = `Stored price count was ${current.confirmed_priced_markets} at ${evidenceClock(evidence.read_at)}`;
     } else if (!evidence) {
       // Only a committed scoped count can assert a checked zero.
-      count = expiries.reduce((total, bucket) => total + bucket.count, 0);
-      if (count > 0) text = saved ? `${count} priced at last check` : `${count} priced`;
+      count = expiries.reduce((total, bucket) => total + bucket.count, 0) || undefined;
     }
     const feed = access.activity;
     const streamGap = feed?.last_stream_gap_at && (!feed.last_stream_response_at ||
@@ -1797,20 +1793,21 @@ function renderVenueBooks(venues = []) {
       : access.reason === 'prophetx_production_affiliate_key_and_tournament_ids_required' ||
         access.reason === 'prophetx_market_data_entitlement_denied' ? 'Access needed'
         : access.reason ? readable(access.reason) : streamGap ? 'Stream interrupted'
-          : feed?.last_response_at ? `Response ${dateTime(feed.last_response_at)}` : 'Collection status unreported';
-    return {venue, count, authoritative: Boolean(current), text: text || 'Checking prices', lastVerified, known, health};
+          : feed?.last_response_at ? null : 'Collection status unreported';
+    return {venue, count, authoritative: Boolean(current), previousCount, known, health,
+      feedResponse: feed?.last_response_at, depthReceived};
   });
   const presentation = JSON.stringify(summary);
   if (presentation !== venuePresentation) {
     venuePresentation = presentation;
     const focused = venueList.contains(document.activeElement) ? document.activeElement.closest('li')?.dataset.venue : null;
-    venueList.replaceChildren(...summary.map(({venue, count, authoritative, text, lastVerified, known, health}) => {
+    venueList.replaceChildren(...summary.map(({venue, count, authoritative, previousCount, known, health, feedResponse, depthReceived}) => {
       const item = node('li');
       item.dataset.venue = venue;
-      const state = node('span', text);
-      state.dataset.fresh = !saved && count > 0;
+      const state = node('span', count === undefined ? 'Checking stored price count'
+        : `${count.toLocaleString()} ${count === 1 ? 'market' : 'markets'} with a stored price`, 'dashboard-venue-price-count');
       if (authoritative && count !== undefined) state.dataset.confirmedCount = count;
-      if (lastVerified) state.title = lastVerified;
+      if (previousCount) state.title = previousCount;
       const open = node('button', bookName(venue));
       open.type = 'button';
       open.setAttribute('aria-label', `Show fresh ${bookName(venue)} prices`);
@@ -1822,8 +1819,10 @@ function renderVenueBooks(venues = []) {
         field('venue').focus({preventScroll: true});
       };
       item.append(open, state);
-      if (known !== undefined) item.append(node('span', `${known} known`));
-      item.append(node('span', health));
+      if (known !== undefined) item.append(node('span', `${known.toLocaleString()} ${known === 1 ? 'market' : 'markets'} tracked`));
+      if (health) item.append(node('span', health));
+      if (feedResponse) item.append(historicalClock('Last feed response', feedResponse));
+      if (depthReceived) item.append(historicalClock('Last saved priced book received', depthReceived));
       return item;
     }));
     if (focused) [...venueList.children].find(item => item.dataset.venue === focused)?.querySelector('button')?.focus({preventScroll: true});
@@ -1843,11 +1842,11 @@ function renderSnapshotClock(packet) {
 
 function renderBoardCoverage(packet) {
   const priced = packet?.valuation_coverage?.priced;
-  const ranked = packet?.live_total;
-  boardCoverage.hidden = !Number.isInteger(priced) || !Number.isInteger(ranked);
+  const recheck = packet?.valuation_coverage?.execution_recheck || 0;
+  boardCoverage.hidden = !priced;
   if (boardCoverage.hidden) return;
-  const population = packet.landing_sampled ? 'priced offers reviewed' : 'priced offers';
-  boardCoverage.textContent = `Last board check · ${priced.toLocaleString()} ${population} · ${ranked.toLocaleString()} ranked bets`;
+  const review = recheck ? ` · ${recheck.toLocaleString()} ${recheck === 1 ? 'needs' : 'need'} a venue recheck` : '';
+  boardCoverage.textContent = `At board check · ${priced.toLocaleString()} priced offers reviewed${review}`;
 }
 
 function showBoardStatus(message, state = 'checked') {
@@ -1883,6 +1882,7 @@ function render(packet) {
     ['positive', 'negative', 'zero'].includes(row.calculation.status));
   const rechecks = rankedHere.filter(row => needsRecheck(row, now)).length;
   rankedCount.hidden = !ranked || savedBoard() || !rankedHere.length;
+  referenceEstimate.hidden = rankedCount.hidden || rankedHere.length === rechecks;
   if (!rankedCount.hidden) {
     const count = `${rankedHere.length - rechecks} ranked`;
     const recheck = rechecks ? ` · ${rechecks} ${rechecks === 1 ? 'needs' : 'need'} recheck` : '';
@@ -2408,7 +2408,7 @@ async function refresh(resetOrder = false, manual = false) {
       rememberRemoved([]);
       rows.replaceChildren();
       renderVenueBooks();
-      feeNote.hidden = savedAsOf.hidden = rankedCount.hidden = boardCoverage.hidden = true;
+      feeNote.hidden = savedAsOf.hidden = rankedCount.hidden = boardCoverage.hidden = referenceEstimate.hidden = true;
       table.hidden = true;
       pages.hidden = true;
     }
@@ -2471,7 +2471,7 @@ function refreshSelection(resubscribe = true) {
   rows.replaceChildren();
   if (resubscribe) renderSchedule();
   if (resubscribe && !matchesVenueBookScope(confirmedVenueBooks)) renderVenueBooks();
-  feeNote.hidden = savedAsOf.hidden = rankedCount.hidden = boardCoverage.hidden = true;
+  feeNote.hidden = savedAsOf.hidden = rankedCount.hidden = boardCoverage.hidden = referenceEstimate.hidden = true;
   openSnapshot.hidden = true;
   table.hidden = true;
   pages.hidden = true;

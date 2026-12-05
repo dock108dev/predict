@@ -23,8 +23,9 @@ EVALUATION_RECORD_BYTE_CAP = 4 * 1024 * 1024
 # Keep the retired cohort's observation sublimit. Current checkpoint and market
 # witnesses share the wider allocation under the existing SQL and disk guards.
 OBSERVATION_BYTE_CAP = 96 * 1024 * 1024
-# Restore 256 MiB of research runway without raising the database or disk limits.
-TOTAL_BYTE_CAP = 2304 * 1024 * 1024
+# Leave headroom for same-window protected reservation top-ups. The physical
+# database and filesystem admission checks still govern every write.
+TOTAL_BYTE_CAP = 2336 * 1024 * 1024
 # Keep the original single-response memory ceiling independent of disk retention.
 COHORT_EXPORT_PAYLOAD_BYTE_CAP = 128 * 1024 * 1024
 EVIDENCE_RESPONSE_BYTE_CAP = 257 * 1024 * 1024

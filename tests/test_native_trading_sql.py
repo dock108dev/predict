@@ -134,6 +134,29 @@ class NativeTradingSQL(PregameFixture):
                 self.assertEqual(detail['preview_offer']['display']['posted_odds'], '+108')
                 self.assertEqual(detail['liquidity']['reason'], 'native_book_confirmation_expired')
 
+            gap_at = checked + timedelta(seconds=1)
+            depth = dict(feed_activity={'polymarket_us': {'last_stream_gap_at': gap_at.isoformat(),
+                'last_stream_response_at': (gap_at + timedelta(seconds=1)).isoformat()}})
+            status = dict(background_work=dict(progress=dict(dashboard_depth=depth)))
+            db.execute("""INSERT INTO data_runtime
+                (runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,dispatch,
+                 status,fingerprint,paused_sources,global_stopped)
+                VALUES ('depth-gap',1,%s,%s,'running','{}','{}',true,%s,'fixture','[]',false)""",
+                (at, gap_at, Jsonb(status)))
+            after_gap = gap_at + timedelta(seconds=2)
+            packet = native_trading.dashboard(db, at=after_gap, until=after_gap + native_trading.HORIZON,
+                                              view='upcoming', live_projection=True, landing=True)
+            self.assertEqual(packet['positive_offers'], [])
+            stream_before = quotes['polymarket_us-stream']
+            current_quotes = {q['native_source']['native_market_id']: q
+                              for row in packet['rows'] for q in (row, *row['other_quotes'])}
+            stream_after = current_quotes['polymarket_us-stream']
+            self.assertEqual(stream_after['display']['posted_odds'], stream_before['display']['posted_odds'])
+            self.assertEqual(stream_after['eligibility_reason'], 'native_book_gap')
+            query = {key: stream_after[key] for key in ('market_id', 'pull_id', 'revision')}
+            detail = native_trading.detail(db, dict(query, offer_id=stream_after['id']), at=after_gap, stake='25')
+            self.assertEqual(detail['liquidity']['reason'], 'native_book_gap')
+
     async def test_newer_novig_catalog_ask_displaces_expired_conflicting_exact_book(self):
         from email.utils import format_datetime
 
@@ -307,6 +330,7 @@ class NativeTradingSQL(PregameFixture):
             ) if venue["venue"] == "novig"]
             (bucket,) = novig["expiries"]
             self.assertEqual((stamp(bucket["at"]), bucket["count"]), (kickoff, 1))
+            self.assertEqual(stamp(novig["last_priced_book_received_at"]), later)
             expired = kickoff
             self.assertFalse(any(venue["expiries"] for venue in native_trading.fresh_books(
                 db, at=expired, until=expired + native_trading.HORIZON,
@@ -336,6 +360,8 @@ class NativeTradingSQL(PregameFixture):
                 (compact,) = [row for row in packet["confirmed_venue_books"]["venues"] if row["venue"] == "novig"]
                 (full,) = [row for row in packet["venue_books"] if row["venue"] == "novig"]
                 self.assertEqual(compact["confirmed_priced_markets"], sum(bucket["count"] for bucket in full["expiries"]))
+                latest = full["last_priced_book_received_at"]
+                self.assertEqual(stamp(latest) if latest else None, renewed_at if compact["confirmed_priced_markets"] else None)
                 return compact, full["known_markets"]
 
             sql_deadline = db.execute("SELECT %s::timestamptz deadline", (source["scheduled_start"],)).fetchone()["deadline"]

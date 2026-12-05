@@ -30,6 +30,77 @@ qualified. Keep request, receipt, commit, and visible update intervals separate
 from provider source clocks. The [source and storage contract](../../native-trading.md#source-authority-and-capture-policy)
 lists the documented limits and current credential dependencies.
 
+### December 4 hosted rollout and one-hour audit
+
+Web, collector and archive ran `14ad64313c6556f32f306c971faf38a41bb7f6d2`
+with migration 136 throughout the 10:39:24–11:39:24 PM Eastern audit. All
+roles were healthy at close. The guarded release passed 507 portable tests,
+141 PostgreSQL tests, 56 Chromium tests and the private proxy checks. The
+initial Last seen query exceeded its 125 ms deadline in pre-release stress.
+The indexed query passed 59 fixture pages with 46,368 quote observations.
+Its slowest Last seen stage was 69.7 ms on a 16-game page.
+[Guarded release](https://github.com/dock108dev/predict/actions/runs/47473798364)
+
+- **Dashboard reads.** Signed-in Chrome retained 204 successful focused reads
+  with a 1,272 ms median. Both bounded hosted read bursts reused the same
+  prepared version for concurrent readers. All 14 successful reads and both
+  conditional requests ran without provider calls or scheduled calculations.
+  PostgreSQL still logged five scoped eligibility statement timeouts during
+  the broader hour. A Data preparation timeout recovered on the next build
+  61 seconds later. The two-vCPU host reported zero idle CPU in 287 of 352
+  ten-second samples.
+- **Working SGO refresh.** Median wait past due was 5m 33s and the maximum
+  was 10m 20s across 84 attempts that became due in the current collector
+  process. Median HTTP time was 298 ms across 69 sampled completions. Each of
+  103 inspected exact requests returned all three requested event IDs and
+  carried a cursor, which the current code labels partial. Completeness of
+  requested events and completeness of market and bookmaker scope are separate
+  measurements. SGO admission was ready in all 119 half-minute samples.
+- **Executable depth.** At close, 1,101 of 1,107 priced offer heads required an
+  execution recheck. Four had modeled EV and one Polymarket US offer was
+  positive. Sampled Novig books passed their five-second evidence deadlines
+  before admission. Fresh Kalshi HTTP receipts still carried expired terms.
+  The near-start bucket was empty in the midpoint and closing witnesses.
+  ProphetX still requires production Affiliate access and tournament IDs.
+- **Capture history.** Last seen reached 139 event slots and 4.98 MB of logical
+  payload. Ten of 12 tracked events advanced in place. All 80 fixed checkpoint
+  anchors and all nine fingerprints for the pinned 15-record export matched.
+  There was no eligible T−10 dispatch in the hour. Shared research storage
+  closed with 349,254 unreserved bytes. The ordinary original-response archive
+  remained at its 16,384-entry ceiling and recorded 208 additional omissions.
+  The protected originals had zero archive gaps. Owner controls and budget
+  limits matched the pre-release state.
+
+Private evidence is under `.local/predict-source-architecture-20261204/` and
+`.local/predict-data-audit-20261204/`. The remaining reliability work is to
+reduce shared admission delays, correct the exact-request cursor status,
+recover storage runway and observe an eligible near-start T−10 capture.
+
+### December 5 sportsbook intake incident
+
+The last accepted SGO receipt before the incident was 1:02:13 AM Eastern.
+By 10:55 AM, the shared research ledger was 14,200 bytes over its cap while
+the ordinary-intake reserve still had 38.4 MB free. The admission code
+refused the paid request before dispatch. A wholly covered ordinary receipt
+now uses that reserve even when shared research is full. It still needs
+physical database and disk runway. The shared logical allowance increases by
+32 MiB to cover the measured 15 MiB of top-ups for the next protected group
+and near-term writes under the same physical cap.
+
+The native writer also deferred once its remaining physical database space
+fell below the next protected group's approximately 191 MB reserve. The
+existing measured, bounded compactor now considers native offer and snapshot
+tables, where this incident found reusable space. The protected reservation
+and 4 GiB physical ceiling still apply.
+
+Venue counts use market inventory. Board coverage uses offer sides, including
+offers that need an execution recheck. The Dashboard reports the latest
+feed response and the last saved priced book separately. A committed
+Polymarket US stream gap invalidates older stream images even while the
+native writer cannot store individual gap snapshots. A new exact book can
+recover eligibility. An SGO cursor does not by itself make a complete set of
+explicitly requested events partial. Individual odds keep their own clocks.
+
 ## Predict landing pages and prepared data
 
 The owner's lead and pod own the hosted Dashboard, Experiments overview, By day,

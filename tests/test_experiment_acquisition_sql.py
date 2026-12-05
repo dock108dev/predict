@@ -566,7 +566,8 @@ class ExperimentAcquisitionSQL(PregameFixture):
         with self.connect() as db:
             base = records.retention_usage(db)
             cap = base['total'] + base['reserved']
-            intake = snapshots.ORDINARY_PAGE_BYTES + 4096
+            ordinary_charged = snapshots.ORDINARY_INTAKE_RESERVE_BYTES - base['ordinary_intake_headroom_bytes']
+            intake = ordinary_charged + snapshots.ORDINARY_PAGE_BYTES + 4096
             with (patch.object(records, 'TOTAL_BYTE_CAP', cap),
                   patch.object(snapshots, 'ORDINARY_INTAKE_RESERVE_BYTES', intake)):
                 with self.assertRaisesRegex(ValueError, 'research_retention_capacity'):
@@ -592,6 +593,76 @@ class ExperimentAcquisitionSQL(PregameFixture):
                 self.assertEqual(allocated['total'] + allocated['reserved'], cap)
                 self.assertEqual(db.execute('SELECT count(*) AS n FROM market_pull_receipt WHERE pull_id=%s',
                                             (pull_id,)).fetchone()['n'], 1)
+
+    async def test_ordinary_exact_receipt_uses_its_own_reserve_above_research_cap(self):
+        from dataclasses import replace
+        from app.collection.sportsgameodds_adapter import exact_event_retrieval
+        from app.research import records
+        from app.storage import acquisition_snapshot as snapshots
+
+        now = datetime.now(timezone.utc)
+        supplied = parse_page(json.dumps(source_data(now + timedelta(hours=1))).encode(), now.isoformat())
+        event_id = supplied.events[0]['event_id']
+        params = dict(leagueID='NBA', eventIDs=event_id, oddID=','.join(sorted(acquisition.ODD_IDS)), limit=1)
+        retrieval = exact_event_retrieval({event_id}, supplied.events, supplied.next_cursor)
+        with self.connect() as db:
+            base = records.retention_usage(db)
+            cap = base['total'] + base['reserved'] - 14200
+            with patch.object(records, 'TOTAL_BYTE_CAP', cap):
+                with self.assertRaisesRegex(ValueError, 'research_retention_capacity'):
+                    snapshots.start(db, params, at=now)
+                with self.assertRaisesRegex(ValueError, 'research_retention_capacity'):
+                    experiment._admit(db, 1, reserve=1, ordinary=True)
+                pull_id = snapshots.begin(db, params, at=now)
+                self.assertEqual(records.retention_usage(db)['market_page_reserved_bytes'], snapshots.ORDINARY_PAGE_BYTES)
+                self.assertTrue(snapshots.renew_ordinary_page(db, pull_id))
+                received = replace(supplied, pull_id=pull_id, attempt_id='ordinary-exact-over-cap',
+                                   received_at=now.isoformat(), request_scope=params)
+                snapshots.accept_ordinary_page(db, received, retrieval)
+                snapshots.accept_ordinary_page(db, received, retrieval)
+
+            after = records.retention_usage(db)
+            self.assertEqual(after['market_page_reserved_bytes'], 0)
+            self.assertLess(after['ordinary_intake_headroom_bytes'], base['ordinary_intake_headroom_bytes'])
+            self.assertEqual(after['experiment_reserved_bytes'], base['experiment_reserved_bytes'])
+            pull = db.execute('SELECT state,details FROM market_pull WHERE pull_id=%s', (pull_id,)).fetchone()
+            self.assertEqual(pull['state'], 'partial')
+            self.assertEqual(pull['details']['reason'], 'working_surface_only')
+            self.assertEqual(pull['details']['event_retrieval'], retrieval)
+            self.assertNotIn('ordinary_page_lease_until', pull['details'])
+            receipts = db.execute('SELECT receipt_sha256,membership FROM market_pull_receipt WHERE pull_id=%s',
+                                  (pull_id,)).fetchall()
+            self.assertEqual([(r['receipt_sha256'], r['membership']['event_ids']) for r in receipts],
+                             [(received.receipt_sha256, [event_id])])
+            self.assertEqual(db.execute('SELECT count(*) n FROM market_pull_scope WHERE pull_id=%s AND snapshot IS NOT NULL',
+                                        (pull_id,)).fetchone()['n'], 0)
+
+    async def test_ordinarily_funded_receipt_keeps_reserve_and_sql_and_disk_limits(self):
+        from app.collection import current_storage_policy as storage
+        from app.research import records
+        from app.storage import acquisition_snapshot as snapshots
+
+        now = datetime.now(timezone.utc)
+        params = dict(leagueID='NBA', oddID=','.join(sorted(acquisition.ODD_IDS)), limit=1)
+        with self.connect() as db:
+            before = db.execute('SELECT count(*) n FROM market_pull').fetchone()['n']
+            base = records.retention_usage(db)
+            ordinary_charged = snapshots.ORDINARY_INTAKE_RESERVE_BYTES - base['ordinary_intake_headroom_bytes']
+            cap = base['total'] + base['reserved'] - 14200
+            with patch.object(records, 'TOTAL_BYTE_CAP', cap):
+                with (patch.object(snapshots, 'ORDINARY_INTAKE_RESERVE_BYTES', ordinary_charged + 64 * 1024),
+                      self.assertRaisesRegex(ValueError, 'research_retention_capacity')):
+                    snapshots.begin(db, params, at=now)
+                sql_cap = storage.sql_usage(db) + 10 * storage.MIB
+                with (patch.object(storage, 'SQL_BYTE_CAP', sql_cap),
+                      self.assertRaisesRegex(ValueError, 'research_sql_runway')):
+                    snapshots.begin(db, params, at=now)
+                with (patch.object(storage, 'FREE_DISK_BYTE_FLOOR', 1 << 60),
+                      self.assertRaisesRegex(storage.BudgetStop, 'current_observation_disk_free_floor')):
+                    snapshots.begin(db, params, at=now)
+
+            self.assertEqual(db.execute('SELECT count(*) n FROM market_pull').fetchone()['n'], before)
+            self.assertEqual(records.retention_usage(db)['market_page_reserved_bytes'], 0)
 
     async def test_ordinary_ingress_first_shares_physical_capacity_with_native(self):
         await self.race_ordinary_and_native(native_first=False)

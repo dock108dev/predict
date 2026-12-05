@@ -11,23 +11,24 @@
 .dashboard-venue-books h2 { margin: 0 0 .3rem; font-size: .8rem; font-weight: 650; color: var(--muted); }
 .dashboard-venue-books ul {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 10rem));
-  gap: .3rem .45rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+  gap: 8px;
+  max-width: 50rem;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .dashboard-venue-books li {
   display: grid;
-  gap: .1rem;
-  padding: .22rem .5rem;
+  align-content: start;
+  gap: 4px;
+  padding: 8px;
   border: 1px solid var(--line);
   border-radius: .35rem;
   background: var(--paper);
   font-size: .8rem;
 }
-.dashboard-venue-books li span { color: var(--muted); font-variant-numeric: tabular-nums; }
-.dashboard-venue-books li span[data-fresh="true"] { color: var(--research-positive); }
+.dashboard-venue-books li :is(span,small) { color: var(--muted); font-size: inherit; font-variant-numeric: tabular-nums; }
 .dashboard-venue-books button, #dashboard-sort-age { border: 0; background: none; color: inherit; padding: 0; text-align: start; text-decoration: underline; text-underline-offset: .13em; }
 #dashboard-sort-age { min-height: 0; }
 .dashboard-venue-books button { width: fit-content; font-weight: 650; }
@@ -150,7 +151,9 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
 .dashboard-support summary { cursor: pointer; width: fit-content; }
 .dashboard-support > summary { font-weight: 650; }
 .dashboard-support .workspace-reference-collection { margin-block: .55rem; }
-#dashboard-board-coverage { margin-block: .45rem; color: var(--muted); }
+#dashboard-board-coverage, #dashboard-reference-estimate { flex-basis: 100%; }
+#dashboard-reference-estimate { display: none; color: var(--decision-warning); }
+.dashboard-board:has([data-reference-collection]:not([hidden])) #dashboard-reference-estimate:not([hidden]) { display: block; }
 .dashboard-diagnostics { margin-block: .55rem; }
 .dashboard-diagnostics ul { margin: .35rem 0; padding-left: 1.25rem; }
 .dashboard-liquidity-coverage { margin-top: .8rem; }

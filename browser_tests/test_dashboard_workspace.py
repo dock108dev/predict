@@ -1057,8 +1057,8 @@ class DashboardCommittedBooks(LatestBoardFixture):
                     )
                     row = table.get_by_role("row").filter(has_text=labels[venue])
                     await expect(
-                        venue_books.locator(f'[data-venue="{venue}"] [data-fresh]')
-                    ).to_have_text("1 confirmed priced market")
+                        venue_books.locator(f'[data-venue="{venue}"] .dashboard-venue-price-count')
+                    ).to_have_text("1 market with a stored price")
                     await expect(
                         row.locator(
                             '[data-label="Book status"] [data-book-state="fresh"]'
@@ -1218,7 +1218,8 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
                 dict(
                     venue="novig",
                     known_markets=4,
-                    access=dict(collection="source_paused"),
+                    access=dict(collection="source_paused", activity=dict(last_response_at=clock(-30))),
+                    last_priced_book_received_at=clock(-1800),
                     expiries=[dict(at=clock(5), count=1)],
                 )
             ],
@@ -1317,24 +1318,26 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
         page.goto("http://predict.fixture/?board_sport=NBA")
         page.locator("#dashboard-support > summary").click()
         card = page.locator('[data-venue="novig"]')
-        count = card.locator("[data-fresh]")
+        count = card.locator(".dashboard-venue-price-count")
         arrivals = page.locator("#dashboard-new-list button")
-        expect(count).to_have_text("1 confirmed priced market")
+        expect(count).to_have_text("1 market with a stored price")
         page.get_by_role("button", name=re.compile(r"^Follow ")).click()
         followed = page.locator("#dashboard-followed-current")
         expect(followed).to_contain_text("+8.00% EV")
 
         page.clock.run_for(5_000)
-        expect(count).to_have_text("1 confirmed priced market")
+        expect(count).to_have_text("1 market with a stored price")
         assert count.get_attribute("data-confirmed-count") == "1"
         page.evaluate("updateStream.onmessage({data:'{}'})")
         with page.expect_request("**/api/research/dashboard-live?*"):
             page.clock.run_for(100)
         held(0, "focused").fulfill(json=focused("NBA", 5, 1, 30, [renewed]))
         expect(arrivals).to_have_count(1)
-        expect(count).to_have_text("1 confirmed priced market")
-        expect(card).to_contain_text("4 known")
+        expect(count).to_have_text("1 market with a stored price")
+        expect(card).to_contain_text("4 markets tracked")
         expect(card).to_contain_text("Paused")
+        expect(card.get_by_text("Last feed response", exact=False)).to_have_attribute("data-as-of", clock(-30))
+        expect(card.get_by_text("Last saved priced book received", exact=False)).to_have_attribute("data-as-of", clock(-1800))
 
         hold_full = True
         with page.expect_request("**/api/research/dashboard?*"):
@@ -1349,31 +1352,31 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
 
         with page.expect_request("**/api/research/dashboard-live?*"):
             delayed.fulfill(json=full("NBA", 6, 0))
-        expect(count).to_have_text("1 confirmed priced market")
+        expect(count).to_have_text("1 market with a stored price")
         expect(arrivals).to_have_count(1)
         held(3, "focused").fulfill(json=focused("NBA", 8, 0))
-        expect(count).to_have_text("0 confirmed priced markets")
+        expect(count).to_have_text("0 markets with a stored price")
         expect(arrivals).to_have_count(0)
         expect(followed).not_to_contain_text("+8.00% EV")
 
         follow_seconds = 9
         page.evaluate("updateStream.onmessage({data:'{}'})")
         page.clock.run_for(100)
-        expect(count).to_have_text("Checking prices")
+        expect(count).to_have_text("Checking stored price count")
         expect(followed).to_contain_text("+8.00% EV")
         held(4, "focused").fulfill(json=focused("NBA", 9, 1, 30, [renewed]))
-        expect(count).to_have_text("1 confirmed priced market")
+        expect(count).to_have_text("1 market with a stored price")
 
         page.locator(".dashboard-more-filters > summary").click()
         page.get_by_role("combobox", name="Sport").select_option("NFL")
-        expect(count).to_have_text("2 confirmed priced markets")
+        expect(count).to_have_text("2 markets with a stored price")
         send_wrong_scope = True
         page.evaluate("updateStream.onerror()")
         page.clock.run_for(2_000)
         page.evaluate("updateStream.onmessage({data:'{\"ready\":true}'})")
         with page.expect_response("**/api/research/dashboard?*"):
             page.clock.run_for(100)
-        expect(count).to_have_text("2 confirmed priced markets")
+        expect(count).to_have_text("2 markets with a stored price")
         expect(arrivals).to_have_count(0)
         expect(followed).to_contain_text("+8.00% EV")
         assert len(nfl_reads) == 2
@@ -3702,8 +3705,8 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
         )
         expect(rows.first).to_have_attribute("data-bet", "washington")
         expect(winner).to_contain_text("$252.50 at posted odds or better")
-        expect(page.locator('[data-venue="polymarket_us"] [data-fresh]')).to_have_text(
-            "6 priced"
+        expect(page.locator('[data-venue="polymarket_us"] .dashboard-venue-price-count')).to_have_text(
+            "6 markets with a stored price"
         )
         winner_button.click()
         dialog = page.get_by_role("dialog")
@@ -3716,8 +3719,8 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
         top = table.evaluate("el => el.getBoundingClientRect().top + scrollY")
 
         page.clock.run_for(10_000)
-        expect(page.locator('[data-venue="polymarket_us"] [data-fresh]')).to_have_text(
-            "6 priced"
+        expect(page.locator('[data-venue="polymarket_us"] .dashboard-venue-price-count')).to_have_text(
+            "6 markets with a stored price"
         )
         expect(winner.locator('[data-label="EV"]')).to_contain_text("-0.43%")
         expect(winner).to_contain_text("$252.50 at posted odds or better")
@@ -4231,6 +4234,10 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
         url = urlparse(route.request.url)
         if url.path == "/":
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/workspace/collection":
+            route.fulfill(json=dict(
+                state="Collection delayed", sportsbook_reference={"state": "stale"},
+            ))
         elif url.path == "/api/research/dashboard":
             reads.append(route)
             if len(reads) == 1:
@@ -4245,6 +4252,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
                         rows=[refreshed if latest else row],
                         total=1,
                         live_total=1,
+                        valuation_coverage=dict(priced=11, execution_recheck=8),
                         offset=0,
                         focused_updates=True,
                         schema="predict-dashboard-1" if legacy_frame and not latest else "predict-dashboard-prepared-2",
@@ -4285,6 +4293,8 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
         table = page.locator("#dashboard-table")
         loading = page.locator("#dashboard-loading")
         snapshot_clock = page.locator("#dashboard-saved-as-of")
+        board_coverage = page.locator("#dashboard-board-coverage")
+        reference_estimate = page.locator("#dashboard-reference-estimate")
         expect(status).to_have_text(
             "Preparing the first odds snapshot."
         )
@@ -4294,6 +4304,8 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
         expect(loading.locator(".landing-skeleton-row")).to_have_count(3)
         expect(page.locator("#dashboard-rows tr")).to_have_count(0)
         expect(snapshot_clock).to_be_hidden()
+        expect(board_coverage).to_be_hidden()
+        expect(reference_estimate).to_be_hidden()
         assert len(reads) == 1
 
         page.clock.run_for(15_000)
@@ -4303,14 +4315,18 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
             "datetime", built.isoformat()
         )
         expect(table.get_by_text("+120", exact=True)).to_be_visible()
+        expect(board_coverage).to_be_visible()
+        expect(board_coverage).to_have_text("At board check · 11 priced offers reviewed · 8 need a venue recheck")
         positive = table.locator('.dashboard-quoted-ev[data-sign="positive"]')
         expect(positive).to_have_count(0 if legacy_frame else 1)
         if legacy_frame:
             expect(table.get_by_text("Size needs recheck", exact=True)).to_be_visible()
             expect(page.locator("#dashboard-ranked-count")).to_be_hidden()
+            expect(reference_estimate).to_be_hidden()
         else:
             expect(table.get_by_text("$125.00 supported", exact=True)).to_be_visible()
             expect(page.locator("#dashboard-ranked-count")).to_have_text("1 ranked")
+            expect(reference_estimate).to_be_visible()
 
         with page.expect_request("**/api/research/dashboard?*"):
             page.clock.run_for(30_000)
@@ -4329,6 +4345,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
         if width == 1113:
             assert calculated.evaluate("time => time.getClientRects().length") == 1
         expect(page.locator("#dashboard-ranked-count")).to_be_hidden()
+        expect(reference_estimate).to_be_hidden()
         page.clock.run_for(30_000)
         expect(table.get_by_text("+115", exact=True)).to_be_visible()
         expect(table.get_by_text("+7.50%", exact=True)).to_be_visible()
@@ -4344,6 +4361,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
         expect(page.locator("#dashboard-ranked-count")).to_have_text(
             "0 ranked · 1 needs recheck"
         )
+        expect(reference_estimate).to_be_hidden()
         assert len(reads) == 4
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         browser.close()

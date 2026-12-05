@@ -54,8 +54,15 @@ def _dashboard_stream_interrupted(book="o.book"):
 
 
 def _stream_interrupted(source, venue, received):
+    # The Polymarket US collector clears all of its stream images on a gap.
+    # Its status can commit before capacity permits per-offer gap snapshots.
     return f"""(COALESCE(({source}) IN
-      ('polymarket_us_market_stream','synchronized_native_book'),false) AND EXISTS (
+      ('polymarket_us_market_stream','synchronized_native_book'),false) AND (
+       (({source})='polymarket_us_market_stream' AND ({venue})='polymarket_us'
+        AND COALESCE(({received}) <= (
+          SELECT (status#>>'{{background_work,progress,dashboard_depth,feed_activity,polymarket_us,last_stream_gap_at}}')::timestamptz
+          FROM public.data_runtime WHERE singleton),false))
+       OR EXISTS (
         SELECT 1 FROM public.data_runtime runtime WHERE runtime.singleton AND (
           runtime.global_stopped OR runtime.paused_sources ? ({venue})
           OR runtime.state<>'running' OR runtime.started_at>({received})
@@ -65,7 +72,7 @@ def _stream_interrupted(source, venue, received):
               AND (command.action='stop' OR (command.action='pause'
                 AND command.body->>'source'=({venue}))))
         )
-    ))"""
+    )))"""
 
 
 def _dashboard_book_reason(book="o.book"):
@@ -1305,10 +1312,12 @@ def _venue_book_facts(db, *, at, until, sport, family, include_known):
     membership = _VENUE_BOOK_SCOPE if include_known else (
         f"({qualified}) AND o.priced IS DISTINCT FROM false AND " + _VENUE_BOOK_SCOPE
     )
+    saved = ",o.priced AS saved_priced,o.received_at" if include_known else ""
     rows = db.execute(
         f"""SELECT o.venue,o.native_event_id,o.native_market_id, {priced} AS priced,legacy.levels,
             LEAST(o.lifecycle_until,o.starts_at,
                 COALESCE(source_event.scheduled_start::timestamptz,o.sgo_start)) AS expires_at
+            {saved}
         FROM public.native_trading_book_summary o
         LEFT JOIN public.current_event source_event ON source_event.provider='sportsgameodds'
             AND source_event.native_event_id=o.sgo_event_id
@@ -1322,22 +1331,33 @@ def _venue_book_facts(db, *, at, until, sport, family, include_known):
     ).fetchall()
     known = {venue: set() for venue in VENUES}
     markets = {}
+    last_priced_received = {}
     for row in rows:
         key = row['venue'], row['native_event_id'], row['native_market_id']
         if include_known:
             known[row['venue']].add(key[1:])
-        if row['priced'] or (row['priced'] is None and any(_priced_level(level) for level in row['levels'] or ())):
+        priced = row['priced'] or (row['priced'] is None and any(_priced_level(level) for level in row['levels'] or ()))
+        if priced:
             markets[key] = max(markets.get(key, at), row['expires_at'])
+        if (priced or row.get('saved_priced')) and (received_at := row.get('received_at')):
+            try:
+                received = stamp(received_at)
+            except ValueError:
+                continue
+            venue = row['venue']
+            last_priced_received[venue] = max(last_priced_received.get(venue, received), received)
 
     expiries = {venue: Counter() for venue in VENUES}
     for (venue, _, _), expires_at in markets.items():
         expiries[venue][expires_at] += 1
-    return expiries, known
+    return expiries, known, last_priced_received
 
 
-def _venue_book_metadata(db, *, sport, expiries, known):
+def _venue_book_metadata(db, *, sport, expiries, known, last_priced_received):
     access = _coverage_access(db, sport=sport)
     return [dict(venue=venue, access=access[venue], known_markets=len(known[venue]),
+                 last_priced_book_received_at=(last_priced_received[venue].isoformat()
+                                               if venue in last_priced_received else None),
                  expiries=[dict(at=expiry.isoformat(), count=count)
                            for expiry, count in sorted(expiries[venue].items())]) for venue in VENUES]
 
@@ -1345,18 +1365,20 @@ def _venue_book_metadata(db, *, sport, expiries, known):
 def fresh_books(db, *, at, until, sport=None, family=None):
     """Report known markets and the last qualified priced side in the same scope."""
     scope = dict(at=at, until=min(until, at + HORIZON), sport=sport, family=family)
-    expiries, known = _venue_book_facts(db, **scope, include_known=True)
-    return _venue_book_metadata(db, sport=sport, expiries=expiries, known=known)
+    expiries, known, last_priced_received = _venue_book_facts(db, **scope, include_known=True)
+    return _venue_book_metadata(db, sport=sport, expiries=expiries, known=known,
+                                last_priced_received=last_priced_received)
 
 
 def dashboard_books(db, *, at, sport, family, focused, timings):
     """Attach current counts to the same transaction that read Dashboard offers."""
     scope = dict(at=at, until=at + HORIZON, sport=sport, family=family)
     start = monotonic()
-    expiries, known = _venue_book_facts(db, **scope, include_known=not focused)
+    expiries, known, last_priced_received = _venue_book_facts(db, **scope, include_known=not focused)
     result = {}
     if not focused:
-        result['venue_books'] = _venue_book_metadata(db, sport=sport, expiries=expiries, known=known)
+        result['venue_books'] = _venue_book_metadata(db, sport=sport, expiries=expiries, known=known,
+                                                    last_priced_received=last_priced_received)
         timings['venue_books'] = (monotonic() - start) * 1000
         start = monotonic()
     result['confirmed_venue_books'] = dict(

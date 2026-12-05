@@ -7,6 +7,7 @@ from app.storage.store import stamp
 from .activity_collector import ActivityBudgetDelayed, admit_dispatch, bounded_failure_reason
 from .current_policy import PregameWindowClosed, aggregate_scope
 from .experiment_acquisition import late_protection_until
+from .sportsgameodds_adapter import exact_event_retrieval
 from .sportsgameodds_collector import AccountAdmissionDelayed
 
 REQUEST_SPACING = timedelta(seconds=15)
@@ -107,12 +108,10 @@ class NativeReferenceRefresh:
                 state="unavailable", reason=bounded_failure_reason(exc), **timing
             )
         else:
-            returned = {event['event_id'] for event in page.events}
-            for event in page.events:
-                returned.update(event.get('aliases', ()))
-            complete = set(event_ids) <= returned and not getattr(page, 'next_cursor', None)
+            retrieval = exact_event_retrieval(set(event_ids), page.events, page.next_cursor)
             worker.metrics["dashboard_reference_refresh"] = dict(
-                state="ready" if complete else "partial",
+                state="ready" if retrieval['state'] == 'all_requested_members_returned' else "partial",
+                next_cursor_present=retrieval['next_cursor_present'],
                 received_at=page.received_at,
                 receipt_sha256=getattr(page, 'receipt_sha256', None),
                 http_seconds=getattr(page, 'http_seconds', None),

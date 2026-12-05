@@ -108,7 +108,9 @@ def _value(row, index):
 def _admit(db, size, *, reserve=0, ordinary=False):
     used = records.retention_usage(db)
     charged = max(0, size - used["ordinary_intake_headroom_bytes"]) if ordinary else size
-    if used["total"] + used["reserved"] + charged + reserve > records.TOTAL_BYTE_CAP:
+    # Intake covered by its own reserve adds nothing to the shared allowance.
+    within_ordinary_reserve = ordinary and charged == 0 and reserve == 0
+    if not within_ordinary_reserve and used["total"] + used["reserved"] + charged + reserve > records.TOTAL_BYTE_CAP:
         raise ValueError("research_retention_capacity")
     _storage_runway(db, size + reserve)
 

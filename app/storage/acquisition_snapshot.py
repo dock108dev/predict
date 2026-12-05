@@ -225,13 +225,16 @@ def accept(db, page, *, final_details=None, ordinary=False):
                     or previous['received_at'] != stamp(page.received_at) or previous['membership'] != membership):
                 raise ValueError('acquisition_response_membership_contradictory')
             return
+        cursor_mark = dict(next_cursor_hash=sha256(page.next_cursor.encode()).hexdigest() if page.next_cursor else None)
         details_bytes = len(encoded(final_details)) * 2 + 256 if final_details else 0
+        if ordinary:
+            details_bytes += len(encoded(cursor_mark)) + 16
         admit(db, 2 * len(encoded(membership)) + 256 + details_bytes, ordinary=ordinary)
         db.execute('''INSERT INTO public.market_pull_receipt
             (pull_id,attempt_id,receipt_sha256,received_at,membership) VALUES(%s,%s,%s,%s,%s)''',
             (page.pull_id,page.attempt_id,page.receipt_sha256,page.received_at,Jsonb(membership)))
         db.execute('''UPDATE public.market_pull SET details=details||%s WHERE pull_id=%s AND state='in_progress' ''',
-            (Jsonb(dict(next_cursor_hash=sha256(page.next_cursor.encode()).hexdigest() if page.next_cursor else None)),page.pull_id))
+            (Jsonb(cursor_mark),page.pull_id))
 
 
 def accept_ordinary_page(db, page, retrieval):

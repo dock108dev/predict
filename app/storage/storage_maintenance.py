@@ -31,7 +31,7 @@ COMPACT_TABLES = ('current_native_market_recovery', 'current_native_market_body'
     'acquisition_receipt', 'sgo_event_evidence', 'sgo_quote_revision', 'current_sgo_history', 'latest_board', 'latest_dashboard', 'current_grid_projection',
     'current_result_unit', 'current_native_book', 'current_native_catalog_recovery',
     'comparison_snapshot', 'comparison_snapshot_result', 'comparison_publication', 'data_runtime', 'current_grid_blob',
-    'odds_archive_head', 'odds_archive_stage')
+    'odds_archive_head', 'odds_archive_stage', 'native_trading_offer', 'native_trading_snapshot')
 MIN_REUSABLE_BYTES = 4 * 1024 * 1024
 HOT_TABLES = ('current_acquisition_image_parts','current_acquisition_market',
               'current_native_market_body','native_ladder_revision','native_book_revision','current_offer_storage',
