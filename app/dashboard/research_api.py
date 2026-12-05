@@ -7,7 +7,7 @@ import re
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from secrets import token_bytes
 from time import monotonic
 from uuid import uuid4
@@ -82,7 +82,8 @@ def _dashboard_packet(connector, selection, options, *, timings, focused=False, 
         timings['transaction_setup'] = (monotonic() - transaction_started) * 1000
         if coverage_path:
             return coverage(db, at=at, **selection)
-        packet = dashboard(db, at=at, until=at + HORIZON, focused=focused, timings=timings,
+        horizon = options.get('horizon', HORIZON)
+        packet = dashboard(db, at=at, until=at + horizon, focused=focused, timings=timings,
                            **selection, **options)
         schema = ('predict-dashboard-prepared-2' if options.get('landing') else
                   'predict-dashboard-live-1' if focused else 'predict-dashboard-1')
@@ -93,7 +94,7 @@ def _dashboard_packet(connector, selection, options, *, timings, focused=False, 
         if update_scope := options.get('update_scope'):
             packet['update_scope'] = update_scope
         packet.update(dashboard_books(db, at=at, sport=selection['sport'], family=selection['family'],
-                                      focused=focused, timings=timings))
+                                      focused=focused, timings=timings, horizon=horizon))
         if not focused and 'positive_offers' in packet:
             packet.update(focused_updates=True, focused_scopes=True)
         return packet
@@ -422,6 +423,8 @@ def mount(app, *, campaigns_only=False, prepared=None):
             "venue": VENUES,
             "view": ("upcoming", "ranked", "all", "fresh", "unavailable"),
             "sort": ("newest", "oldest"),
+            "horizon_hours": ("1", "3", "6", "12", "24"),
+            "filter_odds": ("1",),
         }
         scope_names = ("sport", "family", "venue")
         scope_keys = {"update_" + name for name in (*scope_names, "prefix")} if focused else set()
@@ -481,9 +484,14 @@ def mount(app, *, campaigns_only=False, prepared=None):
         options = dict(view=query.get('view'), offset=int(query.get('offset', 0)), limit=int(query.get('limit', 30)),
                        search=search or None, sort=query.get('sort'), min_depth_usd=stake,
                        odds_min=odds_min, odds_max=odds_max, live_projection=live, pins=pins, update_scope=update_scope)
+        if hours := query.get('horizon_hours'):
+            options['horizon'] = timedelta(hours=int(hours))
+        if query.get('filter_odds'):
+            options['filter_odds'] = True
         if (prepared is not None and request.path == '/api/research/dashboard' and live and not pins
                 and options['view'] == 'upcoming' and options['offset'] == 0 and options['limit'] == DASHBOARD_PAGE_SIZE
-                and not (search or options['sort'] or any(selection.values()))
+                and not (search or options['sort'] or any(selection.values()) or options.get('filter_odds'))
+                and options.get('horizon', timedelta(hours=24)) == timedelta(hours=24)
                 and stake == parse_amount(DASHBOARD_MIN_DEPTH_USD)
                 and (odds_min, odds_max) == (DASHBOARD_ODDS_MIN, DASHBOARD_ODDS_MAX)):
             response = prepared.response('dashboard', request.headers.get('If-None-Match'))

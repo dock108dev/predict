@@ -34,7 +34,6 @@ const savedAsOf = byId('dashboard-saved-as-of');
 const snapshotLabel = savedAsOf.querySelector('span');
 const snapshotTime = savedAsOf.querySelector('time');
 const openSnapshot = byId('dashboard-open-snapshot');
-const gameHistory = byId('dashboard-game-history');
 const clear = byId('dashboard-clear');
 const inspector = byId('dashboard-inspector');
 const inspectorFollow = byId('dashboard-inspector-follow');
@@ -57,8 +56,6 @@ const coverageStatus = byId('dashboard-liquidity-status');
 const coverageContent = byId('dashboard-liquidity-content');
 const coverageRefresh = byId('dashboard-liquidity-refresh');
 const evHeading = byId('dashboard-ev-heading');
-const ageHeading = byId('dashboard-age-heading');
-const sortAge = byId('dashboard-sort-age');
 const table = byId('dashboard-table');
 const pages = byId('dashboard-pages');
 const feeNote = byId('dashboard-fee-note');
@@ -77,7 +74,7 @@ const renderedQuotes = new WeakMap();
 const activationOffers = new WeakMap();
 const recentQuotes = new Map();
 const recentQuoteLimit = 12;
-const filterNames = ['sport', 'family', 'venue', 'view'];
+const filterNames = ['sport', 'horizon_hours', 'family', 'venue', 'view'];
 const liveDefaults = Object.freeze({min_depth_usd: '25', odds_min: '-300', odds_max: '300'});
 const thresholdNames = Object.keys(liveDefaults);
 const defaultPageSize = '50';
@@ -96,9 +93,8 @@ const dashboardWindowKey = 'predict-dashboard-window-v1';
 let restoreWindow;
 try { restoreWindow = JSON.parse(sessionStorage.getItem(dashboardWindowKey)); } catch {}
 let offset = 0;
-let gameSearch = '';
-let ageSort = '';
 let requestedThresholds = {...liveDefaults};
+let filterOdds = false;
 let snapshot;
 let snapshotKey;
 let snapshotWaiting = false;
@@ -186,6 +182,12 @@ function writeThresholdInputs() {
 
 function readLocation() {
   const query = new URLSearchParams(location.search);
+  if (query.has('board_search') || query.has('board_sort')) {
+    for (const name of ['board_search', 'board_sort', 'board_offset']) query.delete(name);
+    const url = new URL(location.href);
+    url.search = query.toString();
+    history.replaceState(null, '', url);
+  }
   for (const name of [...filterNames, 'rows']) {
     const control = field(name);
     const value = query.get('board_' + name);
@@ -194,10 +196,7 @@ function readLocation() {
   }
   const savedOffset = Number(query.get('board_offset'));
   offset = Number.isInteger(savedOffset) && savedOffset > 0 && savedOffset <= 2147483647 ? savedOffset : 0;
-  gameSearch = (query.get('board_search') || '').trim().slice(0, 120);
-  field('search').value = gameSearch;
-  const sort = query.get('board_sort');
-  ageSort = sort === 'newest' || sort === 'oldest' ? sort : '';
+  filterOdds = query.get('board_filter_odds') === '1' || query.has('board_odds_min') || query.has('board_odds_max');
   requestedThresholds = validatedThresholds(Object.fromEntries(thresholdNames.map(name =>
     [name, query.get('board_' + name) || liveDefaults[name]]))) || {...liveDefaults};
   writeThresholdInputs();
@@ -210,18 +209,11 @@ function showAppliedFilters(effective = requestedThresholds) {
     const control = field(name);
     return control.value ? control.selectedOptions[0].textContent : '';
   }).filter(Boolean);
-  if (gameSearch) active.push(gameSearch);
-  if (upcomingView()) active.push('Next 24h');
   if (rankedView()) {
     const amount = number(effective.min_depth_usd) ?? Number(liveDefaults.min_depth_usd);
-    const american = value => Number(value) > 0 ? '+' + value : String(value).replace('-', '−');
-    const size = cash.format(amount).replace(/\.00$/, '');
-    active.push(`${size}+ at ask to rank`,
-      `${american(effective.odds_min ?? liveDefaults.odds_min)} to ${american(effective.odds_max ?? liveDefaults.odds_max)}`);
-    if (ageSort) active.push(ageSort === 'oldest' ? 'Oldest quote first' : 'Newest quote first');
+    active.push(`${cash.format(amount).replace(/\.00$/, '')} minimum size to rank`);
   } else if (savedView()) {
     active.push('Main and alternate lines', 'Saved prices and EV');
-    if (ageSort) active.push(ageSort === 'oldest' ? 'Oldest quote first' : 'Newest quote first');
   }
   applied.textContent = active.join(' · ');
   applied.hidden = !active.length;
@@ -235,27 +227,23 @@ function updateHeading() {
   byId('dashboard-posted-heading').textContent = saved ? 'Saved odds' : 'Ask';
   byId('dashboard-fair-heading').textContent = saved ? 'Saved fair odds' : 'Fair odds';
   evHeading.textContent = saved ? 'Saved EV' : 'Net EV';
-  byId('dashboard-book-heading').textContent = saved ? 'Book status' : 'Executable size';
+  evHeading.setAttribute('aria-label', evHeading.textContent);
+  byId('dashboard-book-heading').textContent = saved ? 'Book status' : 'Size at ask';
   liveFilterControls.hidden = !rankedView();
   for (const name of thresholdNames) field(name).disabled = !rankedView();
-  field('sort').options[0].textContent = saved ? 'Snapshot order' : 'EV (high to low)';
-  field('sort').value = ageSort;
-  clear.hidden = !gameSearch && !ageSort && !filterNames.some(name => field(name).value) &&
+  byId('dashboard-depth-filter').hidden = !rankedView();
+  clear.hidden = !filterOdds && !filterNames.some(name => field(name).value) &&
     thresholdNames.every(name => requestedThresholds[name] === liveDefaults[name]);
-  gameHistory.hidden = !gameSearch;
-  if (gameSearch) {
-    const historyFilters = new URLSearchParams({search: gameSearch});
-    for (const name of ['sport', 'family']) if (field(name).value) historyFilters.set(name, field(name).value);
-    gameHistory.href = '/data?' + historyFilters;
-  }
   showAppliedFilters();
 }
 
 function writeLocation(replace = false) {
   const url = new URL(location.href);
+  url.searchParams.delete('board_search');
+  url.searchParams.delete('board_sort');
   for (const [name, value] of [...filterNames.map(name => [name, field(name).value]),
     ['rows', field('rows').value === defaultPageSize ? '' : field('rows').value], ['offset', offset],
-    ['search', gameSearch], ['sort', ageSort], ...thresholdNames.map(name =>
+    ['filter_odds', filterOdds ? '1' : ''], ...thresholdNames.map(name =>
       [name, requestedThresholds[name] === liveDefaults[name] ? '' : requestedThresholds[name]])]) {
     if (value) url.searchParams.set('board_' + name, value);
     else url.searchParams.delete('board_' + name);
@@ -616,9 +604,7 @@ function quoteAge(row) {
     const now = dashboardClock.now();
     const confirmation = ageNode(row.times.confirmed_at, 'Confirmed ', now);
     confirmation.title = `${readable(row.times.confirmation_basis)} · ${evidenceClock(row.times.confirmed_at)}`;
-    const clocks = node('span', undefined, 'dashboard-price-clocks');
-    clocks.append(ageNode(row.times.source_at || row.times.received_at, row.times.source_at ? 'Price ' : 'Received ', now), confirmation);
-    return clocks;
+    return confirmation;
   }
   if (row.native_source && !row.times?.source_at && row.times?.received_at) {
     return ageNode(row.times.received_at, 'Received ', dashboardClock.now());
@@ -636,7 +622,7 @@ function bookCue(row) {
   const size = liquidity?.size_status || liquidity?.status;
   const supported = number(row.dashboard_depth ? liquidity?.available_purchase_usd : liquidity?.modeled_stake_usd);
   const observedSize = supported > 0 && liquidity.reason !== 'fee_mode_changed' && ['full_size', 'partial_size'].includes(size)
-    ? `${cash.format(supported)} ${row.dashboard_depth ? 'at posted odds or better' : 'supported'}` : null;
+    ? cash.format(supported) + (row.dashboard_depth ? '' : ' supported') : null;
   const expired = executionExpired(row);
   if (savedLiveRow(row) || expired) {
     const cue = node('span', undefined, 'dashboard-book-cue');
@@ -680,7 +666,10 @@ function bookCue(row) {
   if (!liquidity) return cue;
   if (row.book_status === 'fresh') cue.dataset.bookState = 'fresh';
   if (['empty', 'confirmed_empty'].includes(size)) cue.textContent = 'No displayed size';
-  else if (observedSize) cue.textContent = observedSize;
+  else if (observedSize) {
+    cue.textContent = observedSize;
+    if (row.dashboard_depth) cue.classList.add('dashboard-executable-amount');
+  }
   else if (row.book_status === 'fresh') cue.textContent = 'Current book';
   return cue;
 }
@@ -851,17 +840,14 @@ function offerRow(row, expanded) {
     ...(saved && !row.price_is_saved ? [node('small', 'Saved quote', 'dashboard-read-saved')] : []),
     ...(row.price_is_saved ? [historicalClock('Saved price', row.saved_price_at, row, row.saved_price)] : []));
   const fairSaved = row.display.fair_odds && (row.fair_is_saved || saved || row.last_seen);
-  const checked = !fairSaved && row.reference_checked_at && row.display.fair_odds
-    ? historicalClock('Last checked', row.reference_checked_at) : null;
-  const referencePriceClock = checked && row.reference_as_of ? historicalClock('Sportsbook price', row.reference_as_of) : null;
-  const fair = node('span', row.display.fair_odds);
+  const fair = node('span', row.display.fair_odds, 'dashboard-fair-value');
+  if (fairSaved) fair.append(savedFairBadge(row));
   if (!row.display.fair_odds) {
     const dash = node('span', '—', 'dashboard-odds-unavailable');
     dash.setAttribute('aria-hidden', 'true');
     fair.append(dash, node('span', 'Fair odds unavailable', 'sr-only'));
   }
-  cell(tr, row.savedSnapshot ? 'Saved fair odds' : 'Fair odds', fair,
-    ...[fairSaved ? savedFairBadge(row) : referencePriceClock, checked].filter(Boolean));
+  cell(tr, row.savedSnapshot ? 'Saved fair odds' : 'Fair odds', fair);
   const value = ev(row);
   const unavailable = !row.savedSnapshot && (saved || row.last_seen || row.upcoming_unranked || value === 'EV unavailable');
   const estimate = !unavailable && executionExpired(row);
@@ -870,7 +856,7 @@ function offerRow(row, expanded) {
   quoted.dataset.sign = unavailable || value === 'EV unavailable' ? 'unavailable' : estimate ? 'estimate' : row.calculation.status;
   const fee = row.savedSnapshot && row.savedLiquidity?.fee_mode && value !== 'EV unavailable'
     ? [node('small', row.savedLiquidity.fee_mode.enabled ? 'Fees included' : 'Fees excluded')] : [];
-  const state = !history && (row.last_seen ? 'Last seen' : row.upcoming_unranked ? 'Unranked' : null);
+  const state = !history && row.last_seen ? 'Last seen' : null;
   const reason = unavailable && !saved && calculationReason(row.calculation?.reason || row.eligibility_reason);
   const referenceState = !unavailable && !estimate && !row.savedSnapshot && row.reference_status === 'last_known';
   cell(tr, row.savedSnapshot ? 'Saved EV' : 'EV', ...(history ? [node('small', 'Live EV unavailable'), history] : [quoted]),
@@ -1135,6 +1121,8 @@ function renderEvidence(row, evidence, query, signal, archived, follow, exactExp
       ['Saved confirmation', evidenceClock(native.book_evidence?.confirmed_at)],
       ['Saved receipt validity', evidenceClock(native.book.valid_until)],
       ['Saved validity limited by', native.book_evidence?.limiting_dependency && readable(native.book_evidence.limiting_dependency)],
+      ['Sportsbook price time', evidenceClock(row.reference_as_of)],
+      ['Sportsbook last checked', evidenceClock(row.reference_checked_at)],
       ['Calculation time', native.calculated_at], ['Shared game', native.game_link.canonical_game_id],
       ['Game match', native.game_link.method || native.game_link.reason],
       ['SportsGameOdds event', native.game_link.sgo_event_id],
@@ -1379,8 +1367,11 @@ function dashboardState(packet, hasRows) {
   const counts = packet.valuation_coverage;
   if (rankedView() && counts) {
     if (hasRows) return '';
+    if (packet.total === 0 && (filterOdds || field('horizon_hours').value || field('sport').value)) {
+      return 'No upcoming offers match these filters.';
+    }
     if (!counts.priced && upcomingView() && packet.total === 0 &&
-        !gameSearch && !filterNames.some(name => field(name).value)) return 'No upcoming prices are stored yet.';
+        !filterOdds && !filterNames.some(name => field(name).value)) return 'No upcoming prices are stored yet.';
     if (!counts.priced) return 'No fresh priced books match these filters.';
     if (counts.execution_recheck === counts.priced) return 'Stored prices need a venue recheck before the size or EV can be used.';
     if (!counts.in_odds_range) return 'Fresh prices fall outside the applied odds range.';
@@ -1402,7 +1393,8 @@ function dashboardState(packet, hasRows) {
 
 function renderSchedule(games = [], slate = false) {
   const upcoming = games.filter(game => Date.parse(game.kickoff) > dashboardClock.now());
-  byId('dashboard-schedule-title').textContent = slate ? 'Next 24 hours' : 'Scheduled games without venue offers';
+  byId('dashboard-schedule-title').textContent = slate ? field('horizon_hours').selectedOptions[0].textContent
+    : 'Scheduled games without venue offers';
   scheduleOnly.hidden = !upcoming.length;
   scheduleGames.replaceChildren(...upcoming.map(game =>
     node('li', `${game.title} · ${game.league} · ${dateTime(game.kickoff)}`)));
@@ -1413,15 +1405,8 @@ function evRank(row) {
     ?? number(row.display.net_ev?.replace('%', '')) ?? -Infinity) / 100);
 }
 
-function quoteRank(row) {
-  if (ageSort) {
-    const at = Date.parse(row.times?.state_changed_at || row.times?.confirmed_at || row.times?.source_at || row.times?.received_at);
-    return Number.isFinite(at) ? at * (ageSort === 'newest' ? -1 : 1) : Infinity;
-  }
-  return evRank(row);
-}
-
 function resolvePinned(prior, matching, now, checked = snapshot.tracked_offers && snapshotPins.has(prior.id)) {
+  if (matching?.outside_odds_filter) return null;
   if (upcomingView() && prior.upcoming) {
     if (!(Date.parse((matching || prior).kickoff) > now)) return null;
     const updated = matching && {...matching, upcoming: true};
@@ -1485,9 +1470,10 @@ function stablePage(page, packet, now) {
   for (const [index, element] of priorSlots.entries()) {
     const identity = element.dataset.bet;
     const prior = priorByBet.get(identity);
-    if (prior && (element === activating || (ranked && (visibleDashboardRow(element) || element.contains(active) ||
+    const candidate = pageByBet.get(identity);
+    if (prior && (element === activating || (ranked && ((!candidate && visibleDashboardRow(element)) ||
+        element.contains(active) || element.querySelector('.dashboard-other-venues[open]') ||
         (inspector.open && selectedQuote && betKey(selectedQuote.row) === identity))))) {
-      const candidate = pageByBet.get(identity);
       const retained = ranked ? retainedPosition(prior, candidate, tracked, now) : candidate || prior;
       if (!retained) continue;
       protectedSlots.set(index, retained);
@@ -1722,10 +1708,8 @@ function reconcileRows(groups, rankedOrder, protectedBets) {
   const ordered = groups.length === rankedOrder.length && groups.every((row, index) =>
     venueOfferKey(row) === venueOfferKey(rankedOrder[index]));
   const hasLive = !rankedView() || (!savedBoard() && groups.some(row => !row.last_seen && !needsRecheck(row)));
-  const evOrder = hasLive && ordered && !ageSort && rankedView() ? 'descending' : 'none';
-  const ageOrder = hasLive && ordered && ageSort ? (ageSort === 'newest' ? 'ascending' : 'descending') : 'none';
+  const evOrder = hasLive && ordered && rankedView() ? 'descending' : 'none';
   if (evHeading.getAttribute('aria-sort') !== evOrder) evHeading.setAttribute('aria-sort', evOrder);
-  if (ageHeading.getAttribute('aria-sort') !== ageOrder) ageHeading.setAttribute('aria-sort', ageOrder);
 
   const existing = new Map([...rows.children].map(row => [row.dataset.bet, row]));
   for (const [key, element] of existing) if (!byBet.has(key)) element.remove();
@@ -1760,7 +1744,7 @@ function reconcileRows(groups, rankedOrder, protectedBets) {
 }
 
 function venueBookScope() {
-  return {sport: field('sport').value || null, family: field('family').value || null, horizon_seconds: 86400};
+  return {sport: field('sport').value || null, family: field('family').value || null, horizon_seconds: Number(field('horizon_hours').value || 24) * 3600};
 }
 
 function matchesVenueBookScope(summary) {
@@ -1830,7 +1814,7 @@ function renderVenueBooks(venues = []) {
       open.onclick = () => {
         field('venue').value = venue;
         field('view').value = 'fresh';
-        field('search').value = gameSearch = '';
+        field('venue').closest('details').open = true;
         changeSelection();
         field('venue').focus({preventScroll: true});
       };
@@ -1892,7 +1876,7 @@ function render(packet) {
   });
   if (ranked) page.sort((a, b) => verificationRank(a, now) - verificationRank(b, now) ||
     Number(Boolean(a.last_seen)) - Number(Boolean(b.last_seen)) ||
-    (a.last_seen ? 0 : quoteRank(a) - quoteRank(b)));
+    (a.last_seen ? 0 : evRank(a) - evRank(b)));
   const {page: currentRows, protectedBets} = stablePage(page, packet, now);
   displayedRows = currentRows;
   const rankedHere = currentRows.filter(row => !row.last_seen && !row.upcoming_unranked &&
@@ -2010,8 +1994,7 @@ function dashboardParams() {
   const params = {limit: pageSize(), offset};
   for (const name of filterNames) if (field(name).value) params[name] = field(name).value;
   if (upcomingView()) params.view = 'upcoming';
-  if (gameSearch) params.search = gameSearch;
-  if (ageSort) params.sort = ageSort;
+  if (rankedView() && filterOdds) params.filter_odds = '1';
   if (rankedView()) for (const name of thresholdNames) {
     if (requestedThresholds[name] !== liveDefaults[name]) params[name] = requestedThresholds[name];
   }
@@ -2121,7 +2104,7 @@ async function refreshFocused(retry = false) {
   const key = snapshotKey;
   const reconciliation = fullReconciliation;
   const pins = focusedPins(reconciliation);
-  const {limit, offset, sort, ...scope} = dashboardParams();
+  const {limit, offset, ...scope} = dashboardParams();
   const scoped = snapshot.focused_scopes;
   const ownsRead = () => focusedRead === controller && !closed && !document.hidden && snapshotKey === key;
   try {
@@ -2530,25 +2513,21 @@ filters.addEventListener('submit', event => {
       return;
     }
     requestedThresholds = next;
+    filterOdds = true;
     writeThresholdInputs();
-  } else gameSearch = field('search').value.trim();
+  }
   changeSelection();
 });
 filters.addEventListener('change', event => {
-  if (event.target === field('sort')) ageSort = field('sort').value;
-  if (event.target !== field('search') && !thresholdNames.includes(event.target.name)) changeSelection();
+  if (!thresholdNames.includes(event.target.name)) changeSelection();
 });
-sortAge.onclick = () => {
-  ageSort = ageSort === 'newest' ? 'oldest' : 'newest';
-  changeSelection();
-};
 clear.onclick = () => {
   for (const name of filterNames) field(name).value = '';
-  gameSearch = ageSort = field('search').value = '';
+  filterOdds = false;
   requestedThresholds = {...liveDefaults};
   writeThresholdInputs();
   changeSelection();
-  field('search').focus({preventScroll: true});
+  field('sport').focus({preventScroll: true});
 };
 window.addEventListener('popstate', () => {
   returnQuotePosition = takeQuotePosition();

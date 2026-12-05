@@ -647,6 +647,8 @@ def _dashboard_live_packet(tracked, positive, displayed, last_calculations, refe
         )
         bet_key = _dashboard_bet_key(row)
         offer["ranked_bet_id"] = hashed(bet_key)
+        if row.get('outside_odds_filter'):
+            offer['outside_odds_filter'] = True
         if row.get("dashboard_depth"):
             offer["ranked_until"] = row["ranked_until"].isoformat()
         else:
@@ -695,6 +697,7 @@ def dashboard(
     min_depth_usd=DASHBOARD_MIN_DEPTH_USD,
     odds_min=DASHBOARD_ODDS_MIN,
     odds_max=DASHBOARD_ODDS_MAX,
+    filter_odds=False,
     live_projection=False,
     pins=(),
     focused=False,
@@ -906,6 +909,9 @@ def dashboard(
             else None
         )
         item = dict(found, fresh=fresh, valuation_gap=gap, net_ev=net_ev, execution_expired=execution_expired)
+        if qualified and filter_odds:
+            probability = item['posted_probability']
+            item['outside_odds_filter'] = not probability or not longest <= F(probability) <= shortest
         if found["id"] in pinned_ids:
             tracked[found["id"]] = item
         if not (found["game_closed"] or found["outside_window"]):
@@ -916,6 +922,8 @@ def dashboard(
     inputs_unavailable = any(row["net_ev"] is None for row in current)
     valuation_coverage = None
     inventory = current if upcoming and not focused else []
+    if inventory and filter_odds:
+        inventory = [row for row in inventory if not row['outside_odds_filter']]
     timings["classification"] = (monotonic() - start) * 1000
     start = monotonic()
     if qualified:
@@ -1482,9 +1490,9 @@ def fresh_books(db, *, at, until, sport=None, family=None):
                                 last_priced_received=last_priced_received)
 
 
-def dashboard_books(db, *, at, sport, family, focused, timings):
+def dashboard_books(db, *, at, sport, family, focused, timings, horizon=HORIZON):
     """Attach current counts to the same transaction that read Dashboard offers."""
-    scope = dict(at=at, until=at + HORIZON, sport=sport, family=family)
+    scope = dict(at=at, until=at + horizon, sport=sport, family=family)
     start = monotonic()
     expiries, known, last_priced_received = _venue_book_facts(db, **scope, include_known=not focused)
     result = {}
@@ -1494,7 +1502,7 @@ def dashboard_books(db, *, at, sport, family, focused, timings):
         timings['venue_books'] = (monotonic() - start) * 1000
         start = monotonic()
     result['confirmed_venue_books'] = dict(
-        scope=dict(sport=sport, family=family, horizon_seconds=int(HORIZON.total_seconds())),
+        scope=dict(sport=sport, family=family, horizon_seconds=int(horizon.total_seconds())),
         read_at=at.isoformat(),
         venues=[
             dict(venue=venue, confirmed_priced_markets=sum(buckets.values()),

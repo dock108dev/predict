@@ -119,6 +119,8 @@ class DashboardUpcoming(PregameFixture):
                 )
                 if key == "thin":
                     book["levels"] = [{"price": ".25", "quantity": "4000"}]
+                if key == "ref-gap":
+                    book["levels"] = [{"price": ".50", "quantity": "200000"}]
                 book["contract"].update(expected(row))
                 with patch(
                     "app.storage.native_trading.reference",
@@ -185,6 +187,15 @@ class DashboardUpcoming(PregameFixture):
             self.assertEqual(outside["display"]["fair_odds"], "+400")
             self.assertIsNone(outside["display"]["net_ev"])
             self.assertNotIn("dashboard_depth", outside)
+            filtered = await tab.request.get(str(server.make_url(
+                "/api/research/dashboard?view=upcoming&horizon_hours=1&filter_odds=1&odds_max=250"
+            )))
+            self.assertTrue(filtered.ok)
+            narrowed = await filtered.json()
+            self.assertEqual(narrowed["total"], 1)
+            self.assertEqual(narrowed["rows"][0]["native_source"]["native_market_id"], "ref-gap")
+            self.assertEqual(narrowed["confirmed_venue_books"]["scope"]["horizon_seconds"], 3600)
+            self.assertFalse(narrowed["schedule_only"])
             await quiet.get_by_role("button", name=re.compile("View evidence")).click()
             dialog = tab.get_by_role("dialog")
             await dialog.locator("#dashboard-inspector-details > summary").click()
@@ -203,6 +214,7 @@ class DashboardUpcoming(PregameFixture):
             await expect(
                 thin.locator('td[data-label="Executable size"]')
             ).to_contain_text("Below minimum size")
+            await tab.locator(".dashboard-more-filters > summary").click()
             await tab.get_by_label("Show", exact=True).select_option("ranked")
             await expect(
                 tab.get_by_role("table", name="Ranked EV").locator("tbody tr")
@@ -709,10 +721,6 @@ class DashboardFollowBooks(PregameFixture):
                 await tab.wait_for_function(
                     "() => notices.some(notice => notice.ready)"
                 )
-                if phone:
-                    await tab.get_by_role("searchbox", name="Game").fill("Orlando")
-                    await tab.get_by_role("button", name="Search games").click()
-                    await expect(button).to_be_in_viewport()
                 await expect(button).to_be_visible()
                 row_top = (await button.bounding_box())["y"]
                 await button.click()
@@ -861,12 +869,8 @@ class DashboardFollowBooks(PregameFixture):
                 if phone:
                     await expect(button).to_be_focused()
                     assert abs((await button.bounding_box())["y"] - row_top) <= 24
-                    await expect(
-                        tab.get_by_role("searchbox", name="Game")
-                    ).to_have_value("Orlando")
-                    await expect(
-                        tab.get_by_role("combobox", name="Show")
-                    ).to_have_value(view)
+                    await expect(tab.get_by_role("searchbox", name="Game")).to_have_count(0)
+                    await expect(tab.locator("#dashboard-view")).to_have_value(view)
                 else:
                     await tab.get_by_role(
                         "button", name=re.compile(r"^Follow .*Novig$")
@@ -1608,7 +1612,7 @@ def test_upcoming_keeps_quiet_books_and_negative_ev_through_other_kickoff():
         table = page.get_by_role("table", name="Upcoming markets")
         expect(table).to_contain_text("Early matchup")
         expect(table).to_contain_text("-20.00%")
-        expect(table).to_contain_text("$100.00 at posted odds or better")
+        expect(table).to_contain_text("$100.00")
 
         page.clock.run_for(5_000)
         expect(page.locator("html")).to_have_attribute("data-refilling", "true")
@@ -1618,11 +1622,11 @@ def test_upcoming_keeps_quiet_books_and_negative_ev_through_other_kickoff():
         expect(table).to_have_count(0)
         pending[0].fulfill(json=packet(future, 5, 1))
         expect(table).to_contain_text("Later matchup")
-        expect(table).to_contain_text("$100.00 at posted odds or better")
+        expect(table).to_contain_text("$100.00")
 
         page.clock.run_for(11_000)
         expect(table).to_contain_text("Later matchup")
-        expect(table).to_contain_text("$100.00 at posted odds or better")
+        expect(table).to_contain_text("$100.00")
         expect(table.locator('[data-label="Fair odds"]')).to_contain_text("+150")
         expect(table.locator('[data-label="Posted odds"]')).to_contain_text("+100")
         expect(table.locator('[data-label="EV"]')).to_contain_text("-20.00%")
@@ -3702,7 +3706,7 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
             "button", name=re.compile(r"Polymarket US · View evidence$")
         )
         expect(rows.first).to_have_attribute("data-bet", "washington")
-        expect(winner).to_contain_text("$252.50 at posted odds or better")
+        expect(winner).to_contain_text("$252.50")
         expect(page.locator('[data-venue="polymarket_us"] .dashboard-venue-price-count')).to_have_text(
             "6 markets with a stored price"
         )
@@ -3721,7 +3725,7 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
             "6 markets with a stored price"
         )
         expect(winner.locator('[data-label="EV"]')).to_contain_text("-0.43%")
-        expect(winner).to_contain_text("$252.50 at posted odds or better")
+        expect(winner).to_contain_text("$252.50")
         expect(rows.first).to_have_attribute("data-bet", "washington")
         expect(
             dialog.get_by_role("heading", name=re.compile("Polymarket US"))
@@ -3756,7 +3760,7 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
         browser.close()
 
 
-def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
+def test_dashboard_resumes_filtered_game_time_and_narrows_failed_read():
     from playwright.sync_api import expect, sync_playwright
 
     now = datetime.now(timezone.utc)
@@ -3804,10 +3808,12 @@ def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
         browser = playwright.chromium.launch()
         page = browser.new_page(viewport={"width": 390, "height": 844})
         page.route("**/*", serve)
-        page.goto("http://predict.fixture/?board_sport=NBA&board_family=moneyline")
-        game = page.get_by_role("searchbox", name="Game")
-        game.fill("Minnesota at Chicago")
-        page.get_by_role("button", name="Search games").click()
+        page.goto("http://predict.fixture/?board_sport=NBA&board_family=moneyline&board_search=Chicago&board_sort=oldest")
+        expect(page.get_by_role("searchbox")).to_have_count(0)
+        expect(page.get_by_role("button", name="Quote age")).to_have_count(0)
+        assert "board_search" not in page.url and "board_sort" not in page.url
+        page.get_by_label("Game time", exact=True).select_option("3")
+        page.locator(".dashboard-more-filters > summary").click()
         expect(page.get_by_label("Show", exact=True)).to_have_value("")
         ranked_rows = page.locator("#dashboard-rows > tr")
         expect(ranked_rows).to_have_attribute("data-bet", "main")
@@ -3831,25 +3837,17 @@ def test_dashboard_resumes_filtered_game_scan_and_narrows_failed_read():
             sport="NBA",
             family="moneyline",
             view="fresh",
-            search="Minnesota at Chicago",
+            horizon_hours="3",
         )
 
-        page.locator(".dashboard-more-filters > summary").click()
-        page.get_by_label("Sort by", exact=True).select_option("newest")
-        expect(page.locator("#dashboard-age-heading")).to_have_attribute(
-            "aria-sort", "ascending"
-        )
         page.get_by_role("button", name="Next", exact=True).click()
         expect(page.locator("#dashboard-page")).to_have_text("51–51 of 99 bets")
-        page.get_by_role("link", name="Find this game in Market History").click()
-        expect(page.get_by_role("searchbox", name="Game")).to_have_value(
-            "Minnesota at Chicago"
-        )
+        page.get_by_role("link", name="Data", exact=True).click()
         page.get_by_role("link", name="Dashboard", exact=True).click()
         expect(table).to_be_visible()
-        expect(game).to_have_value("Minnesota at Chicago")
+        expect(page.get_by_label("Game time", exact=True)).to_have_value("3")
         expect(page.locator("#dashboard-page")).to_have_text("51–51 of 99 bets")
-        assert reads[-1]["sort"] == "newest"
+        assert reads[-1]["horizon_hours"] == "3" and "sort" not in reads[-1]
         expect(page.get_by_label("Show", exact=True)).to_have_value("fresh")
 
         page.locator("#dashboard-support > summary").click()
@@ -4020,23 +4018,22 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         table = page.get_by_role("table", name="Upcoming markets")
         expect(table).to_be_visible()
         applied = page.locator("#dashboard-applied")
-        expect(applied).to_have_text("Next 24h · $25+ at ask to rank · −300 to +300")
+        expect(applied).to_have_text("$25 minimum size to rank")
         assert reads[0] == dict(limit="50", offset="0", view="upcoming", live="1")
         ev_cells = table.locator('[data-label="EV"]')
         expect(ev_cells).to_have_text(["+3.00%", "-2.00%"])
         expect(table.locator('[data-label="Executable size"]')).to_have_text(
-            ["$864.08 at posted odds or better", "$134.91 at posted odds or better"]
+            ["$864.08", "$134.91"]
         )
-        expect(page.get_by_text("Change live thresholds", exact=True)).to_be_hidden()
+        expect(page.get_by_label("Min odds", exact=True)).to_be_visible()
         page.locator(".dashboard-more-filters > summary").click()
-        page.get_by_text("Change live thresholds", exact=True).click()
         page.locator("#dashboard-min-depth").fill("50.50")
         page.locator("#dashboard-odds-min").fill("-250")
         page.locator("#dashboard-odds-max").fill("250")
-        page.get_by_role("button", name="Apply thresholds").click()
-        expect(applied).to_contain_text("$50.50+ at ask")
+        page.get_by_role("button", name="Apply odds range").click()
+        expect(applied).to_contain_text("$50.50 minimum size to rank")
         expect(page.locator("#dashboard-status")).to_contain_text(
-            "required executable amount"
+            "No upcoming offers match these filters"
         )
         assert reads[-1] == dict(
             limit="50",
@@ -4044,6 +4041,7 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
             view="upcoming",
             live="1",
             min_depth_usd="50.5",
+            filter_odds="1",
             odds_min="-250",
             odds_max="250",
         )
@@ -4313,6 +4311,8 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
             "datetime", built.isoformat()
         )
         expect(table.get_by_text("+120", exact=True)).to_be_visible()
+        expect(board_coverage).to_be_hidden()
+        page.locator("#dashboard-support > summary").click()
         expect(board_coverage).to_be_visible()
         expect(board_coverage).to_have_text("At board check · 11 priced offers reviewed · 8 need a venue recheck")
         positive = table.locator('.dashboard-quoted-ev[data-sign="positive"]')

@@ -119,6 +119,114 @@ more than 150 MiB free. Keep the protected runway intact, isolate the optional
 native snapshot write, and commit the exact sportsbook input with an explicit
 valuation reason when the native write cannot fit.
 
+### Receipt-preservation release
+
+The guarded workflow installed `3452f4da68290610e1e4c17f30dddc8495f4bbc8`
+on web, collector, and archive with migration 137. Optional native EV writes
+use a savepoint inside the ordinary SGO transaction. When the native write
+hits a known capacity guard, roll back the incomplete native changes and
+record the reason on the current offer. The outer transaction still commits
+the exact sportsbook receipt and quotes. Keep the venue price visible and
+retain an earlier EV as history. An accepted withdrawal takes precedence.
+Later native evidence can publish the calculation with the accepted line.
+[Guarded release and CI](https://github.com/dock108dev/predict/actions/runs/47566851142)
+
+Final CI passed 385 portable tests and 28 subtests, 99 PostgreSQL 16 tests
+and 13 subtests, 41 Chromium tests and four subtests, and the proxy checks.
+The disposable 396-offer fan-out reached SQL commit in 2.46 seconds from
+receipt. Twelve independent, shape-matched ordinary receipts with competing
+native writes committed within 0.784 seconds of receipt in the separate
+disposable replay. The exact browser regression covered confirmation,
+material odds changes, withdrawal, mismatched references and expired depth.
+
+The final revision accepted an ordinary SGO response at 3:47:42.173 PM
+Eastern in the same pressure condition that previously rolled back six
+receipts. The commit was observed by 3:47:46.567. The durable source receipt
+and exact normalized quote survived. Dashboard and Follow showed Boston
+University −8.5 on Polymarket US at 53¢ at 1149 px and 390 px. Both labeled
+live EV as deferred by the storage limit and showed the previous −4.03%
+under Last calculated EV. The final revision also showed an available
+calculation for Eastern Washington at Northern Colorado, Under 154.5 on
+Polymarket US, at 48¢ and +5.52% on the $25 basis in Dashboard and Follow.
+Data reopened a saved confirmation with the same price and EV at both widths.
+Browser, SQL and original-response evidence is under `.local/price-flow-app-qa/`.
+
+At 4:12 PM the final revision also published New Hampshire at Boston
+University, Polymarket US Under 136.5, at 47¢ (+113) and +1.76% EV on a $25
+stake, with fees excluded. The venue source change was 4:12:24.900582 PM
+Eastern and the collector received it at 4:12:25.293096. The snapshot was
+written at 4:12:26.646700. A separate read-only SQL statement still saw the
+preceding head in a statement started at 4:12:28.553968 and observed the
+committed update by 4:12:28.940440. Signed-in Follow showed that revision
+at 4:12:29.126 and both Dashboard and Follow showed it by 4:12:30.523.
+The venue increase was in executable depth. The 47¢ ask and the EV remained
+the same. The committed sportsbook line kept its 3:46:32 PM price timestamp
+and 3:47:42.173208 PM confirmation timestamp. The independent SQL read gives
+an upper bound for commit and the browser samples give observed visibility.
+
+The 3:50 PM protected window committed 10 of 12 captures on time. Oral
+Roberts at Arkansas and USC at Oregon were refused before paid dispatch by
+the research retention guard. In that same window, Texas at Georgia had a
+provider receipt at 3:50:06.132 and a durable commit observed at 3:50:27.863,
+before 3:51. Signed-in Data opened the exact late capture. The raw archive
+verified the SHA-256 of its 843,763-byte response.
+The ordinary original-response archive was already at its 16,384-entry cap.
+Normalized working receipts continued to commit. The protected
+original-response archive recorded zero gaps after the 3:50 window.
+
+At 3:57:47.965 PM the final collector entered maintenance. Docker recorded an
+exit with status 1 at 3:58:01.728 and started the replacement at 3:58:01.897.
+It accepted an ordinary SGO receipt at 3:58:27.512, and the publication
+clocks for Kalshi, Novig and Polymarket US advanced by 3:59:06. The earlier
+2:36 PM maintenance interval independently demonstrated a clean exit.
+
+### Completed hosted hour
+
+Observed the exact final revision from 3:45:36 to 4:45:36 PM Eastern on
+December 5. Web, collector, and archive were healthy at close. Three
+supervised maintenance handoffs restarted the collector. The highest
+sampled ownership was one, with one sample at zero during a handoff.
+One of 121 samples timed out on the native offer table during the last
+maintenance rewrite. The next sample showed the replacement running.
+Database headroom was about 124 MiB at the tightest successful sample and
+169 MiB at the closing sample, under the existing 4 GiB cap. At close, the last
+working SGO receipt was 4:44:13.836 and all three native venues had published
+within the previous eight seconds.
+
+The hour committed 26 ordinary working receipts. Two of them committed
+through the native storage fallback, which affected 12 offers and left two
+with the reason still active at close. The sampled counters recorded three
+ordinary turns and two discovery turns yielding to T−10. One ordinary turn
+expired while a request was in flight. No discovery walk was accepted in
+this hour. The final forecast called for one discovery walk every 3.5 hours.
+The budget and rotation checks exercised affordable partial
+discovery walks in the disposable tests.
+
+Fourteen of sixteen naturally due T−10 captures committed before their
+deadlines. All three 4:20 PM targets and the 4:35 PM Temple at Pennsylvania
+target followed the first window's ten timely captures. The two earlier
+retention refusals used zero objects. All 80 baseline checkpoint anchors and
+the nine fingerprints of the 15-record pinned export matched at close. The
+protected raw archive held 24 entries with no recorded gaps. The ordinary
+raw archive remained at its cap. Normalized Last seen evidence advanced to
+4:44:13.836 with 140 current event records.
+
+The hour settled 80 objects in 47 successful requests with no new held or
+interrupted charges. Of those, 18 objects covered settlement outcome checks.
+The authenticated meter at 4:46 PM returned 83,081 of 100,000 objects with
+no reset timestamp. The ledger agreed with that total. It retained the
+prior 155 interrupted objects and the 5,000-object buffer, leaving 11,764
+available before the 95,000-object ceiling. The operating-day plan was
+1,730 objects, with 351 charged on December 5 through the closing sample.
+December 12 Eastern remains the planning date. When the provider omits its
+reset timestamp, opening a new billing window requires two authenticated
+zero observations and clear admission guards. The reset path passed in
+disposable fixtures. The actual December provider reset is pending.
+
+Read-only hosted samples, receipt and ledger totals, and continuity evidence
+are retained in `.local/price-flow-20261205/`. The signed-in offer chronology
+and protected Data witness are retained in `.local/price-flow-app-qa/`.
+
 ## Source limits and capture history
 
 The Dec 4 ten-minute audit found two different availability failures. In the

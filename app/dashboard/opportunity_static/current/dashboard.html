@@ -36,25 +36,23 @@
     </header>
     <div class="dashboard-results">
       <form id="dashboard-filters" class="dashboard-filters" aria-label="Opportunity filters">
-        <div class="dashboard-find-game"><label for="dashboard-search" class="sr-only">Game</label><div><input id="dashboard-search" name="search" type="search" maxlength="120" placeholder="Team or matchup"><button id="dashboard-search-submit" type="submit" aria-label="Search games" formnovalidate>Search</button></div></div>
-        <div class="dashboard-view-filter"><label for="dashboard-view" class="sr-only">Show</label><select id="dashboard-view" name="view"><option value="">All upcoming</option><option value="ranked">Ranked EV</option><option value="all">Latest saved snapshot</option><option value="fresh">Fresh prices</option><option value="unavailable">Fresh prices with EV unavailable</option></select></div>
+        <div class="dashboard-primary-filters">
+          <div><label for="dashboard-sport">Sport</label><select id="dashboard-sport" name="sport"><option value="">All sports</option><option>NFL</option><option>NCAAF</option><option>NBA</option><option>NCAAB</option><option>MLB</option><option>NHL</option></select></div>
+          <div><label for="dashboard-time">Game time</label><select id="dashboard-time" name="horizon_hours"><option value="">Next 24 hours</option><option value="1">Next hour</option><option value="3">Next 3 hours</option><option value="6">Next 6 hours</option><option value="12">Next 12 hours</option></select></div>
+          <div id="dashboard-live-filters" class="dashboard-odds-range" role="group" aria-label="American odds range">
+            <div><label for="dashboard-odds-min">Min odds</label><input id="dashboard-odds-min" name="odds_min" type="number" min="-100000" max="100000" step="1" value="-300" required></div>
+            <div><label for="dashboard-odds-max">Max odds</label><input id="dashboard-odds-max" name="odds_max" type="number" min="-100000" max="100000" step="1" value="300" required></div>
+            <button id="dashboard-apply-thresholds" type="submit" aria-label="Apply odds range">Apply</button>
+          </div>
+        </div>
         <details class="dashboard-more-filters">
-          <summary>Filters</summary>
+          <summary>More filters</summary>
           <div class="dashboard-filter-fields">
-            <div><label for="dashboard-sport">Sport</label><select id="dashboard-sport" name="sport"><option value="">All sports</option><option>NFL</option><option>NCAAF</option><option>NBA</option><option>NCAAB</option><option>MLB</option><option>NHL</option></select></div>
+            <div><label for="dashboard-view">Show</label><select id="dashboard-view" name="view"><option value="">All upcoming</option><option value="ranked">Ranked EV</option><option value="all">Latest saved snapshot</option><option value="fresh">Fresh prices</option><option value="unavailable">Fresh prices with EV unavailable</option></select></div>
             <div><label for="dashboard-family">Bet type</label><select id="dashboard-family" name="family"><option value="">All bet types</option><option value="moneyline">Moneyline</option><option value="spread">Spread</option><option value="total">Total</option></select></div>
             <div><label for="dashboard-venue">Venue</label><select id="dashboard-venue" name="venue"><option value="">All venues</option><option value="kalshi">Kalshi</option><option value="polymarket_us">Polymarket US</option><option value="novig">Novig</option><option value="prophetx">ProphetX</option></select></div>
             <div><label for="dashboard-rows-count">Rows per page</label><select id="dashboard-rows-count" name="rows"><option>25</option><option selected>50</option><option>100</option></select></div>
-            <div><label for="dashboard-mobile-sort">Sort by</label><select id="dashboard-mobile-sort" name="sort"><option value="">EV (high to low)</option><option value="newest">Newest quote first</option><option value="oldest">Oldest quote first</option></select></div>
-            <details id="dashboard-live-filters" class="dashboard-live-filters">
-              <summary>Change live thresholds</summary>
-              <div>
-                <label for="dashboard-min-depth">Minimum executable amount ($)<input id="dashboard-min-depth" name="min_depth_usd" type="number" min="0.01" max="1000000" step="0.01" value="25" required></label>
-                <label for="dashboard-odds-min">Shortest posted odds<input id="dashboard-odds-min" name="odds_min" type="number" min="-100000" max="100000" step="1" value="-300" required></label>
-                <label for="dashboard-odds-max">Longest posted odds<input id="dashboard-odds-max" name="odds_max" type="number" min="-100000" max="100000" step="1" value="300" required></label>
-                <button id="dashboard-apply-thresholds" type="submit">Apply thresholds</button>
-              </div>
-            </details>
+            <div id="dashboard-depth-filter"><label for="dashboard-min-depth">Minimum size ($)</label><input id="dashboard-min-depth" name="min_depth_usd" type="number" min="0.01" max="1000000" step="0.01" value="25" required></div>
           </div>
         </details>
         <button id="dashboard-clear" type="button" hidden>Clear filters</button>
@@ -63,11 +61,9 @@
         <p id="dashboard-applied" class="dashboard-applied"></p>
         <p id="dashboard-ranked-count" class="dashboard-ranked-count" hidden></p>
         <small id="dashboard-fee-note" hidden>EV excludes fees</small>
-        <p id="dashboard-board-coverage" hidden></p>
         <p id="dashboard-reference-estimate" hidden>Ranked EV may use older sportsbook prices while reference collection is delayed.</p>
       </div>
       <p id="dashboard-status" role="status" aria-live="polite">Reading odds snapshot…</p>
-      <a id="dashboard-game-history" href="/data" hidden>Find this game in Market History</a>
       <div id="dashboard-recovery" class="dashboard-recovery" hidden>
         <button id="dashboard-retry" type="button">Retry this view</button>
         <button id="dashboard-narrow" type="button">Show fresh prices</button>
@@ -108,7 +104,7 @@
       </div>
       <div id="dashboard-table" class="dashboard-table-wrap" hidden>
         <table class="catalog-table dashboard-table" role="table" aria-labelledby="dashboard-opportunities">
-          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Game</th><th scope="col" role="columnheader">Bet</th><th id="dashboard-venue-heading" scope="col" role="columnheader">Best venue</th><th id="dashboard-posted-heading" scope="col" role="columnheader">Ask</th><th id="dashboard-fair-heading" scope="col" role="columnheader">Fair odds</th><th id="dashboard-ev-heading" scope="col" role="columnheader" aria-sort="descending">Net EV</th><th id="dashboard-book-heading" scope="col" role="columnheader">Executable size</th><th id="dashboard-age-heading" scope="col" role="columnheader" aria-sort="none"><button id="dashboard-sort-age" type="button">Quote age</button></th></tr></thead>
+          <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Game</th><th scope="col" role="columnheader">Bet</th><th id="dashboard-venue-heading" scope="col" role="columnheader">Best venue</th><th id="dashboard-posted-heading" scope="col" role="columnheader">Ask</th><th id="dashboard-fair-heading" scope="col" role="columnheader">Fair odds</th><th id="dashboard-ev-heading" scope="col" role="columnheader" aria-sort="descending">EV</th><th id="dashboard-book-heading" scope="col" role="columnheader">Size at ask</th><th scope="col" role="columnheader">Quote age</th></tr></thead>
           <tbody id="dashboard-rows" role="rowgroup"></tbody>
         </table>
       </div>
@@ -134,6 +130,7 @@
     </div>
     <details class="dashboard-support" id="dashboard-support">
       <summary>Coverage &amp; diagnostics</summary>
+      <p id="dashboard-board-coverage" hidden></p>
       <p class="workspace-reference-collection" data-reference-collection role="status" hidden></p>
       <section id="dashboard-venue-books" class="dashboard-venue-books" aria-labelledby="dashboard-venue-books-title" hidden>
         <h2 id="dashboard-venue-books-title">Venue markets</h2>
