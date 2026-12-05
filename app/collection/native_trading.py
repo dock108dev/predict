@@ -100,9 +100,7 @@ class NativeTrading:
     def write(self, observations, *, timing=None):
         from psycopg.errors import LockNotAvailable
 
-        from app.research.records import LOCK as STORAGE_ADMISSION_LOCK
         from app.storage.native_trading import PUBLICATION_LOCK, publish
-        from .mens_d1_jobs import _late_capture_due
         from .runtime_status import AUTHORITY_LOCK
 
         monitor_idle = self.monitor_admission_idle()
@@ -128,19 +126,8 @@ class NativeTrading:
                 db.execute("SELECT pg_advisory_lock_shared(%s)", (AUTHORITY_LOCK,))
             except LockNotAvailable:
                 return deferred("native_publication_lock_timeout")
-            if not self.enabled() or self.protected() or _late_capture_due(db, self.now()):
-                return deferred("protected_checkpoint")
-            storage_started = monotonic()
             if monitor_idle is not None and not monitor_idle.is_set():
                 return deferred(SGO_MONITOR_ADMISSION_PENDING)
-            if not db.execute(
-                "SELECT pg_try_advisory_lock(%s) acquired", (STORAGE_ADMISSION_LOCK,)
-            ).fetchone()["acquired"]:
-                return deferred("native_storage_admission_busy")
-            if monitor_idle is not None and not monitor_idle.is_set():
-                return deferred(SGO_MONITOR_ADMISSION_PENDING)
-            if timing is not None:
-                timing["storage_lock_ms"] = round((monotonic() - storage_started) * 1000, 3)
             with db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
                 runtime = db.execute(
@@ -152,12 +139,8 @@ class NativeTrading:
                     or str(runtime["runtime_id"]) != self.owner.service.runtime_id
                 ):
                     return deferred("native_runtime_authority_changed")
-                if (
-                    not self.enabled()
-                    or self.protected()
-                    or _late_capture_due(db, self.now())
-                ):
-                    return deferred("protected_checkpoint")
+                if not self.enabled():
+                    return deferred("native_runtime_authority_changed")
                 paused = set(runtime["paused_sources"]) if runtime else set()
                 accepted = {
                     key: value
@@ -210,9 +193,9 @@ class NativeTrading:
         for start in range(0, len(values) or 1, WRITE_BATCH):
             batch = dict(values[start : start + WRITE_BATCH])
             while True:
-                if not self.enabled() or self.protected():
+                if not self.enabled():
                     if timing is not None:
-                        timing["disposition"] = "stopped_or_protected"
+                        timing["disposition"] = "stopped"
                     return False
                 if monitor_idle is not None and not monitor_idle.is_set():
                     if wait_for_sgo_turn:
@@ -313,7 +296,7 @@ class NativeTrading:
             pending = {key: stream.gaps[key] for key in stream.pending_gaps}
             if pending:
                 self._note_feed_time("polymarket_us", "last_stream_gap_at", max(pending.values()))
-            if not self.enabled() or self.protected():
+            if not self.enabled():
                 await asyncio.sleep(1)
                 continue
             rows = await asyncio.to_thread(self._stream_gap_rows, pending, startup=startup,
@@ -737,7 +720,7 @@ class NativeTrading:
             if b["venue"] == "novig":
                 grouped[b["event_id"]].add(b["market_id"])
         for eid, wanted in grouped.items():
-            if self.protected() or not self.enabled("novig") or self.now() >= cutoff:
+            if not self.enabled("novig") or self.now() >= cutoff:
                 break
             (event, proof, reason), inventory = await asyncio.gather(
                 novig.read_event_metadata(eid, cutoff, lifecycle=True),
@@ -773,11 +756,7 @@ class NativeTrading:
                     self.bindings[cid] = binding
             pending = dict(refreshed)
             for mid in sorted(wanted):
-                if (
-                    self.protected()
-                    or not self.enabled("novig")
-                    or self.now() >= cutoff
-                ):
+                if not self.enabled("novig") or self.now() >= cutoff:
                     break
                 sides = {cid: b for cid, b in refreshed.items() if b["market_id"] == mid}
                 if not sides:
@@ -828,9 +807,6 @@ class NativeTrading:
             if not self.enabled(venue):
                 if stream is not None:
                     await stream.close()
-                await asyncio.sleep(1)
-                continue
-            if self.protected():
                 await asyncio.sleep(1)
                 continue
             plan, stream_pmus = self._book_plan(venue)

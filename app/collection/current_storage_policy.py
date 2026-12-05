@@ -28,6 +28,13 @@ def database_byte_cap(gib):
 
 
 SQL_BYTE_CAP = database_byte_cap(os.environ.get('PREDICT_DATABASE_CAP_GIB', '2'))
+BOARD_SQL_BYTE_CAP = 512 * MIB
+# These relations are the collector-owned serving state and its short-lived
+# exact revisions. Protected captures and saved research use the shared cap.
+BOARD_TABLES = (
+    'native_trading_offer', 'native_trading_snapshot', 'native_trading_book_summary',
+    'native_trading_sgo_game',
+)
 FREE_DISK_BYTE_FLOOR = GIB
 WRITER_TABLES = ('data_runtime', 'data_runtime_command', 'comparison_publication',
                  'acquisition_receipt', 'native_book_revision', 'native_ladder_revision',
@@ -83,9 +90,30 @@ def require_disk_space(path, append_bytes=0):
         raise BudgetStop('current_observation_disk_free_floor')
 
 
-def sql_usage(db):
-    """The same whole-database physical quantity enforced by the runtime."""
-    value = db.execute('SELECT pg_database_size(current_database()) n').fetchone()['n']
+def _validate_usage(value):
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError('current_database_storage_usage')
     return value
+
+
+_BOARD_SIZE = """(SELECT COALESCE(sum(pg_total_relation_size(c.oid)),0)::bigint
+    FROM pg_class c JOIN pg_namespace ns ON ns.oid=c.relnamespace
+    WHERE ns.nspname='public' AND c.relname=ANY(%s) AND c.relkind='r')"""
+
+
+def board_sql_usage(db):
+    """Measure board heap, indexes and TOAST against its own allocation."""
+    return _validate_usage(db.execute(f'SELECT {_BOARD_SIZE} n', (list(BOARD_TABLES),)).fetchone()['n'])
+
+
+def sql_usage(db):
+    """Physical bytes charged to collection and retained evidence outside the board pool."""
+    return _validate_usage(db.execute(
+        f'SELECT greatest(0,pg_database_size(current_database()) - {_BOARD_SIZE}) n',
+        (list(BOARD_TABLES),),
+    ).fetchone()['n'])
+
+
+def database_sql_usage(db):
+    """Total PostgreSQL footprint for the combined process safety guard."""
+    return _validate_usage(db.execute('SELECT pg_database_size(current_database()) n').fetchone()['n'])

@@ -144,8 +144,8 @@ def test_native_dashboard_retries_same_observation_after_monitor_admission(monke
             checkpoint = protected
         finally:
             idle.set()
-        assert await asyncio.wait_for(saved, timeout=1) is not protected
-        assert writes == [observation] * (1 if protected else 2)
+        assert await asyncio.wait_for(saved, timeout=1)
+        assert writes == [observation] * 2
 
     asyncio.run(exercise())
 
@@ -766,12 +766,6 @@ def test_novig_detail_publishes_before_later_reads_and_catalog_backlog(
                                 read_book=read_book, read_market_metadata=read_market_metadata)
         assert await asyncio.wait_for(worker.read_novig(novig, plan, CUTOFF + timedelta(seconds=6)), 2)
         timing = worker.progress["novig_detail_publications"][-1]
-        if disposition == "protected":
-            assert calls == [("event", first["event_id"]), ("catalog", first["event_id"]),
-                             ("detail", first["market_id"])]
-            assert writes == []
-            assert timing["accepted"] is False and timing["disposition"] == "stopped_or_protected"
-            return
         assert calls == [("event", first["event_id"]), ("catalog", first["event_id"]),
                          ("detail", first["market_id"]),
                          ("market" if disposition == "withdrawn" else "detail", second["market_id"])]
@@ -840,7 +834,7 @@ def test_novig_ready_pair_overtakes_other_events_at_a_catalog_transaction_bounda
         monkeypatch.setattr(worker, "_novig_batches", prepared)
         assert await asyncio.wait_for(worker.read_novig(None, exact, CUTOFF), 3)
         assert writes[0] == list(catalog)[:WRITE_BATCH]
-        if interruption:
+        if interruption == "stop":
             assert len(writes) == 1
             assert worker.progress["novig_detail_publications"][-1]["accepted"] is False
         else:

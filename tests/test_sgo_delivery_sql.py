@@ -270,7 +270,6 @@ class SgoDeliverySQL(PregameFixture):
 
     def test_native_storage_refusal_commits_new_trusted_reference_and_clears_current_ev(self):
         from app.collection import current_storage_policy
-        from app.storage.sportsgameodds_reference import HISTORY_RUNWAY
 
         old = self.snapshot()
         original, record = old["snapshot"]["book"], old["snapshot"]["record"]
@@ -280,11 +279,11 @@ class SgoDeliverySQL(PregameFixture):
                 odd["byBookmaker"]["fanduel"],
                 odds="+145" if odd_id == HOME else "-110", lastUpdatedAt=clock().isoformat(),
             )
-        # Match the hosted shape: SGO has room to commit, while the projected
-        # physical headroom for optional native snapshots is zero.
+        # Exhaust only the board pool. Its local write refusal must still
+        # leave SGO evidence and clock advancement in the outer transaction.
         with self.connect() as db:
-            protected_cap = current_storage_policy.sql_usage(db) + HISTORY_RUNWAY
-        with patch.object(current_storage_policy, "SQL_BYTE_CAP", protected_cap):
+            board_cap = current_storage_policy.board_sql_usage(db)
+        with patch.object(current_storage_policy, "BOARD_SQL_BYTE_CAP", board_cap):
             accepted = self.ingest_page([edited])
         self.assertEqual(self.ingress.metrics["sgo_dashboard_publication"], dict(
             affected=1, published=0, expired=0, unavailable=1, reason="native_storage_capacity",
@@ -329,7 +328,7 @@ class SgoDeliverySQL(PregameFixture):
         edited["odds"][HOME]["byBookmaker"]["betmgm"].update(
             available=False, lastUpdatedAt=clock().isoformat(),
         )
-        with patch.object(current_storage_policy, "SQL_BYTE_CAP", protected_cap):
+        with patch.object(current_storage_policy, "BOARD_SQL_BYTE_CAP", board_cap):
             self.ingest_page([edited])
         quote, followed = self.read()
         self.assertEqual(quote["calculation"]["reason"], "reference_withdrawn")

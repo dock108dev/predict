@@ -214,11 +214,11 @@ class DataRuntime:
 
     def resource_guard(self):
         from .continuous import rss
-        from .current_storage_policy import require_disk_space, SQL_BYTE_CAP
+        from .current_storage_policy import BOARD_SQL_BYTE_CAP, SQL_BYTE_CAP, database_sql_usage, require_disk_space, sql_usage
         require_disk_space(ROOT / '.local/postgres')
-        self.sql_bytes = self.lock_connection.execute('SELECT pg_database_size(current_database()) n').fetchone()['n']
-        if self.sql_bytes >= SQL_BYTE_CAP:
+        if database_sql_usage(self.lock_connection) >= SQL_BYTE_CAP + BOARD_SQL_BYTE_CAP:
             raise ValueError('data_runtime_sql_storage_guard')
+        self.sql_bytes = sql_usage(self.lock_connection)
         sampled = rss()
         if self.service is not None:
             self.service.sampled_rss = sampled
@@ -493,17 +493,20 @@ class DataRuntime:
 
 
 def needs_storage_interval(report, *, sql_bytes=None):
-    from .current_storage_policy import SQL_BYTE_CAP, MIB
+    from .current_storage_policy import BOARD_SQL_BYTE_CAP, SQL_BYTE_CAP, MIB
     # A busy publication lock can prevent the minute maintenance scan from
     # measuring deferred rewrites. The independent measured database size still
     # needs an orderly interval before ingress hits the fatal cap. Do not wait
     # for a stale/empty deferred list to describe that already observed pressure.
     if sql_bytes is not None and sql_bytes >= SQL_BYTE_CAP-128*MIB:
         return True
-    if not isinstance(report,dict) or report.get('after_bytes',0)<SQL_BYTE_CAP-192*MIB:
+    if not isinstance(report, dict):
         return False
-    return any(r['reason']=='rewrite_headroom' and r.get('reusable_bytes',0)>=32*MIB
-               for r in report.get('deferred',()))
+    shared_pressure = report.get('after_bytes', 0) >= SQL_BYTE_CAP - 192 * MIB
+    board_pressure = report.get('board_after_bytes', 0) >= BOARD_SQL_BYTE_CAP - 128 * MIB
+    return any(r['reason'] == 'rewrite_headroom' and r.get('reusable_bytes', 0) >= 32 * MIB
+               and (board_pressure if r.get('board') else shared_pressure)
+               for r in report.get('deferred', ()))
 
 
 async def run(config_path=None, shutdown_deadline=None):

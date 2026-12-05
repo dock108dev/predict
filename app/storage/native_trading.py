@@ -245,21 +245,14 @@ def event_league(record):
 def publish(db, observations, *, at, prune=False, reference_only=False, timing=None, sgo_delivery=None):
     """One ordered current observation per exact native selection across restarts."""
     at = stamp(at)
-    from app.collection.current_storage_policy import SQL_BYTE_CAP, sql_usage
+    from app.collection.current_storage_policy import BOARD_SQL_BYTE_CAP, board_sql_usage, require_disk_space
     from app.collection.sgo_capabilities import CURRENT_BOOKS
-    from app.research.experiment import next_late_storage_reservation, sql_runway_bytes
-    from app.research.records import LOCK as STORAGE_ADMISSION_LOCK
-    from .sportsgameodds_reference import HISTORY_RUNWAY
+    from app.collection.odds_http import BudgetStop
+    from .store import ROOT
 
     setup_started = monotonic()
     with db.transaction():
         db.execute("SELECT pg_advisory_xact_lock(%s)", (PUBLICATION_LOCK,))
-        if not db.execute(
-            "SELECT pg_try_advisory_xact_lock(%s) acquired", (STORAGE_ADMISSION_LOCK,)
-        ).fetchone()["acquired"]:
-            return dict(
-                state="deferred", reason="native_storage_admission_busy", published=0
-            )
         if prune:
             db.execute(
                 "DELETE FROM public.native_trading_offer WHERE starts_at<=%s",
@@ -273,11 +266,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             )
         if not observations:
             return dict(state="ready", published=0)
-        # A checkpoint can enter its window after the collector's last
-        # priority check. Leave room for its full reservation, including
-        # any late-claim top-up, when optional native snapshots are admitted.
-        protected = max(HISTORY_RUNWAY, sql_runway_bytes(next_late_storage_reservation(db, at=at)))
-        runway = max(0, (SQL_BYTE_CAP - protected - sql_usage(db)) // 2)
+        runway = max(0, (BOARD_SQL_BYTE_CAP - board_sql_usage(db)) // 2)
         if runway < MAX_SNAPSHOT_BYTES:
             return dict(state="deferred", reason="native_storage_capacity", published=0)
         retained = db.execute(
@@ -308,6 +297,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             return dict(
                 state="deferred", reason="native_snapshot_capacity", published=0
             )
+        try:
+            require_disk_space(ROOT / '.local/postgres', min(available, len(observations) * MAX_SNAPSHOT_BYTES) * 2)
+        except BudgetStop as error:
+            return dict(state="deferred", reason=str(error), published=0)
         novig_events = {
             item["event_id"]
             for item in observations.values()

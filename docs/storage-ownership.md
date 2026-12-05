@@ -25,6 +25,7 @@ retains its own provider provenance.
 | Calculation settings, inputs, and results | `comparison_policy_revision` has one active settings revision. `comparison_snapshot` and `comparison_snapshot_result` preserve original inputs and exact result bytes. New results also bind the settings revision with a foreign key. Ordinary results hold EV values and the default $100 modeled arbitrage payoff, with its fee evidence identity. | Live and manual comparisons, replay, and pinned Details. |
 | Display and inspection | `comparison_publication` holds live and manual heads, current components, Coverage, and Scanner. `comparison_result_reference` holds ordered members, review pins, and leases. The compact read projection is on the exact result row. | Historical/research comparisons, modeled Arbitrage, Coverage, Raw Odds, and Scanner. |
 | Current Opportunities | `current_pregame_calculation` holds complete per-offer values. `current_pregame_work` retains accepted affected-event work, and `current_pregame_revision` supplies a cheap read cursor. | Opportunities, Browse, Open Game, comparison and Trading Fees examples. |
+| Live Dashboard | The collector updates `native_trading_offer` and its compact book summary and exact snapshot in one transaction. Readers use committed default-stake valuations, check exact validity and apply view filters and ordering. | Dashboard, Follow, and the official experiment's market catalog. |
 | Personal decisions and quote history | The separate private SQLite journal owns original decision snapshots, append-only corrections and observed closes. Source PostgreSQL remains read-only to the journal sampler. | [My Bets, opportunity logging, consistent exports and backup](bet-journal.md). |
 | Owner appearance | The separate private preferences SQLite file owns the applied palette, colors and appearance. Browser state is a cache; an uncommitted first save is not an applied preference. | [Appearance persistence and recovery](ui-design.md#composition-and-responsive-behavior), private `/api/appearance`. |
 | Operations and policy evidence | `data_runtime` and `data_runtime_command` own Stop, pauses, heartbeat, and control acknowledgments. `current_row_state` holds reset epoch, committed source status, and refresh ordering. `delivery_clock` holds delivery telemetry. `public_fee_schedule` holds reviewed fee evidence and `schema_migration` records the upgrade history. | Admin, runtime authority, delivery diagnostics, and calculation. |
@@ -50,6 +51,17 @@ fragments. Filters sort eligible values from the publication. A custom arbitrage
 stake uses the same payoff function at the requested amount. Native and
 aggregate landing keep distinct receipt formats. Scanner retains its own
 observed-depth sizing and ticket policy.
+
+The four native Dashboard relations have a 512 MiB physical allowance for
+the heap, indexes and TOAST. The existing shared SQL allowance is measured
+with those relations excluded. T−10 reservations and retained research are
+charged to the shared allowance, while native publication takes only its
+publication lock and checks the Dashboard allowance. The process still
+checks the combined physical limit and the host's free disk floor. Working
+snapshot expiry and protected evidence retention have their existing owners.
+Live book refreshes and prepared board reads continue during T−10. Bulk
+venue discovery still yields to the capture window, and both paths retain
+their existing venue transport budgets.
 
 An admitted native offer links to the book revision whose source and receipt
 clocks, confirmation, units, and exact same-outcome ask match the observation.

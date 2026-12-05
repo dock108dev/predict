@@ -1446,12 +1446,15 @@ class NativeTradingSQL(PregameFixture):
                 )
                 self.assertIsNotNone(current["reference_valid_until"])
 
-    async def test_native_publication_defers_to_pending_late_checkpoint(self):
+    async def test_native_publication_has_capacity_during_protected_late_checkpoint(self):
+        from app.collection import current_storage_policy as storage
+        from app.research import records
+
         at = stamp(AT)
-        due = at + timedelta(seconds=30)
+        due = at
         owner = SimpleNamespace(
             service=SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=[]),
-            _near_checkpoint=lambda: False,
+            _near_checkpoint=lambda: True,
         )
         trader = NativeTrading(owner, connector=self.connect, now=lambda: at)
         with self.connect() as db:
@@ -1467,13 +1470,20 @@ class NativeTradingSQL(PregameFixture):
             db.execute("""INSERT INTO public.ev_experiment_task(game_id,checkpoint,schedule_id,target_at,deadline_at)
                 VALUES('native-lock-game','late','native-lock-schedule',%s,%s)""",
                 (due, due + timedelta(minutes=1)))
-        self.assertFalse(await trader.save({"book": book}))
-        self.assertEqual(trader.progress["reason"], "protected_checkpoint")
+            shared_before = storage.sql_usage(db)
+            board_before = storage.board_sql_usage(db)
+            with db.transaction():
+                db.execute('SELECT pg_advisory_xact_lock(%s)', (records.LOCK,))
+                with patch.object(storage, 'SQL_BYTE_CAP', shared_before):
+                    self.assertTrue(await trader.save({"book": book}))
+        self.assertIsNone(trader.progress["reason"])
         with self.connect() as db:
             task = db.execute("SELECT state,target_at,result_id FROM public.ev_experiment_task "
                               "WHERE game_id='native-lock-game'").fetchone()
             self.assertEqual(task, dict(state="pending", target_at=due, result_id=None))
-            self.assertEqual(db.execute("SELECT count(*) AS n FROM public.native_trading_offer").fetchone()["n"], 0)
+            self.assertEqual(db.execute("SELECT count(*) AS n FROM public.native_trading_offer").fetchone()["n"], 1)
+            self.assertGreater(storage.board_sql_usage(db), board_before)
+            self.assertEqual(storage.sql_usage(db), shared_before)
 
     async def test_storage_pressure_rotates_only_aged_superseded_evidence(self):
         at = stamp(AT)

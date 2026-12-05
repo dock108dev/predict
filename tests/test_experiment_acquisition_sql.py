@@ -664,18 +664,12 @@ class ExperimentAcquisitionSQL(PregameFixture):
             self.assertEqual(db.execute('SELECT count(*) n FROM market_pull').fetchone()['n'], before)
             self.assertEqual(records.retention_usage(db)['market_page_reserved_bytes'], 0)
 
-    async def test_ordinary_ingress_first_shares_physical_capacity_with_native(self):
-        await self.race_ordinary_and_native(native_first=False)
-
-    async def test_native_first_protects_ordinary_ingress_and_the_opening_checkpoint(self):
-        await self.race_ordinary_and_native(native_first=True)
-
-    async def race_ordinary_and_native(self, *, native_first):
+    async def test_ordinary_ingress_first_preserves_checkpoint_and_native_ordering(self):
         import asyncio
         from threading import Event
         from unittest.mock import AsyncMock
 
-        from app.collection import current_database, current_storage_policy, mens_d1_jobs
+        from app.collection import current_database, current_storage_policy
         from app.collection.current_ingress import Ingress
         from app.collection.current_policy import DEFAULT
         from app.collection.native_trading import NativeTrading, SGO_MONITOR_ADMISSION_PENDING
@@ -779,36 +773,21 @@ class ExperimentAcquisitionSQL(PregameFixture):
             eligible_after_reservation=worker.dispatch_in_scope, receipt_retainer=worker.retain_original)
         service.workers = {'sportsgameodds': worker}
         job = acquisition.ExperimentAcquisition(service, connector=self.connect)
-        owner = SimpleNamespace(service=service, _near_checkpoint=lambda: False)
-        # The real DB guard looks ahead 90 seconds. Use its injected native
-        # priority clock to place both checks before that edge, then let the
-        # normal scheduler and PostgreSQL finish using the actual deadline.
-        priority_clock = target - mens_d1_jobs.PRESSURE_FLOOR - timedelta(milliseconds=1)
-        trader = NativeTrading(owner, connector=self.connect, now=lambda: priority_clock)
-        ingress_entered, native_entered, release = Event(), Event(), Event()
-        original_upsert, original_publish = sportsgameodds_reference.upsert_rows, native_trading.publish
-        seen = {}
+        owner = SimpleNamespace(service=service, _near_checkpoint=lambda: True)
+        trader = NativeTrading(owner, connector=self.connect, now=now)
+        ingress_entered, release = Event(), Event()
+        original_upsert = sportsgameodds_reference.upsert_rows
 
         def block_ingress(db, rows, **kwargs):
-            seen['ingress_entered'] = now()
             ingress_entered.set()
-            if not native_first:
-                self.assertTrue(release.wait(6), 'ordinary fixture release')
+            self.assertTrue(release.wait(6), 'ordinary fixture release')
             return original_upsert(db, rows, **kwargs)
-
-        def block_native(db, observations, **kwargs):
-            seen['native_final_priority_check_passed'] = now()
-            native_entered.set()
-            if native_first:
-                self.assertTrue(release.wait(6), 'native fixture release')
-            return original_publish(db, observations, **dict(kwargs, at=now()))
 
         params = worker.params(league='NBA', starts_after=at.isoformat())
         with (patch('app.storage.store.connect', side_effect=self.connect),
               patch.object(acquisition, 'connect', side_effect=self.connect),
               patch.object(current_database, 'connect', side_effect=self.connect),
-              patch.object(sportsgameodds_reference, 'upsert_rows', side_effect=block_ingress),
-              patch.object(native_trading, 'publish', side_effect=block_native)):
+              patch.object(sportsgameodds_reference, 'upsert_rows', side_effect=block_ingress)):
             in_flight = asyncio.create_task(worker._fetch(params))
             self.addCleanup(in_flight.cancel)
             await asyncio.wait_for(fetch_started.wait(), 5)
@@ -820,53 +799,27 @@ class ExperimentAcquisitionSQL(PregameFixture):
             topup = experiment.late_checkpoint_bytes('NBA')
             late_minimum = experiment.sql_runway_bytes(protected)
             full_group = experiment.sql_runway_bytes(protected + topup)
-            # One member fits with room for actual ingress growth. The combined
-            # batch does not fit, and ignoring the top-up would admit native.
+            # The combined protection would consume the old shared native
+            # allowance. The separate pool must still publish while the batch
+            # uses the unchanged evidence cap.
             cap = physical_before + max(native_minimum, late_minimum) + 2 * current_storage_policy.MIB
             self.assertLess(cap - physical_before, full_group)
             self.assertGreater(cap - physical_before, late_minimum + 2 * native_trading.MAX_SNAPSHOT_BYTES)
             with (patch.object(current_storage_policy, 'SQL_BYTE_CAP', cap),
                   patch.object(current_database, 'SQL_BYTE_CAP', cap)):
                 try:
-                    if native_first:
-                        native_job = asyncio.create_task(asyncio.to_thread(trader.write, {'fixture': book}))
-                        self.assertTrue(await asyncio.to_thread(native_entered.wait, 5))
-                        finish_fetch.set()
-                        await asyncio.sleep(max(0, (target - now()).total_seconds()))
-                        late_job = asyncio.create_task(job.tick())
-                        self.addCleanup(late_job.cancel)
-                        async with asyncio.timeout(2):
-                            while True:
-                                with self.connect() as db:
-                                    waiting = db.execute("""SELECT EXISTS (SELECT 1 FROM pg_locks
-                                        WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())
-                                          AND locktype='advisory' AND objid=%s AND NOT granted) AS waiting""",
-                                        (records.LOCK,)).fetchone()['waiting']
-                                if waiting:
-                                    seen['late_claim_awaiting_admission'] = now()
-                                    break
-                                await asyncio.sleep(0.01)
-                        self.assertFalse(in_flight.done())
-                        seen['ingress_before_native_release'] = ingress_entered.is_set()
-                        seen['native_release'] = now()
-                        release.set()
-                        native = await asyncio.wait_for(native_job, 6)
-                    else:
-                        finish_fetch.set()
-                        self.assertTrue(await asyncio.to_thread(ingress_entered.wait, 5))
-                        with self.connect() as db:
-                            lock_free = db.execute('SELECT pg_try_advisory_xact_lock(%s) AS acquired',
-                                                   (records.LOCK,)).fetchone()['acquired']
-                        self.assertFalse(lock_free)
-                        native = await asyncio.to_thread(trader.write, {'fixture': book})
-                        release.set()
-                    await asyncio.wait_for(in_flight, 6)
-                    if not native_first:
-                        await asyncio.sleep(max(0, (target - now()).total_seconds()))
-                        late_job = asyncio.create_task(job.tick())
-                    captured = await asyncio.wait_for(late_job, 12)
+                    finish_fetch.set()
+                    self.assertTrue(await asyncio.to_thread(ingress_entered.wait, 5))
+                    with self.connect() as db:
+                        lock_free = db.execute('SELECT pg_try_advisory_xact_lock(%s) AS acquired',
+                                               (records.LOCK,)).fetchone()['acquired']
+                    self.assertFalse(lock_free)
+                    native = await asyncio.to_thread(trader.write, {'fixture': book})
                 finally:
                     release.set()
+                await asyncio.wait_for(in_flight, 6)
+                await asyncio.sleep(max(0, (target - now()).total_seconds()))
+                captured = await asyncio.wait_for(job.tick(), 12)
 
         with self.connect() as db:
             commit_function = db.execute("SELECT current_setting('track_commit_timestamp') enabled").fetchone()['enabled']
@@ -889,7 +842,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
             current_usage = records.retention_usage(db)
             physical_after = current_storage_policy.sql_usage(db)
         ledger = worker.ledger.status(worker.window_id)
-        print(json.dumps(dict(order='native-first' if native_first else 'ordinary-first',
+        print(json.dumps(dict(order='ordinary-first',
             cap=cap, physical_before=physical_before, physical_after=physical_after,
             protected_before=protected, pending_topup=topup, late_dispatch_minimum=late_minimum,
             full_group_minimum=full_group,
@@ -899,15 +852,11 @@ class ExperimentAcquisitionSQL(PregameFixture):
             results=results, time_to_tminus9={key: (deadline-row['commit_at']).total_seconds()
                 if row['commit_at'] else None for key, row in results.items()},
             commit_clock='pg_xact_commit_timestamp' if commit_function == 'on' else 'first_visible_sql_read',
-            native_priority_clock=priority_clock if native_first else None, seen=seen,
             requests=len(requests), charged=ledger['charged'], held=ledger['held'],
             ingress_transaction_retries=service.sink.metrics.get('transaction_retries', 0)),
             default=str), flush=True)
         self.assertTrue(captured)
-        if native_first:
-            self.assertEqual(native, dict(state='deferred', reason='native_storage_capacity', published=0))
-        else:
-            self.assertEqual(native.get('reason'), SGO_MONITOR_ADMISSION_PENDING)
+        self.assertEqual(native.get('reason'), SGO_MONITOR_ADMISSION_PENDING)
         self.assertEqual(set(results), set(checkpoints))
         self.assertEqual(set(late_storage), set(checkpoints))
         for event_id, result in results.items():
@@ -926,13 +875,6 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertEqual(accepted, [dict(receipt_sha256=frame['receipt'])])
         self.assertCountEqual([request['eventIDs'] for request in requests if 'eventIDs' in request], checkpoints)
         self.assertEqual((len(requests),ledger['charged'],ledger['held'],ledger['interrupted']), (3,3,0,0))
-        if native_first:
-            self.assertLess(seen['native_final_priority_check_passed'], target)
-            self.assertGreaterEqual(seen['late_claim_awaiting_admission'], target)
-            self.assertFalse(seen['ingress_before_native_release'])
-            admission = service.sink.metrics['recent_sgo_preparations'][-1]
-            self.assertGreater(admission['timings']['sgo_publication_lock_wait'], 0)
-            self.assertEqual(admission['transaction_retries'], 0)
 
     async def test_postgame_followup_runs_without_browser_and_final_stops_future_requests(self):
         now=datetime.now(timezone.utc)

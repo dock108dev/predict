@@ -8,7 +8,10 @@ successful rewrite is expected to lower the physical database guard quantity.
 from psycopg import sql
 from psycopg.errors import LockNotAvailable
 from psycopg.pq import TransactionStatus
-from app.collection.current_storage_policy import LOCAL_SQL_BYTE_CAP, SQL_BYTE_CAP, sql_usage, require_disk_space, disk_capacity
+from app.collection.current_storage_policy import (
+    BOARD_SQL_BYTE_CAP, BOARD_TABLES, LOCAL_SQL_BYTE_CAP, SQL_BYTE_CAP, board_sql_usage,
+    disk_capacity, require_disk_space, sql_usage,
+)
 from app.collection.odds_http import BudgetStop
 from .store import ROOT
 from time import monotonic
@@ -31,13 +34,13 @@ COMPACT_TABLES = ('current_native_market_recovery', 'current_native_market_body'
     'acquisition_receipt', 'sgo_event_evidence', 'sgo_quote_revision', 'current_sgo_history', 'latest_board', 'latest_dashboard', 'current_grid_projection',
     'current_result_unit', 'current_native_book', 'current_native_catalog_recovery',
     'comparison_snapshot', 'comparison_snapshot_result', 'comparison_publication', 'data_runtime', 'current_grid_blob',
-    'odds_archive_head', 'odds_archive_stage', 'native_trading_offer', 'native_trading_snapshot')
+    'odds_archive_head', 'odds_archive_stage', *BOARD_TABLES)
 MIN_REUSABLE_BYTES = 4 * 1024 * 1024
 HOT_TABLES = ('current_acquisition_image_parts','current_acquisition_market',
               'current_native_market_body','native_ladder_revision','native_book_revision','current_offer_storage',
               'sgo_quote_revision','current_sgo_history',
               'comparison_snapshot_result','comparison_snapshot',
-              'native_trading_offer','native_trading_snapshot')
+              *BOARD_TABLES)
 CAPTURE_WAIT_SECONDS = 10
 LIVE_REWRITE_LOCK_TIMEOUT = '100ms'
 REWRITE_TURN_SECONDS = 5
@@ -70,8 +73,9 @@ def maintain(db, *, compact=True, collecting=False, yield_requested=None):
         from .database_roles import COLLECTOR
 
         vacuum_allowed = db.info.user != COLLECTOR
-        result = dict(before_bytes=sql_usage(db), rewrites=[], deferred=[])
-        if (compact or collecting) and not vacuum_allowed and result['before_bytes'] >= PRESSURE_BYTES:
+        result = dict(before_bytes=sql_usage(db), board_before_bytes=board_sql_usage(db), rewrites=[], deferred=[])
+        pressure = result['before_bytes'] >= PRESSURE_BYTES or result['board_before_bytes'] >= BOARD_SQL_BYTE_CAP // 2
+        if (compact or collecting) and not vacuum_allowed and pressure:
             result['deferred'].append(dict(table='storage', reason='vacuum_requires_migration_role'))
         def source_waiting():
             if collecting and yield_requested is not None and yield_requested():
@@ -135,7 +139,7 @@ def maintain(db, *, compact=True, collecting=False, yield_requested=None):
         if has_metadata:
             from . import native_market_metadata
             result['native_metadata_pruned'] = native_market_metadata.prune(db)
-        if vacuum_allowed and collecting and result['before_bytes'] >= PRESSURE_BYTES:
+        if vacuum_allowed and collecting and pressure:
             # Full-scope native replacement can consume the remaining runway
             # before the server's default minute autovacuum wake-up. Recycle
             # dead working pages in place; no live evidence is deleted and no
@@ -149,7 +153,7 @@ def maintain(db, *, compact=True, collecting=False, yield_requested=None):
         # visibility. Reserve the publication lock only for an eligible FULL
         # rewrite; no-op scans must not withhold already-admitted games.
         result['capture_lock_acquired']=False
-        if vacuum_allowed and compact and sql_usage(db) >= PRESSURE_BYTES:
+        if vacuum_allowed and compact and pressure:
             rewrite_started=monotonic()
             ext = db.execute("SELECT n.nspname AS schema FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='pgstattuple'").fetchone()
             if ext:
@@ -227,14 +231,17 @@ def maintain(db, *, compact=True, collecting=False, yield_requested=None):
                     # size before applying the unchanged copy/runway guard.
                     row=dict(row,bytes=db.execute('SELECT pg_total_relation_size(%s::regclass) n',
                         (str(row['oid']),)).fetchone()['n'])
-                    before_rewrite=sql_usage(db)
+                    board = row['owner'] in BOARD_TABLES and row['schema'] == 'public'
+                    before_rewrite = board_sql_usage(db) if board else sql_usage(db)
+                    operating_cap = BOARD_SQL_BYTE_CAP if board else SQL_BYTE_CAP
                     peak_bound=before_rewrite+row['bytes']+REWRITE_RUNWAY_BYTES
                     # While acquisition is live the independent heartbeat sees
                     # both copies. Reserve the extra rewrite allowance for idle
                     # maintenance and startup, before dispatch and the heartbeat.
                     allowance=0 if collecting else TRANSIENT_REWRITE_BYTES
-                    if peak_bound >= SQL_BYTE_CAP+allowance:
-                        result['deferred'].append(dict(table=row['relname'], reason='rewrite_headroom',reusable_bytes=free))
+                    if peak_bound >= operating_cap + allowance:
+                        result['deferred'].append(dict(table=row['relname'], reason='rewrite_headroom',
+                                                       reusable_bytes=free, board=board))
                         db.execute('SELECT pg_advisory_unlock(901153)')
                         capture_lock=False
                         continue
@@ -272,7 +279,7 @@ def maintain(db, *, compact=True, collecting=False, yield_requested=None):
                             db.execute("SET lock_timeout='1s'")
                     after = db.execute('SELECT pg_total_relation_size(%s::regclass) n', (str(row['oid']),)).fetchone()['n']
                     result['rewrites'].append(dict(table=row['relname'],before_bytes=row['bytes'],after_bytes=after,measured_reusable_bytes=free,
-                        transient_peak_bound_bytes=peak_bound,operating_cap_bytes=SQL_BYTE_CAP,minimum_reclaim_bytes=reclaim_unit))
+                        transient_peak_bound_bytes=peak_bound,operating_cap_bytes=operating_cap,minimum_reclaim_bytes=reclaim_unit))
                     _rewrite_floor.pop(floor_key,None)
                     if row['bytes']-after<reclaim_unit:
                         current=db.execute('SELECT relfilenode,reltoastrelid FROM pg_class WHERE oid=%s',(row['oid'],)).fetchone()
@@ -315,6 +322,7 @@ def maintain(db, *, compact=True, collecting=False, yield_requested=None):
                     'metadata_convert',2*native_market_metadata.MAX_BATCH_BYTES))
                 result['native_metadata_backfill']=dict(deferred='metadata_convert_disk_headroom')
         result['after_bytes'] = sql_usage(db)
+        result['board_after_bytes'] = board_sql_usage(db)
         return result
     finally:
         try:

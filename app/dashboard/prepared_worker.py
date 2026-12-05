@@ -66,7 +66,7 @@ def run(stop, views, *, connector=connect, builders=None):
         timings = {}
         source = connections[name]
         try:
-            if name != 'experiments':
+            if name == 'market-history':
                 with source() as db:
                     busy = _late_capture_due(db, utc())
                 if busy:

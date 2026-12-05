@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 from app.collection.current_storage_policy import (
     FREE_DISK_BYTE_FLOOR, GIB, JOURNAL_BYTE_CAP, JOURNAL_RECORD_BYTE_CAP,
     JOURNAL_SEGMENT_BYTE_CAP, LOCAL_SQL_BYTE_CAP, MIB, SQL_BYTE_CAP,
-    database_byte_cap, require_disk_space, sql_usage, writer_subset_usage,
+    BOARD_TABLES, board_sql_usage, database_byte_cap, database_sql_usage, require_disk_space,
+    sql_usage, writer_subset_usage,
 )
 from app.collection.odds_http import BudgetStop
 
@@ -47,10 +48,15 @@ class Policy(unittest.TestCase):
                            'sgo_event_evidence', 'sgo_quote_revision', 'delivery_clock'], ['acquisition_failure_id']))
         database.execute.assert_called_once()
 
-    def test_writer_guard_measures_the_whole_database(self):
+    def test_writer_guard_accounts_for_board_relations_separately(self):
         database = self.database(SQL_BYTE_CAP)
         self.assertEqual(sql_usage(database), SQL_BYTE_CAP)
         self.assertIn('pg_database_size(current_database())', database.execute.call_args.args[0])
+        self.assertIn(' - (SELECT COALESCE(sum(pg_total_relation_size(c.oid))', database.execute.call_args.args[0])
+        self.assertEqual(database.execute.call_args.args[1], (list(BOARD_TABLES),))
+        self.assertEqual(board_sql_usage(database), SQL_BYTE_CAP)
+        self.assertNotIn('pg_database_size', database.execute.call_args.args[0])
+        self.assertEqual(database_sql_usage(database), SQL_BYTE_CAP)
 
     def test_empty_sql_sum_is_zero(self):
         self.assertEqual(writer_subset_usage(self.database(None)), 0)
