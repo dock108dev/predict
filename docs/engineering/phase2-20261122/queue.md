@@ -38,6 +38,85 @@ the same published campaign result, with a separate population for timely
 first decisions and a dated result for each saved replay. PostgreSQL remains the
 authority for original evidence, controls, and immutable campaign results.
 
+### Installed verification
+
+The hosted workspace runs `de4f3e446fd5cefaf204f75eac20fee880873151` on healthy
+web, collector, and archive roles, with migration 135. The exact release passed
+384 portable, 86 disposable PostgreSQL, and 49 browser tests plus the private
+proxy check. The preceding `4ce2fd9f` release first timed out awaiting its SSH
+receipt. The retry reused the exact images and recorded the manifest. Its
+signed-in preview exposed several stale HTTP quote claims, raw IDs on cancelled
+Data captures, and repeated identical Experiment publications. The corrective
+release uses each finite venue book's execution deadline, looks up missing game
+names by exact source-event identity, and reuses the same Experiment version
+when its result is unchanged.
+[Final release](https://github.com/dock108dev/predict/actions/runs/47465772226) ·
+[Preceding release and retry](https://github.com/dock108dev/predict/actions/runs/47464581673)
+
+The signed-in Chrome first responses and visible checks below are from the
+December 4 hosted walkthrough. Visible timing includes browser automation's
+observation delay. The 1113 px desktop and 390 px phone layouts both presented
+the main result before an offer, filter, or audit was opened.
+
+| View | December 4 baseline | Hosted main response, desktop / phone | Hosted action to visible, desktop / phone |
+| --- | --- | --- | --- |
+| Dashboard | 15.55–17.22 s completed separately. Six unattended full reads in 79 s timed out or were cancelled. | 590 / 594 ms | 3.34 / 2.14 s |
+| Experiments | 30 first-decision reads in 61 s with the displayed count unchanged. | 254 / 248 ms | 2.28 / 1.64 s |
+| By day | Capture audit preceded the dated results. | 250 / 245 ms | 1.72 / 1.69 s |
+| Data | Initial timeout, then 9.07 s and a paging transaction that stayed open for about two minutes. | 256 / 255 ms | 1.95 / 1.32 s |
+
+From 9:13:43.645 through 9:23:43.694 PM Eastern, 802 SQL activity samples
+showed one preparation session at most, zero sampled browser-triggered full
+landing builds, and zero Data paging transactions. Dashboard's first desktop
+visit made one prepared read and two 304 checks in 85 seconds. Its 59 scoped
+update reads served committed changes. Experiments made six 304 checks in
+66 seconds. Data made one landing read in 63 seconds of untouched desktop use.
+
+The worker checks Experiments every 5 seconds, Market history every 60 seconds,
+and Dashboard every 90 seconds, measured from each completed turn. The window
+recorded Dashboard builds of 1.73–7.76 seconds at 289–335 kB, Market history
+builds of 458–854 ms at 219–223 kB, and changed Experiment publications of
+46–253 ms at about 30 kB. Both Dashboard and Data yielded during protected
+capture. CPU had zero idle time in 76 of 120 five-second samples, compared with
+85 of 96 baseline samples. The trace records real collection load alongside the
+producer and request paths.
+
+Dashboard showed price and expired-size recheck on arrival, then restored live
+size when a new venue confirmation arrived. Two naturally committed Polymarket
+US book changes joined the visible browser rows to exact snapshot revisions.
+Their stored-snapshot-to-observed-frame intervals were 3.91 and 6.78 seconds.
+Follow matched the current 48¢ Dallas +8.5 quote. The retained Novig 40.5¢ to 46¢
+contradiction passed the exact adoption and history regression in disposable
+PostgreSQL. The later 46¢ ask had no ordinary hosted commit witness for that
+occurrence. Market history showed named recent captures, held the same version
+through next and previous, and restored the first row.
+
+The Dec 4 replay initially hit its retention limit and kept the 6:53 PM run.
+Ordinary work saved the 9:06 PM replay and later published its grade result.
+The earlier run remains in history. At first load, the shared campaign result
+showed 0 of 57 usable saved games, 54 blocked, and 3 awaiting capture. The 9:20
+PM checkpoint committed at 9:20:12.816 before its 9:21 PM deadline. The exact
+first decision persisted at 9:21:02.282 as evidence blocked with unmatched
+inputs. The open overview showed 29 blocked first decisions by 9:21:42.338.
+The saved-coverage denominator and the first-decision ledger use their own
+reporting windows. The pinned 15-record export retained all nine stable hashes.
+
+Private evidence is under `.local/landing-views-20261204/`, including the
+signed-in per-page timings, protected-window SQL trace, exact update joins,
+installed role and schema proof, and both release receipts.
+
+### Landing page design review
+
+The shared shell supplies grid-aligned gutters, navigation spacing, keyboard
+focus, and static loading lines. The four views place their loading silhouettes
+where their results appear. Empty and unavailable states show a relevant
+recovery action. Dashboard keeps saved EV dates compact while preserving the
+exact evidence link. Experiments and By day lead with the result without an
+extra summary border. The Chromium design checks exercised loading, genuine
+empty, and unavailable states at 1113 px and 390 px, with no document overflow
+and a minimum sampled foreground contrast of 6.75:1 across 174 text samples.
+Evidence is in `.local/landing-views-20261204/ui-rules-local/`.
+
 ## December 4 Dashboard and Experiments usability
 
 The signed-in Dashboard on `df55be21` aborted its first request after 12 seconds

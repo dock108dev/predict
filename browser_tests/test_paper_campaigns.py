@@ -24,6 +24,53 @@ from browser_tests.test_pregame_current import ASSETS
 from tests.test_paper_campaigns import config, fixed_config, native_fixed_config, ticket
 
 
+def test_prepared_landing_keeps_loading_unavailable_and_empty_distinct():
+    replies = iter([
+        dict(snapshot_state='preparing'),
+        dict(snapshot_state='unavailable'),
+        dict(snapshot_state='ready', snapshot_version='a', campaigns=[], result=None),
+    ])
+
+    def serve(route):
+        path = urlsplit(route.request.url).path
+        if path.startswith('/view/current/'):
+            route.fulfill(path=ASSETS / Path(path).name)
+        elif path == '/experiments':
+            route.fulfill(path=ASSETS / 'experiment-workspace.html')
+        elif path == '/api/research/workspace/landing':
+            route.fulfill(json=next(replies))
+        else:
+            route.fulfill(status=404)
+
+    with research_http_fixture(serve) as base, sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport=dict(width=390, height=844))
+        page.clock.install()
+        page.goto(base + '/experiments?view=by-day')
+        view = page.locator('#experiment-view')
+        status = page.locator('#experiments-status')
+        expect(status).to_have_text('Preparing campaign results…')
+        expect(view).to_have_attribute('aria-busy', 'true')
+        expect(view.locator('.landing-skeleton')).to_have_attribute('aria-hidden', 'true')
+
+        page.clock.fast_forward(11000)
+        expect(status).to_have_text('Campaign results are temporarily unavailable.')
+        expect(view.locator('.landing-skeleton')).to_have_count(0)
+        retry = page.get_by_role('button', name='Retry results')
+        retry.focus()
+        expect(retry).to_have_css('outline-style', 'solid')
+        retry.press('Enter')
+
+        empty = page.get_by_role('heading', name='No active experiments')
+        expect(empty).to_be_visible()
+        expect(empty).to_be_focused()
+        expect(page.get_by_role('link', name='Create experiment')).to_be_visible()
+        expect(view).to_have_attribute('aria-busy', 'false')
+        expect(view.locator('.landing-skeleton')).to_have_count(0)
+        expect(retry).to_have_count(0)
+        browser.close()
+
+
 def test_prepared_overview_and_by_day_share_saved_failure_and_visible_decisions():
     started = '2026-12-04T00:50:00Z'
     built = '2026-12-05T01:49:00Z'

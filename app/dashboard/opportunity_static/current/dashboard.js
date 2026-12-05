@@ -3,6 +3,7 @@ import {betKey, compareReadTimes, mergeCommittedOffers, venueOfferKey} from './d
 import {adoptFollow, followPreview, followVenueZero, previewDeadline} from './dashboard-follow.js';
 import {opposingLegs} from './dashboard-pairs.js';
 import {targetProfitSummary} from './dashboard-win-target.js';
+import {clock} from './desk-preferences.js';
 import {adjustViewport, captureQuotePosition, rememberQuotePosition, showPhoneResults, takeQuotePosition,
   visibleDashboardRow, visibleRowPosition} from './dashboard-position.js';
 import {payoutExample, quoteFeeAssumption} from './pregame-evidence.js';
@@ -17,6 +18,7 @@ import {rememberDashboardScan} from './workspace-nav.js';
 const byId = id => document.getElementById(id);
 const rows = byId('dashboard-rows');
 const status = byId('dashboard-status');
+const loadingBoard = byId('dashboard-loading');
 const reload = byId('dashboard-reload');
 const recovery = byId('dashboard-recovery');
 const retry = byId('dashboard-retry');
@@ -758,12 +760,18 @@ function lastCalculatedEV(row) {
     history.append(node('small', `at ${calculation.posted_odds}`));
   }
   const at = evidenceClock(calculation.calculated_at);
-  const timing = node('small', at || 'Time not recorded', 'dashboard-calculation-time');
-  if (row.native_source && calculation.evidence_available !== false) {
-    const equivalent = link(timing.textContent, nativeHistoryUrl(row, calculation));
-    equivalent.setAttribute('aria-label', `Open evidence for last calculated EV · ${bet(row)} · ${bookName(calculation.venue)} · ${timing.textContent}`);
-    timing.replaceChildren(equivalent);
+  const timing = node('small', undefined, 'dashboard-calculation-time');
+  const time = at ? node('time', clock(calculation.calculated_at, 'America/New_York')) : document.createTextNode('Time not recorded');
+  if (at) {
+    time.dateTime = calculation.calculated_at;
+    time.title = at;
   }
+  if (row.native_source && calculation.evidence_available !== false) {
+    const equivalent = link('', nativeHistoryUrl(row, calculation));
+    equivalent.setAttribute('aria-label', `Open evidence for last calculated EV · ${bet(row)} · ${bookName(calculation.venue)} · ${at || 'Time not recorded'}`);
+    equivalent.append(time);
+    timing.append(equivalent);
+  } else timing.append(time);
   const basis = number(calculation.basis_usd);
   if (basis !== null) history.title = `${cash.format(basis)} calculation`;
   history.append(timing);
@@ -1826,6 +1834,7 @@ function renderBoardCoverage(packet) {
 
 function showBoardStatus(message, state = 'checked') {
   status.dataset.state = state;
+  loadingBoard.hidden = Boolean(snapshot) || !['loading', 'preparing'].includes(state);
   if (status.textContent !== message) status.textContent = message;
 }
 

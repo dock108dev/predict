@@ -57,11 +57,20 @@
 <div class="data-catalog-status">
 <p id="catalog-status" role="status">Opening saved captures…</p>
 <button id="refresh-recent" type="button" hidden>Show latest captures</button>
-<details><summary>Source details</summary><p id="reference-summary" class="research-muted"></p>
+<button id="search-older-captures" type="button" hidden>Find older captures</button>
+<details id="catalog-source-details" hidden><summary>Source details</summary><p id="reference-summary" class="research-muted"></p>
 <p id="fee-mode-summary" class="research-muted"></p><p id="catalog-snapshot" class="research-muted"></p></details>
 </div>
-<section id="catalog" aria-label="Market comparisons" aria-busy="true" tabindex="-1"><div class="catalog-scroll"><table id="catalog-table" class="catalog-table data-market-comparisons" role="table"><thead role="rowgroup"><tr role="row"><th scope="col">Market</th><th scope="col">Venue odds</th><th scope="col">Sportsbook odds</th><th scope="col">Fair odds</th><th scope="col">Screening EV</th><th scope="col">Capture</th></tr></thead><tbody id="catalog-rows" role="rowgroup"></tbody></table></div></section>
-<nav id="game-pagination" class="catalog-pagination" aria-label="Game pages"><button id="previous" disabled>Previous markets</button><span id="page"></span><button id="next" disabled>Next markets</button></nav>
+<section id="catalog" aria-label="Recent market captures" aria-busy="true" tabindex="-1">
+<div class="catalog-scroll"><table id="catalog-table" class="catalog-table data-market-comparisons data-recent-captures" role="table">
+<thead role="rowgroup"><tr role="row"><th scope="col">Game / market</th><th scope="col">Saved venue price</th><th scope="col">Evidence</th><th scope="col">Capture</th><th scope="col" hidden></th><th scope="col" hidden></th></tr></thead>
+<tbody id="catalog-loading" class="landing-skeleton" aria-hidden="true">
+<tr class="landing-skeleton-row"><td data-label="Game / market"><span class="landing-skeleton-line"></span><span class="landing-skeleton-line"></span></td><td data-label="Saved venue price"><span class="landing-skeleton-line"></span><span class="landing-skeleton-line"></span></td><td data-label="Evidence"><span class="landing-skeleton-line"></span><span class="landing-skeleton-line"></span></td><td data-label="Capture"><span class="landing-skeleton-line"></span><span class="landing-skeleton-line"></span><span class="landing-skeleton-line data-skeleton-action"></span></td><td hidden><span class="landing-skeleton-line"></span></td><td hidden><span class="landing-skeleton-line data-skeleton-action"></span></td></tr>
+<tr class="landing-skeleton-row"><td data-label="Game / market"><span class="landing-skeleton-line"></span><span class="landing-skeleton-line"></span></td><td data-label="Saved venue price"><span class="landing-skeleton-line"></span><span class="landing-skeleton-line"></span></td><td data-label="Evidence"><span class="landing-skeleton-line"></span><span class="landing-skeleton-line"></span></td><td data-label="Capture"><span class="landing-skeleton-line"></span><span class="landing-skeleton-line"></span><span class="landing-skeleton-line data-skeleton-action"></span></td><td hidden><span class="landing-skeleton-line"></span></td><td hidden><span class="landing-skeleton-line data-skeleton-action"></span></td></tr>
+</tbody>
+<tbody id="catalog-rows" role="rowgroup"></tbody></table></div>
+</section>
+<nav id="game-pagination" class="catalog-pagination" aria-label="Game pages" hidden><button id="previous" disabled>Previous markets</button><span id="page"></span><button id="next" disabled>Next markets</button></nav>
 <section id="game-detail" hidden aria-labelledby="game-title"><div class="experiment-heading"><h2 id="game-title">Selected game</h2><button id="close-game" type="button">Back to games</button></div><div id="game-content"></div></section>
 
 </div>

@@ -9,6 +9,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize('scenario',[
+    'prepared_loading_lifecycle',
     'rapid_open', 'busy_token_read', 'busy_game_read', 'expired_token_once',
     'expired_game_once', 'direct_back_reload', 'back_during_read',
     'market_exact_reload', 'market_expired_exact', 'legacy_history_view',

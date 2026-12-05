@@ -33,9 +33,10 @@
 .dashboard-venue-books button { width: fit-content; font-weight: 650; }
 .dashboard-filters { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem .85rem; }
 .dashboard-filters label, .dashboard-live-filters label { display: block; margin-bottom: .2rem; color: var(--muted); font-size: .8rem; font-weight: 600; }
-.dashboard-filters select { width: 100%; border: 1px solid var(--line); border-radius: .35rem; padding: .4rem .6rem; background: var(--paper); }
+.dashboard-filters select { width: 100%; border: 1px solid var(--p-controlLine); border-radius: 4px; padding: 8px 12px; background: var(--paper); }
 .dashboard-find-game > div, .dashboard-recovery:not([hidden]) { display: flex; gap: .45rem; align-items: center; }
-.dashboard-find-game input, .dashboard-live-filters input { min-width: 0; width: 11rem; border: 1px solid var(--line); border-radius: .35rem; padding: .4rem .6rem; background: var(--paper); color: inherit; }
+.dashboard-find-game input, .dashboard-live-filters input { min-width: 0; width: 11rem; border: 1px solid var(--p-controlLine); border-radius: 4px; padding: 8px 12px; background: var(--paper); color: inherit; }
+.dashboard-filters :is(input,select):not(:disabled):hover { border-color: var(--p-accent); }
 .dashboard-find-game button { white-space: nowrap; }
 .dashboard-board-meta {
   display: flex;
@@ -207,8 +208,8 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
 .dashboard-table, .dashboard-table :is(thead,tbody) { display: block; width: 100%; }
 .dashboard-table tr {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 3.05rem 3.3rem 4.75rem;
-  gap: .15rem .45rem;
+  grid-template-columns: minmax(0, 1fr) 3rem 3.25rem 6.5rem;
+  gap: 4px 8px;
   align-items: start;
   position: relative;
   width: 100%;
@@ -257,16 +258,25 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
 .dashboard-table tbody tr[data-selected] { box-shadow: inset 3px 0 var(--decision-navy); }
 .dashboard-table tbody tr:is(:hover,:focus-within) td { background: transparent; }
 .dashboard-quoted-ev[data-sign="negative"] { color: var(--decision-negative); }
-.dashboard-table .dashboard-last-calculated strong { font-size: .78rem; }
-.dashboard-table .dashboard-last-calculated { margin-block-end: .2rem; }
+.dashboard-table .dashboard-last-calculated { display: grid; justify-items: end; margin-block: 4px; }
+.dashboard-table td .dashboard-last-calculated :is(strong,small) { margin: 0; max-width: none; }
+.dashboard-table td .dashboard-last-calculated small { font-size: .75rem; }
+.dashboard-table .dashboard-last-calculated strong { font-size: .875rem; }
+.dashboard-table td:nth-child(6) > small { margin-block-end: 4px; font-size: .75rem; }
+.dashboard-table td .dashboard-calculation-time a:focus-visible { outline-offset: 2px; }
 .dashboard-table td:nth-child(7) .dashboard-book-cue { font-size: .75rem; }
 .dashboard-table td:nth-child(7) > :not(.dashboard-book-cue) { font-size: .75rem; }
+.dashboard-skeleton { pointer-events: none; }
+.dashboard-skeleton .landing-skeleton-row { min-block-size: 112px; padding-block: 12px; }
+.dashboard-skeleton .landing-skeleton-line { inline-size: min(80%, 120px); }
+.dashboard-skeleton .landing-skeleton-line + .landing-skeleton-line { inline-size: 56%; margin-block-start: 8px; }
+.dashboard-skeleton td:nth-child(n+4) .landing-skeleton-line { inline-size: 64%; margin-inline-start: auto; }
 
-@container dashboard-board (width >= 760px) {
+@container dashboard-board (width >= 880px) {
   .dashboard-table tr {
-    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(5rem, .5fr) 4.25rem 4.1rem 5rem 7.5rem 6.75rem;
-    column-gap: .65rem;
-    padding: .55rem .65rem;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(5rem, .5fr) 4rem 4rem 9.5rem 7.5rem 6.75rem;
+    column-gap: 12px;
+    padding: 8px 12px;
   }
   .dashboard-table tr > :nth-child(n) { grid-area: auto; }
   .dashboard-table :is(th:nth-child(1),th:nth-child(3),th:nth-child(7),th:nth-child(8)) {
@@ -280,6 +290,11 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
   .dashboard-table td:nth-child(3) > strong { display: block; }
   .dashboard-inline-venue { display: none; }
   .dashboard-table td:nth-child(7), .dashboard-table td:nth-child(8) { text-align: start; }
+  .dashboard-table td:nth-child(6) > small { max-width: none; }
+  .dashboard-table .dashboard-last-calculated { display: flex; flex-wrap: wrap; justify-content: end; align-items: baseline; column-gap: 4px; }
+  .dashboard-table .dashboard-calculation-time { flex-basis: 100%; }
+  .dashboard-skeleton .landing-skeleton-row { min-block-size: 72px; }
+  .dashboard-skeleton td:nth-child(n+7) .landing-skeleton-line { margin-inline-start: 0; }
 }
 
 .dashboard-offer-pane { display: none; }

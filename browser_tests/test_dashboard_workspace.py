@@ -3988,7 +3988,8 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
 
 
 @pytest.mark.parametrize("legacy_frame", [False, True])
-def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(legacy_frame):
+@pytest.mark.parametrize("width", [1113, 390])
+def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(legacy_frame, width):
     from playwright.sync_api import expect, sync_playwright
 
     now = datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc)
@@ -4069,7 +4070,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True)
+        page = browser.new_page(viewport={"width": width, "height": 844}, has_touch=width == 390)
         page.add_init_script("window.EventSource = undefined")
         page.clock.install(time=browser_time - timedelta(seconds=1))
         page.clock.pause_at(browser_time)
@@ -4077,15 +4078,21 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
         page.goto("http://predict.fixture/")
         status = page.locator("#dashboard-status")
         table = page.locator("#dashboard-table")
+        loading = page.locator("#dashboard-loading")
         snapshot_clock = page.locator("#dashboard-saved-as-of")
         expect(status).to_have_text(
             "Preparing the first odds snapshot."
         )
         expect(table).to_be_hidden()
+        expect(loading).to_be_visible()
+        expect(loading).to_have_attribute("aria-hidden", "true")
+        expect(loading.locator(".landing-skeleton-row")).to_have_count(3)
+        expect(page.locator("#dashboard-rows tr")).to_have_count(0)
         expect(snapshot_clock).to_be_hidden()
         assert len(reads) == 1
 
         page.clock.run_for(15_000)
+        expect(loading).to_be_hidden()
         expect(snapshot_clock).to_contain_text("Last saved board" if legacy_frame else "Board snapshot")
         expect(snapshot_clock.locator("time")).to_have_attribute(
             "datetime", built.isoformat()
@@ -4112,6 +4119,10 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
             table.locator('.dashboard-quoted-ev[data-sign="positive"]')
         ).to_have_count(0)
         expect(table.get_by_text("Last calculated EV", exact=True)).to_be_visible()
+        calculated = table.locator(".dashboard-calculation-time time")
+        expect(calculated).to_have_attribute("datetime", built.isoformat())
+        if width == 1113:
+            assert calculated.evaluate("time => time.getClientRects().length") == 1
         expect(page.locator("#dashboard-ranked-count")).to_be_hidden()
         page.clock.run_for(30_000)
         expect(table.get_by_text("+115", exact=True)).to_be_visible()

@@ -16,10 +16,34 @@ const listing=(token='fresh-token')=>({token,total:1,offset:0,next_offset:null,c
 const detail=()=>({game:structuredClone(game),total:1,offset:0,next_offset:null,rows:[structuredClone(row)]});
 const input=()=>({...structuredClone(row),captured_at:'2026-11-23T21:00:00Z'});
 const initial='?sport=NCAAB&search=Away&provider=sportsgameodds&reference_scope=selected';
-function harness(query=initial){
+const dataPage=fs.readFileSync('app/dashboard/opportunity_static/current/data.html','utf8');
+function mountCatalog($){
+ const scroll=new Element('div'), head=new Element('thead'), headings=new Element('tr');
+ scroll.className='catalog-scroll';
+ $('catalog').append(scroll);
+ scroll.append($('catalog-table'));
+ $('catalog-table').append(head,$('catalog-loading'),$('catalog-rows'));
+ head.append(headings);
+ const markup=dataPage.match(/<table id="catalog-table"[\s\S]*?<\/table>/)[0];
+ for(const match of markup.matchAll(/<th\b([^>]*)>([^<]*)<\/th>/g)){
+  const heading=new Element('th');heading.hidden=match[1].includes('hidden');heading.textContent=match[2];headings.append(heading);
+ }
+ $('catalog-loading').setAttribute('aria-hidden','true');
+ for(const match of markup.matchAll(/<tr class="landing-skeleton-row">([\s\S]*?)<\/tr>/g)){
+  const row=new Element('tr');row.className='landing-skeleton-row';
+  for(const cellMarkup of match[1].matchAll(/<td\b([^>]*)>/g)){
+   const cell=new Element('td');cell.hidden=cellMarkup[1].includes('hidden');row.append(cell);
+  }
+  row.cells=row.children;
+  $('catalog-loading').append(row);
+ }
+ $('catalog-loading').rows=$('catalog-loading').children;
+}
+function harness(query=initial,{mobile=false}={}){
  document.body=new Element('body');
- for(const match of fs.readFileSync('app/dashboard/opportunity_static/current/data.html','utf8').matchAll(/id="([^"]+)"/g)){const el=new Element('div');el.id=match[1];document.body.append(el);}
+ for(const match of dataPage.matchAll(/id="([^"]+)"/g)){const el=new Element('div');el.id=match[1];document.body.append(el);}
  const $=id=>document.getElementById(id),listeners={},calls=[],historyEntries=['/data'+query];let historyIndex=0;
+ mountCatalog($);
  const location={pathname:'/data',search:query};
  function locate(url){const parsed=new URL(url,'http://fixture');location.pathname=parsed.pathname;location.search=parsed.search;}
  const history={replaceState(_,__,url){historyEntries[historyIndex]=url;locate(url);},pushState(_,__,url){historyEntries.splice(++historyIndex);historyEntries.push(url);locate(url);},back(){assert(historyIndex>0,'history must have a prior owner selection');locate(historyEntries[--historyIndex]);listeners.popstate?.();}};
@@ -27,6 +51,7 @@ function harness(query=initial){
  const listEndpoint=(query.includes('game=')||query.includes('view=history'))?'/api/research/games':'/api/research/markets';
  const window={addEventListener(type,fn){listeners[type]=fn;},location};
  const context={document,window,history,location,URLSearchParams,URL,Blob,Date,Intl,JSON,Math,Number,String,Error,AbortController,AbortSignal,DOMException,console,
+  matchMedia:()=>({matches:mobile}),
   referenceOnly:value=>value.original_bookmaker_id==='fanduel',isTradingVenue:value=>['kalshi','polymarket','polymarket_us','novig','prophetx','prophetexchange'].includes(value),tradingContext:()=>false,
   hasSavedSession:()=>false,renderSavedSession:()=>{throw Error('unexpected legacy source read');},renderSavedCapture:()=>{throw Error('unexpected capture source read');},inspectExperiment:()=>{throw Error('unexpected checkpoint read');},closeExperiment:()=>{},
   renderInput(root,value){root.replaceChildren(new Element('p'));root.children[0].textContent='Exact evidence '+value.id+' '+value.revision;return ()=>{};},
@@ -36,7 +61,7 @@ function harness(query=initial){
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/comparison-board.js','utf8'))+';return {american,rational};})()',context));
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-format.js','utf8'))+';return {dateTime,venue,percent,odds,selection,number,readable,fairOdds};})()',context));
  context.bookName=context.venue;
- Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/data-market.js','utf8'))+';return {marketRow,renderMarket,renderMarketInput};})()',context));
+ Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/data-market.js','utf8'))+';return {marketRow,recentCaptureRow,renderMarket,renderMarketInput};})()',context));
  vm.runInNewContext(fs.readFileSync('app/dashboard/opportunity_static/current/data.js','utf8').replace(/^import .*;\n/gm,''),context,{filename:'data.js'});
  const path=call=>new URL(call.url,'http://fixture').pathname;
  async function reply(endpoint,value,status=200){const call=calls.find(call=>!call.settled&&!call.aborted&&path(call)===(endpoint==='/api/research/games'?listEndpoint:endpoint));assert(call,'expected pending '+endpoint+'; got '+calls.filter(call=>!call.settled).map(call=>call.url));call.settled=true;call.resolve({ok:status>=200&&status<300,status,headers:new Headers(),json:async()=>structuredClone(endpoint==='/api/research/games'&&listEndpoint.endsWith('markets')&&value.rows?{...value,rows:[market]}:value)});await tick();await tick();return call;}
@@ -47,6 +72,23 @@ function harness(query=initial){
  return {$,calls,count,pending,reply,clickOpen,pump,history,location,query:()=>new URLSearchParams(location.search)};
 }
 const scenarios={
+ async prepared_loading_lifecycle(){
+  const h=harness('',{mobile:true}), endpoint='/api/research/markets';
+  const state=(snapshot_state,rows=[])=>({schema:'predict-market-history-1',snapshot_state,rows,total:rows.length,offset:0});
+  const loading=h.$('catalog-loading'), retry=h.$('refresh-recent'), older=h.$('search-older-captures');
+  assert.equal(loading.hidden,false);
+  assert.deepEqual(loading.rows[0].cells.filter(cell=>!cell.hidden).map(cell=>cell.dataset.label),
+   ['Game / market','Saved venue price','Evidence','Capture']);
+  await h.reply(endpoint,state('preparing'));
+  assert.equal(loading.hidden,false);assert.equal(retry.textContent,'Check again');
+  await tick();assert.equal(h.count(endpoint),1,'A warming view waits for an explicit check');
+  retry.onclick();await h.reply(endpoint,state('unavailable'));
+  assert.equal(loading.hidden,true);assert.equal(retry.textContent,'Try again');
+  retry.onclick();await h.reply(endpoint,state('ready'));
+  assert.equal(loading.hidden,true);assert.equal(retry.hidden,true);assert.equal(older.hidden,false);
+  older.onclick();assert.equal(h.$('data-filter-panel').open,true);assert.equal(document.activeElement,h.$('date'));
+  assert.equal(h.count(endpoint),3);assert.equal(h.pending().length,0);
+ },
  async rapid_open(){const h=harness();await h.reply('/api/research/games',listing());h.clickOpen();h.clickOpen();assert.equal(h.count('/api/research/games'),1,'Open game must reuse the valid captured game list');assert.equal(h.count('/api/research/market'),1,'rapid same-game clicks must share one read');await h.reply('/api/research/market',marketDetail());assert.equal(h.$('game-title').textContent,game.title+' · spread');assert.equal(h.$('catalog').hidden,false);assert.equal(h.query().get('sport'),'NCAAB');assert.equal(h.query().get('search'),'Away');assert.equal(h.pending().length,0);},
  async busy_token_read(){const h=harness(initial+'&token=existing-token');await h.reply('/api/research/games',{error:'Catalog read capacity reached; close another view.'},429);assert.equal(h.count('/api/research/games'),1,'429 must not be retried as an expired token');assert.equal(h.pending().length,0);assert.match(h.$('catalog-status').textContent,/busy|capacity/i);assert(!h.$('catalog-status').textContent.startsWith('1 games'));assert.equal(h.query().get('token'),'existing-token');},
  async busy_game_read(){const h=harness();await h.reply('/api/research/games',listing());h.clickOpen();await h.reply('/api/research/market',{error:'Too Many Requests'},429);assert.equal(h.count('/api/research/games'),1);assert.equal(h.count('/api/research/market'),1);assert.equal(h.pending().length,0);assert.match(h.$('game-content').textContent,/busy|retry|Refresh/i);assert.equal(h.$('game-title').textContent,'Game could not load');assert.equal(h.query().get('token'),'fresh-token');},

@@ -949,7 +949,11 @@ function preparedDateRows(result, base) {
       saved ? `${count(saved.summary.resolved)} / ${count(saved.summary.tickets)}` : '—',
       saved?.summary.resolved ? money(saved.summary.pnl_usd) : '—',roiPercent(saved?.summary)];
   });
-  if (!rows.length) return node('p','No Eastern game dates have reached the campaign window.','workspace-caption');
+  if (!rows.length) {
+    const empty=node('div',undefined,'experiment-prepared-state');
+    empty.append(node('p','The first Eastern game date has yet to arrive.'),link('Return to overview',url()));
+    return empty;
+  }
   const dates=table(['Date (ET)','Outcome and evidence','Graded / selected','Paper P/L','Realized ROI'],rows);
   dates.classList.add('experiment-date-table');
   dates.tabIndex=0;
@@ -962,11 +966,31 @@ function preparedDateRows(result, base) {
   return dates;
 }
 
+function preparedLoading(byDay) {
+  const shell=node('div',undefined,'workspace-card experiment-prepared-state experiment-prepared-loading landing-skeleton');
+  shell.setAttribute('aria-hidden','true');
+  const line=()=>node('span',undefined,'landing-skeleton-line');
+  const row=length=>{
+    const group=node('div',undefined,'landing-skeleton-row');
+    group.append(...Array.from({length},line));
+    return group;
+  };
+  const content=node('div',undefined,`experiment-skeleton-content${byDay ? '' : ' experiment-skeleton-summary'}`);
+  content.append(...(byDay ? [row(2),row(2)] : Array.from({length:5},line)));
+  shell.append(line(),line(),row(3),content);
+  root.replaceChildren(shell);
+  root.setAttribute('aria-busy','true');
+}
+
 function paintPreparedExperiment(value, byDay) {
   const {campaigns,result}=value;
+  root.setAttribute('aria-busy','false');
   if (!result) {
-    root.replaceChildren(node('p','No active experiments.'));
-    if (campaigns.length) root.append(retiredExperiments(campaigns));
+    const empty=card('No active experiments');
+    empty.classList.add('experiment-prepared','experiment-prepared-state');
+    empty.append(node('p','Use Create experiment to schedule the first paper decisions.'));
+    if (campaigns.length) empty.append(retiredExperiments(campaigns));
+    root.replaceChildren(empty);
     return null;
   }
   const config=campaigns.find(campaign=>campaign.id===result.campaign_id);
@@ -1067,6 +1091,32 @@ async function renderPrepared(query, version) {
     document.removeEventListener('visibilitychange',visibility);
   };
   const visibility=()=>{if (!document.hidden && !request) void refresh();};
+  const hasResult=()=>snapshot || root.querySelector('.experiment-prepared');
+  function unavailable(message) {
+    root.setAttribute('aria-busy','false');
+    setStatus(message);
+    if (root.querySelector('.experiment-prepared, .experiment-prepared-state button')) return;
+    const panel=node('div',undefined,'experiment-prepared-state');
+    const retry=node('button','Retry results');
+    retry.type='button';
+    retry.onclick=async()=>{
+      if (request) return;
+      const hadFocus=document.activeElement===retry;
+      retry.disabled=true;
+      setStatus('Checking for a prepared result…');
+      await refresh();
+      retry.disabled=false;
+      if (hadFocus && document.activeElement===document.body) {
+        const target=retry.isConnected ? retry : root.querySelector('h2');
+        if (target) {
+          if (target!==retry) target.tabIndex=-1;
+          target.focus({preventScroll:true});
+        }
+      }
+    };
+    panel.append(retry);
+    root.replaceChildren(panel);
+  }
   function paintPending() {
     if (!pending || root.querySelector('details[open]') || root.contains(document.activeElement)) return;
     health?.close();
@@ -1084,18 +1134,25 @@ async function renderPrepared(query, version) {
       if (version!==requestVersion) return true;
       if (!snapshot && response.status===404) {
         stop();
+        root.querySelector('.experiment-prepared-loading')?.remove();
+        root.setAttribute('aria-busy','false');
         return false;
       }
       if (response.status===304) {snapshotState='ready'; paintPending(); setStatus(); return true;}
       const value=await response.json();
       if (version!==requestVersion) return true;
       if (!Array.isArray(value.campaigns)) {
-        setStatus(value.snapshot_state==='preparing' ? 'Preparing campaign results…' : 'Campaign results are temporarily unavailable.');
+        if (value.snapshot_state==='preparing' && !root.querySelector('.experiment-prepared')) {
+          if (!root.querySelector('.experiment-prepared-loading')) preparedLoading(byDay);
+          setStatus('Preparing campaign results…');
+        } else unavailable(hasResult() ? 'Refresh unavailable. Showing the last prepared campaign results.' : 'Campaign results are temporarily unavailable.');
         return true;
       }
       if (!snapshot && [['campaign','campaign_id'],['mode','mode'],['variant','variant']].some(([key,field])=>
          query.has(key) && query.get(key)!==value.result?.[field])) {
         stop();
+        root.querySelector('.experiment-prepared-loading')?.remove();
+        root.setAttribute('aria-busy','false');
         return false;
       }
       if (value.snapshot_version!==snapshot || value.snapshot_state!==snapshotState) {
@@ -1111,7 +1168,8 @@ async function renderPrepared(query, version) {
       paintPending();
       setStatus(value.snapshot_state==='delayed' ? 'Refresh delayed. Showing the last prepared campaign results.' : '');
     } catch {
-      if (version===requestVersion) setStatus(snapshot ? 'Refresh unavailable. Showing the last prepared campaign results.' : 'Campaign results are temporarily unavailable.');
+      if (version===requestVersion) unavailable(hasResult()
+        ? 'Refresh unavailable. Showing the last prepared campaign results.' : 'Campaign results are temporarily unavailable.');
     } finally {
       request=null;
       if (version===requestVersion && stopLanding===stop) timer=window.setTimeout(refresh,10000);
@@ -1120,6 +1178,7 @@ async function renderPrepared(query, version) {
   }
   closeCaptureHealth();
   closeFirstDecisions();
+  if (!root.querySelector('.experiment-prepared')) preparedLoading(byDay);
   stopLanding=stop;
   document.addEventListener('visibilitychange',visibility);
   return refresh();

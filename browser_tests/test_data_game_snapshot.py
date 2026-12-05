@@ -112,11 +112,32 @@ class DataGameSnapshot(PregameFixture):
                 desktop = await browser.new_page(viewport={'width': 1280, 'height': 800})
                 mobile = await browser.new_page(viewport={'width': 390, 'height': 650}, is_mobile=True, has_touch=True)
                 with patch.object(reads, 'connector', side_effect=AssertionError('passive market page opened SQL')) as sql:
+                    await mobile.route('**/api/research/markets?*', lambda route: route.fulfill(json={
+                        'schema': 'predict-market-history-1', 'snapshot_state': 'unavailable',
+                    }), times=1)
+                    await mobile.goto(data_url)
+                    await expect(mobile.locator('#catalog-status')).to_contain_text('temporarily unavailable')
+                    await expect(mobile.get_by_role('button', name='Try again')).to_be_visible()
                     warming = await (await desktop.request.get(list_url)).json()
                     assert warming['snapshot_state'] == 'preparing' and warming['rows'] == []
+                    await mobile.goto(data_url)
+                    loading = mobile.locator('#catalog-loading')
+                    await expect(loading).to_be_visible()
+                    await expect(loading).to_have_attribute('aria-hidden', 'true')
+                    await expect(mobile.locator('#catalog-status')).to_contain_text('being prepared')
+                    await expect(mobile.locator('#catalog')).to_have_attribute('aria-busy', 'true')
+                    prepared.publish(market_history.NAME, None, failed=True)
+                    await mobile.get_by_role('button', name='Check again').click()
+                    await expect(mobile.locator('#catalog-status')).to_contain_text('could not be prepared')
+                    await expect(loading).to_be_hidden()
                     prepared.publish(market_history.NAME, empty)
                     zero = await (await desktop.request.get(list_url)).json()
                     assert zero['snapshot_state'] == 'ready' and zero['rows'] == []
+                    await mobile.get_by_role('button', name='Try again').click()
+                    await expect(mobile.locator('#catalog-status')).to_contain_text('No market captures were saved')
+                    await expect(loading).to_be_hidden()
+                    await mobile.get_by_role('button', name='Find older captures').click()
+                    await expect(mobile.locator('#date')).to_be_focused()
                     prepared.publish(market_history.NAME, first)
                     requests = []
                     for page in (desktop, mobile):
@@ -128,8 +149,33 @@ class DataGameSnapshot(PregameFixture):
                         await expect(page.locator('#catalog-rows')).to_contain_text('Novig')
                         await expect(page.locator('#catalog-rows')).to_contain_text('Partial capture')
                         await expect(page.locator('#catalog-rows')).not_to_contain_text('+223.57%')
+                        await expect(page.locator('#catalog-loading')).to_be_hidden()
+                        contrasts = await page.evaluate("""() => {
+                          const channels = rgb => rgb.match(/[\\d.]+/g).map(Number);
+                          const luminance = rgb => channels(rgb).slice(0, 3).map(channel => {
+                            const c = channel / 255;
+                            return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
+                          }).reduce((value, channel, index) => value + channel * [.2126, .7152, .0722][index], 0);
+                          const targets = ['#catalog-status', '#catalog-table th', '#catalog-rows strong',
+                            '#catalog-rows small', '#catalog-rows .research-button', '#refresh-recent'];
+                          return Object.fromEntries(targets.map(selector => {
+                            const element = document.querySelector(selector);
+                            const foreground = getComputedStyle(element).color;
+                            let background = getComputedStyle(element).backgroundColor;
+                            for (let parent = element.parentElement; parent && channels(background)[3] === 0;
+                                 parent = parent.parentElement) {
+                              background = getComputedStyle(parent).backgroundColor;
+                            }
+                            const [lighter, darker] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+                            return [selector, (lighter + .05) / (darker + .05)];
+                          }));
+                        }""")
+                        assert min(contrasts.values()) >= 4.5, contrasts
                     await expect(mobile.locator('#data-filter-panel')).not_to_have_attribute('open', '')
-                    await expect(mobile.locator('#catalog-rows tr').first).to_be_in_viewport()
+                    first_mobile_row = mobile.locator('#catalog-rows tr').first
+                    await expect(first_mobile_row).to_be_in_viewport()
+                    for column in ('Saved venue price', 'Evidence', 'Capture'):
+                        await expect(first_mobile_row.locator(f'td[data-label="{column}"] strong')).to_be_in_viewport()
                     desktop_version, mobile_version = await asyncio.gather(
                         desktop.evaluate('window.predictDataPage.token'), mobile.evaluate('window.predictDataPage.token'))
                     assert desktop_version == mobile_version
