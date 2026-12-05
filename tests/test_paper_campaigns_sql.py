@@ -2,6 +2,7 @@
 from copy import deepcopy
 from datetime import timedelta
 from fractions import Fraction as F
+from tempfile import TemporaryDirectory
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -25,6 +26,8 @@ class CampaignSQL(ResearchWorkspaceFixture):
 
     async def test_prepared_result_keeps_saved_replay_when_retention_refuses_update(self):
         from app.dashboard.experiment_landing import ExperimentLanding
+        from app.dashboard.prepared_views import PreparedViews
+        from app.dashboard.prepared_worker import _builders
         from app.research import experiment, records
 
         await super().asyncSetUp()
@@ -66,9 +69,23 @@ class CampaignSQL(ResearchWorkspaceFixture):
             assert failed['saved'] == day['saved']
             assert retry['coverage'] == first['coverage']
             assert failed['decisions'] == retry['live']['counts'] == {'source_failure': 1}
-            assert retry['live']['reasons'] == [('research_retention_capacity_before_dispatch', 1)]
+            assert retry['live']['reasons'] == [['research_retention_capacity_before_dispatch', 1]]
             assert retry['live']['preview'][0]['title'] == 'Earlier game'
             assert campaigns.view(db, identity)['days'][0]['error'] == failed['replay_error']
+
+            with TemporaryDirectory() as directory:
+                views = PreparedViews(directory)
+                build = _builders()['experiments']
+                packet = build(self.connect, {}, {})
+                views.publish('experiments', packet)
+                previous = views.frame('experiments')
+                assert all(previous[key] == item for key, item in packet.items())
+                unchanged = build(self.connect, previous, {})
+                assert unchanged is None
+                views.publish('experiments', unchanged)
+                version = previous['snapshot_version']
+                assert views.frame('experiments')['snapshot_version'] == version
+                assert views.response('experiments', known_version=version).status == 304
 
     async def test_official_campaign_reports_from_december_and_keeps_november_runs(self):
         from app.research import experiment

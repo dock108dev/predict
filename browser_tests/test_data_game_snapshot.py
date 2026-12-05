@@ -18,7 +18,7 @@ from playwright.async_api import async_playwright, expect
 from app.dashboard import data_browser, market_history, research_api
 from app.dashboard.prepared_views import PreparedViews
 from app.dashboard.request_guard import dashboard_guard
-from app.storage import native_trading
+from app.storage import acquisition_snapshot, native_trading
 from app.storage.store import stamp
 from browser_tests.test_pregame_current import ASSETS
 from tests import test_market_board_sql, test_research_catalog_sql
@@ -153,6 +153,47 @@ class DataGameSnapshot(PregameFixture):
                 selected = (await export.json())['selected_offer']
                 assert (selected['id'], selected['revision'], selected['price']) == (
                     original['id'], original['revision'], original['price'])
+                await browser.close()
+
+    async def test_cancelled_capture_names_exact_source_game_without_substituting_capture(self):
+        data = fixture_page()
+        event = data['data'][0]
+        event['eventID'] = 'cancelled-labelled'
+        event['teams']['home']['names']['long'] = 'Dallas Mavericks'
+        event['teams']['away']['names']['long'] = 'San Antonio Spurs'
+        id_without_evidence = 'cancelled-without-evidence'
+        with self.connect() as db:
+            for source_id in (event['eventID'], id_without_evidence):
+                scope = dict(test_market_board_sql.SCOPE, eventIDs=source_id)
+                pull = acquisition_snapshot.start(db, scope, at=stamp(AT))
+                acquisition_snapshot.finish(db, pull, 'cancelled')
+        empty_titles = market_history.build_market_history(self.connect)
+        assert len(empty_titles['rows']) == 6 and all(row['title'] is None for row in empty_titles['rows'])
+        legacy = dict(empty_titles, rows=[dict(row, title=row['event_id']) for row in empty_titles['rows']])
+        with self.connect() as db:
+            self.ingest_linked(db, data)
+        result = market_history.build_market_history(self.connect, legacy)
+        assert result['source_watermark'] == legacy['source_watermark']
+        for original, row in zip(legacy['rows'], result['rows']):
+            actual_title = None if row['event_id'] == id_without_evidence else 'San Antonio Spurs at Dallas Mavericks'
+            assert row == dict(original, title=actual_title)
+        assert market_history.build_market_history(self.connect, result) is None
+
+        with TemporaryDirectory() as root:
+            prepared = PreparedViews(root)
+            prepared.publish(market_history.NAME, result)
+            app, _ = self.workspace(prepared)
+            async with TestServer(app) as server, async_playwright() as pw:
+                browser = await pw.chromium.launch()
+                page = await browser.new_page(viewport={'width': 390, 'height': 650})
+                await page.goto(str(server.make_url('/data')))
+                rows = page.locator('#catalog-rows')
+                await expect(rows).to_contain_text('San Antonio Spurs at Dallas Mavericks')
+                unknown = rows.locator('tr', has_text='Game name unavailable').first
+                await expect(unknown).to_contain_text('Capture cancelled')
+                await expect(unknown).not_to_contain_text(id_without_evidence)
+                await unknown.get_by_role('link', name='Offers & history').click()
+                await expect(page.locator('#game-content')).to_contain_text(id_without_evidence)
                 await browser.close()
 
     async def test_damaged_quote_snapshot_keeps_market_and_odds_pull_evidence(self):

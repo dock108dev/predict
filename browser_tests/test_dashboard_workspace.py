@@ -191,7 +191,7 @@ class DashboardUpcoming(PregameFixture):
             dialog = tab.get_by_role("dialog")
             await dialog.locator("#dashboard-inspector-details > summary").click()
             await dialog.get_by_text("Price and evidence", exact=True).click()
-            await expect(dialog.get_by_text("Current venue price")).to_be_visible()
+            await expect(dialog.get_by_text("Last observed venue price")).to_be_visible()
             await dialog.get_by_role("button", name="Close").click()
             games = tab.get_by_role(
                 "region", name="Scheduled games without venue offers"
@@ -3987,7 +3987,8 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
         assert coverage_requests[-1] == {"venue": ["novig"]}
 
 
-def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices():
+@pytest.mark.parametrize("legacy_frame", [False, True])
+def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(legacy_frame):
     from playwright.sync_api import expect, sync_playwright
 
     now = datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc)
@@ -4040,6 +4041,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices()
                         live_total=1,
                         offset=0,
                         focused_updates=True,
+                        schema="predict-dashboard-1" if legacy_frame and not latest else "predict-dashboard-prepared-2",
                         snapshot_state="delayed" if len(reads) == 3 else "ready",
                         snapshot_built_at=frame_at.isoformat(),
                         read_at=frame_at.isoformat(),
@@ -4084,16 +4086,19 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices()
         assert len(reads) == 1
 
         page.clock.run_for(15_000)
-        expect(snapshot_clock).to_contain_text("Board snapshot")
+        expect(snapshot_clock).to_contain_text("Last saved board" if legacy_frame else "Board snapshot")
         expect(snapshot_clock.locator("time")).to_have_attribute(
             "datetime", built.isoformat()
         )
         expect(table.get_by_text("+120", exact=True)).to_be_visible()
-        expect(table.get_by_text("$125.00 supported", exact=True)).to_be_visible()
-        expect(
-            table.locator('.dashboard-quoted-ev[data-sign="positive"]')
-        ).to_have_count(1)
-        expect(page.locator("#dashboard-ranked-count")).to_have_text("1 ranked")
+        positive = table.locator('.dashboard-quoted-ev[data-sign="positive"]')
+        expect(positive).to_have_count(0 if legacy_frame else 1)
+        if legacy_frame:
+            expect(table.get_by_text("Size needs recheck", exact=True)).to_be_visible()
+            expect(page.locator("#dashboard-ranked-count")).to_be_hidden()
+        else:
+            expect(table.get_by_text("$125.00 supported", exact=True)).to_be_visible()
+            expect(page.locator("#dashboard-ranked-count")).to_have_text("1 ranked")
 
         with page.expect_request("**/api/research/dashboard?*"):
             page.clock.run_for(30_000)

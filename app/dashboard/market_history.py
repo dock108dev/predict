@@ -54,6 +54,13 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) selected ON true'''
 
+_EVENT_TITLES = '''SELECT wanted.event_id,COALESCE(
+    (SELECT NULLIF(NULLIF(g.event->>'title',''),wanted.event_id) FROM public.ev_experiment_game g
+       WHERE g.provider='sportsgameodds' AND g.source_event_id=wanted.event_id),
+    (SELECT NULLIF(NULLIF(e.facts->>'title',''),wanted.event_id) FROM public.current_event e
+       WHERE e.provider='sportsgameodds' AND e.native_event_id=wanted.event_id)) title
+FROM unnest(%s::text[]) wanted(event_id)'''
+
 
 def _identity(row):
     return row['pull_id'], row['event_id'], row['family'], row['period']
@@ -61,6 +68,10 @@ def _identity(row):
 
 def _capture_order(row):
     return row['received_at'] or row['requested_at'], row['started_order']
+
+
+def _missing_title(row):
+    return not row['title'] or row['title'] == row['event_id']
 
 
 def _capture_row(header, stored):
@@ -80,7 +91,7 @@ def _capture_row(header, stored):
         'id': '|'.join((game_id, header['family'], header['period'])),
         'game_id': game_id,
         **{key: header[key] for key in ('pull_id', 'event_id', 'family', 'period', 'state')},
-        'title': event.get('title') or requested_event.get('title') or header['event_id'],
+        'title': event.get('title') or requested_event.get('title'),
         'sport': event.get('competition') or requested_event.get('league'),
         'start_at': event.get('scheduled_start') or requested_event.get('starts_at'),
         'received_at': received_at.isoformat() if received_at else None,
@@ -100,9 +111,11 @@ def build_market_history(connector, previous=None):
         window = db.execute(_RECENT_WINDOW, (PULL_LIMIT, ROW_LIMIT)).fetchall()
         watermark = hashed([(*_identity(row), row['state'], row['received_at'].isoformat() if row['received_at'] else None)
                             for row in window])
-        if previous and previous.get('source_watermark') == watermark:
+        previous_rows = (previous or {}).get('rows', [])
+        unchanged_window = bool(previous and previous.get('source_watermark') == watermark)
+        if unchanged_window and not any(map(_missing_title, previous_rows)):
             return None
-        saved = {_identity(row): row for row in (previous or {}).get('rows', [])}
+        saved = {_identity(row): row for row in previous_rows}
         changed = [row for row in window if _identity(row) not in saved or saved[_identity(row)]['state'] != row['state']]
         stored = {}
         if changed:
@@ -118,6 +131,14 @@ def build_market_history(connector, previous=None):
             # Keep each capture in time order and lead with its saved quotes
             # before its incomplete markets when timestamps are identical.
             rows.extend(sorted(map(materialize, same_capture), key=lambda row: row['saved_price'] is None))
+        # A cancelled attempt may have neither a request title nor a snapshot.
+        # Recover a display label by exact source ID without reopening its capture.
+        unnamed = {row['event_id'] for row in rows if _missing_title(row)}
+        if unnamed:
+            titles = {row['event_id']: row['title'] for row in db.execute(_EVENT_TITLES, (sorted(unnamed),)).fetchall()}
+            rows = [dict(row, title=titles[row['event_id']]) if _missing_title(row) else row for row in rows]
+        if unchanged_window and rows == previous_rows:
+            return None
         at = db.execute('SELECT transaction_timestamp() at').fetchone()['at'].isoformat()
     return dict(
         schema='predict-market-history-1', captured_at=at, rows=rows, total=len(rows),

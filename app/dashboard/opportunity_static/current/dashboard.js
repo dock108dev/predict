@@ -408,7 +408,8 @@ function quoteStatus(row) {
 }
 
 function delayedSnapshot(packet = snapshot, now = dashboardClock.now()) {
-  return packet?.snapshot_state === 'delayed' || Date.parse(packet?.snapshot_valid_until) <= now;
+  const previousExecutionRules = packet?.snapshot_built_at && packet.schema === 'predict-dashboard-1';
+  return previousExecutionRules || packet?.snapshot_state === 'delayed' || Date.parse(packet?.snapshot_valid_until) <= now;
 }
 
 function verificationRank(row, now) {

@@ -55,11 +55,15 @@ def read(db, identities, *, at, payout_target):
         league = book["contract"]["league"]
         evidence = native_book(book, at=at, known_at=(payload.get("book_evidence", {}).get("admitted_at")
                                                      or row["created_at"]))
+        execution_until = dashboard_execution_until(book)
+        valid_until = evidence["current_until"]
+        if execution_until and (not valid_until or execution_until < stamp(valid_until)):
+            valid_until = execution_until.isoformat()
         member.update(
             saved=payload,
             published_at=row["created_at"].isoformat(),
-            reason=_reason(row, book, at) or evidence["reason"],
-            valid_until=evidence["current_until"],
+            reason=_reason(row, book, at, execution_until) or evidence["reason"],
+            valid_until=valid_until,
             access=dict(
                 status="unverified",
                 collection=venue_access.get("collection"),
@@ -72,7 +76,7 @@ def read(db, identities, *, at, payout_target):
     )
 
 
-def _reason(row, book, at):
+def _reason(row, book, at, execution_until):
     if row["game_closed"] or stamp(book["contract"]["starts_at"]) <= at:
         return "native_game_started"
     if row["schedule_changed"]:
@@ -87,6 +91,6 @@ def _reason(row, book, at):
         return "native_book_gap"
     if not row["exact_current_book"]:
         return "native_observation_superseded"
-    if (deadline := dashboard_execution_until(book)) and deadline <= at:
+    if execution_until and execution_until <= at:
         return BOOK_CONFIRMATION_EXPIRED
     return None

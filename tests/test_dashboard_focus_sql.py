@@ -25,23 +25,35 @@ class DashboardFocusSQL(PregameFixture):
                 ("narrow", ".25", "9999"),
                 ("odds", ".20", "20000"),
                 ("other_narrow", ".25", "9999"),
+                ("expired", ".25", "10000"),
+                ("expired_pin", ".25", "10000"),
             ):
                 book = deepcopy(original)
                 book["market_id"] = name
                 book["_record"]["quote"]["source"]["native_market_id"] = name
                 book["levels"] = [dict(price=price, quantity=quantity)]
+                if name not in ("expired", "expired_pin"):
+                    book["valid_until"] = (at + timedelta(minutes=2)).isoformat()
                 books[name] = book
-            self.assertEqual(native_trading.publish(db, books, at=at)["published"], 4)
+            self.assertEqual(native_trading.publish(db, books, at=at)["published"], 6)
             offers = {row["native_market_id"]: row["id"] for row in db.execute(
                 "SELECT native_market_id,id FROM public.native_trading_offer"
             )}
-            pins = [offers["narrow"]]
+            pins = [offers["narrow"], offers["expired_pin"]]
             params = dict(at=at + timedelta(minutes=1), until=at + native_trading.HORIZON,
                           view="ranked", min_depth_usd="25", live_projection=True, pins=pins)
+            earlier = native_trading.dashboard(db, **dict(params, at=at), focused=True)
+            self.assertEqual({row["id"] for row in earlier["positive_offers"]},
+                             {offers[name] for name in ("qualifying", "expired", "expired_pin")})
             full = native_trading.dashboard(db, **params)
             with patch.object(native_trading_dashboard, "DASHBOARD_LIVE_MAX_HEADS", 1):
                 focused = native_trading.dashboard(db, **params, focused=True)
             self.assertEqual([row["id"] for row in focused["positive_offers"]], [offers["qualifying"]])
             self.assertEqual(focused["positive_offers"], full["positive_offers"])
-            self.assertEqual(focused["tracked_offers"], full["tracked_offers"])
-            self.assertEqual(focused["tracked_offers"][0]["eligibility_reason"], "below_minimum_size")
+            tracked = {row["id"]: row for row in focused["tracked_offers"]}
+            self.assertEqual(tracked, {row["id"]: row for row in full["tracked_offers"]})
+            self.assertEqual(tracked[offers["narrow"]]["eligibility_reason"], "below_minimum_size")
+            saved = tracked[offers["expired_pin"]]
+            self.assertEqual(saved["eligibility_reason"], "native_book_confirmation_expired")
+            self.assertEqual(saved["display"]["posted_odds"], "+300")
+            self.assertIsNone(saved["calculation"]["net_ev_percent"])

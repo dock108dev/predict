@@ -75,6 +75,12 @@ def _iso(value):
     return value.isoformat() if value else None
 
 
+def _top_reasons(counts):
+    # Match the persisted JSON shape and keep tied reasons in a stable order.
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return [[reason, total] for reason, total in ranked[:3]]
+
+
 class ExperimentLanding:
     """Keep immutable summary projections keyed by the committed run and grade IDs."""
 
@@ -158,7 +164,7 @@ class ExperimentLanding:
             totals.update(states)
         result = dict(campaign_id=identity, mode=mode, variant=variant, start=start.isoformat(), end=end.isoformat(),
                       days=days, saved_summary=self._summary, saved_days=len(saved),
-                      coverage=dict(coverage), saved_reasons=saved_reasons.most_common(3),
+                      coverage=dict(coverage), saved_reasons=_top_reasons(saved_reasons),
                       live=dict(since=_iso(epoch), counts=dict(totals), tickets=live_tickets.total(),
-                                reasons=reasons.most_common(3), preview=preview))
+                                reasons=_top_reasons(reasons), preview=preview))
         return dict(value, result=result)

@@ -10,7 +10,7 @@ from app.collection.native_trading_identity import expected
 from app.comparison.cashflows import exact_wire as wire
 from app.comparison.experiment_depth_execution import posted_profit_unknown
 from app.comparison.native_evidence import native_book
-from app.comparison.native_observation import IDENTITY
+from app.comparison.native_observation import IDENTITY, STREAM_BOOK_SOURCES
 from app.comparison.pregame_valuation import decimal_display
 from app.comparison.snapshot_fee_outcome import VENUES
 from .current_pregame_depth import unknown
@@ -34,8 +34,11 @@ BOOK_GAP = "native_book_gap"
 BOOK_CONFIRMATION_EXPIRED = "native_book_confirmation_expired"
 
 
-def _execution_deadline_sql(book="o.book", venue="o.venue"):
-    return (f"CASE WHEN {venue}='novig' AND {book} ? 'catalog_only'"
+_STREAM_BOOK_PAIRS = ",".join(f"('{venue}','{source}')" for venue, source in sorted(STREAM_BOOK_SOURCES))
+
+
+def _execution_deadline_sql(book, source):
+    return (f"CASE WHEN NOT COALESCE((o.venue,{source}) IN ({_STREAM_BOOK_PAIRS}),false)"
             f" THEN ({book}->>'valid_until')::timestamptz END")
 
 
@@ -692,6 +695,7 @@ def dashboard(
     horizon_filter = "o.starts_at>%(at)s AND o.starts_at<=%(until)s"
     schedule_changed = _schedule_changed("o.game_link")
     book_eligible = f"(o.book_reason IS NULL AND COALESCE(o.lifecycle_until>%(at)s,true) AND NOT {schedule_changed})"
+    execution_until = _execution_deadline_sql('snap.book', 'o.receipt_source')
     if focused:
         # A scope notification only invalidates the previous read. It can
         # represent many offers. Check every exact pin and every in-scope
@@ -703,6 +707,7 @@ def dashboard(
             parameters[f"{name}_denominator"] = value.denominator
         price = "(rank.posted->>'native_price_probability')"
         qualifies = " AND ".join((
+            f"COALESCE(({execution_until})>%(at)s,true)",
             _wire_ratio_bound("(rank.liquidity->>'best_level_purchase_usd')", ">=", "size"),
             _wire_ratio_bound(price, "<=", "shortest"),
             _wire_ratio_bound(price, ">=", "longest"),
@@ -744,7 +749,7 @@ def dashboard(
         ), book_heads AS (
           SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.starts_at,o.line_role,
                  o.game_link,o.native_event_id,o.league,o.family,o.venue,
-                 o.book, book.lifecycle_until, book.priced,
+                 o.book, book.lifecycle_until, book.priced,book.receipt_source,
                  COALESCE(book.reason, CASE WHEN {interrupted} THEN '{BOOK_GAP}' END) book_reason
           FROM scoped_heads o JOIN public.native_trading_book_summary book ON book.offer_id=o.id
         )
@@ -758,7 +763,7 @@ def dashboard(
                    OR (o.book->>'complete')::boolean IS TRUE) IS TRUE
              ELSE false END book_observed,
         {book_eligible} book_eligible,
-        {_execution_deadline_sql()} execution_valid_until,
+        {execution_until} execution_valid_until,
         o.lifecycle_until,
         o.line_role,rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
         COALESCE((o.game_link->>'sgo_start')::timestamptz,o.starts_at) occurrence_start,
@@ -792,7 +797,7 @@ def dashboard(
             CASE WHEN %(show_all)s OR %(show_upcoming)s OR o.id=ANY(%(pins)s)
                 OR (o.active AND {book_eligible})
                 THEN s.payload END
-        ) snap("row" jsonb, fee_mode jsonb, reference jsonb) ON true
+        ) snap("row" jsonb, fee_mode jsonb, reference jsonb, book jsonb) ON true
         LEFT JOIN LATERAL jsonb_to_record(snap."row")
             rank(bet_id text,kickoff text,calculation jsonb,display jsonb,game text,times jsonb,
                  posted jsonb,liquidity jsonb) ON true
@@ -1372,7 +1377,7 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
 
     mode = read_fee_mode(db)
     schedule_changed = _schedule_changed("o.game_link")
-    execution = _execution_deadline_sql()
+    execution = _execution_deadline_sql('o.book', "o.book#>>'{receipts,0,source}'")
     eligible = (f"o.active AND {_dashboard_book_eligible()} AND NOT {schedule_changed}"
                 f" AND COALESCE(({execution})>%(at)s,true)")
     rows = db.execute(

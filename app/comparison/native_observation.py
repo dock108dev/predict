@@ -37,14 +37,15 @@ WITHDRAWALS = frozenset(
 STREAM_GAP = "native_book_gap"
 PMUS_STREAM = "polymarket_us_market_stream"
 SYNCHRONIZED_STREAM = "synchronized_native_book"
+STREAM_BOOK_SOURCES = frozenset((
+    ("polymarket_us", PMUS_STREAM), ("polymarket_us", SYNCHRONIZED_STREAM),
+    ("kalshi", SYNCHRONIZED_STREAM),
+))
 
 
 def stream_witness(receipt):
     proofs = receipt.get("receipts") or ()
-    if (proofs and (receipt.get("venue"), proofs[0].get("source")) in (
-        ("polymarket_us", PMUS_STREAM), ("polymarket_us", SYNCHRONIZED_STREAM),
-        ("kalshi", SYNCHRONIZED_STREAM),
-    )):
+    if proofs and (receipt.get("venue"), proofs[0].get("source")) in STREAM_BOOK_SOURCES:
         return proofs[0]
     return None
 

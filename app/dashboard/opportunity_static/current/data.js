@@ -269,7 +269,11 @@ async function runLoad(version){
    const request=new URLSearchParams({market_id:query.get('market'),pull_id:query.get('pull')||''});
    if(query.get('offer')){request.set('offer_id',query.get('offer'));request.set('revision',query.get('revision')||'');}
    const detail=await readSelection('/api/research/market?',request);
-   if(version!==sequence)return;$('game-detail').hidden=false;$('game-title').textContent=detail.row.title+' · '+readable(detail.row.family);
+   if(version!==sequence)return;
+   const captured=detail.row;
+   const preparedTitle=value.schema==='predict-market-history-1'&&value.rows.find(row=>row.id===captured.id&&row.pull_id===captured.pull_id)?.title;
+   const title=captured.title===captured.event_id?preparedTitle:captured.title;
+   $('game-detail').hidden=false;$('game-title').textContent=(title&&title!==captured.event_id?title:'Game name unavailable')+' · '+readable(captured.family);
    renderMarket($('game-content'),detail,{
     positive:query.get('calculation_status')==='positive',includeAlternates:query.get('include_alternates')==='1',activeTab:query.get('market_tab'),
     onTab:tab=>{const next=state();next.set('market_tab',tab);history.replaceState(null,'','/data?'+next);},

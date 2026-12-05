@@ -39,7 +39,8 @@ function action(text,query,onNavigate){const a=node('a',text,'research-button');
 export function recentCaptureRow(row,query,onNavigate){
  const tr=node('tr');tr.dataset.market=row.id;
  const offer=row.saved_price;
- cell(tr,'Game / market',row.title,[row.sport,readable(row.family),offer&&selection(offer)].filter(Boolean).join(' · '));
+ const title=row.title&&row.title!==row.event_id?row.title:'Game name unavailable';
+ cell(tr,'Game / market',title,[row.sport,readable(row.family),offer&&selection(offer)].filter(Boolean).join(' · '));
  cell(tr,'Saved venue price',offer?offerPrice(offer):'No price saved',offer&&venueName(offer),
   offer?.main_role==='alternate'?'Alternate line':null);
  const evidence=row.calculation_saved?'Calculation saved':row.reference_saved?'Reference saved':'No matching reference';
@@ -142,6 +143,7 @@ function capturedOffers(root,offers,onSelect){
 }
 export function renderMarket(root,value,{positive=false,includeAlternates=false,activeTab,onTab,onSelect,onCapture}){
  root.replaceChildren();const row=value.row;root.append(node('p',`${readable(row.family)} · ${dateTime(row.received_at)} · ${row.state==='complete'?'Captured':stateLabel(row)}`));
+ if(row.event_id&&(!row.title||row.title===row.event_id))root.append(node('p',`Source event ${row.event_id}`,'research-muted'));
  if(row.reason)root.append(node('p',readable(row.reason),'experiment-notice'));
  const related=node('div',undefined,'data-browser-links');
  for(const [title,params] of [['Open original odds pull',{evidence:'pulls',pull:row.pull_id}],

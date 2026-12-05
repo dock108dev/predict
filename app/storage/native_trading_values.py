@@ -7,6 +7,7 @@ from app.collection.native_trading_identity import expected
 from app.comparison.cashflows import exact_wire as wire
 from app.comparison.experiment_depth_execution import evaluate_at_posted_profit, evaluate_at_stake
 from app.comparison.native_evidence import native_book
+from app.comparison.native_observation import stream_witness
 from app.comparison.pregame_valuation import american, decimal_display
 from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, eligibility_window
 from .current_pregame_depth import _present
@@ -261,8 +262,9 @@ def dashboard_price(odds):
 
 
 def dashboard_execution_until(book):
-    """Bound Novig HTTP depth without expiring the observed quote at that clock."""
-    return stamp(book["valid_until"]) if book.get("venue") == "novig" and "catalog_only" in book else None
+    """Use finite book evidence unless an admitted stream supplies continuity."""
+    expires = book.get("valid_until")
+    return stamp(expires) if expires and not stream_witness(book) else None
 
 
 def _dashboard_depth(row, evidence, *, at, stake, mode):

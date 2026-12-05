@@ -46,7 +46,9 @@ def _dashboard_packet(connector, selection, options, *, timings, focused=False, 
             return coverage(db, at=at, **selection)
         packet = dashboard(db, at=at, until=at + HORIZON, focused=focused, timings=timings,
                            **selection, **options)
-        packet.update(schema='predict-dashboard-live-1' if focused else 'predict-dashboard-1',
+        schema = ('predict-dashboard-prepared-2' if options.get('landing') else
+                  'predict-dashboard-live-1' if focused else 'predict-dashboard-1')
+        packet.update(schema=schema,
                       read_at=at.isoformat(), provider_requests=0, scheduled_calculations=0)
         if pre_read_ms is not None:
             packet['pre_read_ms'] = pre_read_ms

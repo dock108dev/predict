@@ -74,6 +74,66 @@ def native_book(db, at):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_old_http_depth_stays_saved_through_new_reference_but_stream_continuity_still_works(self):
+        from email.utils import format_datetime
+        from app.comparison.native_observation import PMUS_STREAM
+        from app.storage.current_rows import contract_id
+
+        at = stamp(AT)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            _, original = native_book(db, at)
+            fee_mode.set_enabled(db, False)
+            books = {}
+            for venue, market, streamed in (('polymarket_us', 'http', False), ('kalshi', 'http', False),
+                                             ('polymarket_us', 'stream', True)):
+                book = deepcopy(original)
+                quote = book['_record']
+                event = quote['event']
+                event.update(provider=venue, id=f'{venue}-event')
+                market_id = f'{venue}-{market}'
+                quote['quote'].update(venue=venue)
+                quote['quote']['source'].update(provider=venue, native_event_id=event['id'], native_market_id=market_id)
+                receipt = (dict(source=PMUS_STREAM, market_slug=market_id) if streamed else
+                           dict(status=200, path=f'/markets/{market_id}/book', date=format_datetime(at, usegmt=True)))
+                expiry = (at - timedelta(seconds=1)).isoformat()
+                book.update(venue=venue, market_id=market_id, event_id=event['id'], payout_usd='1',
+                            valid_until=expiry, receipts=[dict(receipt, received_at=at.isoformat())],
+                            levels=[dict(price='0.48', quantity='750')], price_bands=[['.01', '.99', '.01']],
+                            quantity_increment='0.01')
+                book['contract'].update(expected(quote))
+                books[contract_id(quote)] = book
+
+            def reference(when):
+                return (dict(probability='0.512', fair_odds='-105', book='pinnacle',
+                             prices=[dict(source_at=when.isoformat(), received_at=when.isoformat())]),
+                        when + timedelta(minutes=30), None)
+
+            with patch('app.storage.native_trading.reference', return_value=reference(at)):
+                self.assertEqual(native_trading.publish(db, books, at=at)['published'], 3)
+
+            checked = at + timedelta(minutes=1)
+            with patch('app.storage.native_trading.reference', return_value=reference(checked)):
+                self.assertEqual(native_trading.publish(db, books, at=checked, reference_only=True)['published'], 3)
+
+            packet = native_trading.dashboard(db, at=checked, until=checked + native_trading.HORIZON,
+                                              view='upcoming', live_projection=True, landing=True)
+            quotes = {q['native_source']['native_market_id']: q
+                      for row in packet['rows'] for q in (row, *row['other_quotes'])}
+            self.assertEqual([q['native_source']['native_market_id'] for q in packet['positive_offers']],
+                             ['polymarket_us-stream'])
+            for market_id in ('polymarket_us-http', 'kalshi-http'):
+                quote = quotes[market_id]
+                self.assertEqual(stamp(quote['reference_checked_at']), checked)
+                self.assertEqual(quote['display']['posted_odds'], '+108')
+                self.assertEqual(quote['calculation']['status'], 'unavailable')
+                self.assertEqual(quote['eligibility_reason'], 'native_book_confirmation_expired')
+                query = dict(offer_id=quote['id'], market_id=quote['market_id'], pull_id=quote['pull_id'],
+                             revision=quote['revision'], amount='25')
+                detail = native_trading.detail(db, query, at=checked, stake='25')
+                self.assertEqual(detail['preview_offer']['display']['posted_odds'], '+108')
+                self.assertEqual(detail['liquidity']['reason'], 'native_book_confirmation_expired')
+
     async def test_newer_novig_catalog_ask_displaces_expired_conflicting_exact_book(self):
         from email.utils import format_datetime
 
@@ -177,6 +237,8 @@ class NativeTradingSQL(PregameFixture):
         with self.connect() as db, db.transaction(force_rollback=True):
             self.ingest(db, page())
             _, book = native_book(db, at)
+            # The experiment here is sportsbook delivery, with valid native depth throughout.
+            book['valid_until'] = book['contract']['starts_at']
             native_trading.publish(db, {"book": book}, at=at)
 
             def dashboard(when, *, focused=False, pins=()):
@@ -360,11 +422,12 @@ class NativeTradingSQL(PregameFixture):
 
             at_gap = at + native_trading.DASHBOARD_LAST_SEEN + timedelta(minutes=1)
             (aged,) = upcoming(at_gap)["rows"]
-            self.assertEqual(aged["calculation"]["net_ev_percent"], live["calculation"]["net_ev_percent"])
+            self.assertIsNone(aged["calculation"]["net_ev_percent"])
+            self.assertEqual(aged["last_calculation"]["net_ev_percent"], live["calculation"]["net_ev_percent"])
             self.assertGreater(stamp(aged["saved_reference"]["valid_until"]), at_gap)
             self.assertEqual(aged["book_status"], "fresh")
-            self.assertEqual(aged["dashboard_depth"]["available_purchase_usd"],
-                             live["dashboard_depth"]["available_purchase_usd"])
+            self.assertNotIn("dashboard_depth", aged)
+            self.assertEqual(aged["eligibility_reason"], "native_book_confirmation_expired")
 
             withdrawn_at = at_gap + timedelta(seconds=1)
             withdrawn = dict(book, sequence=11, received_at=withdrawn_at.isoformat(),
@@ -721,10 +784,10 @@ class NativeTradingSQL(PregameFixture):
             )
 
             quiet = projection(at + timedelta(seconds=5), focused=True)
-            self.assertEqual(quiet["positive_offers"], positive["positive_offers"])
+            self.assertEqual(quiet["positive_offers"], [])
             self.assertEqual(novig(quiet), novig(positive))
-            self.assertEqual(quiet["tracked_offers"][0]["calculation"]["net_ev_percent"],
-                             positive["tracked_offers"][0]["calculation"]["net_ev_percent"])
+            self.assertEqual(quiet["tracked_offers"][0]["display"]["posted_odds"], live["display"]["posted_odds"])
+            self.assertEqual(quiet["tracked_offers"][0]["eligibility_reason"], "native_book_confirmation_expired")
 
             when = at + timedelta(seconds=6)
             restored = dict(book, received_at=when.isoformat(), source_at=when.isoformat(), sequence=12,
@@ -776,7 +839,8 @@ class NativeTradingSQL(PregameFixture):
             query = dict(offer_id=target, amount="25",
                          **{key: original[key] for key in ("pull_id", "market_id", "revision")})
             preview = native_trading.detail(db, query, at=quiet_at, stake="25")
-            self.assertEqual(preview["liquidity"]["size_status"], "full_size")
+            self.assertEqual(preview["liquidity"]["reason"], "native_book_confirmation_expired")
+            self.assertEqual(preview["preview_offer"]["posted"], original["posted"])
             frozen = native_trading.detail(db, query, at=at, frozen=True)
 
             at = quiet_at + timedelta(seconds=1)
@@ -892,7 +956,7 @@ class NativeTradingSQL(PregameFixture):
             self.assertEqual(shortest["native_source"]["native_market_id"], "shortest")
 
             all_quotes = native_trading.dashboard(db, **scope, view="all")
-            later = at + timedelta(minutes=16)
+            later = at + timedelta(seconds=16)
             quiet_scope = dict(at=later, until=later + native_trading.HORIZON)
             quiet = native_trading.dashboard(db, **quiet_scope, view="all")
             self.assertEqual(quiet["rows"], all_quotes["rows"])
@@ -924,6 +988,7 @@ class NativeTradingSQL(PregameFixture):
         self,
     ):
         from app.comparison.scanner_kalshi import resolve
+        from app.comparison.native_observation import PMUS_STREAM
         from tests.test_scanner_kalshi import AT as KALSHI_AT, inputs
 
         at = stamp(AT)
@@ -984,6 +1049,7 @@ class NativeTradingSQL(PregameFixture):
                     )
                 elif venue == "polymarket_us":
                     book["quantity_increment"] = "0.01"
+                    book["receipts"] = [dict(source=PMUS_STREAM)]
                 books[venue] = book
             self.assertEqual(native_trading.publish(db, books, at=at)["published"], 4)
 
@@ -1126,7 +1192,7 @@ class NativeTradingSQL(PregameFixture):
                 stale = deepcopy(fresh)
                 stale.update(
                     market_id=name,
-                    valid_until=at.isoformat(),
+                    valid_until=(at + timedelta(seconds=1)).isoformat(),
                     source_at=(at - timedelta(seconds=4)).isoformat(),
                     received_at=(at - timedelta(seconds=1)).isoformat(),
                 )
@@ -1219,8 +1285,8 @@ class NativeTradingSQL(PregameFixture):
                     observations[state] = marked
                 self.assertEqual(native_trading.publish(db, observations, at=at)["published"], 4)
                 (live,) = native_trading.coverage(db, at=at, venue="novig")["coverage"]
-                self.assertEqual((live["opportunities"], live["exact_matches"], live["fresh_books"]), (4, 4, 3))
-                for reason in ("book_unobserved", "confirmed_empty", "fee_schedule_unverified"):
+                self.assertEqual((live["opportunities"], live["exact_matches"], live["fresh_books"]), (4, 4, 2))
+                for reason in ("book_unobserved", "confirmed_empty", "fee_schedule_unverified", "native_book_confirmation_expired"):
                     self.assertEqual(live["reasons"][reason], 1)
                 books = {row['venue']: row for row in native_trading.fresh_books(db, at=at,
                     until=at + native_trading.HORIZON)}
@@ -1654,9 +1720,10 @@ class NativeTradingSQL(PregameFixture):
                 )["rows"]
                 self.assertEqual(quiet["book_status"], "fresh")
                 self.assertEqual(quiet["posted"], shown["posted"])
-                self.assertEqual(quiet["calculation"], shown["calculation"])
+                self.assertEqual(quiet["saved_quote"]["calculation"], shown["saved_quote"]["calculation"])
+                self.assertIsNone(quiet["calculation"]["net_ev_percent"])
                 quiet_detail = native_trading.detail(db, dict(query, amount="25"), at=quiet_at, stake="25")
-                self.assertEqual(quiet_detail["liquidity"]["status"], "full_size")
+                self.assertEqual(quiet_detail["liquidity"]["reason"], "native_book_confirmation_expired")
                 self.assertEqual(quiet_detail["liquidity_evidence"]["valid_until"], book["valid_until"])
                 kickoff = stamp(book["contract"]["starts_at"])
                 self.assertEqual(native_trading.dashboard(
