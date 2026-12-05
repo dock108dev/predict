@@ -360,7 +360,7 @@ def test_data_game_exact_export_checkpoint_and_back():
         expect(page.locator("nav[aria-label=Main] a")).to_have_count(3)
         expect(
             page.get_by_role("navigation", name="Data sections").get_by_role("link")
-        ).to_have_text(["Market history", "Game scores"])
+        ).to_have_text(["Upcoming games", "Market history", "Game scores"])
         expect(page.get_by_role("link", name="Men’s D1 reconciliation")).to_be_hidden()
         page.get_by_text("Diagnostics", exact=True).click()
         expect(
@@ -654,7 +654,7 @@ def test_market_filter_transition_withholds_previous_rows_and_keeps_mobile_retur
         page = browser.new_page(
             viewport={"width": 390, "height": 620}, is_mobile=True, has_touch=True
         )
-        page.goto(f"{base}/data?search=Lakers&family=spread")
+        page.goto(f"{base}/data?view=captures&search=Lakers&family=spread")
         filters = page.locator("#catalog-filters")
         spread_row = page.locator('[data-market="lakers-spread"]')
         open_history = spread_row.get_by_role("link", name="Offers & history")

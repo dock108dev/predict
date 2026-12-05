@@ -16,7 +16,8 @@
 <div class="workspace-page-heading">
 <header class="board-heading"><h1>Data</h1></header>
 <nav class="workspace-sections" aria-label="Data sections">
-<a href="/data" data-evidence-view="observations" aria-current="page">Market history</a>
+<a href="/data" data-evidence-view="upcoming" aria-current="page">Upcoming games</a>
+<a href="/data?view=captures" data-evidence-view="observations">Market history</a>
 <a href="/data?evidence=populations" data-evidence-view="populations">Game scores</a>
 </nav>
 <details id="data-diagnostics">
@@ -28,6 +29,23 @@
 </details>
 </div>
 <div id="data-observations">
+<section id="data-upcoming" aria-label="Upcoming games">
+<form id="data-upcoming-filters" class="catalog-filters">
+<label>Game<input name="search" type="search" placeholder="Team or matchup" maxlength="150"></label>
+<label>Sport<select name="sport"><option value="">All sports</option><option>NFL</option><option>NCAAF</option><option>NBA</option><option>NCAAB</option><option>MLB</option><option>NHL</option></select></label>
+<label>Game time<select name="hours"><option value="">Next 24 hours</option><option value="1">Next hour</option><option value="3">Next 3 hours</option><option value="6">Next 6 hours</option><option value="12">Next 12 hours</option></select></label>
+<label>Min odds<input name="odds_min" type="text" placeholder="Any" maxlength="7" aria-label="Min odds (American)"></label>
+<label>Max odds<input name="odds_max" type="text" placeholder="Any" maxlength="7" aria-label="Max odds (American)"></label>
+<details><summary>More filters</summary><div class="data-upcoming-more">
+<label>Game date (Eastern)<input name="date" type="date"></label>
+<label>Market<select name="family"><option value="">All markets</option><option value="moneyline">Moneyline</option><option value="spread">Spread</option><option value="total">Total</option></select></label>
+</div></details>
+<div class="data-browser-actions"><button type="submit">Apply</button><button id="data-upcoming-clear" type="button">Clear</button></div>
+</form>
+<p id="data-upcoming-status" role="status">Reading saved main lines…</p>
+<div id="data-upcoming-results" aria-busy="true"></div>
+</section>
+<div id="data-market-history" hidden>
 <details id="data-filter-panel" open><summary>Find a game or filter</summary>
 <form id="catalog-filters" class="catalog-filters data-filters">
 <label>Game<input id="search" name="search" type="search" placeholder="Team, event or market ID" maxlength="150"></label>
@@ -73,6 +91,7 @@
 <nav id="game-pagination" class="catalog-pagination" aria-label="Game pages" hidden><button id="previous" disabled>Previous markets</button><span id="page"></span><button id="next" disabled>Next markets</button></nav>
 <section id="game-detail" hidden aria-labelledby="game-title"><div class="experiment-heading"><h2 id="game-title">Selected game</h2><button id="close-game" type="button">Back to games</button></div><div id="game-content"></div></section>
 
+</div>
 </div>
 <section id="data-pulls" class="workspace-panel" hidden aria-labelledby="pull-workbench-title">
 <h2 id="pull-workbench-title">Odds pulls</h2>

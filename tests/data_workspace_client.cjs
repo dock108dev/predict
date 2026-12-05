@@ -62,6 +62,7 @@ function harness(query=initial,{mobile=false}={}){
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-format.js','utf8'))+';return {dateTime,venue,percent,odds,selection,number,readable,fairOdds};})()',context));
  context.bookName=context.venue;
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/data-market.js','utf8'))+';return {marketRow,recentCaptureRow,renderMarket,renderMarketInput};})()',context));
+ Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/data-upcoming.js','utf8'))+';return {cancelUpcoming,isUpcomingData,showUpcoming};})()',context));
  vm.runInNewContext(fs.readFileSync('app/dashboard/opportunity_static/current/data.js','utf8').replace(/^import .*;\n/gm,''),context,{filename:'data.js'});
  const path=call=>new URL(call.url,'http://fixture').pathname;
  async function reply(endpoint,value,status=200){const call=calls.find(call=>!call.settled&&!call.aborted&&path(call)===(endpoint==='/api/research/games'?listEndpoint:endpoint));assert(call,'expected pending '+endpoint+'; got '+calls.filter(call=>!call.settled).map(call=>call.url));call.settled=true;call.resolve({ok:status>=200&&status<300,status,headers:new Headers(),json:async()=>structuredClone(endpoint==='/api/research/games'&&listEndpoint.endsWith('markets')&&value.rows?{...value,rows:[market]}:value)});await tick();await tick();return call;}
@@ -73,7 +74,7 @@ function harness(query=initial,{mobile=false}={}){
 }
 const scenarios={
  async prepared_loading_lifecycle(){
-  const h=harness('',{mobile:true}), endpoint='/api/research/markets';
+  const h=harness('?view=captures',{mobile:true}), endpoint='/api/research/markets';
   const state=(snapshot_state,rows=[])=>({schema:'predict-market-history-1',snapshot_state,rows,total:rows.length,offset:0});
   const loading=h.$('catalog-loading'), retry=h.$('refresh-recent'), older=h.$('search-older-captures');
   assert.equal(loading.hidden,false);

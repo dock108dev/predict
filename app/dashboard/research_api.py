@@ -18,7 +18,7 @@ from app.collection.runtime_status import read_runtime
 from app.comparison.reference_scope import PROVIDER, public_scope
 from app.storage import research_catalog as catalog
 from app.storage.store import connect, encoded
-from . import market_history
+from . import data_upcoming, market_history
 from .dashboard_updates import DashboardUpdates, MAX_STREAMS
 from .desk_delivery import timing_header
 from .local_security import HEADERS, PublicRequestError
@@ -398,6 +398,11 @@ def mount(app, *, campaigns_only=False, prepared=None):
         if prepared is None:
             raise web.HTTPServiceUnavailable(reason='Saved prices are unavailable.')
         return market_history.last_seen(prepared, request.query)
+
+    async def upcoming_games(request):
+        async with admission():
+            value = await joined(data_upcoming.read, reads.connector, dict(request.query))
+        return web.json_response(value, headers=HEADERS)
 
     async def dashboard(request):
         request_started = monotonic()
@@ -805,6 +810,7 @@ def mount(app, *, campaigns_only=False, prepared=None):
         return web.json_response(serial(value), headers=HEADERS)
 
     app.router.add_get('/api/research/markets', markets)
+    app.router.add_get('/api/research/data-upcoming', upcoming_games)
     app.router.add_get('/api/research/market-history-last-seen', last_seen)
     app.router.add_get('/api/research/dashboard', dashboard)
     app.router.add_get('/api/research/dashboard-live', dashboard)

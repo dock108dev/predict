@@ -3,6 +3,7 @@ import {mountDatabase} from './admin-database.js';
 import {byId, count, details, label, link, node, pairs, readJSON, stack, table, time} from './workspace-ui.js';
 import {odds, percent, selection, venue} from './workspace-format.js';
 import {coverageURL, renderCoverage} from './mens-d1-coverage.js';
+import {isUpcomingData} from './data-upcoming.js';
 
 const views = ['observations', 'pulls', 'checkpoints', 'populations', 'mens-d1', 'tables'];
 const filters = ['date', 'sport', 'search', 'event_id', 'provider', 'original_bookmaker_id', 'family'];
@@ -234,15 +235,17 @@ async function loadResults(query, version) {
 
 function syncNavigation(query) {
   const active = views.includes(query.get('evidence')) ? query.get('evidence') : 'observations';
-  const currentTab = ['pulls', 'checkpoints'].includes(active) ? 'observations' : active;
+  const currentTab = active === 'observations' && isUpcomingData(query) ? 'upcoming' :
+    ['pulls', 'checkpoints'].includes(active) ? 'observations' : active;
   const shared = select(query, filters);
   for (const anchor of document.querySelectorAll('[data-evidence-view]')) {
     const target = anchor.dataset.evidenceView;
     if (target === currentTab) anchor.setAttribute('aria-current', 'page');
     else anchor.removeAttribute('aria-current');
     const next = new URLSearchParams(shared);
-    if (target !== 'observations') next.set('evidence', target);
-    if (target === 'observations' && (next.get('provider') || next.get('original_bookmaker_id'))) next.set('view', 'history');
+    if (!['observations', 'upcoming'].includes(target)) next.set('evidence', target);
+    if (target === 'observations') next.set('view', next.get('provider') || next.get('original_bookmaker_id') ? 'history' : 'captures');
+    if (target === 'upcoming') for (const key of ['provider', 'original_bookmaker_id', 'event_id']) next.delete(key);
     if (target === 'populations') {
       for (const key of ['original_bookmaker_id', 'family']) next.delete(key);
       if (query.get('tracked_game')) next.set('tracked_game', query.get('tracked_game'));

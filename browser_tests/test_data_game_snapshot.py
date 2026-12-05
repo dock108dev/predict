@@ -17,9 +17,10 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 from psycopg.types.json import Jsonb
 
-from app.dashboard import data_browser, market_history, research_api
+from app.dashboard import data_browser, data_upcoming, market_history, research_api
 from app.dashboard.prepared_views import PreparedViews
 from app.dashboard.request_guard import dashboard_guard
+from app.dashboard.workspace_app import WORKSPACE_ASSETS
 from app.research import experiment
 from app.storage import acquisition_snapshot, native_trading
 from app.storage.store import stamp
@@ -61,6 +62,8 @@ class DataGameSnapshot(PregameFixture):
             return web.FileResponse(ASSETS / "data.html")
 
         async def asset(request):
+            if request.match_info['name'] not in WORKSPACE_ASSETS:
+                raise web.HTTPNotFound()
             return web.FileResponse(ASSETS / request.match_info["name"])
 
         async def collection(_):
@@ -79,6 +82,61 @@ class DataGameSnapshot(PregameFixture):
         ):
             research_api.mount(app, campaigns_only=True, prepared=prepared)
         return app, reads
+
+    async def test_upcoming_data_groups_main_lines_and_opens_alternates_by_game(self):
+        at = '2026-11-23T00:20:00Z'
+        with self.connect() as db:
+            pull = self.start(db, game='Main Away at Main Home')
+            self.publish(db, pull, test_market_board_sql.captured_offer(ev='1/10'),
+                         test_market_board_sql.captured_offer(ev='1/5', line='-3.5', venue='novig'),
+                         test_market_board_sql.captured_offer(ev='1/2', line='-8', main='alternate'),
+                         game='Main Away at Main Home',
+                         transform=lambda item: item['record']['quote']['original'].update(
+                             value='+225' if item['record']['quote']['venue'] == 'novig' else '+175'))
+            db.execute('''INSERT INTO public.sgo_last_seen VALUES(%s,%s,%s,%s,%s,%s,%s)''',
+                       ('reference-only', 'NCAAB', 'First Away at First Home', '2026-11-23T00:40:00Z',
+                        at, 'a' * 64, Jsonb([dict(family='moneyline', side='home', line=None,
+                                                price_american='-110', bookmaker_id='fanduel')])))
+
+        read = partial(data_upcoming.read, at=at)
+        app, _ = self.workspace()
+        with patch.object(data_upcoming, 'read', side_effect=read):
+            async with TestServer(app) as server, async_playwright() as pw:
+                browser = await pw.chromium.launch()
+                for width in (1180, 390):
+                    page = await browser.new_page(viewport={'width':width, 'height':760})
+                    await page.goto(str(server.make_url('/data')))
+                    rows = page.locator('[data-upcoming-id]')
+                    await expect(rows).to_have_count(2)
+                    await expect(rows.first).to_contain_text('First Away at First Home')
+                    await expect(rows.first).to_contain_text('-110')
+                    await expect(rows.last).to_contain_text('+225')
+                    await expect(rows.last).to_contain_text('+20.00% EV')
+                    await expect(rows.last).not_to_contain_text('+50.00%')
+                    await expect(rows.last).not_to_contain_text('+175')
+                    assert await page.evaluate('document.documentElement.scrollWidth === innerWidth')
+
+                    form = page.locator('#data-upcoming-filters')
+                    await form.get_by_label('Game', exact=True).fill('Main Away @ Main Home')
+                    await form.get_by_label('Sport').select_option('NBA')
+                    await form.get_by_label('Game time').select_option('1')
+                    await form.get_by_label('Min odds').fill('+175')
+                    await form.get_by_label('Max odds').fill('+175')
+                    await form.get_by_role('button', name='Apply').click()
+                    await expect(rows).to_have_count(1)
+                    await expect(rows.first).to_contain_text('+10.00% EV')
+                    await expect(rows.first).not_to_contain_text('+225')
+
+                    await rows.first.get_by_role('link', name='Main Away at Main Home').click()
+                    alternate = page.get_by_text('Alternates (1) · best saved EV +50.00%', exact=True)
+                    await expect(alternate).to_be_visible()
+                    await alternate.click()
+                    await expect(page.locator('details[open] .data-game-offers')).to_contain_text('+50.00% EV')
+                    await page.get_by_role('button', name='Back to games').click()
+                    await expect(rows.first.get_by_role('link')).to_be_focused()
+                    await expect(form.get_by_label('Max odds')).to_have_value('+175')
+                    await page.close()
+                await browser.close()
 
     async def test_recent_market_landing_is_prepared_and_pages_same_capture_version(self):
         with TemporaryDirectory() as root:
@@ -111,7 +169,7 @@ class DataGameSnapshot(PregameFixture):
             async with TestServer(app) as server, async_playwright() as pw:
                 browser = await pw.chromium.launch()
                 list_url = str(server.make_url('/api/research/markets'))
-                data_url = str(server.make_url('/data'))
+                data_url = str(server.make_url('/data?view=captures'))
                 desktop = await browser.new_page(viewport={'width': 1280, 'height': 800})
                 mobile = await browser.new_page(viewport={'width': 390, 'height': 650}, is_mobile=True, has_touch=True)
                 with patch.object(reads, 'connector', side_effect=AssertionError('passive market page opened SQL')) as sql:
@@ -277,7 +335,7 @@ class DataGameSnapshot(PregameFixture):
             async with TestServer(app) as server, async_playwright() as pw:
                 browser = await pw.chromium.launch()
                 page = await browser.new_page(viewport={'width': 390, 'height': 720})
-                url = str(server.make_url('/data'))
+                url = str(server.make_url('/data?view=captures'))
                 with patch.object(reads, 'connector', side_effect=AssertionError('prepared history read SQL')) as sql:
                     await page.goto(url)
                     working = page.locator('#catalog-rows tr').filter(has_text='Last-seen-only game')
@@ -347,7 +405,7 @@ class DataGameSnapshot(PregameFixture):
             async with TestServer(app) as server, async_playwright() as pw:
                 browser = await pw.chromium.launch()
                 page = await browser.new_page(viewport={'width': 390, 'height': 650})
-                await page.goto(str(server.make_url('/data')))
+                await page.goto(str(server.make_url('/data?view=captures')))
                 rows = page.locator('#catalog-rows')
                 await expect(rows).to_contain_text('San Antonio Spurs at Dallas Mavericks')
                 unknown = rows.locator('tr', has_text='Game name unavailable').first
@@ -371,7 +429,7 @@ class DataGameSnapshot(PregameFixture):
             page = await browser.new_page(viewport={"width": 390, "height": 650})
             reads = []
             page.on("request", lambda request: reads.append(request))
-            await page.goto(str(server.make_url("/data")))
+            await page.goto(str(server.make_url("/data?view=captures")))
             await page.get_by_role("link", name="Market history").click()
             market = page.locator("#catalog-rows tr").filter(has_text=title).first
             await market.get_by_role("link", name="Offers & history").click()
@@ -409,7 +467,7 @@ class DataGameSnapshot(PregameFixture):
                     "ALTER TABLE public.market_pull_evidence ENABLE TRIGGER market_pull_evidence_immutable"
                 )
 
-            await page.goto(str(server.make_url("/data")))
+            await page.goto(str(server.make_url("/data?view=captures")))
             market = page.locator("#catalog-rows tr").filter(has_text=title).first
             async with page.expect_response("**/api/research/market?*") as opened:
                 await market.get_by_role("link", name="Offers & history").click()
@@ -585,7 +643,7 @@ class DataGameSnapshot(PregameFixture):
                     game_reads.append((response.status, parse_qs(target.query)))
 
             page.on("response", observe)
-            await page.goto(str(server.make_url("/data")))
+            await page.goto(str(server.make_url("/data?view=captures")))
             await expect(page.locator("#catalog-status")).to_have_text("0 markets")
             await page.get_by_role("link", name="Market history").click()
             apply = filters.get_by_role("button", name="Apply filters")
@@ -740,7 +798,7 @@ class DataGameSnapshot(PregameFixture):
             page = await browser.new_page(
                 viewport={"width": 390, "height": 650}, is_mobile=True, has_touch=True
             )
-            await page.goto(str(server.make_url("/data")))
+            await page.goto(str(server.make_url("/data?view=captures")))
             await page.get_by_role("link", name="Market history").click()
             filters = page.locator("#catalog-filters")
             apply = filters.get_by_role("button", name="Apply filters")
