@@ -42,23 +42,30 @@ def _head_members(db, event_ids, input_rows, received, digest):
                   and available(row['facts']) and in_scope(row['facts'])]
     if not candidates:
         return []
+    # Keep work proportional to this receipt's exact events. PostgreSQL can
+    # otherwise turn an older-main anti-join into a scan of unrelated history.
     return db.execute('''WITH frames AS MATERIALIZED (
         SELECT event_id,facts->>'starts_at' AS starts_at,facts->'event_context' AS event_context
         FROM public.current_sgo_event_frame
         WHERE event_id=ANY(%s) AND received_order=%s AND facts->>'receipt_sha256'=%s
-    ) SELECT f.*, q.id, q.revision, q.facts quote
-      FROM frames f JOIN public.sgo_quote_revision q USING(event_id)
-      WHERE q.is_current AND q.id=ANY(%s) AND q.checked_order=%s AND q.checked_receipt_sha256=%s
+    ), heads AS MATERIALIZED (
+        SELECT f.*,q.* FROM frames f CROSS JOIN LATERAL (
+            SELECT id,revision,facts,bookmaker_id,source_order,checked_order,checked_receipt_sha256,
+                   max(source_order) OVER (PARTITION BY bookmaker_id,facts->>'odd_id') AS newest_main
+            FROM public.sgo_quote_revision q
+            WHERE q.event_id=f.event_id AND q.is_current
+              AND q.facts->'alternate'='false'::jsonb AND q.facts->>'starts_at'=f.starts_at
+              AND q.source_order IS NOT NULL
+            OFFSET 0
+        ) q
+    ) SELECT event_id,starts_at,event_context,id,revision,facts quote
+      FROM heads q
+      WHERE q.id=ANY(%s) AND q.checked_order=%s AND q.checked_receipt_sha256=%s
+        AND q.source_order=q.newest_main
         AND q.source_order<=q.checked_order AND q.facts->'available'='true'::jsonb
         AND NOT EXISTS (SELECT 1 FROM public.sgo_line_presence p
                         WHERE p.quote_id=q.id AND p.superseded_at IS NOT NULL)
-        AND NOT EXISTS (SELECT 1 FROM public.sgo_quote_revision newer
-                        WHERE newer.event_id=q.event_id AND newer.bookmaker_id=q.bookmaker_id
-                          AND newer.is_current AND newer.source_order>q.source_order
-                          AND newer.facts->'alternate'='false'::jsonb
-                          AND newer.facts->>'odd_id'=q.facts->>'odd_id'
-                          AND newer.facts->>'starts_at'=f.starts_at)
-      ORDER BY f.event_id,q.bookmaker_id,q.facts->>'market',q.facts->>'side',q.id''',
+      ORDER BY event_id,q.bookmaker_id,q.facts->>'market',q.facts->>'side',q.id''',
       (sorted(event_ids), received, digest, candidates, received, digest)).fetchall()
 
 
