@@ -36,7 +36,8 @@ MIN_REUSABLE_BYTES = 4 * 1024 * 1024
 HOT_TABLES = ('current_acquisition_image_parts','current_acquisition_market',
               'current_native_market_body','native_ladder_revision','native_book_revision','current_offer_storage',
               'sgo_quote_revision','current_sgo_history',
-              'comparison_snapshot_result','comparison_snapshot')
+              'comparison_snapshot_result','comparison_snapshot',
+              'native_trading_offer','native_trading_snapshot')
 CAPTURE_WAIT_SECONDS = 10
 LIVE_REWRITE_LOCK_TIMEOUT = '100ms'
 REWRITE_TURN_SECONDS = 5

@@ -14,7 +14,7 @@ from .bulk_checkpoint import owned_thread
 from .current_policy import aggregate_scope
 from .sportsgameodds_adapter import Traversal
 from .sportsgameodds_collector import AccountAdmissionDelayed
-from .sportsgameodds_schedule import response_object_charge
+from .sportsgameodds_schedule import operating_day_start, response_object_charge
 
 
 class ActivityBudgetDelayed(RuntimeError):
@@ -109,8 +109,9 @@ class ActivityCollector:
         self.monitor = None
         self.monitor_due = None
         self.last_monitor_slot = None
-        self.discovery_attempted = None
+        self.last_full_discovery_slot = None
         self.next_discovery_league = None
+        self.discovery_slices = Counter()
         self.planned_at = None
         self.poll_plan = None
         self.initialized = False
@@ -120,13 +121,21 @@ class ActivityCollector:
         return await owned_thread(self.store.status, self.worker.now())
 
     async def save(self, job, *, state="running", reason=None):
+        completed_slot = self.last_full_discovery_slot
+        monitor_slot = job['run'].get('monitor_slot_at')
+        if state == 'complete' and monitor_slot and not job['partial'] and job['leagues']:
+            completed_slot = stamp(monitor_slot)
         progress = dict(
             league_index=job.get("league_index", 0),
             cursor=job.get("traversal").next_cursor if job.get("traversal") else None,
             remaining_events=job.get("remaining", []),
+            next_discovery_league=self.next_discovery_league,
+            discovery_slice_indices=dict(self.discovery_slices),
         )
         if job["run"].get("monitor_slot_at"):
             progress["monitor_slot_at"] = job["run"]["monitor_slot_at"]
+        if completed_slot:
+            progress['last_full_discovery_slot'] = completed_slot.isoformat()
         await owned_thread(
             self.store.update,
             job["run"],
@@ -136,11 +145,21 @@ class ActivityCollector:
             progress=progress,
             at=self.worker.now(),
         )
+        self.last_full_discovery_slot = completed_slot
 
     async def new_job(self, kind, status):
         at = self.worker.now()
+        status = dict(status, next_discovery_league=self.next_discovery_league,
+                      discovery_slice_indices=dict(self.discovery_slices),
+                      last_full_discovery_slot=self.last_full_discovery_slot.isoformat()
+                      if self.last_full_discovery_slot else None)
         run = await owned_thread(self.store.begin, kind, status, at)
         leagues = list(aggregate_scope(self.worker.service.config))
+        plan = status.get('ordinary_poll_plan')
+        horizon = status['settings']['monitor_horizon_seconds']
+        scope = {key: run[key] for key in ('scope_start_at', 'scope_end_at')}
+        partial = bool(plan and not plan['discovery_full_walk_fits'])
+        next_league = None
         if kind == "monitor":
             run.setdefault(
                 "monitor_slot_at",
@@ -152,9 +171,19 @@ class ActivityCollector:
             if self.next_discovery_league in leagues:
                 offset = leagues.index(self.next_discovery_league)
                 leagues = leagues[offset:] + leagues[:offset]
+            if partial and leagues:
+                league = leagues[0]
+                next_league = leagues[1 % len(leagues)]
+                leagues = [league]
+                bands = ceil(plan['discovery_league_objects'][league] / plan['discovery_turn_objects'])
+                if horizon and bands > 1:
+                    bands = min(horizon, bands)
+                    band = self.discovery_slices[league] % bands
+                    self.discovery_slices[league] = (band+1) % bands
+                    start = stamp(scope['scope_start_at'])
+                    scope = dict(scope_start_at=(start + timedelta(seconds=horizon*band//bands)).isoformat(),
+                                 scope_end_at=(start + timedelta(seconds=horizon*(band+1)//bands)).isoformat())
         limit = getattr(self.worker, 'page_limit', 2)
-        if plan := status.get('ordinary_poll_plan'):
-            limit = min(limit, plan['available'])
         return dict(
             run=run,
             seen=set(),
@@ -162,6 +191,11 @@ class ActivityCollector:
             traversal=None,
             leagues=leagues,
             page_limit=limit,
+            remaining_objects=plan['discovery_turn_objects'] if plan else None,
+            scope=scope,
+            horizon=horizon,
+            partial=partial,
+            next_league=next_league,
             expires_at=stamp(activity_mode.monitor_schedule(status['settings'], at=at)['next_slot_at']),
         )
 
@@ -199,18 +233,27 @@ class ActivityCollector:
                 next_day_events += 1
             if horizon is None or starts <= at + timedelta(seconds=horizon):
                 events[event['league']] += 1
-        prior_cost = self.worker.ledger.discovery_cost(now=at)
-        walk_objects = sum(max(1, events[league], prior_cost.get(league, 0)) for league in leagues)
+        prior_cost = self.worker.ledger.monitor_discovery_cost(horizon_seconds=horizon, now=at)
+        league_objects = {league: max(1, events[league], prior_cost.get(league, 0)) for league in leagues}
+        walk_objects = sum(league_objects.values())
         # First seen and T−10 are separate acquisitions. Forecast two returned
         # objects per active event before allocating ordinary working repeats.
         checkpoints = max(2 * next_day_events, self.worker.experiment_reserved_objects)
         ordinary = max(0, plan['daily_allowance'] - checkpoints)
         discovery = ordinary // 4
         interval = status['settings']['monitor_interval_seconds']
-        pace = max(interval, ceil(86400 * walk_objects / max(1, discovery) / interval) * interval)
+        spent = self.worker.ledger.rolling_objects(self.worker.window_id, since=operating_day_start(at),
+                                                 include_since=True, category='discovery')
+        discovery_available = min(plan['available'], max(0, discovery-spent))
+        full_walk_fits = walk_objects <= discovery_available
+        pace = max(interval, ceil(86400 * walk_objects / max(1, discovery) / interval) * interval) if full_walk_fits else interval
+        turn_objects = discovery_available if full_walk_fits else min(
+            discovery_available, max(1, ceil(discovery * interval / 86400)))
         plan.update(observed_at=at.isoformat(), discovery_walk_objects=walk_objects, discovery_objects_per_day=discovery,
                     checkpoint_objects_per_day=checkpoints, working_objects_per_day=ordinary-discovery,
-                    discovery_pace_seconds=pace)
+                    discovery_pace_seconds=pace, discovery_league_objects=league_objects,
+                    discovery_day_exposure=spent, discovery_full_walk_fits=full_walk_fits,
+                    discovery_turn_objects=turn_objects)
         self.worker.metrics['ordinary_poll_plan'] = plan
         status['ordinary_poll_plan'] = plan
         self.planned_at = at
@@ -221,7 +264,7 @@ class ActivityCollector:
         worker = self.worker
         admit_dispatch(worker, status, params["limit"])
         previous = getattr(worker, "collection_run", None)
-        worker.collection_run = dict(job['run'], turn_expires_at=job['expires_at'].isoformat())
+        worker.collection_run = dict(job['run'], **job['scope'], turn_expires_at=job['expires_at'].isoformat())
         worker.activity_status = status
         try:
             page = await worker._fetch(params)
@@ -238,38 +281,54 @@ class ActivityCollector:
             self.monitor = None
             return
         league = job["leagues"][job["league_index"]]
-        self.next_discovery_league = job['leagues'][(job['league_index'] + 1) % len(job['leagues'])]
+        remaining = job['remaining_objects']
         if job["traversal"] is None:
+            if remaining == 0:
+                await self.end_monitor('discovery_slice_budget')
+                return
             job["traversal"] = Traversal(max_pages=worker.max_discovery_pages)
+            job['walk_limit'] = min(job['page_limit'], remaining) if remaining is not None else job['page_limit']
+        if remaining is not None and remaining < job['walk_limit']:
+            await self.end_monitor('discovery_slice_budget')
+            return
+        self.next_discovery_league = job['next_league'] or job['leagues'][(job['league_index'] + 1) % len(job['leagues'])]
         walk = job["traversal"]
         params = worker.params(
             league=league,
-            starts_after=job["run"]["scope_start_at"],
+            starts_after=job['scope']['scope_start_at'],
             cursor=walk.next_cursor,
         )
-        params['limit'] = min(params['limit'], job['page_limit'])
+        params['limit'] = min(params['limit'], job['walk_limit'])
         params.update(started=False, live=False)
-        if job["run"]["scope_end_at"]:
-            params["startsBefore"] = job["run"]["scope_end_at"]
+        if job['scope']['scope_end_at']:
+            params["startsBefore"] = job['scope']['scope_end_at']
         page = await self.dispatch(job, params, status)
         job['last_pull_id'] = page.pull_id
         walk.add(walk.next_cursor, page)
         # Traversal keeps identities and bounded metadata, not large page bodies.
         walk.pages[-1] = None
-        walk.charged_objects += response_object_charge(len(page.events))
-        worker.metrics.setdefault('discovery_complete', {})[league] = walk.complete
+        charged = response_object_charge(len(page.events))
+        walk.charged_objects += charged
+        if remaining is not None:
+            job['remaining_objects'] = max(0, remaining-charged)
+        full_horizon = all(job['scope'][key] == job['run'][key] for key in job['scope'])
+        worker.metrics.setdefault('discovery_complete', {})[league] = walk.complete and full_horizon
         if walk.complete:
             if page.pull_id:
                 await owned_thread(worker._finish_discovery, page.pull_id, walk,
                                    'discovery_cursor_closed; moving_scope_omissions_uncertain')
-            if worker.ledger is not None and hasattr(worker, 'ordinary_planning_snapshot'):
-                worker.ledger.record_discovery(league, completed_at=worker.now(), objects=walk.charged_objects)
+            if full_horizon and worker.ledger is not None and hasattr(worker, 'ordinary_planning_snapshot'):
+                worker.ledger.record_monitor_discovery(league, horizon_seconds=job['horizon'],
+                                                       completed_at=worker.now(), objects=walk.charged_objects)
             job["league_index"] += 1
             job["traversal"] = None
             job.pop('last_pull_id')
         if job["league_index"] >= len(job["leagues"]):
-            await self.save(job, state="complete")
-            self.monitor = None
+            if job['partial']:
+                await self.end_monitor('discovery_budget_slice')
+            else:
+                await self.save(job, state="complete")
+                self.monitor = None
         else:
             await self.save(job)
 
@@ -294,11 +353,26 @@ class ActivityCollector:
             prior_monitor = status.get('runs', {}).get('monitor', {})
             latest = prior_monitor.get('monitor_slot_at')
             self.last_monitor_slot = stamp(latest) if latest else None
-            self.discovery_attempted = self.last_monitor_slot
+            if prior_monitor.get('scope_start_at'):
+                start, end = prior_monitor['scope_start_at'], prior_monitor.get('scope_end_at')
+                horizon = (stamp(end) - stamp(start)).total_seconds() if end else None
+                if horizon == status['settings']['monitor_horizon_seconds']:
+                    completed = prior_monitor.get('last_full_discovery_slot')
+                    if not completed and prior_monitor.get('state') == 'complete':
+                        completed = latest
+                    self.last_full_discovery_slot = stamp(completed) if completed else None
+                    stored_slices = prior_monitor.get('discovery_slice_indices')
+                    if horizon and isinstance(stored_slices, dict):
+                        self.discovery_slices.update({league: index for league, index in stored_slices.items()
+                            if league in aggregate_scope(self.worker.service.config)
+                            and type(index) is int and 0 <= index < horizon})
+            self.next_discovery_league = prior_monitor.get('next_discovery_league')
         if (self.previous_settings is not None
                 and self.previous_settings["monitor_horizon_seconds"]
                 != status["settings"]["monitor_horizon_seconds"]):
             await self.end_monitor('settings_changed')
+            self.last_full_discovery_slot = None
+            self.discovery_slices.clear()
         if self.previous_settings != status['settings']:
             self.planned_at = None
         self.previous_settings = dict(status["settings"])
@@ -327,12 +401,13 @@ class ActivityCollector:
                 self.record_skip('discovery_turn_expired', at)
             elif plan is not None and not plan['available']:
                 self.record_skip(plan['reason'] or 'sgo_ordinary_daily_planning_limit', at)
-            elif plan is not None and self.discovery_attempted and (
-                    slot - self.discovery_attempted < timedelta(seconds=plan['discovery_pace_seconds'])):
+            elif plan is not None and not plan['discovery_turn_objects']:
+                self.record_skip('discovery_daily_allocation', at)
+            elif plan is not None and plan['discovery_full_walk_fits'] and self.last_full_discovery_slot and (
+                    slot - self.last_full_discovery_slot < timedelta(seconds=plan['discovery_pace_seconds'])):
                 self.record_skip('discovery_planning_pace', at)
             else:
                 self.monitor = await self.new_job('monitor', status)
-                self.discovery_attempted = slot
         if self.refresh_references is not None and await self.refresh_references(status):
             return
         if self.monitor is not None:

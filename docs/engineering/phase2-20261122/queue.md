@@ -47,8 +47,46 @@ subprocess. A rival could acquire neither ownership lock before exit. A
 replacement reclaimed more than 1 MiB, kept every live fixture row, and
 preserved the native pause, held SGO objects, and the same claimed T−10
 reservation and immutable records. A second replacement honored an explicit
-Stop. The full storage-maintenance module passed 29 cases. Hosted recovery
-and fresh source clocks still require release evidence.
+Stop. The full storage-maintenance module passed 29 cases.
+
+The guarded release installed `a629f1e0da980dab05c0a809f6c904f4fdfced69`
+with migration 137 on all three hosted roles. The migration backup was
+2,052,145,160 bytes. Startup maintenance reclaimed 114,892,800 database bytes,
+from 4,140,366,871 to 4,025,474,071. The replacement owned one advisory lock
+and recorded its first ordinary SportsGameOdds receipt at 2:30:36 PM Eastern.
+Kalshi, Novig and Polymarket US publications were all advancing at 2:31 PM.
+[Guarded release](https://github.com/dock108dev/predict/actions/runs/47559132898)
+
+At 2:36:41 PM Eastern, the running collector entered another storage interval
+at 4,161,772,567 bytes. Docker recorded a clean exit at 2:36:50 and restarted
+the same container with a new process. The next ordinary SGO receipt was
+accepted at 2:37:15. The monitored advisory owner count never exceeded one.
+During the separate web-only restart, the collector kept the same runtime
+and PID, continued to update its heartbeat, and advanced native publication
+from 2:37:46 to 2:38:12. The 80 sampled checkpoint anchors and all nine stable
+fingerprints of the pinned 15-record export matched.
+
+The signed-in Dashboard and Follow showed Devils moneyline at Pittsburgh
+on Polymarket US at 54¢ and +3.93% on the published $25 basis. The native
+confirmation was 2:35:30.801 PM, source receipt 2:35:31.296, snapshot write
+2:35:33.210 and browser observation 2:35:38.501 Eastern. Data reopened the
+same revision at desktop and 390 px widths. PostgreSQL does not expose the
+transaction commit timestamp on this host. The scoped browser trace recorded
+11 responses with zero provider requests and zero scheduled calculations.
+
+The hosted planning status exposed one remaining scheduling error. The 24-hour
+monitor had 83 retained events, but it used six unscoped discovery costs from
+November 18–19 totaling 850 objects. That predicted a 52.5-hour discovery
+interval under the 391-object daily allocation. Discovery pacing needs costs
+from the selected window and fresh affordable slices when the whole slate
+cannot fit. Ordinary exact refreshes and protected capture keep their own
+admission checks.
+
+Three supervised handoffs in the first 14 minutes also showed where working
+storage was turning over. The 2:44 PM restart compacted about 50 MiB from the
+native offer and snapshot relations. Add them to the existing online page
+reuse pass so dead pages can be used again without a collector handoff.
+Retained snapshot rows and physical and protected storage limits still apply.
 
 ## Source limits and capture history
 

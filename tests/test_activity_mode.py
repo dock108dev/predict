@@ -4,6 +4,7 @@ import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -417,20 +418,11 @@ class Store:
         self.updates = []
 
     def status(self, at):
+        latest = {run['id']: values for run, values in self.updates}
         runs = {
-            run["kind"]: dict(
-                run,
-                state=next(
-                    (
-                        values["state"]
-                        for prior, values in reversed(self.updates)
-                        if prior["id"] == run["id"]
-                    ),
-                    "running",
-                ),
-                event_count=0,
-            )
-            for run in self.runs
+            run['kind']: dict(run, **values.get('progress', {}),
+                              state=values.get('state', 'running'), event_count=values.get('event_count', 0))
+            for run in self.runs for values in (latest.get(run['id'], {}),)
         }
         return project(self.value, at=at, runs=runs)
 
@@ -450,6 +442,9 @@ class Store:
             ).isoformat(),
             settings_revision=status["revision"],
         )
+        for field in ('last_full_discovery_slot', 'next_discovery_league', 'discovery_slice_indices'):
+            if status.get(field):
+                run[field] = status[field]
         self.runs.append(run)
         return run
 
@@ -552,6 +547,122 @@ def test_monitor_keeps_safe_capacity_refusal_in_the_run_record(
         assert store.updates[-1][1]["reason"] == public_reason
         assert store.updates[-1][1]["event_count"] == 0
         assert worker.calls == []
+
+    asyncio.run(scenario())
+
+
+def test_discovery_pacing_ignores_inherited_wide_walks_and_uses_only_matching_horizon(tmp_path):
+    store, worker = Store(), Worker()
+    worker.service.config['sports'] = ['NFL', 'NBA']
+    worker.ledger = ObjectLedger(tmp_path/'fixture.sqlite')
+    worker.window_id = 'fixture'
+    worker.ledger.create_window(worker.window_id, limit=100000, initial_used=0, reserve=5000)
+    worker.event_in_scope = lambda event, at: datetime.fromisoformat(event['starts_at']) > at
+    worker.ordinary_planning_snapshot = lambda _: dict(daily_allowance=1730, available=300)
+    worker.experiment_reserved_objects = 0
+    worker.events = {str(index): dict(league='NFL', starts_at=(AT+timedelta(hours=3)).isoformat())
+                     for index in range(83)}
+    worker.ledger.record_discovery('NFL', completed_at=AT-timedelta(days=8), objects=850)
+    worker.ledger.record_monitor_discovery('NFL', horizon_seconds=172800, completed_at=AT, objects=237)
+    worker.ledger.record_monitor_discovery('NBA', horizon_seconds=86400, completed_at=AT, objects=3)
+    owner = ActivityCollector(worker, store=store)
+    plan = owner.planning(store.status(AT), AT)
+    assert plan['discovery_league_objects'] == {'NFL': 83, 'NBA': 3}
+    assert plan['discovery_walk_objects'] == 86
+    assert plan['discovery_pace_seconds'] == 5.5*3600
+    assert worker.ledger.discovery_cost(now=AT) == {'NFL': 850}
+
+
+def test_tight_discovery_budget_uses_fresh_league_and_horizon_slices(tmp_path):
+    async def scenario():
+        store, worker = Store(), Worker()
+        worker.service.config['sports'] = ['NFL', 'NBA']
+        worker.ledger = ObjectLedger(tmp_path/'fixture.sqlite')
+        worker.window_id = 'fixture'
+        worker.ledger.create_window(worker.window_id, limit=100000, initial_used=0, reserve=5000, requests_per_minute=50)
+        worker.event_in_scope = lambda event, at: datetime.fromisoformat(event['starts_at']) > at
+        worker.ordinary_planning_snapshot = lambda _: dict(daily_allowance=28, available=300, reason=None)
+        worker.publish_ordinary_plan_status = AsyncMock()
+        worker.experiment_reserved_objects = 0
+        worker.events = {str(index): dict(league='NFL' if index < 3 else 'NBA',
+            starts_at=(AT+timedelta(hours=5+index)).isoformat()) for index in range(6)}
+        owner = ActivityCollector(worker, store=store)
+
+        async def fetch(params):
+            attempt = str(len(worker.calls))
+            worker.calls.append(deepcopy(params))
+            worker.ledger.reserve('fixture', attempt, objects=params['limit'], now=worker.at,
+                                  category='discovery', league=params['leagueID'])
+            worker.ledger.resolve(attempt, charged=1, evidence='fixture page', now=worker.at)
+            return Page((), (), 'next-page' if int(attempt) % 2 == 0 else None)
+
+        worker._fetch = fetch
+        for slot in range(5):
+            worker.at = AT+timedelta(minutes=30*slot)
+            if slot == 2:
+                owner = ActivityCollector(worker, store=store)
+            await owner.tick()
+            await owner.tick()
+        assert [request['leagueID'] for request in worker.calls] == ['NFL', 'NBA', 'NFL', 'NBA']
+        assert all(request['limit'] == 1 and 'cursor' not in request for request in worker.calls)
+        assert worker.calls[2]['startsAfter'] == (AT+timedelta(hours=9)).isoformat()
+        assert {update[1]['reason'] for update in store.updates if update[1]['state'] == 'partial'} == {
+            'discovery_slice_budget', 'discovery_budget_slice'}
+        assert worker.ledger.monitor_discovery_cost(horizon_seconds=86400, now=worker.at) == {}
+        assert worker.metrics['discovery_complete'] == {'NFL': False, 'NBA': False}
+        assert worker.metrics['discovery_skipped_turns'] == {'discovery_daily_allocation': 1}
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('prior_state, carried, hours_since_slot, dispatch', [
+    ('partial', False, 4, True), ('complete', False, 4, False),
+    ('partial', True, 4, False), ('partial', False, 0, False),
+])
+def test_only_full_discovery_completion_paces_a_fresh_slot(prior_state, carried, hours_since_slot, dispatch):
+    async def scenario():
+        store, worker = Store(), Worker()
+        prior = AT-timedelta(hours=hours_since_slot)
+        run = store.begin('monitor', store.status(prior), prior)
+        run['monitor_slot_at'] = prior.isoformat()
+        progress = dict(monitor_slot_at=prior.isoformat())
+        if carried:
+            progress['last_full_discovery_slot'] = (prior-timedelta(minutes=30)).isoformat()
+        store.update(run, state=prior_state, event_count=16, progress=progress)
+        worker.publish_ordinary_plan_status = AsyncMock()
+        owner = ActivityCollector(worker, store=store)
+
+        def planning(status, at):
+            plan = dict(available=300, reason=None, discovery_turn_objects=83,
+                        discovery_full_walk_fits=True, discovery_pace_seconds=19800)
+            status['ordinary_poll_plan'] = plan
+            return plan
+
+        owner.planning = planning
+        await owner.tick()
+        assert bool(worker.calls) == dispatch
+        if dispatch:
+            assert owner.last_full_discovery_slot == AT
+            assert store.updates[-1][1]['progress']['last_full_discovery_slot'] == AT.isoformat()
+        elif hours_since_slot:
+            assert worker.metrics['last_discovery_skip']['reason'] == 'discovery_planning_pace'
+
+    asyncio.run(scenario())
+
+
+def test_full_discovery_completion_is_carried_when_next_run_opens():
+    async def scenario():
+        store, worker = Store(), Worker()
+        worker.at = AT + timedelta(hours=6)
+        owner = ActivityCollector(worker, store=store)
+        owner.last_full_discovery_slot = AT
+        run = await owner.new_job('monitor', store.status(worker.at))
+        assert not store.updates
+        prior = store.status(worker.at)['runs']['monitor']
+        assert prior['monitor_slot_at'] == worker.at.isoformat()
+        assert prior['last_full_discovery_slot'] == AT.isoformat()
+        await owner.save(run, state='partial', reason='source_stopped_or_paused')
+        assert store.status(worker.at)['runs']['monitor']['last_full_discovery_slot'] == AT.isoformat()
 
     asyncio.run(scenario())
 

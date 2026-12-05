@@ -182,7 +182,10 @@ def read_status(db=None, *, at=None, connector=None):
         run
     ) in db.execute("""SELECT latest.* FROM (VALUES('monitor'),('live')) kinds(kind)
           CROSS JOIN LATERAL (SELECT id,kind,started_at,scope_start_at,scope_end_at,
-            state,completed_at,event_count,reason,progress->>'monitor_slot_at' AS monitor_slot_at FROM activity_collection_run r
+            state,completed_at,event_count,reason,progress->>'monitor_slot_at' AS monitor_slot_at,
+            progress->>'next_discovery_league' AS next_discovery_league,
+            progress->>'last_full_discovery_slot' AS last_full_discovery_slot,
+            progress->'discovery_slice_indices' AS discovery_slice_indices FROM activity_collection_run r
             WHERE r.kind=kinds.kind ORDER BY started_at DESC LIMIT 1) latest"""):
         runs[run["kind"]] = {
             k: v.astimezone(timezone.utc).isoformat() if isinstance(v, datetime) else v
@@ -304,6 +307,9 @@ def begin_run(db, kind, status, *, at=None):
     if kind == "monitor":
         run["monitor_slot_at"] = monitor_schedule(settings, at=at)["current_slot_at"]
         progress["monitor_slot_at"] = run["monitor_slot_at"]
+        for field in ('last_full_discovery_slot', 'next_discovery_league', 'discovery_slice_indices'):
+            if status.get(field):
+                progress[field] = status[field]
     db.execute(
         """INSERT INTO activity_collection_run
         (id,kind,started_at,scope_start_at,scope_end_at,settings_revision,progress)

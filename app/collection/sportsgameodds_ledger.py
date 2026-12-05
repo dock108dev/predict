@@ -116,6 +116,10 @@ class ObjectLedger:
                     league TEXT PRIMARY KEY REFERENCES sgo_discovery_schedule(league),
                     objects INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS sgo_monitor_discovery_cost (
+                    league TEXT PRIMARY KEY, horizon_seconds INTEGER NOT NULL,
+                    completed_at REAL NOT NULL, objects INTEGER NOT NULL
+                );
             ''')
 
     def account_identity(self) -> str:
@@ -566,14 +570,20 @@ class ObjectLedger:
                                [(reservation_id, league, phase, count) for (league, phase), count in breakdown.items()])
             db.execute('COMMIT')
 
-    def rolling_objects(self, window_id: str, *, since: datetime, include_since=False) -> int:
+    def rolling_objects(self, window_id: str, *, since: datetime, include_since=False, category=None) -> int:
         """Count recent exposure across this account's pacing boundaries."""
         start = _time(since)
         account = window_id.split(':', 1)[0]
         prefix = account + ':'
         with self._connect() as db:
             comparison = '>=' if include_since else '>'
-            return db.execute(f"SELECT COALESCE(SUM(CASE WHEN status='resolved' THEN charged ELSE MAX(reserved,COALESCE(charged,0)) END),0) FROM sgo_object_reservation WHERE (window_id=? OR substr(window_id,1,?)=?) AND created_at{comparison}?", (account,len(prefix),prefix,start)).fetchone()[0]
+            by_category = ('AND EXISTS (SELECT 1 FROM sgo_reservation_context c '
+                           'WHERE c.reservation_id=r.id AND c.category=?)') if category is not None else ''
+            params = (account, len(prefix), prefix, start)
+            return db.execute(f'''SELECT COALESCE(SUM(CASE WHEN status='resolved' THEN charged
+                ELSE MAX(reserved,COALESCE(charged,0)) END),0) FROM sgo_object_reservation r
+                WHERE (window_id=? OR substr(window_id,1,?)=?) AND created_at{comparison}? {by_category}''',
+                params + (category,) if category is not None else params).fetchone()[0]
 
     def rolling_expirations(self, window_id: str, *, now: datetime) -> list[tuple[datetime, int]]:
         """Read charge ages for scheduling. Existing reservations stay untouched."""
@@ -657,6 +667,25 @@ class ObjectLedger:
         with self._connect() as db:
             return dict(db.execute('''SELECT c.league,c.objects FROM sgo_discovery_cost c
                 JOIN sgo_discovery_schedule s USING(league) WHERE s.completed_at<=?''', (_time(now),)))
+
+    def record_monitor_discovery(self, league, *, horizon_seconds, completed_at, objects):
+        """Only complete, exactly scoped monitor walks supply a cost estimate."""
+        if league not in LEAGUES:
+            raise ValueError('invalid discovery league')
+        _integer(objects, 'discovery objects', positive=True)
+        horizon = 0 if horizon_seconds is None else _integer(horizon_seconds, 'discovery horizon', positive=True)
+        with self._connect() as db:
+            db.execute('''INSERT INTO sgo_monitor_discovery_cost VALUES(?,?,?,?)
+                ON CONFLICT(league) DO UPDATE SET horizon_seconds=excluded.horizon_seconds,
+                completed_at=excluded.completed_at,objects=excluded.objects
+                WHERE excluded.completed_at>=sgo_monitor_discovery_cost.completed_at''',
+                (league, horizon, _time(completed_at), objects))
+
+    def monitor_discovery_cost(self, *, horizon_seconds, now):
+        horizon = 0 if horizon_seconds is None else _integer(horizon_seconds, 'discovery horizon', positive=True)
+        with self._connect() as db:
+            return dict(db.execute('''SELECT league,objects FROM sgo_monitor_discovery_cost
+                WHERE horizon_seconds=? AND completed_at<=?''', (horizon, _time(now))))
 
     def discovery_schedule(self, *, now: datetime) -> dict[str, datetime]:
         current = _time(now)
