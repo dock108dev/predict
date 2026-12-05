@@ -88,6 +88,37 @@ native offer and snapshot relations. Add them to the existing online page
 reuse pass so dead pages can be used again without a collector handoff.
 Retained snapshot rows and physical and protected storage limits still apply.
 
+The follow-up installed `27569bd785b0f41042f2b74e61fd2c3cc79862c0` on all
+three roles with migration 137. The observed discovery forecast was 85
+objects and 5.5 hours. The 5,000-object reserve and 95,000-object working
+ceiling remained active. Local and hosted tests covered missed turns,
+partial league and time slices across restarts, exact commits and retained
+history. [Follow-up release](https://github.com/dock108dev/predict/actions/runs/47562012439)
+
+St Mary’s at Oklahoma State was naturally due at 3:05 PM Eastern. SGO
+responded at 3:05:01.597. The normalized checkpoint was written at
+3:05:04.546 and commit was observed at 3:05:05.365, before 3:06. Data opened
+the matching saved pull. The protected archive independently verified its
+97,659-byte original response. All nine 2:50 captures on the preceding
+revision were also timely. Devils at Pittsburgh used the shared batch
+received at 2:50:04.303 and committed at 2:50:13.371. Earlier in the hour,
+the same matchup provided the Dashboard and Follow witness.
+
+Both 3:20 captures committed by 3:20:06.026. Discovery recorded that it
+yielded to the protected window. A storage handoff began at 3:20:23.483
+after both commits. The restarted collector accepted an ordinary SGO
+receipt at 3:20:50.748 and native publications advanced by 3:21:03.
+
+Between 3:24 and 3:32 PM, six settled ordinary requests returned one event
+each and failed inside optional native EV publication. Their pull records
+had no accepted receipts. The normalized source transaction had rolled back
+along with the proposed native snapshots. At 3:35 PM, the database had
+189,834,217 physical bytes free and its protected runway calculation left no
+space for the optional native inserts. The logical snapshot budget still had
+more than 150 MiB free. Keep the protected runway intact, isolate the optional
+native snapshot write, and commit the exact sportsbook input with an explicit
+valuation reason when the native write cannot fit.
+
 ## Source limits and capture history
 
 The Dec 4 ten-minute audit found two different availability failures. In the

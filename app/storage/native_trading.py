@@ -437,6 +437,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 game_link = links[match_key]
             else:
                 game_link = link(record["event"], games, prior=prior_link)
+            game_link.pop("reference_publication_reason", None)
             eid = game_link.get("sgo_event_id")
             if eid not in cached:
                 rows = (
@@ -516,7 +517,14 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                         payload["dashboard_last_known"] = previous_values
                         snapshot_parts.append(previous_values)
             snapshot = hashed(snapshot_parts)
+            ev = current_row["calculation"]["net_ev_ratio"]
+            net_ev = None if ev is None else Decimal(F(ev).numerator) / Decimal(F(ev).denominator)
             if prior and prior["snapshot_id"] == snapshot:
+                if prior_link.get("reference_publication_reason"):
+                    db.execute("""UPDATE public.native_trading_offer SET game_link=%s,net_ev=%s
+                        WHERE id=%s""", (Jsonb(game_link), net_ev, cid))
+                    count += 1
+                    notices[receipt["venue"], event_league(record), current_row["family"]] = snapshot
                 remember(cid, reference_until, receipt)
                 continue
             payload["row"].update(
@@ -550,7 +558,6 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             available -= size * changed
             source = record["quote"]["source"]
             value = payload["row"]
-            ev = value["calculation"]["net_ev_ratio"]
             db.execute(
                 """INSERT INTO public.native_trading_offer AS old
                 (id,venue,native_event_id,native_market_id,native_outcome_id,canonical_game_id,league,family,line_role,
@@ -581,9 +588,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     Jsonb(game_link),
                     stamp(book_deadline),
                     reference_until,
-                    None
-                    if ev is None
-                    else Decimal(F(ev).numerator) / Decimal(F(ev).denominator),
+                    net_ev,
                     receipt.get("reason") not in WITHDRAWALS,
                 ),
             )

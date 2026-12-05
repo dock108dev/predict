@@ -1,5 +1,6 @@
 """Publish exact native reference dependencies inside SGO source admission."""
 
+from psycopg.errors import LockNotAvailable, QueryCanceled
 from psycopg.types.json import Jsonb
 
 from app.collection.current_policy import source_paused
@@ -40,6 +41,10 @@ def line_changes(db, ids):
     return [delivery for row in rows if (delivery := change(
         row, material=True, kind="line_replaced" if row["superseded_at"] is not None
         else "line_restored")) is not None]
+
+
+class NativePublicationDeferred(Exception):
+    """Abort an optional native write batch without rejecting sportsbook evidence."""
 
 
 def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None):
@@ -105,9 +110,26 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
     observations = {row["id"]: dict(row["book"], _record=row["record"]) for row in eligible}
     delivery = {row["id"]: dict(received_at=stamp(received_at).isoformat(),
                               receipt_sha256=receipt_sha256, inputs=row["inputs"]) for row in eligible}
-    result = publish(db, observations, at=at, reference_only=True, sgo_delivery=delivery)
-    if result["state"] == "deferred":
-        # The paid receipt already has its upstream account settlement. Roll
-        # back the whole source transaction rather than commit split authority.
-        raise ValueError(result["reason"])
+    reason = None
+    try:
+        # The surrounding transaction owns accepted SGO facts. The savepoint
+        # discards all native snapshot mutations if the batch fits only partly.
+        with db.transaction():
+            result = publish(db, observations, at=at, reference_only=True, sgo_delivery=delivery)
+            if result["state"] == "deferred":
+                raise NativePublicationDeferred(result["reason"])
+    except NativePublicationDeferred as error:
+        reason = str(error)
+    except (LockNotAvailable, QueryCanceled):
+        reason = "native_reference_publication_busy"
+    if reason:
+        # The native price and immutable revision remain available. A new
+        # eligible book will restore valuation using the newest exact SGO facts.
+        db.execute("""UPDATE public.native_trading_offer o
+            SET game_link=o.game_link || jsonb_build_object('reference_publication_reason',%s::text),
+                net_ev=NULL
+            WHERE o.id=ANY(%s) AND (o.net_ev IS NOT NULL
+              OR o.game_link->>'reference_publication_reason' IS DISTINCT FROM %s)""",
+            (reason, list(observations), reason))
+        return dict(affected=len(rows), published=0, expired=expired, unavailable=len(eligible), reason=reason)
     return dict(affected=len(rows), published=result["published"], expired=expired)

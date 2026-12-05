@@ -193,6 +193,8 @@ GAME_CLOSED = _game_closed("(s.payload->'game_link')")
 def _current_reference(row):
     if not row["reference_current"]:
         return "reference_withdrawn"
+    if reason := row.get("reference_publication_reason"):
+        return reason
     if row["reference_changed"]:
         return "reference_revision_changed"
     return None
@@ -830,7 +832,7 @@ def dashboard(
              ELSE false END book_observed,
         {book_eligible} book_eligible,
         {execution_until} execution_valid_until,
-        o.lifecycle_until,
+        o.lifecycle_until,o.game_link->>'reference_publication_reason' reference_publication_reason,
         o.line_role,rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
         COALESCE(rank.calculation->>'reason',rank.liquidity->>'reference_reason',
                  rank.liquidity->>'reason') valuation_reason,
@@ -1175,6 +1177,7 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
         + _schedule_changed("(s.payload->'game_link')")
         + " schedule_changed, "
         "s.payload#>>'{row,liquidity,reference_valid_until}' reference_valid_until, "
+        "o.game_link->>'reference_publication_reason' reference_publication_reason, "
         "COALESCE(o.active AND o.book=s.payload->'book', false) book_current "
     )
     join = " FROM public.native_trading_snapshot s LEFT JOIN public.native_trading_offer o ON o.id=s.offer_id "
@@ -1266,6 +1269,10 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
                 last_calculation=(value.get("dashboard_last_known") or {}).get("last_calculation"),
             )
             output["preview_offer"]["calculation"] = dict(status="unavailable", reason=book_reason)
+            output["preview_offer"]["display"] = dict(
+                output["preview_offer"]["display"], net_ev=None,
+                **({"fair_odds": None} if invalid else {}),
+            )
             _reference_status(output["preview_offer"], interrupted=_reference_interrupted(db, at),
                               checked=row["reference_checked_at"], invalid=invalid)
         return unavailable(book_reason)
@@ -1291,6 +1298,9 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
             reason = reason or "fee_mode_changed"
             preview.update(modeled_net_ev=None, eligible=False, supported_eligible=False, reason=reason)
             offer["display"]["net_ev"] = None
+            if invalid:
+                offer["display"]["fair_odds"] = None
+                preview["reference_reason"] = invalid
             offer["calculation"] = dict(status="unavailable", reason=reason)
         preview.update(published_at=row["published_at"].isoformat(), valid_until=valid_until,
                        book_valid_until=valid_until, reference_valid_until=kickoff.isoformat() if ref else None)
@@ -1507,6 +1517,7 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
     rows = db.execute(
         f"""SELECT o.venue,o.league,o.family,o.line_role,o.native_event_id,o.native_market_id,
         o.starts_at,o.active,o.reference_valid_until, {eligible} book_eligible,
+        o.game_link->>'reference_publication_reason' reference_publication_reason,
         o.game_link->>'status' match_status,o.game_link->>'reason' match_reason,
         CASE WHEN {schedule_changed} THEN 'native_schedule_changed'
              ELSE COALESCE({_dashboard_book_reason()}, CASE WHEN ({execution})<=%(at)s

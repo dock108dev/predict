@@ -723,6 +723,8 @@ class DatabaseIngressSink:
                               receipt_sha256=row['receipt_sha256'], dashboard_offers=dashboard_publication['affected'],
                               dashboard_published_offers=dashboard_publication['published'],
                               dashboard_expired_offers=dashboard_publication['expired'],
+                              dashboard_unavailable_offers=dashboard_publication.get('unavailable', 0),
+                              dashboard_unavailable_reason=dashboard_publication.get('reason'),
                               observation_bytes=observation_bytes, collection_mode=row.get('collection_mode'),
                               sql_committed_at=sql_committed_at,
                               sql_committed_seconds=sql_committed-started if sql_committed is not None else None,

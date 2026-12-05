@@ -268,38 +268,107 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(quote["calculation"]["net_ev_percent"],
                          followed["preview_offer"]["calculation"]["net_ev_percent"])
 
-    async def test_failed_publication_leaves_neither_price_nor_ev_half_committed(self):
+    def test_native_storage_refusal_commits_new_trusted_reference_and_clears_current_ev(self):
+        from app.collection import current_storage_policy
+        from app.storage.sportsgameodds_reference import HISTORY_RUNWAY
+
+        old = self.snapshot()
+        original, record = old["snapshot"]["book"], old["snapshot"]["record"]
+        edited = deepcopy(self.events[TARGET])
+        for odd_id, odd in edited["odds"].items():
+            odd["byBookmaker"]["betmgm"] = dict(
+                odd["byBookmaker"]["fanduel"],
+                odds="+145" if odd_id == HOME else "-110", lastUpdatedAt=clock().isoformat(),
+            )
+        # Match the hosted shape: SGO has room to commit, while the projected
+        # physical headroom for optional native snapshots is zero.
+        with self.connect() as db:
+            protected_cap = current_storage_policy.sql_usage(db) + HISTORY_RUNWAY
+        with patch.object(current_storage_policy, "SQL_BYTE_CAP", protected_cap):
+            accepted = self.ingest_page([edited])
+        self.assertEqual(self.ingress.metrics["sgo_dashboard_publication"], dict(
+            affected=1, published=0, expired=0, unavailable=1, reason="native_storage_capacity",
+        ))
+        # BetMGM did not participate in the prior valuation. Checking only
+        # revisions already present in that old snapshot would miss the change.
+        betmgm = [entry for entry in accepted["inputs"] if entry["book"] == "betmgm"]
+        self.assertEqual(len(betmgm), 2)
+        self.assertNotIn("betmgm", old["snapshot"]["reference"]["candidate_probabilities"])
+        for entry in betmgm:
+            self.assertEqual(self.exact_reference(entry["id"])["revision"], entry["revision"])
+        blocked = self.snapshot()
+        self.assertEqual(blocked["snapshot_id"], old["snapshot_id"])
+        self.assertEqual(blocked["snapshot"], old["snapshot"])
+        self.assertIsNone(blocked["net_ev"])
+        shown, followed = self.read()
+        for quote in (shown, followed["preview_offer"]):
+            self.assertEqual(quote["display"]["posted_odds"], old["snapshot"]["row"]["display"]["posted_odds"])
+            self.assertIsNone(quote["display"]["fair_odds"])
+            self.assertIsNone(quote["display"]["net_ev"])
+            self.assertEqual(quote["calculation"]["reason"], "native_storage_capacity")
+        self.assertIsNone(followed["preview_offer"]["reference"])
+
+        now = clock()
+        native = dict(
+            original, _record=record, sequence=original["sequence"] + 1,
+            source_at=(now - timedelta(seconds=1)).isoformat(), received_at=now.isoformat(),
+            valid_until=(now + timedelta(seconds=20)).isoformat(),
+        )
+        with self.connect() as db:
+            self.assertEqual(native_trading.publish(db, {self.target: native}, at=now)["published"], 1)
+            reason = db.execute("""SELECT game_link->>'reference_publication_reason' AS reason
+                FROM native_trading_offer WHERE id=%s""", (self.target,)).fetchone()["reason"]
+            self.assertIsNone(reason)
+        recovered = self.snapshot()
+        self.assertEqual(recovered["snapshot"]["reference"]["book"], "betmgm")
+        self.assertNotEqual(recovered["net_ev"], old["net_ev"])
+        quote, followed = self.read(now)
+        self.assertEqual(followed["preview_offer"]["calculation"], quote["calculation"])
+
+        # A known withdrawal still wins over the compact capacity reason.
+        edited["odds"][HOME]["byBookmaker"]["betmgm"].update(
+            available=False, lastUpdatedAt=clock().isoformat(),
+        )
+        with patch.object(current_storage_policy, "SQL_BYTE_CAP", protected_cap):
+            self.ingest_page([edited])
+        quote, followed = self.read()
+        self.assertEqual(quote["calculation"]["reason"], "reference_withdrawn")
+        self.assertEqual(followed["preview_offer"]["calculation"]["reason"], "reference_withdrawn")
+        self.assertIsNone(followed["preview_offer"]["reference"])
+
+    def test_partial_native_write_rolls_back_to_savepoint_and_keeps_sgo_receipt(self):
         old = self.snapshot()
         edited = deepcopy(self.events[TARGET])
         edited["odds"][HOME]["byBookmaker"]["fanduel"].update(
             odds="+120", lastUpdatedAt=clock().isoformat(),
         )
-        from app.storage.native_trading_sgo_publication import publish_page
+        publish = native_trading.publish
 
-        def refuse_after_projection(db, changes, **kwargs):
-            outcome = publish_page(db, changes, **kwargs)
+        def defer_after_write(db, observations, **kwargs):
+            outcome = publish(db, observations, **kwargs)
             self.assertEqual(outcome["published"], 1)
             self.assertEqual(self.snapshot(), old)
-            raise ValueError("fixture_storage_pressure")
+            return dict(state="deferred", reason="native_snapshot_capacity", published=1)
 
-        with patch("app.storage.native_trading_sgo_publication.publish_page", side_effect=refuse_after_projection):
-            with self.assertRaisesRegex(ValueError, "fixture_storage_pressure"):
-                self.ingest_page([edited])
-        self.assertEqual(self.snapshot(), old)
+        with patch.object(native_trading, "publish", defer_after_write):
+            receipt = self.ingest_page([edited])
+        self.assertEqual(self.ingress.metrics["sgo_dashboard_publication"]["published"], 0)
         with self.connect() as db:
             self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_sgo_work").fetchone()["n"], 0)
-        # A distinct eligible response can replace the old pair without any replay.
-        edited["odds"][HOME]["byBookmaker"]["fanduel"].update(
-            odds="+125", lastUpdatedAt=clock().isoformat(),
-        )
-        fresh = self.ingest_page([edited])
-        current = self.snapshot()
-        self.assertEqual(current["snapshot"]["sgo_delivery"]["receipt_sha256"], fresh["receipt_sha256"])
-        self.assertIn("+125", {quote["price_american"] for quote in current["snapshot"]["reference"]["prices"]})
-        with self.connect() as db:
-            retained = db.execute("SELECT payload FROM native_trading_snapshot WHERE id=%s",
-                                  (old["snapshot_id"],)).fetchone()
-        self.assertEqual(retained["payload"], old["snapshot"])
+            inserted = db.execute("""SELECT count(*) n FROM native_trading_snapshot
+                WHERE payload#>>'{sgo_delivery,receipt_sha256}'=%s""", (receipt["receipt_sha256"],)).fetchone()["n"]
+            self.assertEqual(inserted, 0)
+            current_frame = db.execute("""SELECT facts->>'receipt_sha256' receipt
+                FROM current_sgo_event_frame WHERE event_id=%s""", (TARGET,)).fetchone()["receipt"]
+            self.assertEqual(current_frame, receipt["receipt_sha256"])
+        self.assertEqual(self.snapshot()["snapshot"], old["snapshot"])
+        self.assertIsNone(self.snapshot()["net_ev"])
+        shown, followed = self.read()
+        self.assertEqual(shown["calculation"]["reason"], "native_snapshot_capacity")
+        self.assertEqual(followed["preview_offer"]["calculation"]["reason"], "native_snapshot_capacity")
+        exact = next(item for item in receipt["inputs"] if item["book"] == "fanduel"
+                     and self.exact_reference(item["id"])["facts"]["price_american"] == "+120")
+        self.assertEqual(self.exact_reference(exact["id"])["revision"], exact["revision"])
 
     async def test_exact_spread_routes_both_sides_and_excludes_alternate(self):
         at = clock()
