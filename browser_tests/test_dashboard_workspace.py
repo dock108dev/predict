@@ -1381,6 +1381,138 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
         browser.close()
 
 
+@pytest.mark.parametrize("width", [1113, 390])
+def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(width):
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def clock(seconds):
+        return (at + timedelta(seconds=seconds)).isoformat()
+
+    def quote(sport, key, value):
+        return dict(
+            offer(),
+            id=key * 64,
+            bet_id=sport,
+            market_id=f"canonical:{sport}",
+            pull_id=f"native:{sport}:{value}",
+            revision=f"{sport}:{value}",
+            league=sport,
+            upcoming=True,
+            native_source={"provider": "kalshi"},
+            book_status="fresh",
+            venue="kalshi",
+            kickoff=clock(3600),
+            calculated_at=clock(0),
+            execution_valid_until=clock(20),
+            liquidity=dict(status="full_size", modeled_stake_usd="125"),
+            calculation=dict(status="positive", net_ev_percent=value),
+        )
+
+    nba, nhl = quote("NBA", "a", "8"), quote("NHL", "b", "10")
+    attempts, full_reads = [], []
+    phase = "busy"
+    hockey_updates = 0
+
+    def serve(route):
+        nonlocal hockey_updates
+        url = urlparse(route.request.url)
+        if url.path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            full_reads.append(route.request.url)
+            route.fulfill(json=dict(
+                schema="predict-dashboard-prepared-2",
+                snapshot_state="ready",
+                snapshot_built_at=clock(0),
+                snapshot_valid_until=clock(90),
+                served_at=clock(0),
+                read_at=clock(0),
+                rows=[nba, nhl],
+                total=2,
+                offset=0,
+                focused_updates=True,
+                focused_scopes=True,
+            ))
+        elif url.path == "/api/research/dashboard-live":
+            scope = {key.removeprefix("update_"): values[0]
+                     for key, values in parse_qs(url.query).items() if key.startswith("update_")}
+            attempts.append((scope["sport"], scope.get("family")))
+            if scope["sport"] == "NBA":
+                if phase == "busy" or phase == "partial" and scope.get("family") == "spread":
+                    route.fulfill(status=503, headers={"Retry-After": "1"})
+                    return
+                if phase == "partial" and "family" not in scope:
+                    route.fulfill(status=409)
+                    return
+            else:
+                hockey_updates += 1
+            route.fulfill(json=dict(
+                update_scope=scope,
+                read_at=clock(len(attempts) / 100),
+                tracked_offers=[quote("NBA", "a", "9") if scope["sport"] == "NBA" else nba,
+                                quote("NHL", "b", str(10 + hockey_updates))],
+                positive_offers=[],
+            ))
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 844}, has_touch=width == 390)
+        page.clock.install(time=at - timedelta(seconds=1))
+        page.clock.pause_at(at)
+        page.add_init_script("""window.EventSource = class {
+          constructor() { window.updateStream = this; }
+          close() {}
+        };""")
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/")
+        basketball = page.locator('tr[data-bet="NBA"]')
+        hockey = page.locator('tr[data-bet="NHL"]')
+        ranked = page.locator("#dashboard-ranked-count")
+        status = page.locator("#dashboard-status")
+        expect(ranked).to_have_text("2 ranked")
+
+        def notice(*sports):
+            page.evaluate("sports => updateStream.onmessage({data:JSON.stringify({sports})})", sports)
+            page.clock.run_for(100)
+
+        notice("NBA", "NHL")
+        expect(status).to_have_text("Live updates delayed for NBA. Those quotes need a recheck.")
+        expect(page.locator("#dashboard-saved-as-of")).to_contain_text("Board snapshot")
+        expect(basketball.get_by_text("Live EV unavailable", exact=True)).to_be_visible()
+        expect(basketball.get_by_text("Size needs recheck", exact=True)).to_be_visible()
+        expect(hockey.get_by_text("+11.00%", exact=True)).to_be_visible()
+        expect(hockey.get_by_text("$125.00 supported", exact=True)).to_be_visible()
+        expect(ranked).to_have_text("1 ranked · 1 needs recheck")
+
+        notice("NHL")
+        expect(hockey.get_by_text("+12.00%", exact=True)).to_be_visible()
+        assert attempts == [("NBA", None), ("NHL", None), ("NHL", None)]
+
+        phase = "partial"
+        with page.expect_response(lambda response: response.status == 503 and
+                                  "update_family=spread" in response.url):
+            page.clock.run_for(1_100)
+        assert attempts[-3:] == [("NBA", None), ("NBA", "moneyline"), ("NBA", "spread")]
+        expect(basketball.get_by_text("Live EV unavailable", exact=True)).to_be_visible()
+        expect(hockey.get_by_text("+12.00%", exact=True)).to_be_visible()
+        expect(ranked).to_have_text("1 ranked · 1 needs recheck")
+
+        phase = "recovered"
+        page.clock.run_for(2_400)
+        expect(basketball.get_by_text("+9.00%", exact=True)).to_be_visible()
+        expect(status).to_have_text("")
+        expect(ranked).to_have_text("2 ranked")
+        assert attempts[-3:] == [("NBA", "moneyline"), ("NBA", "spread"), ("NBA", "total")]
+        assert len(full_reads) == 1
+        browser.close()
+
+
 def test_upcoming_keeps_quiet_books_and_negative_ev_through_other_kickoff():
     from playwright.sync_api import expect, sync_playwright
 
@@ -1651,6 +1783,79 @@ def test_dashboard_uses_measured_admission_at_kickoff():
         expect(
             page.locator("#dashboard-new-offers").get_by_role("button")
         ).to_have_count(0)
+        browser.close()
+
+
+@pytest.mark.parametrize("interruption", ["listener", "transport"])
+def test_prepared_dashboard_reconciles_missed_withdrawal_on_reconnect(interruption):
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+    kickoff = (at + timedelta(hours=1)).isoformat()
+    row = dict(offer(), id="a" * 64, bet_id="NHL", league="NHL", venue="kalshi",
+               game="Seattle Kraken at Anaheim Ducks", selection_label="Anaheim Ducks",
+               book_status="fresh", kickoff=kickoff, upcoming=True,
+               native_source={"provider": "kalshi"}, calculation=dict(status="positive", net_ev_percent="8"))
+    withdrawn = dict(row, book_status="withdrawn", eligibility_reason="native_market_withdrawn",
+                     calculation=dict(status="unavailable"), display=dict(row["display"], posted_odds=None))
+    full_reads, updates = [], []
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            full_reads.append(route.request.url)
+            route.fulfill(json=dict(schema="predict-dashboard-prepared-2", snapshot_state="ready",
+                                    snapshot_built_at=at.isoformat(), snapshot_valid_until=kickoff,
+                                    served_at=at.isoformat(), read_at=at.isoformat(), rows=[row], total=1,
+                                    offset=0, focused_updates=True, focused_scopes=True))
+        elif url.path == "/api/research/dashboard-live":
+            params = parse_qs(url.query)
+            sport = params["update_sport"][0]
+            updates.append(sport)
+            assert params["pins"] == [row["id"]]
+            route.fulfill(json=dict(update_scope=dict(sport=sport),
+                                    read_at=(at + timedelta(milliseconds=len(updates))).isoformat(),
+                                    tracked_offers=[withdrawn], positive_offers=[]))
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page()
+        page.clock.install(time=at - timedelta(seconds=1))
+        page.clock.pause_at(at)
+        page.add_init_script("""window.updateStreams = [];
+          window.EventSource = class {
+            constructor() { updateStreams.push(this); }
+            close() {}
+          };""")
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/")
+        hockey = page.locator('tr[data-bet="NHL"]')
+        expect(hockey.get_by_text("+8.00%", exact=True)).to_be_visible()
+        page.evaluate("updateStreams[0].onmessage({data:'{\"ready\":true}'})")
+        page.clock.run_for(100)
+        assert not updates and len(full_reads) == 1
+
+        if interruption == "transport":
+            page.evaluate("updateStreams[0].onerror()")
+            page.clock.run_for(2_000)
+            assert page.evaluate("updateStreams.length") == 2
+            notice = dict(ready=True)
+        else:
+            # The server can coalesce readiness with an unrelated committed notice.
+            notice = dict(ready=True, resumed=True, sport="NBA", sports=["NBA"])
+        with page.expect_response(lambda response: "update_sport=NHL" in response.url):
+            page.evaluate("notice => updateStreams.at(-1).onmessage({data:JSON.stringify(notice)})", notice)
+            page.clock.run_for(100)
+        expect(hockey.get_by_text("Quote withdrawn", exact=True)).to_be_visible()
+        expect(hockey.get_by_text("EV unavailable", exact=True)).to_be_visible()
+        assert set(updates) == {"NFL", "NCAAF", "NBA", "NCAAB", "MLB", "NHL"}
+        assert len(updates) == 6 and len(full_reads) == 1
         browser.close()
 
 
@@ -4137,7 +4342,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
         expect(table.get_by_text("Estimate", exact=True)).to_be_visible()
         expect(table.get_by_text("Recheck size", exact=True)).to_be_visible()
         expect(page.locator("#dashboard-ranked-count")).to_have_text(
-            "1 ranked · 1 needs recheck"
+            "0 ranked · 1 needs recheck"
         )
         assert len(reads) == 4
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")

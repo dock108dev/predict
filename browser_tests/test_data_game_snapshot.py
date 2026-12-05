@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import timedelta
 from functools import partial
 import json
+import re
 from tempfile import TemporaryDirectory
 from time import monotonic
 from unittest import skipUnless
@@ -14,10 +15,12 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
+from psycopg.types.json import Jsonb
 
 from app.dashboard import data_browser, market_history, research_api
 from app.dashboard.prepared_views import PreparedViews
 from app.dashboard.request_guard import dashboard_guard
+from app.research import experiment
 from app.storage import acquisition_snapshot, native_trading
 from app.storage.store import stamp
 from browser_tests.test_pregame_current import ASSETS
@@ -48,7 +51,7 @@ class DataGameSnapshot(PregameFixture):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         with self.connect() as db:
-            db.execute("TRUNCATE public.market_pull CASCADE")
+            db.execute("TRUNCATE public.market_pull,public.sgo_last_seen CASCADE")
 
     def workspace(self, prepared=None):
         reads = research_api.CatalogReads(self.connect)
@@ -199,6 +202,118 @@ class DataGameSnapshot(PregameFixture):
                 selected = (await export.json())['selected_offer']
                 assert (selected['id'], selected['revision'], selected['price']) == (
                     original['id'], original['revision'], original['price'])
+                await browser.close()
+
+    async def test_recent_market_keeps_fixed_captures_and_last_seen_on_its_exact_version(self):
+        first_at = '2026-11-22T22:00:02Z'
+        failed_at = '2026-11-23T00:45:02Z'
+        late_at = '2026-11-23T00:50:02Z'
+        kickoff = '2026-11-23T01:00:00Z'
+        event_id = 'checkpoint-event'
+        scope = dict(test_market_board_sql.SCOPE, eventIDs=event_id)
+        event = dict(provider='sportsgameodds', source_event_id=event_id, event_id='canonical-checkpoint-game', title='Checkpoint game',
+                     league='NBA', home='home', away='away', starts_at=kickoff, status={})
+
+        def save_point(db, game, checkpoint, at):
+            with patch.object(test_market_board_sql, 'AT', at):
+                pull = self.start(db, scope=scope, game=event['title'])
+                self.publish(db, pull, test_market_board_sql.captured_offer(), event_id=event_id, game=event['title'])
+            saved, _ = experiment._write(db, 'checkpoint', dict(snapshot={}), game_id=game['id'],
+                checkpoint=checkpoint, summary=dict(received_at=at))
+            db.execute('''UPDATE public.ev_experiment_task SET state='captured', result_id=%s
+                WHERE game_id=%s AND checkpoint=%s''', (saved, game['id'], checkpoint))
+            db.execute('''UPDATE public.ev_experiment_game SET early_id=CASE WHEN %s THEN %s ELSE early_id END,
+                late_id=CASE WHEN %s THEN %s ELSE late_id END WHERE id=%s''',
+                (checkpoint == 'early', saved, checkpoint == 'late', saved, game['id']))
+            db.execute('''UPDATE public.market_pull SET details=details||%s WHERE pull_id=%s''',
+                       (Jsonb(dict(checkpoint=checkpoint, checkpoint_identity=dict(id=saved, schedule_id=game['schedule_id']))), pull))
+            if checkpoint == 'late':
+                db.execute('''INSERT INTO public.ev_experiment_checkpoint_commit
+                    (checkpoint_id,game_id,schedule_id,target_at,deadline_at,checkpoint_recorded_at,pull_id,
+                     attempt_id,receipt_sha256,received_at,commit_observed_at)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',
+                    (saved, game['id'], game['schedule_id'], '2026-11-23T00:50:00Z', '2026-11-23T00:51:00Z',
+                     at, pull, 'accepted:'+pull, 'a'*64, at, at))
+            return pull
+
+        def last_seen(db, event_id, title, at, quote, digest):
+            members = [dict(bookmaker_id='hardrockbet', family='spread', side='home', line='-3',
+                            price_american=quote, revision='c'*64, source_at=at, price_received_at=at)]
+            db.execute('''INSERT INTO public.sgo_last_seen
+                (event_id,league,title,starts_at,received_at,receipt_sha256,members) VALUES (%s,'NBA',%s,%s,%s,%s,%s)
+                ON CONFLICT (event_id) DO UPDATE SET received_at=excluded.received_at,
+                receipt_sha256=excluded.receipt_sha256,members=excluded.members''',
+                (event_id, title, kickoff, at, digest*64, Jsonb(members)))
+
+        with self.connect() as db:
+            assert experiment.discover(db, [event], at=stamp(first_at))['discovered'] == 1
+            game = db.execute('''SELECT id,schedule_id FROM public.ev_experiment_game
+                WHERE provider='sportsgameodds' AND source_event_id=%s''', (event_id,)).fetchone()
+            early = save_point(db, game, 'early', first_at)
+            with patch.object(test_market_board_sql, 'AT', failed_at):
+                failed = self.start(db, scope=scope, game=event['title'])
+                acquisition_snapshot.finish(db, failed, 'failed', details=dict(reason='research_retention_capacity'))
+            last_seen(db, 'only-working', 'Last-seen-only game', '2026-11-23T00:47:00Z', '-112', 'b')
+        old = market_history.build_market_history(self.connect)
+        spread = next(row for row in old['rows'] if row['event_id'] == event_id and row['family'] == 'spread')
+        assert spread['pull_id'] == failed and not spread['saved_price']
+        earlier = spread['checkpoints']['first_seen']['capture']
+        assert earlier['pull_id'] == early and earlier['saved_price'] and earlier['calculation_saved']
+        with self.connect() as db:
+            late = save_point(db, game, 'late', late_at)
+            last_seen(db, 'only-working', 'Last-seen-only game', '2026-11-23T00:55:00Z', '-105', 'd')
+        fresh = market_history.build_market_history(self.connect, old)
+        assert market_history.build_market_history(self.connect, fresh) is None
+        latest = next(row for row in fresh['rows'] if row['event_id'] == event_id and row['family'] == 'spread')
+        assert latest['pull_id'] == late and latest['saved_price']
+        assert latest['checkpoints']['first_seen']['capture']['pull_id'] == early
+        assert latest['checkpoints']['t_minus_10']['capture']['pull_id'] == late
+        assert latest['checkpoints']['t_minus_10']['commit_verified']
+
+        with TemporaryDirectory() as root:
+            prepared = PreparedViews(root)
+            prepared.publish(market_history.NAME, old)
+            app, reads = self.workspace(prepared)
+            async with TestServer(app) as server, async_playwright() as pw:
+                browser = await pw.chromium.launch()
+                page = await browser.new_page(viewport={'width': 390, 'height': 720})
+                url = str(server.make_url('/data'))
+                with patch.object(reads, 'connector', side_effect=AssertionError('prepared history read SQL')) as sql:
+                    await page.goto(url)
+                    working = page.locator('#catalog-rows tr').filter(has_text='Last-seen-only game')
+                    await expect(working).to_contain_text('First seen')
+                    await expect(working).to_contain_text('T−10')
+                    await expect(working).to_contain_text('No checkpoint capture saved')
+                    failed_spread = page.locator('#catalog-rows tr').filter(has_text='Checkpoint game').filter(has_text='spread')
+                    await expect(failed_spread).to_contain_text('Research storage limit reached')
+                    await expect(failed_spread).to_contain_text('No saved venue price')
+                    await expect(failed_spread).not_to_contain_text('No matching reference')
+                    await expect(failed_spread).to_contain_text('Earlier saved')
+                    await expect(failed_spread.get_by_role('link', name='First seen')).to_have_attribute(
+                        'href', re.compile(re.escape(f'pull={early}')))
+                    await expect(failed_spread.get_by_role('link', name='Offers & history')).to_have_attribute(
+                        'href', re.compile(re.escape(f'pull={failed}')))
+                    version = await page.evaluate('window.predictDataPage.token')
+                    prepared.publish(market_history.NAME, fresh)
+                    await working.get_by_text('Last seen', exact=True).click()
+                    await expect(working).to_contain_text('-112')
+                    detail_url = str(server.make_url('/api/research/market-history-last-seen'))
+                    original = await page.request.get(detail_url, params=dict(token=version, event='only-working', family='spread'))
+                    assert (await original.json())['receipt_sha256'] == 'b'*64
+                    missing = await page.request.get(detail_url, params=dict(token=version, event='only-working', family='total'))
+                    assert missing.status == 404
+                    expired = await page.request.get(detail_url, params=dict(
+                        token=market_history.TOKEN_PREFIX+'0'*32, event='only-working', family='spread'))
+                    assert expired.status == 410
+                    await page.reload()
+                    await working.get_by_text('Last seen', exact=True).click()
+                    await expect(working).to_contain_text('-105')
+                    await expect(failed_spread.get_by_role('link', name='First seen')).to_have_attribute(
+                        'href', re.compile(re.escape(f'pull={early}')))
+                    await expect(failed_spread.get_by_role('link', name='T−10')).to_have_attribute(
+                        'href', re.compile(re.escape(f'pull={late}')))
+                    assert await page.evaluate('document.documentElement.scrollWidth === innerWidth')
+                    assert not sql.called
                 await browser.close()
 
     async def test_cancelled_capture_names_exact_source_game_without_substituting_capture(self):

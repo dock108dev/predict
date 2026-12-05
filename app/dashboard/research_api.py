@@ -6,6 +6,7 @@ import json
 import re
 from collections import OrderedDict
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from secrets import token_bytes
 from time import monotonic
@@ -18,7 +19,7 @@ from app.comparison.reference_scope import PROVIDER, public_scope
 from app.storage import research_catalog as catalog
 from app.storage.store import connect, encoded
 from . import market_history
-from .dashboard_updates import DashboardUpdates
+from .dashboard_updates import DashboardUpdates, MAX_STREAMS
 from .desk_delivery import timing_header
 from .local_security import HEADERS, PublicRequestError
 from .raw_price_api import RawReads
@@ -28,6 +29,43 @@ CATALOG_READ_CAPACITY = 4
 # Wait within that allowance without admitting more concurrent read owners.
 CATALOG_ADMISSION_WAIT_SECONDS = 4
 DASHBOARD_PAGE_SIZE = 50
+
+
+@dataclass
+class _FocusedTurn:
+    key: tuple | None
+    task: asyncio.Task
+    waiters: int = 0
+
+
+class _FocusedReads:
+    """One database turn, shared by matching readers of the same committed scope."""
+
+    def __init__(self):
+        self.active = None
+
+    async def read(self, key, fetch):
+        turn = self.active
+        if turn is None or turn.task.done():
+            turn = self.active = _FocusedTurn(key, asyncio.create_task(fetch()))
+            turn.task.add_done_callback(self._completed)
+        elif key is None or key != turn.key or turn.waiters >= MAX_STREAMS:
+            raise web.HTTPServiceUnavailable(reason='Live offer reads are busy.', headers={'Retry-After': '1'})
+        turn.waiters += 1
+        try:
+            return await asyncio.shield(turn.task)
+        finally:
+            turn.waiters -= 1
+
+    def _completed(self, task):
+        if not task.cancelled():
+            task.exception()  # Consume it even if every HTTP client disconnected.
+        if self.active and self.active.task is task:
+            self.active = None
+
+    async def close(self):
+        if self.active:
+            await asyncio.gather(self.active.task, return_exceptions=True)
 
 
 def _dashboard_packet(connector, selection, options, *, timings, focused=False, coverage_path=False,
@@ -238,9 +276,9 @@ def mount(app, *, campaigns_only=False, prepared=None):
     mount_workspace(app, campaigns_only=campaigns_only, prepared=prepared)
     reads = CatalogReads(connect)
     gate = asyncio.Semaphore(CATALOG_READ_CAPACITY)
-    # Busy ordinary reads, including the exact inspector, cannot delay
-    # either priority path. Preserve bounded work with no priority waiters.
-    priority_lanes = {name: asyncio.Semaphore(1) for name in ("focused", "follow")}
+    focused_reads = _FocusedReads()
+    # A busy ordinary read cannot delay either exact-price path.
+    follow_lane = asyncio.Semaphore(1)
     # Keep one drawer on its verified instrument without extending snapshot retention.
     follow_key = token_bytes(32)
     offer_keys = frozenset(('market_id', 'pull_id', 'offer_id', 'revision'))
@@ -259,7 +297,7 @@ def mount(app, *, campaigns_only=False, prepared=None):
 
     @asynccontextmanager
     async def admission(*, priority=None):
-        slot = priority_lanes[priority] if priority else gate
+        slot = follow_lane if priority == 'follow' else gate
         if priority:
             if slot.locked():
                 raise web.HTTPServiceUnavailable(reason="Live offer reads are busy.",
@@ -295,6 +333,7 @@ def mount(app, *, campaigns_only=False, prepared=None):
         except asyncio.CancelledError:
             pass
         finally:
+            await focused_reads.close()
             await joined(reads.close)
     app.cleanup_ctx.append(life)
     app.on_shutdown.append(updates.close)
@@ -353,6 +392,11 @@ def mount(app, *, campaigns_only=False, prepared=None):
         async with admission():
             value = await joined(reads.markets, dict(request.query))
         return web.json_response(value, headers=HEADERS)
+
+    async def last_seen(request):
+        if prepared is None:
+            raise web.HTTPServiceUnavailable(reason='Saved prices are unavailable.')
+        return market_history.last_seen(prepared, request.query)
 
     async def dashboard(request):
         request_started = monotonic()
@@ -453,7 +497,8 @@ def mount(app, *, campaigns_only=False, prepared=None):
                                      coverage_path=coverage_path, request_started=request_started)
 
         queued = monotonic()
-        async with admission(priority="focused" if focused else None):
+
+        async def fetch():
             timings["admission"] = (monotonic() - queued) * 1000
             try:
                 value = await joined(work)
@@ -463,6 +508,10 @@ def mount(app, *, campaigns_only=False, prepared=None):
                 raise web.HTTPServiceUnavailable(reason="Live offer capacity reached. Reconcile the Dashboard.",
                     headers={"Retry-After": "1"}) from None
             started = monotonic()
+            if focused:
+                # A joining client may have started after the SQL snapshot.
+                # Clock calibration is an independent timestamp, never the offer's read time.
+                value['served_at'] = datetime.now(timezone.utc).isoformat()
             response = web.json_response(value, headers=HEADERS)
             timings["serialization"] = (monotonic() - started) * 1000
             if focused and len(response.body) > DASHBOARD_LIVE_MAX_BYTES:
@@ -470,8 +519,20 @@ def mount(app, *, campaigns_only=False, prepared=None):
                     raise web.HTTPConflict(reason="Dashboard update scope capacity reached.")
                 raise web.HTTPServiceUnavailable(reason="Live offer capacity reached. Reconcile the Dashboard.",
                     headers={"Retry-After": "1"})
-        timings["handler"] = (monotonic() - request_started) * 1000
-        response.headers["Server-Timing"] = timing_header(timings)
+            return response.body, timings
+
+        if focused:
+            revision = updates.revision() if update_scope else None
+            key = None
+            if revision is not None:
+                filters = tuple((name, query[name]) for name in sorted(set(query) - {'pins'}))
+                key = (revision, filters, tuple(sorted(set(pins))))
+            body, measured = await focused_reads.read(key, fetch)
+        else:
+            async with admission():
+                body, measured = await fetch()
+        response = web.Response(body=body, headers=HEADERS, content_type='application/json')
+        response.headers['Server-Timing'] = timing_header({**measured, 'handler': (monotonic() - request_started) * 1000})
         return response
 
     async def market(request):
@@ -736,6 +797,7 @@ def mount(app, *, campaigns_only=False, prepared=None):
         return web.json_response(serial(value), headers=HEADERS)
 
     app.router.add_get('/api/research/markets', markets)
+    app.router.add_get('/api/research/market-history-last-seen', last_seen)
     app.router.add_get('/api/research/dashboard', dashboard)
     app.router.add_get('/api/research/dashboard-live', dashboard)
     app.router.add_get('/api/research/dashboard-updates', updates.stream)

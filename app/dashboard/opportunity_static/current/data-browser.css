@@ -64,6 +64,14 @@
 #catalog .data-market-comparisons a:hover { text-decoration: underline; }
 #catalog .data-recent-captures th:first-child { width: 32%; }
 #catalog .data-recent-captures th:nth-child(4) { width: 24%; }
+#catalog .data-audit-points { list-style: none; margin: .5rem 0 0; padding: 0; font-size: .75rem; }
+#catalog .data-audit-points li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 .25rem; }
+#catalog .data-audit-link { display: inline-flex; align-items: center; min-height: 24px; }
+#catalog a.data-audit-link { text-decoration: underline; }
+#catalog .data-last-seen { margin-top: .5rem; overflow-wrap: anywhere; }
+#catalog .data-last-seen summary { min-height: 32px; align-content: center; cursor: pointer; }
+#catalog .data-last-seen ul { margin: .5rem 0 0; padding: 0; list-style: none; }
+#catalog .data-last-seen li + li { margin-top: .5rem; }
 #catalog-loading .landing-skeleton-row { align-items: start; }
 #catalog-loading .landing-skeleton-line { width: 72%; margin-block: .25rem .5rem; }
 #catalog-loading .landing-skeleton-line:nth-child(2) { width: 56%; height: .5rem; }

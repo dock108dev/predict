@@ -196,36 +196,6 @@ class NativeTradingSQL(PregameFixture):
                 self.assertEqual(frozen['native_offer']['book']['sequence'], 1188)
                 self.assertEqual(frozen['native_offer']['row']['display']['posted_odds'], '+147')
 
-    async def test_distant_reference_target_uses_accepted_check_and_retained_book(self):
-        from app.collection.native_reference_refresh import REFRESH_PERIOD, targets
-
-        at = stamp(AT)
-        with self.connect() as db, db.transaction(force_rollback=True):
-            self.ingest(db, page())
-            source, book = native_book(db, at)
-            book["_record"]["comparison_source_metadata"]["alternate"] = False
-            native_trading.publish(db, {"book": book}, at=at)
-
-            kickoff = stamp(source["scheduled_start"])
-
-            def target(at):
-                (row,) = targets(db, at=at, until=kickoff)
-                return row
-
-            first = target(at)
-            self.assertEqual(first["reference_checked_at"], at)
-            self.assertFalse(first["priced_reference_due"])
-            db.execute("UPDATE native_trading_offer SET reference_valid_until=NULL,book_valid_until=%s", (at,))
-            self.assertTrue(target(at)["has_priced_book"])
-            self.assertFalse(target(at + REFRESH_PERIOD - timedelta(seconds=1))["priced_reference_due"])
-            self.assertTrue(target(at + REFRESH_PERIOD)["priced_reference_due"])
-            db.execute("UPDATE native_trading_offer SET line_role='alternate'")
-            self.assertFalse(target(at + REFRESH_PERIOD)["priced_reference_due"])
-            db.execute("UPDATE native_trading_offer SET line_role='main',book=jsonb_set(book,'{levels}','[]'::jsonb)")
-            empty = target(at + REFRESH_PERIOD)
-            self.assertFalse(empty["has_priced_book"])
-            self.assertFalse(empty["priced_reference_due"])
-
     async def test_exact_reference_recheck_and_material_change_reach_follow(self):
         from dataclasses import replace
         import json
@@ -1512,7 +1482,6 @@ class NativeTradingSQL(PregameFixture):
     async def test_later_monitor_page_revalues_same_book_after_deferred_publication(
         self,
     ):
-        from app.collection.native_reference_refresh import targets
         from app.storage.delivery_clocks import sgo_admitted
 
         at = stamp(AT)
@@ -1526,11 +1495,7 @@ class NativeTradingSQL(PregameFixture):
             native_trading.publish(db, {"book": book}, at=at)
             original = db.execute("SELECT * FROM native_trading_offer").fetchone()
             self.assertIsNone(original["reference_valid_until"])
-            (refresh_target,) = targets(
-                db, at=at, until=stamp(source["scheduled_start"])
-            )
-            self.assertEqual(refresh_target["event_id"], source["id"])
-            self.assertIsNone(refresh_target["reference_checked_at"])
+            self.assertEqual(original["game_link"]["sgo_event_id"], source["id"])
             with db.transaction():
                 for pull, requested, received in (
                     (

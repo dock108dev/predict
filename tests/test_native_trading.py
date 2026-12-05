@@ -216,11 +216,17 @@ def test_sportsbook_invalidation_reaches_filtered_native_venues():
         novig: (None, dict(sport="NBA", family="moneyline", venue="novig")),
         other_sport: (None, dict(sport="NFL")),
     }
+    assert listeners.revision() is None
+    listeners.connected()
+    for queue in listeners.clients:
+        queue.get_nowait()
+    starting = listeners.revision()
     notice = dict(sport="NBA", family=None, venue=None, revision="1" * 64)
     for payload in (json.dumps(notice), "invalid JSON", json.dumps(dict(notice, revision="2" * 64))):
         listeners.enqueue(loop, payload)
     other = dict(notice, sport="NHL", family="spread", venue="kalshi")
     listeners.enqueue(loop, json.dumps(other))
+    assert listeners.revision() == (starting[0], starting[1] + 3)
     assert len(scheduled) == 1
     scheduled.pop()()
     assert not other_sport.qsize()
@@ -237,6 +243,55 @@ def test_sportsbook_invalidation_reaches_filtered_native_venues():
     scheduled.pop()()
     assert json.loads(kalshi.get_nowait().removeprefix(b"data: "))["revision"] == "3" * 64
     assert json.loads(novig.get_nowait().removeprefix(b"data: "))["revision"] == "1" * 64
+    before_reconnect = listeners.revision()
+    listeners.connected()
+    listeners.enqueue(loop, json.dumps(notice))
+    scheduled.pop()()
+    marker = json.loads(kalshi.get_nowait().removeprefix(b"data: "))
+    assert marker['ready'] and marker['resumed'] and marker['sport'] == 'NBA'
+    assert listeners.revision() == (before_reconnect[0] + 1, before_reconnect[1] + 1)
+
+
+def test_focused_read_shares_matching_commits_without_serving_a_later_commit_stale_data():
+    from aiohttp import web
+    from app.dashboard.dashboard_updates import DashboardUpdates
+    from app.dashboard.research_api import _FocusedReads
+
+    async def run():
+        reads = _FocusedReads()
+        notices = DashboardUpdates(None)
+        notices.connected()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        calls = []
+
+        async def prepare():
+            calls.append(len(calls) + 1)
+            entered.set()
+            await release.wait()
+            return calls[-1]
+
+        scope = (('update_sport', 'NBA'),)
+        first_commit = (notices.revision(), scope)
+        first = asyncio.create_task(reads.read(first_commit, prepare))
+        await entered.wait()
+        second = asyncio.create_task(reads.read(first_commit, prepare))
+        # The NBA packet may carry pinned NHL rows. A new NHL commit makes
+        # the in-flight packet ineligible for requests made after the notice.
+        notices.enqueue(asyncio.get_running_loop(), json.dumps(dict(
+            sport='NHL', family='spread', venue='kalshi', revision='1' * 64)))
+        later_commit = (notices.revision(), scope)
+        with pytest.raises(web.HTTPServiceUnavailable, match='busy'):
+            await reads.read(later_commit, prepare)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        release.set()
+        assert await second == 1
+        assert await reads.read(later_commit, prepare) == 2
+        await reads.close()
+
+    asyncio.run(run())
 
 
 def test_native_alternate_without_any_sgo_trading_quote_has_its_own_price_and_size():

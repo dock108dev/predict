@@ -1,5 +1,35 @@
 # Phase 2 completion and deferred backlog
 
+## Source limits and capture history
+
+The Dec 4 ten-minute audit found two different availability failures. In the
+retained browser sample, focused Dashboard reads returned 96 busy responses
+among 220 responses. A scoped read failure could downgrade every visible row
+even while a prepared board existed. A separate eligibility query timed out.
+Some exact Novig books also reached the database after their execution evidence
+had expired. On Data, 41 of the first 50 markets had no saved price. Of those,
+26 were refused by retention and 15 contained only working observations. The
+ordinary original-response archive was at its 16,384-entry cap. Both ordinary
+SGO and protected checkpoint receipts arrived during the audit.
+Private evidence is under `.local/predict-data-audit-20261204/`.
+
+The owner selected uniform working SGO refreshes across the existing active
+window. Follow consumes committed data. Data should expose the first saved
+scan within 24 hours, one replaceable Last seen record for an accepted material
+update, and the protected T−10 capture. A new Last seen price uses the already
+accepted receipt and does not replace either fixed capture or schedule a second
+request. The retained account meter and ledger govern budget admission. The Dec 4
+9:55 PM ledger left 8,138 objects after the account reserve and interrupted
+exposure were counted. Predict's 300-per-15-minute and 16,800-per-day operating
+ceilings still apply when lower account limits permit.
+
+Use official venue evidence for native prices, executable depth, settlement and
+fees, and SGO for schedule, sportsbook references and an independently labeled
+history. Reuse synchronized streams where the installed access and recovery are
+qualified. Keep request, receipt, commit, and visible update intervals separate
+from provider source clocks. The [source and storage contract](../../native-trading.md#source-authority-and-capture-policy)
+lists the documented limits and current credential dependencies.
+
 ## Predict landing pages and prepared data
 
 The owner's lead and pod own the hosted Dashboard, Experiments overview, By day,
@@ -40,17 +70,17 @@ authority for original evidence, controls, and immutable campaign results.
 
 ### Installed verification
 
-The hosted workspace runs `de4f3e446fd5cefaf204f75eac20fee880873151` on healthy
-web, collector, and archive roles, with migration 135. The exact release passed
-384 portable, 86 disposable PostgreSQL, and 49 browser tests plus the private
-proxy check. The preceding `4ce2fd9f` release first timed out awaiting its SSH
+The ten-minute hosted walkthrough used `de4f3e446fd5cefaf204f75eac20fee880873151`
+on healthy web, collector, and archive roles, with migration 135. The exact
+release passed 384 portable, 86 disposable PostgreSQL, and 49 browser tests plus
+the private proxy check. The preceding `4ce2fd9f` release first timed out awaiting its SSH
 receipt. The retry reused the exact images and recorded the manifest. Its
 signed-in preview exposed several stale HTTP quote claims, raw IDs on cancelled
 Data captures, and repeated identical Experiment publications. The corrective
 release uses each finite venue book's execution deadline, looks up missing game
 names by exact source-event identity, and reuses the same Experiment version
 when its result is unchanged.
-[Final release](https://github.com/dock108dev/predict/actions/runs/47465772226) ·
+[Prepared-data release](https://github.com/dock108dev/predict/actions/runs/47465772226) ·
 [Preceding release and retry](https://github.com/dock108dev/predict/actions/runs/47464581673)
 
 The signed-in Chrome first responses and visible checks below are from the
@@ -116,6 +146,19 @@ extra summary border. The Chromium design checks exercised loading, genuine
 empty, and unavailable states at 1113 px and 390 px, with no document overflow
 and a minimum sampled foreground contrast of 6.75:1 across 174 text samples.
 Evidence is in `.local/landing-views-20261204/ui-rules-local/`.
+
+The hosted web role now runs `810f95887ef8b93c90f56ff9fe37407ac0817890`.
+Collector and archive still run the same `de4f3e44` images and containers.
+The web-only release passed the private proxy check, 172 portable tests, five
+disposable PostgreSQL tests, and 65 Chromium cases with two optional WebKit
+cases skipped. In signed-in Chrome the four routes showed their primary results
+at 1113 px and 390 px, with no document overflow. Data went from rows 1–50 to
+51–100 and back. The same prepared Experiment and Data versions were ready on
+both sides of the web restart. Migration 135, source and storage controls, and
+all nine hashes of the pinned 15-record export matched. The pinned export made
+zero provider calls. Final proof is in `hosted-ui-810f9588-check.json` and
+`hosted-ui-continuity-check.json` under the landing-page evidence directory.
+[Interface release](https://github.com/dock108dev/predict/actions/runs/47467750377)
 
 ## December 4 Dashboard and Experiments usability
 

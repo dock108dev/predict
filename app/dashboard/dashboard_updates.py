@@ -20,6 +20,7 @@ from .local_security import HEADERS, PublicRequestError
 
 MAX_STREAMS = 4
 READY = b'data: {"ready":true}\n\n'
+RESUMED = b'data: {"ready":true,"resumed":true}\n\n'
 STREAM_HEADERS = {"Content-Type": "text/event-stream", **HEADERS}
 
 
@@ -30,6 +31,8 @@ class DashboardUpdates:
         self.clients = {}
         self.listener = None
         self.ready = False
+        self.connection_revision = 0
+        self.commit_revision = 0
         self.pending = {}
         self.pending_lock = Lock()
 
@@ -58,6 +61,7 @@ class DashboardUpdates:
         notice["commit_observed_at"] = datetime.now(timezone.utc).isoformat()
         scope = notice["sport"], notice["family"], notice["venue"]
         with self.pending_lock:
+            self.commit_revision += 1
             wake = not self.pending
             self.pending.pop(scope, None)
             self.pending[scope] = notice
@@ -79,9 +83,18 @@ class DashboardUpdates:
     def connected(self):
         if self.stopping.is_set():
             return
+        marker = RESUMED if self.connection_revision else READY
+        self.connection_revision += 1
         self.ready = True
         for queue in self.clients:
-            self.offer(queue, READY)
+            self.offer(queue, marker)
+
+    def revision(self):
+        """A scoped response can also contain pins and counts from other sports."""
+        if not self.ready:
+            return None
+        with self.pending_lock:
+            return self.connection_revision, self.commit_revision
 
     def publish(self, notices):
         if self.stopping.is_set():
@@ -97,6 +110,8 @@ class DashboardUpdates:
             event = {**matches[-1], "sports": list(sports)}
             if previous.get("ready"):
                 event["ready"] = True
+            if previous.get("resumed"):
+                event["resumed"] = True
             self.offer(queue, b"data: " + json.dumps(event).encode() + b"\n\n")
 
     async def listen(self):

@@ -5,6 +5,44 @@ Kalshi, Polymarket US and ProphetX APIs. SportsGameOdds supplies sportsbook
 references and its existing schedule/result inputs. Its trading quotes are
 retained as comparison evidence; they never replace a native price.
 
+## Source authority and capture policy
+
+The collector reuses the installed transports and provider account and owns the
+collection schedule. Dashboard and Follow read committed data. Keep the venue receipt and execution
+window, sportsbook quote and confirmation, SQL commit, and browser delivery
+clocks independently visible in diagnostics.
+
+| Source | Production shape and applicable limits |
+| --- | --- |
+| SportsGameOdds | The Dec 4 retained meter reported Rookie, 50 requests per minute, and 100,000 monthly objects. One returned event is one object regardless of the number of books or markets. A response costs at least one object. The ledger and observed account limits govern each request, alongside Predict's existing operating ceilings and protected reservation. The plan advertises three-minute updates and excludes Pinnacle. Use quote evidence for each book's actual clock. [Rate limits](https://sportsgameodds.com/docs/info/rate-limiting) · [Plans](https://sportsgameodds.com/pricing) · [Pinnacle entitlement](https://sportsgameodds.com/bookmakers/pinnacle-odds-api) |
+| Kalshi | Keep batched public depth reads and existing lifecycle checks. The documented REST batch allows up to 100 tickers. Signed Predictions API limits use tokens per account tier. If a signed order-book stream is qualified, seed each subscription from snapshots, apply sequence-ordered deltas, and recover any gap before using the book again. [Order-book batch](https://docs.kalshi.com/api-reference/market/get-multiple-market-orderbooks) · [Account limits](https://docs.kalshi.com/getting_started/rate_limits) · [Order-book stream](https://docs.kalshi.com/websockets/orderbook-updates) |
+| Polymarket US | Keep the existing retail full-book stream and its local 32-market coverage limit. The retail API publishes a 25 requests per second REST limit per source IP and Cloudflare location, and the retail WebSocket documents up to 100 markets per subscription. A new connection needs a fresh full image before it can establish continuity. [Retail limits](https://docs.polymarket.us/api-reference/rate-limits) · [Market stream](https://docs.polymarket.us/api-reference/websocket/markets) |
+| Novig | The public pregame path has measured HTTP cache and evidence windows. A signed `trading::read` stream supplies snapshots, sequenced changes, and lifecycle events. Read and streaming limits come from the account's `/v3/limits`. Qualifying the signed pregame path would require verified access and a live reconnect witness. [Throttling](https://docs.novig.com/api/throttling) · [Book stream](https://docs.novig.com/api/streaming/book) |
+| ProphetX | The installed v4 Affiliate depth path requires a production affiliate key and verified tournament IDs. Public v1–v3 read routes are documented. Their production coverage and executable-depth evidence for Predict remain unqualified. [Affiliate market data](https://docs.prophetx.co/reference/get_v4-affiliate-get-multiple-markets) · [Public route announcement](https://docs.prophetx.co/changelog/september-23-october-7-2026-api-updates) |
+
+Ordinary SGO reference work serves the existing active slate by next due time,
+with an exact event ID as a stable tie-break. Matching and data freshness still
+decide which observations can contribute to a valuation. Paid dispatch uses
+the existing serial collector, budget and reservation. The first and T−10
+checkpoints request the same declared market and bookmaker scope for the event.
+The T−10 deadline and reserved storage apply to every eligible game.
+
+Data distinguishes the first saved capture inside 24 hours, the most recent
+accepted material SGO observation during active collection, and the independent
+T−10 capture. A newer material observation replaces the single Last seen
+record for its exact event, retaining its original receipt, source clocks and
+market scope. The two saved checkpoints and previous history remain immutable.
+An independently observed SGO price can be useful for history with no verified
+venue depth or sized EV. [SportsGameOdds events](https://sportsgameodds.com/docs/endpoints/getEvents)
+
+In the Dec 4 audit, short venue execution windows caused some Novig prices to
+arrive too late for live EV. Concurrent focused reads also returned busy
+responses while a ready board existed. The exact read path shares identical
+requests for the same known committed scope and keeps a single database read
+lane. A failed sport scope shows a recheck while other sports keep their own
+verified state. The board and individual quotes withdraw live claims when their
+own evidence expires.
+
 **Upcoming** shows the 24-hour schedule and committed venue prices. It keeps
 dated posted odds, fair odds, and the last calculated EV available through
 gaps in their current evidence. The row distinguishes a size recheck from a
@@ -62,12 +100,12 @@ new evidence. Catalog totals and collection status update with the full board.
 
 The existing exact reference policy requires two complete trusted sportsbook
 pairs at the selected signed line. The collector interleaves paced exact-event
-requests for known exact games in the next two hours with ordinary monitor pages.
+requests for known games in the active slate with ordinary monitor pages.
 The requests use the shared source controls, account and operational budgets,
 and preserve headroom for the next monitor page and protected checkpoint work.
-They use the established alternate-line bookmaker scope to preserve source event
-matches and audit inputs. The planner uses the oldest accepted check to schedule
-the next applicable refresh. A successful exact result can update Last checked
+They use the established bookmaker scope and bounded main-line and alternate
+payloads. The same reference-refresh interval applies to the last receipt or
+attempt for every active event. A successful exact result can update Last checked
 while every returned side keeps its original `lastUpdatedAt`. An in-flight,
 failed or incomplete refresh preserves accepted members absent explicit
 availability or line changes. [SportsGameOdds events](https://sportsgameodds.com/docs/endpoints/getEvents)

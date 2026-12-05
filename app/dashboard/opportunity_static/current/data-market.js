@@ -33,25 +33,116 @@ export function oddsStrip(venuePrice, name, comparison) {
  }
  return strip;
 }
-const stateLabel=row=>({in_progress:'Capture in progress',running:'Capture in progress',partial:'Partial capture',failed:'Capture failed',cancelled:'Capture cancelled',coverage_uncertain:'Coverage uncertain',legacy_unverified:'Acquisition membership unverified'})[row.state]||readable(row.reason||row.state);
+const captureReason=reason=>({working_surface_only:'Working update · no capture saved',
+ research_retention_capacity:'Research storage limit reached',
+ research_retention_capacity_before_dispatch:'Research storage limit reached before dispatch',
+ research_sql_runway:'Database space reserved for other captures'})[reason];
+const stateLabel=row=>captureReason(row.reason)||
+ ({in_progress:'Capture in progress',running:'Capture in progress',partial:'Partial capture',failed:'Capture failed',cancelled:'Capture cancelled',coverage_uncertain:'Coverage uncertain',legacy_unverified:'Acquisition membership unverified'})[row.state]||readable(row.reason||row.state);
 const oddsPullPath=pull=>'/data?'+new URLSearchParams({evidence:'pulls',pull});
 function action(text,query,onNavigate){const a=node('a',text,'research-button');a.href='/data?'+query;a.onclick=event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();onNavigate(query);};return a;}
-export function recentCaptureRow(row,query,onNavigate){
+const auditStages=[['first_seen','First seen'],['t_minus_10','T−10']];
+
+function capturedMarket(row,query){
+ const exact=new URLSearchParams(query);
+ for(const key of ['game','game_key','bet','revision','offer','market_tab'])exact.delete(key);
+ exact.set('market',row.id);exact.set('pull',row.pull_id);
+ return exact;
+}
+
+function captureEvidence(row){
+ if(!row.saved_price)return 'No reference or calculation saved';
+ if(row.calculation_saved)return 'Calculation saved';
+ return row.reference_saved?'Reference saved':'No matching reference';
+}
+
+function capturePointStatus(point,key){
+ if(point.state==='captured')return key==='t_minus_10'&&point.commit_verified!==true?
+  'Saved · commit time unverified':'Saved';
+ return captureReason(point.reason)||({pending:'Scheduled',claimed:'Capturing',missed:'Missed',refused:'Refused',
+  cancelled:'Cancelled',failed:'Failed'})[point.state]||'Unavailable';
+}
+
+function auditPoints(row,query,onNavigate){
+ const list=node('ul',undefined,'data-audit-points');
+ list.setAttribute('aria-label','Capture points');
+ for(const [key,label] of auditStages){
+  const point=row.checkpoints?.[key]||{};
+  const item=node('li');
+  const link=point.capture?capturedMarket(point.capture,query):new URLSearchParams({evidence:'checkpoints',tracked_game:row.checkpoint_game_id});
+  const open=row.checkpoint_game_id?action(label,link,onNavigate):node('span',label);open.className='data-audit-link';
+  const date=point.received_at||point.target_at;
+  item.append(open,node('span',[row.checkpoint_game_id?capturePointStatus(point,key):'No capture recorded',
+   date&&dateTime(date)].filter(Boolean).join(' · ')));
+  list.append(item);
+ }
+ return list;
+}
+
+function lastSeenDetails(row,token){
+ const details=node('details',undefined,'data-last-seen');
+ const summary=node('summary','Last seen');
+ const clock=node('small',`${dateTime(row.last_seen.received_at)} · ${row.last_seen.books} ${row.last_seen.books===1?'book':'books'}`);
+ const content=node('div');
+ details.append(summary,clock,content);
+ let requested=false;
+ async function load(){
+  if(requested)return;
+  requested=true;
+  const status=node('p','Reading saved prices…');status.setAttribute('role','status');content.replaceChildren(status);
+  try{
+   const filters=new URLSearchParams({token,event:row.event_id,family:row.family});
+   const response=await fetch('/api/research/market-history-last-seen?'+filters,{cache:'no-store',signal:AbortSignal.timeout(10000)});
+   const value=await response.json().catch(()=>null);
+   if(!response.ok||!Array.isArray(value?.members))throw Error(value?.error||'Last seen prices are temporarily unavailable.');
+   const prices=node('ul');prices.setAttribute('aria-label','Saved SportsGameOdds prices');
+   for(const member of value.members){
+    const entry=node('li');
+    const outcome=selection({family:row.family,line:member.line,side:({home:'Home',away:'Away',over:'Over',under:'Under'})[member.side]||member.side});
+    entry.append(node('strong',`${venue(member.bookmaker_id)} · ${outcome} ${odds(member.price_american)}`));
+    if(member.source_at)entry.append(node('small',`Price time ${dateTime(member.source_at)}`));
+    prices.append(entry);
+   }
+   content.replaceChildren(prices);
+  }catch(error){
+   status.textContent=error.message;
+   if(!/expired/.test(error.message)){
+    requested=false;
+    const retry=node('button','Try again','research-button');retry.type='button';retry.onclick=load;
+    content.append(retry);
+   }
+  }
+ }
+ details.addEventListener('toggle',()=>{if(details.open)void load();});
+ return details;
+}
+
+export function recentCaptureRow(row,query,onNavigate,token){
  const tr=node('tr');tr.dataset.market=row.id;
  const offer=row.saved_price;
  const title=row.title&&row.title!==row.event_id?row.title:'Game name unavailable';
  cell(tr,'Game / market',title,[row.sport,readable(row.family),offer&&selection(offer)].filter(Boolean).join(' · '));
- cell(tr,'Saved venue price',offer?offerPrice(offer):'No price saved',offer&&venueName(offer),
+ const price=cell(tr,'Saved venue price',offer?offerPrice(offer):'No saved venue price',offer&&venueName(offer),
   offer?.main_role==='alternate'?'Alternate line':null);
- const evidence=row.calculation_saved?'Calculation saved':row.reference_saved?'Reference saved':'No matching reference';
- cell(tr,'Evidence',evidence,row.calculation_saved?(offer.fee_mode?.enabled?'Fees included':offer.fee_mode?'Fees excluded':null):null,
+ const evidence=cell(tr,'Evidence',captureEvidence(row),row.calculation_saved?(offer?.fee_mode?.enabled?'Fees included':offer?.fee_mode?'Fees excluded':null):null,
   offer?.reference?.book&&venue(offer.reference.book));
- const capture=cell(tr,'Capture',dateTime(row.received_at||row.requested_at),
-  row.state==='complete'?'Saved':stateLabel(row),row.received_at?null:'Attempt time');
- const exact=new URLSearchParams(query);
- for(const key of ['game','game_key','bet','revision','offer','market_tab'])exact.delete(key);
- exact.set('market',row.id);exact.set('pull',row.pull_id);
- capture.append(action('Offers & history',exact,onNavigate));
+ const capture=row.pull_id?cell(tr,'Capture',dateTime(row.received_at||row.requested_at),
+  row.state==='complete'?'Saved':stateLabel(row),row.received_at?null:'Attempt time'):
+  cell(tr,'Capture','No checkpoint capture saved');
+ if(row.pull_id)capture.append(action('Offers & history',capturedMarket(row,query),onNavigate));
+ if(row.checkpoints||row.last_seen)capture.append(auditPoints(row,query,onNavigate));
+ if(row.last_seen&&token)capture.append(lastSeenDetails(row,token));
+ if(row.checkpoints&&!offer){
+  const attemptedAt=Date.parse(row.received_at||row.requested_at);
+  const earlier=[row.checkpoints.t_minus_10?.capture,row.checkpoints.first_seen?.capture]
+   .find(point=>point?.saved_price&&Date.parse(point.received_at||point.requested_at)<attemptedAt);
+  if(earlier){
+   const older=earlier.saved_price;
+   price.append(node('small',`Earlier saved · ${offerPrice(older)} · ${venueName(older)}`),
+    node('small',dateTime(earlier.received_at||earlier.requested_at)));
+   evidence.append(node('small',`Earlier capture · ${captureEvidence(earlier)}`));
+  }
+ }
  return tr;
 }
 export function marketRow(row,query,onNavigate){
@@ -79,7 +170,7 @@ export function marketRow(row,query,onNavigate){
  return tr;
 }
 function linesUnavailable(cell,row){
- cell.append(node('span','Unavailable'),node('small',row.state==='complete'?readable(row.reason||'No matching reference pair in this pull'):stateLabel(row)));
+ cell.append(node('span','Unavailable'),node('small',row.state==='complete'?readable(row.reason||'No saved venue price'):stateLabel(row)));
 }
 function referenceLabel(ref,value){
  const facts=ref.facts||ref,side=facts.side,event=value.snapshot?.event||{},source=value.snapshot?.source_event||{};

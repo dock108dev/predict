@@ -364,7 +364,7 @@ class SgoDeliverySQL(PregameFixture):
             self.assertEqual(merged["material_revisions"]["spread"]["receipt_sha256"], "spread-page")
         self.assertEqual(set(all_event_offers["alternate"]["material_revisions"]), {"event"})
 
-    async def test_busy_material_queue_gives_new_visible_offer_a_turn_and_drains_older_work(self):
+    async def test_busy_material_queue_does_not_advance_new_positive_offer(self):
         # The Kings receipt affected 396 heads, with 1,099 older material
         # heads sampled before admission. Match those selection inputs while
         # retaining a real accepted reprice for the focused offer.
@@ -396,7 +396,7 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(receipt["scheduled_offers"], 396)
         waiting = self.queued()
         with self.connect() as db:
-            baseline = db.execute("""SELECT row_number() OVER (ORDER BY first_enqueued_at,offer_id) position,offer_id
+            queued_order = db.execute("""SELECT row_number() OVER (ORDER BY first_enqueued_at,offer_id) position,offer_id
                 FROM native_trading_sgo_work WHERE completed_at IS NULL AND material
                 ORDER BY position""").fetchall()
             start = monotonic()
@@ -404,14 +404,12 @@ class SgoDeliverySQL(PregameFixture):
             candidate_ms = (monotonic() - start) * 1000
             restarted, _ = NativeTrading(self.owner, connector=self.connect, now=clock).sgo_reference_work()
             self.assertEqual(pending["n"], 1495)
-            baseline_position = next(row["position"] for row in baseline if row["offer_id"] == self.target)
-            self.assertEqual(baseline_position, 1100)
+            queued_position = next(row["position"] for row in queued_order if row["offer_id"] == self.target)
+            self.assertEqual(queued_position, 1100)
             self.assertEqual(len(selected), SGO_REFERENCE_BATCH)
-            self.assertEqual(selected[SGO_REFERENCE_BATCH // 2],
-                             dict(offer_id=self.target, material=True, lane="time_sensitive"))
-            self.assertEqual(selected[:SGO_REFERENCE_BATCH // 2], [
-                dict(offer_id=row["offer_id"], material=True, lane="waiting")
-                for row in baseline[:SGO_REFERENCE_BATCH // 2]
+            self.assertEqual(selected, [
+                dict(offer_id=row["offer_id"], material=True, lane="material")
+                for row in queued_order[:SGO_REFERENCE_BATCH]
             ])
             self.assertEqual(selected, restarted)
             # Replay the installed selector over the same durable rows with
@@ -419,27 +417,25 @@ class SgoDeliverySQL(PregameFixture):
             # measures queue traversal without synthetic writer delays.
             with db.transaction(force_rollback=True):
                 started = monotonic()
-                baseline_turns = 0
+                turns = 0
+                drained = []
                 while True:
-                    old_batch = db.execute("""SELECT w.offer_id,w.material FROM public.native_trading_sgo_work w
-                        JOIN public.native_trading_offer o ON o.id=w.offer_id
-                        WHERE w.completed_at IS NULL AND o.active AND o.starts_at>%s
-                        ORDER BY w.material DESC,w.first_enqueued_at,w.offer_id LIMIT %s""",
-                        (at, SGO_REFERENCE_BATCH)).fetchall()
-                    self.assertTrue(old_batch)
-                    baseline_turns += 1
-                    identifiers = [row["offer_id"] for row in old_batch]
+                    batch = native_trading_sgo_work.select(db, at=at, paused=[], limit=SGO_REFERENCE_BATCH)
+                    self.assertTrue(batch)
+                    turns += 1
+                    identifiers = [row["offer_id"] for row in batch]
+                    drained.extend(identifiers)
                     if self.target in identifiers:
                         break
                     native_trading_sgo_work.acknowledge(db, identifiers, selected_at=at)
-                baseline_ms = (monotonic() - started) * 1000
-            self.assertEqual(baseline_turns, 23)
+                traversal_ms = (monotonic() - started) * 1000
+            self.assertEqual(turns, 23)
+            self.assertEqual(drained, [row["offer_id"] for row in queued_order[:len(drained)]])
             if output := os.environ.get("PREDICT_SGO_BUSY_QUEUE_REPORT"):
                 Path(output).write_text(json.dumps(dict(
-                    older_material=1099, newly_affected=396, baseline_turns=baseline_turns,
-                    baseline_queue_ms=round(baseline_ms, 3), candidate_turns=1,
-                    candidate_queue_ms=round(candidate_ms, 3),
-                    candidate_position=SGO_REFERENCE_BATCH // 2 + 1,
+                    older_material=1099, newly_affected=396, target_turn=turns,
+                    traversal_ms=round(traversal_ms, 3), first_selection_ms=round(candidate_ms, 3),
+                    target_position=queued_position,
                     receipt_to_sql_admission_s=receipt["receipt_to_admission_s"],
                     scope="disposable PostgreSQL, matching queue fan-out only",
                 ), indent=2) + "\n")

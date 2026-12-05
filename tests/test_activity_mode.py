@@ -558,7 +558,6 @@ def test_monitor_keeps_safe_capacity_refusal_in_the_run_record(
 
 
 def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_checkpoint(monkeypatch):
-    from contextlib import nullcontext
     from app.collection import native_reference_refresh as refresh
     from app.collection.sportsgameodds_worker import SportsGameOddsWorker
     from app.comparison.reference_scope import REQUEST_BOOKS
@@ -577,14 +576,6 @@ def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_che
             request_capacity=lambda *_args, **_kw: dict(next_at=worker.at + timedelta(seconds=15), **controls),
         )
         worker.window_id = "disposable"
-        monkeypatch.setattr(refresh, "targets", lambda *_args, **_kw: [
-            dict(event_id="distant", starts_at=AT + timedelta(hours=4), has_priced_book=True,
-                 reference_checked_at=None, priced_reference_due=True),
-            dict(event_id="cold", starts_at=AT + timedelta(minutes=20), has_priced_book=False,
-                 reference_checked_at=None),
-            dict(event_id="near", starts_at=AT + timedelta(minutes=20), has_priced_book=True,
-                 reference_checked_at=None),
-        ])
         worker.events["distant"] = dict(worker.events["near"], event_id="distant",
             starts_at=(AT + timedelta(hours=4)).isoformat(), received_at=(AT - timedelta(hours=1)).isoformat())
         requests = []
@@ -601,11 +592,10 @@ def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_che
             return SimpleNamespace(received_at=worker.at.isoformat(), events=(), quotes=())
 
         worker._fetch = fetch
-        owner = ActivityCollector(worker, store=store, refresh_references=refresh.NativeReferenceRefresh(
-            worker, connector=nullcontext))
+        owner = ActivityCollector(worker, store=store, refresh_references=refresh.NativeReferenceRefresh(worker))
         worker.event_in_scope = lambda event, at: event["phase"] == "pregame"
         await owner.tick()
-        assert [request["eventIDs"] for request in requests] == ["near"]
+        assert [request["eventIDs"] for request in requests] == ["distant"]
         assert worker.metrics["dashboard_reference_refresh"]["state"] == "partial"
         assert worker.metrics["dashboard_reference_refresh"]["overdue"]
         assert not worker.calls and owner.monitor is not None
@@ -617,9 +607,9 @@ def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_che
         worker.at += timedelta(seconds=16)
         await owner.tick()
         request, second = requests
-        assert request["eventIDs"] == "near" and request["includeAltLines"] is True
-        assert request["limit"] == 1 and request["bookmakerID"].split(",") == list(REQUEST_BOOKS)
-        assert second["eventIDs"] == "cold"
+        assert request["eventIDs"] == "distant" and not request.get("includeAltLines")
+        assert second["eventIDs"] == "cold" and second["includeAltLines"] is True
+        assert second["limit"] == 1 and second["bookmakerID"].split(",") == list(REQUEST_BOOKS)
         assert len(store.runs) == 1 and worker.collection_run is None
         worker.at += timedelta(seconds=1)
         await owner.tick()
@@ -628,8 +618,7 @@ def test_dashboard_reference_refresh_has_priority_over_monitor_and_yields_to_che
     asyncio.run(scenario())
 
 
-def test_distant_reference_refresh_batches_main_lines_and_yields_to_monitor(monkeypatch):
-    from contextlib import nullcontext
+def test_reference_refresh_batches_consecutive_due_events_and_yields_to_monitor(monkeypatch):
     from app.collection import native_reference_refresh as refresh
     from app.collection.sportsgameodds_worker import SportsGameOddsWorker
 
@@ -639,23 +628,22 @@ def test_distant_reference_refresh_batches_main_lines_and_yields_to_monitor(monk
         worker.experiment_late_waiting = False
         worker.event_in_scope = lambda event, at: event["phase"] == "pregame"
         worker.params = SportsGameOddsWorker.params.__get__(worker)
-        candidates = []
         worker.events = {}
-        for eid, hours, last_polled, priced in (
-            ("first", 12, 35, True),
-            ("second", 5, 30, True),
-            ("third", 23, 25, True),
-            ("fourth", 6, 20, True),
-            ("no_price", 5, 40, False),
-            ("not_due", 3, 4, True),
-            ("outside", 25, 40, True),
+        for eid, hours, last_polled in (
+            ("first", 12, 35),
+            ("second", 5, 30),
+            ("third", 23, 25),
+            ("fourth", 6, 20),
+            ("no_price", 5, 40),
+            ("near", 1, 32),
+            ("not_due", 3, 4),
+            ("outside", 25, 40),
         ):
             starts = AT + timedelta(hours=hours)
             worker.events[eid] = dict(event_id=eid, league="NFL", phase="pregame", starts_at=starts.isoformat(),
                                       received_at=(AT - timedelta(minutes=last_polled)).isoformat())
-            candidates.append(dict(event_id=eid, starts_at=starts, has_priced_book=True,
-                                   reference_checked_at=None, priced_reference_due=priced))
-        monkeypatch.setattr(refresh, "targets", lambda *_args, **_kw: candidates)
+        worker.events["other_league"] = dict(worker.events["no_price"], event_id="other_league", league="NBA",
+                                             received_at=(AT - timedelta(hours=2)).isoformat())
         admissions = []
         monkeypatch.setattr(refresh, "admit_dispatch", lambda worker, status, objects: admissions.append(objects))
         exact = []
@@ -669,13 +657,13 @@ def test_distant_reference_refresh_batches_main_lines_and_yields_to_monitor(monk
             return SimpleNamespace(received_at=worker.at.isoformat(), events=(), quotes=())
 
         worker._fetch = fetch
-        refresh_lane = refresh.NativeReferenceRefresh(worker, connector=nullcontext)
+        refresh_lane = refresh.NativeReferenceRefresh(worker)
         owner = ActivityCollector(worker, store=store, refresh_references=refresh_lane)
-        assert refresh_lane.plan(AT, 2 * 3600) == ([], False)
+        assert refresh_lane.plan(AT, 2 * 3600) == (["near"], True)
         await owner.tick()
-        assert [(params["eventIDs"], params["limit"]) for params in exact] == [("first,second,third", 3)]
+        assert [(params["eventIDs"], params["limit"]) for params in exact] == [("no_price,first", 2)]
         assert "includeAltLines" not in exact[0]
-        assert admissions == [3] and not worker.calls
+        assert admissions == [2] and not worker.calls
 
         await owner.tick()
         assert len(worker.calls) == 1 and "leagueID" in worker.calls[0][1]
@@ -683,32 +671,31 @@ def test_distant_reference_refresh_batches_main_lines_and_yields_to_monitor(monk
         assert len(exact) == 1
         worker.at += refresh.REQUEST_SPACING
         await owner.tick()
+        assert exact[1]["includeAltLines"] is True
+        worker.at += refresh.REQUEST_SPACING
+        await owner.tick()
         assert [(params["eventIDs"], params["limit"]) for params in exact] == [
-            ("first,second,third", 3), ("fourth", 1),
+            ("no_price,first", 2), ("near", 1), ("second,third,fourth", 3),
         ]
-        assert admissions == [3, 1]
+        assert "includeAltLines" not in exact[2]
+        assert admissions == [2, 1, 3]
 
     asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("hours", [1, 4])
 @pytest.mark.parametrize("minutes_since_check", [14, 15, 16, None])
-def test_reference_refresh_paces_exact_accepted_checks(monkeypatch, hours, minutes_since_check):
-    from contextlib import nullcontext
+def test_reference_refresh_paces_receipts_and_attempts(hours, minutes_since_check):
     from app.collection import native_reference_refresh as refresh
 
     worker = Worker()
     worker.event_in_scope = lambda *_: True
     starts = AT + timedelta(hours=hours)
-    worker.events = {"event": dict(starts_at=starts.isoformat(), received_at=AT.isoformat())}
-    checked = None if minutes_since_check is None else AT - timedelta(minutes=minutes_since_check)
-    monkeypatch.setattr(refresh, "targets", lambda *_args, **_kw: [
-        dict(event_id="event", starts_at=starts, has_priced_book=True,
-             reference_checked_at=checked, priced_reference_due=True),
-    ])
-    lane = refresh.NativeReferenceRefresh(worker, connector=nullcontext)
+    received = AT if minutes_since_check is None else AT - timedelta(minutes=minutes_since_check)
+    worker.events = {"event": dict(league="NFL", starts_at=starts.isoformat(), received_at=received.isoformat())}
+    lane = refresh.NativeReferenceRefresh(worker)
 
-    if checked is None:
+    if minutes_since_check is None:
         assert lane.plan(AT, 24 * 3600) == ([], False)
         assert lane.plan(AT + refresh.REFRESH_PERIOD, 24 * 3600) == (["event"], hours == 1)
     elif minutes_since_check < 15:
@@ -718,6 +705,10 @@ def test_reference_refresh_paces_exact_accepted_checks(monkeypatch, hours, minut
         assert lane.plan(AT, 24 * 3600) == (["event"], hours == 1)
         lane.attempted["event"] = AT - timedelta(minutes=1)
         assert lane.plan(AT, 24 * 3600) == ([], False)
+        lane.attempted.clear()
+        worker.events["event"]["last_polled_at"] = (AT - timedelta(minutes=1)).isoformat()
+        assert lane.plan(AT, 24 * 3600) == ([], False)
+        assert worker.events["event"]["received_at"] == received.isoformat()
 
 
 @pytest.mark.parametrize("empty", [False, True])

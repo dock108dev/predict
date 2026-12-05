@@ -498,6 +498,8 @@ class DatabaseIngressSink:
                 if sgo_links is None and sql_usage(db)>=SQL_BYTE_CAP:raise ValueError('current_database_storage_cap')
                 rows=CurrentRowStore(db)
                 cohort_key = None
+                last_seen_changes = set() if sgo_links is not None and row.get('collection_mode', 'monitor') in ('monitor', 'live') else None
+                last_seen_projection = None
                 from app.storage.scanner_publication import transaction as published_transaction
                 sql_started = phase('sql_transaction_open')
                 sql_committed_at = sql_committed = None
@@ -583,7 +585,8 @@ class DatabaseIngressSink:
                         )
                         quote_changes, event_changes = [], []
                         phase('sgo_reference')
-                        upsert_rows(db, row['sgo_reference_rows'], dashboard_changes=quote_changes)
+                        upsert_rows(db, row['sgo_reference_rows'], dashboard_changes=quote_changes,
+                                    last_seen_changes=last_seen_changes)
                         sgo_links = current_offer_quote_links(db, sgo_links)
                         records = [record for record in records if contract_id(record) in sgo_links]
                         phase('sgo_frames')
@@ -687,7 +690,21 @@ class DatabaseIngressSink:
                         phase('cohort_stage')
                         self.stage_cohort(db, cohort_key, row['event_scopes'], now)
                     if revoked is not None and revoked.is_set():raise asyncio.CancelledError()
+                    if last_seen_changes:
+                        from app.diagnostics import failure
+                        from app.storage.sgo_last_seen import project
+
+                        phase('sgo_last_seen_projection')
+                        try:
+                            last_seen_projection = project(db, last_seen_changes, row['sgo_reference_rows'],
+                                received_at=row['received_at'], digest=row['receipt_sha256'], at=utc())
+                        except Exception as exc:
+                            failure(__name__, 'sgo_last_seen_projection', exc)
+                            last_seen_projection = dict(state='projection_failed', saved=0)
+                        if revoked is not None and revoked.is_set():raise asyncio.CancelledError()
                     phase('scanner_commit_probe')
+                if last_seen_projection is not None:
+                    self.metrics['sgo_last_seen'] = last_seen_projection
                 projection_started = phase('post_commit_projection')
                 # Nothing below this boundary can undo or reject the admitted
                 # receipt. Both calculation and cohort work were staged in SQL.

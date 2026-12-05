@@ -116,7 +116,9 @@ let focusedReadAt;
 let focusedReadSport;
 let focusedAgain = false;
 let focusedRetry;
+let scopedRetry;
 const pendingSports = new Set();
+const failedSports = new Map();
 const splitScopes = new Map();
 let fullReconciliation;
 let connectionEpoch = 0;
@@ -416,11 +418,23 @@ function delayedSnapshot(packet = snapshot, now = dashboardClock.now()) {
 
 function verificationRank(row, now) {
   if (row.last_seen || row.upcoming_unranked) return 2;
-  return executionExpired(row, now) ? 1 : 0;
+  return needsRecheck(row, now) ? 1 : 0;
 }
 
 function savedBoard() {
   return boardReadFailed || delayedSnapshot();
+}
+
+function scopeNeedsRecheck(row) {
+  return !row.savedSnapshot && !row.last_seen && row.book_status !== 'withdrawn' && failedSports.has(row.league);
+}
+
+function savedLiveRow(row) {
+  return !row.savedSnapshot && (savedBoard() || scopeNeedsRecheck(row));
+}
+
+function needsRecheck(row, now) {
+  return scopeNeedsRecheck(row) || executionExpired(row, now);
 }
 
 function executionExpired(row, now = dashboardClock.now()) {
@@ -476,8 +490,8 @@ function compareSelectedVenues() {
   const inScope = new Set(group ? [group, ...group.other_quotes].map(venueOfferKey) : []);
   if (!offers.some(row => instrumentKey(row) === current)) offers.unshift(selectedQuote.row);
   selectedQuote.alternates = offers;
-  const signature = JSON.stringify([savedBoard(), current, [...inScope], ...offers.map(row => [exactKey(row), venuePrice(row),
-    row.display?.fair_odds, row.fair_is_saved, ev(row), executionExpired(row)])]);
+  const signature = JSON.stringify([current, [...inScope], ...offers.map(row => [exactKey(row), venuePrice(row),
+    row.display?.fair_odds, row.fair_is_saved, ev(row), savedLiveRow(row), executionExpired(row)])]);
   if (inspectorVenues.dataset.signature === signature) return;
   inspectorVenues.dataset.signature = signature;
   inspectorVenues.hidden = offers.length < 2;
@@ -487,7 +501,7 @@ function compareSelectedVenues() {
     const button = evidenceButton(row, bookName(row.venue));
     const chosen = instrumentKey(row) === current;
     button.setAttribute('aria-pressed', String(chosen));
-    const live = inScope.has(venueOfferKey(row)) && !savedBoard() && !row.savedSnapshot && !row.price_is_saved && !row.last_seen;
+    const live = inScope.has(venueOfferKey(row)) && !savedLiveRow(row) && !row.savedSnapshot && !row.price_is_saved && !row.last_seen;
     const fair = row.display?.fair_odds;
     const valuation = live ? executionExpired(row) ? `${ev(row)} · ${estimateLabel}` : ev(row) : 'Saved quote';
     button.append(node('span', [venuePrice(row), fair && `${!live || row.fair_is_saved ? 'Saved fair' : 'Fair'} ${fair}`,
@@ -619,7 +633,7 @@ function bookCue(row) {
   const observedSize = supported > 0 && liquidity.reason !== 'fee_mode_changed' && ['full_size', 'partial_size'].includes(size)
     ? `${cash.format(supported)} ${row.dashboard_depth ? 'at posted odds or better' : 'supported'}` : null;
   const expired = executionExpired(row);
-  if ((savedBoard() && !row.savedSnapshot) || expired) {
+  if (savedLiveRow(row) || expired) {
     const cue = node('span', undefined, 'dashboard-book-cue');
     cue.append(node('span', expired ? 'Recheck size' : 'Size needs recheck'));
     if (observedSize) cue.append(node('small', `Last shown ${observedSize}`));
@@ -725,20 +739,21 @@ function otherVenues(row, expanded) {
     const item = node('li');
     if (quote.last_seen) item.dataset.lastSeen = focusKey(quote);
     const price = venuePrice(quote);
+    const saved = savedLiveRow(quote);
     const label = quote.savedSnapshot ? `${price} saved · ${ev(quote)} saved EV`
-      : quote.last_seen ? `${price} saved`
+      : quote.last_seen || saved ? `${price} saved`
       : quote.price_is_saved ? `${price} saved`
       : !quote.native_source ? `${price} · ${ev(quote)} quote EV` : price;
     item.append(evidenceButton(quote, bookName(quote.venue)), node('span', label),
-      node('small', `${quote.savedSnapshot || quote.fair_is_saved ? 'Saved fair' : 'Fair'} ${quote.display.fair_odds || 'odds unavailable'} · `));
+      node('small', `${quote.savedSnapshot || quote.fair_is_saved || saved ? 'Saved fair' : 'Fair'} ${quote.display.fair_odds || 'odds unavailable'} · `));
     item.lastChild.append(quoteAge(quote));
     if (quote.price_is_saved) item.append(historicalClock('Saved price', quote.saved_price_at, quote, quote.saved_price));
     if (quote.fair_is_saved) item.append(historicalClock('Saved fair odds', quote.saved_reference?.as_of, quote, quote.saved_reference));
     if (quote.referenceIssue) item.append(node('small', quote.referenceIssue));
-    if (!quote.savedSnapshot && (quote.last_seen || quote.upcoming_unranked || quote.calculation.status === 'unavailable')) {
+    if (!quote.savedSnapshot && (saved || quote.last_seen || quote.upcoming_unranked || quote.calculation.status === 'unavailable')) {
       const history = lastCalculatedEV(quote);
       if (history) item.append(history);
-    } else if (executionExpired(quote) && !savedBoard()) {
+    } else if (executionExpired(quote)) {
       item.append(node('small', `${ev(quote)} · ${estimateLabel}`));
     }
     if (quote.last_seen || quote.liquidity || quote.savedSnapshot) item.append(bookCue(quote));
@@ -823,10 +838,11 @@ function offerRow(row, expanded) {
   cell(tr, 'Bet', evidenceButton(row, bet(row)), market,
     ...(row.native_source && !row.savedSnapshot ? [followButton(row)] : []));
   cell(tr, row.savedSnapshot || row.upcoming ? 'Venue' : 'Best venue', node('strong', bookName(row.venue)), otherVenues(row, expanded));
+  const saved = savedLiveRow(row);
   cell(tr, row.savedSnapshot ? 'Saved odds' : 'Posted odds', postedPriceNode(row),
-    ...(savedBoard() && !row.savedSnapshot && !row.price_is_saved ? [node('small', 'Saved quote', 'dashboard-read-saved')] : []),
+    ...(saved && !row.price_is_saved ? [node('small', 'Saved quote', 'dashboard-read-saved')] : []),
     ...(row.price_is_saved ? [historicalClock('Saved price', row.saved_price_at, row, row.saved_price)] : []));
-  const fairSaved = row.display.fair_odds && (row.fair_is_saved || savedBoard() || row.last_seen);
+  const fairSaved = row.display.fair_odds && (row.fair_is_saved || saved || row.last_seen);
   const checked = !fairSaved && row.reference_checked_at && row.display.fair_odds
     ? historicalClock('Last checked', row.reference_checked_at) : null;
   if (checked) checked.classList.add('sr-only');
@@ -838,7 +854,7 @@ function offerRow(row, expanded) {
   }
   cell(tr, row.savedSnapshot ? 'Saved fair odds' : 'Fair odds', fair, ...[fairSaved ? savedFairBadge(row) : checked].filter(Boolean));
   const value = ev(row);
-  const unavailable = !row.savedSnapshot && (savedBoard() || row.last_seen || row.upcoming_unranked || value === 'EV unavailable');
+  const unavailable = !row.savedSnapshot && (saved || row.last_seen || row.upcoming_unranked || value === 'EV unavailable');
   const estimate = !unavailable && executionExpired(row);
   const history = unavailable ? lastCalculatedEV(row) : null;
   const quoted = node('span', unavailable ? 'EV unavailable' : value, 'dashboard-quoted-ev');
@@ -1246,8 +1262,8 @@ async function inspect(row, lastStatus, origin) {
   updateInspectorStatus();
   byId('dashboard-inspector-title').textContent = `${bet(row)} · ${bookName(row.venue)}`;
   inspectorMeta.textContent = `${row.game} · ${dateTime(row.kickoff)}`;
-  showOddsComparison(row, {saved: Boolean(savedBoard() || row.savedSnapshot || row.price_is_saved || row.last_seen || executionExpired(row)),
-    fairSaved: Boolean(savedBoard() || row.savedSnapshot || row.fair_is_saved || row.last_seen)});
+  showOddsComparison(row, {saved: Boolean(savedLiveRow(row) || row.savedSnapshot || row.price_is_saved || row.last_seen || executionExpired(row)),
+    fairSaved: Boolean(savedLiveRow(row) || row.savedSnapshot || row.fair_is_saved || row.last_seen)});
   const progress = node('p', 'Reading this exact saved quote…');
   progress.setAttribute('role', 'status');
   content.replaceChildren(progress);
@@ -1504,7 +1520,8 @@ function renderArrivals(packet, now) {
   const activeArrival = activation?.element.dataset.arrival;
   const buttons = [];
   for (const [key] of [...arrivals].reverse()) {
-    const row = fresh.get(key);
+    const candidate = fresh.get(key);
+    const row = candidate && !scopeNeedsRecheck(candidate) ? candidate : null;
     if (!row && key !== activeArrival) continue;
     const button = existing.get(key) || evidenceButton(row, '');
     if (row) {
@@ -1687,7 +1704,7 @@ function reconcileRows(groups, rankedOrder, protectedBets) {
   const byBet = new Map(groups.map(row => [betKey(row), row]));
   const ordered = groups.length === rankedOrder.length && groups.every((row, index) =>
     venueOfferKey(row) === venueOfferKey(rankedOrder[index]));
-  const hasLive = !rankedView() || (!savedBoard() && groups.some(row => !row.last_seen));
+  const hasLive = !rankedView() || (!savedBoard() && groups.some(row => !row.last_seen && !needsRecheck(row)));
   const evOrder = hasLive && ordered && !ageSort && rankedView() ? 'descending' : 'none';
   const ageOrder = hasLive && ordered && ageSort ? (ageSort === 'newest' ? 'ascending' : 'descending') : 'none';
   if (evHeading.getAttribute('aria-sort') !== evOrder) evHeading.setAttribute('aria-sort', evOrder);
@@ -1698,7 +1715,8 @@ function reconcileRows(groups, rankedOrder, protectedBets) {
   let nextRow = null;
   for (const row of [...groups].reverse()) {
     const key = betKey(row);
-    const signature = JSON.stringify([row, savedBoard(), ...[row, ...row.other_quotes].map(quote => [quoteStatus(quote), executionExpired(quote)])]);
+    const signature = JSON.stringify([row, ...[row, ...row.other_quotes].map(quote =>
+      [savedLiveRow(quote), quoteStatus(quote), executionExpired(quote)])]);
     const previousRow = existing.get(key);
     let element = previousRow;
     if (!previousRow || renderedQuotes.get(previousRow) !== signature) {
@@ -1753,7 +1771,7 @@ function renderVenueBooks(venues = []) {
   const names = [...new Set([...details.keys(), ...confirmed.keys()])];
   venueBooks.hidden = names.length === 0;
   const followProof = followAgainstVenueZero();
-  const saved = savedBoard();
+  const saved = savedBoard() || failedSports.has(field('sport').value);
   const summary = names.map(venue => {
     const {expiries = [], access = {}, known_markets: known} = details.get(venue) || {};
     const current = confirmed.get(venue);
@@ -1863,10 +1881,10 @@ function render(packet) {
   displayedRows = currentRows;
   const rankedHere = currentRows.filter(row => !row.last_seen && !row.upcoming_unranked &&
     ['positive', 'negative', 'zero'].includes(row.calculation.status));
+  const rechecks = rankedHere.filter(row => needsRecheck(row, now)).length;
   rankedCount.hidden = !ranked || savedBoard() || !rankedHere.length;
   if (!rankedCount.hidden) {
-    const rechecks = rankedHere.filter(row => executionExpired(row, now)).length;
-    const count = `${rankedHere.length} ranked`;
+    const count = `${rankedHere.length - rechecks} ranked`;
     const recheck = rechecks ? ` · ${rechecks} ${rechecks === 1 ? 'needs' : 'need'} recheck` : '';
     rankedCount.textContent = count + recheck;
     rankedCount.title = `${count} on this page${recheck}`;
@@ -1894,12 +1912,13 @@ function render(packet) {
   }
   const noLive = ranked && currentRows.length && currentRows.every(row => row.last_seen);
   const onlyUnranked = upcomingView() && currentRows.length && currentRows.every(row => row.upcoming_unranked);
-  const allRecheck = rankedHere.length && rankedHere.every(row => executionExpired(row, now));
+  const allRecheck = rankedHere.length && rankedHere.length === rechecks;
   const message = noLive && page.length ? 'No ranked live offers. Showing last-seen quotes.'
     : allRecheck ? 'Stored prices need a venue recheck before the size or EV can be used.'
     : dashboardState(packet, page.length && !(onlyUnranked && packet.live_total === 0));
   if (!boardReadFailed) {
     if (delayedSnapshot(packet, now)) showBoardStatus('Odds refresh is delayed. Showing the last saved board.', 'saved');
+    else if (failedSports.size) showBoardStatus(`Live updates delayed for ${[...failedSports.keys()].join(', ')}. Those quotes need a recheck.`, 'saved');
     else showBoardStatus(message);
   }
   pages.hidden = !currentRows.length && !offset;
@@ -2000,7 +2019,7 @@ function focusedPins(reconciliation) {
 }
 
 function adoptFocused(packet, pins, started, reconciliation) {
-  boardReadFailed = false;
+  if (!packet.update_scope) boardReadFailed = false;
   adoptVenueBookSummary(packet);
   const merged = mergeCommittedOffers(snapshot, packet, {
     pins, snapshotPins, reconciliation, displayedRows, now: dashboardClock.now(), resolvePinned,
@@ -2009,7 +2028,8 @@ function adoptFocused(packet, pins, started, reconciliation) {
   snapshotPins = merged.snapshotPins;
   focusedReadAt = packet.read_at;
   focusedReadSport = packet.update_scope?.sport;
-  if (!dashboardClock.observe(packet.read_at, started, packet.pre_read_ms)) render(snapshot);
+  if (!dashboardClock.observe(packet.served_at || packet.read_at, started,
+    packet.served_at ? 0 : packet.pre_read_ms)) render(snapshot);
   scheduleDisplay();
 }
 
@@ -2029,10 +2049,14 @@ function splitFocusedScope(scope, filters) {
 }
 
 async function readFocusedScope(updateScope, filters, pins, controller, adopt) {
+  controller.signal.throwIfAborted();
   const id = JSON.stringify([filters.family, filters.venue, updateScope]);
   if (updateScope && splitScopes.has(id)) {
-    for (const child of splitScopes.get(id)) await readFocusedScope(child, filters, pins, controller, adopt);
-    return;
+    let complete = true;
+    for (const child of splitScopes.get(id)) {
+      if (!await readFocusedScope(child, filters, pins, controller, adopt)) complete = false;
+    }
+    return complete;
   }
   const bounds = Object.fromEntries(Object.entries(updateScope || {}).map(([name, value]) => ['update_' + name, value]));
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
@@ -2042,20 +2066,39 @@ async function readFocusedScope(updateScope, filters, pins, controller, adopt) {
     packet = await get('/api/research/dashboard-live', {...filters, ...bounds, ...(pins.size && {pins: [...pins].join(',')})}, signal);
   } catch (error) {
     if (error.status !== 409 || !updateScope || updateScope.prefix?.length === 64) throw error;
-    const children = splitFocusedScope(updateScope, filters);
-    splitScopes.set(id, children);
-    for (const child of children) await readFocusedScope(child, filters, pins, controller, adopt);
-    return;
+    splitScopes.set(id, splitFocusedScope(updateScope, filters));
+    return readFocusedScope(updateScope, filters, pins, controller, adopt);
   }
   if (updateScope && (!packet.update_scope || Object.entries(updateScope).some(([key, value]) => packet.update_scope[key] !== value))) {
     throw Error('Unexpected Dashboard update scope');
   }
-  adopt(packet, started);
+  return adopt(packet, started);
+}
+
+function retryFocusedSport(sport, error) {
+  const requested = Number(error?.retryAfter) * 1000;
+  const previous = failedSports.get(sport);
+  const backoff = Math.min(maxUpdatesDelay, (previous?.delay || 500) * 2) + Math.random() * focusedBatchDelay;
+  const delay = Math.min(maxUpdatesDelay, Math.max(backoff, requested || 0));
+  failedSports.set(sport, {at: performance.now() + delay, delay});
+  pendingSports.add(sport);
+  if (!previous) render(snapshot);
+}
+
+function scheduleScopedRetry() {
+  if (!supportsFocusedUpdates() || document.hidden || closed) return;
+  const at = Math.min(...[...pendingSports].map(sport => failedSports.get(sport)?.at ?? -Infinity));
+  const delay = at - performance.now();
+  if (delay === Infinity) return;
+  if (delay <= 0) refreshFocused();
+  else scopedRetry = setTimeout(refreshFocused, Math.ceil(delay));
 }
 
 async function refreshFocused(retry = false) {
   if (focusedRetry !== undefined) return;
   if (focusedRead) { focusedAgain = true; return; }
+  clearTimeout(scopedRetry);
+  scopedRetry = undefined;
   const controller = new AbortController();
   focusedRead = controller;
   const key = snapshotKey;
@@ -2063,18 +2106,19 @@ async function refreshFocused(retry = false) {
   const pins = focusedPins(reconciliation);
   const {limit, offset, sort, ...scope} = dashboardParams();
   const scoped = snapshot.focused_scopes;
-  let sport;
+  const ownsRead = () => focusedRead === controller && !closed && !document.hidden && snapshotKey === key;
   try {
     const adopt = (packet, started) => {
-      if (focusedRead !== controller || closed || document.hidden || snapshotKey !== key) return;
+      if (!ownsRead()) return false;
       if (!Number.isFinite(Date.parse(packet.read_at)) || !Array.isArray(packet.tracked_offers) || !Array.isArray(packet.positive_offers) ||
           (packet.confirmed_venue_books && !validVenueBookSummary(packet))) {
         throw Error('Stored live offers unavailable');
       }
-      if (compareReadTimes(packet.read_at, snapshot.read_at) < 0 || compareReadTimes(packet.read_at, focusedReadAt) < 0) return;
+      if (compareReadTimes(packet.read_at, snapshot.read_at) < 0 || compareReadTimes(packet.read_at, focusedReadAt) < 0) return false;
       const reconcile = reconciliation && reconciliation === fullReconciliation ? reconciliation : undefined;
       if (reconcile) fullReconciliation = undefined;
       adoptFocused(packet, pins, started, reconcile);
+      return true;
     };
     if (scoped) {
       if (!pendingSports.size) queueFocusedSports(reconciliation?.snapshot_built_at && focusedReadSport
@@ -2082,40 +2126,45 @@ async function refreshFocused(retry = false) {
       // A notification received during this turn stays queued for the next
       // snapshot, including a second invalidation of the same sport.
       const turn = [...pendingSports];
-      for (sport of turn) {
+      for (const sport of turn) {
+        if (!ownsRead()) return;
+        if (failedSports.get(sport)?.at > performance.now()) continue;
         pendingSports.delete(sport);
-        await readFocusedScope({sport}, scope, pins, controller, adopt);
+        try {
+          const complete = await readFocusedScope({sport}, scope, pins, controller, adopt);
+          if (!ownsRead()) return;
+          // A split sport stays unverified until every child was accepted.
+          if (complete && failedSports.delete(sport)) render(snapshot);
+          else if (!complete && failedSports.has(sport)) retryFocusedSport(sport);
+        } catch (error) {
+          if (!ownsRead()) return;
+          retryFocusedSport(sport, error);
+        }
       }
     } else {
       await readFocusedScope(null, scope, pins, controller, adopt);
     }
   } catch (error) {
-    if (focusedRead !== controller || closed || document.hidden) return;
-    if (sport) pendingSports.add(sport);
+    if (!ownsRead()) return;
     if (snapshot && !boardReadFailed) {
       boardReadFailed = true;
       showBoardStatus('Live offers could not be checked. Showing the last successful read.', 'saved');
       render(snapshot);
     }
-    const retryAfter = Number(error.retryAfter) * 1000;
-    const scopeBusy = scoped && error.status === 503 && retryAfter > 0;
-    if (scopeBusy || (error.status === 503 && !retry)) {
-      // A busy scope keeps its pending invalidation. A full board read would
-      // contend with the focused read that is already holding admission.
-      if (!scopeBusy) focusedAgain = false;
-      const delay = scopeBusy ? Math.min(maxUpdatesDelay, retryAfter + Math.random() * focusedBatchDelay) : 1000;
+    if (error.status === 503 && !retry) {
+      focusedAgain = false;
       focusedRetry = setTimeout(() => {
         focusedRetry = undefined;
         if (supportsFocusedUpdates()) refreshFocused(true);
-      }, delay);
+      }, 1000);
     } else requestRefresh();
   } finally {
     if (focusedRead === controller) {
       focusedRead = undefined;
-      if (focusedAgain && focusedRetry === undefined && supportsFocusedUpdates() && !closed && !document.hidden) {
-        focusedAgain = false;
-        if (!scoped || pendingSports.size || fullReconciliation) refreshFocused();
-      }
+      const again = focusedAgain;
+      focusedAgain = false;
+      if (scoped && pendingSports.size) scheduleScopedRetry();
+      else if (again && (!scoped || fullReconciliation) && focusedRetry === undefined && supportsFocusedUpdates() && !closed && !document.hidden) refreshFocused();
     }
   }
 }
@@ -2123,6 +2172,8 @@ async function refreshFocused(retry = false) {
 function stopFocusedRead() {
   clearTimeout(focusedRetry);
   focusedRetry = undefined;
+  clearTimeout(scopedRetry);
+  scopedRetry = undefined;
   focusedRead?.abort();
   focusedRead = undefined;
   focusedAgain = false;
@@ -2150,21 +2201,30 @@ function watchUpdates() {
   connectUpdates();
 }
 
-function connectUpdates() {
+function connectUpdates(resume = false) {
   if (closed || document.hidden || typeof EventSource === 'undefined') return;
   const query = new URLSearchParams();
   if (!followed) for (const name of ['sport', 'family']) if (field(name).value) query.set(name, field(name).value);
   const stream = new EventSource('/api/research/dashboard-updates?' + query);
   updates = stream;
+  let established = false;
+  stream.onopen = () => { established = true; };
   stream.onmessage = event => {
     if (updates !== stream) return;
     updatesDelay = initialUpdatesDelay;
     let notice;
     try { notice = JSON.parse(event.data); } catch {}
-    if (notice?.ready && !notice.sport && (!snapshot || snapshot.snapshot_built_at)) return;
+    if (notice) established = true;
+    const resumed = notice?.resumed || (resume && notice?.ready);
+    if (notice?.ready) resume = false;
+    const ready = notice?.ready && !notice.sport;
+    if ((ready || resumed) && !snapshot) return;
+    const recovery = ready && snapshot?.snapshot_built_at;
+    if (recovery && !resumed && !failedSports.size) return;
     if (snapshotWaiting) return;
     if (snapshot?.focused_scopes) {
-      queueFocusedSports(notice?.sports || (notice?.sport ? [notice.sport] : undefined));
+      if (resumed) queueFocusedSports();
+      else queueFocusedSports(recovery ? failedSports.keys() : notice?.sports || (notice?.sport ? [notice.sport] : undefined));
     }
     // Start a fixed window so sustained notices cannot postpone the next read.
     if (updateBatchTimer === undefined) {
@@ -2181,7 +2241,7 @@ function connectUpdates() {
     stopFocusedRead();
     cancelFollowRead();
     if (closed || document.hidden) return;
-    updatesRetryTimer = setTimeout(connectUpdates, updatesDelay);
+    updatesRetryTimer = setTimeout(() => connectUpdates(resume || established), updatesDelay);
     updatesDelay = Math.min(updatesDelay * 2, maxUpdatesDelay);
   };
 }
@@ -2296,6 +2356,7 @@ async function refresh(resetOrder = false, manual = false) {
     if (prebuiltRefresh) {
       const sameBoard = compareReadTimes(packet.read_at, snapshot.read_at) === 0;
       if (sameBoard || packet.snapshot_state === 'delayed') {
+        if (packet.snapshot_state === 'ready') boardReadFailed = false;
         snapshot = {...snapshot, snapshot_state: packet.snapshot_state};
         if (!observeClock()) render(snapshot);
         scheduleDisplay();
@@ -2389,9 +2450,11 @@ previous.onclick = () => { offset = Math.max(0, offset - pageSize()); writeLocat
 next.onclick = () => { offset += pageSize(); writeLocation(); refreshSelection(false); };
 function refreshSelection(resubscribe = true) {
   boardReadFailed = false;
+  failedSports.clear();
   recovery.hidden = true;
   snapshot = snapshotKey = undefined;
   focusedReadAt = undefined;
+  focusedReadSport = undefined;
   fullReconciliation = undefined;
   stopFocusedRead();
   snapshotPins.clear();

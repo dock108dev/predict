@@ -95,6 +95,11 @@ class ExperimentAcquisitionSQL(PregameFixture):
                 self.assertIsNotNone(game['early_id'])
                 frozen=game['early_id']
                 detail=experiment.detail(db,game['id'])
+                capture = db.execute("""SELECT details FROM public.market_pull
+                    WHERE state='complete' AND request_scope->>'eventIDs'=%s""",
+                    (game['source_event_id'],)).fetchone()['details']
+                self.assertEqual(capture['checkpoint'], 'early')
+                self.assertEqual(capture['checkpoint_identity'], dict(id=frozen, schedule_id=game['schedule_id']))
             self.assertEqual(detail['early']['status'],'captured')
             self.assertEqual(detail['early']['snapshot']['coverage']['requested']['bookmakers'],sorted(acquisition.BOOKS))
             self.assertTrue(detail['early']['snapshot']['coverage']['incomplete'])

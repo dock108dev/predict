@@ -184,7 +184,7 @@ def prepare_page(page):
     return rows
 
 
-def upsert_rows(db, rows, *, dashboard_changes=None):
+def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
     """Order exact observations in the caller's transaction, without inferring absence."""
     if not isinstance(rows, list) or len(rows) > MAX_ROWS or len(encoded(rows)) > MAX_BYTES:
         raise ValueError('sgo reference page capacity')
@@ -230,7 +230,7 @@ def upsert_rows(db, rows, *, dashboard_changes=None):
         if total + growth > MAX_CURRENT_ROWS:
             raise ValueError('sgo reference storage capacity')
     changes = dashboard_changes if dashboard_changes is not None else []
-    count = advance_quotes(db, rows, previous, dashboard_changes=changes)
+    count = advance_quotes(db, rows, previous, dashboard_changes=changes, last_seen_changes=last_seen_changes)
     if dashboard_changes is None and changes:
         from .native_trading_sgo_work import enqueue
 
@@ -302,7 +302,7 @@ def confirm_exact_dashboard_checks(db, rows, previous, selected_ids):
         RETURNING q.id,q.revision''', (Jsonb(checks),)).fetchall()
 
 
-def advance_quotes(db, rows, previous, *, dashboard_changes):
+def advance_quotes(db, rows, previous, *, dashboard_changes, last_seen_changes=None):
     """Advance the existing reference winner without rewriting its source body."""
     from app.collection.sportsgameodds_current_rows import CURRENT_VENUES
 
@@ -350,6 +350,7 @@ def advance_quotes(db, rows, previous, *, dashboard_changes):
     confirmed = {row['id']: row['revision']
                  for row in confirm_exact_dashboard_checks(db, rows, previous, selected_ids)}
     from .native_trading_sgo_work import change as dashboard_change
+    from .sgo_last_seen import changed as last_seen_change
 
     for row in rows:
         facts = row['facts']
@@ -361,6 +362,8 @@ def advance_quotes(db, rows, previous, *, dashboard_changes):
         elif row['id'] in selected_ids:
             prior = previous.get(row['id'])
             earlier = prior['facts'] if prior else {}
+            if last_seen_changes is not None and last_seen_change(facts, earlier):
+                last_seen_changes.add((row['event_id'], row['id']))
             if not facts['available'] and not earlier.get('available'):
                 continue
             material = not prior or any(facts.get(k) != earlier.get(k) for k in (

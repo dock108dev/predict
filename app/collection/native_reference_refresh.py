@@ -1,12 +1,11 @@
-"""Paced reference refreshes for exact upcoming Dashboard games."""
+"""Paced working reference refreshes for the admitted SGO slate."""
 
 from datetime import timedelta
 
 from app.storage.native_trading import HORIZON, PRIORITY_WINDOW
-from app.storage.store import connect, stamp
+from app.storage.store import stamp
 from .activity_collector import ActivityBudgetDelayed, admit_dispatch, bounded_failure_reason
-from .bulk_checkpoint import owned_thread
-from .current_policy import PregameWindowClosed
+from .current_policy import PregameWindowClosed, aggregate_scope
 from .experiment_acquisition import late_protection_until
 from .sportsgameodds_collector import AccountAdmissionDelayed
 
@@ -16,40 +15,9 @@ DISTANT_EVENT_BATCH = 3
 REFRESH_PERIOD = timedelta(minutes=15)
 
 
-def targets(db, *, at, until):
-    return db.execute(
-        """WITH offers AS (
-            SELECT o.game_link->>'sgo_event_id' event_id,o.starts_at,o.line_role,
-                checked.reference_checked_at,
-                o.book->>'reason' IS NULL AND o.book->>'continuity_lost_at' IS NULL
-                  AND o.book->'levels'->0 IS NOT NULL
-                  AND (o.book->>'received_at')::timestamptz<=%(at)s AS priced
-            FROM public.native_trading_offer o JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
-            LEFT JOIN LATERAL (
-                SELECT min(COALESCE(price->>'checked_at',price->>'received_at')::timestamptz) reference_checked_at
-                FROM jsonb_array_elements(COALESCE(s.payload#>'{reference,required_input_prices}',
-                    s.payload#>'{reference,prices}','[]'::jsonb)) AS price
-            ) checked ON true
-            WHERE o.active AND o.starts_at>%(at)s AND o.starts_at<=%(until)s
-              AND o.game_link->>'status'='matched'
-        )
-        SELECT event_id,min(starts_at) starts_at,bool_or(priced) has_priced_book,
-        min(reference_checked_at) FILTER (
-            WHERE priced AND (starts_at<=%(priority_until)s OR line_role='main')
-        ) AS reference_checked_at,
-        bool_or(line_role='main' AND priced
-            AND (reference_checked_at IS NULL OR reference_checked_at<=%(due_since)s)
-        ) AS priced_reference_due
-        FROM offers GROUP BY event_id""",
-        dict(at=at, until=until, priority_until=at + PRIORITY_WINDOW,
-             due_since=at - REFRESH_PERIOD),
-    ).fetchall()
-
-
 class NativeReferenceRefresh:
-    def __init__(self, worker, *, connector=connect):
+    def __init__(self, worker):
         self.worker = worker
-        self.connector = connector
         self.attempted = {}
         self.next_scan = None
         self.due_at = None
@@ -57,53 +25,39 @@ class NativeReferenceRefresh:
     def plan(self, at, horizon):
         worker = self.worker
         until = at + (min(HORIZON, timedelta(seconds=horizon)) if horizon else HORIZON)
-        with self.connector() as db:
-            candidates = targets(db, at=at, until=until)
+        leagues = aggregate_scope(worker.service.config)
         self.attempted = {
             eid: when
             for eid, when in self.attempted.items()
             if at - when < REFRESH_PERIOD
         }
-        ranked = []
-        for target in candidates:
-            eid = target["event_id"]
-            event = worker.events.get(eid)
-            if (
-                eid in self.attempted
-                or event is None
-                or not worker.event_in_scope(event, at)
-                or not at < stamp(event["starts_at"]) <= until
-            ):
+        due_events = []
+        for eid, event in worker.events.items():
+            starts = stamp(event["starts_at"])
+            if event["league"] not in leagues or not at < starts <= until or not worker.event_in_scope(event, at):
                 continue
-            distant = stamp(event["starts_at"]) > at + PRIORITY_WINDOW
-            if distant and not target.get("priced_reference_due"):
-                continue
-            receipt = stamp(event.get("last_polled_at", event["received_at"]))
-            due = receipt + REFRESH_PERIOD
-            if checked := target["reference_checked_at"]:
-                # A broad pull can update the game schedule while omitting a
-                # contributing side. Pace that side from its own accepted check.
-                due = min(due, checked + REFRESH_PERIOD)
+            receipt = stamp(event["received_at"])
+            last_polled = stamp(event.get("last_polled_at", event["received_at"]))
+            due = max(receipt, last_polled, self.attempted.get(eid, receipt)) + REFRESH_PERIOD
             if due <= at:
-                ranked.append(
-                    (
-                        distant,
-                        not target["has_priced_book"],
-                        due,
-                        target["starts_at"],
-                        eid,
-                    )
-                )
-        ranked.sort()
-        self.due_at = ranked[0][2] if ranked else None
-        if not ranked:
+                due_events.append((due, eid, starts <= at + PRIORITY_WINDOW))
+        due_events.sort()
+        self.due_at = due_events[0][0] if due_events else None
+        if not due_events:
             return [], False
-        if not ranked[0][0]:
-            return [ranked[0][-1]], True
-        return [item[-1] for item in ranked[:DISTANT_EVENT_BATCH]], False
+        if due_events[0][2]:
+            return [due_events[0][1]], True
+        # Batch only consecutive oldest main-line requests. An alternate-line
+        # request retains its turn and never changes which event is due first.
+        event_ids = []
+        for _, eid, include_alternates in due_events[:DISTANT_EVENT_BATCH]:
+            if include_alternates:
+                break
+            event_ids.append(eid)
+        return event_ids, False
 
     async def __call__(self, status):
-        """Refresh near-term alternates or a small batch of distant main lines."""
+        """Refresh the oldest due games within existing acquisition headroom."""
         worker = self.worker
         at = worker.now()
         controls = worker.controls()
@@ -119,13 +73,7 @@ class NativeReferenceRefresh:
         from app.diagnostics import failure
         from psycopg import Error as DatabaseError
 
-        try:
-            event_ids, include_alternates = await owned_thread(
-                self.plan, at, status["settings"]["monitor_horizon_seconds"]
-            )
-        except DatabaseError as exc:
-            failure(__name__, "native_reference_candidates", exc)
-            return False
+        event_ids, include_alternates = self.plan(at, status["settings"]["monitor_horizon_seconds"])
         if not event_ids:
             return False
         timing = dict(due_at=self.due_at.isoformat(), attempted_at=at.isoformat(),

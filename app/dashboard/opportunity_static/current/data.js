@@ -276,10 +276,10 @@ async function runLoad(version){
    if(recent&&!recentFiltersOpened){
     recentFiltersOpened=true;
    }else if(!recent&&compactPending)$('data-filter-panel').open=true;
-   $('catalog-rows').replaceChildren(...value.rows.map(row=>legacy?gameRow(row):recent?recentCaptureRow(row,current,openCatalogSelection):marketRow(row,current,openCatalogSelection)));
+   $('catalog-rows').replaceChildren(...value.rows.map(row=>legacy?gameRow(row):recent?recentCaptureRow(row,current,openCatalogSelection,value.token):marketRow(row,current,openCatalogSelection)));
    if(!query.has('game')&&!query.has('game_key')&&!query.has('market'))restoreCatalogPosition(key,offset);
    $('catalog-status').textContent=recent?recentStatus(value):`${value.total.toLocaleString()} ${legacy?(value.total===1?'game':'games'):(value.total===1?'market':'markets')}${query.get('calculation_status')?' · '+readable(query.get('calculation_status'))+' EV filter':''}`;
-   $('catalog-snapshot').textContent=recent?(value.captured_at?`Prepared ${dateTime(value.captured_at)}. Prices and comparisons are saved at capture.`:''):
+   $('catalog-snapshot').textContent=recent?(value.captured_at?`Prepared ${dateTime(value.captured_at)}. Last seen shows the latest saved SportsGameOdds prices.`:''):
     `${legacy?'Historical source evidence':'Stored comparisons'} as of ${dateTime(value.captured_at)}.${legacy?' This view does not establish current snapshot eligibility.':' Refresh to read newer captures.'}`;
    $('page').textContent=value.rows.length?`${value.offset+1}–${value.offset+value.rows.length} of ${value.total}`:recent?'':'No market comparisons match these filters.';
   }

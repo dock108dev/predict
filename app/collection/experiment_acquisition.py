@@ -598,9 +598,9 @@ class ExperimentAcquisition:
                         defer_comparison='batch' in acquired['acquisition'])
                     if saved['state'] == 'captured':
                         acquired['acquisition']['timings']['checkpoint_recorded_at'] = saved['recorded_at']
-                        if task['checkpoint'] == 'late':
-                            acquired['acquisition']['checkpoint_identity'] = dict(
-                                id=saved['id'], schedule_id=task['schedule_id'])
+                        acquired['acquisition']['checkpoint'] = task['checkpoint']
+                        acquired['acquisition']['checkpoint_identity'] = dict(
+                            id=saved['id'], schedule_id=task['schedule_id'])
                         publish(db, page, snapshot, details=acquired['acquisition'], prepared=prepared)
                         record_timing(db, page.pull_id, 'persistence_checked_at')
                         persisted = experiment._dbclock(db)
