@@ -14,13 +14,11 @@ from unittest import skipUnless
 from unittest.mock import patch
 
 from app.collection.current_database import DatabaseIngressSink
-from app.collection.native_trading import NativeTrading, SGO_MATERIAL_PUBLICATION_PENDING, SGO_REFERENCE_BATCH, WRITE_BATCH
+from app.collection.native_trading import NativeTrading, WRITE_BATCH
 from app.collection.native_trading_identity import expected, native_event, record
-from app.collection.runtime_status import AUTHORITY_LOCK
 from app.collection.sportsgameodds_adapter import parse_page
 from app.collection.sportsgameodds_current_rows import current_rows
-from app.research.records import LOCK as STORAGE_ADMISSION_LOCK
-from app.storage import native_trading, native_trading_sgo_work
+from app.storage import native_trading
 from app.storage.current_rows import contract_id
 from app.storage.sportsgameodds_reference import prepare_frames, prepare_page
 from app.storage.store import stamp
@@ -63,8 +61,6 @@ class SgoDeliverySQL(PregameFixture):
         self.enterContext(patch("app.collection.current_database.utc", side_effect=lambda: clock().isoformat()))
         self.owner = SimpleNamespace(service=self.service, _near_checkpoint=lambda: False)
         self.trader = NativeTrading(self.owner, connector=self.connect, now=clock)
-        self.timing = []
-        self.record_writer(self.trader)
 
         self.events = {}
         for position, event_id in enumerate((TARGET, *CHURN, NATIVE)):
@@ -95,26 +91,12 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(first["snapshot"]["game_link"]["sgo_event_id"], TARGET)
         self.assertIsNotNone(first["net_ev"], (first["snapshot"]["reference_reason"], first["snapshot"]["row"]["liquidity"]))
         self.assertIn("-110", {row["price_american"] for row in first["snapshot"]["reference"]["prices"]})
-        self.report = dict(initial_revision=first["snapshot_id"], offer_id=self.target, cases={})
+        visible = first["snapshot"]["row"]
+        self.report = dict(initial_revision=first["snapshot_id"], offer_id=self.target,
+                           game=visible["game"], selection=visible["selection_label"], line=visible["line"],
+                           posted_odds=visible["display"]["posted_odds"], cases={})
 
-    def record_writer(self, trader):
-        write = trader.write
-
-        def timed(books, **kwargs):
-            timing = kwargs.pop("timing", None)
-            if timing is None:
-                timing = {}
-            timing.setdefault("selected_at", clock().isoformat())
-            result = write(books, timing=timing, **kwargs)
-            self.timing.append(dict(
-                offer_ids=list(kwargs.get("reference_ids") or books), result=result["state"],
-                reason=result.get("reason"), **timing,
-            ))
-            return result
-
-        trader.write = timed
-
-    def exact_book(self, source, number, *, at):
+    def exact_book(self, source, number, *, at, side="home", line="-1.5"):
         event = native_event(
             "novig", "native-" + source["id"], source["competition"], source["scheduled_start"],
             {side: source[side] for side in ("home", "away")},
@@ -123,11 +105,11 @@ class SgoDeliverySQL(PregameFixture):
             proof={"fixture": "both-source-roles"},
         )
         market_id = event["id"] + "-spread-" + str(number)
-        row = record("novig", event, market_id, "home", "buy", "spread", "home", "-1.5",
+        row = record("novig", event, market_id, side, "buy", "spread", side, line,
                      settlement={}, main=False)
-        book = admitted((".25", 200000), league=source["competition"], line="-1.5")
-        book.update(event_id=event["id"], market_id=market_id, outcome_id="home",
-                    native_side="buy", opposite_outcome_id="away", sequence=10,
+        book = admitted((".25", 200000), league=source["competition"], line=line)
+        book.update(event_id=event["id"], market_id=market_id, outcome_id=side,
+                    native_side="buy", opposite_outcome_id="away" if side == "home" else "home", sequence=10,
                     source_at=(at - timedelta(seconds=1)).isoformat(), received_at=at.isoformat(),
                     valid_until=(at + timedelta(seconds=20)).isoformat(), _record=row)
         book["contract"] = dict(book["contract"], **expected(row))
@@ -150,9 +132,12 @@ class SgoDeliverySQL(PregameFixture):
                 "SELECT admitted_at FROM current_sgo_delivery_clock WHERE league='NBA' AND received_at=%s",
                 (received,),
             ).fetchone()["admitted_at"]
+        preparation = self.ingress.metrics["recent_sgo_preparations"][-1]
+        committed_at = preparation["sql_committed_at"]
         return dict(received_at=received.isoformat(), admitted_at=admitted_at.isoformat(),
+                    committed_at=committed_at, receipt_to_commit_s=seconds(received, committed_at),
                     receipt_to_admission_s=seconds(received, admitted_at), receipt_sha256=parsed.receipt_sha256,
-                    scheduled_offers=self.ingress.metrics["recent_sgo_preparations"][-1].get("dashboard_offers"),
+                    scheduled_offers=preparation["dashboard_offers"],
                     inputs=[dict(id=row["id"], revision=row["revision"], available=row["facts"]["available"],
                                  book=row["bookmaker_id"]) for row in refs])
 
@@ -170,273 +155,221 @@ class SgoDeliverySQL(PregameFixture):
                 "SELECT revision,facts FROM sgo_quote_revision WHERE id=%s AND is_current", (input_id,),
             ).fetchone()
 
-    def queued(self):
+    def read(self, at=None):
+        at = at or clock()
         with self.connect() as db:
-            return db.execute(
-                "SELECT * FROM public.native_trading_sgo_work WHERE offer_id=%s", (self.target,),
-            ).fetchone()
+            board = native_trading.dashboard(
+                db, at=at, until=at + native_trading.HORIZON, live_projection=True, focused=True,
+                view="upcoming", pins=[self.target],
+            )
+            quote, = board["tracked_offers"]
+            query = {key: quote[key] for key in ("market_id", "pull_id", "revision")}
+            follow = native_trading.detail(db, dict(query, offer_id=self.target, amount="25"),
+                                           at=at, stake="25", follow=True)
+        return quote, follow
 
-    def native_write(self, turn):
-        key, = self.books[NATIVE]
-        now = clock()
-        newer = dict(self.books[NATIVE][key], sequence=11 + turn,
-                     source_at=(now - timedelta(seconds=1)).isoformat(), received_at=now.isoformat(),
-                     valid_until=(now + timedelta(seconds=20)).isoformat())
-        timing = {}
-        result = self.trader.write({key: newer}, timing=timing)
-        self.assertEqual(result["published"], 1)
+    def test_confirmation_preserves_original_price_clock_then_change_and_withdrawal_commit(self):
+        initial = self.snapshot()
+        first, first_follow = self.read()
+        self.assertEqual(first["calculation"], initial["snapshot"]["dashboard_calculation"])
+        self.assertEqual(first["calculation"], first_follow["preview_offer"]["calculation"])
+        edited = deepcopy(self.events[TARGET])
+        for odd in edited["odds"].values():
+            for price in odd["byBookmaker"].values():
+                price["lastUpdatedAt"] = clock().isoformat()
+        confirmed = self.ingest_page([edited])
+        quote, result = self.read()
+        self.assertEqual(confirmed["scheduled_offers"], 0)
+        self.assertEqual(quote["revision"], initial["snapshot_id"])
+        self.assertEqual(quote["reference_as_of"], first["reference_as_of"])
+        self.assertEqual(quote["reference_checked_at"], confirmed["received_at"])
+        self.assertEqual(quote["reference_checked_at"], result["preview_offer"]["reference_checked_at"])
+        self.assertEqual(result["preview_offer"]["calculation"], first_follow["preview_offer"]["calculation"])
 
-    async def refresh(self, cursor):
-        return await self.trader.revalue_references(cursor)
+        from app.storage.current_row_state import source_status
+        for state, code, expected_status in (
+            ("budget_delayed", "discovery_planning_pace", "current"),
+            ("budget_delayed", "sgo_ordinary_account_planning_limit", "last_known"),
+            ("budget_delayed", "sgo_ordinary_daily_planning_limit", "last_known"),
+            ("unavailable", "sgo_scan_interrupted", "last_known"),
+        ):
+            with self.connect() as db:
+                source_status(db.execute, "sportsgameodds", dict(state=state, reason_code=code), clock())
+            quote, result = self.read()
+            self.assertEqual(quote["reference_status"], expected_status)
+            self.assertEqual(result["preview_offer"]["reference_status"], expected_status)
+            self.assertEqual(quote["calculation"]["net_ev_percent"], first["calculation"]["net_ev_percent"])
 
-    def pending(self):
-        return self.trader.progress.get("reference_publication", {}).copy()
+        for withdrawal in (False, True):
+            edited["odds"][HOME]["byBookmaker"]["fanduel"].update(
+                odds="+120", available=not withdrawal, lastUpdatedAt=clock().isoformat(),
+            )
+            receipt = self.ingest_page([edited])
+            exact = next(row for row in receipt["inputs"] if row["book"] == "fanduel"
+                         and row["available"] == (not withdrawal))
+            after = self.snapshot()
+            self.assertEqual(after["snapshot"]["sgo_delivery"]["receipt_sha256"], receipt["receipt_sha256"])
+            self.assertEqual(after["snapshot"]["sgo_delivery"]["inputs"][exact["id"]]["revision"], exact["revision"])
+            self.assertEqual(self.exact_reference(exact["id"])["revision"], exact["revision"])
+            shown, followed = self.read()
+            self.assertEqual(shown["revision"], after["snapshot_id"])
+            self.assertEqual(followed["preview_offer"]["revision"], shown["revision"])
+            self.assertEqual(shown["display"]["posted_odds"], first["display"]["posted_odds"])
+            if withdrawal:
+                self.assertIsNone(after["net_ev"])
+                self.assertIsNone(after["snapshot"]["reference"])
+                self.assertEqual(shown["calculation"]["reason"], "reference_two_trusted_books_required")
+                self.assertEqual(followed["preview_offer"]["calculation"]["reason"], shown["calculation"]["reason"])
+            else:
+                self.assertNotEqual(after["net_ev"], initial["net_ev"])
+                self.assertEqual(shown["calculation"]["net_ev_percent"],
+                                 followed["preview_offer"]["calculation"]["net_ev_percent"])
+            self.report["cases"]["withdrawal" if withdrawal else "material_price"] = dict(
+                receipt, publication=after["published_at"], revision=after["snapshot_id"],
+                calculation=shown["calculation"], source_at=shown["reference_as_of"],
+                confirmation=shown["reference_checked_at"],
+            )
+        if report := os.environ.get("PREDICT_CI_REPORT_ROOT"):
+            Path(report, "sgo-inline-exact.json").write_text(json.dumps(self.report, indent=2, default=str) + chr(10))
 
-    async def replay(self, name, event, cursor):
+    def test_expired_native_book_keeps_price_and_never_reuses_replaced_reference(self):
         previous = self.snapshot()
-        admitted = self.ingest_page([event])
-        exact = next(row for row in admitted["inputs"] if row["book"] == "fanduel"
-                     and row["available"] == (name == "price_change"))
-        self.assertEqual(self.exact_reference(exact["id"])["revision"], exact["revision"])
-        step = dict(**admitted, input_id=exact["id"], reference_revision=exact["revision"],
-                    turns=[])
-        self.report["cases"][name] = step
-        routine = self.trader.write(self.books[NATIVE])
-        self.assertEqual(routine.get("reason"), SGO_MATERIAL_PUBLICATION_PENDING)
-        start = len(self.timing)
-        with self.connect() as holder:
-            holder.execute("SELECT pg_advisory_lock(%s)", (STORAGE_ADMISSION_LOCK,))
-            attempt = asyncio.create_task(self.refresh(cursor))
-            async with asyncio.timeout(5):
-                while not holder.execute("""SELECT EXISTS (SELECT 1 FROM pg_locks
-                    WHERE locktype='advisory' AND objid=%s AND NOT granted) waiting""",
-                    (STORAGE_ADMISSION_LOCK,)).fetchone()["waiting"]:
-                    await asyncio.sleep(0.01)
-            self.assertEqual(self.snapshot()["snapshot_id"], previous["snapshot_id"])
-            self.assertIsNone(self.queued()["completed_at"])
-            self.assertTrue(holder.execute("SELECT pg_try_advisory_lock(%s) acquired",
-                                          (AUTHORITY_LOCK,)).fetchone()["acquired"])
-        step["guard_released_at"] = clock().isoformat()
-        cursor = await attempt
-        self.assertIn(self.target, self.timing[start]["offer_ids"])
-        self.assertIsNotNone(self.queued()["completed_at"])
-        for turn in range(4):
-            await asyncio.sleep(float(os.environ.get("PREDICT_SGO_REPLAY_TURN_SECONDS", "0")))
-            self.native_write(turn + start)
-            churn = self.events[CHURN[turn % len(CHURN)]]
-            batch = self.ingest_page([churn])
-            before = len(self.timing)
-            cursor = await self.refresh(cursor)
-            snapshot = self.snapshot()
-            step["turns"].append(dict(
-                later_page=batch["receipt_sha256"], later_page_scheduled_offers=batch["scheduled_offers"],
-                selected=sum(len(x["offer_ids"]) for x in self.timing[before:]),
-                exact_selected=any(self.target in x["offer_ids"] for x in self.timing[before:]),
-                pending=self.pending(),
-                age_s=seconds(admitted["admitted_at"], clock()) if snapshot["snapshot_id"] == previous["snapshot_id"] else None,
-            ))
-        for _ in range(8):
-            snapshot = self.snapshot()
-            if snapshot["snapshot_id"] != previous["snapshot_id"]:
-                break
-            await asyncio.sleep(float(os.environ.get("PREDICT_SGO_REPLAY_TURN_SECONDS", "0")))
-            cursor = await self.refresh(cursor)
-        else:
-            self.fail("The exact offer remained on the previous committed revision after draining the replay")
-        committed = next(item for item in self.timing[start:] if self.target in item["offer_ids"]
-                         and item.get("published_rows"))
-        step.update(step_writer=committed, admission_to_publication_s=seconds(
-            admitted["admitted_at"], committed["commit_observed_by"]),
-            admission_to_writer_selection_s=seconds(admitted["admitted_at"], committed["selected_at"]),
-            guard_release_to_publication_s=seconds(step["guard_released_at"], committed["commit_observed_by"]),
-            new_snapshot=snapshot["snapshot_id"], reference=snapshot["snapshot"]["reference"],
-            previous_ev=str(previous["net_ev"]), ev=None if snapshot["net_ev"] is None else str(snapshot["net_ev"]))
-        if name == "price_change":
-            self.assertNotEqual(snapshot["net_ev"], previous["net_ev"])
-            self.assertIn("+120", {r["price_american"] for r in snapshot["snapshot"]["reference"]["prices"]})
-        else:
-            self.assertIsNone(snapshot["net_ev"])
-            self.assertIsNone(snapshot["snapshot"]["reference"])
-            self.assertEqual(snapshot["snapshot"]["dashboard_last_known"]["last_calculation"]["revision"], previous["snapshot_id"])
-        return cursor
+        original = previous["snapshot"]["book"]
+        at = stamp(original["valid_until"]) + timedelta(seconds=1)
+        edited = deepcopy(self.events[TARGET])
+        edited["odds"][HOME]["byBookmaker"]["fanduel"].update(
+            odds="+120", lastUpdatedAt=(at - timedelta(seconds=1)).isoformat(),
+        )
+        with patch("app.collection.current_database.utc", return_value=at.isoformat()):
+            self.ingest_page([edited], received=at)
+        self.assertEqual(self.ingress.metrics["sgo_dashboard_publication"],
+                         dict(affected=1, published=0, expired=1))
+        self.assertEqual(self.snapshot(), previous)
+        quote, followed = self.read(at)
+        self.assertEqual(quote["display"]["posted_odds"], previous["snapshot"]["row"]["display"]["posted_odds"])
+        self.assertIsNone(quote["display"]["fair_odds"])
+        self.assertIsNone(quote["calculation"]["net_ev_percent"])
+        self.assertEqual(quote["calculation"]["reason"], "native_book_confirmation_expired")
+        self.assertEqual(followed["preview_offer"]["calculation"]["reason"], "native_book_confirmation_expired")
+        self.assertIsNone(followed["preview_offer"]["reference"])
 
-    async def test_waiting_exact_update_survives_later_confirmation_pages(self):
-        cursor, _ = self.trader.reference_changes(None)
-        changed = deepcopy(self.events[TARGET])
-        target_book = changed["odds"][HOME]["byBookmaker"]["fanduel"]
-        target_book.update(odds="+120", lastUpdatedAt=clock().isoformat())
-        cursor = await self.replay("price_change", changed, cursor)
-        target_book["available"] = False
-        await self.replay("withdrawal", changed, cursor)
-        if output := os.environ.get("PREDICT_SGO_REPLAY_REPORT"):
-            Path(output).write_text(json.dumps(self.report, indent=2, default=str) + "\n")
-
-    async def test_exact_pending_revision_recovers_after_checkpoint_and_restart(self):
-        original = self.snapshot()
-        cursor, _ = self.trader.reference_changes(None)
-        now = clock()
-        due = now + timedelta(seconds=30)
-        with self.connect() as db, db.transaction():
-            db.execute("""INSERT INTO public.ev_experiment_record(id,kind,refs,payload,payload_bytes)
-                VALUES('delivery-policy','policy','{}','{}',2),
-                      ('delivery-schedule','schedule','{}','{}',2)""")
-            db.execute("""INSERT INTO public.ev_experiment_game
-                (id,policy_id,provider,source_event_id,event,discovered_at,first_observed_at,schedule_id)
-                VALUES('delivery-protected','delivery-policy','sportsgameodds',%s,'{}',%s,%s,'delivery-schedule')""",
-                (TARGET, now, now))
-            db.execute("""INSERT INTO public.ev_experiment_task(game_id,checkpoint,schedule_id,target_at,deadline_at)
-                VALUES('delivery-protected','late','delivery-schedule',%s,%s)""",
-                (due, due + timedelta(minutes=1)))
-
-        changed = deepcopy(self.events[TARGET])
-        book = changed["odds"][HOME]["byBookmaker"]["fanduel"]
-        book.update(odds="+115", lastUpdatedAt=now.isoformat())
-        self.ingest_page([changed])
-        first = self.queued()
-        self.assertIsNone(first["completed_at"])
-        await self.refresh(cursor)
-        self.assertEqual(self.trader.progress["reason"], "protected_checkpoint")
-        self.assertEqual(self.snapshot()["snapshot_id"], original["snapshot_id"])
-
-        # The older HTTP response finished before the newer one but reached SQL
-        # after it. Preserve the newest accepted price and the first wait clock.
-        older = deepcopy(changed)
-        earlier_receipt = clock()
-        book.update(odds="+125", lastUpdatedAt=clock().isoformat())
-        exact = self.ingest_page([changed])
-        latest = self.queued()
-        self.assertEqual(latest["first_enqueued_at"], first["first_enqueued_at"])
-        self.assertGreater(latest["superseded"], first["superseded"])
-        self.assertEqual(latest["receipt_sha256"], exact["receipt_sha256"])
-        self.ingest_page([older], received=earlier_receipt)
-        self.assertEqual(self.queued(), latest)
-        current_input = next(row for row in exact["inputs"] if row["book"] == "fanduel"
-                             and self.exact_reference(row["id"])["facts"]["price_american"] == "+125")
-        self.assertEqual(self.exact_reference(current_input["id"])["revision"], current_input["revision"])
-
-        self.trader = NativeTrading(self.owner, connector=self.connect, now=clock)
-        self.record_writer(self.trader)
-        self.assertEqual(self.queued(), latest)
+        refreshed_at = at + timedelta(seconds=1)
+        incoming = dict(
+            original, _record=previous["snapshot"]["record"], sequence=original["sequence"] + 1,
+            source_at=(refreshed_at - timedelta(seconds=1)).isoformat(), received_at=refreshed_at.isoformat(),
+            valid_until=(refreshed_at + timedelta(seconds=20)).isoformat(),
+        )
         with self.connect() as db:
-            db.execute("UPDATE public.ev_experiment_task SET state='missed' WHERE game_id='delivery-protected'")
-        await self.refresh(None)
-        recovered = self.queued()
-        after = self.snapshot()
-        self.assertIsNotNone(recovered["completed_at"])
-        self.assertEqual(recovered["snapshot_id"], after["snapshot_id"])
-        self.assertIn("+125", {row["price_american"] for row in after["snapshot"]["reference"]["prices"]})
-        self.assertNotEqual(after["net_ev"], original["net_ev"])
-        with self.connect() as db:
-            retained = db.execute(
-                "SELECT payload FROM public.native_trading_snapshot WHERE id=%s", (original["snapshot_id"],),
-            ).fetchone()
-        self.assertEqual(retained["payload"], original["snapshot"])
+            result = native_trading.publish(db, {self.target: incoming}, at=refreshed_at)
+        self.assertEqual(result["published"], 1)
+        current = self.snapshot()
+        self.assertIn("+120", {price["price_american"] for price in current["snapshot"]["reference"]["prices"]})
+        quote, followed = self.read(refreshed_at)
+        self.assertEqual(quote["calculation"]["net_ev_percent"],
+                         followed["preview_offer"]["calculation"]["net_ev_percent"])
 
-    async def test_enqueue_exact_spread_sides_and_event_lifecycle(self):
-        at = clock()
-        spread = dict(event_id=TARGET, family="spread", line="-3/2",
-                      input_id="spread", revision="spread-revision", material=True, kind="changed")
-        lifecycle = dict(event_id=TARGET, family=None, line=None,
-                         input_id="event", revision="event-revision", material=True, kind="event_closed")
-        with self.connect() as db, db.transaction():
-            db.execute("""INSERT INTO public.native_trading_offer
-                (id,venue,native_event_id,native_market_id,native_outcome_id,canonical_game_id,
-                 league,family,line_role,starts_at,discovered_at,published_at,snapshot_id,book,record,game_link)
-                SELECT v.key,o.venue,o.native_event_id,v.key,o.native_outcome_id,o.canonical_game_id,
-                    o.league,o.family,o.line_role,o.starts_at,o.discovered_at,o.published_at,o.snapshot_id,
-                    jsonb_set(jsonb_set(o.book,'{contract,selected_side}',to_jsonb(v.side)),
-                              '{contract,signed_line}',to_jsonb(v.line)),o.record,o.game_link
-                FROM public.native_trading_offer o
-                CROSS JOIN (VALUES ('away','away','3/2'),('alternate','home','-5/2')) v(key,side,line)
-                WHERE o.id=%s""", (self.target,))
-            count = native_trading_sgo_work.enqueue(db, [spread], received_at=at, receipt_sha256="spread-page")
-            self.assertEqual(count, 2)
-            queued = {row["offer_id"]: row for row in db.execute("SELECT * FROM public.native_trading_sgo_work")}
-            self.assertEqual(set(queued), {self.target, "away"})
-            later = at + timedelta(seconds=1)
-            count = native_trading_sgo_work.enqueue(db, [lifecycle], received_at=later, receipt_sha256="event-page")
-            self.assertEqual(count, 3)
-            all_event_offers = {row["offer_id"]: row for row in db.execute("SELECT * FROM public.native_trading_sgo_work")}
-        self.assertEqual(set(all_event_offers), {self.target, "away", "alternate"})
-        for offer_id, original in queued.items():
-            merged = all_event_offers[offer_id]
-            self.assertEqual(merged["first_enqueued_at"], original["first_enqueued_at"])
-            self.assertEqual(merged["material_revisions"]["spread"]["receipt_sha256"], "spread-page")
-        self.assertEqual(set(all_event_offers["alternate"]["material_revisions"]), {"event"})
-
-    async def test_busy_material_queue_does_not_advance_new_positive_offer(self):
-        # The Kings receipt affected 396 heads, with 1,099 older material
-        # heads sampled before admission. Match those selection inputs while
-        # retaining a real accepted reprice for the focused offer.
-        changed = deepcopy(self.events[TARGET])
-        changed["odds"][HOME]["byBookmaker"]["fanduel"].update(
+    async def test_failed_publication_leaves_neither_price_nor_ev_half_committed(self):
+        old = self.snapshot()
+        edited = deepcopy(self.events[TARGET])
+        edited["odds"][HOME]["byBookmaker"]["fanduel"].update(
             odds="+120", lastUpdatedAt=clock().isoformat(),
         )
+        from app.storage.native_trading_sgo_publication import publish_page
+
+        def refuse_after_projection(db, changes, **kwargs):
+            outcome = publish_page(db, changes, **kwargs)
+            self.assertEqual(outcome["published"], 1)
+            self.assertEqual(self.snapshot(), old)
+            raise ValueError("fixture_storage_pressure")
+
+        with patch("app.storage.native_trading_sgo_publication.publish_page", side_effect=refuse_after_projection):
+            with self.assertRaisesRegex(ValueError, "fixture_storage_pressure"):
+                self.ingest_page([edited])
+        self.assertEqual(self.snapshot(), old)
+        with self.connect() as db:
+            self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_sgo_work").fetchone()["n"], 0)
+        # A distinct eligible response can replace the old pair without any replay.
+        edited["odds"][HOME]["byBookmaker"]["fanduel"].update(
+            odds="+125", lastUpdatedAt=clock().isoformat(),
+        )
+        fresh = self.ingest_page([edited])
+        current = self.snapshot()
+        self.assertEqual(current["snapshot"]["sgo_delivery"]["receipt_sha256"], fresh["receipt_sha256"])
+        self.assertIn("+125", {quote["price_american"] for quote in current["snapshot"]["reference"]["prices"]})
+        with self.connect() as db:
+            retained = db.execute("SELECT payload FROM native_trading_snapshot WHERE id=%s",
+                                  (old["snapshot_id"],)).fetchone()
+        self.assertEqual(retained["payload"], old["snapshot"])
+
+    async def test_exact_spread_routes_both_sides_and_excludes_alternate(self):
         at = clock()
         with self.connect() as db:
-            db.execute("""WITH copies AS (
-                INSERT INTO public.native_trading_offer
-                    (id,venue,native_event_id,native_market_id,native_outcome_id,canonical_game_id,
-                     league,family,line_role,starts_at,discovered_at,published_at,snapshot_id,book,record,game_link)
-                SELECT key,o.venue,o.native_event_id,key,o.native_outcome_id,o.canonical_game_id,
-                    o.league,o.family,'alternate',o.starts_at,o.discovered_at,o.published_at,o.snapshot_id,
-                    o.book,o.record,CASE WHEN n<=1099 THEN o.game_link || '{"status":"fixture_backlog"}'::jsonb
-                                        ELSE o.game_link END
-                FROM public.native_trading_offer o CROSS JOIN generate_series(1,1494) n
-                CROSS JOIN LATERAL (SELECT (CASE WHEN n<=1099 THEN 'waiting-' ELSE 'z-new-' END)||n AS key) copy
-                WHERE o.id=%s
-                RETURNING id
-            )
-            INSERT INTO public.native_trading_sgo_work
-                (offer_id,first_enqueued_at,admitted_at,received_at,receipt_sha256,input_revisions,material_revisions,material)
-            SELECT id,%s,%s,%s,'prior-receipt','{}','{}',true FROM copies WHERE id LIKE 'waiting-%%'""",
-                (self.target, at, at, at))
-            db.execute("UPDATE native_trading_offer SET net_ev=.02 WHERE id=%s", (self.target,))
-        receipt = self.ingest_page([changed])
-        self.assertEqual(receipt["scheduled_offers"], 396)
-        waiting = self.queued()
+            source = db.execute(
+                "SELECT facts FROM current_event WHERE native_event_id=%s AND provider='sportsgameodds'",
+                (TARGET,),
+            ).fetchone()["facts"]
+            away = self.exact_book(source, "away", at=at, side="away", line="1.5")
+            alternate = self.exact_book(source, "alternate", at=at, line="-2.5")
+            offered = {contract_id(book["_record"]): book for book in (away, alternate)}
+            native_trading.publish(db, offered, at=at)
+        away_id, alt_id = offered
+        prior = self.snapshot(alt_id)
+        edited = deepcopy(self.events[TARGET])
+        edited["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
+        receipt = self.ingest_page([edited])
+        self.assertEqual(receipt["scheduled_offers"], 2)
+        self.assertEqual(self.snapshot(away_id)["snapshot"]["sgo_delivery"]["receipt_sha256"], receipt["receipt_sha256"])
+        self.assertEqual(self.snapshot(alt_id), prior)
+
+    async def test_representative_fanout_commits_once_with_concurrent_prepared_read_and_native_write(self):
+        at = clock()
         with self.connect() as db:
-            queued_order = db.execute("""SELECT row_number() OVER (ORDER BY first_enqueued_at,offer_id) position,offer_id
-                FROM native_trading_sgo_work WHERE completed_at IS NULL AND material
-                ORDER BY position""").fetchall()
-            start = monotonic()
-            selected, pending = self.trader.sgo_reference_work()
-            candidate_ms = (monotonic() - start) * 1000
-            restarted, _ = NativeTrading(self.owner, connector=self.connect, now=clock).sgo_reference_work()
-            self.assertEqual(pending["n"], 1495)
-            queued_position = next(row["position"] for row in queued_order if row["offer_id"] == self.target)
-            self.assertEqual(queued_position, 1100)
-            self.assertEqual(len(selected), SGO_REFERENCE_BATCH)
-            self.assertEqual(selected, [
-                dict(offer_id=row["offer_id"], material=True, lane="material")
-                for row in queued_order[:SGO_REFERENCE_BATCH]
-            ])
-            self.assertEqual(selected, restarted)
-            # Replay the installed selector over the same durable rows with
-            # batched acknowledgments in a rollback-only transaction. This
-            # measures queue traversal without synthetic writer delays.
-            with db.transaction(force_rollback=True):
-                started = monotonic()
-                turns = 0
-                drained = []
-                while True:
-                    batch = native_trading_sgo_work.select(db, at=at, paused=[], limit=SGO_REFERENCE_BATCH)
-                    self.assertTrue(batch)
-                    turns += 1
-                    identifiers = [row["offer_id"] for row in batch]
-                    drained.extend(identifiers)
-                    if self.target in identifiers:
-                        break
-                    native_trading_sgo_work.acknowledge(db, identifiers, selected_at=at)
-                traversal_ms = (monotonic() - started) * 1000
-            self.assertEqual(turns, 23)
-            self.assertEqual(drained, [row["offer_id"] for row in queued_order[:len(drained)]])
-            if output := os.environ.get("PREDICT_SGO_BUSY_QUEUE_REPORT"):
-                Path(output).write_text(json.dumps(dict(
-                    older_material=1099, newly_affected=396, target_turn=turns,
-                    traversal_ms=round(traversal_ms, 3), first_selection_ms=round(candidate_ms, 3),
-                    target_position=queued_position,
-                    receipt_to_sql_admission_s=receipt["receipt_to_admission_s"],
-                    scope="disposable PostgreSQL, matching queue fan-out only",
-                ), indent=2) + "\n")
-        self.assertEqual(self.queued(), waiting)
+            source = db.execute(
+                "SELECT facts FROM current_event WHERE native_event_id=%s AND provider='sportsgameodds'",
+                (TARGET,),
+            ).fetchone()["facts"]
+            for start in range(0, 395, WRITE_BATCH):
+                books = [self.exact_book(source, f"fanout-{number}", at=at)
+                         for number in range(start, min(395, start + WRITE_BATCH))]
+                result = native_trading.publish(db, {contract_id(book["_record"]): book for book in books}, at=at)
+                self.assertEqual(result["published"], len(books))
+        edited = deepcopy(self.events[TARGET])
+        edited["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
+        exact_before = self.snapshot()
+        contacted, release = Event(), Event()
+
+        def interleave(db, observations, **kwargs):
+            if kwargs.get("reference_only"):
+                contacted.set()
+                if not release.wait(4):
+                    raise TimeoutError("concurrent reader did not release publication fixture")
+            return publish(db, observations, **kwargs)
+
+        publish = native_trading.publish
+        new_native = {key: dict(book, sequence=11, source_at=clock().isoformat(), received_at=clock().isoformat())
+                      for key, book in self.books[NATIVE].items()}
+        start = monotonic()
+        with patch.object(native_trading, "publish", interleave):
+            writer = asyncio.create_task(asyncio.to_thread(self.ingest_page, [edited]))
+            try:
+                self.assertTrue(await asyncio.to_thread(contacted.wait, 4))
+                native = asyncio.create_task(asyncio.to_thread(self.trader.write, new_native))
+                visible, _ = await asyncio.to_thread(self.read)
+                self.assertEqual(visible["revision"], exact_before["snapshot_id"])
+            finally:
+                release.set()
+            receipt = await asyncio.wait_for(writer, timeout=8)
+            competing = await asyncio.wait_for(native, timeout=8)
+        duration = monotonic() - start
+        self.assertLess(duration, 5)
+        self.assertEqual(receipt["scheduled_offers"], 396)
+        self.assertEqual(competing["published"], 1)
+        with self.connect() as db:
+            n = db.execute("""SELECT count(*) n,min(o.published_at) first,max(o.published_at) last
+                FROM native_trading_offer o JOIN native_trading_snapshot s ON s.id=o.snapshot_id
+                WHERE s.payload#>>'{sgo_delivery,receipt_sha256}'=%s""", (receipt["receipt_sha256"],)).fetchone()
+        self.assertEqual(n["n"], 396)
+        self.assertEqual(n["first"], n["last"])
+        if report := os.environ.get("PREDICT_CI_REPORT_ROOT"):
+            Path(report, "sgo-inline-fanout.json").write_text(
+                json.dumps(dict(duration_s=duration, offers=n["n"], receipt=receipt), indent=2) + chr(10))

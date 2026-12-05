@@ -21,7 +21,7 @@ from app.collection.current_database import DatabaseIngressSink, DatabasePipelin
 from app.collection.current_policy import DEFAULT
 from app.collection.current_service import CurrentService
 from app.collection.native_trading import (
-    NativeTrading, SGO_MATERIAL_PUBLICATION_PENDING, SGO_MONITOR_ADMISSION_PENDING,
+    NativeTrading, SGO_MONITOR_ADMISSION_PENDING,
 )
 from app.collection.runtime_status import RuntimeState
 from app.collection.sportsgameodds_transport import PageResponse
@@ -166,11 +166,11 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
             return tuple(list(db.execute(query)) for query in (
                 'SELECT event_id,facts FROM current_sgo_event_frame ORDER BY event_id',
                 'SELECT id,facts FROM current_sgo_reference ORDER BY id',
-                'SELECT * FROM native_trading_sgo_work ORDER BY offer_id',
+                'SELECT id,snapshot_id,net_ev FROM native_trading_offer ORDER BY id',
             ))
 
     async def test_monitor_rejects_paid_window_violations_before_admission(self):
-        from app.storage.native_trading_sgo_work import enqueue
+        from app.storage.native_trading_sgo_publication import publish_page
 
         worker, transport, monitor = await self.monitor_fixture()
         charged = 0
@@ -208,9 +208,9 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 body = json.dumps(dict(data=rejected, success=True, nextCursor='reject-cursor')).encode()
                 digest = sha256(body).hexdigest()
                 transport.bodies.append(body)
-                with patch('app.storage.native_trading_sgo_work.enqueue', wraps=enqueue) as enqueue_work:
+                with patch('app.storage.native_trading_sgo_publication.publish_page', wraps=publish_page) as publish_work:
                     await monitor.tick()
-                    enqueue_work.assert_not_called()
+                    publish_work.assert_not_called()
                 charged += len(rejected)
 
                 self.assertIsNone(monitor.monitor)
@@ -408,8 +408,8 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
             if row.get('receipt_sha256') == digest:
                 self.assertTrue(idle.is_set())
                 with self.connect() as observer:
-                    visible = observer.execute('SELECT count(*) AS n FROM public.native_trading_sgo_work '
-                                               'WHERE receipt_sha256=%s', (digest,)).fetchone()['n']
+                    visible = observer.execute("""SELECT count(*) AS n FROM public.native_trading_snapshot
+                        WHERE payload#>>'{sgo_delivery,receipt_sha256}'=%s""", (digest,)).fetchone()['n']
                 self.assertEqual(visible, len(observations))
                 stages.append('sql_commit_visible_before_projection')
             return project_committed(db, row, *args, **kwargs)
@@ -418,16 +418,13 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
             page = await dispatch()
         self.assertEqual(page.receipt_sha256, digest)
         self.assertEqual(stages, ['native_yielded', 'sql_commit_visible_before_projection'])
-        result = await asyncio.to_thread(trader.write, fresh)
-        self.assertEqual(result['reason'], SGO_MATERIAL_PUBLICATION_PENDING)
-        await trader.revalue_references(None)
         self.assertEqual(worker.ledger.status(worker.window_id)['held'], 0)
         with self.connect() as db:
-            published = db.execute('''SELECT w.offer_id,w.snapshot_id,w.completed_at,o.snapshot_id AS visible
-                FROM public.native_trading_sgo_work w JOIN public.native_trading_offer o ON o.id=w.offer_id
-                WHERE w.receipt_sha256=%s ORDER BY w.offer_id''', (digest,)).fetchall()
+            published = db.execute('''SELECT s.offer_id,s.id AS snapshot_id,s.created_at,o.snapshot_id AS visible
+                FROM public.native_trading_snapshot s JOIN public.native_trading_offer o ON o.id=s.offer_id
+                WHERE s.payload#>>'{sgo_delivery,receipt_sha256}'=%s ORDER BY s.offer_id''', (digest,)).fetchall()
         self.assertEqual({row['offer_id'] for row in published}, set(observations))
-        self.assertTrue(all(row['completed_at'] and row['snapshot_id']==row['visible'] for row in published))
+        self.assertTrue(all(row['snapshot_id']==row['visible'] for row in published))
         result = await asyncio.to_thread(trader.write, fresh)
         self.assertEqual(result['published'], len(observations))
         return dict(receipt_sha256=digest, stages=stages, offers=published)
@@ -556,21 +553,23 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 ref = next(row for row in prepare_page(page) if row['event_id'] == events[0]['eventID']
                            and row['facts']['odd_id'] == HOME_SPREAD and row['bookmaker_id'] == 'fanduel')
                 with self.connect() as db:
-                    stored = db.execute('SELECT revision,facts FROM sgo_quote_revision WHERE id=%s AND is_current',
+                    stored = db.execute('SELECT revision,facts,checked_receipt_sha256 FROM sgo_quote_revision WHERE id=%s AND is_current',
                                         (ref['id'],)).fetchone()
                     accepted = db.execute('SELECT count(*) AS n FROM public.market_pull_receipt WHERE receipt_sha256=%s',
                                           (digest,)).fetchone()['n']
-                    exact = db.execute("""SELECT input_revisions->%s AS input FROM public.native_trading_sgo_work
-                        WHERE receipt_sha256=%s AND input_revisions ? %s""", (ref['id'], digest, ref['id'])).fetchall()
+                    exact = db.execute("""SELECT payload#>'{sgo_delivery,inputs}'->%s AS input
+                        FROM public.native_trading_snapshot
+                        WHERE payload#>>'{sgo_delivery,receipt_sha256}'=%s
+                          AND (payload#>'{sgo_delivery,inputs}') ? %s""", (ref['id'], digest, ref['id'])).fetchall()
                 self.assertEqual(accepted, 1)
                 self.assertEqual(stored['revision'], ref['revision'])
                 self.assertEqual(stored['facts']['available'], case != 'withdrawal')
                 self.assertEqual(stored['facts']['price_american'], '+120' if case in ('price_change', 'withdrawal') else '-110')
                 expected = 'confirmed' if case == 'confirmation' else 'withdrawn' if case == 'withdrawal' else 'changed'
-                self.assertEqual(len(exact), 11)
+                self.assertEqual(len(exact), 0 if case == 'confirmation' else 11)
+                self.assertEqual(stored['checked_receipt_sha256'], digest)
                 for item in exact:
                     self.assertEqual(item['input']['kind'], expected)
-                    self.assertEqual(item['input']['receipt_sha256'], digest)
                     self.assertEqual(item['input']['revision'], stored['revision'])
                 self.assertEqual(worker.metrics['original_receipt']['reason'], 'receipt_count_cap')
                 self.assertEqual(preparation['records'], 48)
@@ -611,10 +610,13 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 p95=sorted(times)[ceil(.95*len(times))-1], maximum=max(times))
         if native_hold:
             first = rows[0]['preparation']
-            self.assertGreater(first['transaction_retries'], 0)
-            self.assertTrue(all(attempt['phase'] == 'storage_admission_lock_try' for attempt in first['retry_attempts']))
+            self.assertGreater(first['timings']['sgo_publication_lock_wait'], 0)
             self.assertEqual(len(lock_holders), 1)
             self.assertTrue(any(visit['reason'] == SGO_MONITOR_ADMISSION_PENDING for visit in visits))
+        for event in events:
+            event['odds'][HOME_SPREAD]['byBookmaker']['fanduel'].update(
+                odds='+130', lastUpdatedAt=clock().isoformat(),
+            )
         queue_body(len(PAGE_TURNS)+1)
         digest = sha256(transport.bodies[-1]).hexdigest()
         report['guard_and_publication'] = await self.verify_gate_and_publication(trader, observations, worker,

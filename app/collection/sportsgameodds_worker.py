@@ -115,6 +115,8 @@ def retained_schedule(scope, now, limit, *, include_live=False):
 
 class SportsGameOddsWorker:
     ingress_source = 'sportsgameodds'
+    # Owner's observed billing day is an estimate, separate from meter authority.
+    expected_reset_day = 12
     # Free capture was >10 MB for five events; paid breadth is unmeasured.
     page_limit = 2
     max_pages = 10
@@ -147,7 +149,9 @@ class SportsGameOddsWorker:
         self.ledger = None
         self.window_id = None
         self.account_reset_at = None
+        self.account_limit = None
         self.account_rebind = False
+        self._first_zero_usage = None
         self.study_path = Path(study_path or ROOT / '.local/predict-odds/diagnostics/sgo-refresh-study.sqlite3')
         self.collector = None
         self.events = {}
@@ -158,9 +162,11 @@ class SportsGameOddsWorker:
         self.account_id = None
         self.request_limit = 1
         self.collection_run = None
+        self.ordinary_dispatch_deadline = None
         self.activity_status = None
         self.activity_reader = activity_reader
         self._pending_receipt_index = None
+        self._receipt_index_checked_at = None
         # Ordinary collection and the scheduled experiment share one paid
         # request slot. Upcoming checkpoint credit reservations are admission
         # headroom only; financial ledger exposure remains the actual request.
@@ -229,6 +235,8 @@ class SportsGameOddsWorker:
             raise ActivityBudgetDelayed('ordinary_storage_busy', self.now()+timedelta(seconds=5)) from exc
         if not renewed:
             raise ValueError('ordinary_page_storage_reservation_expired')
+        if self.ordinary_dispatch_deadline is not None and self.now() >= self.ordinary_dispatch_deadline:
+            raise ActivityBudgetDelayed('sgo_ordinary_turn_expired', self.now())
         until = late_protection_until(self)
         if until and getattr(self.service, 'activity_mode_enabled', False):
             raise ActivityBudgetDelayed('protected_tminus10_capture_due', until)
@@ -260,12 +268,18 @@ class SportsGameOddsWorker:
             capture, params, response, root=self.original_response_root)
 
     async def initialize(self):
-        self.key = self.key_loader()
+        key = self.key_loader()
+        if self.key != key:
+            self._first_zero_usage = None
+        self.key = key
         self.ledger_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.ledger = ObjectLedger(self.ledger_path)
         self.account_id = self.ledger.account_identity()
+        self.ledger.recover_interrupted(self.account_id, now=self.now(),
+                                       minimum_age=getattr(self.transport, 'timeout_seconds', 30))
         observed, self.window_id = await self.observe_account()
         self.account_reset_at = observed['reset_at']
+        self.account_limit = observed['limit']
         self.account_rebind = False
         self.collector = GuardedPageCollector(self.ledger, self.window_id, self.transport,
                                               controls=self.controls, account_usage=self.dispatch_usage,
@@ -273,6 +287,8 @@ class SportsGameOddsWorker:
                                               eligible_after_reservation=self.dispatch_in_scope,
                                               receipt_retainer=self.retain_original,
                                               protect_capacity=self.checkpoint_capacity,
+                                              plan_ordinary=getattr(self.service, 'activity_mode_enabled', False),
+                                              expected_reset_day=self.expected_reset_day,
                                               account_health=self.record_account_admission)
         self.metrics.update(state='waiting', account_tier=observed.get('tier'),
                             reset_basis='provider_reported' if observed['reset_at'] else 'unreported')
@@ -283,7 +299,10 @@ class SportsGameOddsWorker:
         try:
             observed = await self.usage()
             self._usage_status(observed)
-            window = self.ledger.select_account_window(observed, initialize=True, now=self.now())
+            window = self.reconcile_account(observed, initialize=True)
+            self.ledger.apply_managed_account_buffer(window,
+                expected_limit=scheduling.OWNER_ACCOUNT_LIMIT, buffer=scheduling.OWNER_ACCOUNT_BUFFER,
+                observed=observed, now=self.now())
         except (RuntimeError, ValueError) as exc:
             delayed = AccountAdmissionDelayed('sgo_account_usage_unreconciled')
             self.record_account_admission(delayed)
@@ -294,11 +313,46 @@ class SportsGameOddsWorker:
     async def dispatch_usage(self):
         observed = await self.usage()
         self._usage_status(observed)
-        if observed['reset_at'] != self.account_reset_at:
+        if observed['reset_at'] != self.account_reset_at or observed['limit'] != self.account_limit:
             self.account_rebind = True
             raise AccountAdmissionDelayed('sgo_account_usage_unreconciled')
         self.request_limit = observed['requests_per_minute']
+        if observed['used'] == 0 and observed['reset_at'] is None:
+            window = self.reconcile_account(observed)
+            if window != self.window_id:
+                self.window_id = window
+                self.collector.window_id = window
+        else:
+            self._first_zero_usage = None
         return observed
+
+    def reconcile_account(self, observed, *, initialize=False):
+        at = self.now()
+        try:
+            window = self.ledger.select_account_window(observed, initialize=initialize, now=at)
+        except RuntimeError:
+            boundary = scheduling.current_expected_reset_boundary(at, self.expected_reset_day)
+            bucket = observed.get('intervals', {}).get('per-month', {})
+            if (boundary is None or observed['reset_at'] is not None or observed['used'] != 0
+                    or bucket.get('used_objects') != 0 or bucket.get('used_requests') not in (None, 0)):
+                self._first_zero_usage = None
+                raise
+            first = self._first_zero_usage
+            span = (observed['at']-first['at']).total_seconds() if first else None
+            if span is None or span < 0 or span > 180:
+                self._first_zero_usage = observed
+                raise
+            if span < 60:
+                raise
+            try:
+                window = self.ledger.reconcile_expected_zero_reset(first, observed, expected_boundary=boundary, now=at)
+            except RuntimeError:
+                self._first_zero_usage = observed
+                raise
+            self.metrics['verified_zero_reset'] = dict(observed_at=observed['at'].isoformat(),
+                first_zero_at=first['at'].isoformat(), expected_boundary=boundary.isoformat())
+        self._first_zero_usage = None
+        return window
 
     async def refresh_account_if_due(self):
         if self.ledger is None or self.window_id is None:
@@ -307,6 +361,85 @@ class SportsGameOddsWorker:
         if self.account_rebind or (reset is not None and self.now() >= reset):
             async with self.request_lock:
                 await self.initialize()
+
+    async def observe_planning_account(self, at):
+        """Refresh the exempt meter while ordinary turns cannot dispatch."""
+        observed = self.metrics.get('provider_usage', {}).get('at')
+        if self.request_lock.locked() or (observed and at - datetime.fromisoformat(observed) < timedelta(minutes=1)):
+            return
+        async with self.request_lock:
+            try:
+                observed = await self.dispatch_usage()
+                window = self.ledger.select_account_window(observed, now=self.now())
+                if window != self.window_id:
+                    raise RuntimeError('current account usage evidence unavailable or changed')
+            except (RuntimeError, ValueError) as exc:
+                self.record_account_admission(AccountAdmissionDelayed('sgo_account_usage_unreconciled'))
+                failure(__name__, 'sgo_planning_account_observation', exc)
+            else:
+                self.record_account_admission(None)
+                self._account_status()
+                return True
+        return False
+
+    def ordinary_planning_snapshot(self, at):
+        from .activity_mode import OBJECTS_PER_15_MINUTES, OBJECTS_PER_DAY
+
+        account = self.ledger.status(self.window_id)
+        day = self.ledger.rolling_objects(self.window_id, since=at-timedelta(days=1))
+        cycle = self.ledger.rolling_objects(self.window_id, since=at-timedelta(minutes=15))
+        spend = self.ledger.rolling_objects(self.window_id, since=scheduling.operating_day_start(at), include_since=True)
+        plan = scheduling.ordinary_object_plan(account, day_objects=spend, at=at,
+                                              protected=self.experiment_reserved_objects,
+                                              expected_reset_day=self.expected_reset_day)
+        operational = max(0, min(OBJECTS_PER_DAY - day, OBJECTS_PER_15_MINUTES - cycle)
+                          - self.experiment_reserved_objects)
+        if plan['available'] and not operational:
+            plan['reason'] = 'operational_object_budget'
+        plan['available'] = min(plan['available'], operational)
+        plan['daily_allowance'] = min(plan['daily_allowance'], OBJECTS_PER_DAY)
+        plan['rolling_24h_objects'] = day
+        if account['held']:
+            plan.update(available=0, reason='sgo_account_reservation_pending')
+        elif account['paused'] or account['retry_after'] and at < account['retry_after']:
+            plan.update(available=0, reason='sgo_provider_rate_limited')
+        return plan
+
+    async def publish_ordinary_plan_status(self, plan):
+        reasons = {
+            'sgo_ordinary_account_planning_limit': 'The SportsGameOdds working object plan is exhausted for this account period.',
+            'sgo_ordinary_daily_planning_limit': 'The SportsGameOdds daily working object plan is exhausted.',
+        }
+        reason = plan['reason']
+        previous = self.metrics.get('reason_code')
+        if reason in reasons:
+            await self.publish_reference_state('budget_delayed', reason, reasons[reason])
+        elif previous in reasons:
+            await self.publish_reference_state('waiting', 'sgo_awaiting_fresh_receipt',
+                'The SportsGameOdds working plan reopened. Waiting for an accepted receipt.')
+
+    async def publish_reference_state(self, state, code, reason):
+        if self.metrics.get('reason_code') == code:
+            return
+        if self.service.database_mode:
+            try:
+                await call(self.service, self.provider_status, state, code, reason)
+            except Exception as exc:
+                failure(__name__, 'sgo_reference_state', exc)
+                return
+        self.metrics.update(state=state, reason_code=code)
+
+    async def record_reference_interruption(self, exc):
+        code = getattr(exc, 'reason_code', None)
+        if code in {'sgo_account_usage_unreconciled', 'sgo_provider_interval_limit',
+                    'sgo_provider_interval_usage_unreported', 'sgo_provider_interval_usage_stale',
+                    'sgo_provider_rate_limited', 'sgo_account_object_allowance'}:
+            await self.publish_reference_state('budget_delayed', code,
+                'SportsGameOdds account or provider limits temporarily prevent reference updates.')
+        elif isinstance(exc, TransportFailure) or str(exc) in ('provider response unsuccessful',
+                                                               'provider page admission interrupted'):
+            await self.publish_reference_state('unavailable', 'sgo_scan_interrupted',
+                'No sportsbook update was accepted from the latest SportsGameOdds request.')
 
     def checkpoint_capacity(self):
         return self.experiment_reserved_objects, self.experiment_reserved_requests
@@ -441,12 +574,23 @@ class SportsGameOddsWorker:
         from .experiment_acquisition import late_protection_until
         from .activity_collector import ActivityBudgetDelayed
 
+        if getattr(self.service, 'activity_mode_enabled', False):
+            until = late_protection_until(self)
+            if until or self.experiment_late_waiting:
+                raise ActivityBudgetDelayed('protected_tminus10_capture_due', until or self.now())
+            if self.request_lock.locked():
+                raise ActivityBudgetDelayed('sgo_request_in_flight', self.now())
+            async with self.request_lock:
+                deadline = self.now() + timedelta(seconds=15)
+                if self.collection_run and self.collection_run.get('turn_expires_at'):
+                    deadline = min(deadline, datetime.fromisoformat(self.collection_run['turn_expires_at']))
+                self.ordinary_dispatch_deadline = deadline
+                try:
+                    return await self._fetch_owned(params)
+                finally:
+                    self.ordinary_dispatch_deadline = None
         while True:
             until = late_protection_until(self)
-            if until and getattr(self.service, 'activity_mode_enabled', False):
-                # Restart admission after the protected turn. An old ordinary
-                # quota check cannot authorize a request after late work spends it.
-                raise ActivityBudgetDelayed('protected_tminus10_capture_due', until)
             if until or self.experiment_late_waiting:
                 controls = self.controls()
                 if controls['stopped'] or controls['source_paused']:
@@ -493,15 +637,26 @@ class SportsGameOddsWorker:
             trace['state'] = 'complete'
             return True
         finally:
+            self._receipt_index_checked_at = self.now()
             trace.setdefault('post_ingress_receipt_index_seconds', monotonic()-tick)
 
-    def _finish_discovery(self, page, traversal, reason):
+    async def flush_accepted_receipt_index(self, at):
+        # A settled receipt's metadata can drain even when the paid polling
+        # plan has no headroom. This path never asks the provider again.
+        if (self._pending_receipt_index is None or self.request_lock.locked()
+                or self._receipt_index_checked_at is not None
+                and at - self._receipt_index_checked_at < timedelta(seconds=5)):
+            return
+        async with self.request_lock:
+            await self._finish_receipt_index()
+
+    def _finish_discovery(self, pull_id, traversal, reason):
         from app.storage.acquisition_snapshot import finish
         from app.storage.store import connect
 
-        if page.pull_id:
+        if pull_id:
             with connect() as db:
-                finish(db, page.pull_id, 'complete' if traversal.complete else 'partial',
+                finish(db, pull_id, 'complete' if traversal.complete else 'partial',
                        details=dict(reason=reason, unique_events=len(traversal._seen_events),
                                     duplicate_events=traversal.duplicate_events, authoritative_absence=False))
 
@@ -684,7 +839,8 @@ class SportsGameOddsWorker:
                 if pull_id:
                     await owned_thread(self._fail_pull, pull_id,
                         'cancelled' if isinstance(exc, asyncio.CancelledError) else 'failed',
-                        type(exc).__name__, bool(params.get('cursor')) and not isinstance(exc, RejectedCursor))
+                    type(exc).__name__, bool(params.get('cursor')) and not isinstance(exc, RejectedCursor)
+                    and not getattr(self.service, 'activity_mode_enabled', False))
             raise
         finally:
             self.collector.pull_id = None
@@ -935,7 +1091,7 @@ class SportsGameOddsWorker:
                 except RejectedCursor:
                     # Abandon only this incomplete walk. Keep its reserved cost.
                     self.discovery_progress.pop(league, None)
-                    if self.ledger is not None:
+                    if self.ledger is not None and not getattr(self.service, 'activity_mode_enabled', False):
                         self.ledger.clear_discovery_progress(league)
                     self.discovery_at.pop(league, None)
                     self.metrics.setdefault('discovery_complete', {})[league] = False
@@ -946,7 +1102,7 @@ class SportsGameOddsWorker:
                 except ValueError:
                     # Moving pages cannot prove absence. Keep observations
                     # already admitted and retry discovery on its normal cadence.
-                    await owned_thread(self._finish_discovery, page, traversal, 'discovery_cursor_walk_unstable')
+                    await owned_thread(self._finish_discovery, page.pull_id, traversal, 'discovery_cursor_walk_unstable')
                     self.discovery_progress.pop(league, None)
                     if self.ledger is not None:
                         self.ledger.clear_discovery_progress(league)
@@ -958,7 +1114,7 @@ class SportsGameOddsWorker:
                 traversal.charged_objects += response_object_charge(len(page.events))
                 traversal.pages[-1] = None
                 if traversal.complete:
-                    await owned_thread(self._finish_discovery, page, traversal, 'discovery_cursor_closed; moving_scope_omissions_uncertain')
+                    await owned_thread(self._finish_discovery, page.pull_id, traversal, 'discovery_cursor_closed; moving_scope_omissions_uncertain')
                     self.discovery_progress.pop(league, None)
                     completed_at = self.now()
                     self.discovery_at[league] = completed_at
@@ -967,7 +1123,7 @@ class SportsGameOddsWorker:
                     self.metrics.get('discovery_unstable', {}).pop(league, None)
                     break
                 if len(traversal.pages) >= traversal.max_pages:
-                    await owned_thread(self._finish_discovery, page, traversal, 'discovery_page_limit_reached')
+                    await owned_thread(self._finish_discovery, page.pull_id, traversal, 'discovery_page_limit_reached')
                     self.discovery_progress.pop(league, None)
                     if self.ledger is not None:
                         self.ledger.clear_discovery_progress(league)

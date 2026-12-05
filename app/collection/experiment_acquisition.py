@@ -337,7 +337,8 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
         controls=worker.controls, account_usage=usage,
         eligible=check, eligible_after_reservation=reserved_check, receipt_retainer=retain,
         protect_capacity=None if late else getattr(worker, 'checkpoint_capacity', None),
-        account_health=getattr(worker, 'record_account_admission', None), pace_known_window=not late)
+        account_health=getattr(worker, 'record_account_admission', None), pace_known_window=not late,
+        plan_ordinary=task['checkpoint'] == 'early', expected_reset_day=getattr(worker, 'expected_reset_day', None))
     if late and not request_locked:
         worker.experiment_late_waiting = True
     try:

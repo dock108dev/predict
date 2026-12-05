@@ -225,19 +225,14 @@ def test_monitor_idle_reports_actual_next_slot_without_dispatch_or_control_chang
     asyncio.run(scenario())
 
 
-def test_active_monitor_overrun_coalesces_latest_slot_and_phase_edit_never_cancels():
+def test_active_monitor_overrun_expires_both_missed_turns_and_phase_edit_never_cancels():
     async def scenario():
         store, worker = Store(), Worker()
         store.value["settings"]["monitor_phase_seconds"] = 1200
         owner = ActivityCollector(worker, store=store)
 
         async def active(status):
-            if (
-                worker.at >= AT + timedelta(minutes=52)
-                and owner.monitor["run"]["id"] == "1"
-            ):
-                await owner.save(owner.monitor, state="complete")
-                owner.monitor = None
+            pass
 
         owner.monitor_turn = active
         worker.at = AT + timedelta(minutes=20)
@@ -251,14 +246,18 @@ def test_active_monitor_overrun_coalesces_latest_slot_and_phase_edit_never_cance
         worker.at = AT + timedelta(minutes=52)
         await owner.tick()
         assert len(store.runs) == 1 and owner.monitor is None
+        assert store.updates[-1][1]['reason'] == 'discovery_turn_expired'
         worker.at += timedelta(seconds=1)
+        await owner.tick()
+        assert len(store.runs) == 1
+        assert owner.monitor_due == AT + timedelta(hours=1, minutes=20)
+        worker.at = owner.monitor_due
         await owner.tick()
         assert (
             len(store.runs) == 2
             and store.runs[-1]["monitor_slot_at"]
-            == (AT + timedelta(minutes=50)).isoformat()
+            == worker.at.isoformat()
         )
-        assert owner.monitor_due == AT + timedelta(hours=1, minutes=20)
         await owner.tick()
         assert len(store.runs) == 2
 
@@ -715,6 +714,46 @@ def test_reference_refresh_paces_receipts_and_attempts(hours, minutes_since_chec
         assert worker.events["event"]["received_at"] == received.isoformat()
 
 
+def test_working_turn_shrinks_to_available_budget_and_rotates_past_a_refusal():
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+    async def scenario():
+        worker = Worker()
+        worker.experiment_late_waiting = False
+        worker.event_in_scope = lambda *_: True
+        worker.events = {}
+        for index in range(3):
+            event_id = f'distant-{index}'
+            worker.events[event_id] = dict(event_id=event_id, league='NFL',
+                starts_at=(AT+timedelta(hours=5)).isoformat(),
+                received_at=(AT-timedelta(hours=1)).isoformat())
+        source_clocks = deepcopy(worker.events)
+        plan = dict(available=1, working_objects_per_day=1440, reason=None)
+        status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=plan)
+        lane = NativeReferenceRefresh(worker)
+        requests = []
+
+        async def fetch(params):
+            requests.append(params['eventIDs'])
+            assert params['limit'] == 1
+            if len(requests) == 1:
+                raise ActivityBudgetDelayed('ordinary_storage_busy', AT+timedelta(seconds=5))
+            return Page((), (), None, received_at=worker.at.isoformat())
+
+        worker._fetch = fetch
+        assert not await lane(status)
+        assert worker.metrics['working_skipped_turns'] == {'ordinary_storage_busy': 1}
+        worker.at = AT + timedelta(seconds=6)
+        assert not await lane(status)
+        assert requests == ['distant-0']
+        worker.at = AT + timedelta(minutes=8)
+        assert await lane(status)
+        assert requests == ['distant-0', 'distant-1']
+        assert worker.events == source_clocks
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("empty", [False, True])
 def test_live_intent_adds_no_saved_game_requests_or_empty_minute_runs(empty):
     async def scenario():
@@ -961,12 +1000,15 @@ def test_current_archive_backlog_blocks_paid_dispatch_but_historical_gaps_do_not
         )
         owner = ActivityCollector(worker, store=store)
         await owner.tick()
-        assert worker.calls == [] and store.updates[-1][1]["state"] == "budget_delayed"
+        assert worker.calls == [] and store.updates[-1][1]["state"] == "partial"
         assert store.updates[-1][1]["reason"] == "archive_backlog"
         worker.at += timedelta(seconds=30)
         store.status = lambda at: dict(
             original(at), retention=dict(staged_bytes=0, skipped_observations=10)
         )
+        await owner.tick()
+        assert worker.calls == []
+        worker.at = owner.monitor_due
         await owner.tick()
         assert len(worker.calls) == 1
 
@@ -1183,7 +1225,7 @@ def test_discovery_page_crossing_archive_threshold_blocks_the_next_league():
     asyncio.run(scenario())
 
 
-def test_discovery_budget_delay_resumes_same_run_without_live_jobs(monkeypatch):
+def test_discovery_budget_delay_expires_and_next_slot_rotates_leagues(monkeypatch):
     from app.collection import activity_collector as module
 
     async def scenario():
@@ -1207,14 +1249,20 @@ def test_discovery_budget_delay_resumes_same_run_without_live_jobs(monkeypatch):
         owner = ActivityCollector(worker, store=store)
         await owner.tick()
         assert not worker.calls and len(store.runs) == 1
-        assert store.updates[-1][1]["state"] == "budget_delayed"
+        assert store.updates[-1][1]["state"] == "partial"
         for seconds in (1, 2, 60, 120):
             worker.at = AT + timedelta(seconds=seconds)
             slots["available"] = 1
             await owner.tick()
-        assert [params["leagueID"] for _, params in worker.calls] == ["NFL", "NBA"]
+        assert worker.calls == []
+        worker.at = owner.monitor_due
+        await owner.tick()
+        worker.at += timedelta(seconds=1)
+        slots['available'] = 1
+        await owner.tick()
+        assert [params["leagueID"] for _, params in worker.calls] == ["NBA", "NFL"]
         assert all(run["kind"] == "monitor" for run, _ in worker.calls)
-        assert len(store.runs) == 1 and store.updates[-1][1]["state"] == "complete"
+        assert len(store.runs) == 2 and store.updates[-1][1]["state"] == "complete"
 
     asyncio.run(scenario())
 
@@ -1279,7 +1327,7 @@ def test_operating_budget_reporting_dispatch_and_holds_share_the_policy(
         assert budget["objects_per_day"] == 9
         assert budget["stricter_account_guards_apply"] is True
         assert not worker.calls
-        assert store.updates[-1][1]["state"] == "budget_delayed"
+        assert store.updates[-1][1]["state"] == "partial"
 
     asyncio.run(scenario())
 

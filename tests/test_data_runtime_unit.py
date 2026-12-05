@@ -614,6 +614,8 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         runtime.persist_control.side_effect=OSError('SECRET persistence')
         with self.assertLogs('app.collection.data_runtime',level='ERROR') as logs:
             await runtime.heartbeat()
+            with self.assertRaises(OSError):
+                await runtime.close()
         self.assertTrue(runtime.failed)
         self.assertTrue(runtime.stopping.is_set())
         runtime.service.close.assert_awaited_once()
@@ -625,9 +627,13 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         runtime.service.stop_reason = 'resource guard stopped acquisition'
         with self.assertLogs('app.collection.data_runtime', level='ERROR'):
             await runtime.heartbeat()
+        self.assertFalse(runtime.service.dispatch)
+        runtime.service.close.assert_not_awaited()
+        await runtime.close()
         self.assertTrue(runtime.failed)
         self.assertTrue(runtime.stopping.is_set())
-        runtime.persist_control.assert_awaited_once_with('stopping')
+        self.assertEqual(runtime.persist_control.await_args_list,
+                         [unittest.mock.call('stopping'), unittest.mock.call('failed')])
         runtime.service.close.assert_awaited_once()
 
     async def test_estimate_and_coverage_task_deaths_are_detected(self):

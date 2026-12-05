@@ -41,9 +41,9 @@ from .native_trading_values import (
     DASHBOARD_ODDS_MIN as DASHBOARD_ODDS_MIN,
     HORIZON as HORIZON,
     PRIORITY_WINDOW as PRIORITY_WINDOW,
-    _default_dashboard_calculation, _default_dashboard_inputs, _reference_as_of,
+    _dashboard_depth, _default_dashboard_calculation, _default_dashboard_inputs, _reference_as_of,
     _saved_dashboard_values,
-    dashboard_price as dashboard_price,
+    dashboard_calculation, dashboard_price as dashboard_price,
     projection as projection,
 )
 
@@ -55,8 +55,6 @@ MAX_SNAPSHOT_BYTES = 512 * 1024
 SNAPSHOT_BUDGET = 384 * 1024 * 1024
 SUPERSEDED_PRESSURE_AGE = timedelta(minutes=2)
 PAST_OFFER_AGE = timedelta(hours=2)
-BOOK_OBSERVED = """(o.book->'levels' NOT IN ('[]'::jsonb,'null'::jsonb)
-    OR o.book->'complete'='true'::jsonb) IS TRUE"""
 
 
 def anchors(db, at, *, novig_events=()):
@@ -244,7 +242,7 @@ def event_league(record):
     return record["event"]["competition"]
 
 
-def publish(db, observations, *, at, prune=False, reference_only=False, timing=None):
+def publish(db, observations, *, at, prune=False, reference_only=False, timing=None, sgo_delivery=None):
     """One ordered current observation per exact native selection across restarts."""
     at = stamp(at)
     from app.collection.current_storage_policy import SQL_BYTE_CAP, sql_usage
@@ -273,9 +271,6 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     WHERE o.snapshot_id=s.id)""",
                 (at - DASHBOARD_EVIDENCE_AGE,),
             )
-            from .native_trading_sgo_work import prune as prune_sgo_work
-
-            prune_sgo_work(db, at=at)
         if not observations:
             return dict(state="ready", published=0)
         # A checkpoint can enter its window after the collector's last
@@ -464,6 +459,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 book_evidence=evidence,
             )
             payload["sgo_comparison"] = audit(record, receipt, rows)
+            if sgo_delivery is not None:
+                payload["sgo_delivery"] = sgo_delivery[cid]
             snapshot_parts = [revision(receipt), receipt["received_at"], receipt["valid_until"],
                               record, game_link, ref, reason, payload["sgo_comparison"], mode,
                               payload["book_evidence"]]
@@ -478,8 +475,20 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             times["state_changed_at"] = state_changed_at
             # Carry forward only missing display values. Three small witnesses
             # at most replace a missing value without extending snapshot TTL.
-            current_calculation = _default_dashboard_inputs(current_row)
-            missing_value = not evidence["eligible"] or not ref or not current_calculation
+            current_calculation = _default_dashboard_inputs(current_row, check_odds=False)
+            dashboard_depth = None
+            if current_calculation:
+                current_calculation.pop("at")
+                dashboard_depth = _dashboard_depth(
+                    current_calculation, dict(
+                        book=receipt, record=record, reference=ref, book_valid_until=book_deadline,
+                    ), at=at, stake=F(DASHBOARD_MIN_DEPTH_USD), mode=mode,
+                )
+            payload["dashboard_depth"] = dashboard_depth
+            payload["dashboard_calculation"] = dashboard_calculation(dashboard_depth)
+            if sgo_delivery is not None:
+                snapshot_parts.append(payload["sgo_delivery"])
+            missing_value = not evidence["eligible"] or not ref or not dashboard_depth
             same_occurrence = prior and all(prior["game_link"].get(key) == game_link.get(key)
                                            for key in _DASHBOARD_OCCURRENCE)
             if same_occurrence and missing_value:

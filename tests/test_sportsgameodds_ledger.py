@@ -350,6 +350,72 @@ def test_only_expired_reported_epoch_can_adopt_a_lower_balance(tmp_path):
         book.reserve(next_window, 'early', objects=1, now=later, usage=new)
 
 
+def test_authenticated_zero_epoch_keeps_unresolved_exposure_and_rejects_unconfirmed_drop(tmp_path):
+    book = ObjectLedger(tmp_path / 'verified-zero.sqlite')
+    boundary = datetime(2026, 12, 12, 5, tzinfo=timezone.utc)
+    before = boundary - timedelta(minutes=15)
+    original = usage(before, used=82914, limit=100000, rate=50)
+    window = book.select_account_window(original, now=before, initialize=True)
+    book.reserve(window, 'abandoned', objects=155, now=before, usage=original)
+    book.set_paused(window, True)
+
+    def zero(at):
+        return dict(usage(at, used=0, limit=100000, rate=50), intervals={
+            'per-month': dict(used_objects=0, max_objects=100000, used_requests=0)})
+
+    first, second = zero(boundary + timedelta(minutes=5)), zero(boundary + timedelta(minutes=6))
+    at = second['at']
+    with pytest.raises(RuntimeError, match='usage evidence'):
+        book.select_account_window(first, now=first['at'], initialize=True)
+    with pytest.raises(RuntimeError, match='usage evidence'):
+        book.reconcile_expected_zero_reset(first, second, now=at, expected_boundary=boundary+timedelta(days=1))
+    with pytest.raises(RuntimeError, match='unresolved'):
+        book.reconcile_expected_zero_reset(first, second, now=at, expected_boundary=boundary)
+    book.interrupt('abandoned', evidence='prior transport outcome remains unknown')
+    verified = book.reconcile_expected_zero_reset(first, second, now=at, expected_boundary=boundary)
+    reopened = ObjectLedger(book.path)
+    assert reopened.select_account_window(second, now=at, initialize=True) == verified
+    status = reopened.status(verified)
+    assert status['available'] == 89845
+    assert status['paused'] and status['reset_at'] is None
+    assert reopened.rolling_objects(verified, since=before-timedelta(seconds=1)) == 155
+    assert reopened.interruptions(verified)[0]['id'] == 'abandoned'
+    assert reopened.status(window)['initial_used'] == 82914
+    with sqlite3.connect(book.path) as db:
+        assert db.execute('SELECT * FROM sgo_verified_zero_reset').fetchone() == (
+            verified, window, boundary.timestamp(), first['at'].timestamp(), at.timestamp())
+
+
+def test_managed_account_buffer_change_is_scoped_and_reversible(tmp_path):
+    book = ObjectLedger(tmp_path / 'owner-buffer.sqlite')
+    observed = usage(NOW, used=82914, limit=100000, rate=50)
+    window = book.select_account_window(observed, now=NOW, initialize=True)
+    book.reserve(window, 'abandoned', objects=155, now=NOW, usage=observed)
+    book.interrupt('abandoned', evidence='prior process stopped')
+    book.reserve(window, 'still-held', objects=17, now=NOW, usage=observed)
+    book.set_paused(window, True)
+    before = book.status(window)
+
+    def apply(buffer, *, window_id=window, expected=100000, now=NOW):
+        return book.apply_managed_account_buffer(window_id, expected_limit=expected, buffer=buffer,
+                                                 observed=observed, now=now)
+
+    assert not apply(5000, expected=50000)
+    with pytest.raises(RuntimeError, match='usage evidence'):
+        apply(5000, window_id='other-window')
+    with pytest.raises(RuntimeError, match='usage evidence'):
+        apply(5000, now=NOW+timedelta(seconds=61))
+    assert book.status(window) == before
+    assert apply(5000)
+    assert not apply(5000)
+    assert book.status(window) == dict(before, reserve=5000, available=11914)
+    assert apply(10000)
+    assert book.status(window) == before
+    with sqlite3.connect(book.path) as db:
+        assert db.execute('SELECT previous_buffer,configured_buffer FROM sgo_account_buffer_adjustment').fetchall() == [
+            (10000, 5000), (5000, 10000)]
+
+
 def test_protected_account_objects_and_rate_slots_are_reserved_atomically(tmp_path):
     book = ObjectLedger(tmp_path / 'headroom.sqlite')
     observed = usage(NOW, used=88, rate=2)

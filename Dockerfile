@@ -17,6 +17,7 @@ COPY scripts/live_coverage_census.py scripts/pipeline_storage_report.py scripts/
 USER 10001:10001
 
 FROM runtime AS collector
+ENV PREDICT_COLLECTOR_SUPERVISED=1
 CMD ["python", "-m", "app.collection.data_runtime", "--current-config", "/predict/.local/predict-current-config.json"]
 
 FROM runtime AS archive

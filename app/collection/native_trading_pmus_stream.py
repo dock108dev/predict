@@ -136,8 +136,11 @@ class DashboardMarketStream:
         task, self.task = self.task, None
         if task:
             task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+            # Collect the transport's cancellation without swallowing a
+            # concurrent cancellation of the caller by its owning task group.
+            result, = await asyncio.gather(task, return_exceptions=True)
+            if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                raise result
 
     def covers(self, binding):
         image = self.images.get(binding['route'])

@@ -16,7 +16,7 @@ def read(db, identities, *, at, payout_target):
     )
     saved = db.execute(
         "SELECT s.id,s.offer_id,s.payload,s.created_at,o.active,"
-        + native_trading._dashboard_book_reason()
+        + native_trading._dashboard_book_reason(at="%s")
         + " current_reason,"
         " o.book=s.payload->'book' AND o.record=s.payload->'record'"
         " AND o.canonical_game_id=s.payload#>>'{game_link,canonical_game_id}' exact_current_book, "
@@ -27,7 +27,7 @@ def read(db, identities, *, at, payout_target):
         " FROM public.native_trading_snapshot s LEFT JOIN public.native_trading_offer o ON o.id=s.offer_id "
         + native_trading.SOURCE_EVENT
         + " WHERE s.id=ANY(%s)",
-        (at, list(keys)),
+        (at, at, list(keys)),
     ).fetchall()
     snapshots = {row["id"]: row for row in saved}
     access = native_trading._coverage_access(db, sport=None)

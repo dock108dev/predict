@@ -1,7 +1,9 @@
 """Guarded twice-hourly discovery; the experiment owns game checkpoints."""
 
 import asyncio
+from collections import Counter
 from datetime import timedelta
+from math import ceil
 
 from psycopg.errors import LockNotAvailable, QueryCanceled
 
@@ -11,7 +13,8 @@ from . import activity_mode
 from .bulk_checkpoint import owned_thread
 from .current_policy import aggregate_scope
 from .sportsgameodds_adapter import Traversal
-from .sportsgameodds_collector import AccountAdmissionDelayed, RejectedCursor
+from .sportsgameodds_collector import AccountAdmissionDelayed
+from .sportsgameodds_schedule import response_object_charge
 
 
 class ActivityBudgetDelayed(RuntimeError):
@@ -97,7 +100,7 @@ class ModeStore:
 
 
 class ActivityCollector:
-    """Page through league discovery without paid saved-game refresh loops."""
+    """Start fresh discovery slots and working refreshes from the current slate."""
 
     def __init__(self, worker, *, store=None, refresh_references=None):
         self.worker = worker
@@ -106,7 +109,10 @@ class ActivityCollector:
         self.monitor = None
         self.monitor_due = None
         self.last_monitor_slot = None
-        self.retry_at = None
+        self.discovery_attempted = None
+        self.next_discovery_league = None
+        self.planned_at = None
+        self.poll_plan = None
         self.initialized = False
         self.previous_settings = None
 
@@ -132,7 +138,9 @@ class ActivityCollector:
         )
 
     async def new_job(self, kind, status):
-        run = await owned_thread(self.store.begin, kind, status, self.worker.now())
+        at = self.worker.now()
+        run = await owned_thread(self.store.begin, kind, status, at)
+        leagues = list(aggregate_scope(self.worker.service.config))
         if kind == "monitor":
             run.setdefault(
                 "monitor_slot_at",
@@ -141,19 +149,79 @@ class ActivityCollector:
                 )["current_slot_at"],
             )
             self.last_monitor_slot = stamp(run["monitor_slot_at"])
+            if self.next_discovery_league in leagues:
+                offset = leagues.index(self.next_discovery_league)
+                leagues = leagues[offset:] + leagues[:offset]
+        limit = getattr(self.worker, 'page_limit', 2)
+        if plan := status.get('ordinary_poll_plan'):
+            limit = min(limit, plan['available'])
         return dict(
             run=run,
             seen=set(),
             league_index=0,
             traversal=None,
-            leagues=aggregate_scope(self.worker.service.config),
+            leagues=leagues,
+            page_limit=limit,
+            expires_at=stamp(activity_mode.monitor_schedule(status['settings'], at=at)['next_slot_at']),
         )
+
+    async def end_monitor(self, reason):
+        job = self.monitor
+        if job is None:
+            return
+        if pull_id := job.get('last_pull_id'):
+            await owned_thread(self.worker._finish_discovery, pull_id, job['traversal'], reason)
+        await self.save(job, state='partial', reason=reason)
+        self.monitor = None
+
+    def record_skip(self, reason, at):
+        counts = self.worker.metrics.setdefault('discovery_skipped_turns', {})
+        counts[reason] = counts.get(reason, 0) + 1
+        self.worker.metrics['last_discovery_skip'] = dict(at=at.isoformat(), reason=reason)
+
+    def planning(self, status, at):
+        snapshot = getattr(self.worker, 'ordinary_planning_snapshot', None)
+        if snapshot is None or self.worker.ledger is None:
+            return None
+        if self.planned_at is not None and at-self.planned_at < timedelta(seconds=15):
+            status['ordinary_poll_plan'] = self.poll_plan
+            return self.poll_plan
+        plan = snapshot(at)
+        leagues = aggregate_scope(self.worker.service.config)
+        horizon = status['settings']['monitor_horizon_seconds']
+        events = Counter()
+        next_day_events = 0
+        for event in self.worker.events.values():
+            if event['league'] not in leagues or not self.worker.event_in_scope(event, at):
+                continue
+            starts = stamp(event['starts_at'])
+            if starts <= at + timedelta(days=1):
+                next_day_events += 1
+            if horizon is None or starts <= at + timedelta(seconds=horizon):
+                events[event['league']] += 1
+        prior_cost = self.worker.ledger.discovery_cost(now=at)
+        walk_objects = sum(max(1, events[league], prior_cost.get(league, 0)) for league in leagues)
+        # First seen and T−10 are separate acquisitions. Forecast two returned
+        # objects per active event before allocating ordinary working repeats.
+        checkpoints = max(2 * next_day_events, self.worker.experiment_reserved_objects)
+        ordinary = max(0, plan['daily_allowance'] - checkpoints)
+        discovery = ordinary // 4
+        interval = status['settings']['monitor_interval_seconds']
+        pace = max(interval, ceil(86400 * walk_objects / max(1, discovery) / interval) * interval)
+        plan.update(observed_at=at.isoformat(), discovery_walk_objects=walk_objects, discovery_objects_per_day=discovery,
+                    checkpoint_objects_per_day=checkpoints, working_objects_per_day=ordinary-discovery,
+                    discovery_pace_seconds=pace)
+        self.worker.metrics['ordinary_poll_plan'] = plan
+        status['ordinary_poll_plan'] = plan
+        self.planned_at = at
+        self.poll_plan = plan
+        return plan
 
     async def dispatch(self, job, params, status):
         worker = self.worker
         admit_dispatch(worker, status, params["limit"])
         previous = getattr(worker, "collection_run", None)
-        worker.collection_run = job["run"]
+        worker.collection_run = dict(job['run'], turn_expires_at=job['expires_at'].isoformat())
         worker.activity_status = status
         try:
             page = await worker._fetch(params)
@@ -170,6 +238,7 @@ class ActivityCollector:
             self.monitor = None
             return
         league = job["leagues"][job["league_index"]]
+        self.next_discovery_league = job['leagues'][(job['league_index'] + 1) % len(job['leagues'])]
         if job["traversal"] is None:
             job["traversal"] = Traversal(max_pages=worker.max_discovery_pages)
         walk = job["traversal"]
@@ -178,16 +247,26 @@ class ActivityCollector:
             starts_after=job["run"]["scope_start_at"],
             cursor=walk.next_cursor,
         )
+        params['limit'] = min(params['limit'], job['page_limit'])
         params.update(started=False, live=False)
         if job["run"]["scope_end_at"]:
             params["startsBefore"] = job["run"]["scope_end_at"]
         page = await self.dispatch(job, params, status)
+        job['last_pull_id'] = page.pull_id
         walk.add(walk.next_cursor, page)
         # Traversal keeps identities and bounded metadata, not large page bodies.
         walk.pages[-1] = None
+        walk.charged_objects += response_object_charge(len(page.events))
+        worker.metrics.setdefault('discovery_complete', {})[league] = walk.complete
         if walk.complete:
+            if page.pull_id:
+                await owned_thread(worker._finish_discovery, page.pull_id, walk,
+                                   'discovery_cursor_closed; moving_scope_omissions_uncertain')
+            if worker.ledger is not None and hasattr(worker, 'ordinary_planning_snapshot'):
+                worker.ledger.record_discovery(league, completed_at=worker.now(), objects=walk.charged_objects)
             job["league_index"] += 1
             job["traversal"] = None
+            job.pop('last_pull_id')
         if job["league_index"] >= len(job["leagues"]):
             await self.save(job, state="complete")
             self.monitor = None
@@ -212,56 +291,63 @@ class ActivityCollector:
                         at=at,
                     )
             self.initialized = True
-            latest = status.get("runs", {}).get("monitor", {}).get("monitor_slot_at")
-            initial = activity_mode.monitor_schedule(
-                status["settings"], at=at, last_slot=latest
-            )
+            prior_monitor = status.get('runs', {}).get('monitor', {})
+            latest = prior_monitor.get('monitor_slot_at')
             self.last_monitor_slot = stamp(latest) if latest else None
-            if not initial["due"]:
-                slot = stamp(initial["current_slot_at"])
-                self.last_monitor_slot = (
-                    max(self.last_monitor_slot, slot)
-                    if self.last_monitor_slot
-                    else slot
-                )
-            self.monitor_due = stamp(initial["next_monitor_at"])
+            self.discovery_attempted = self.last_monitor_slot
         if (self.previous_settings is not None
                 and self.previous_settings["monitor_horizon_seconds"]
                 != status["settings"]["monitor_horizon_seconds"]):
-            if self.monitor:
-                await self.save(self.monitor, state="partial", reason="settings_changed")
-                self.monitor = None
+            await self.end_monitor('settings_changed')
+        if self.previous_settings != status['settings']:
+            self.planned_at = None
         self.previous_settings = dict(status["settings"])
         self.worker.metrics["activity_mode"] = status
         if self.worker.controls()["stopped"] or self.worker.controls()["source_paused"]:
             return
+        if flush := getattr(self.worker, 'flush_accepted_receipt_index', None):
+            await flush(at)
         settings = status["settings"]
-        schedule = activity_mode.monitor_schedule(
-            settings, at=at, last_slot=self.last_monitor_slot, catch_up=True
-        )
-        self.monitor_due = stamp(schedule["next_monitor_at"])
-        if self.monitor is None and schedule["due"]:
-            self.monitor = await self.new_job("monitor", status)
-            self.monitor_due = stamp(
-                activity_mode.monitor_schedule(
-                    settings, at=at, last_slot=self.last_monitor_slot
-                )["next_monitor_at"]
-            )
-        job = self.monitor
+        schedule = activity_mode.monitor_schedule(settings, at=at, last_slot=self.last_monitor_slot)
+        slot = stamp(schedule['current_slot_at'])
+        self.monitor_due = stamp(schedule['next_slot_at'])
+        if self.monitor and at >= self.monitor['expires_at']:
+            await self.end_monitor('discovery_turn_expired')
+        plan = self.planning(status, at)
+        if plan is not None and plan['reason'] in ('sgo_ordinary_account_planning_limit',
+                                                   'sgo_ordinary_daily_planning_limit'):
+            if await self.worker.observe_planning_account(at):
+                self.planned_at = None
+                plan = self.planning(status, self.worker.now())
+        if plan is not None:
+            await self.worker.publish_ordinary_plan_status(plan)
+        if self.monitor is None and (self.last_monitor_slot is None or slot > self.last_monitor_slot):
+            self.last_monitor_slot = slot
+            if not schedule['due']:
+                self.record_skip('discovery_turn_expired', at)
+            elif plan is not None and not plan['available']:
+                self.record_skip(plan['reason'] or 'sgo_ordinary_daily_planning_limit', at)
+            elif plan is not None and self.discovery_attempted and (
+                    slot - self.discovery_attempted < timedelta(seconds=plan['discovery_pace_seconds'])):
+                self.record_skip('discovery_planning_pace', at)
+            else:
+                self.monitor = await self.new_job('monitor', status)
+                self.discovery_attempted = slot
         if self.refresh_references is not None and await self.refresh_references(status):
             return
-        if self.retry_at and at < self.retry_at:
-            return
-        if job is not None:
+        if self.monitor is not None:
             try:
                 await self.monitor_turn(status)
             except (ActivityBudgetDelayed, AccountAdmissionDelayed) as exc:
-                self.retry_at = max(at + timedelta(seconds=1), exc.retry_at or at + timedelta(minutes=1))
-                await self.save(job, state="budget_delayed", reason=str(exc))
+                reason = exc.reason_code if isinstance(exc, AccountAdmissionDelayed) else str(exc)
+                self.record_skip(reason, at)
+                await self.end_monitor(reason)
+                if interrupted := getattr(self.worker, 'record_reference_interruption', None):
+                    await interrupted(exc)
                 self.worker.metrics["activity_budget"] = dict(
                     activity_mode.operating_budget(),
-                    retry_at=self.retry_at.isoformat(),
-                    reason=str(exc),
+                    next_turn_at=self.monitor_due.isoformat(),
+                    reason=reason,
                     account_guards="also_required",
                 )
                 return
@@ -273,28 +359,23 @@ class ActivityCollector:
                     "account reset",
                     "reservation",
                 )
-                if any(word in str(exc) for word in waits):
-                    self.retry_at = at + timedelta(seconds=60)
-                    await self.save(
-                        job, state="budget_delayed", reason="account_or_rate_guard"
-                    )
-                    return
-                await self.save(job, state="partial", reason=type(exc).__name__)
-                self.monitor = None
-                self.retry_at = at + timedelta(seconds=60)
+                reason = 'account_or_rate_guard' if any(word in str(exc) for word in waits) else type(exc).__name__
+                self.record_skip(reason, at)
+                await self.end_monitor(reason)
+                if interrupted := getattr(self.worker, 'record_reference_interruption', None):
+                    await interrupted(exc)
                 return
             except (LockNotAvailable, QueryCanceled) as exc:
                 # Keep earlier pages if storage interrupted this turn.
                 failure(__name__, "ordinary_monitor_storage_interrupted", exc)
-                await self.save(job, state="partial", reason="ordinary_storage_busy")
-                self.monitor = None
+                self.record_skip('ordinary_storage_busy', at)
+                await self.end_monitor('ordinary_storage_busy')
                 return
-            except (ValueError, RejectedCursor) as exc:
-                await self.save(job, state="partial", reason=bounded_failure_reason(exc))
-                self.monitor = None
-                self.retry_at = at + timedelta(seconds=60)
+            except ValueError as exc:
+                reason = bounded_failure_reason(exc)
+                self.record_skip(reason, at)
+                await self.end_monitor(reason)
                 return
-        self.retry_at = None
         if self.monitor is None:
             # Initialization has completed even when the next configured slot
             # is in the future. A waiting source is not a connecting source;
@@ -316,7 +397,4 @@ class ActivityCollector:
                 await self.tick()
                 await asyncio.sleep(1)
         finally:
-            if self.monitor:
-                await self.save(
-                    self.monitor, state="partial", reason="source_stopped_or_paused"
-                )
+            await self.end_monitor('source_stopped_or_paused')

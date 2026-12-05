@@ -142,7 +142,18 @@ class NativeTradingSQL(PregameFixture):
                 (runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,dispatch,
                  status,fingerprint,paused_sources,global_stopped)
                 VALUES ('depth-gap',1,%s,%s,'running','{}','{}',true,%s,'fixture','[]',false)""",
-                (at, gap_at, Jsonb(status)))
+                (at, at, Jsonb({})))
+            stale = native_trading.dashboard(db, at=checked, until=checked + native_trading.HORIZON,
+                                             view='upcoming', live_projection=True, landing=True)
+            self.assertEqual(stale['positive_offers'], [])
+            stale_stream = next(quote for row in stale['rows'] for quote in (row, *row['other_quotes'])
+                                if quote['native_source']['native_market_id'] == 'polymarket_us-stream')
+            self.assertEqual(stale_stream['calculation']['reason'], 'native_book_gap')
+            query = {key: stale_stream[key] for key in ('market_id', 'pull_id', 'revision')}
+            stale_follow = native_trading.detail(db, dict(query, offer_id=stale_stream['id'], amount='25'),
+                                                 at=checked, stake='25', follow=True)
+            self.assertEqual(stale_follow['liquidity']['reason'], 'native_book_gap')
+            db.execute("UPDATE data_runtime SET heartbeat_at=%s,status=%s WHERE singleton", (gap_at, Jsonb(status)))
             after_gap = gap_at + timedelta(seconds=2)
             packet = native_trading.dashboard(db, at=after_gap, until=after_gap + native_trading.HORIZON,
                                               view='upcoming', live_projection=True, landing=True)
@@ -238,10 +249,6 @@ class NativeTradingSQL(PregameFixture):
                 return native_trading.dashboard(db, at=when, until=when + native_trading.HORIZON,
                     view="ranked", live_projection=True, focused=focused, pins=pins)
 
-            def revalue(when):
-                retained = db.execute("SELECT book,record FROM public.native_trading_offer").fetchone()
-                native_trading.publish(db, {"book": dict(retained["book"], _record=retained["record"])}, at=when)
-
             def admit(data, when, pull):
                 parsed = parse_page(json.dumps(data).encode(), when.isoformat())
                 acquired = replace(parsed, pull_id=pull, attempt_id=pull + "-attempt", request_scope={})
@@ -258,7 +265,6 @@ class NativeTradingSQL(PregameFixture):
 
             checked = at + timedelta(minutes=16)
             admit(page(), checked, "second-poll")
-            revalue(checked)
             confirmation = dashboard(checked, pins=[first["id"]])
             (same_price,) = confirmation["tracked_offers"]
             self.assertEqual(same_price["id"], first["id"])
@@ -276,8 +282,6 @@ class NativeTradingSQL(PregameFixture):
             offer = changed_page["data"][0]["odds"]["points-home-game-sp-home"]["byBookmaker"]["fanduel"]
             offer.update(odds="+120", lastUpdatedAt=changed_at.isoformat())
             admit(changed_page, changed_at, "changed-poll")
-            self.assertEqual(dashboard(changed_at, focused=True)["positive_offers"], [])
-            revalue(changed_at)
             (changed,) = dashboard(changed_at)["positive_offers"]
             self.assertNotEqual(changed["display"]["net_ev"], first["display"]["net_ev"])
 
@@ -285,7 +289,6 @@ class NativeTradingSQL(PregameFixture):
             offer["available"] = False
             admit(changed_page, withdrawn_at, "withdrawn-poll")
             self.assertEqual(dashboard(withdrawn_at, focused=True)["positive_offers"], [])
-            revalue(withdrawn_at)
             self.assertEqual(dashboard(withdrawn_at)["positive_offers"], [])
 
     async def test_fresh_book_count_survives_confirmed_unchanged_http_book(self):
@@ -1384,7 +1387,7 @@ class NativeTradingSQL(PregameFixture):
             duplicate['canonical_game_id'] = 'source:sportsgameodds:other-sgo-event'
             self.assertEqual(link(event, [anchor, duplicate])['reason'], 'ambiguous_occurrence')
 
-    async def test_native_commit_is_independent_of_sgo_writer_and_orders_waiting_books(self):
+    async def test_native_and_sgo_commit_share_order_and_keep_latest_native_book(self):
         at = stamp(AT)
         original = page()
         for odd in original["data"][0]["odds"].values():
@@ -1410,45 +1413,38 @@ class NativeTradingSQL(PregameFixture):
                 native.execute(
                     "SELECT pg_advisory_lock(%s)", (native_trading.PUBLICATION_LOCK,)
                 )
-                with self.connect() as sgo, sgo.transaction():
-                    sgo.execute("SELECT pg_advisory_xact_lock(901095)")
-                    waiting = asyncio.create_task(trader.save({"older": older}))
-                    while not native.execute(
-                        "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' "
-                        "AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) "
-                        "AND objid=%s AND NOT granted) AS waiting",
-                        (native_trading.PUBLICATION_LOCK,),
-                    ).fetchone()["waiting"]:
-                        await asyncio.sleep(0.01)
-                    self.assertEqual(
-                        native_trading.publish(native, {"newer": newer}, at=newer_at)["published"], 1
-                    )
-                    # Publish an SGO reference change before the older writer
-                    # can enter. Only the current book may revalue against it.
-                    self.ingest(sgo, page())
+                waiting = asyncio.create_task(trader.save({"older": older}))
+                while not native.execute(
+                    "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' "
+                    "AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) "
+                    "AND objid=%s AND NOT granted) AS waiting",
+                    (native_trading.PUBLICATION_LOCK,),
+                ).fetchone()["waiting"]:
+                    await asyncio.sleep(0.01)
+                self.assertEqual(
+                    native_trading.publish(native, {"newer": newer}, at=newer_at)["published"], 1
+                )
+
+                def admit():
+                    with self.connect() as sgo:
+                        with patch("tests.pregame_fixture.AT", newer_at.isoformat()):
+                            self.ingest(sgo, page())
+
+                sportsbook = asyncio.create_task(asyncio.to_thread(admit))
             self.assertTrue(await waiting)
+            await sportsbook
             with self.connect() as reader:
                 current = reader.execute(
-                    "SELECT book,game_link,book_valid_until,reference_valid_until "
-                    "FROM public.native_trading_offer"
+                    "SELECT book,game_link,book_valid_until,reference_valid_until FROM public.native_trading_offer"
                 ).fetchone()
                 self.assertEqual(current["book"]["sequence"], 11)
                 self.assertEqual(current["book_valid_until"], stamp(source["scheduled_start"]))
                 self.assertEqual(current["game_link"]["sgo_event_id"], source["id"])
                 self.assertEqual(current["game_link"]["status"], "matched")
                 self.assertEqual(
-                    reader.execute("SELECT count(*) AS n FROM public.native_trading_snapshot").fetchone()["n"], 1
-                )
-                self.assertIsNone(current["reference_valid_until"])
-            self.assertTrue(await trader.save({"current": newer}))
-            self.assertTrue(await trader.save({"duplicate": newer}))
-            with self.connect() as reader:
-                self.assertEqual(
                     reader.execute("SELECT count(*) AS n FROM public.native_trading_snapshot").fetchone()["n"], 2
                 )
-                self.assertIsNotNone(reader.execute(
-                    "SELECT reference_valid_until FROM public.native_trading_offer"
-                ).fetchone()["reference_valid_until"])
+                self.assertIsNotNone(current["reference_valid_until"])
 
     async def test_native_publication_defers_to_pending_late_checkpoint(self):
         at = stamp(AT)
@@ -1505,7 +1501,7 @@ class NativeTradingSQL(PregameFixture):
                 "DELETE FROM public.delivery_clock WHERE provider='sportsgameodds'"
             )
 
-    async def test_later_monitor_page_revalues_same_book_after_deferred_publication(
+    async def test_later_monitor_page_revalues_same_book_in_source_commit(
         self,
     ):
         from app.storage.delivery_clocks import sgo_admitted
@@ -1547,14 +1543,6 @@ class NativeTradingSQL(PregameFixture):
                         (pull, pull, received),
                     )
 
-        owner = SimpleNamespace(
-            service=SimpleNamespace(
-                dispatch=True, globally_stopped=False, paused_sources=[], runtime_id="fixture"
-            )
-        )
-        trader = NativeTrading(owner, connector=self.connect, now=lambda: now)
-        trader.protected = lambda: False
-        cursor, _ = trader.reference_changes(None)
         with self.connect() as db, db.transaction():
             with patch('tests.pregame_fixture.AT', now.isoformat()):
                 self.ingest(db, page())
@@ -1565,13 +1553,6 @@ class NativeTradingSQL(PregameFixture):
                 VALUES('monitor-first','monitor-later','fixture',%s,'{}')""",
                 (now,),
             )
-        trader.protected = lambda: True
-        self.assertEqual(await trader.revalue_references(cursor), cursor)
-        self.assertEqual(trader.progress["reference_publication"]["reason"], "protected_checkpoint")
-        self.assertEqual(trader.progress["reference_publication"]["pending_heads"], 1)
-        trader.protected = lambda: False
-        self.assertEqual(await trader.revalue_references(cursor), cursor)
-        self.assertEqual(trader.reference_changes(cursor), (cursor, {}))
         with self.connect() as db:
             updated = db.execute("SELECT * FROM native_trading_offer").fetchone()
             newest_pull = db.execute(

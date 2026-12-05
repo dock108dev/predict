@@ -9,6 +9,153 @@ from app.collection import native_recovery
 
 
 class StorageMaintenanceSQL(LatestBoardFixture):
+    async def test_stalled_collector_exits_with_ownership_and_supervisor_recovers_pressure(self):
+        import asyncio
+        from datetime import timedelta
+        import json
+        from pathlib import Path
+        import sys
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+
+        from app.collection.current_policy import DEFAULT
+        from app.collection.local_ownership import LocalOwnership
+        from app.collection.runtime_status import RUNTIME_LOCK, RuntimeState
+        from app.collection.sportsgameodds_ledger import ObjectLedger
+        from app.research import experiment
+        from app.storage.store import stamp
+        from tests.latest_board_fixture import SOCKET
+
+        with TemporaryDirectory(prefix='predict-maintenance-handoff-') as directory:
+            root = Path(directory)
+            ledger = ObjectLedger(root/'fixture-ledger.sqlite3')
+            at = stamp('2026-12-05T16:23:00Z')
+            ledger.create_window('fixture:window', limit=100_000, initial_used=2, reserve=10_000,
+                                 reset_at=stamp('2026-12-12T05:00:00Z'))
+            ledger.reserve('fixture:window', 'unresolved-paid-dispatch', objects=3, now=at)
+            accounting = ledger.status('fixture:window')
+            state = RuntimeState(self.connect)
+            state.write(SimpleNamespace(runtime_id='prior-owner', config=DEFAULT, states={},
+                        dispatch=True, status=lambda: {}), paused_sources={'novig'})
+            with self.connect() as db:
+                event = dict(provider='sportsgameodds', source_event_id='pressure-protected',
+                             event_id='pressure-protected', league='NCAAB', home='home', away='away',
+                             title='Away at Home', starts_at=(at+timedelta(minutes=11)).isoformat(), status={})
+                self.assertEqual(experiment.discover(db, [event], at=at)['discovered'], 1)
+                early, = experiment.due(db, at=at, limit=1)
+                experiment.fail_checkpoint(db, early['game_id'], 'early', 'fixture_early_unavailable',
+                                           token=early['token'], at=at)
+                target = at + timedelta(minutes=1)
+                late, = experiment.due(db, at=target, limit=1)
+                self.assertEqual(late['checkpoint'], 'late')
+                reserved = experiment.next_late_storage_reservation(db, at=target)
+                self.assertGreater(reserved, 0)
+                protected = db.execute('SELECT * FROM ev_experiment_record ORDER BY id').fetchall()
+                db.execute('CREATE EXTENSION IF NOT EXISTS pgstattuple')
+                db.execute('CREATE TABLE pressure_fixture(id integer PRIMARY KEY,payload text)')
+                db.execute("""INSERT INTO pressure_fixture
+                    SELECT n,repeat('working storage pressure ',60) FROM generate_series(1,12000) n""")
+                db.execute('DELETE FROM pressure_fixture WHERE id>5')
+                db.execute('VACUUM (TRUNCATE FALSE) pressure_fixture')
+                before = sql_usage(db)
+                exact = db.execute('SELECT * FROM pressure_fixture ORDER BY id').fetchall()
+
+            script = r'''
+import asyncio
+import json
+from pathlib import Path
+import sys
+import psycopg
+from app.collection import current_storage_policy as limits
+from app.collection.current_policy import DEFAULT
+from app.collection.current_service import CurrentService
+from app.collection.data_runtime import DataRuntime, ShutdownDeadline
+from app.collection.local_ownership import LocalOwnership
+from app.storage import storage_maintenance as maintenance
+from app.storage.payload_codec import payload_row
+from app.storage.store import open_retained
+from tests.test_current_service import FakeWorker
+
+socket, database, directory, measured, mode = sys.argv[1:]
+root = Path(directory)
+limits.SQL_BYTE_CAP = int(measured) + 128*limits.MIB - 1024**2
+maintenance.PRESSURE_BYTES = 0
+maintenance.COMPACT_TABLES = () if mode == 'stalled' else ('pressure_fixture',)
+
+def connect():
+    return open_retained(psycopg.connect(host=socket, port=55432, user='prediction_arb',
+                         dbname=database, autocommit=True, row_factory=payload_row))
+
+class StalledBoard:
+    def start(self):
+        pass
+
+    async def close(self):
+        print('cleanup stalled', flush=True)
+        await asyncio.Future()
+
+async def collect(deadline):
+    service = CurrentService(dict(DEFAULT, aggregate_enabled=False),
+        directory=root/'source', ownership=LocalOwnership(root/'source.lock'), worker_factory=FakeWorker)
+    runtime = DataRuntime(service=service, connector=connect, owner=LocalOwnership(root/'runtime.lock'),
+        board_factory=(lambda _: StalledBoard()) if mode == 'stalled' else None,
+        shutdown_deadline=deadline)
+    await runtime.start()
+    assert runtime.paused_sources == {'novig'}
+    assert service.dispatch == (mode != 'stopped')
+    if mode == 'stalled':
+        await runtime.stopping.wait()
+        assert runtime.storage_interval
+    else:
+        print(json.dumps(runtime.startup_maintenance), flush=True)
+    await runtime.close()
+
+deadline = ShutdownDeadline(seconds=2)
+asyncio.run(collect(deadline))
+deadline.cancel()
+'''
+
+            async def launch(mode):
+                return await asyncio.create_subprocess_exec(
+                    sys.executable, '-c', script, SOCKET, self.name, directory, str(before), mode,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+
+            stalled = await launch('stalled')
+            try:
+                self.assertEqual(await asyncio.wait_for(stalled.stdout.readline(), 12), b'cleanup stalled\n')
+                with self.connect() as other:
+                    self.assertFalse(other.execute('SELECT pg_try_advisory_lock(%s) held',
+                                                   (RUNTIME_LOCK,)).fetchone()['held'])
+                with self.assertRaisesRegex(ValueError, 'Another local process owns'):
+                    LocalOwnership(root/'runtime.lock').acquire('competing-collector')
+                output, errors = await asyncio.wait_for(stalled.communicate(), 5)
+                self.assertEqual(stalled.returncode, 1, (output, errors))
+                self.assertIn(b'data_runtime_shutdown_timeout phase=data_runtime_close_StalledBoard', errors)
+            finally:
+                if stalled.returncode is None:
+                    stalled.kill()
+                    await stalled.wait()
+
+            recovered = await launch('recovered')
+            output, errors = await asyncio.wait_for(recovered.communicate(), 12)
+            self.assertEqual(recovered.returncode, 0, (output, errors))
+            report = json.loads(output)
+            self.assertEqual([row['table'] for row in report['rewrites']], ['pressure_fixture'])
+            self.assertLess(report['after_bytes'], before - 1024**2)
+            self.assertEqual(state.retained_controls(), ({'novig'}, False))
+            with self.connect() as db:
+                self.assertEqual(db.execute('SELECT * FROM pressure_fixture ORDER BY id').fetchall(), exact)
+                self.assertEqual(db.execute('SELECT * FROM ev_experiment_record ORDER BY id').fetchall(), protected)
+                self.assertTrue(experiment.task_authorized(db, late['token'], at=target))
+                self.assertEqual(experiment.next_late_storage_reservation(db, at=target), reserved)
+                db.execute('DROP TABLE pressure_fixture')
+                db.execute('UPDATE data_runtime SET global_stopped=true WHERE singleton')
+            stopped = await launch('stopped')
+            output, errors = await asyncio.wait_for(stopped.communicate(), 12)
+            self.assertEqual(stopped.returncode, 0, (output, errors))
+            self.assertEqual(state.retained_controls(), ({'novig'}, True))
+            self.assertEqual(ledger.status('fixture:window'), accounting)
+
     async def test_low_rewrite_disk_headroom_defers_copy_and_retries_without_losing_rows(self):
         from types import SimpleNamespace
         from app.storage import storage_maintenance as maintenance

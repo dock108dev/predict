@@ -54,6 +54,7 @@ PULL_FAILURE_REASONS = frozenset({
     'research_retention_capacity', 'research_sql_runway', 'transport_does_not_retain_error_bodies',
     'sgo_account_object_allowance', 'sgo_account_request_limit', 'sgo_account_reservation_pending',
     'sgo_account_usage_unreconciled', 'sgo_daily_pacing', 'sgo_protected_checkpoint_headroom',
+    'sgo_ordinary_account_planning_limit', 'sgo_ordinary_daily_planning_limit', 'sgo_ordinary_turn_expired',
     'sgo_provider_interval_limit', 'sgo_provider_interval_usage_stale',
     'sgo_provider_interval_usage_unreported', 'sgo_provider_rate_limited',
     'collection paused or rate limited', 'collection stopped or source paused',

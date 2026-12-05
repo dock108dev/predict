@@ -1,5 +1,7 @@
 import {dateTime,venue,readable,percent,odds,selection,fairOdds,number} from './workspace-format.js';
 import {nativeVenuePrice} from './pregame-prices.js';
+import {calculationReason, lastKnownSportsbookEV} from './dashboard-price-evidence.js';
+import {evidenceClock} from './pregame-liquidity.js';
 
 const node=(tag,text,cls)=>{const value=document.createElement(tag);if(text!==undefined)value.textContent=text;if(cls)value.className=cls;return value;};
 function cell(row,label,...values){const cell=node('td');cell.dataset.label=label;for(const [i,value]of values.filter(v=>v!==null&&v!==undefined&&v!=='').entries())cell.append(node(i?'small':'strong',value));row.append(cell);return cell;}
@@ -309,14 +311,22 @@ export function renderNativeObservation(root, evidence, exact){
  quote.append(node('p',`${row.league} · ${dateTime(row.kickoff)}`,'research-muted'));
  const clocks=node('dl',undefined,'market-inspector-summary');
  const proof=saved.book_evidence;
+ const ev=storedEV(row);
+ const dashboardEV=percent(saved.dashboard_calculation?.net_ev_percent);
+ const clock=value=>evidenceClock(value)||'Not recorded';
  for(const [name,value]of [
-  ['Venue price time',dateTime(book.source_at)],['Receipt time',dateTime(book.received_at)],
+  ['Venue price time',clock(book.source_at)],['Receipt time',clock(book.received_at)],
   ...(proof?[
-   ['Qualified confirmation',dateTime(proof.confirmed_at)],['Confirmation basis',readable(proof.confirmation_basis)],
-   ['Evidence admitted',dateTime(proof.admitted_at)],['Valid through at capture',dateTime(proof.current_until)],
+   ['Qualified confirmation',clock(proof.confirmed_at)],['Confirmation basis',readable(proof.confirmation_basis)],
+   ['Evidence admitted',clock(proof.admitted_at)],['Valid through at capture',clock(proof.current_until)],
    ['Validity limited by',readable(proof.limiting_dependency)],
   ]:[]),
-  ['Published in Predict',dateTime(saved.calculated_at)],['Saved EV',storedEV(row)||'Unavailable'],
+  ['Published in Predict',clock(saved.calculated_at)],
+  ...(dashboardEV ? [['Published Dashboard EV',dashboardEV]] : []),
+  ...(dashboardEV !== ev || !dashboardEV ? [['Saved EV',ev||'Unavailable']] : []),
+  ...(ev && row.reference_status==='last_known' ? [['Calculation basis',lastKnownSportsbookEV]] : []),
+  ...(!ev && (row.calculation?.reason || saved.reference_reason) ?
+   [['EV unavailable',calculationReason(row.calculation?.reason || saved.reference_reason)]] : []),
   ...(row.liquidity?.reason==='truncated' && row.liquidity.full_size_supported===false
    ? [['Saved sizing','Unavailable · Insufficient proven depth']] : []),
   ['Captured fee treatment',saved.fee_mode?(saved.fee_mode.enabled?'Fees enabled':'Fees excluded'):'Unrecorded'],
@@ -330,7 +340,7 @@ export function renderNativeObservation(root, evidence, exact){
   for(const item of used.prices){
    const provider=item.provider==='sportsgameodds'?'SportsGameOdds':item.provider||'SportsGameOdds';
    const side=readable(item.side)+(item.side===used.selected_outcome?' (this selection)':'');
-   const referenceLine=node('li',`${venue(item.venue||used.book)} via ${provider} · ${side} · ${odds(item.price_american)} · Price time ${dateTime(item.source_at)} · Received ${dateTime(item.received_at)}`);
+   const referenceLine=node('li',`${venue(item.venue||used.book)} via ${provider} · ${side} · ${odds(item.price_american)} · Price time ${clock(item.source_at)} · Last checked ${clock(item.checked_at || item.received_at)}`);
    const pull=item.acquisition?.pull_id;
    if(pull){
     const link=node('a','Open sportsbook pull');

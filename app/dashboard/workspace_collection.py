@@ -30,6 +30,7 @@ def _sportsbook_reference(current, runtime, sources, active, paused):
     metrics = source.get('metrics') or {}
     admission = metrics.get('account_admission') or {}
     usage = metrics.get('provider_usage') or {}
+    plan = metrics.get('ordinary_poll_plan') or {}
     source_status = list((source.get('status') or {}).values())
     delayed = next((row['reason_code'] for row in [metrics, *source_status] if row.get('state') == 'budget_delayed'
                     and (row.get('reason_code') or '').startswith('sgo_')), None)
@@ -48,6 +49,9 @@ def _sportsbook_reference(current, runtime, sources, active, paused):
         interval, metric = admission.get('interval'), admission.get('metric')
     elif source.get('worker_behavior') in ('terminal_failure', 'unavailable'):
         state, reason = 'unavailable', 'source_unavailable'
+    elif plan.get('reason'):
+        state, reason = 'blocked', plan['reason']
+        observed_at = _iso(plan.get('observed_at'))
     elif admission.get('state') == 'ready':
         state, observed_at = 'ready', _iso(admission.get('at'))
     elif delayed:
@@ -58,21 +62,27 @@ def _sportsbook_reference(current, runtime, sources, active, paused):
         state = 'checking'
     interval_usage = (usage.get('intervals') or {}).get(interval) or {}
     quantity = {'objects': 'objects', 'object': 'objects', 'requests': 'requests', 'request': 'requests'}.get(metric)
-    return dict(source='sportsgameodds', scope='sportsbook_reference', state=state, reason_code=reason,
+    result = dict(source='sportsgameodds', scope='sportsbook_reference', state=state, reason_code=reason,
                 observed_at=observed_at, retry_at=retry_at, interval=interval, metric=quantity,
                 interval_used=interval_usage.get('used_' + quantity) if quantity else None,
                 interval_limit=interval_usage.get('max_' + quantity) if quantity else None,
                 provider_reset_at=_iso(usage.get('reset_at')),
                 last_valid_receipt_at=_iso(source.get('last_valid_receipt_at')))
+    if plan:
+        result.update(expected_reset_at=_iso(plan.get('expected_reset_at')), account_target=plan.get('account_target'),
+                      planning_headroom=plan.get('planning_headroom'), hard_headroom=plan.get('hard_headroom'),
+                      daily_plan_allowance=plan.get('daily_allowance'), operating_day_plan_spend=plan.get('operating_day_objects'))
+    return result
 
 
 def _fresh_pregame_reference(db, at):
     # Feed liveness needs one supported quote. Only the normal per-contract
     # selector can verify exact settlement, lines and opposing sportsbook pairs.
     return db.execute("""SELECT EXISTS (
-        SELECT 1 FROM public.current_sgo_reference
-        WHERE expires_at>%s AND source_order>%s
-          AND source_order<=received_order AND received_order<=%s
+        SELECT 1 FROM public.sgo_quote_revision quote
+        WHERE is_current AND expires_at>%s AND COALESCE(checked_order,received_order)>%s
+          AND source_order<=received_order AND COALESCE(checked_order,received_order)<=%s
+          AND NOT EXISTS(SELECT 1 FROM public.sgo_line_presence p WHERE p.quote_id=quote.id AND p.expired)
           AND bookmaker_id=ANY(%s) AND facts->>'phase'='pregame'
           AND facts->>'period'='game' AND facts->>'partition' IS DISTINCT FROM 'three_way'
           AND facts->'available'='true'::jsonb AND facts->>'price_american' IS NOT NULL

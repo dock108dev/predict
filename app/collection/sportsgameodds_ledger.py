@@ -63,6 +63,7 @@ class ObjectLedger:
                     resolved_at REAL
                 );
                 CREATE INDEX IF NOT EXISTS sgo_reservation_window ON sgo_object_reservation(window_id, status);
+                CREATE INDEX IF NOT EXISTS sgo_reservation_clock ON sgo_object_reservation(created_at);
                 CREATE TABLE IF NOT EXISTS sgo_http_request (account TEXT NOT NULL, requested_at REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS sgo_http_rate ON sgo_http_request(account, requested_at);
                 CREATE TABLE IF NOT EXISTS sgo_http_clock (account TEXT PRIMARY KEY, last_at REAL NOT NULL);
@@ -75,6 +76,16 @@ class ObjectLedger:
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                     window_id TEXT NOT NULL REFERENCES sgo_object_window(id),
                     observed_at REAL NOT NULL, observed_used INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS sgo_verified_zero_reset (
+                    window_id TEXT PRIMARY KEY REFERENCES sgo_object_window(id),
+                    previous_window_id TEXT NOT NULL REFERENCES sgo_object_window(id),
+                    expected_boundary REAL NOT NULL, first_zero_at REAL NOT NULL, second_zero_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS sgo_account_buffer_adjustment (
+                    window_id TEXT NOT NULL REFERENCES sgo_object_window(id),
+                    observed_at REAL NOT NULL, limit_objects INTEGER NOT NULL,
+                    previous_buffer INTEGER NOT NULL, configured_buffer INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS sgo_reservation_context (
                     reservation_id TEXT PRIMARY KEY REFERENCES sgo_object_reservation(id),
@@ -210,6 +221,80 @@ class ObjectLedger:
             db.execute('''INSERT INTO sgo_active_account_window VALUES(1,?,?,?)
                 ON CONFLICT(singleton) DO UPDATE SET window_id=excluded.window_id,
                     observed_at=excluded.observed_at, observed_used=excluded.observed_used''', (window, seen, used))
+            db.execute('COMMIT')
+        return window
+
+    def apply_managed_account_buffer(self, window_id, *, expected_limit, buffer, observed, now):
+        """Apply owner policy to one freshly reconciled account window."""
+        seen, limit, used, rate, reset = _usage_observation(observed, _time(now))
+        _integer(expected_limit, 'expected plan limit', positive=True)
+        _integer(buffer, 'account buffer', positive=True)
+        if buffer >= expected_limit:
+            raise ValueError('account buffer must leave an allowance')
+        if limit != expected_limit:
+            return False
+        with self._connect() as db:
+            db.row_factory = sqlite3.Row
+            db.execute('BEGIN IMMEDIATE')
+            active = self._active_window(db)
+            if (not active or active['id'] != window_id or (active['observed_at'], active['limit_objects'],
+                    active['observed_used'], active['requests_per_minute'], active['reset_at']) !=
+                    (seen, limit, used, rate, reset)):
+                raise RuntimeError(USAGE_ERROR)
+            previous = active['reserve_objects']
+            if previous == buffer:
+                db.execute('COMMIT')
+                return False
+            db.execute('UPDATE sgo_object_window SET reserve_objects=? WHERE id=?', (buffer, window_id))
+            db.execute('INSERT INTO sgo_account_buffer_adjustment VALUES(?,?,?,?,?)',
+                       (window_id, seen, limit, previous, buffer))
+            db.execute('COMMIT')
+        return True
+
+    def reconcile_expected_zero_reset(self, first, observed, *, expected_boundary, now):
+        """New local epoch from two same-account zero meters, without a claimed reset timestamp."""
+        current = _time(now)
+        seen, limit, used, rate, reset = _usage_observation(observed, current)
+        first_at = _time(first['at'])
+        _, first_limit, first_used, first_rate, first_reset = _usage_observation(first, first_at)
+        boundary = _time(expected_boundary)
+        for reading in (first, observed):
+            monthly = reading.get('intervals', {}).get('per-month', {})
+            if (monthly.get('used_objects') != 0 or monthly.get('max_objects') != limit
+                    or monthly.get('used_requests') not in (None, 0)):
+                raise RuntimeError(USAGE_ERROR)
+        if (used or first_used or reset is not None or first_reset is not None
+                or (first_limit, first_rate) != (limit, rate) or not 60 <= seen-first_at <= 180
+                or not boundary <= first_at <= seen < boundary + 3 * 86400):
+            raise RuntimeError(USAGE_ERROR)
+        with self._connect() as db:
+            db.row_factory = sqlite3.Row
+            db.execute('BEGIN IMMEDIATE')
+            active = self._active_window(db)
+            if (not active or active['reset_at'] is not None or active['observed_at'] >= first_at
+                    or active['observed_used'] <= 0 or active['limit_objects'] != limit
+                    or active['requests_per_minute'] != rate):
+                raise RuntimeError(USAGE_ERROR)
+            account = self._account_identity(db)
+            prefix = account + ':'
+            unverified = db.execute('''SELECT 1 FROM sgo_object_reservation
+                WHERE (window_id=? OR substr(window_id,1,?)=?)
+                  AND (status IN ('held','overrun') OR
+                       (created_at>=? AND (status<>'resolved' OR charged<>0))) LIMIT 1''',
+                (account, len(prefix), prefix, first_at)).fetchone()
+            if unverified:
+                raise RuntimeError('unresolved object reservation')
+            window = f'{prefix}verified-zero:{expected_boundary.date().isoformat()}'
+            if db.execute('SELECT 1 FROM sgo_object_window WHERE id=?', (window,)).fetchone():
+                raise RuntimeError(USAGE_ERROR)
+            db.execute('''INSERT INTO sgo_object_window
+                (id,limit_objects,initial_used,reserve_objects,requests_per_minute,paused,retry_after)
+                VALUES(?,?,0,?,?,?,?)''', (window, limit, active['reserve_objects'], rate,
+                                            active['paused'], active['retry_after']))
+            db.execute('INSERT INTO sgo_verified_zero_reset VALUES(?,?,?,?,?)',
+                       (window, active['id'], boundary, first_at, seen))
+            db.execute('''UPDATE sgo_active_account_window SET window_id=?,observed_at=?,observed_used=0
+                WHERE singleton=1''', (window, seen))
             db.execute('COMMIT')
         return window
 
@@ -481,13 +566,14 @@ class ObjectLedger:
                                [(reservation_id, league, phase, count) for (league, phase), count in breakdown.items()])
             db.execute('COMMIT')
 
-    def rolling_objects(self, window_id: str, *, since: datetime) -> int:
+    def rolling_objects(self, window_id: str, *, since: datetime, include_since=False) -> int:
         """Count recent exposure across this account's pacing boundaries."""
         start = _time(since)
         account = window_id.split(':', 1)[0]
         prefix = account + ':'
         with self._connect() as db:
-            return db.execute("SELECT COALESCE(SUM(CASE WHEN status='resolved' THEN charged ELSE MAX(reserved,COALESCE(charged,0)) END),0) FROM sgo_object_reservation WHERE (window_id=? OR substr(window_id,1,?)=?) AND created_at>?", (account,len(prefix),prefix,start)).fetchone()[0]
+            comparison = '>=' if include_since else '>'
+            return db.execute(f"SELECT COALESCE(SUM(CASE WHEN status='resolved' THEN charged ELSE MAX(reserved,COALESCE(charged,0)) END),0) FROM sgo_object_reservation WHERE (window_id=? OR substr(window_id,1,?)=?) AND created_at{comparison}?", (account,len(prefix),prefix,start)).fetchone()[0]
 
     def rolling_expirations(self, window_id: str, *, now: datetime) -> list[tuple[datetime, int]]:
         """Read charge ages for scheduling. Existing reservations stay untouched."""

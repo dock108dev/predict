@@ -51,6 +51,9 @@ const referenceReasons = {
   sgo_usage_unreconciled:'Provider usage and the local ledger could not be reconciled.',
   sgo_charge_unresolved:'A provider charge is awaiting reconciliation.',
   sgo_daily_pacing:'Local rolling daily object budget reached.',
+  sgo_ordinary_daily_planning_limit:'The daily working refresh budget has been allocated.',
+  sgo_ordinary_account_planning_limit:'The working refresh budget for this account period has been allocated.',
+  operational_object_budget:'The rolling collection budget has been allocated.',
   sgo_request_rate:'Local request pacing limit reached.',
   sgo_account_or_collection_unavailable:'The reference worker reported an account or collection failure.',
   collection_stopped:'Collection was stopped.',
@@ -75,6 +78,9 @@ function referenceSummary(reference, note, includeReceipt) {
     summary.push(`Provider ${constraint} usage was not reported.`);
   } else if (constraint && code === 'sgo_provider_interval_usage_stale') {
     summary.push(`Provider ${constraint} usage is stale.`);
+  } else if (code === 'sgo_ordinary_daily_planning_limit' && Number.isFinite(reference.daily_plan_allowance)
+      && Number.isFinite(reference.operating_day_plan_spend)) {
+    summary.push(`${reference.operating_day_plan_spend.toLocaleString()} objects since midnight Eastern against a ${reference.daily_plan_allowance.toLocaleString()}-object daily plan.`);
   } else if (code && referenceReasons[code]) {
     summary.push(referenceReasons[code]);
   } else if (code) {
@@ -85,8 +91,13 @@ function referenceSummary(reference, note, includeReceipt) {
     summary.push(last === 'Unavailable' ? 'Last valid receipt unavailable' : `Last valid receipt ${last}`);
   }
   if (state === 'blocked') {
-    const retry = formattedTime(reference.retry_at);
-    summary.push(retry === 'Unavailable' ? 'Retry time unknown' : `Next eligible retry ${retry}`);
+    if (code === 'sgo_ordinary_account_planning_limit' && reference.expected_reset_at) {
+      const date = new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric', timeZone:'America/New_York'});
+      summary.push(`Expected billing reset ${date.format(new Date(reference.expected_reset_at))}, awaiting provider confirmation`);
+    } else {
+      const retry = formattedTime(reference.retry_at);
+      summary.push(retry === 'Unavailable' ? 'Retry time unknown' : `Next eligible retry ${retry}`);
+    }
   }
   if (note) summary.push(note);
   return summary.join(' · ');

@@ -1,5 +1,55 @@
 # Phase 2 completion and deferred backlog
 
+## Predict price flow and collector recovery
+
+Active December 5 assignment on the existing `main` checkout. Data owns fresh
+polling turns, budget admission and captures. Quant owns exact receipt-to-offer
+publication. App and QA own the prepared read contract and browser checks. The
+lead owns collector recovery, integration, the guarded release and hosted evidence.
+
+The 1:52 PM Eastern recheck found `7e79b0d5b99924d083b6ec35f73e064167525a13`
+and migration 136. Web and archive were healthy. The original collector was
+unhealthy with zero restarts. It entered storage shutdown at 11:23:20 AM and
+last wrote its heartbeat at 11:23:23 AM. The last SGO receipt was 11:23:11 AM.
+The database measured 4,141,194,263 of 4,294,967,296 allowed bytes. SGO reported
+82,913 of 100,000 objects used, with 82,914 charged locally, 155 interrupted,
+10,000 reserved and zero held. The provider did not report a reset timestamp.
+The owner expects the monthly meter to reset on the 12th. The planning date and
+the authenticated account evidence serve different purposes.
+At 2:06 PM Eastern the authenticated usage endpoint reported 82,914 of 100,000
+objects, matching settled local usage, and still gave no reset timestamp.
+The initial 80,000-object plan would pause ordinary working turns. At 2:14 PM
+the owner selected a 5,000-object buffer. On this 100,000-object plan the
+working ceiling is 95,000, leaving 11,931 objects after the existing 155
+interrupted objects. Allocate that balance over the remaining operating days.
+The live ledger showed 184 objects since midnight Eastern and 3,680 over the
+trailing 24 hours. The 15-minute and operating-day acquisition guards,
+protected reservations and physical storage checks still apply.
+
+The hosted Python task tree captured `DataRuntime.close` waiting for
+`ExperimentDepth.close`, then for a Polymarket US book task still looping in
+the disabled branch. That branch closes the stream while its transport task is
+being cancelled. The stream close can absorb its caller's cancellation, leaving
+the parent task group waiting indefinitely. The collector still held its session
+advisory lock. Raw observations are retained in `.local/price-flow-20261205/`.
+
+The transport now collects cancellation from its child while allowing its own
+task to be cancelled. A separate 105-second process deadline covers shutdown,
+including the event loop's final executor join. A stuck collector exits with
+the ownership locks still held. Docker restarts the hosted process, which
+acquires both locks and rereads durable controls before dispatch. The local
+standalone launcher still restarts itself after a clean maintenance interval.
+
+The stream regression reproduced the installed hang with the previous close
+method and passed with the new method. The disposable PostgreSQL 16 rehearsal
+checked an actual bloat rewrite and a deliberately stalled shutdown in a
+subprocess. A rival could acquire neither ownership lock before exit. A
+replacement reclaimed more than 1 MiB, kept every live fixture row, and
+preserved the native pause, held SGO objects, and the same claimed T−10
+reservation and immutable records. A second replacement honored an explicit
+Stop. The full storage-maintenance module passed 29 cases. Hosted recovery
+and fresh source clocks still require release evidence.
+
 ## Source limits and capture history
 
 The Dec 4 ten-minute audit found two different availability failures. In the

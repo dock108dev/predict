@@ -68,6 +68,31 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(status['sportsbook_reference']['retry_at'])
             connect.assert_not_called()
 
+    async def test_compact_collection_reports_wait_for_planning_reset_separate_from_provider_limits(self):
+        provider = InjectedTestProvider()
+        provider.database_mode = True
+        observed = '2026-12-05T19:06:00+00:00'
+        expected = '2026-12-12T00:00:00-05:00'
+        provider.status = lambda: dict(dispatch_enabled=True, config=dict(aggregate_provider='sportsgameodds'),
+            data_runtime=dict(healthy=True), sources=[dict(provider='sportsgameodds', metrics=dict(
+                account_admission=dict(state='ready', at=observed), provider_usage=dict(reset_at=None),
+                ordinary_poll_plan=dict(reason='sgo_ordinary_daily_planning_limit', observed_at=observed,
+                    expected_reset_at=expected, account_target=95000, planning_headroom=11931, hard_headroom=11931,
+                    daily_allowance=2061, operating_day_objects=2500)))])
+        app = create_app(owner=owner(), sessions={}, current_provider=provider)
+        with patch('app.dashboard.workspace_collection.connect') as connect:
+            async with TestClient(TestServer(app)) as client:
+                output = await (await client.get('/api/workspace/collection')).json()
+            connect.assert_not_called()
+        scope = output['sportsbook_reference']
+        self.assertEqual(scope['state'], 'blocked')
+        self.assertEqual(scope['reason_code'], 'sgo_ordinary_daily_planning_limit')
+        self.assertEqual(scope['expected_reset_at'], expected)
+        self.assertIsNone(scope['provider_reset_at'])
+        self.assertEqual((scope['account_target'], scope['planning_headroom'], scope['hard_headroom']), (95000, 11931, 11931))
+        self.assertEqual((scope['daily_plan_allowance'], scope['operating_day_plan_spend']), (2061, 2500))
+        self.assertEqual(output['provider_requests'], 0)
+
     async def test_recent_postgame_receipt_does_not_make_pregame_references_ready(self):
         from datetime import datetime, timedelta, timezone
 

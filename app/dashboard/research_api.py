@@ -215,7 +215,7 @@ class CatalogReads(RawReads):
                     population='One game/market/period per latest covering acquisition attempt; '
                         'numeric headlines use only eligible source-designated main trading offers.')
 
-    def market(self, query, frozen=False, follow_identity=None):
+    def market(self, query, frozen=False, follow_identity=None, follow=False):
         from app.storage import market_board
 
         if query.get('token') and not query['token'].startswith(market_history.TOKEN_PREFIX):
@@ -236,7 +236,7 @@ class CatalogReads(RawReads):
 
                 at = db.execute('SELECT transaction_timestamp() at').fetchone()['at']
                 value = detail(db, query, at=at, stake=query.get('amount', '100'), frozen=frozen,
-                               follow_identity=follow_identity)
+                               follow_identity=follow_identity, follow=follow)
                 return value if frozen else dict(value, read_at=at.isoformat())
             value = market_board.detail(db, market_id=query['market_id'], pull_id=query['pull_id'],
                 offer_id=query.get('offer_id'), revision=query.get('revision'))
@@ -610,7 +610,7 @@ def mount(app, *, campaigns_only=False, prepared=None):
         queued = monotonic()
         async with admission(priority="follow" if priority_follow else None):
             admitted = monotonic()
-            value = await joined(reads.market, selection, False, follow_identity)
+            value = await joined(reads.market, selection, False, follow_identity, priority_follow)
         read_finished = monotonic()
         add_follow_anchor(value, query)
         result = {key: value[key] for key in ('liquidity', 'liquidity_evidence')}

@@ -4,10 +4,40 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.collection.sportsgameodds_schedule import (
-    PREGAME_TARGET, EventDue, available_objects, budgeted_policy, daily_allowance, daily_retry_at, discovery_interval, due_events, projected_refresh_objects, response_object_charge,
+    PREGAME_TARGET, EventDue, available_objects, budgeted_policy, daily_allowance, daily_retry_at,
+    discovery_interval, due_events, expected_account_reset, operating_day_start, ordinary_object_plan, projected_refresh_objects,
+    response_object_charge,
 )
 
 NOW = datetime(2026, 11, 10, 20, tzinfo=timezone.utc)
+
+
+def test_account_planning_reserves_and_unconfirmed_cutover():
+    at = datetime(2026, 12, 5, 18, tzinfo=timezone.utc)
+    state = dict(limit=100000, reserve=5000, held=0, charged=0, initial_used=82914,
+                 interrupted=155, available=11931, reset_at=None)
+    plan = ordinary_object_plan(state, day_objects=3680, at=at, expected_reset_day=12, protected=1)
+    assert plan['account_target'] == 95000
+    assert plan['hard_headroom'] == plan['planning_headroom'] == 11931
+    assert plan['available'] == 0
+    assert plan['daily_allowance'] == 2230
+    assert plan['reason'] == 'sgo_ordinary_daily_planning_limit'
+    assert plan['reset_basis'] == 'owner_expected'
+    assert plan['expected_reset_at'] == '2026-12-12T00:00:00-05:00'
+    paced = ordinary_object_plan(state, day_objects=184, at=at, expected_reset_day=12, protected=1)
+    assert paced['daily_allowance'] == 1730
+    assert paced['available'] == 1545
+    assert paced['reason'] is None
+    assert operating_day_start(at).isoformat() == '2026-12-05T00:00:00-05:00'
+    later = expected_account_reset(at, 12) + timedelta(hours=1)
+    unconfirmed = ordinary_object_plan(state, day_objects=0, at=later, expected_reset_day=12)
+    assert unconfirmed['planning_headroom'] == 11931
+    assert unconfirmed['available'] == 384
+    assert expected_account_reset(later, 12).isoformat() == '2027-01-12T00:00:00-05:00'
+    new_window = dict(state, initial_used=0, available=94845)
+    plan = ordinary_object_plan(new_window, day_objects=100, at=later, expected_reset_day=12, protected=3)
+    assert plan['daily_allowance'] == 3062
+    assert plan['available'] == 2959
 
 
 def test_due_priority_dedup_and_controls():

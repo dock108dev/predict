@@ -34,7 +34,7 @@ def test_batch_archives_only_replaced_returned_revisions():
     del books['book']
     rows = prepare_page(parse_page(json.dumps(raw).encode(), AT))
     by_book = {row['bookmaker_id']: row for row in rows}
-    previous = [dict(row, check_order=Decimal(row['received_order'])) for row in (
+    previous = [dict(row, check_order=Decimal(row['received_order']), price_source_order=row['source_order']) for row in (
         dict(by_book['changed'], revision='old'), by_book['expiry_only'], by_book['unchanged'],
     )]
     accepted = [by_book[name] for name in ('changed', 'expiry_only', 'new')]
@@ -46,10 +46,10 @@ def test_batch_archives_only_replaced_returned_revisions():
     db.execute.side_effect = [lock, retained, count, eligible, clear, write]
 
     with patch('app.storage.sportsgameodds_reference.archive_revisions') as archive:
-        assert upsert_rows(db, rows) == len(accepted)
+        assert upsert_rows(db, rows, dashboard_changes=[]) == len(accepted)
         archive.assert_called_once_with(db, 'reference', previous[:1])
     statement, params = db.execute.call_args.args
-    assert 'jsonb_to_recordset' in statement and params[0].obj == [row for row in rows if row in accepted]
+    assert 'jsonb_to_recordset' in statement and params[1].obj == [row for row in rows if row in accepted]
 
 
 @unittest.skipUnless(SOCKET, 'Explicit disposable PostgreSQL lane required')

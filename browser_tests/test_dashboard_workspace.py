@@ -151,9 +151,7 @@ class DashboardUpcoming(PregameFixture):
             await expect(offers).to_have_count(4)
             await expect(offers.nth(0)).to_contain_text("-20.00%")
             gap = offers.filter(has_text="Orlando Magic -2.5")
-            await expect(gap).to_contain_text(
-                "Current sportsbook reference unavailable"
-            )
+            await expect(gap).to_contain_text("No exact sportsbook reference")
             await expect(gap).to_contain_text("EV unavailable")
             quiet = offers.filter(has_text="Orlando Magic -3.5")
             await expect(quiet.locator('td[data-label="Posted odds"]')).to_contain_text(

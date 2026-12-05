@@ -531,8 +531,8 @@ class DataGameSnapshot(PregameFixture):
             await expect(odds.get_by_text("-110", exact=True)).to_be_visible()
             await expect(odds.get_by_text("+100", exact=True)).to_be_visible()
             await expect(evidence).to_contain_text("via SportsGameOdds")
-            await expect(evidence).to_contain_text("Price time Nov 17, 2:59 PM EST")
-            await expect(evidence).to_contain_text("Received Nov 17, 3:00 PM EST")
+            await expect(evidence).to_contain_text("Price time Nov 17, 2026, 2:59:00 PM ET")
+            await expect(evidence).to_contain_text("Last checked Nov 17, 2026, 3:00:00 PM ET")
             export = evidence.get_by_role("link", name="Export this exact observation")
             export_query = parse_qs(urlsplit(await export.get_attribute("href")).query)
             self.assertEqual(

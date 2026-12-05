@@ -215,12 +215,17 @@ def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
         expected_expiry = sgo_working_expiry(facts['starts_at'], facts['received_at'])
         if stamp(row['expires_at']) != expected_expiry:
             raise ValueError('sgo reference retention')
+    if dashboard_changes is None:
+        from .native_trading import PUBLICATION_LOCK
+
+        db.execute('SELECT pg_advisory_xact_lock(%s)', (PUBLICATION_LOCK,))
     db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
     # Visibility can suppress a superseded/omitted line while its canonical
     # revision remains current. Reappearance must replace that physical head,
     # not insert a second current revision for the same identity.
     previous = {r['id']: r for r in db.execute(
-        'SELECT id,event_id,revision,facts,COALESCE(checked_order,received_order) check_order '
+        'SELECT id,event_id,revision,facts,COALESCE(checked_order,received_order) check_order,'
+        'COALESCE(price_source_order,source_order) price_source_order '
         'FROM sgo_quote_revision WHERE is_current AND id=ANY(%s)', (list(identities),)).fetchall()}
     growth = len(rows) - len(previous)
     # The writer lock protects membership. Replacing known identities cannot
@@ -232,10 +237,10 @@ def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
     changes = dashboard_changes if dashboard_changes is not None else []
     count = advance_quotes(db, rows, previous, dashboard_changes=changes, last_seen_changes=last_seen_changes)
     if dashboard_changes is None and changes:
-        from .native_trading_sgo_work import enqueue
+        from .native_trading_sgo_publication import publish_page
 
         for (received_at, receipt), page_changes in group_dashboard_changes(changes).items():
-            enqueue(db, page_changes, received_at=received_at, receipt_sha256=receipt)
+            publish_page(db, page_changes, received_at=received_at, receipt_sha256=receipt)
     return count
 
 
@@ -349,9 +354,10 @@ def advance_quotes(db, rows, previous, *, dashboard_changes, last_seen_changes=N
     selected_ids = {r['id'] for r in eligible}
     confirmed = {row['id']: row['revision']
                  for row in confirm_exact_dashboard_checks(db, rows, previous, selected_ids)}
-    from .native_trading_sgo_work import change as dashboard_change
+    from .native_trading_sgo_publication import change as dashboard_change
     from .sgo_last_seen import changed as last_seen_change
 
+    price_source_orders = {}
     for row in rows:
         facts = row['facts']
         if row['id'] in confirmed:
@@ -364,12 +370,15 @@ def advance_quotes(db, rows, previous, *, dashboard_changes, last_seen_changes=N
             earlier = prior['facts'] if prior else {}
             if last_seen_changes is not None and last_seen_change(facts, earlier):
                 last_seen_changes.add((row['event_id'], row['id']))
-            if not facts['available'] and not earlier.get('available'):
-                continue
             material = not prior or any(facts.get(k) != earlier.get(k) for k in (
                 'price_american', 'available', 'provider_available', 'alternate', 'phase',
-                'starts_at', 'opposing_odd_id', 'partition', 'period', 'side', 'market',
+                'starts_at', 'opposing_odd_id', 'partition', 'period', 'side', 'canonical_side', 'market', 'line',
             ))
+            original = row['source_order'] if material else prior['price_source_order']
+            if original is not None:
+                price_source_orders[row['id']] = str(original)
+            if not facts['available'] and not earlier.get('available'):
+                continue
             kind = 'withdrawn' if not facts['available'] else 'changed' if material else 'confirmed'
             delivery = dashboard_change(row, material=material, kind=kind)
             if delivery:
@@ -391,8 +400,9 @@ def advance_quotes(db, rows, previous, *, dashboard_changes, last_seen_changes=N
     # incoming head receipt exactly as the old writer did, without changing the
     # revision's source price. Offer receipts are stored with their own links.
     db.execute(f'''INSERT INTO sgo_quote_revision AS q ({QUOTE_COLUMNS},is_current,
-                                                        checked_order,checked_receipt_sha256)
-        SELECT i.*,true,i.received_order,i.facts->>'receipt_sha256' FROM {QUOTE_INPUT}
+                                                        checked_order,checked_receipt_sha256,price_source_order)
+        SELECT i.*,true,i.received_order,i.facts->>'receipt_sha256',
+            (%s::jsonb->>i.id)::numeric FROM {QUOTE_INPUT}
         ON CONFLICT(id,revision) DO UPDATE SET is_current=true,
             source_order=CASE WHEN q.is_current THEN q.source_order ELSE excluded.source_order END,
             received_order=CASE WHEN q.is_current THEN q.received_order ELSE excluded.received_order END,
@@ -406,12 +416,14 @@ def advance_quotes(db, rows, previous, *, dashboard_changes, last_seen_changes=N
                 END,
             checked_order=excluded.checked_order,
             checked_receipt_sha256=excluded.checked_receipt_sha256,
+            price_source_order=excluded.price_source_order,
             expires_at=CASE WHEN NOT q.is_current
                 OR (excluded.expires_at>q.expires_at
                     AND q.expires_at<to_timestamp(excluded.received_order)+interval '2 days')
                 OR excluded.expires_at<q.expires_at-interval '1 day'
                 THEN excluded.expires_at ELSE q.expires_at END,
-            facts=CASE WHEN q.is_current THEN q.facts ELSE excluded.facts END''', (Jsonb(selected), sorted(CURRENT_VENUES)))
+            facts=CASE WHEN q.is_current THEN q.facts ELSE excluded.facts END''',
+        (Jsonb(price_source_orders), Jsonb(selected), sorted(CURRENT_VENUES)))
     archive_revisions(db, 'reference', replaced)
     if odds_archive.enabled():
         with odds_archive.capture(db) as archive:
@@ -604,7 +616,8 @@ def read_event(db, event_id, *, limit=MAX_ROWS, bookmakers=None, source_since=No
     if dashboard:
         source = """SELECT id,revision,facts || jsonb_build_object(
             'checked_at',COALESCE(to_timestamp(q.checked_order)::text,q.facts->>'received_at'),
-            'checked_receipt_sha256',COALESCE(q.checked_receipt_sha256,q.facts->>'receipt_sha256')
+            'checked_receipt_sha256',COALESCE(q.checked_receipt_sha256,q.facts->>'receipt_sha256'),
+            'price_source_at',COALESCE(to_timestamp(q.price_source_order)::text,q.facts->>'source_at')
         ) AS facts FROM public.sgo_quote_revision q WHERE q.is_current AND NOT EXISTS (
             SELECT 1 FROM public.sgo_line_presence p WHERE p.quote_id=q.id AND p.superseded_at IS NOT NULL
         ) AND event_id=%s"""
@@ -618,6 +631,8 @@ def read_event(db, event_id, *, limit=MAX_ROWS, bookmakers=None, source_since=No
         for row in rows:
             facts = row['facts']
             facts['checked_at'] = stamp(facts['checked_at']).astimezone(timezone.utc).isoformat()
+            if facts['price_source_at']:
+                facts['price_source_at'] = stamp(facts['price_source_at']).astimezone(timezone.utc).isoformat()
             facts['state_revision'] = hashed([row['id'], *(facts.get(key) for key in (
                 'price_american', 'available', 'provider_available', 'alternate', 'phase',
                 'starts_at', 'opposing_odd_id', 'partition',

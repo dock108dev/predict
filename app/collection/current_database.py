@@ -157,28 +157,9 @@ class DatabaseIngressSink:
         self.normalizer_lock=Lock()
         self.sgo_monitor_admission_idle = Event()
         self.sgo_monitor_admission_idle.set()
-        self._sgo_material_turn_lock = Lock()
-        self._sgo_material_turn_available = False
-        self._sgo_material_turn_opened = 0.0
-        self.sgo_material_turn_claimed = Event()
-        self.sgo_material_turn_claimed.set()
         self.process_normalization=process_normalization
         self._catalog_index_owner=None
         self._catalog_indexes=None
-
-    def claim_sgo_material_turn(self):
-        """Allow one committed material batch to contend across Monitor pages."""
-        with self._sgo_material_turn_lock:
-            if not self.sgo_monitor_admission_idle.is_set() and not self._sgo_material_turn_available:
-                return False
-            self._sgo_material_turn_available = False
-            self.sgo_material_turn_claimed.set()
-            return True
-
-    def sgo_material_turn_waiting(self, *, max_wait):
-        with self._sgo_material_turn_lock:
-            return (self._sgo_material_turn_available
-                    and monotonic() - self._sgo_material_turn_opened < max_wait)
 
     def catalog_indexes(self,inventory):
         """Share immutable lookup structure for exactly one adopted catalog.
@@ -499,7 +480,7 @@ class DatabaseIngressSink:
                 rows=CurrentRowStore(db)
                 cohort_key = None
                 last_seen_changes = set() if sgo_links is not None and row.get('collection_mode', 'monitor') in ('monitor', 'live') else None
-                last_seen_projection = None
+                last_seen_projection = dashboard_publication = None
                 from app.storage.scanner_publication import transaction as published_transaction
                 sql_started = phase('sql_transaction_open')
                 sql_committed_at = sql_committed = None
@@ -508,12 +489,8 @@ class DatabaseIngressSink:
                     nonlocal sql_committed_at, sql_committed
                     sql_committed_at = utc()
                     sql_committed = phase('scanner_commit_wake')
-                    with self._sgo_material_turn_lock:
-                        self._sgo_material_turn_available = True
-                        self._sgo_material_turn_opened = monotonic()
-                        self.sgo_material_turn_claimed.clear()
-                        if row.get('collection_mode') == 'monitor':
-                            self.sgo_monitor_admission_idle.set()
+                    if row.get('collection_mode') == 'monitor':
+                        self.sgo_monitor_admission_idle.set()
 
                 commit_observers = dict(before_commit=lambda: phase('commit_observation'), after_commit=observe_commit) if sgo_links is not None else {}
                 with published_transaction(db, **commit_observers):
@@ -521,6 +498,12 @@ class DatabaseIngressSink:
                         # Small indexed admission reads cost less than starting
                         # parallel workers on the shared collection host.
                         db.execute('SET LOCAL max_parallel_workers_per_gather=0')
+                        from app.storage.native_trading import PUBLICATION_LOCK
+
+                        # Native and SGO writers enter through the same lock
+                        # before either can hold Current or physical admission.
+                        phase('sgo_publication_lock_wait')
+                        db.execute('SELECT pg_advisory_xact_lock(%s)', (PUBLICATION_LOCK,))
                     # Linearize ingress with persisted Stop/pause, independently
                     # of heartbeat writes. A waiting old command cannot revive it.
                     # Take the current-row lock before authority, as publication does.
@@ -578,7 +561,7 @@ class DatabaseIngressSink:
                              receipt_sha256=row.get('receipt_sha256'),payload=raw_batch)
                     if sgo_links is not None:
                         from app.storage.current_rows import contract_id
-                        from app.storage.native_trading_sgo_work import enqueue as enqueue_dashboard, line_changes as dashboard_lines
+                        from app.storage.native_trading_sgo_publication import line_changes as dashboard_lines, publish_page
                         from app.storage.sportsgameodds_reference import (
                             apply_event_lifecycle, current_offer_quote_links, notify_dashboard_reference_change,
                             upsert_frames, upsert_rows, withdraw_current_offers,
@@ -600,7 +583,13 @@ class DatabaseIngressSink:
                         from app.storage.current_row_state import source_status
                         status = (dict(state=row['state'],reason_code=row['reason_code'],reason=row['reason'])
                                   if row['type']=='sgo_status' else dict(state='available',reason_code='sgo_page_received',reason='SportsGameOdds page admitted.'))
-                        source_status(db.execute, 'sportsgameodds', status, now)
+                        status_changed = source_status(db.execute, 'sportsgameodds', status, now)
+                        if status_changed:
+                            from app.storage.sportsgameodds_reference import notify_dashboard_reference_change
+                            from app.storage.store import hashed
+                            from .current_policy import aggregate_scope
+
+                            notify_dashboard_reference_change(db, aggregate_scope(self.config), hashed([status, now]))
                     admit=rows._upsert_prepared if storage_prepared else rows.upsert_records
                     from app.storage.native_admission_metrics import MaterialRows
                     material_rows=MaterialRows() if row['type'] in ('prediction_books','prediction_book') else None
@@ -618,8 +607,6 @@ class DatabaseIngressSink:
                         dashboard_changes = [item for item, _facts in quote_changes]
                         dashboard_changes.extend(event_changes)
                         dashboard_changes.extend(dashboard_lines(db, replacement_ids))
-                        if lifecycle_changes or line_changes:
-                            notify_dashboard_reference_change(db, set(row['event_scopes'].values()), row['receipt_sha256'])
                     phase('native_depth')
                     if row['type'] in ('prediction_book','prediction_books'):rows.replace_native_books([o['book'] for o in observations])
                     if row['type']=='coverage_inventory':
@@ -643,9 +630,15 @@ class DatabaseIngressSink:
                     if sgo_links is not None:
                         from app.storage.delivery_clocks import sgo_admitted
                         sgo_admitted(db, set(row['event_scopes'].values()), row['received_at'])
-                        phase('sgo_dashboard_enqueue')
-                        dashboard_offers = enqueue_dashboard(db, dashboard_changes, received_at=row['received_at'],
-                                                             receipt_sha256=row['receipt_sha256'])
+                        phase('sgo_dashboard_publication')
+                        dashboard_publication = publish_page(
+                            db, dashboard_changes, received_at=row['received_at'], receipt_sha256=row['receipt_sha256'],
+                            paused=owner['paused_sources'] if revoked is not None and owner else (), at=utc(),
+                        )
+                        if dashboard_changes:
+                            # Includes cheap unchanged confirmations, for
+                            # which there is no new native snapshot to notify.
+                            notify_dashboard_reference_change(db, set(row['event_scopes'].values()), row['receipt_sha256'])
                         if row.get('collection_run'):
                             from app.storage.pregame_cohorts import enqueue
                             cohort_key = enqueue(db, row['collection_run'], row['event_scopes'], now,
@@ -703,11 +696,13 @@ class DatabaseIngressSink:
                             last_seen_projection = dict(state='projection_failed', saved=0)
                         if revoked is not None and revoked.is_set():raise asyncio.CancelledError()
                     phase('scanner_commit_probe')
+                if dashboard_publication is not None:
+                    self.metrics['sgo_dashboard_publication'] = dashboard_publication
                 if last_seen_projection is not None:
                     self.metrics['sgo_last_seen'] = last_seen_projection
                 projection_started = phase('post_commit_projection')
                 # Nothing below this boundary can undo or reject the admitted
-                # receipt. Both calculation and cohort work were staged in SQL.
+                # receipt. Dashboard price and EV were already committed together.
                 self.project_committed(db, row, records, sgo_links, cohort_key, now, phase)
                 projection_finished = phase('post_commit_finalize')
             if row['type']=='coverage_inventory':
@@ -719,11 +714,15 @@ class DatabaseIngressSink:
             self.metrics['recent_preparations'] = (self.metrics.get('recent_preparations', []) + [prepared])[-32:]
             if sgo_links is not None:
                 # Native book admissions can fill the shared ring while SGO is waiting for budget.
-                lock_wait = timings.get('current_row_lock_wait', 0)+timings.get('runtime_authority_lock_wait', 0)
+                lock_wait = sum(timings.get(phase, 0) for phase in (
+                    'sgo_publication_lock_wait', 'current_row_lock_wait', 'runtime_authority_lock_wait',
+                ))
                 commit_seconds = timings.get('commit_observation')
                 sql_finished = sql_committed if sql_committed is not None else projection_started
                 sample = dict(prepared, received_at=row['received_at'],
-                              receipt_sha256=row['receipt_sha256'], dashboard_offers=dashboard_offers,
+                              receipt_sha256=row['receipt_sha256'], dashboard_offers=dashboard_publication['affected'],
+                              dashboard_published_offers=dashboard_publication['published'],
+                              dashboard_expired_offers=dashboard_publication['expired'],
                               observation_bytes=observation_bytes, collection_mode=row.get('collection_mode'),
                               sql_committed_at=sql_committed_at,
                               sql_committed_seconds=sql_committed-started if sql_committed is not None else None,

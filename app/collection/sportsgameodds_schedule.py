@@ -8,6 +8,11 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from itertools import accumulate
 from math import ceil, floor
+from zoneinfo import ZoneInfo
+
+OWNER_ACCOUNT_LIMIT = 100_000
+OWNER_ACCOUNT_BUFFER = 5_000
+OPERATING_TIMEZONE = ZoneInfo('America/New_York')
 
 
 @dataclass(frozen=True)
@@ -137,6 +142,52 @@ def daily_allowance(*, available: int, now: datetime, reset_at: datetime) -> int
         raise ValueError('a future, timezone-aware reset is required')
     days = max(1.0, (reset_at - now).total_seconds() / 86400)
     return floor(available / days)
+
+
+def expected_account_reset(at, day):
+    """Use the owner-supplied billing day as a planning estimate in Eastern time."""
+    local = at.astimezone(OPERATING_TIMEZONE)
+    boundary = local.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
+    if boundary <= local:
+        boundary = boundary.replace(year=boundary.year + (boundary.month == 12),
+                                    month=boundary.month % 12 + 1)
+    return boundary
+
+
+def current_expected_reset_boundary(at, day):
+    local = at.astimezone(OPERATING_TIMEZONE)
+    boundary = local.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
+    return boundary if timedelta(0) <= local-boundary < timedelta(days=3) else None
+
+
+def operating_day_start(at):
+    return at.astimezone(OPERATING_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def ordinary_object_plan(account, *, day_objects, at, protected=0, expected_reset_day=None):
+    """Plan ordinary requests from the reconciled account and recent exposure."""
+    limit = account['limit']
+    planned_limit = limit - OWNER_ACCOUNT_BUFFER if limit == OWNER_ACCOUNT_LIMIT else limit * 4 // 5
+    target = min(planned_limit, limit - account['reserve'])
+    exposed = sum(account[key] for key in ('initial_used', 'charged', 'held', 'interrupted'))
+    headroom = max(0, target - exposed)
+    reset = account['reset_at']
+    expected_reset = expected_account_reset(at, expected_reset_day) if expected_reset_day and reset is None else None
+    planning_reset = reset or expected_reset
+    allowance = target // 30
+    if planning_reset is not None:
+        operating_days = max(1, ceil((planning_reset.astimezone(OPERATING_TIMEZONE) -
+                                     operating_day_start(at)).total_seconds() / 86400))
+        allowance = (headroom + day_objects) // operating_days if planning_reset > at else 0
+    available = max(0, min(headroom, allowance - day_objects) - protected)
+    return dict(account_target=target, planning_headroom=headroom,
+                hard_headroom=account['available'], operating_day_objects=day_objects,
+                daily_allowance=allowance, available=available,
+                expected_reset_at=expected_reset.isoformat() if expected_reset else None,
+                reset_basis=('provider_reported' if reset is not None else
+                             'owner_expected' if expected_reset else '30_day_planning_rate'),
+                reason=('sgo_ordinary_account_planning_limit' if headroom <= protected else
+                        'sgo_ordinary_daily_planning_limit' if not available else None))
 
 
 def daily_retry_at(*, available, requested, now, reset_at, expirations):

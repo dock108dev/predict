@@ -130,8 +130,6 @@ def project(row, *, at=None, runs=None):
         settings,
         at=at,
         last_slot=last_monitor.get("monitor_slot_at"),
-        catch_up=bool(last_monitor.get("monitor_slot_at"))
-        and last_monitor.get("state") in ("running", "budget_delayed"),
     )
     return dict(
         schema=SCHEMA,

@@ -27,6 +27,7 @@ function refreshTime(at){
 }
 function sgoDiagnostics(metrics){
   const {objects, provider_usage:provider, schedule_budget:pace,
+    ordinary_poll_plan:plan, working_skipped_turns:workingSkips, discovery_skipped_turns:discoverySkips,
     admitted_quote_clock_samples:samples, completed_refresh_polls:polls,
     resolved_objects_last_hour:spend, resolved_objects_hour_ended_at:spendThrough,
     alternate_refresh:alternates} = metrics;
@@ -42,12 +43,14 @@ function sgoDiagnostics(metrics){
   for (const row of spend || []) {
     objectsByCategory[row.category] = (objectsByCategory[row.category] || 0) + row.objects;
   }
+  const skipped = counts => Object.values(counts || {}).reduce((sum, count) => sum + count, 0);
   return [
     ['Object use', objects ? `${accounted} accounted · ${objects.held} pending · ${objects.interrupted || 0} budgeted for interrupted scans · ${objects.reserve} account reserve · ${objects.available} available` : 'Account limits unavailable'],
     ['Latest provider usage', provider ? `${provider.used} used at ${refreshTime(provider.at)} · ${accounted === provider.used ? 'Agrees with ledger' : 'Ledger and provider snapshots differ'}` : 'No provider observation'],
     ['Next scheduled refresh', refreshTime(metrics.next_refresh_at)],
-    ['Estimated daily object use', pace ? `${pace.projected_refresh_objects} refresh + ${pace.projected_discovery_objects ?? 'unknown'} discovery · ${pace.daily_allowance} allowance · variable overhead excluded${pace.projected_headroom_objects == null ? '' : ` · ${pace.projected_headroom_objects} projected headroom`}` : 'No estimate'],
-    ['Polling intervals', pace ? `Live ${pace.live_minutes} min · within ${pace.approaching_hours}h ${pace.approaching_minutes} min · within 12h ${pace.imminent_minutes} min · 12–72h ${pace.near_minutes} min · later ${pace.distant_minutes} min` : 'No estimate'],
+    ['Ordinary account plan', plan ? `${plan.account_target.toLocaleString()} target · ${plan.planning_headroom.toLocaleString()} remaining in plan` : 'No current plan'],
+    ['Planned daily objects', plan ? `${plan.daily_allowance} total · ${plan.working_objects_per_day} working · ${plan.discovery_objects_per_day} discovery · ${Math.min(plan.checkpoint_objects_per_day, plan.daily_allowance)} First seen and T−10` : pace ? `${pace.projected_refresh_objects} refresh + ${pace.projected_discovery_objects ?? 'unknown'} discovery · ${pace.daily_allowance} allowance` : 'No estimate'],
+    ['Skipped turns since collector start', `${skipped(workingSkips)} working · ${skipped(discoverySkips)} discovery`],
     [spendThrough ? `Objects charged in the hour ending ${refreshTime(spendThrough)}` : 'Last recorded hourly charges', spend ? Object.entries(objectsByCategory).map(([category, count]) => `${count} ${category.replaceAll('_', ' ')}`).join(' · ') || '0' : 'No measurement'],
     ['Discovery', Object.entries(metrics.discovery_complete || {}).map(([league, complete]) => `${league}: ${complete ? 'complete traversal' : 'partial traversal'}`).join(' · ') || 'No traversal observed'],
     ['Alternate-line refreshes', alternates?.resolved_requests ? `${alternates.resolved_requests} requests · ${alternates.admitted_alternate_rows} retained · ${alternates.admitted_available_alternate_rows} provider-available at receipt` : 'No alternate-line receipts'],

@@ -42,6 +42,31 @@ def setup(tmp_path, response):
 
 
 @run_async
+async def test_ordinary_planning_guard_does_not_spend_checkpoint_headroom(tmp_path):
+    ledger = ObjectLedger(tmp_path / 'above-daily.sqlite')
+    ledger.create_window('fixture', limit=100000, initial_used=79234, reserve=5000,
+                         requests_per_minute=50)
+    before = NOW - timedelta(hours=1)
+    ledger.reserve('fixture', 'earlier-spend', objects=3680, now=before)
+    ledger.resolve('earlier-spend', charged=3680, evidence='earlier actual usage', now=before)
+    observed = dict(used=82914, limit=100000, reset_at=None, requests_per_minute=50, at=NOW)
+    transport = SimpleNamespace(fetch=AsyncMock(return_value=PageResponse(
+        200, b'{"success":true,"data":[]}', NOW.isoformat(), None)))
+    controls = lambda: dict(stopped=False, source_paused=False)
+    ordinary = GuardedPageCollector(ledger, 'fixture', transport, controls=controls,
+        account_usage=AsyncMock(return_value=observed), plan_ordinary=True, protect_capacity=lambda: (1, 1))
+    with pytest.raises(AccountAdmissionDelayed, match='sgo_ordinary_daily_planning_limit'):
+        await ordinary.fetch(PARAMS, 'fixture-key', now=NOW)
+    transport.fetch.assert_not_awaited()
+    assert ledger.status('fixture')['available'] == 12086
+    protected = GuardedPageCollector(ledger, 'fixture', transport, controls=controls,
+        account_usage=AsyncMock(return_value=observed), pace_known_window=False)
+    await protected.fetch(dict(eventIDs='fixture-event', limit=1, oddID=PARAMS['oddID']), 'fixture-key', now=NOW)
+    transport.fetch.assert_awaited_once()
+    assert ledger.status('fixture')['charged'] == 3681
+
+
+@run_async
 async def test_successful_empty_page_accounts_minimum(tmp_path):
     c, ledger, _, _ = setup(tmp_path, PageResponse(200, b'{"success":true,"data":[]}', NOW.isoformat(), None,
                                                    http_seconds=0.5))

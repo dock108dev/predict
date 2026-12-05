@@ -13,6 +13,41 @@ from app.storage.store import stamp
 AT = stamp("2026-11-29T06:03:37.529168Z")
 
 
+def test_stream_close_preserves_task_group_cancellation_during_transport_shutdown():
+    async def exercise():
+        stream = DashboardMarketStream(now=lambda: AT, allowed=lambda: False)
+        finishing = asyncio.Event()
+        resumed = asyncio.Event()
+
+        async def transport():
+            try:
+                await asyncio.Future()
+            finally:
+                finishing.set()
+                await asyncio.Future()
+
+        async def disabled_book_loop():
+            await stream.close()
+            resumed.set()
+            await asyncio.Future()
+
+        stream.task = asyncio.create_task(transport())
+        await asyncio.sleep(0)
+        book_loop = asyncio.create_task(disabled_book_loop())
+        try:
+            await asyncio.wait_for(finishing.wait(), timeout=1)
+            book_loop.cancel()
+            done, _ = await asyncio.wait({book_loop}, timeout=1)
+            assert done == {book_loop}
+            assert book_loop.cancelled()
+            assert not resumed.is_set()
+        finally:
+            book_loop.cancel()
+            await asyncio.gather(book_loop, return_exceptions=True)
+
+    asyncio.run(exercise())
+
+
 def binding(route, *, event="27", hours=14, main=True, side="Long", terms=None):
     kickoff = (AT + timedelta(hours=hours)).isoformat()
     return dict(

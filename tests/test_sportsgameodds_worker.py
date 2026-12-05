@@ -582,6 +582,106 @@ def test_missing_reset_keeps_same_account_across_calendar_boundary(tmp_path):
     asyncio.run(scenario())
 
 
+def test_worker_reopens_above_target_window_only_after_expected_authenticated_zero(tmp_path):
+    from app.collection.sportsgameodds_collector import AccountAdmissionDelayed
+
+    async def scenario():
+        moment = datetime(2026, 12, 12, 4, 59, tzinfo=timezone.utc)
+        used = 95000
+        service = SimpleNamespace(config=deepcopy(DEFAULT), dispatch=True, globally_stopped=False,
+                                  paused_sources=set(), database_mode=True, activity_mode_enabled=True)
+        transport = SimpleNamespace(fetch=AsyncMock(), close=AsyncMock())
+
+        async def usage(_):
+            return dict(tier='rookie', limit=100000, used=used, requests_per_minute=50,
+                        reset_at=None, at=moment, intervals={'per-month': dict(
+                            max_objects=100000, used_objects=used, used_requests=0)})
+
+        worker = SportsGameOddsWorker(service, key_loader=lambda:'fixture-secret', usage_reader=usage,
+            transport=transport, ledger_path=tmp_path/'quota.sqlite', study_path=tmp_path/'study.sqlite', now=lambda:moment)
+        await worker.initialize()
+        original = worker.window_id
+        assert worker.ordinary_planning_snapshot(moment)['available'] == 0
+        moment += timedelta(minutes=2)
+        used = 0
+        assert not await worker.observe_planning_account(moment)
+        with pytest.raises(AccountAdmissionDelayed, match='usage_unreconciled'):
+            await worker.observe_account()
+        assert worker.window_id == original
+        assert worker.metrics['account_admission']['reason_code'] == 'sgo_account_usage_unreconciled'
+        moment += timedelta(minutes=1)
+        assert await worker.observe_planning_account(moment)
+        assert worker.window_id == worker.collector.window_id != original
+        assert worker.ordinary_planning_snapshot(moment)['available'] == 300
+        assert worker.ledger.status(original)['initial_used'] == 95000
+        transport.fetch.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_owner_buffer_and_eastern_day_pace_allow_a_fresh_turn_with_recent_rolling_spend(tmp_path):
+    from app.collection.sportsgameodds_ledger import ObjectLedger
+    from app.collection.sportsgameodds_transport import PageResponse
+
+    async def scenario():
+        moment = datetime(2026, 12, 5, 19, 14, tzinfo=timezone.utc)
+        yesterday = moment - timedelta(hours=21)
+        midnight = datetime(2026, 12, 5, 5, tzinfo=timezone.utc)
+        ledger = ObjectLedger(tmp_path/'quota.sqlite')
+
+        def observed(at, used):
+            return dict(tier='rookie', limit=100000, used=used, requests_per_minute=50, reset_at=None, at=at)
+
+        original = observed(yesterday-timedelta(days=1), 79234)
+        window = ledger.select_account_window(original, now=original['at'], initialize=True)
+        ledger.reserve(window, 'unresolved', objects=155, now=original['at'], usage=original)
+        ledger.interrupt('unresolved', evidence='earlier transport did not settle')
+        for ident, at, reported, objects in (('yesterday', yesterday, 79234, 3496), ('today', midnight, 82730, 184)):
+            balance = observed(at, reported)
+            ledger.select_account_window(balance, now=at)
+            ledger.reserve(window, ident, objects=objects, now=at, usage=balance)
+            ledger.resolve(ident, charged=objects, evidence='fixture settled receipt', now=at)
+        assert ledger.status(window)['available'] == 6931
+        service = SimpleNamespace(config=deepcopy(DEFAULT), dispatch=True, globally_stopped=False,
+                                  paused_sources=set(), database_mode=True, activity_mode_enabled=True)
+        response = PageResponse(200, b'{"success":true,"data":[]}', moment.isoformat(), None)
+        transport = SimpleNamespace(fetch=AsyncMock(return_value=response), close=AsyncMock())
+        worker = SportsGameOddsWorker(service, key_loader=lambda:'fixture-secret',
+            usage_reader=AsyncMock(return_value=observed(moment, 82914)), transport=transport,
+            ledger_path=ledger.path, study_path=tmp_path/'study.sqlite', now=lambda:moment)
+        await worker.initialize()
+        assert worker.window_id == window
+        plan = worker.ordinary_planning_snapshot(moment)
+        assert (plan['account_target'], plan['planning_headroom'], plan['hard_headroom']) == (95000, 11931, 11931)
+        assert (plan['daily_allowance'], plan['operating_day_objects'], plan['rolling_24h_objects']) == (1730, 184, 3680)
+        assert plan['available'] == 300
+        worker.collector.eligible = None
+        await worker.collector.fetch(worker.params(event_ids=['fresh']), 'fixture-secret', now=moment)
+        transport.fetch.assert_awaited_once()
+        assert ledger.status(window)['charged'] == 3681
+        assert ledger.status(window)['interrupted'] == 155
+
+    asyncio.run(scenario())
+
+
+def test_ordinary_activity_turn_expires_when_another_request_owns_transport():
+    from app.collection.activity_collector import ActivityBudgetDelayed
+
+    async def scenario():
+        service = SimpleNamespace(config=deepcopy(DEFAULT), dispatch=True, globally_stopped=False,
+                                  paused_sources=set(), activity_mode_enabled=True)
+        worker = SportsGameOddsWorker(service, transport=SimpleNamespace(close=AsyncMock()), now=lambda: NOW)
+        worker._fetch_owned = AsyncMock()
+        async with worker.request_lock:
+            with pytest.raises(ActivityBudgetDelayed, match='sgo_request_in_flight'):
+                await worker._fetch({'eventIDs': 'missed', 'limit': 1})
+        worker._fetch_owned.assert_not_awaited()
+        await worker._fetch({'eventIDs': 'next', 'limit': 1})
+        worker._fetch_owned.assert_awaited_once_with({'eventIDs': 'next', 'limit': 1})
+
+    asyncio.run(scenario())
+
+
 def test_initial_usage_rate_limit_waits_and_retries():
     from unittest.mock import patch
     async def scenario():

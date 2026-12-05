@@ -4,6 +4,7 @@
 .dashboard-snapshot-clock { margin: 0; color: var(--muted); }
 .dashboard-snapshot-clock[data-state="saved"] { color: var(--decision-warning); }
 .dashboard-snapshot-clock time { font-weight: 600; }
+.dashboard-price-clocks { display: inline-grid; gap: .1rem; }
 #dashboard-reference-issue { display: none; color: var(--decision-warning); text-decoration: underline; text-underline-offset: .13em; }
 .dashboard-board:has([data-reference-collection]:not([hidden])) #dashboard-reference-issue { display: inline; }
 

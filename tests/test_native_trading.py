@@ -150,60 +150,6 @@ def test_native_dashboard_retries_same_observation_after_monitor_admission(monke
     asyncio.run(exercise())
 
 
-def test_exact_reference_delivery_interrupts_and_preserves_fee_sweep():
-    from threading import Event
-
-    from app.collection.native_trading import NativeTrading, SGO_MATERIAL_PUBLICATION_PENDING, WRITE_BATCH
-
-    cursor = 'fee-mode'
-    event = dict(scheduled_start=KICKOFF)
-    book = dict(venue='novig', _record=dict(event=event))
-    startup = {f'earlier-{index}': book for index in range(2 * WRITE_BATCH)}
-    attempts = []
-    exact = ['changed-exact-head']
-    queue = iter([([], dict(n=0, oldest=None)),
-                  ([dict(offer_id=exact[0], material=True)], dict(n=1, oldest=AT)),
-                  ([], dict(n=0, oldest=None)),
-                  ([], dict(n=0, oldest=None))])
-
-    def changed(previous):
-        return cursor, dict(startup) if previous is None else {}
-
-    def write(books, *, timing=None, reference_ids=None, material=False):
-        if reference_ids:
-            assert books == {}
-            assert material
-            attempts.append(reference_ids)
-            timing['commit_observed_by'] = AT.isoformat()
-        else:
-            attempts.append(list(books))
-            if len(attempts) == 1:
-                return dict(state='deferred', reason=SGO_MATERIAL_PUBLICATION_PENDING)
-        return dict(state='ready', published=1)
-
-    async def exercise():
-        idle = Event()
-        idle.set()
-        sink = SimpleNamespace(sgo_monitor_admission_idle=idle, sgo_material_turn_claimed=Event())
-        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=[], sink=sink)
-        worker = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
-        worker.reference_changes, worker.write = changed, write
-        worker.sgo_reference_work = lambda: next(queue)
-        worker.protected = lambda: False
-        assert await asyncio.wait_for(worker.revalue_references(None), timeout=1) == cursor
-        assert worker.progress['reference_publication']['reason'] == SGO_MATERIAL_PUBLICATION_PENDING
-        assert worker.reference_pending == startup
-        assert await worker.revalue_references(cursor) == cursor
-        assert worker.progress['reference_publication']['last_attempt']['selected_offers'] == exact
-        assert await worker.revalue_references(cursor) == cursor
-        assert await worker.revalue_references(cursor) == cursor
-        assert worker.progress['reference_publication']['state'] == 'ready'
-
-    asyncio.run(exercise())
-    first, second = list(startup)[:WRITE_BATCH], list(startup)[WRITE_BATCH:]
-    assert attempts == [first, exact, first, second]
-
-
 def test_sportsbook_invalidation_reaches_filtered_native_venues():
     from app.dashboard.dashboard_updates import DashboardUpdates
 

@@ -13,7 +13,7 @@ from collections import Counter
 
 from .sportsgameodds_adapter import LEAGUES, parse_page
 from .current_policy import PregameWindowClosed
-from .sportsgameodds_schedule import daily_allowance, daily_retry_at, response_object_charge
+from .sportsgameodds_schedule import daily_allowance, daily_retry_at, operating_day_start, ordinary_object_plan, response_object_charge
 from .sportsgameodds_transport import TransportFailure, validate_params
 from .sportsgameodds_usage import INTERVALS, UNLIMITED
 
@@ -115,7 +115,7 @@ def _provider_admission(observed, *, at, objects, protected_objects, protected_r
 class GuardedPageCollector:
     def __init__(self, ledger, window_id, transport, *, controls, account_usage, eligible=None,
                  receipt_retainer=None, eligible_after_reservation=None, protect_capacity=None,
-                 pace_known_window=True, account_health=None):
+                 pace_known_window=True, account_health=None, plan_ordinary=False, expected_reset_day=None):
         self.ledger = ledger
         self.window_id = window_id
         self.transport = transport
@@ -127,6 +127,8 @@ class GuardedPageCollector:
         self.protect_capacity = protect_capacity
         self.pace_known_window = pace_known_window
         self.account_health = account_health
+        self.plan_ordinary = plan_ordinary
+        self.expected_reset_day = expected_reset_day
 
     async def _eligible(self, params, *, reserved=False):
         check = self.eligible_after_reservation if reserved and self.eligible_after_reservation else self.eligible
@@ -187,7 +189,16 @@ class GuardedPageCollector:
         _usage_current(observed, state, at)
         _provider_admission(observed, at=at, objects=params['limit'], protected_objects=protected_objects,
                             protected_requests=protected_requests)
-        if self.pace_known_window and state['reset_at'] is not None:
+        if self.plan_ordinary:
+            day_objects = self.ledger.rolling_objects(self.window_id, since=operating_day_start(at), include_since=True)
+            plan = ordinary_object_plan(state, day_objects=day_objects, at=at, protected=protected_objects,
+                                        expected_reset_day=self.expected_reset_day)
+            if params['limit'] > plan['available']:
+                reason = ('sgo_ordinary_account_planning_limit'
+                          if params['limit'] + protected_objects > plan['planning_headroom'] else
+                          'sgo_ordinary_daily_planning_limit')
+                raise AccountAdmissionDelayed(reason, metric='objects')
+        if self.pace_known_window and not self.plan_ordinary and state['reset_at'] is not None:
             rolling = self.ledger.rolling_objects(self.window_id, since=at-timedelta(days=1))
             per_day = daily_allowance(available=state['available'] + rolling, now=at, reset_at=state['reset_at'])
             requested = params['limit'] + protected_objects

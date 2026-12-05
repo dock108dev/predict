@@ -3,7 +3,10 @@ import argparse
 import asyncio
 import inspect
 import logging
+import os
 import signal
+import sys
+from threading import Timer
 from app.diagnostics import failure
 from app.storage.store import connect, Store
 from app.dashboard.current_state import CurrentStore, SelectionError
@@ -13,15 +16,44 @@ from .local_ownership import LocalOwnership
 from .runtime_status import RuntimeState, RUNTIME_LOCK
 
 
+class ShutdownDeadline:
+    """Bound process exit even if an async cleanup or executor never joins."""
+
+    def __init__(self, seconds=105):
+        self.seconds = seconds
+        self.timer = None
+        self.phase = 'shutdown_requested'
+
+    def arm(self):
+        if self.timer is None:
+            self.timer = Timer(self.seconds, self.expire)
+            self.timer.daemon = True
+            self.timer.start()
+
+    def expire(self):
+        # Exit terminates the source before OS and PostgreSQL ownership can
+        # pass to another collector. Durable reservations remain untouched.
+        try:
+            os.set_blocking(2, False)
+            os.write(2, f'data_runtime_shutdown_timeout phase={self.phase}\n'.encode())
+        finally:
+            os._exit(1)
+
+    def cancel(self):
+        if self.timer is not None:
+            self.timer.cancel()
+
+
 class DataRuntime:
     """One OS + database owner, with fixture-injectable source/calculation owners."""
     def __init__(self, service=None, *, connector=connect, owner=None, scanner_factory=None,
-                 board_factory=None, config_path=None):
+                 board_factory=None, config_path=None, shutdown_deadline=None):
         self.connector = connector
         self.state = RuntimeState(connector)
         self.owner = owner or LocalOwnership(ROOT / '.local/predict-data-runtime-owner.lock')
         self.service = service
         self.config_path = config_path
+        self.shutdown_deadline = shutdown_deadline
         self.scanner_factory = scanner_factory
         self.board_factory = board_factory
         self.scanner = self.board = self.store = self.lock_connection = None
@@ -120,6 +152,8 @@ class DataRuntime:
             BACKGROUND.runway=max(160*1024*1024,BACKGROUND.limit//4)
             self.store = CurrentStore(self.service)
             await self.persist_control('starting')
+            if self.stopping.is_set():
+                return
             await self.service.start(self.store)
             BACKGROUND.acquisition_pressure=self.acquisition_pressure
             BACKGROUND.critical_acquisition_pressure=lambda:self.acquisition_pressure(critical=True)
@@ -235,8 +269,8 @@ class DataRuntime:
                     if self.storage_interval_ready():
                         logging.getLogger(__name__).warning(
                             'Starting storage maintenance interval at %d database bytes', self.sql_bytes)
-                        self.storage_interval=True
-                        self.stopping.set()
+                        self.storage_interval = True
+                        self.begin_shutdown()
                         break
                 # A slow account projection can span multiple heartbeat
                 # intervals. Keep one status writer and renew liveness only
@@ -253,11 +287,7 @@ class DataRuntime:
         except Exception as exc:
             failure(__name__, 'data_runtime_heartbeat', exc)
             self.failed = True
-            self.stopping.set()
-            try:await self.persist_control('stopping')
-            except Exception as secondary:
-                failure(__name__, 'data_runtime_failure_status', secondary)
-            await self.service.close()
+            self.begin_shutdown()
         finally:
             if status_task is not None:
                 status_task.cancel()
@@ -385,13 +415,26 @@ class DataRuntime:
             if failed and code not in self.service.cleanup_errors:self.service.cleanup_errors.append(code)
         return not any(failures.values())
 
-    async def close(self):
+    def begin_shutdown(self):
+        if self.shutdown_deadline is not None:
+            self.shutdown_deadline.arm()
         self.stopping.set()
+        if self.service is not None:
+            self.service.dispatch = False
+
+    def shutdown_phase(self, phase):
+        if self.shutdown_deadline is not None:
+            self.shutdown_deadline.phase = phase
+
+    async def close(self):
+        self.begin_shutdown()
+        self.shutdown_phase('data_runtime_loop_progress_close')
         if self.loop_progress:
             await self.loop_progress.close()
         errors = []
 
         async def attempt(operation, action):
+            self.shutdown_phase(operation)
             try:
                 result = action()
                 if inspect.isawaitable(result):await result
@@ -426,14 +469,14 @@ class DataRuntime:
                           if self.storage_interval else self.service.close())
             if getattr(self.service, 'cleanup_errors', None):self.failed = True
             for worker in (self.board, self.scanner):
-                if worker:await attempt('data_runtime_worker_close', worker.close)
+                if worker:await attempt(f'data_runtime_close_{type(worker).__name__}', worker.close)
             if self.store:
                 await attempt('data_runtime_store_close', self.store.close)
                 await attempt('data_runtime_terminal_status', lambda: self.persist_control('failed' if self.failed else 'stopped'))
         if self.account_projection is not None:
             await attempt('data_runtime_account_projection_close',self.account_projection.close)
             self.account_projection=None
-        if isinstance(self.service, CurrentService) and not self.service.cleanup_complete:
+        if isinstance(self.service, CurrentService) and (errors or not self.service.cleanup_complete):
             # A failed terminal shutdown must not grant another data process
             # authority while this process still owns source resources. A retry
             # can release both authorities, or process exit releases them.
@@ -442,6 +485,8 @@ class DataRuntime:
             raise RuntimeError('data_runtime_source_cleanup_unresolved')
         if self.lock_connection is not None:
             await attempt('data_runtime_database_close', self.lock_connection.close)
+            if errors and isinstance(self.service, CurrentService):
+                raise errors[0]
             self.lock_connection = None
         await attempt('data_runtime_owner_release', self.owner.release)
         if errors:raise errors[0]
@@ -461,17 +506,16 @@ def needs_storage_interval(report, *, sql_bytes=None):
                for r in report.get('deferred',()))
 
 
-async def run(config_path=None):
+async def run(config_path=None, shutdown_deadline=None):
     from app.collection.pregame_owner import PregameOwner
-    import os
-    import sys
-    runtime = DataRuntime(config_path=config_path, board_factory=PregameOwner)
+    runtime = DataRuntime(config_path=config_path, board_factory=PregameOwner,
+                          shutdown_deadline=shutdown_deadline)
     loop = asyncio.get_running_loop()
     signalled=False
     def stop():
         nonlocal signalled
         signalled=True
-        runtime.stopping.set()
+        runtime.begin_shutdown()
     for name in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(name, stop)
     await runtime.start()
@@ -480,29 +524,34 @@ async def run(config_path=None):
     try:
         await runtime.stopping.wait()
     finally:
+        runtime.begin_shutdown()
+        runtime.shutdown_phase('data_runtime_fee_refresh_close')
         fee_task.cancel()
         await asyncio.gather(fee_task, return_exceptions=True)
         await runtime.close()
-    if runtime.storage_interval and not runtime.failed and not signalled:
-        # Fresh process state, same PID and launcher command. Startup reacquires
-        # both ownership locks and reloads durable controls before dispatch.
-        os.execv(sys.executable,[sys.executable,'-m','app.collection.data_runtime',
-                 *(['--current-config',str(config_path)] if config_path else [])])
-    return 1 if runtime.failed else 0
+        runtime.shutdown_phase('data_runtime_event_loop_close')
+    return int(runtime.failed), runtime.storage_interval and not runtime.failed and not signalled
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--current-config', help='Existing bounded source configuration')
     args = parser.parse_args()
+    deadline = ShutdownDeadline()
     try:
         from .runtime_scheduling import collection_scheduling
         with collection_scheduling():
-            result = asyncio.run(run(args.current_config))
+            result, planned_restart = asyncio.run(run(args.current_config, deadline))
     except Exception as exc:
         # The process boundary must not print credential-bearing exception text.
         failure(__name__, 'data_runtime_process', exc)
         raise SystemExit(1) from None
+    # Docker supervises hosted handoffs. Standalone local launches retain
+    # a fresh-interpreter handoff after a successful drain.
+    if planned_restart and os.environ.get('PREDICT_COLLECTOR_SUPERVISED') != '1':
+        os.execv(sys.executable, [sys.executable, '-m', 'app.collection.data_runtime',
+                 *(['--current-config', args.current_config] if args.current_config else [])])
+    deadline.cancel()
     raise SystemExit(result)
 
 

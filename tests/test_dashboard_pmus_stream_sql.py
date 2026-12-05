@@ -42,7 +42,7 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
         now = [AT]
         with self.connect() as db:
             snapshot = db.execute('SELECT runtime_id FROM public.data_runtime WHERE singleton').fetchone()
-            db.execute('UPDATE public.data_runtime SET started_at=%s WHERE singleton', (AT,))
+            db.execute('UPDATE public.data_runtime SET started_at=%s,heartbeat_at=%s WHERE singleton', (AT, AT))
             service.runtime_id = str(snapshot['runtime_id'])
         trader = NativeTrading(
             SimpleNamespace(service=service, _near_checkpoint=lambda: False),
@@ -153,6 +153,9 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
             self.assertEqual(expiry["count"], 1)
             self.assertEqual(stamp(expiry["at"]), kickoff)
             later = AT + timedelta(seconds=60)
+            # A quiet book still has a healthy independent collector heartbeat.
+            with self.connect() as runtime:
+                runtime.execute('UPDATE public.data_runtime SET heartbeat_at=%s WHERE singleton', (later,))
             scoped = native_trading.dashboard(
                 db, at=later, until=later + timedelta(days=1), view="all"
             )

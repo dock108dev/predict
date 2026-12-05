@@ -2,11 +2,12 @@
 
 from collections import Counter
 from copy import deepcopy
-from datetime import timezone
+from datetime import timedelta, timezone
 from fractions import Fraction as F
 from time import monotonic
 
 from app.collection.native_trading_identity import expected
+from app.collection.runtime_status import HEARTBEAT_SECONDS
 from app.comparison.cashflows import exact_wire as wire
 from app.comparison.experiment_depth_execution import posted_profit_unknown
 from app.comparison.native_evidence import native_book
@@ -20,7 +21,8 @@ from .native_trading_values import (
     DASHBOARD_EVIDENCE_AGE, DASHBOARD_LAST_SEEN, DASHBOARD_MIN_DEPTH_USD,
     DASHBOARD_ODDS_MAX, DASHBOARD_ODDS_MIN, HORIZON, PRIORITY_WINDOW,
     _dashboard_depth, _default_dashboard_calculation, _default_dashboard_inputs,
-    _reference_as_of, _saved_dashboard_values, dashboard_execution_until, dashboard_price, projection,
+    _reference_as_of, _saved_dashboard_values, dashboard_calculation, dashboard_execution_until, dashboard_price,
+    projection,
 )
 
 
@@ -45,15 +47,15 @@ def _execution_deadline_sql(book, source):
 def _dashboard_book_eligible(book="o.book", at="%(at)s"):
     return (f"({book}->>'reason' IS NULL AND COALESCE("
             f"({book}->>'lifecycle_valid_until')::timestamptz>{at},true)"
-            f" AND NOT {_dashboard_stream_interrupted(book)})")
+            f" AND NOT {_dashboard_stream_interrupted(book, at=at)})")
 
 
-def _dashboard_stream_interrupted(book="o.book"):
+def _dashboard_stream_interrupted(book, *, at):
     return _stream_interrupted(f"{book}#>>'{{receipts,0,source}}'", f"{book}->>'venue'",
-                               f"({book}->>'received_at')::timestamptz")
+                               f"({book}->>'received_at')::timestamptz", at=at)
 
 
-def _stream_interrupted(source, venue, received):
+def _stream_interrupted(source, venue, received, *, at="%(at)s"):
     # The Polymarket US collector clears all of its stream images on a gap.
     # Its status can commit before capacity permits per-offer gap snapshots.
     return f"""(COALESCE(({source}) IN
@@ -66,6 +68,7 @@ def _stream_interrupted(source, venue, received):
         SELECT 1 FROM public.data_runtime runtime WHERE runtime.singleton AND (
           runtime.global_stopped OR runtime.paused_sources ? ({venue})
           OR runtime.state<>'running' OR runtime.started_at>({received})
+          OR runtime.heartbeat_at<({at})::timestamptz-interval '{HEARTBEAT_SECONDS} seconds'
           OR EXISTS (SELECT 1 FROM public.data_runtime_command command
             WHERE command.runtime_id=runtime.runtime_id AND command.state='acknowledged'
               AND command.created_at>=({received})
@@ -75,8 +78,8 @@ def _stream_interrupted(source, venue, received):
     )))"""
 
 
-def _dashboard_book_reason(book="o.book"):
-    return f"""COALESCE({book}->>'reason', CASE WHEN {_dashboard_stream_interrupted(book)}
+def _dashboard_book_reason(book="o.book", *, at="%(at)s"):
+    return f"""COALESCE({book}->>'reason', CASE WHEN {_dashboard_stream_interrupted(book, at=at)}
         THEN '{BOOK_GAP}' END)"""
 
 
@@ -100,14 +103,62 @@ def _reference_current(game_link, reference="(s.payload->'reference')"):
     )
 
 
+def _reference_witnesses(reference):
+    return f"COALESCE({reference}->'required_input_prices',{reference}->'prices','[]'::jsonb)"
+
+
+def _reference_state_matches():
+    keys = ("price_american", "line", "opposing_odd_id", "phase", "starts_at",
+            "alternate", "partition", "market", "period")
+    current = ",".join(f"current_input.facts->'{key}'" for key in keys)
+    previous = ",".join(f"witness->'{key}'" for key in keys)
+    return (f"({current},COALESCE(current_input.facts->>'canonical_side',current_input.facts->>'side')) "
+            f"IS NOT DISTINCT FROM ({previous},witness->>'side')")
+
+
 def _reference_changed(reference):
     return f"""EXISTS (
-        SELECT 1 FROM jsonb_array_elements(COALESCE(
-          {reference}->'required_input_prices',{reference}->'prices','[]'::jsonb)) witness
+        SELECT 1 FROM jsonb_array_elements({_reference_witnesses(reference)}) witness
         JOIN public.sgo_quote_revision current_input ON current_input.id=witness->>'input_id'
-        WHERE current_input.is_current AND current_input.facts->>'price_american'
-          IS DISTINCT FROM witness->>'price_american'
+        WHERE current_input.is_current AND NOT ({_reference_state_matches()})
     )"""
+
+
+def _reference_check(reference):
+    # Confirmation-only pages leave the priced revision intact. The oldest
+    # exact contributing side determines how far confirmation can advance.
+    return f"""(SELECT min(COALESCE(
+        to_timestamp(COALESCE(current_input.checked_order,current_input.received_order)),
+        (COALESCE(witness->>'checked_at',witness->>'received_at'))::timestamptz))
+        FROM jsonb_array_elements({_reference_witnesses(reference)}) witness
+        LEFT JOIN public.sgo_quote_revision current_input ON current_input.id=witness->>'input_id'
+          AND current_input.is_current AND ({_reference_state_matches()})
+          AND current_input.facts->'available'='true'::jsonb)"""
+
+
+def _reference_interrupted(db, at):
+    return db.execute("""SELECT EXISTS (
+        SELECT 1 FROM public.current_source_status
+        WHERE venue='sportsgameodds' AND (
+          COALESCE(state->>'state','available') NOT IN ('available','budget_delayed')
+          OR state->>'reason_code' IN (
+              'ordinary_storage_busy', 'sgo_scan_interrupted', 'sgo_ordinary_account_planning_limit',
+              'sgo_ordinary_daily_planning_limit', 'sgo_account_usage_unreconciled',
+              'sgo_provider_interval_limit', 'sgo_provider_interval_usage_unreported',
+              'sgo_provider_interval_usage_stale', 'sgo_provider_rate_limited', 'sgo_account_object_allowance'))
+    ) OR EXISTS (
+        SELECT 1 FROM public.data_runtime WHERE singleton
+          AND (global_stopped OR paused_sources ? 'sportsgameodds' OR NOT dispatch
+               OR state<>'running' OR heartbeat_at<%s)
+    ) interrupted""", (at - timedelta(seconds=HEARTBEAT_SECONDS),)).fetchone()["interrupted"]
+
+
+def _reference_status(row, *, interrupted, checked=None, invalid=False):
+    row["reference_status"] = ("unavailable" if invalid or not row.get("reference_as_of")
+                               else "last_known" if interrupted else "current")
+    if checked and not invalid:
+        row["reference_checked_at"] = checked.astimezone(timezone.utc).isoformat()
+    return row
 
 
 def _source_event(game_link=None):
@@ -185,13 +236,7 @@ def _dashboard_row(row, found):
     if depth := found.get("dashboard_depth"):
         ev = found["net_ev"]
         row["display"]["net_ev"] = decimal_display(ev * 100) + "%"
-        row["calculation"].update(
-            status="positive" if ev > 0 else "negative" if ev < 0 else "zero",
-            net_ev_ratio=wire(ev),
-            net_ev_percent=wire(ev * 100),
-            basis_usd=depth["intended_stake_usd"],
-            as_of=depth["as_of"],
-        )
+        row["calculation"].update(found.get("published_calculation") or dashboard_calculation(depth))
         row["dashboard_depth"] = depth
         row["liquidity"] = depth
     if last_seen := found.get("last_seen"):
@@ -234,9 +279,11 @@ def _dashboard_row(row, found):
     if not (fresh or gap) or found["valuation_gap"]:
         row["display"]["fair_odds"] = None
     if not fresh or found["valuation_gap"] or found.get("upcoming_unranked") or found.get("execution_expired"):
+        reason = (found.get("eligibility_reason") or found["valuation_gap"]
+                  or row["liquidity"].get("reason") or row["calculation"].get("reason"))
         row["display"]["net_ev"] = None
         row["calculation"].update(
-            status="unavailable", net_ev_ratio=None, net_ev_percent=None
+            status="unavailable", net_ev_ratio=None, net_ev_percent=None, reason=reason,
         )
         row["liquidity"].update(
             modeled_net_ev=None,
@@ -244,7 +291,8 @@ def _dashboard_row(row, found):
             supported_eligible=False,
             reason=(found["valuation_gap"] if fresh else None) or row["liquidity"].get("reason"),
         )
-    return row
+    return _reference_status(row, interrupted=found.get("reference_interrupted"),
+                             checked=found.get("reference_checked_at"), invalid=_current_reference(found))
 
 
 def _dashboard_inputs(db, rows):
@@ -252,7 +300,9 @@ def _dashboard_inputs(db, rows):
         return {}
     inputs = db.execute(
         """SELECT snapshot.id, saved.book, saved.record, saved.reference, saved.fee_mode,
-                 saved.book_evidence->>'current_until' book_valid_until
+                 saved.book_evidence->>'current_until' book_valid_until,
+                 snapshot.payload ? 'dashboard_depth' dashboard_depth_published,
+                 snapshot.payload->'dashboard_depth' dashboard_depth
         FROM public.native_trading_snapshot snapshot
         CROSS JOIN LATERAL jsonb_to_record(snapshot.payload) saved(
             book jsonb, record jsonb, reference jsonb, fee_mode jsonb, book_evidence jsonb
@@ -287,11 +337,17 @@ def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
         coverage["current_reference"] += 1
         if not row["valuation_gap"]:
             candidates.append(row)
-    by_id = _dashboard_inputs(db, candidates)
+    default_stake = stake == F(DASHBOARD_MIN_DEPTH_USD)
+    fallback = [row for row in candidates if not default_stake or not row["dashboard_depth_published"]]
+    by_id = _dashboard_inputs(db, fallback)
     qualified = []
     for row in candidates:
-        evidence = by_id[row["snapshot_id"]]
-        if depth := _dashboard_depth(row, evidence, at=at, stake=stake, mode=mode):
+        evidence = by_id.get(row["snapshot_id"])
+        depth = (_dashboard_depth(row, evidence, at=at, stake=stake, mode=mode)
+                 if evidence else row["committed_depth"])
+        if depth:
+            if not evidence:
+                row["published_calculation"] = row["committed_calculation"]
             row["net_ev"] = F(depth["modeled_net_ev"])
             row["dashboard_depth"] = depth
             qualified.append(row)
@@ -318,7 +374,7 @@ def _dashboard_exclusion(row, *, stake, shortest, longest):
         return "odds_outside_range"
     if F(row["best_level_purchase_usd"] or 0) < stake:
         return "below_minimum_size"
-    return row["valuation_gap"] or "valuation_unavailable"
+    return row["valuation_gap"] or row.get("valuation_reason") or "valuation_unavailable"
 
 
 def _retained_dashboard_depth(
@@ -441,13 +497,11 @@ def _retained_dashboard_depth(
         for key, row in pending:
             if key in seen:
                 continue
-            depth = _dashboard_depth(
-                row,
-                by_id[row["snapshot_id"]],
-                at=row["created_at"],
-                stake=stake,
-                mode=row["fee_mode"],
-            )
+            evidence = by_id[row["snapshot_id"]]
+            if stake == F(DASHBOARD_MIN_DEPTH_USD) and evidence["dashboard_depth_published"]:
+                depth = evidence["dashboard_depth"]
+            else:
+                depth = _dashboard_depth(row, evidence, at=row["created_at"], stake=stake, mode=row["fee_mode"])
             if depth is None:
                 continue
             seen.add(key)
@@ -571,7 +625,8 @@ def _dashboard_displayed(db, ids, *, show_witnesses):
             )) available_dashboard_witnesses
             """ if show_witnesses else ""
     snapshots = db.execute(
-        f"""SELECT s.id,s.payload->'row' view {witnesses}
+        f"""SELECT s.id,s.payload->'row' view,
+            {_reference_check("(s.payload->'reference')")} reference_checked_at {witnesses}
             FROM public.native_trading_snapshot s
             WHERE s.id=ANY(%s)""",
         (list(ids),),
@@ -579,13 +634,14 @@ def _dashboard_displayed(db, ids, *, show_witnesses):
     return {row["id"]: row for row in snapshots}
 
 
-def _dashboard_live_packet(tracked, positive, displayed, last_calculations):
+def _dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted):
     exact = []
     for row in tracked.values():
         saved = displayed[row["snapshot_id"]]
         offer = _dashboard_row(
             deepcopy(saved["view"]),
-            {**row, **saved, "upcoming_unranked": "eligibility_reason" in row, "show_witnesses": True},
+            {**row, **saved, "upcoming_unranked": "eligibility_reason" in row, "show_witnesses": True,
+             "reference_interrupted": reference_interrupted},
         )
         bet_key = _dashboard_bet_key(row)
         offer["ranked_bet_id"] = hashed(bet_key)
@@ -600,7 +656,9 @@ def _dashboard_live_packet(tracked, positive, displayed, last_calculations):
             "family", "selection_label", "line", "side", "native_source", "posted", "times")
     arrivals = []
     for row in positive:
-        offer = displayed[row["snapshot_id"]]["view"]
+        saved = displayed[row["snapshot_id"]]
+        offer = _reference_status(dict(saved["view"]), interrupted=reference_interrupted,
+                                  checked=saved["reference_checked_at"])
         ev = row["net_ev"]
         arrivals.append(dict(
             {key: offer[key] for key in keys},
@@ -613,6 +671,7 @@ def _dashboard_live_packet(tracked, positive, displayed, last_calculations):
                                    and row["ranked_until"] == row["lifecycle_until"] else "kickoff"),
             reference_as_of=offer.get("reference_as_of"),
             reference_checked_at=offer.get("reference_checked_at"),
+            reference_status=offer["reference_status"],
             display=dict(offer["display"], net_ev=decimal_display(ev * 100) + "%"),
             calculation=dict(status="positive", net_ev_percent=wire(ev * 100)),
         ))
@@ -773,6 +832,11 @@ def dashboard(
         {execution_until} execution_valid_until,
         o.lifecycle_until,
         o.line_role,rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
+        COALESCE(rank.calculation->>'reason',rank.liquidity->>'reference_reason',
+                 rank.liquidity->>'reason') valuation_reason,
+        CASE WHEN %(qualified)s THEN s.payload ? 'dashboard_depth' ELSE false END dashboard_depth_published,
+        CASE WHEN %(qualified)s THEN snap.dashboard_depth END committed_depth,
+        CASE WHEN %(qualified)s THEN snap.dashboard_calculation END committed_calculation,
         COALESCE((o.game_link->>'sgo_start')::timestamptz,o.starts_at) occurrence_start,
         LEAST(o.lifecycle_until,o.starts_at,
             (source_event.scheduled_start)::timestamptz) ranked_until,
@@ -804,7 +868,8 @@ def dashboard(
             CASE WHEN %(show_all)s OR %(show_upcoming)s OR o.id=ANY(%(pins)s)
                 OR (o.active AND {book_eligible})
                 THEN s.payload END
-        ) snap("row" jsonb, fee_mode jsonb, reference jsonb, book jsonb) ON true
+        ) snap("row" jsonb, fee_mode jsonb, reference jsonb, book jsonb,
+               dashboard_depth jsonb, dashboard_calculation jsonb) ON true
         LEFT JOIN LATERAL jsonb_to_record(snap."row")
             rank(bet_id text,kickoff text,calculation jsonb,display jsonb,game text,times jsonb,
                  posted jsonb,liquidity jsonb) ON true
@@ -887,7 +952,8 @@ def dashboard(
         )
         ids = {row["snapshot_id"] for row in (*tracked.values(), *positive)}
         displayed = _dashboard_displayed(db, ids, show_witnesses=True)
-        packet = _dashboard_live_packet(tracked, positive, displayed, {})
+        packet = _dashboard_live_packet(tracked, positive, displayed, {},
+                                        bool(displayed) and _reference_interrupted(db, at))
         timings["presentation"] = (monotonic() - start) * 1000
         return dict(packet,
                     filters=dict(min_depth_usd=wire(stake), odds_min=odds_min, odds_max=odds_max),
@@ -994,6 +1060,7 @@ def dashboard(
     ids = {row["snapshot_id"] for group in page for row in group}
     ids.update(row["snapshot_id"] for row in (*tracked.values(), *positive))
     displayed = _dashboard_displayed(db, ids, show_witnesses=upcoming or (live_projection and qualified))
+    reference_interrupted = bool(displayed) and _reference_interrupted(db, at)
     if upcoming:
         # A current head can outlive the recent-history window. Recover its
         # original admitted valuation at the default stake for visible rows
@@ -1016,7 +1083,8 @@ def dashboard(
             saved = displayed[row["snapshot_id"]]
             quote = _dashboard_row(
                 deepcopy(saved["view"]),
-                {**row, **saved, "show_saved": parameters["show_all"], "show_upcoming": upcoming},
+                {**row, **saved, "show_saved": parameters["show_all"], "show_upcoming": upcoming,
+                 "reference_interrupted": reference_interrupted},
             )
             if parameters["qualified"]:
                 quote["ranked_bet_id"] = hashed(_dashboard_bet_key(row))
@@ -1050,7 +1118,7 @@ def dashboard(
         ),
     )
     if live_projection and qualified:
-        packet.update(_dashboard_live_packet(tracked, positive, displayed, last_calculations))
+        packet.update(_dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted))
         packet["fee_mode"] = mode
     if landing_heads and landing_heads['offers'] > len(landing_heads['selected']):
         packet['landing_sampled'] = True
@@ -1087,7 +1155,7 @@ def follow_instrument(value):
     )
 
 
-def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
+def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, follow=False):
     from app.dashboard.local_security import PublicRequestError
     from app.comparison.fee_mode import read as read_fee_mode
 
@@ -1098,7 +1166,9 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
         + " reference_current, "
         + _reference_changed("(s.payload->'reference')")
         + " reference_changed, "
-        + _dashboard_book_reason("(s.payload->'book')")
+        + _reference_check("(s.payload->'reference')")
+        + " reference_checked_at, "
+        + _dashboard_book_reason("(s.payload->'book')", at="%s")
         + " book_reason, "
         + GAME_CLOSED
         + " game_closed, "
@@ -1125,7 +1195,7 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
                 "SELECT s.payload FROM public.native_trading_snapshot s" + lookup, keys
             ).fetchone()
         else:
-            row = db.execute(columns + join + SOURCE_EVENT + lookup, (at, *keys)).fetchone()
+            row = db.execute(columns + join + SOURCE_EVENT + lookup, (at, at, *keys)).fetchone()
         if (
             not row
             or query.get("revision") != snapshot
@@ -1150,7 +1220,7 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
         output["liquidity_evidence"] = None
         row = db.execute(
             columns + join + SOURCE_EVENT + " WHERE o.snapshot_id=s.id AND o.id=%s",
-            (at, query["offer_id"]),
+            (at, at, query["offer_id"]),
         ).fetchone()
         if not row or follow_instrument(row["payload"]) != follow_identity:
             change = (
@@ -1188,18 +1258,48 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
             output["preview_offer"] = dict(
                 {field: value["row"][field] for field in (
                     "id", "market_id", "pull_id", "revision", "venue", "native_source", "posted", "display",
-                    "calculation", "times",
-                )},
+                    "calculation", "times", "reference_as_of", "reference_checked_at",
+                ) if field in value["row"]},
                 book_status="needs_recheck",
                 eligible_until=book_until.isoformat(), reference=ref,
                 **({'execution_valid_until': execution_until.isoformat()} if execution_until else {}),
                 last_calculation=(value.get("dashboard_last_known") or {}).get("last_calculation"),
             )
+            output["preview_offer"]["calculation"] = dict(status="unavailable", reason=book_reason)
+            _reference_status(output["preview_offer"], interrupted=_reference_interrupted(db, at),
+                              checked=row["reference_checked_at"], invalid=invalid)
         return unavailable(book_reason)
     if execution_until:
         book_until = min(book_until, execution_until)
 
     mode = read_fee_mode(db)
+    if follow and (F(stake) == F(DASHBOARD_MIN_DEPTH_USD) or value["fee_mode"] != mode):
+        saved = value["row"]
+        offer = deepcopy({key: saved[key] for key in (
+            "id", "market_id", "pull_id", "revision", "venue", "native_source", "posted",
+            "display", "calculation", "times", "reference_as_of", "reference_checked_at",
+        ) if key in saved})
+        valid_until = book_until.isoformat()
+        limit_reason = ("book_confirmation" if book_until == execution_until else
+                        "kickoff" if book_until == kickoff else "market_lifecycle")
+        preview = deepcopy(value.get("dashboard_depth") or saved["liquidity"])
+        if depth := value.get("dashboard_depth"):
+            ev = F(depth["modeled_net_ev"])
+            offer["display"]["net_ev"] = decimal_display(ev * 100) + "%"
+            offer["calculation"].update(value.get("dashboard_calculation") or dashboard_calculation(depth))
+        if invalid or not ref or value["fee_mode"] != mode:
+            reason = reason or "fee_mode_changed"
+            preview.update(modeled_net_ev=None, eligible=False, supported_eligible=False, reason=reason)
+            offer["display"]["net_ev"] = None
+            offer["calculation"] = dict(status="unavailable", reason=reason)
+        preview.update(published_at=row["published_at"].isoformat(), valid_until=valid_until,
+                       book_valid_until=valid_until, reference_valid_until=kickoff.isoformat() if ref else None)
+        offer.update(book_status="fresh", eligible_until=valid_until, eligible_until_reason=limit_reason,
+                     execution_valid_until=execution_until.isoformat() if execution_until else None,
+                     reference=ref)
+        _reference_status(offer, interrupted=_reference_interrupted(db, at),
+                          checked=row["reference_checked_at"], invalid=invalid)
+        return dict(output, liquidity=preview, liquidity_evidence=book, preview_offer=offer)
     if preview_requested:
         if row["published_at"] > at or not (book.get("levels") or book.get("complete")):
             return unavailable("book_unobserved")
@@ -1247,6 +1347,8 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None):
             **({'execution_valid_until': execution_until.isoformat()} if execution_until else {}),
             reference=ref,
         )
+        _reference_status(output["preview_offer"], interrupted=_reference_interrupted(db, at),
+                          checked=row["reference_checked_at"], invalid=invalid)
     else:
         preview = deepcopy(payload["row"]["liquidity"])
         preview.update(valid_until=book_until.isoformat(), book_valid_until=book_until.isoformat(),

@@ -930,7 +930,9 @@ class ExperimentAcquisitionSQL(PregameFixture):
             self.assertLess(seen['native_final_priority_check_passed'], target)
             self.assertGreaterEqual(seen['late_claim_awaiting_admission'], target)
             self.assertFalse(seen['ingress_before_native_release'])
-            self.assertGreater(service.sink.metrics.get('transaction_retries', 0), 0)
+            admission = service.sink.metrics['recent_sgo_preparations'][-1]
+            self.assertGreater(admission['timings']['sgo_publication_lock_wait'], 0)
+            self.assertEqual(admission['transaction_retries'], 0)
 
     async def test_postgame_followup_runs_without_browser_and_final_stops_future_requests(self):
         now=datetime.now(timezone.utc)

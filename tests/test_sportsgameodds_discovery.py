@@ -32,16 +32,16 @@ def test_discovery_retains_unique_members_through_mixed_overlaps(monkeypatch):
         service = SimpleNamespace(config=deepcopy(DEFAULT), dispatch=True, globally_stopped=False, paused_sources=set())
         worker = SportsGameOddsWorker(service, now=lambda: NOW)
         finished = []
-        closing = Page((event(4),), (), None, 'c' * 64)
+        closing = Page((event(4),), (), None, 'c' * 64, pull_id='fixture-pull')
         worker._fetch = AsyncMock(side_effect=[Page((event(1), event(2)), (), 'next', 'a' * 64),
             Page((event(2), event(3)), (), 'last', 'b' * 64), closing])
-        worker._finish_discovery = lambda page, traversal, reason: finished.append((page, traversal, reason))
+        worker._finish_discovery = lambda pull_id, traversal, reason: finished.append((pull_id, traversal, reason))
         monkeypatch.setattr('app.collection.sportsgameodds_worker.aggregate_scope', lambda _: ['NFL'])
         await worker.cycle()
         assert [entry.args[0].get('cursor') for entry in worker._fetch.await_args_list] == [None, 'next', 'last']
         assert worker.metrics['discovery_complete'] == {'NFL': True}
-        [(page, traversal, reason)] = finished
-        assert page == closing and reason.startswith('discovery_cursor_closed')
+        [(pull_id, traversal, reason)] = finished
+        assert pull_id == closing.pull_id and reason.startswith('discovery_cursor_closed')
         assert traversal._seen_events == {'e1', 'e2', 'e3', 'e4'}
         assert traversal.duplicate_events == 1
         assert not traversal.authoritative_absence

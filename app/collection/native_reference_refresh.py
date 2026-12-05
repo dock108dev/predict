@@ -1,14 +1,16 @@
 """Paced working reference refreshes for the admitted SGO slate."""
 
 from datetime import timedelta
+from math import ceil
 
-from app.storage.native_trading import HORIZON, PRIORITY_WINDOW
+from app.storage.native_trading import PRIORITY_WINDOW
 from app.storage.store import stamp
 from .activity_collector import ActivityBudgetDelayed, admit_dispatch, bounded_failure_reason
 from .current_policy import PregameWindowClosed, aggregate_scope
 from .experiment_acquisition import late_protection_until
 from .sportsgameodds_adapter import exact_event_retrieval
 from .sportsgameodds_collector import AccountAdmissionDelayed
+from .sportsgameodds_schedule import response_object_charge
 
 REQUEST_SPACING = timedelta(seconds=15)
 DISTANT_EVENT_BATCH = 3
@@ -23,9 +25,9 @@ class NativeReferenceRefresh:
         self.next_scan = None
         self.due_at = None
 
-    def plan(self, at, horizon):
+    def plan(self, at, horizon, *, object_limit=DISTANT_EVENT_BATCH):
         worker = self.worker
-        until = at + (min(HORIZON, timedelta(seconds=horizon)) if horizon else HORIZON)
+        until = at + timedelta(seconds=horizon) if horizon is not None else None
         leagues = aggregate_scope(worker.service.config)
         self.attempted = {
             eid: when
@@ -35,7 +37,8 @@ class NativeReferenceRefresh:
         due_events = []
         for eid, event in worker.events.items():
             starts = stamp(event["starts_at"])
-            if event["league"] not in leagues or not at < starts <= until or not worker.event_in_scope(event, at):
+            if (event['league'] not in leagues or starts <= at or (until is not None and starts > until)
+                    or not worker.event_in_scope(event, at)):
                 continue
             receipt = stamp(event["received_at"])
             last_polled = stamp(event.get("last_polled_at", event["received_at"]))
@@ -51,11 +54,28 @@ class NativeReferenceRefresh:
         # Batch only consecutive oldest main-line requests. An alternate-line
         # request retains its turn and never changes which event is due first.
         event_ids = []
-        for _, eid, include_alternates in due_events[:DISTANT_EVENT_BATCH]:
+        for _, eid, include_alternates in due_events[:object_limit]:
             if include_alternates:
                 break
             event_ids.append(eid)
         return event_ids, False
+
+    def skip(self, reason, timing, *, update_status=True):
+        metrics = self.worker.metrics
+        counts = metrics.setdefault('working_skipped_turns', {})
+        counts[reason] = counts.get(reason, 0) + 1
+        metrics['last_working_skip'] = dict(reason=reason, **timing)
+        if update_status:
+            metrics['dashboard_reference_refresh'] = dict(state='skipped', reason=reason, **timing)
+
+    @staticmethod
+    def spacing(plan, objects):
+        if plan is None:
+            return REQUEST_SPACING
+        daily = plan['working_objects_per_day']
+        if not daily:
+            return timedelta(minutes=1)
+        return max(REQUEST_SPACING, timedelta(seconds=ceil(objects * 86400 / daily)))
 
     async def __call__(self, status):
         """Refresh the oldest due games within existing acquisition headroom."""
@@ -68,24 +88,31 @@ class NativeReferenceRefresh:
             or (self.next_scan and at < self.next_scan)
         ):
             return False
-        self.next_scan = at + REQUEST_SPACING
-        if worker.experiment_late_waiting or late_protection_until(worker, at=at):
-            return False
         from app.diagnostics import failure
         from psycopg import Error as DatabaseError
 
-        event_ids, include_alternates = self.plan(at, status["settings"]["monitor_horizon_seconds"])
+        plan = status.get('ordinary_poll_plan')
+        maximum = min(DISTANT_EVENT_BATCH, max(1, plan['available'])) if plan is not None else DISTANT_EVENT_BATCH
+        event_ids, include_alternates = self.plan(at, status["settings"]["monitor_horizon_seconds"], object_limit=maximum)
+        self.next_scan = at + self.spacing(plan, 1)
         if not event_ids:
+            self.skip('no_due_active_events', dict(attempted_at=at.isoformat()), update_status=False)
             return False
         timing = dict(due_at=self.due_at.isoformat(), attempted_at=at.isoformat(),
                       overdue=at > self.due_at)
+        if worker.experiment_late_waiting or late_protection_until(worker, at=at):
+            self.skip('protected_tminus10_capture_due', timing)
+            return False
+        if plan is not None and (not plan['available'] or not plan['working_objects_per_day']):
+            self.skip(plan['reason'] or 'sgo_ordinary_checkpoint_allocation', timing)
+            return False
+        # A considered batch relinquishes its turn even when admission refuses
+        # it. Rotate past failures without changing any source clock.
+        self.attempted.update(dict.fromkeys(event_ids, at))
         try:
             admit_dispatch(worker, status, len(event_ids))
         except ActivityBudgetDelayed as exc:
-            self.next_scan = max(self.next_scan, exc.retry_at)
-            worker.metrics["dashboard_reference_refresh"] = dict(
-                state="deferred", reason=str(exc), **timing
-            )
+            self.skip(str(exc), timing)
             return False
 
         params = worker.params(event_ids=event_ids, include_alternates=include_alternates)
@@ -93,21 +120,22 @@ class NativeReferenceRefresh:
         try:
             page = await worker._fetch(params)
         except (ActivityBudgetDelayed, AccountAdmissionDelayed) as exc:
-            self.next_scan = max(self.next_scan, exc.retry_at or at + timedelta(minutes=1))
-            worker.metrics["dashboard_reference_refresh"] = dict(
-                state="deferred", reason=str(exc), **timing
-            )
+            self.skip(exc.reason_code if isinstance(exc, AccountAdmissionDelayed) else str(exc), timing)
+            if interrupted := getattr(worker, 'record_reference_interruption', None):
+                await interrupted(exc)
             return False
         except PregameWindowClosed:
-            worker.metrics["dashboard_reference_refresh"] = dict(
-                state="deferred", reason="pregame_window_closed", **timing)
+            self.skip('pregame_window_closed', timing)
             return False
         except (RuntimeError, ValueError, DatabaseError) as exc:
             failure(__name__, "native_reference_refresh", exc)
-            worker.metrics["dashboard_reference_refresh"] = dict(
-                state="unavailable", reason=bounded_failure_reason(exc), **timing
-            )
+            self.skip(bounded_failure_reason(exc), timing)
+            if interrupted := getattr(worker, 'record_reference_interruption', None):
+                await interrupted(exc)
+            self.next_scan = at + self.spacing(plan, len(event_ids))
         else:
+            charged = response_object_charge(len(page.events))
+            self.next_scan = at + self.spacing(plan, charged)
             retrieval = exact_event_retrieval(set(event_ids), page.events, page.next_cursor)
             worker.metrics["dashboard_reference_refresh"] = dict(
                 state="ready" if retrieval['state'] == 'all_requested_members_returned' else "partial",
@@ -117,6 +145,7 @@ class NativeReferenceRefresh:
                 http_seconds=getattr(page, 'http_seconds', None),
                 requested_events=len(event_ids),
                 returned_events=len(page.events),
+                charged_objects=charged,
                 reference_rows=len(page.quotes),
                 **timing,
             )
@@ -124,5 +153,4 @@ class NativeReferenceRefresh:
             # A slow exact request must still leave turns for daily discovery.
             # The two lanes share one serial provider worker.
             self.next_scan = max(self.next_scan, worker.now() + REQUEST_SPACING)
-        self.attempted.update(dict.fromkeys(event_ids, at))
         return True

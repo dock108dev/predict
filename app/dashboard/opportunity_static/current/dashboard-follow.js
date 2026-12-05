@@ -28,6 +28,7 @@ export function followPreview(state, now, venueZero) {
   const hasPrice = quote?.display.posted_odds && (until > now || (confirmationExpired && beforeKickoff)) && !superseded;
   const capacity = number(depth.available_purchase_usd);
   const odds = number(quote?.display.posted_odds);
+  const ev = number(quote?.calculation?.net_ev_percent);
   let reason;
   if (superseded) reason = 'current_offer_unavailable';
   else if (depth.reason === 'native_book_confirmation_expired' || (confirmationExpired && beforeKickoff)) {
@@ -38,10 +39,11 @@ export function followPreview(state, now, venueZero) {
   else if (!hasPrice) reason = depth.size_status === 'confirmed_empty' ? 'confirmed_empty' : depth.reason || 'book_unobserved';
   else if (odds === null || odds < Number(state.thresholds.odds_min) || odds > Number(state.thresholds.odds_max)) {
     reason = 'odds_outside_range';
+  } else if (ev === null && (depth.reference_reason || quote?.calculation?.reason)) {
+    reason = depth.reference_reason || quote.calculation.reason;
   } else if (!depth.full_size_supported || capacity === null || capacity < Number(state.thresholds.min_depth_usd)) {
     reason = 'below_minimum_size';
-  } else if (number(depth.modeled_net_ev) === null && depth.reference_reason) reason = depth.reference_reason;
-  else if (number(depth.modeled_net_ev) === null) reason = depth.reason || 'valuation_unavailable';
+  } else if (ev === null) reason = depth.reason || 'valuation_unavailable';
   return {quote, depth, until, hasPrice, capacity, reason};
 }
 
@@ -50,9 +52,11 @@ export function adoptFollow(state, packet) {
   state.readAt = packet.read_at;
   state.result = packet.result;
   state.error = undefined;
-  if (number(packet.result.liquidity.modeled_net_ev) !== null) {
-    state.lastEV = number(packet.result.liquidity.modeled_net_ev) * 100;
-    state.lastEVAt = packet.result.liquidity.as_of || packet.read_at;
+  const quote = packet.result.preview_offer;
+  const ev = number(quote?.calculation?.net_ev_percent);
+  if (ev !== null) {
+    state.lastEV = ev;
+    state.lastEVAt = quote.calculation.as_of || quote.times?.calculated_at;
   }
   if (packet.result.preview_offer?.display.posted_odds) state.priced = packet.result.preview_offer;
   state.verified = packet.result.preview_offer || state.verified;

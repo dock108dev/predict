@@ -37,7 +37,7 @@ def _reference_as_of(reference):
         return None
     prices = reference.get("required_input_prices") or reference.get("prices") or ()
     if prices and all(price.get("source_at") for price in prices):
-        return min(stamp(price["source_at"]) for price in prices).isoformat()
+        return min(stamp(price.get("price_source_at") or price["source_at"]) for price in prices).isoformat()
     return None
 
 
@@ -230,6 +230,7 @@ def projection(
             else "zero",
             net_ev_ratio=ev,
             net_ev_percent=None if ev is None else wire(F(ev) * 100),
+            reason=(reference_reason or result.get("reason") or "valuation_unavailable") if ev is None else None,
         ),
         eligible_until=deadline,
         eligible_until_reason=evidence["limiting_dependency"],
@@ -305,7 +306,18 @@ def _dashboard_depth(row, evidence, *, at, stake, mode):
     )
 
 
-def _default_dashboard_inputs(row):
+def dashboard_calculation(depth):
+    if not depth:
+        return None
+    ev = F(depth["modeled_net_ev"])
+    return dict(
+        status="positive" if ev > 0 else "negative" if ev < 0 else "zero",
+        net_ev_ratio=wire(ev), net_ev_percent=wire(ev * 100),
+        basis_usd=depth["intended_stake_usd"], as_of=depth["as_of"], reason=None,
+    )
+
+
+def _default_dashboard_inputs(row, *, check_odds=True):
     captured = row["times"].get("calculated_at")
     book_until, reference_until = row.get("eligible_until"), row["liquidity"].get("reference_valid_until")
     price = row["posted"].get("native_price_probability")
@@ -314,7 +326,7 @@ def _default_dashboard_inputs(row):
         return None
     at, book_until, reference_until = stamp(captured), stamp(book_until), stamp(reference_until)
     if (at >= min(book_until, reference_until) or F(size) < F(DASHBOARD_MIN_DEPTH_USD)
-            or not dashboard_price(DASHBOARD_ODDS_MAX) <= F(price) <= dashboard_price(DASHBOARD_ODDS_MIN)):
+            or check_odds and not dashboard_price(DASHBOARD_ODDS_MAX) <= F(price) <= dashboard_price(DASHBOARD_ODDS_MIN)):
         return None
     return dict(at=at, book_valid_until=book_until, reference_valid_until=reference_until, posted_probability=price)
 
