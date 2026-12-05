@@ -5,6 +5,7 @@ import {campaignTradeLedger,campaignTradeEvidence,oddsBreakdown,renderResults} f
 import {qualityComparison} from './research-quality.js';
 import {renderRun,renderSavedEvidence} from './research-run.js';
 import {captureHealth,captureReason,depthCandidates,depthComparison,depthDecisions,depthTrade,firstDecisions,gameVenueCoverage,recentFirstDecisions,venueCoverage,verifiedDecisionWave} from './experiment-depth.js';
+import {odds,selection,venue} from './workspace-format.js';
 
 const endpoint='/api/research/workspace';
 // The saved Win $10 campaign has a fixed-profit results page. Other campaigns use their own rules.
@@ -43,6 +44,7 @@ const easternClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',
   hour:'numeric',minute:'2-digit',timeZoneName:'short'});
 const dateLabel=value=>displayDate.format(new Date(value+'T12:00:00Z'));
 const easternAt=value=>easternClock.format(new Date(value));
+const paperTradeFields=['campaign','page'];
 const unit=(value,singular,plural=singular+'s')=>`${count(value || 0)} ${value===1 ? singular : plural}`;
 const replayReasons={
   replay_evaluation_size_limit:'Replay report exceeded its size limit',
@@ -94,6 +96,130 @@ function versionNotice(message, title, destination) {
 function setStatus(message='') {
   status.textContent=message;
   status.hidden=!message;
+}
+
+function paperTradeRow(row) {
+  const item=node('li',undefined,'experiment-paper-row');
+  const game=node('div');
+  game.append(node('h3',row.title || 'Tracked game'),node('p',[row.league,`T−10 ${easternAt(row.target_at)}`].filter(Boolean).join(' · ')));
+  if (row.pull_id) game.append(link('View capture','/data?'+new URLSearchParams({
+    evidence:'pulls',pull:row.pull_id,tracked_game:row.game_id,
+  })));
+  const tickets=node('ul',undefined,'experiment-paper-tickets');
+  for (const ticket of row.tickets || []) {
+    const entry=node('li');
+    if (!ticket.venue || !ticket.label) {
+      entry.append(node('strong','Paper trade recorded'),node('small','Ticket details unavailable'));
+    } else {
+      const wager=node('div');
+      wager.append(node('strong',selection({...ticket,outcome:ticket.label})),node('small',venue(ticket.venue)));
+      const quote=node('div');
+      quote.append(node('strong',odds(ticket.posted_odds)));
+      if (ticket.ev!=null) quote.append(node('small',pct(ticket.ev)+' EV','experiment-paper-ev'));
+      const stake=node('div');
+      if (ticket.stake_usd!=null) stake.append(node('strong',money(ticket.stake_usd)),node('small','Paper stake'));
+      entry.append(wager,quote,stake);
+    }
+    tickets.append(entry);
+  }
+  item.append(game,tickets);
+  return item;
+}
+
+function paintPaperTrades({campaign,campaigns,rows,has_next:hasNext},page) {
+  root.replaceChildren();
+  if (!campaign) {
+    root.append(node('h2','No active experiments'),node('p','Create an experiment to record T−10 paper trades.'),
+      link('Past experiment results',url({view:'trades'})));
+    return;
+  }
+  const header=node('div',undefined,'experiment-paper-heading');
+  const title=node('div');
+  title.append(node('h2','T−10 paper trades'),node('p',campaign.name,'experiment-campaign-dates'));
+  header.append(title);
+  if (campaigns.length>1) {
+    const choices=campaigns.some(item=>item.id===campaign.id) ? campaigns : [...campaigns,campaign];
+    header.append(field('Experiment',choices.map(item=>[item.id,item.name]),campaign.id,
+      id=>change({campaign:id}),'experiment-choice'));
+  }
+  header.append(link('Replay results',url({campaign:campaign.id,view:'trades'})));
+  root.append(header);
+  if (rows.length) {
+    const trades=node('ul',undefined,'experiment-paper-list');
+    trades.setAttribute('aria-label','Recorded paper trades');
+    trades.append(...rows.map(paperTradeRow));
+    root.append(trades);
+  } else {
+    const empty=node('div',undefined,'experiment-paper-empty');
+    empty.append(node('p',page>1 ? 'No more paper trades.' : 'No T−10 paper trades recorded yet.'));
+    if (page===1) empty.append(link('Open experiment audit',url({campaign:campaign.id,view:'audit'})));
+    root.append(empty);
+  }
+  if (page>1 || hasNext) {
+    const nav=node('nav',undefined,'catalog-pagination');
+    nav.setAttribute('aria-label','Paper trade pages');
+    if (page>1) nav.append(link('Previous',url({campaign:campaign.id,page:page-1})));
+    if (hasNext) nav.append(link('Next',url({campaign:campaign.id,page:page+1})));
+    root.append(nav);
+  }
+}
+
+async function renderPaperTrades(query,version) {
+  root.replaceChildren();
+  root.setAttribute('aria-busy','true');
+  const skeleton=node('div',undefined,'experiment-paper-list landing-skeleton');
+  skeleton.setAttribute('aria-hidden','true');
+  for (let i=0;i<2;i++) {
+    const row=node('div',undefined,'experiment-paper-row');
+    row.append(node('span',undefined,'landing-skeleton-line'),node('span',undefined,'landing-skeleton-line'));
+    skeleton.append(row);
+  }
+  root.append(skeleton);
+  setStatus('Reading T−10 paper trades…');
+  const params=new URLSearchParams(paperTradeFields.filter(key=>query.has(key)).map(key=>[key,query.get(key)]));
+  const page=Number(query.get('page') || 1);
+  let timer,request,last;
+  const visible=()=>{if (!document.hidden) void refresh();};
+  const stop=()=>{
+    clearTimeout(timer);
+    request?.abort();
+    document.removeEventListener('visibilitychange',visible);
+  };
+  async function refresh() {
+    if (request || document.hidden || version!==requestVersion) return;
+    clearTimeout(timer);
+    request=new AbortController();
+    try {
+      const value=await readJSON(endpoint+'/paper-trades?'+params,
+        {signal:AbortSignal.any([request.signal,AbortSignal.timeout(6500)])});
+      if (version!==requestVersion) return;
+      const key=JSON.stringify(value);
+      if (last!==key && (!last || !root.contains(document.activeElement))) {
+        paintPaperTrades(value,page);
+        last=key;
+      }
+      setStatus();
+    } catch(error) {
+      if (version!==requestVersion) return;
+      setStatus(last ? 'Refresh unavailable. Showing the last saved paper trades.' :
+        error.name==='TimeoutError' ? 'Paper trades took too long to load.' : error.message);
+      if (!last) {
+        const retry=node('button','Retry paper trades');
+        retry.type='button';
+        retry.onclick=()=>render();
+        root.replaceChildren(retry);
+      }
+    } finally {
+      request=null;
+      if (version===requestVersion) {
+        root.setAttribute('aria-busy','false');
+        if (page===1 && last) timer=window.setTimeout(refresh,10000);
+      }
+    }
+  }
+  stopLanding=stop;
+  document.addEventListener('visibilitychange',visible);
+  await refresh();
 }
 
 function field(title, options, value, change, inputId) {
@@ -225,7 +351,7 @@ function retiredExperiments(campaigns) {
   const links=node('ul');
   for (const campaign of campaigns) {
     const item=node('li');
-    item.append(link(campaign.name,url({campaign:campaign.id})));
+    item.append(link(campaign.name,url({campaign:campaign.id,view:'trades'})));
     links.append(item);
   }
   disclosure.append(node('summary','Retired experiments'),links);
@@ -431,7 +557,7 @@ function showResults(config, visible, context) {
     picker.classList.add('experiment-picker');
     heading.append(picker);
   }
-  if (context.retired && context.activeCampaigns.length) heading.append(link('Back to active experiments',url()));
+  if (context.retired && context.activeCampaigns.length) heading.append(link('Back to active experiments',url({view:'trades'})));
   const campaignDates=node('p',`${displayDate.formatRange(new Date(start+'T12:00:00Z'),
     new Date(config.end_date+'T12:00:00Z'))} ET`,'experiment-campaign-dates');
   heading.append(campaignDates);
@@ -472,7 +598,7 @@ function showResults(config, visible, context) {
   const evidenceButton=node('button','Run evidence');
   evidenceButton.type='button';
   evidenceButton.onclick=()=>openEvidence(window.matchMedia('(max-width: 480px)').matches);
-  period.append(tradesLink,dailyLink,coverageLink,evidenceButton);
+  period.append(link('T−10 paper trades',url({campaign:context.campaign})),tradesLink,dailyLink,coverageLink,evidenceButton);
   panel.append(period);
   const controls=node('div',undefined,'experiment-controls');
   const changeSelection=override=>{
@@ -534,8 +660,7 @@ function placeFirstDecisions(body, context) {
   const endpoint=campaignAPI(campaign)+'/first-decisions'+(date ? '?'+new URLSearchParams({date}) : '');
   if (firstDecisionPanel?.endpoint!==endpoint) {
     closeFirstDecisions();
-    const landing=!date && context.activeCampaigns[0]?.id===campaign ? '/api/research/workspace/landing' : null;
-    firstDecisionPanel={endpoint,...firstDecisions(endpoint,campaign,date,landing)};
+    firstDecisionPanel={endpoint,...firstDecisions(endpoint,campaign,date)};
   }
   const anchor=body.parentElement.querySelector('.experiment-overview') || body;
   if (anchor.previousElementSibling!==firstDecisionPanel.section) anchor.before(firstDecisionPanel.section);
@@ -547,7 +672,7 @@ function closeFirstDecisions() {
   firstDecisionPanel=null;
 }
 
-function placeCaptureHealth(body, context, coverage=null) {
+function placeCaptureHealth(body, context) {
   const {campaign,config}=context;
   if (!context.visible || context.retired || config.depth_policy!==nativeDepthPolicy || !config.prospective_start_at) {
     closeCaptureHealth();
@@ -564,8 +689,7 @@ function placeCaptureHealth(body, context, coverage=null) {
     captureHealthPanel={campaign,variant:context.variant,mode:context.mode,
       ...captureHealth(campaignAPI(campaign)+'/capture-health',campaign,gameHref)};
   }
-  if (coverage && captureHealthPanel.section.parentElement!==coverage) coverage.append(captureHealthPanel.section);
-  if (!coverage && body.nextElementSibling!==captureHealthPanel.section) body.after(captureHealthPanel.section);
+  if (body.nextElementSibling!==captureHealthPanel.section) body.after(captureHealthPanel.section);
   if (fresh) void captureHealthPanel.refresh();
 }
 
@@ -664,7 +788,6 @@ function paintCampaignTrades(body, ledger, context, query) {
     const previouslyOpen=coverage.firstElementChild?.open;
     const disclosure=campaignCoverage(coverage,coverageCounts,capture_details,context,cohort,cohort==='all' ? venuePanel : null);
     disclosure.open=Boolean(previouslyOpen);
-    placeCaptureHealth(body,context,disclosure);
     const captureFilter=cohortChoices.some(key=>key!=='unspecified') ? field('Capture source',
       [['all','All captures'],...cohortChoices.map(key=>[key,captureCohorts[key]])],cohort,
       value=>navigation.go({trade_capture:value==='all' ? null : value,trade_page:null,trade:null}),'experiment-capture-source') : null;
@@ -951,7 +1074,7 @@ function preparedDateRows(result, base) {
   });
   if (!rows.length) {
     const empty=node('div',undefined,'experiment-prepared-state');
-    empty.append(node('p','The first Eastern game date has yet to arrive.'),link('Return to overview',url()));
+    empty.append(node('p','The first Eastern game date has yet to arrive.'),link('T−10 paper trades',url()));
     return empty;
   }
   const dates=table(['Date (ET)','Outcome and evidence','Graded / selected','Paper P/L','Realized ROI'],rows);
@@ -1000,11 +1123,11 @@ function paintPreparedExperiment(value, byDay) {
   panel.append(node('p',`${dateLabel(config.start_date)} – ${dateLabel(config.end_date)} · Eastern time`,'experiment-campaign-dates'));
   const nav=node('nav',undefined,'workspace-variant');
   nav.setAttribute('aria-label','Experiment results');
-  const overview=link('Overview',url());
+  const overview=link('Experiment audit',url({view:'audit'}));
   const dates=link('By day',url({view:'by-day'}));
   dates.setAttribute('aria-label','Results by day');
   (byDay ? dates : overview).setAttribute('aria-current','page');
-  nav.append(overview,dates,link('Trade ledger',url({...base,view:'trades'})));
+  nav.append(link('T−10 paper trades',url({campaign:config.id})),dates,link('Replay trades',url({...base,view:'trades'})),overview);
   panel.append(nav);
   let health;
   if (byDay) panel.append(preparedDateRows(result,base));
@@ -1054,8 +1177,8 @@ function paintPreparedExperiment(value, byDay) {
     action('Games and coverage',url({...base,view:'daily',date:defaultDate(config),ledger_view:'games'})));
   evidence.append(analysis);
   const auditPath=campaignAPI(config.id);
-  if (result.live.preview.length) evidence.append(recentFirstDecisions(result.live.preview,auditPath+'/first-decisions'));
-  if (config.depth_policy===nativeDepthPolicy && config.prospective_start_at) {
+  if (!byDay && result.live.preview.length) evidence.append(recentFirstDecisions(result.live.preview,auditPath+'/first-decisions'));
+  if (!byDay && config.depth_policy===nativeDepthPolicy && config.prospective_start_at) {
     const audit=node('details');
     audit.append(node('summary','Rolling capture health'));
     health=captureHealth(auditPath+'/capture-health',config.id,
@@ -1068,7 +1191,7 @@ function paintPreparedExperiment(value, byDay) {
   }
   const active=campaigns.filter(item=>!isRetired(item,Date.now()));
   if (active.length>1) evidence.append(field('Experiment',active.map(item=>[item.id,item.name]),config.id,
-    campaign=>change({campaign,view:byDay ? 'by-day' : 'trades'}),'experiment-choice'));
+    campaign=>change({campaign,view:byDay ? 'by-day' : 'audit'}),'experiment-choice'));
   if (config.retirement) evidence.append(node('p',`Retirement scheduled · ${easternAt(config.retirement.cutoff_at)}`,'workspace-caption'));
   else evidence.append(link('Edit experiment',url({...base,view:'revise'})),retirementForm(config.id));
   panel.append(evidence);
@@ -1079,7 +1202,7 @@ function paintPreparedExperiment(value, byDay) {
 async function renderPrepared(query, version) {
   const view=query.get('view');
   const options=['view','campaign','mode','variant'];
-  if ((view && view!=='by-day') || [...query.keys()].some(key=>!options.includes(key)) ||
+  if (!['by-day','audit'].includes(view) || [...query.keys()].some(key=>!options.includes(key)) ||
       query.size!==new Set(query.keys()).size) return false;
   let timer, request, snapshot, snapshotState, pending, health;
   const byDay=view==='by-day';
@@ -1190,10 +1313,17 @@ async function render({keepComparison=false,focus=null}={}) {
   stopLanding=null;
   syncTradeBookmark=null;
   let query=new URLSearchParams(location.search);
+  const audit=query.get('view')==='audit';
+  const heading=byId('experiments-main').querySelector('h1');
+  heading.textContent=audit ? 'Experiment audit' : 'Experiments';
+  heading.nextElementSibling.hidden=audit;
+  closeCaptureHealth();
+  closeFirstDecisions();
+  if ([...query.keys()].every(key=>paperTradeFields.includes(key))) {
+    await renderPaperTrades(query,version);
+    return;
+  }
   const isCreate=['create','schedule'].includes(query.get('view'));
-  if (isCreate || query.get('view')==='revise' ||
-      (query.has('campaign') && captureHealthPanel?.campaign!==query.get('campaign'))) closeCaptureHealth();
-  if (isCreate || query.get('view')==='revise') closeFirstDecisions();
   if (source.open) source.close();
   if (isCreate) {
     root.replaceChildren();
@@ -1288,6 +1418,21 @@ async function render({keepComparison=false,focus=null}={}) {
       history:historical,
       filters:ledgerSelection(query,tradePreferences),gameFilters:ledgerSelection(query,['game_sport','filter']),
       visible:Boolean(known),retired:isRetired(config,now),archiveHref,currentHref};
+    if (audit) {
+      const panel=card(config.name);
+      const body=node('div');
+      panel.append(link('T−10 paper trades',url({campaign:id})),body);
+      const details=url({campaign:id,view:'daily',date,ledger_view:'games'});
+      body.append(link('Games and coverage',details));
+      if (config.depth_policy!==nativeDepthPolicy || !config.prospective_start_at) {
+        body.append(node('p','Live capture audit is unavailable for this experiment.'));
+      }
+      root.replaceChildren(panel);
+      placeFirstDecisions(body,context);
+      placeCaptureHealth(body,context);
+      setStatus();
+      return;
+    }
     let body=keepComparison && !redirected && root.querySelector('#experiment-comparison-body');
     if (!body) {
       const heading=showResults(config,known,context);
@@ -1296,7 +1441,6 @@ async function render({keepComparison=false,focus=null}={}) {
       if (restoreFocus && focus.id) byId(focus.id)?.focus({preventScroll:true});
       body=heading.querySelector('#experiment-comparison-body');
     }
-    placeFirstDecisions(body,context);
     if (allTrades) {
       const params=new URLSearchParams({variant,mode});
       if(historical) params.set('history','1');
@@ -1319,7 +1463,6 @@ async function render({keepComparison=false,focus=null}={}) {
       setStatus();
       return;
     }
-    placeCaptureHealth(body,context);
     if (cumulative) {
       const options=historical ? {history:'1'} : {};
       const reports=await Promise.all(sizingModes.map(mode=>readJSON(campaignPath(id,variant,mode,options))));

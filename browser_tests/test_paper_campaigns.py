@@ -24,6 +24,53 @@ from browser_tests.test_pregame_current import ASSETS
 from tests.test_paper_campaigns import config, fixed_config, native_fixed_config, ticket
 
 
+def test_default_experiments_shows_only_committed_paper_trades():
+    campaign = dict(id='a' * 64, name='Win $25 · Official Liquidity')
+    game = dict(title='Stetson at Miami (FL)', league='NCAAB', target_at='2026-12-05T21:50:00Z',
+                pull_id='b' * 64, game_id='c' * 64, tickets=[dict(
+                    label='Stetson', family='spread', line='28.5', venue='polymarket_us',
+                    posted_odds='+245', ev='1143/10000', stake_usd='10.20')])
+    responses = iter([[], [game], None])
+    requests = []
+
+    def serve(route):
+        path = urlsplit(route.request.url).path
+        if path.startswith('/view/current/'):
+            route.fulfill(path=ASSETS / Path(path).name)
+        elif path == '/experiments':
+            route.fulfill(path=ASSETS / 'experiment-workspace.html')
+        elif path == '/api/research/workspace/paper-trades':
+            requests.append(path)
+            rows = next(responses)
+            if rows is None:
+                route.fulfill(status=503, json={'error':'Busy'})
+            else:
+                route.fulfill(json=dict(rows=rows, campaign=campaign, campaigns=[campaign], has_next=False))
+        else:
+            if path.startswith('/api/research/workspace/'):
+                requests.append(path)
+            route.fulfill(status=404)
+
+    with research_http_fixture(serve) as base, sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport=dict(width=390, height=844))
+        page.clock.install()
+        page.goto(base + '/experiments')
+        expect(page.get_by_text('No T−10 paper trades recorded yet.')).to_be_visible()
+        expect(page.get_by_role('link', name='Open experiment audit')).to_have_attribute(
+            'href', f"/experiments?campaign={campaign['id']}&view=audit")
+        page.clock.fast_forward(11000)
+        rows = page.get_by_role('list', name='Recorded paper trades')
+        for value in ('Stetson at Miami (FL)', 'Stetson +28.5', '+245', '11.43% EV', '$10.20'):
+            expect(rows).to_contain_text(value)
+        assert page.locator('body').evaluate('(body) => body.scrollWidth') == 390
+        page.clock.fast_forward(11000)
+        expect(page.locator('#experiments-status')).to_contain_text('Showing the last saved paper trades.')
+        expect(rows).to_contain_text('Stetson at Miami (FL)')
+        assert requests == ['/api/research/workspace/paper-trades'] * 3
+        browser.close()
+
+
 def test_prepared_landing_keeps_loading_unavailable_and_empty_distinct():
     replies = iter([
         dict(snapshot_state='preparing'),
@@ -115,7 +162,7 @@ def test_prepared_overview_and_by_day_share_saved_failure_and_visible_decisions(
         browser = playwright.chromium.launch()
         phone = browser.new_page(viewport=dict(width=390, height=844))
         phone.clock.install()
-        phone.goto(base + '/experiments')
+        phone.goto(base + '/experiments?view=audit')
         outcome = phone.get_by_role('region', name='Campaign outcome')
         expect(outcome.get_by_text('No paper trades selected')).to_be_visible()
         expect(outcome).to_contain_text('2 of 45 games with usable inputs · 38 blocked games · 5 games awaiting capture')
@@ -295,14 +342,19 @@ def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_fa
         page.clock.install()
         page.goto(f"{base}/experiments?campaign={campaign_id}&view=trades")
         first = page.get_by_role("region", name="First paper decisions")
-        expect(first.get_by_role("status")).to_contain_text(
-            "0 paper trades · 0 verified passes · 1 lacked evidence · 1 sportsbook capture failure"
-        )
+        expect(first).to_have_count(0)
         expect(page.get_by_role("group", name="Campaign results")).to_contain_text(
             "Some games lacked the evidence needed to qualify"
         )
         expect(page.locator(".experiment-coverage-note")).to_contain_text(
             "1 with incomplete trade evidence · 2 awaiting capture"
+        )
+        await_audit = page.get_by_role('region', name='T−10 capture health')
+        expect(await_audit).to_have_count(0)
+        page.goto(f"{base}/experiments?campaign={campaign_id}&view=audit")
+        first = page.get_by_role("region", name="First paper decisions")
+        expect(first.get_by_role("status")).to_contain_text(
+            "0 paper trades · 0 verified passes · 1 lacked evidence · 1 sportsbook capture failure"
         )
         expect(first.get_by_text("Houston at Oklahoma City")).to_be_hidden()
         first.get_by_text("Why games were skipped").click()
@@ -314,13 +366,6 @@ def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_fa
                 "Research storage limit reached before capture", exact=False
             )
         ).to_be_visible()
-        rules = page.locator(".experiment-active-rules")
-        expect(rules).to_contain_text("First retained T−10 decision")
-        expect(rules).to_contain_text("Scheduled capture starts")
-        assert rules.locator("p").evaluate_all("""paragraphs => paragraphs.every(paragraph =>
-            paragraph.getBoundingClientRect().width >= paragraph.parentElement.clientWidth - 1
-        )""")
-        page.get_by_text("Review coverage", exact=True).click()
         panel = page.get_by_role("region", name="T−10 capture health")
         expect(panel.get_by_role("status")).to_contain_text("1 capture gap")
         expect(panel.get_by_role("status")).to_contain_text("1 awaiting saved evidence")
@@ -363,11 +408,9 @@ def test_capture_health_shows_issues_and_keeps_the_last_audit_through_refresh_fa
             panel.get_by_text("Showing the last successful audit", exact=False)
         ).to_be_hidden()
 
-        page.get_by_role("link", name="Results by day", exact=True).click()
-        expect(panel.get_by_role("status")).to_have_text(
-            "T−10 capture health is unavailable."
-        )
-        assert reads == [24, 168, 168, 168, 24]
+        page.get_by_role("link", name="Games and coverage", exact=True).click()
+        expect(panel).to_have_count(0)
+        assert reads == [24, 168, 168, 168]
         browser.close()
 
 
@@ -578,7 +621,7 @@ def test_active_experiments_picker_keeps_retired_campaigns_in_history():
         )
         page = browser.new_page(viewport={"width": 390, "height": 850})
         page.clock.set_fixed_time(datetime(2026, 11, 28, 22, tzinfo=timezone.utc))
-        page.goto(f"{base}/experiments")
+        page.goto(f"{base}/experiments?view=trades")
         picker = page.get_by_label("Experiment", exact=True)
         expect(picker).to_have_value(active["id"])
         expect(picker.get_by_role("option")).to_have_text(
@@ -588,7 +631,7 @@ def test_active_experiments_picker_keeps_retired_campaigns_in_history():
         expect(page.get_by_text("Retirement scheduled ·", exact=False)).to_be_visible()
 
         page.clock.set_fixed_time(datetime(2026, 11, 28, 23, tzinfo=timezone.utc))
-        page.goto(f"{base}/experiments")
+        page.goto(f"{base}/experiments?view=trades")
         expect(page.get_by_role("heading", name=active["name"])).to_be_visible()
         expect(picker).to_have_count(0)
         expect(page.get_by_role("link", name="Edit experiment")).to_be_visible()
@@ -937,7 +980,7 @@ def test_win10_campaign_to_date_and_day_results_show_only_fixed_profit():
             executable_path=os.getenv("PREDICT_CI_CHROMIUM")
         )
         page = browser.new_page(viewport={"width": 390, "height": 850})
-        page.goto(f"{base}/experiments")
+        page.goto(f"{base}/experiments?view=trades")
         expect(
             page.get_by_role("link", name="All trades", exact=True)
         ).to_have_attribute("aria-current", "page")

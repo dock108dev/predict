@@ -266,3 +266,33 @@ def read_first_decisions(db, identity, *, day=None):
         for row in rows[:512]
     ]
     return dict(campaign_id=identity, date=day, decisions=decisions, truncated=len(rows) > 512)
+
+
+def read_paper_trades(db, identity=None, *, page=1):
+    """A ledger of committed T−10 paper trades, independent of replay results."""
+    from . import paper_campaigns
+
+    now = paper_campaigns.queue.utc()
+    discovered = paper_campaigns.discovery(db)['campaigns']
+    choices = [dict(id=item['id'], name=item['name']) for item in discovered
+               if not paper_campaigns._retired(item, now)]
+    current = next((item for item in discovered if item['id'] == identity), None) if identity else None
+    if identity and current is None:
+        raise workspace.UnknownSelection('Unknown scheduled experiment.')
+    campaign = dict(id=current['id'], name=current['name']) if current else next(iter(choices), None)
+    if campaign is None:
+        return dict(campaign=None, campaigns=choices, rows=[], has_next=False)
+    size = 25
+    rows = db.execute('''SELECT d.game_id,d.schedule_id,d.target_at,d.checkpoint_id,d.decided_at,
+            d.payload->>'title' title,d.payload->>'league' league,d.payload->'tickets' tickets,
+            w.pull_id,w.received_at
+        FROM public.paper_first_decision d
+        LEFT JOIN public.ev_experiment_checkpoint_commit w ON w.checkpoint_id=d.checkpoint_id
+          AND (w.game_id,w.schedule_id,w.target_at,w.commit_observed_at)
+            =(d.game_id,d.schedule_id,d.target_at,d.source_commit_at)
+        WHERE d.campaign_id=%s AND d.state='trade'
+        ORDER BY d.target_at DESC,d.game_id,d.schedule_id LIMIT %s OFFSET %s''',
+        (campaign['id'], size + 1, (page - 1) * size)).fetchall()
+    return dict(campaign=campaign, campaigns=choices, has_next=len(rows) > size,
+                rows=[{key: value.isoformat() if isinstance(value, datetime) else value
+                       for key, value in row.items()} for row in rows[:size]])

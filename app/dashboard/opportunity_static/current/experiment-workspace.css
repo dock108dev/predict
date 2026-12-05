@@ -465,3 +465,48 @@
 @media (pointer:coarse) {
   #experiments-main .experiment-detail .result-ledger-controls :is(select,button) { min-height:44px; }
 }
+
+.experiment-paper-heading {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:8px 16px;
+  padding-block:8px 16px;
+}
+.experiment-paper-heading h2 { margin:0; font-size:1.25rem; }
+.experiment-paper-heading label { display:grid; gap:4px; min-inline-size:0; }
+.experiment-paper-heading select { padding:8px; min-block-size:40px; max-inline-size:100%; }
+.experiment-paper-heading > a { color:var(--p-accent); min-block-size:40px; align-content:center; }
+.experiment-paper-list,.experiment-paper-tickets { margin:0; padding:0; list-style:none; }
+.experiment-paper-row {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);
+  gap:8px 24px;
+  padding:12px 0;
+  border-block-end:1px solid var(--line);
+}
+.experiment-paper-row:first-child,.experiment-paper-empty { border-block-start:1px solid var(--line); }
+.experiment-paper-row h3 { margin:0; font-size:1rem; overflow-wrap:anywhere; }
+.experiment-paper-row p,.experiment-paper-row small { margin:4px 0 0; color:var(--muted); font-size:.8125rem; }
+.experiment-paper-row small { display:block; }
+.experiment-paper-row a { display:inline-flex; align-items:center; min-block-size:40px; color:var(--p-accent); }
+.experiment-paper-tickets li {
+  display:grid;
+  grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);
+  gap:8px;
+  font-size:.875rem;
+  overflow-wrap:anywhere;
+}
+.experiment-paper-tickets li + li { margin-top:8px; padding-top:8px; border-block-start:1px solid var(--line); }
+.experiment-paper-tickets .experiment-paper-ev { color:var(--research-positive,#166546); }
+.experiment-paper-empty { padding-block:16px; }
+.experiment-paper-empty p { margin:0 0 8px; }
+.experiment-paper-empty a { color:var(--p-accent); }
+.experiment-paper-row > .landing-skeleton-line { width:75%; margin-block:8px; }
+
+@media (max-width:640px) {
+  .experiment-paper-row { grid-template-columns:1fr; }
+  .experiment-paper-heading > a,.experiment-paper-row a { min-block-size:44px; }
+  .experiment-paper-tickets li { grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) minmax(0,1fr); }
+}

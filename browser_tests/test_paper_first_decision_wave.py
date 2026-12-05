@@ -17,7 +17,7 @@ from app.dashboard.prepared_views import PreparedViews
 from app.dashboard.workspace_app import create_app
 from app.research import experiment, paper_first_decisions, paper_result_worker
 from app.storage import database_roles
-from app.storage.store import connect, stamp
+from app.storage.store import connect, hashed, stamp
 from tests.current_fixture import InjectedTestProvider
 from tests.latest_board_fixture import SOCKET
 from tests.test_current_state import owner
@@ -98,7 +98,7 @@ class FirstDecisionBrowser(WaveFixture):
             self.addCleanup(stop.set)
             self.addCleanup(allow_commit.release, len(claims))
 
-        path = "/experiments"
+        path = "/experiments?view=audit"
         with (
             patch.dict(os.environ, {"PREDICT_DB_ROLE": database_roles.WEB}),
             patch(
@@ -257,6 +257,21 @@ class FirstDecisionBrowser(WaveFixture):
                 self.assertEqual(
                     sum(url == str(server.make_url(path)) for _, url in requests), 1
                 )
+                requests.clear()
+                await page.goto(str(server.make_url('/experiments')))
+                await expect(page.get_by_role('heading', name='T−10 paper trades')).to_be_visible()
+                ledger = page.get_by_role('list', name='Recorded paper trades')
+                trade, = [row for row in rows if row['state'] == 'trade']
+                await expect(ledger.locator('.experiment-paper-row')).to_have_count(1)
+                await expect(ledger).to_contain_text(trade['payload']['title'])
+                pull = hashed([trade['source_event_id'], 'pull'])
+                await expect(ledger.get_by_role('link', name='View capture')).to_have_attribute(
+                    'href', f"/data?evidence=pulls&pull={pull}&tracked_game={trade['game_id']}"
+                )
+                await expect(page.get_by_role('region', name='First paper decisions')).to_have_count(0)
+                workspace = [url.split('?', 1)[0].rsplit('/', 1)[-1] for _, url in requests
+                             if '/api/research/workspace/' in url]
+                self.assertEqual(workspace, ['paper-trades'])
                 await browser.close()
         if os.environ.get("PREDICT_FIRST_WAVE_REPORT"):
             payload = json.dumps(

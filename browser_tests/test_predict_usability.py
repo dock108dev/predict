@@ -87,6 +87,8 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
             )
         elif path == BASE + "/campaigns":
             route.fulfill(json=dict(campaigns=[]))
+        elif path == BASE + "/paper-trades":
+            route.fulfill(json=dict(campaign=None, campaigns=[], rows=[], has_next=False))
         elif path.startswith("/view/current/") and Path(path).name in WORKSPACE_ASSETS:
             route.fulfill(path=ASSETS / Path(path).name)
         else:
@@ -102,7 +104,7 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         reference_issue = page.get_by_role("link", name="Reference issue", exact=True)
         reference_issue.click()
         native_books = page.get_by_role("region", name="Venue markets")
-        expect(native_books.get_by_text("1 priced", exact=True)).to_be_visible()
+        expect(native_books).to_contain_text("1 market with a stored price")
         banner = page.locator("[data-reference-collection]")
         expect(banner).to_contain_text("Sportsbook references blocked (SportsGameOdds)")
         expect(banner).to_contain_text(
@@ -124,16 +126,17 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         expect(
             page.get_by_text("Sportsbook references ready (SportsGameOdds)", exact=True)
         ).to_be_visible()
-        expect(native_books.get_by_text("1 priced", exact=True)).to_be_visible()
+        expect(native_books).to_contain_text("1 market with a stored price")
 
         page.get_by_role("link", name="Experiments", exact=True).click()
-        expect(banner).to_contain_text(
-            "Provider per-hour object limit blocks collection"
-        )
-        expect(banner).to_contain_text("Next eligible retry")
-        page.locator(".workspace-collection summary").click()
-        expect(banner).to_contain_text("Sportsbook references stale (SportsGameOdds)")
-        expect(banner).to_contain_text(
+        expect(banner).to_have_count(0)
+        details = page.locator(".workspace-collection")
+        message = "Provider per-hour object limit blocks collection"
+        expect(details).to_contain_text(message)
+        expect(details.get_by_text(message, exact=False)).to_be_hidden()
+        collection.click()
+        expect(details).to_contain_text("Sportsbook references stale (SportsGameOdds)")
+        expect(details).to_contain_text(
             "The latest scheduled pull could not reserve space for sportsbook receipts."
         )
         for width in (320, 393):

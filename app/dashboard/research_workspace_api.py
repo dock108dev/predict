@@ -11,7 +11,7 @@ from app.collection.odds_http import BudgetStop
 from app.diagnostics import failure
 from app.owned_work import joined_thread
 from app.research import mens_d1, workspace
-from app.research import paper_campaigns, paper_capture_health
+from app.research import paper_campaigns, paper_capture_health, paper_first_decisions
 from app.storage.store import connect, encoded
 from . import paper_results_view
 from .local_security import HEADERS, PublicRequestError, read_json
@@ -80,6 +80,15 @@ def mount(app, *, campaigns_only=False, prepared=None):
             body = await read_json(request)
             return _response(await work(paper_campaigns.create, body, read_only=False))
         return _response(await work(paper_campaigns.discovery))
+
+    async def paper_trades(request):
+        query = request.query
+        page = query.get('page', '1')
+        if (set(query) - {'campaign', 'page'} or len(query) != len(set(query))
+                or not re.fullmatch(r'[1-9][0-9]{0,3}', page)):
+            raise PublicRequestError('Choose a valid paper trade page.')
+        identity = _identity(query['campaign']) if 'campaign' in query else None
+        return _response(await work(paper_first_decisions.read_paper_trades, identity, page=int(page), timeout=5))
 
     async def campaign(request):
         query = request.query
@@ -301,6 +310,7 @@ def mount(app, *, campaigns_only=False, prepared=None):
     if prepared is not None:
         app.router.add_get(BASE + '/landing', landing)
     app.router.add_get(BASE + '/campaigns', campaigns)
+    app.router.add_get(BASE + '/paper-trades', paper_trades)
     app.router.add_post(BASE + '/campaigns', campaigns)
     app.router.add_get(BASE + '/campaigns/{campaign_id}', campaign)
     app.router.add_post(BASE + '/campaigns/{campaign_id}/retire', retire_campaign)

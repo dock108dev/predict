@@ -135,14 +135,16 @@ function mountCollectionStatus(nav) {
 
   let reading = false, latestReference;
   function updateReference(note) {
-    if (!banner || !latestReference) return;
+    if (!latestReference) return;
     const issue = ['blocked','stale','paused','stopped','unavailable'].includes(latestReference.state);
-    banner.hidden = !issue;
-    banner.dataset.state = latestReference.state;
     const message = referenceSummary(latestReference, note, true);
-    if (banner.textContent !== message) banner.textContent = message;
-    referenceDetail.hidden = issue || !message;
-    referenceDetail.textContent = issue ? '' : referenceSummary(latestReference, note, false);
+    if (banner) {
+      banner.hidden = !issue;
+      banner.dataset.state = latestReference.state;
+      if (banner.textContent !== message) banner.textContent = message;
+    }
+    referenceDetail.hidden = Boolean(banner && issue) || !message;
+    referenceDetail.textContent = referenceDetail.hidden ? '' : referenceSummary(latestReference, note, !banner);
   }
   async function update() {
     if (reading || document.hidden) return;
