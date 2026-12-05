@@ -16,6 +16,21 @@ export function compareReadTimes(left, right) {
   return Date.parse(left) - Date.parse(right) || micros(left) - micros(right);
 }
 
+export function withLiveRanking(rows, offers) {
+  if (!offers.length) return rows;
+  const groups = new Map(rows.map(({other_quotes = [], ...row}) => [betKey(row),
+    new Map([row, ...other_quotes].map(quote => [venueOfferKey(quote), quote]))]));
+  for (const row of offers) {
+    const key = betKey(row);
+    if (!groups.has(key)) groups.set(key, new Map());
+    groups.get(key).set(venueOfferKey(row), row);
+  }
+  return [...groups.values()].map(group => {
+    const [row, ...other_quotes] = group.values();
+    return {...row, other_quotes};
+  });
+}
+
 export function mergeCommittedOffers(snapshot, packet, {pins, snapshotPins, reconciliation, displayedRows, now, resolvePinned}) {
   const emptyVenues = new Set(packet.confirmed_venue_books?.venues.filter(row => row.confirmed_priced_markets === 0)
     .map(row => row.venue));
@@ -40,6 +55,9 @@ export function mergeCommittedOffers(snapshot, packet, {pins, snapshotPins, reco
   const inScope = row => row.league === scope.sport && (!scope.family || row.family === scope.family) &&
     (!scope.venue || row.venue === scope.venue) && (!scope.prefix || row.id.startsWith(scope.prefix));
   const priorPositive = scope ? (snapshot.positive_offers || []).filter(row => !inScope(row)) : [];
+  const priorRanked = scope ? (snapshot.ranked_offers || []).filter(row => !inScope(row))
+    .map(row => matching.get(venueOfferKey(row)) || row)
+    .filter(row => !row.eligibility_reason && !emptyVenues.has(row.venue)) : [];
   const tracked = reconciliation ? [] : (snapshot.tracked_offers || []).filter(row =>
     !pins.has(row.id) && !emptyVenues.has(row.venue));
   const merged = {...base,
@@ -49,6 +67,7 @@ export function mergeCommittedOffers(snapshot, packet, {pins, snapshotPins, reco
     }),
     tracked_offers: [...tracked, ...packet.tracked_offers],
     positive_offers: [...priorPositive, ...packet.positive_offers],
+    ranked_offers: [...priorRanked, ...(packet.ranked_offers || [])],
   };
   return {snapshot: merged, snapshotPins: reconciliation ? pins : new Set([...snapshotPins, ...pins])};
 }

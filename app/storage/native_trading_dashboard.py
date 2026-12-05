@@ -30,6 +30,7 @@ from .native_trading_values import (
 # Exact pins can also be read across scopes in the same snapshot.
 DASHBOARD_LIVE_MAX_HEADS = 512
 DASHBOARD_LIVE_MAX_BYTES = 512 * 1024
+DASHBOARD_PAGE_SIZE = 50
 
 
 BOOK_GAP = "native_book_gap"
@@ -636,13 +637,12 @@ def _dashboard_displayed(db, ids, *, show_witnesses):
     return {row["id"]: row for row in snapshots}
 
 
-def _dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted):
-    exact = []
-    for row in tracked.values():
+def _dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted, *, ranked=()):
+    def current_offer(row, *, show_witnesses):
         saved = displayed[row["snapshot_id"]]
         offer = _dashboard_row(
             deepcopy(saved["view"]),
-            {**row, **saved, "upcoming_unranked": "eligibility_reason" in row, "show_witnesses": True,
+            {**row, **saved, "upcoming_unranked": "eligibility_reason" in row, "show_witnesses": show_witnesses,
              "reference_interrupted": reference_interrupted},
         )
         bet_key = _dashboard_bet_key(row)
@@ -655,7 +655,7 @@ def _dashboard_live_packet(tracked, positive, displayed, last_calculations, refe
             offer["eligibility_reason"] = row["eligibility_reason"]
             if previous := last_calculations.get((row["id"], bet_key)):
                 offer["last_calculation"] = previous
-        exact.append(offer)
+        return offer
     keys = ("id", "market_id", "pull_id", "revision", "venue", "game", "league", "kickoff",
             "family", "selection_label", "line", "side", "native_source", "posted", "times")
     arrivals = []
@@ -679,7 +679,9 @@ def _dashboard_live_packet(tracked, positive, displayed, last_calculations, refe
             display=dict(offer["display"], net_ev=decimal_display(ev * 100) + "%"),
             calculation=dict(status="positive", net_ev_percent=wire(ev * 100)),
         ))
-    return dict(tracked_offers=exact, positive_offers=arrivals)
+    return dict(tracked_offers=[current_offer(row, show_witnesses=True) for row in tracked.values()],
+                positive_offers=arrivals,
+                ranked_offers=[current_offer(row, show_witnesses=False) for row in ranked])
 
 def dashboard(
     db,
@@ -954,16 +956,19 @@ def dashboard(
     timings["current_valuation"] = (monotonic() - start) * 1000
     if focused:
         start = monotonic()
-        # Only current positives can enter New +EV; pins may include
-        # off-filter, negative or ineligible offers for in-place updates.
-        positive = sorted(
-            (row for row in current if row["in_scope"] and row["net_ev"] > 0),
+        in_scope = sorted(
+            (row for row in current if row["in_scope"]),
             key=lambda row: (-row["net_ev"], row["kickoff"], row["id"]),
         )
-        ids = {row["snapshot_id"] for row in (*tracked.values(), *positive)}
+        positive = [row for row in in_scope if row["net_ev"] > 0]
+        best = {}
+        for row in in_scope:
+            best.setdefault(_dashboard_bet_key(row), row)
+        ranked = list(best.values())[:DASHBOARD_PAGE_SIZE]
+        ids = {row["snapshot_id"] for row in (*tracked.values(), *positive, *ranked)}
         displayed = _dashboard_displayed(db, ids, show_witnesses=True)
         packet = _dashboard_live_packet(tracked, positive, displayed, {},
-                                        bool(displayed) and _reference_interrupted(db, at))
+                                        bool(displayed) and _reference_interrupted(db, at), ranked=ranked)
         timings["presentation"] = (monotonic() - start) * 1000
         return dict(packet,
                     filters=dict(min_depth_usd=wire(stake), odds_min=odds_min, odds_max=odds_max),

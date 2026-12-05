@@ -1,5 +1,5 @@
 import {ageNode, updateRelativeAges} from './board-elements.js';
-import {betKey, compareReadTimes, mergeCommittedOffers, venueOfferKey, withPreparedCompatibility} from './dashboard-committed.js';
+import {betKey, compareReadTimes, mergeCommittedOffers, venueOfferKey, withLiveRanking, withPreparedCompatibility} from './dashboard-committed.js';
 import {adoptFollow, followPreview, followVenueZero, previewDeadline} from './dashboard-follow.js';
 import {opposingLegs} from './dashboard-pairs.js';
 import {calculationReason, lastKnownSportsbookEV} from './dashboard-price-evidence.js';
@@ -1851,7 +1851,10 @@ function render(packet) {
   renderBoardCoverage(packet);
   const now = dashboardClock.now();
   const ranked = rankedView();
-  const page = packet.rows.flatMap(group => {
+  const currentRanking = ranked && !offset ? (packet.ranked_offers || [])
+    .filter(row => !executionExpired(row, now) && liveEV(row))
+    .map(row => upcomingView() ? {...row, upcoming: true} : row) : [];
+  const page = withLiveRanking(packet.rows, currentRanking).flatMap(group => {
     const quotes = [group, ...(group.other_quotes || [])].map(row => visibleQuote(row, now)).filter(Boolean);
     if (!quotes.length) return [];
     if (ranked) quotes.sort((a, b) => verificationRank(a) - verificationRank(b) ||
@@ -1863,6 +1866,7 @@ function render(packet) {
   if (ranked) page.sort((a, b) => verificationRank(a) - verificationRank(b) ||
     Number(Boolean(a.last_seen)) - Number(Boolean(b.last_seen)) ||
     (a.last_seen ? 0 : evRank(a) - evRank(b)));
+  if (currentRanking.length) page.splice(pageSize());
   const {page: currentRows, protectedBets} = stablePage(page, packet, now);
   displayedRows = currentRows;
   const rankedHere = currentRows.filter(liveEV);
@@ -1907,7 +1911,7 @@ function render(packet) {
   previous.hidden = next.hidden = !offset && !packet.landing_sampled && packet.total <= pageSize();
   const pageStatus = byId('dashboard-page');
   const range = page.length ? `${packet.offset + 1}–${packet.offset + page.length}` +
-    (packet.landing_sampled ? ' upcoming bets' : ` of ${packet.total} bets`) : 'No ranked bets on this page';
+    (packet.landing_sampled ? ' upcoming bets' : ` of ${Math.max(packet.total, page.length)} bets`) : 'No ranked bets on this page';
   if (pageStatus.textContent !== range) pageStatus.textContent = range;
   previous.disabled = (!ranked && Boolean(read)) || offset === 0;
   next.disabled = (!ranked && Boolean(read)) || (!packet.landing_sampled && offset + pageSize() >= packet.total);
@@ -1933,7 +1937,7 @@ function scheduleDisplay() {
   if (closed || document.hidden || !snapshot) return;
   const now = dashboardClock.now();
   const quotes = [...snapshot.rows.flatMap(row => [row, ...(row.other_quotes || [])]),
-    ...(snapshot.tracked_offers || []), ...(snapshot.positive_offers || [])];
+    ...(snapshot.tracked_offers || []), ...(snapshot.positive_offers || []), ...(snapshot.ranked_offers || [])];
   const lifecycle = [...quotes.map(marketDeadline),
     ...(snapshot.scheduled_games || []).map(game => Date.parse(game.kickoff)),
     ...(confirmedVenueBooks?.venues || []).map(venue => Date.parse(venue.next_expiry_at))];

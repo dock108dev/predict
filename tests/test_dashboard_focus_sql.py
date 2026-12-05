@@ -49,6 +49,8 @@ class DashboardFocusSQL(PregameFixture):
             with patch.object(native_trading_dashboard, "DASHBOARD_LIVE_MAX_HEADS", 1):
                 focused = native_trading.dashboard(db, **params, focused=True)
             self.assertEqual([row["id"] for row in focused["positive_offers"]], [offers["qualifying"]])
+            self.assertEqual([row["id"] for row in focused["ranked_offers"]], [offers["qualifying"]])
+            self.assertEqual(focused["ranked_offers"][0]["calculation"]["status"], "positive")
             self.assertEqual(focused["positive_offers"], full["positive_offers"])
             tracked = {row["id"]: row for row in focused["tracked_offers"]}
             self.assertEqual(tracked, {row["id"]: row for row in full["tracked_offers"]})

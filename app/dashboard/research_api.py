@@ -17,6 +17,7 @@ from aiohttp import web
 from app.collection.runtime_status import read_runtime
 from app.comparison.reference_scope import PROVIDER, public_scope
 from app.storage import research_catalog as catalog
+from app.storage.native_trading_dashboard import DASHBOARD_PAGE_SIZE
 from app.storage.store import connect, encoded
 from . import data_upcoming, market_history
 from .dashboard_updates import DashboardUpdates, MAX_STREAMS
@@ -28,7 +29,6 @@ CATALOG_READ_CAPACITY = 4
 # The existing browser deadline is 15s and a SQL statement can consume 10s.
 # Wait within that allowance without admitting more concurrent read owners.
 CATALOG_ADMISSION_WAIT_SECONDS = 4
-DASHBOARD_PAGE_SIZE = 50
 
 
 @dataclass

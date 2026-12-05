@@ -63,6 +63,12 @@ Live book refreshes and prepared board reads continue during T−10. Bulk
 venue discovery still yields to the capture window, and both paths retain
 their existing venue transport budgets.
 
+The first Dashboard page starts with a prepared snapshot. Focused reads
+then return current ranked candidates from the same work tables, alongside
+exact updates for displayed offers. Newly qualified offers can enter the
+ranking immediately. The browser merges these committed results and orders
+the visible rows by EV.
+
 An admitted native offer links to the book revision whose source and receipt
 clocks, confirmation, units, and exact same-outcome ask match the observation.
 For a complemented price the link also identifies the original bid ladder.

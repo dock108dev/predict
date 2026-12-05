@@ -1386,6 +1386,73 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
         browser.close()
 
 
+def test_focused_board_ranks_new_offers_outside_prepared_rows():
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def clock(seconds):
+        return (at + timedelta(seconds=seconds)).isoformat()
+
+    def quote(index, ev=None):
+        label = f"Offer {index}"
+        return dict(offer(), id=f"{index:064x}", bet_id=label, selection_label=label,
+                    market_id=f"canonical:{index}", pull_id=f"native:{index}", revision=str(index),
+                    native_source={"provider": "kalshi"}, league="NBA", venue="kalshi", kickoff=clock(3600),
+                    book_status="fresh", upcoming=True, upcoming_unranked=ev is None,
+                    execution_valid_until=clock(120), liquidity=dict(status="full_size", modeled_stake_usd="125"),
+                    calculation=dict(status="unavailable" if ev is None else "positive" if ev > 0 else "negative",
+                                     net_ev_percent=None if ev is None else str(ev)))
+
+    saved = [quote(i) for i in range(24)]
+    newest = [quote(25, -4), quote(26, 8), quote(27, 2)]
+    full = dict(schema="predict-dashboard-prepared-2", snapshot_state="ready", snapshot_built_at=clock(0),
+                snapshot_valid_until=clock(90), served_at=clock(0), read_at=clock(0), rows=saved, total=len(saved),
+                offset=0, focused_updates=True, focused_scopes=True)
+    focused = dict(read_at=clock(1), update_scope={"sport": "NBA"}, tracked_offers=[], positive_offers=[],
+                   ranked_offers=newest)
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            route.fulfill(json=full)
+        elif url.path == "/api/research/dashboard-live":
+            route.fulfill(json=focused)
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1400, "height": 780})
+        page.clock.install(time=at - timedelta(seconds=1))
+        page.clock.pause_at(at)
+        page.add_init_script("window.EventSource = class {constructor(){window.updateStream=this;} close(){} };")
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/?board_sport=NBA")
+        rows = page.locator("#dashboard-rows tr[data-bet]")
+        expect(rows).to_have_count(24)
+        page.evaluate("window.scrollTo(0, 420)")
+        page.evaluate("updateStream.onmessage({data:JSON.stringify({sports:['NBA']})})")
+        page.clock.run_for(100)
+        expected = ["+8.00%", "+2.00%", "-4.00%"]
+        ranked = page.locator("#dashboard-rows .dashboard-quoted-ev").filter(has_text=re.compile(r"^[+-]"))
+        expect(ranked).to_have_text(expected)
+        expect(rows).to_have_count(27)
+        assert page.evaluate("window.scrollY") == 420
+
+        # The ordinary refresh can return the same prepared snapshot even
+        # though the committed live ranking has already moved on.
+        with page.expect_response("**/api/research/dashboard?*"):
+            page.clock.run_for(30_000)
+        expect(ranked).to_have_text(expected)
+        assert page.evaluate("window.scrollY") == 420
+        browser.close()
+
+
 @pytest.mark.parametrize("width", [1113, 390])
 def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(width):
     from playwright.sync_api import expect, sync_playwright
