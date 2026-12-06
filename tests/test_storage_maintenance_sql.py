@@ -23,6 +23,7 @@ class StorageMaintenanceSQL(LatestBoardFixture):
         from app.collection.runtime_status import RUNTIME_LOCK, RuntimeState
         from app.collection.sportsgameodds_ledger import ObjectLedger
         from app.research import experiment
+        from app.storage.storage_maintenance import MIN_REUSABLE_BYTES
         from app.storage.store import stamp
         from tests.latest_board_fixture import SOCKET
 
@@ -52,7 +53,10 @@ class StorageMaintenanceSQL(LatestBoardFixture):
                 self.assertGreater(reserved, 0)
                 protected = db.execute('SELECT * FROM ev_experiment_record ORDER BY id').fetchall()
                 db.execute('CREATE EXTENSION IF NOT EXISTS pgstattuple')
-                db.execute('CREATE TABLE pressure_fixture(id integer PRIMARY KEY,payload text)')
+                # Keep the measured heap for the successor's rewrite even if
+                # autovacuum visits this database during the forced shutdown.
+                db.execute('''CREATE TABLE pressure_fixture(id integer PRIMARY KEY,payload text)
+                    WITH (autovacuum_enabled=false,toast.autovacuum_enabled=false)''')
                 db.execute("""INSERT INTO pressure_fixture
                     SELECT n,repeat('working storage pressure ',60) FROM generate_series(1,12000) n""")
                 db.execute('DELETE FROM pressure_fixture WHERE id>5')
@@ -136,11 +140,16 @@ deadline.cancel()
                     stalled.kill()
                     await stalled.wait()
 
+            with self.connect() as db:
+                pressure = db.execute('''SELECT free_space + dead_tuple_len AS reusable, table_len
+                    FROM pgstattuple('pressure_fixture')''').fetchone()
+                self.assertGreaterEqual(pressure['reusable'],
+                                        max(MIN_REUSABLE_BYTES, pressure['table_len']//12), pressure)
             recovered = await launch('recovered')
             output, errors = await asyncio.wait_for(recovered.communicate(), 12)
             self.assertEqual(recovered.returncode, 0, (output, errors))
             report = json.loads(output)
-            self.assertEqual([row['table'] for row in report['rewrites']], ['pressure_fixture'])
+            self.assertEqual([row['table'] for row in report['rewrites']], ['pressure_fixture'], (report, errors))
             self.assertLess(report['after_bytes'], before - 1024**2)
             self.assertEqual(state.retained_controls(), ({'novig'}, False))
             with self.connect() as db:

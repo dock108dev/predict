@@ -110,7 +110,7 @@ class Routes(unittest.IsolatedAsyncioTestCase):
   from app.dashboard.coverage_owner import CoverageOwner
   from app.dashboard.multi_game_server import create_app
   with tempfile.TemporaryDirectory() as tmp:
-   owner=CoverageOwner(Path(tmp)/'legacy',pilot_output=Path(tmp)/'saved',product_mode=True)
+   owner=CoverageOwner(Path(tmp)/'legacy',pilot_output=F.parent,product_mode=True)
    client=TestClient(TestServer(create_app(owner=owner,sessions={},watch_path=Path(tmp)/'watches.json')))
    await client.start_server()
    try:

@@ -3,7 +3,6 @@ from decimal import Decimal
 import json
 from unittest.mock import patch
 
-from app.dashboard import coverage_owner
 from app.dashboard.price_comparison import comparisons
 from app.dashboard.session_history import load
 from app.reference import aggregate_assessment as rules
@@ -17,7 +16,6 @@ class SyntheticAssessment:
         for target, name, value in (
             (archive, 'ROOT', fixture['root']),
             (archive, 'F', fixture['half']),
-            (coverage_owner, 'ROOT', fixture['root']),
             (rules, 'ROOT', fixture['root']),
             (rules, 'DATA', fixture['data']),
             (rules, 'DATA_SHA256', fixture['data_sha256']),
