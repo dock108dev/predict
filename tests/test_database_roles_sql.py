@@ -26,6 +26,11 @@ def connection(admin, user):
 def test_runtime_role_writes_and_denials(db, monkeypatch):
     db.execute('CREATE EXTENSION pgstattuple')
     roles.enable(db)
+    with monkeypatch.context() as runtime:
+        runtime.setenv('PREDICT_DB_SOCKET', db.info.host)
+        runtime.setenv('PREDICT_DB_ROLE', roles.BOOTSTRAP)
+        with store.connect(db.info.dbname) as installed:
+            assert installed.execute("INSERT INTO public.paper_result_input(id) VALUES ('retired-notification')").rowcount == 0
     db.execute('GRANT predict_migrator TO predict_web')
     try:
         with pytest.raises(ValueError, match='database_role_attributes_unexpected'):
@@ -59,6 +64,8 @@ def test_runtime_role_writes_and_denials(db, monkeypatch):
             for actor, allowed in ((web, True), (collector, False)):
                 assert actor.execute("SELECT has_table_privilege('public.paper_first_decision_grade', %s) allowed",
                                      (privilege,)).fetchone()['allowed'] is allowed
+        for actor in (web, collector):
+            assert actor.execute("INSERT INTO public.paper_result_input(id) VALUES ('retired-notification')").rowcount == 0
         assert fee_mode.set_enabled(web, True)['enabled']
         assert fee_mode.read(collector)['enabled']
         assert fee_mode.set_enabled(web, False)['enabled'] is False

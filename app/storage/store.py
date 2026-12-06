@@ -64,7 +64,7 @@ def connect(database='prediction_arb'):
         raise ValueError('invalid dedicated project database role')
     return psycopg.connect(host=socket_directory(),port=55432,user=user, **credentials(user),
         dbname=database,autocommit=True,row_factory=payload_row,connect_timeout=5,
-        options='-c statement_timeout=30000 -c lock_timeout=5000')
+        options='-c statement_timeout=30000 -c lock_timeout=5000 -c predict.live_workspace=on')
 
 
 def open_retained(db):
