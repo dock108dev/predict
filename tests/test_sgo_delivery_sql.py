@@ -441,6 +441,8 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(self.snapshot(alt_id), prior)
 
     async def test_representative_fanout_commits_once_with_concurrent_prepared_read_and_native_write(self):
+        from app.dashboard.research_api import CatalogReads, _dashboard_packet
+
         at = clock()
         with self.connect() as db:
             source = db.execute(
@@ -456,13 +458,29 @@ class SgoDeliverySQL(PregameFixture):
         edited["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
         exact_before = self.snapshot()
         contacted, release = Event(), Event()
+        reader_timing = {}
 
         def interleave(db, observations, **kwargs):
             if kwargs.get("reference_only"):
                 contacted.set()
                 if not release.wait(4):
-                    raise TimeoutError("concurrent reader did not release publication fixture")
+                    raise TimeoutError(f"concurrent reader did not release publication fixture: {reader_timing}")
             return publish(db, observations, **kwargs)
+
+        def read_prepared():
+            started = monotonic()
+            board = _dashboard_packet(
+                self.connect, dict(sport=None, family=None, venue=None),
+                dict(view="upcoming", live_projection=True, pins=[self.target]),
+                timings={}, focused=True,
+            )
+            quote, = board["tracked_offers"]
+            reader_timing["dashboard_s"] = monotonic() - started
+            query = {key: quote[key] for key in ("market_id", "pull_id", "revision")}
+            started = monotonic()
+            follow = CatalogReads(self.connect).market(dict(query, offer_id=self.target, amount="25"), follow=True)
+            reader_timing["follow_s"] = monotonic() - started
+            return quote, follow["preview_offer"]
 
         publish = native_trading.publish
         new_native = {key: dict(book, sequence=11, source_at=clock().isoformat(), received_at=clock().isoformat())
@@ -473,8 +491,9 @@ class SgoDeliverySQL(PregameFixture):
             try:
                 self.assertTrue(await asyncio.to_thread(contacted.wait, 4))
                 native = asyncio.create_task(asyncio.to_thread(self.trader.write, new_native))
-                visible, _ = await asyncio.to_thread(self.read)
+                visible, followed = await asyncio.to_thread(read_prepared)
                 self.assertEqual(visible["revision"], exact_before["snapshot_id"])
+                self.assertEqual(followed["revision"], exact_before["snapshot_id"])
             finally:
                 release.set()
             receipt = await asyncio.wait_for(writer, timeout=8)
@@ -491,4 +510,5 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(n["first"], n["last"])
         if report := os.environ.get("PREDICT_CI_REPORT_ROOT"):
             Path(report, "sgo-inline-fanout.json").write_text(
-                json.dumps(dict(duration_s=duration, offers=n["n"], receipt=receipt), indent=2) + chr(10))
+                json.dumps(dict(duration_s=duration, reader_timing=reader_timing,
+                                offers=n["n"], receipt=receipt), indent=2) + chr(10))
