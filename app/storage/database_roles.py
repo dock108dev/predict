@@ -175,6 +175,24 @@ def _transfer(db, source, destination):
             sql.Identifier(row['nspname'], row['proname']), sql.SQL(row['arguments']), target))
 
 
+def _repair_migrator_acl(db):
+    """Restore ordinary owner privileges stripped by older role rollbacks."""
+    for row in db.execute('''SELECT n.nspname AS schema,
+            CASE WHEN c.relkind='S' THEN 'SEQUENCE' ELSE 'TABLE' END AS kind,
+            array_agg(c.relname ORDER BY c.relname) AS names
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname=ANY(%s) AND c.relowner=%s::regrole
+            AND c.relkind IN ('r','p','v','m','S') AND c.relacl IS NOT NULL
+        GROUP BY 1,2''', (list(SCHEMAS), MIGRATOR)):
+        grant(db, 'ALL', row['schema'], row['names'], MIGRATOR, kind=row['kind'])
+    schemas = [row['nspname'] for row in db.execute('''SELECT nspname FROM pg_namespace
+        WHERE nspname=ANY(%s) AND nspowner=%s::regrole AND nspacl IS NOT NULL''',
+        (list(SCHEMAS), MIGRATOR))]
+    if schemas:
+        db.execute(sql.SQL('GRANT ALL ON SCHEMA {} TO {}').format(
+            identifiers(schemas), sql.Identifier(MIGRATOR)))
+
+
 def _assert_bootstrap(db):
     if db.info.user != BOOTSTRAP or not db.execute(
         'SELECT rolsuper FROM pg_roles WHERE rolname=current_user'
@@ -240,6 +258,7 @@ def enable(db):
                 AND pg_get_userbyid(nspowner)<>'pg_database_owner' ''').fetchone():
             raise ValueError('database_role_public_schema_owner_unexpected')
         _transfer(db, BOOTSTRAP, MIGRATOR)
+        _repair_migrator_acl(db)
         db.execute(sql.SQL('REVOKE CONNECT, TEMPORARY ON DATABASE {} FROM PUBLIC').format(sql.Identifier(db.info.dbname)))
         db.execute(sql.SQL('GRANT CONNECT ON DATABASE {} TO {}').format(
             sql.Identifier(db.info.dbname), identifiers(RUNTIME)))
@@ -266,6 +285,9 @@ def rollback(db):
     with db.transaction():
         db.execute('SELECT pg_advisory_xact_lock(120012)')
         _validate_roles(db)
+        # PostgreSQL carries the owner's ACL through transfer. Revoking while
+        # the migrator owns a relation would carry missing privileges forward.
+        _transfer(db, MIGRATOR, BOOTSTRAP)
         project = sql.Identifier(db.info.dbname)
         db.execute(sql.SQL('REVOKE ALL ON DATABASE {} FROM {}').format(project, identifiers(RUNTIME)))
         db.execute(sql.SQL('GRANT CONNECT, TEMPORARY ON DATABASE {} TO PUBLIC').format(project))
@@ -275,7 +297,6 @@ def rollback(db):
                 db.execute(sql.SQL('REVOKE ALL ON ALL {} IN SCHEMA {} FROM {}').format(
                     sql.SQL(kind), namespace, identifiers(ROLES)))
             db.execute(sql.SQL('REVOKE ALL ON SCHEMA {} FROM {}').format(namespace, identifiers(ROLES)))
-        _transfer(db, MIGRATOR, BOOTSTRAP)
         # Only column grants need a separate revoke; table ACLs do not cover them.
         for table, columns in WEB_COLUMNS.items():
             schemas = ('public', *COHORTS) if table in (

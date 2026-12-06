@@ -7,6 +7,7 @@ import sys
 from unittest.mock import patch
 
 import psycopg
+from psycopg import sql
 from psycopg.errors import InsufficientPrivilege
 import pytest
 
@@ -264,7 +265,8 @@ def test_restricted_collector_freezes_and_grades_board_decision(db):
     assert paper_ledger.read_paper_trades(db, campaign)['rows'][0]['result']['tickets'][ticket['id']] == grade
 
 
-def test_restricted_physical_compaction_reclaims_real_pages(db, monkeypatch, capsys):
+@pytest.mark.parametrize('old_rollback_acl', [False, True], ids=('rollback', 'old-empty-owner-acl'))
+def test_restricted_physical_compaction_reclaims_real_pages(db, monkeypatch, capsys, old_rollback_acl):
     from app.collection.current_storage_policy import sql_usage
 
     db.execute('CREATE EXTENSION pgstattuple')
@@ -274,6 +276,34 @@ def test_restricted_physical_compaction_reclaims_real_pages(db, monkeypatch, cap
     with connection(db, roles.COLLECTOR) as collector:
         odds_archive.record(collector, FEED, [admitted])
         exact = staged(collector)
+    ledger = db.execute('SELECT version,sha256 FROM public.schema_migration ORDER BY version').fetchall()
+    roles.rollback(db)
+    if old_rollback_acl:
+        # Older rollback revoked the owner before transferring to bootstrap.
+        # Re-create the empty owner ACLs already present on those volumes.
+        for schema in roles.SCHEMAS:
+            namespace = sql.Identifier(schema)
+            for kind in ('TABLES', 'SEQUENCES'):
+                db.execute(sql.SQL('REVOKE ALL ON ALL {} IN SCHEMA {} FROM prediction_arb')
+                           .format(sql.SQL(kind), namespace))
+            if schema != 'public':
+                db.execute(sql.SQL('REVOKE ALL ON SCHEMA {} FROM prediction_arb').format(namespace))
+        assert db.execute("SELECT relacl::text acl FROM pg_class WHERE oid='public.schema_migration'::regclass"
+                          ).fetchone()['acl'] == '{}'
+    roles.enable(db)
+    monkeypatch.setenv('PREDICT_DB_SOCKET', db.info.host)
+    monkeypatch.setenv('PREDICT_DB_ROLE', roles.MIGRATOR)
+    monkeypatch.setattr(sys, 'argv', ['app.storage', '--database', db.info.dbname, 'migration-status'])
+    storage_cli.main()
+    assert capsys.readouterr().out == '0\n'
+    with connection(db, roles.MIGRATOR) as migrator:
+        assert migrator.execute('SELECT version,sha256 FROM public.schema_migration ORDER BY version').fetchall() == ledger
+        assert migrator.execute("""SELECT has_schema_privilege('retained','CREATE')
+                                  AND has_schema_privilege('pregame_monitor','USAGE') AS access"""
+                                ).fetchone()['access']
+        assert migrator.execute('SELECT last_value FROM public.acquisition_failure_id').fetchone()
+        assert not migrator.execute("SELECT has_function_privilege('public.pgstattuple(text)','EXECUTE') AS allowed"
+                                    ).fetchone()['allowed']
     # Same compactable relation and rewrite policy as the hosted command.
     # Disable only the threshold that otherwise requires a gigabyte fixture.
     db.execute('''INSERT INTO public.odds_archive_stage(id,feed,receipt_day,received_at,bytes,body)
@@ -284,7 +314,6 @@ def test_restricted_physical_compaction_reclaims_real_pages(db, monkeypatch, cap
     assert staged(db) == exact
     before = sql_usage(db)
     monkeypatch.setattr(storage_maintenance, 'PRESSURE_BYTES', 0)
-    monkeypatch.setenv('PREDICT_DB_SOCKET', db.info.host)
     monkeypatch.setattr(sys, 'argv', ['app.storage', '--database', db.info.dbname, 'maintain'])
     monkeypatch.setenv('PREDICT_DB_ROLE', roles.COLLECTOR)
     with pytest.raises(ValueError, match='storage_maintenance_requires_migrator'):

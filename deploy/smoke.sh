@@ -194,6 +194,17 @@ with connect() as db:
     print("Verified restricted", expected)
 '
 }
+split_socket() {
+    compose cp deploy/postgres-split-hba.conf db:/var/lib/postgresql/data/pg_hba.conf
+    compose cp deploy/postgres-split-ident.conf db:/var/lib/postgresql/data/pg_ident.conf
+    compose exec -T db chown postgres:postgres /var/lib/postgresql/data/pg_hba.conf /var/lib/postgresql/data/pg_ident.conf
+    [[ $(db_psql -Atqc 'SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL') == 0 ]]
+    [[ $(db_psql -Atqc 'SELECT count(*) FROM pg_ident_file_mappings WHERE error IS NOT NULL') == 0 ]]
+    db_psql -Atqc 'SELECT pg_reload_conf()'
+    export PREDICT_WEB_DB_ROLE=predict_web PREDICT_WEB_DB_SECRET="$scratch/postgres-web"
+    export PREDICT_COLLECTOR_DB_ROLE=predict_collector PREDICT_COLLECTOR_DB_SECRET="$scratch/postgres-collector"
+    export PREDICT_ARCHIVE_DB_ROLE=predict_archive PREDICT_ARCHIVE_DB_SECRET="$scratch/postgres-archive"
+}
 stage_receipt() {
     compose exec -T collector python - "$1" <<'PY'
 from datetime import datetime, timezone
@@ -249,15 +260,7 @@ docker run --rm --user 0:0 --volume "$scratch:$scratch" --entrypoint /bin/sh \
     ' sh "$scratch"
 
 compose exec -T db sh -ec 'cp "$PGDATA/pg_hba.conf" /tmp/pg_hba.legacy; cp "$PGDATA/pg_ident.conf" /tmp/pg_ident.legacy'
-compose cp deploy/postgres-split-hba.conf db:/var/lib/postgresql/data/pg_hba.conf
-compose cp deploy/postgres-split-ident.conf db:/var/lib/postgresql/data/pg_ident.conf
-compose exec -T db chown postgres:postgres /var/lib/postgresql/data/pg_hba.conf /var/lib/postgresql/data/pg_ident.conf
-[[ $(db_psql -Atqc 'SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL') == 0 ]]
-[[ $(db_psql -Atqc 'SELECT count(*) FROM pg_ident_file_mappings WHERE error IS NOT NULL') == 0 ]]
-db_psql -Atqc 'SELECT pg_reload_conf()'
-export PREDICT_WEB_DB_ROLE=predict_web PREDICT_WEB_DB_SECRET="$scratch/postgres-web"
-export PREDICT_COLLECTOR_DB_ROLE=predict_collector PREDICT_COLLECTOR_DB_SECRET="$scratch/postgres-collector"
-export PREDICT_ARCHIVE_DB_ROLE=predict_archive PREDICT_ARCHIVE_DB_SECRET="$scratch/postgres-archive"
+split_socket
 profile=$(compose config --format json | docker run --rm -i --user 0:0 \
     --volume "$scratch:$scratch:ro" --entrypoint /predict/.venv/bin/python \
     "${PREDICT_WEB_IMAGE:-${PREDICT_IMAGE:?Set the tested web image}}" /predict/deploy/managed/managed-config.py database-profile /dev/stdin "$scratch")
@@ -319,3 +322,15 @@ request -fsS "$web/api/admin/status" |
     jq -e '.data_runtime.global_stopped and (.data_runtime.paused_sources == ["sportsgameodds"])' >/dev/null
 assert_retained_ledger
 echo 'Verified split socket logins, recoverable backup, migrator maintenance, and same-volume rollback with the new campaign.'
+
+# Re-enable the exact same volume and credentials after the real rollback.
+# SCRAM authentication alone cannot establish the migrator's ledger privileges.
+compose stop web collector archive
+bootstrap roles-enable
+split_socket
+[[ $(migrator python -m app.storage migration-status) == 0 ]]
+migrator python -m app.storage maintain | jq -e 'has("after_bytes") and has("rewrites")' >/dev/null
+[[ $(compose ps --quiet db) == "$db_container" ]]
+[[ $(db_psql -Atqc "$manifest_sql") == "$ledger" ]]
+[[ $(db_psql -Atqc "SELECT encode(id,'hex') FROM public.odds_archive_stage") == "$staged" ]]
+echo 'Verified split reactivation, restricted migration status and maintenance on the same volume.'

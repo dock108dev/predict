@@ -126,5 +126,8 @@ The normal application containers run as UID 10001. The
 the original HBA, identity map and host role environment, then recreates the
 previously active app containers on the same mounted state. The role rollback
 changes ownership and ACLs in a transaction and keeps all committed rows.
+Ownership transfers before the dedicated grants are revoked. Re-enabling the
+profile repairs ordinary owner privileges on application objects that an older
+rollback left with empty ACLs.
 Applied schema migrations still follow the existing schema recovery policy and
 backup.
