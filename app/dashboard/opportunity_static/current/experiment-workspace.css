@@ -23,8 +23,8 @@
   padding-block:8px 16px;
 }
 .experiment-paper-heading h2 { margin:0; font-size:1.25rem; }
-.experiment-paper-heading label { display:grid; gap:4px; min-inline-size:0; }
-.experiment-paper-heading select { padding:8px; min-block-size:40px; max-inline-size:100%; }
+.experiment-paper-heading label { display:grid; gap:4px; min-inline-size:0; max-inline-size:100%; }
+.experiment-paper-heading select { padding:8px; min-block-size:40px; min-inline-size:0; inline-size:100%; }
 .experiment-paper-heading > a { color:var(--p-accent); min-block-size:40px; align-content:center; }
 .experiment-paper-list,.experiment-paper-tickets { margin:0; padding:0; list-style:none; }
 .experiment-paper-row {

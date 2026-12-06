@@ -11,6 +11,8 @@ from browser_tests.test_research_workspace import research_http_fixture
 
 def test_default_experiments_shows_only_committed_paper_trades():
     campaign = dict(id='a' * 64, name='Win $25 · Official Liquidity')
+    previous = dict(id='d' * 64, name='Win $25 · Official Liquidity · Dec 3, 7:50 PM ET · Original campaign revision',
+                    active=False)
     game = dict(result=dict(tickets={'ticket':dict(state='win', pnl_usd='25.00', expected_usd='1.17')},
                             score=dict(away=80,home=76)), title='Stetson at Miami (FL)', league='NCAAB', target_at='2026-12-05T21:50:00Z',
                 pull_id='b' * 64, game_id='c' * 64, tickets=[dict(
@@ -32,7 +34,7 @@ def test_default_experiments_shows_only_committed_paper_trades():
                 route.fulfill(status=503, json={'error':'Busy'})
             else:
                 summary = dict(trades=1, wins=1, losses=0, priced_grades=1, pnl_usd='25.00', expected_usd='1.17') if rows else None
-                route.fulfill(json=dict(rows=rows, campaign=campaign, campaigns=[campaign], summary=summary, has_next=False))
+                route.fulfill(json=dict(rows=rows, campaign=campaign, campaigns=[campaign, previous], summary=summary, has_next=False))
         else:
             if path.startswith('/api/research/workspace/'):
                 requests.append(path)
