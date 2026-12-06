@@ -26,6 +26,58 @@ DISPATCH_LOCK = 120140
 EXECUTION_RULE = 'dashboard-win-target-no-fees-1'
 
 
+# Book summary mirrors the offer's active flag in the publication transaction.
+# Order these small heads first so the audit can stop at the first valid one
+# for each occurrence instead of sorting every offer's schedule and role JSON.
+AUDIT_PUBLISHED = '''WITH recent_books AS MATERIALIZED (
+        SELECT offer_id,sgo_event_id,sgo_start,league,active
+        FROM public.native_trading_book_summary
+        WHERE sgo_start>%(at)s+%(lead)s-%(status_window)s AND sgo_start<=%(at)s+%(lead)s
+          AND sgo_event_id IS NOT NULL
+    ), occurrences_in_scope AS (
+        SELECT DISTINCT sgo_event_id,sgo_start FROM recent_books
+    ), published AS MATERIALIZED (
+        SELECT DISTINCT ON (p.sgo_event_id) p.sgo_event_id AS source_event_id,
+            p.sgo_start AS starts_at,head.league,
+            NULL::jsonb AS native_event,NULL::jsonb AS roles,NULL::jsonb AS source_event
+        FROM occurrences_in_scope p
+        LEFT JOIN public.current_event e ON e.provider='sportsgameodds' AND e.native_event_id=p.sgo_event_id
+        JOIN LATERAL (
+            SELECT b.league
+            FROM (SELECT offer_id,league,active FROM recent_books
+                  WHERE (sgo_event_id,sgo_start)=(p.sgo_event_id,p.sgo_start)
+                  ORDER BY active DESC,offer_id) b
+            JOIN LATERAL (
+                SELECT 1 FROM public.native_trading_offer o
+                WHERE o.id=b.offer_id AND o.starts_at>%(at)s+%(lead)s-%(status_window)s
+                  AND o.published_at<=%(at)s AND o.game_link->>'status'='matched'
+                  AND o.discovered_at<=p.sgo_start-%(lead)s+%(window)s
+                LIMIT 1
+            ) admitted ON true
+            ORDER BY b.active DESC,b.offer_id
+            LIMIT 1
+        ) head ON true
+        WHERE NOT COALESCE((e.scheduled_start::timestamptz<>p.sgo_start OR
+            (p.sgo_start>%(at)s AND ''' + phase_closed('e') + ''')),false)
+        ORDER BY p.sgo_event_id,p.sgo_start DESC
+    )'''
+
+DISPATCH_PUBLISHED = ('''WITH published AS MATERIALIZED (
+        SELECT DISTINCT ON (b.sgo_event_id) b.sgo_event_id AS source_event_id,b.sgo_start AS starts_at,
+            b.league,o.record->'event' AS native_event,o.game_link->'roles' AS roles,
+            e.facts AS source_event
+        FROM public.native_trading_offer o
+        JOIN public.native_trading_book_summary b ON b.offer_id=o.id
+        LEFT JOIN public.current_event e ON e.provider='sportsgameodds' AND e.native_event_id=b.sgo_event_id
+        WHERE o.starts_at>(%(at)s) AND b.sgo_start>(%(at)s)
+          AND b.sgo_start<=%(at)s+%(lead)s
+          AND o.published_at<=%(at)s AND o.game_link->>'status'='matched'
+          AND NOT COALESCE((e.scheduled_start::timestamptz<>b.sgo_start OR ('''
+    + phase_closed('e') + ''')),false)
+        ORDER BY b.sgo_event_id,b.sgo_start DESC,o.active DESC,o.id
+    )''')
+
+
 class ScheduleBusy(Exception):
     pass
 
@@ -40,27 +92,10 @@ def _due(db, at, *, audit=False):
     ) saved ON true''' if audit else ''
     window = ('d.target_at>=%(at)s-%(status_window)s' if audit else
               '(d.target_at+%(window)s>=%(at)s OR d.deadline_at+%(finish)s<%(at)s)')
-    published_floor = '%(at)s+%(lead)s-%(status_window)s' if audit else '%(at)s'
-    observed_phase = '(' + phase_closed('e') + ')'
-    if audit:
-        observed_phase = '(b.sgo_start>%(at)s AND ' + observed_phase + ')'
     pending = '' if audit else '''AND NOT EXISTS (SELECT 1 FROM public.paper_first_decision decision
         WHERE (decision.campaign_id,decision.game_id,decision.target_at)=(c.id,d.game_id,d.target_at))'''
-    return db.execute('''WITH published AS MATERIALIZED (
-        SELECT DISTINCT ON (b.sgo_event_id) b.sgo_event_id AS source_event_id,b.sgo_start AS starts_at,
-            b.league,o.record->'event' AS native_event,o.game_link->'roles' AS roles,
-            e.facts AS source_event
-        FROM public.native_trading_offer o
-        JOIN public.native_trading_book_summary b ON b.offer_id=o.id
-        LEFT JOIN public.current_event e ON e.provider='sportsgameodds' AND e.native_event_id=b.sgo_event_id
-        WHERE o.starts_at>(''' + published_floor + ''') AND b.sgo_start>(''' + published_floor + ''')
-          AND b.sgo_start<=%(at)s+%(lead)s
-          AND o.published_at<=%(at)s AND o.game_link->>'status'='matched'
-          ''' + ('AND o.discovered_at<=b.sgo_start-%(lead)s+%(window)s' if audit else '') + '''
-          AND NOT COALESCE((e.scheduled_start::timestamptz<>b.sgo_start OR '''
-        + observed_phase + '''),false)
-        ORDER BY b.sgo_event_id,b.sgo_start DESC,o.active DESC,o.id
-    ), occurrences AS (
+    published = AUDIT_PUBLISHED if audit else DISPATCH_PUBLISHED
+    return db.execute(published + ''', occurrences AS (
         SELECT p.*,g.id AS game_id,g.schedule_id AS tracked_schedule_id,g.state AS tracked_state,
             CASE WHEN (g.event->>'starts_at')::timestamptz=p.starts_at AND g.state<>'cancelled'
                  THEN g.schedule_id END AS schedule_id,

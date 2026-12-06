@@ -329,6 +329,14 @@ class FirstDecisionWaveSQL(WaveFixture):
             with patch.object(experiment, 'MAX_ACTIVE_GAMES', 0):
                 self.assertEqual(experiment.discover(db, [game], at=now)['refused'], 1)
             self.assertIsNone(db.execute('SELECT id FROM public.ev_experiment_game').fetchone())
+            progress = paper_board.dispatch_progress(db, now)
+            self.assertEqual((progress['due'], progress['waiting'], progress['committed']), (1, 1, 0))
+            after_deadline = target + timedelta(minutes=2)
+            progress = paper_board.dispatch_progress(db, after_deadline)
+            self.assertEqual((progress['due'], progress['missing']), (1, 1))
+            db.execute('UPDATE public.native_trading_offer SET discovered_at=%s', (after_deadline,))
+            self.assertEqual(paper_board.dispatch_progress(db, after_deadline)['due'], 0)
+            db.execute('UPDATE public.native_trading_offer SET discovered_at=%s', (now,))
             a = db.execute("""SELECT snapshot_id FROM public.native_trading_offer
                 WHERE native_market_id='best-at-ask'""").fetchone()['snapshot_id']
 
@@ -337,6 +345,8 @@ class FirstDecisionWaveSQL(WaveFixture):
             ticket, = decision['payload']['tickets']
             self.assertEqual((decision['state'], ticket['frozen_quote_id'], ticket['posted_odds']),
                              ('trade', a, '+300'))
+            progress = paper_board.dispatch_progress(db, experiment.utc())
+            self.assertEqual((progress['due'], progress['committed'], progress['selected']), (1, 1, 1))
             self.assertEqual(db.execute('SELECT count(*) AS n FROM public.ev_experiment_task').fetchone()['n'], 0)
             self.assertEqual(experiment.catalog(db, include_context=True)['total_games'], 0)
             self.assertEqual(experiment.detail(db, decision['game_id'])['early']['status'], 'not_registered')
