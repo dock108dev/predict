@@ -123,6 +123,10 @@ class Integrated(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp=tempfile.TemporaryDirectory();self.f=UnifiedFixture();self.o=await self.f.boot(self.temp.name)
         self.no_credentials=patch('app.collection.venue_access.load_credentials',side_effect=AssertionError('credential access forbidden'));self.no_credentials.start()
+        # Keep unrelated earlier tests' process high-water mark out of the loopback transport fixture.
+        fixture_rss = patch('app.collection.continuous.rss', return_value=64 * 1024 * 1024)
+        fixture_rss.start()
+        self.addCleanup(fixture_rss.stop)
     async def asyncTearDown(self):
         await self.f.close();self.no_credentials.stop();self.temp.cleanup()
     async def wait_aggregate(self,predicate=lambda s:bool(s.aggregates)):

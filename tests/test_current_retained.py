@@ -151,7 +151,7 @@ class RetiredOddsRuntime(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(quota['reserved'], 5)
                     self.assertEqual(quota['held_uncertain_credits'], 5)
                     self.assertEqual(quota['covered_uncertain_attempts'], 1)
-                    self.assertEqual(quota['blocking_reason'], 'provider_retired')
+                    self.assertEqual(quota['blocking_reason'], 'ambiguous_dispatch_unresolved')
                     self.assertIsNone(quota['publication_pending'])
                     self.assertEqual(quota['recovery_incident']['attempts'][0]['status'], 503)
                     self.assertEqual(quota['recovery_authority'], [audit])
