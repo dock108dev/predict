@@ -78,6 +78,7 @@ class NovigPublicDiscovery:
             if not self.catalog_enabled():
                 return
             self.catalog_attempted[event_id] = at + 180
+            self.metrics['last_attempt_at'] = now()
             self.metrics['sgo_catalog_requests'] += 1
             event, event_receipt = await self.read('/v3/public/catalog/events/' + native_event_id, {})
             params = dict(event=native_event_id, marketType='MONEY,SPREAD,TOTAL', limit=240)
@@ -97,6 +98,7 @@ class NovigPublicDiscovery:
             witness = capture_catalog(event_id, native_event_id, event, event_receipt, pages, linked_outcomes,
                                       sgo_frame=sgo_frame)
             if await asyncio.to_thread(self.save_catalog, event_id, witness):
+                self.metrics.update(last_accepted_at=pages[-1][1]['observed_at'], last_publication_at=now())
                 self.metrics['sgo_catalog_events'] += 1
                 self.metrics['sgo_catalog_outcomes'] += len(witness['markets'])
                 self.metrics['sgo_catalog_state'] = 'observed' if witness['markets'] else 'linked_outcomes_unobserved'

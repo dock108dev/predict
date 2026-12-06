@@ -11,6 +11,26 @@ from app.storage.store import encoded
 from . import experiment, paper, paper_board, paper_scoring, records
 
 
+def grading_progress(db):
+    """Find the newest retained final awaiting grading, including board-only games."""
+    row = db.execute('''SELECT count(*) FILTER (WHERE grade.outcome_id IS DISTINCT FROM g.outcome_id)
+            AS pending_finals,max(outcome.recorded_at) AS final_at
+        FROM public.paper_first_decision d
+        JOIN public.ev_experiment_game g ON g.id=d.game_id
+        JOIN public.ev_experiment_record outcome ON outcome.id=g.outcome_id
+        LEFT JOIN public.ev_experiment_record root ON root.id=outcome.payload#>>'{value,$ev_checkpoint_ref}'
+        LEFT JOIN public.ev_experiment_record data ON data.id=COALESCE(
+            root.payload#>>'{value,data,$ev_checkpoint_ref}',outcome.payload#>>'{value,data,$ev_checkpoint_ref}')
+        LEFT JOIN public.paper_first_decision_grade grade ON
+            (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at)
+            =(d.campaign_id,d.game_id,d.schedule_id,d.target_at)
+        WHERE d.state='trade'
+          AND COALESCE(data.payload#>'{value,final}',root.payload#>'{value,data,final}',
+                      outcome.payload#>'{value,data,final}')='true'::jsonb''').fetchone()
+    return dict(pending_finals=row['pending_finals'],
+                last_final_available_at=row['final_at'].isoformat() if row['final_at'] else None)
+
+
 def _grade(ticket, known, result):
     if result['state'] != 'final':
         return dict(state=result['state'], reason=result['reason'])

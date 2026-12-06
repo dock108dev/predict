@@ -10,10 +10,11 @@ from app.comparison.native_observation import (
     PMUS_STREAM, STREAM_GAP, SYNCHRONIZED_STREAM, adopt, stream_witness,
 )
 from app.comparison.source_clock import native_dashboard_refresh_lead
+from app.diagnostics import failure
 from app.research.experiment import utc
 from app.storage.store import connect, stamp
 
-from .current_policy import aggregate_scope, native_markets, source_paused
+from .current_policy import DEFAULT, aggregate_scope, native_markets, source_paused
 from .dashboard_kalshi import Catalog
 from .dashboard_pmus import read as pmus
 from .native_trading_novig import discover as novig_discover, bindings as novig_bindings
@@ -75,6 +76,7 @@ class NativeTrading:
             access_gaps={"prophetx": "production_market_data_key_required"},
             league_access_gaps={"prophetx": {}},
             feed_activity={},
+            workers={},
         )
 
     def enabled(self, venue=None):
@@ -213,11 +215,19 @@ class NativeTrading:
                     break
             self.references.update(result.pop("references", {}))
             self.priced_expiries.update(result.pop("priced_expiries", {}))
+            for venue, clocks in result.pop("feed_publications", {}).items():
+                for key, observed in clocks.items():
+                    self._note_feed_time(venue, key, observed)
+                if "last_accepted_at" in clocks:
+                    self.progress["feed_activity"][venue].update(state="receiving", reason=None)
             # The writer has exited its transaction. A partial admission can
             # commit rows before reporting that the remaining work deferred.
             if result.get("published", 0):
                 self.progress["last_publication"] = self.now().isoformat()
             if result.get("state") == "deferred":
+                for venue in {book["venue"] for book in batch.values()}:
+                    self.progress["feed_activity"].setdefault(venue, {}).update(
+                        state="deferred", reason=result["reason"])
                 if timing is not None:
                     timing["disposition"] = result.get("reason")
                 self.progress.update(result)
@@ -229,6 +239,13 @@ class NativeTrading:
         activity = self.progress["feed_activity"].setdefault(venue, {})
         if field not in activity or stamp(activity[field]) < stamp(observed):
             activity[field] = stamp(observed).isoformat()
+
+    def _book_attempt(self, venue):
+        activity = self.progress["feed_activity"].setdefault(venue, {})
+        self._note_feed_time(venue, "last_attempt_at", self.now())
+        activity.setdefault("first_attempt_at", activity["last_attempt_at"])
+        if activity.get("state") in (None, "starting", "quiet"):
+            activity.update(state="running", reason=None)
 
     def _note_feed_responses(self, venue, receipts):
         for proof in receipts:
@@ -351,6 +368,7 @@ class NativeTrading:
             async def find(venue):
                 if not self.enabled(venue):
                     return {}
+                self._note_feed_time(venue, "last_discovery_attempt_at", self.now())
                 if venue == "novig":
                     results, reasons = await novig_discover(
                         novig, league, start, end, cutoff=cutoff
@@ -405,10 +423,10 @@ class NativeTrading:
                 strict=True,
             ):
                 if isinstance(found, Exception):
-                    from app.diagnostics import failure
-
                     failure(__name__, "native_discovery_" + venue, found)
+                    self.progress["feed_activity"].setdefault(venue, {})["discovery_error"] = type(found).__name__
                     continue
+                self.progress["feed_activity"].setdefault(venue, {}).pop("discovery_error", None)
                 found = {
                     cid: b
                     for cid, b in found.items()
@@ -446,6 +464,7 @@ class NativeTrading:
                 last_scope=[league, block],
                 public_requests=dict(native.requests),
             )
+            self.progress["workers"].setdefault("native_discovery", {})["last_completed_at"] = self.now().isoformat()
             await asyncio.sleep(1)
 
     def _book_plan(self, venue_filter):
@@ -464,6 +483,7 @@ class NativeTrading:
             for key, value in self.attempted.items()
             if key[0] != venue_filter or key in by_venue[venue_filter]
         }
+        self.progress["feed_activity"].setdefault(venue_filter, {})["bindings"] = bool(by_venue[venue_filter])
 
         def rank(item):
             key, bindings = item
@@ -803,6 +823,8 @@ class NativeTrading:
                 yield False, pending, None
 
     async def books(self, novig, native, venue, stream=None):
+        activity = self.progress["feed_activity"].setdefault(venue, {})
+        worker = self.progress["workers"].setdefault("native_books_" + venue, {})
         while True:
             if not self.enabled(venue):
                 if stream is not None:
@@ -810,6 +832,15 @@ class NativeTrading:
                 await asyncio.sleep(1)
                 continue
             plan, stream_pmus = self._book_plan(venue)
+            checked = self.now()
+            # A stream can receive a new depth image even between planned HTTP turns.
+            has_inventory = activity.get("bindings")
+            activity["checked_at"] = checked.isoformat()
+            if plan:
+                self._book_attempt(venue)
+            elif not has_inventory or activity.get("state") in (None, "starting", "quiet"):
+                activity.update(state="quiet", reason="no_pregame_markets" if not has_inventory
+                                else "waiting_for_scheduled_book_turn")
             cutoff = self.now() + timedelta(seconds=READ_SECONDS)
             if venue == "novig":
                 results = {}
@@ -827,7 +858,51 @@ class NativeTrading:
                 )
             if results and await self.save(results) and stream is not None:
                 stream.acknowledge(results)
+            worker["last_completed_at"] = self.now().isoformat()
             await asyncio.sleep(TURN_PAUSE_SECONDS)
+
+    async def supervise(self, name, work, *args):
+        from psycopg.errors import InsufficientPrivilege
+
+        worker = self.progress["workers"].setdefault(name, {})
+        config = self.owner.service.config
+        limit = config.get("reconnect_failures", DEFAULT["reconnect_failures"])
+        retries = config.get("backoff_seconds", DEFAULT["backoff_seconds"])
+        recovery = timedelta(seconds=config.get("rediscovery_seconds", DEFAULT["rediscovery_seconds"]))
+        issue = getattr(self.owner.service, "issue", None)
+        venue = next((venue for venue in BOOKS_PER_TURN if name.endswith("_" + venue)), "service")
+        failures = 0
+        while failures < limit:
+            started = self.now()
+            worker.update(state="running", started_at=started.isoformat())
+            try:
+                await work(*args)
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+                reason = "worker_cancelled"
+            except Exception as error:
+                failure(__name__, name, error)
+                reason = "database_permission_denied" if isinstance(error, InsufficientPrivilege) else type(error).__name__
+            else:
+                reason = "worker_exited"
+            failed_at = self.now()
+            if (worker.get("last_completed_at", "") >= started.isoformat()
+                    and failed_at - started >= recovery):
+                failures = 0
+            failures += 1
+            worker.update(state="retrying", reason=reason, failed_at=failed_at.isoformat(), failures=failures)
+            if failures >= limit or reason == "database_permission_denied":
+                break
+            if issue:
+                issue(venue, "local_defect", "dashboard_worker_retrying")
+            delay = retries[min(failures - 1, len(retries) - 1)]
+            worker["retry_at"] = (self.now() + timedelta(seconds=delay)).isoformat()
+            await asyncio.sleep(delay)
+            worker.pop("retry_at", None)
+        worker.update(state="failed", reason=reason)
+        if issue:
+            issue(venue, "local_defect", "dashboard_worker_failed")
 
     async def run(self, novig, native):
         from .native_trading_prophetx import MarketData, credentials
@@ -840,18 +915,7 @@ class NativeTrading:
         )
 
         async def supervise(name, work, *args):
-            while True:
-                try:
-                    await work(novig, native, *args)
-                except Exception as error:
-                    from app.diagnostics import failure
-
-                    failure(__name__, name, error)
-                    self.progress.update(state="degraded", reason=type(error).__name__)
-                else:
-                    self.progress.update(state="degraded", reason=name + "_exited")
-                await asyncio.sleep(5)
-
+            await self.supervise(name, work, novig, native, *args)
         try:
             try:
                 config = await asyncio.to_thread(credentials)

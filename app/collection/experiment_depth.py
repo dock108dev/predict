@@ -24,7 +24,6 @@ READ_AHEAD = timedelta(seconds=6)
 BOOK_AHEAD = timedelta(seconds=4)
 ASSEMBLY_RESERVE = timedelta(milliseconds=350)
 MANUAL_DELAY = timedelta(seconds=30)
-DASHBOARD_RETRY_SECONDS = 5
 # Allows a common kickoff cluster across leagues while network clients
 # independently bound concurrent requests and snapshots per venue.
 MAX_GAMES_IN_FLIGHT = 16
@@ -985,23 +984,8 @@ class ExperimentDepth:
                 self.dashboard = dashboard
                 self.dashboard_progress = dashboard.progress
                 # Keep the same optional HTTP budget across worker restarts.
-                async def supervise_dashboard():
-                    while True:
-                        try:
-                            await dashboard.run(novig, native)
-                        except asyncio.CancelledError:
-                            if asyncio.current_task().cancelling():
-                                raise
-                            reason = 'native_dashboard_worker_cancelled'
-                        except Exception as exc:
-                            failure(__name__, 'native_dashboard_worker', exc)
-                            reason = type(exc).__name__
-                        else:
-                            reason = 'native_dashboard_worker_exited'
-                        dashboard.progress.update(state='degraded', reason=reason)
-                        await asyncio.sleep(DASHBOARD_RETRY_SECONDS)
-
-                task = asyncio.create_task(native.dashboard_call(supervise_dashboard(), self.service.config),
+                task = asyncio.create_task(native.dashboard_call(
+                    dashboard.supervise('native_dashboard', dashboard.run, novig, native), self.service.config),
                                            name='predict-dashboard-public-depth')
                 try:
                     while True:

@@ -157,6 +157,7 @@ class NovigCurrentWorker:
         if not self.allowed():
             raise asyncio.CancelledError()
         query = urlencode(sorted(params.items()), quote_via=quote)
+        self.metrics['last_attempt_at'] = datetime.now(timezone.utc).isoformat()
         headers = signed_headers(*key, 'GET', path, query, timestamp_ms=time.time_ns() // 1_000_000)
         async with client.stream('GET', HOST + path + ('?' + query if query else ''), headers=headers) as response:
             response.raise_for_status()
@@ -245,6 +246,8 @@ class NovigCurrentWorker:
             if admitted:
                 await call(self.service, self.service.novig_quotes, 'novig',
                            [row for rows in admitted.values() for row in rows], [])
+                latest = max(row['quote']['times']['received_at'] for rows in admitted.values() for row in rows)
+                self.metrics.update(last_accepted_at=latest, last_publication_at=datetime.now(timezone.utc).isoformat())
                 for mid, rows in admitted.items():
                     fees = 0
                     for row in rows:

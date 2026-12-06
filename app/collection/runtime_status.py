@@ -99,6 +99,11 @@ def read_runtime(db, at=None, *, ordinary_authority=False):
             if receipt is not None and (not previous or receipt > _stamp(previous)):
                 panel.update(last_valid_receipt_at=receipt.isoformat(),
                              last_valid_receipt_basis='accepted_acquisition_receipt')
+        for feed in status.get('worker_health', {}).get('feeds', ()):
+            previous = feed.get('last_accepted_at')
+            if (feed['provider'] == 'sportsgameodds' and receipt is not None
+                    and (not previous or receipt > _stamp(previous))):
+                feed['last_accepted_at'] = receipt.isoformat()
     for panel in status.get('sources',[]):
         revoked=not healthy or not row['dispatch'] or row['global_stopped'] or panel.get('provider') in row['paused_sources']
         sync=panel.get('metrics',{}).get('synchronization')
@@ -108,6 +113,10 @@ def read_runtime(db, at=None, *, ordinary_authority=False):
         for state in states.values():
             state.update(state='unavailable', reason_code='data_runtime_unhealthy',
                          reason='Background data runtime is stopped or its heartbeat expired.')
+    if work := status.get('worker_health'):
+        from .runtime_work import apply_controls
+        apply_controls(work, dict(healthy=healthy, active=healthy and row['dispatch'],
+                                  paused_sources=row['paused_sources'], global_stopped=row['global_stopped']))
     reason = None
     if not healthy:
         reason = 'data_runtime_unhealthy'
@@ -196,6 +205,8 @@ class RuntimeState:
             status['status_retention']['delivery_samples'] = delivery_samples
         status['background_calculations'] = deepcopy(getattr(service, 'background_calculations', {}))
         status['background_work'] = deepcopy(getattr(service, 'background_work', {}))
+        if work := getattr(service, 'worker_health', None):
+            status['worker_health'] = deepcopy(work)
         if status.get('database'):
             status['database']['error'] = 'database_unavailable' if status['database'].get('error') else None
         config = deepcopy(service.config)

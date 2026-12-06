@@ -117,6 +117,8 @@ class PublicSportsbookWorker:
                                 saved[league] = loop.time()
                             admitted = (await call(self.service, self.admit, league, capture)
                                         if 'prophetx' not in self.service.paused_sources else None)
+                            if admitted:
+                                self.metrics['last_publication_at'] = datetime.now(timezone.utc).isoformat()
                             live_board = live_enabled(self.service.config) and any(
                                 fixture.get('in_play') is True for fixture in capture['fixtures'])
                             if live_board:

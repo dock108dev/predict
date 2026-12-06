@@ -20,6 +20,7 @@ from psycopg.types.json import Jsonb
 from offline.paper import campaign_replays, workspace_runs
 from app.collection.experiment_depth import ExperimentDepth
 from app.collection.native_trading_identity import record as native_record
+from app.collection.runtime_work import paper_progress, read_paper_audit
 from app.comparison import fee_mode
 from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSION
@@ -294,7 +295,24 @@ class FirstDecisionWaveSQL(WaveFixture):
                          receipt_sha256=hashed('dashboard paper final'), received_at=final_at.isoformat(),
                          knowledge_at=final_at.isoformat())
             self.assertEqual(experiment.observe_outcomes(db, [final], at=final_at)['matched'], 1)
+            available = read_paper_audit(self.connect)
+            self.assertEqual(available['grading']['pending_finals'], 1)
+            self.assertIsNotNone(available['grading']['last_final_available_at'])
+            stopped, reports = Event(), {}
+
+            def report(worker, status):
+                reports[worker] = dict(status)
+                stopped.set()
+
+            with (patch.object(paper_result_worker.evidence_publication, 'late_capture_due', return_value=False),
+                  patch.object(experiment, '_storage_runway', side_effect=ValueError('research_sql_runway'))):
+                paper_result_worker.run(stopped, connector=self.connect, report=report)
+            health = paper_progress(reports, available, experiment.utc())['grading']
+            self.assertEqual((health['pending_finals'], health['state'], health['reason']),
+                             (1, 'waiting', 'research_sql_runway'))
+            self.assertNotIn('last_committed_at', health)
             self.assertEqual(paper_live_results.publish(db), 1)
+            self.assertEqual(read_paper_audit(self.connect)['grading']['pending_finals'], 0)
             grade = paper_ledger.read_paper_trades(db, campaign)['rows'][0]['result']['tickets'][ticket['id']]
             self.assertEqual((grade['state'], grade['pnl_usd']), ('win', '25.01'))
 
@@ -353,6 +371,8 @@ class FirstDecisionWaveSQL(WaveFixture):
             campaign = fixture_campaign(db, target)
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
             experiment.discover(db, [fixture_game('late-fixture', target)], at=target-timedelta(minutes=1))
+            audit = read_paper_audit(self.connect)['decisions']
+            self.assertEqual((audit['due'], audit['missing'], audit['committed']), (1, 1, 0))
             with patch.object(paper_board, 'current_offers', wraps=paper_board.current_offers) as read:
                 self.assertEqual(paper_board.publish(db), 1)
                 self.assertEqual(read.call_args.kwargs['games'], {})
@@ -361,6 +381,8 @@ class FirstDecisionWaveSQL(WaveFixture):
             self.assertIsNone(row['board_read_at'])
             self.assertEqual(row['payload']['tickets'], [])
             self.assertEqual(paper_board.publish(db), 0)
+            audit = read_paper_audit(self.connect)['decisions']
+            self.assertEqual((audit['due'], audit['missing'], audit['missed'], audit['committed']), (1, 0, 1, 1))
 
     async def test_worker_entry_point_recovers_dispatch_without_stopping_grading(self):
         target = experiment.utc() - timedelta(seconds=1)
@@ -401,12 +423,16 @@ class FirstDecisionWaveSQL(WaveFixture):
               patch.object(paper_result_worker, 'run_dashboard_decisions', dispatch),
               patch.object(paper_result_worker, 'run', grader),
               patch.object(paper_board, 'publish', side_effect=fail_once),
+              patch.object(paper_board, 'dispatch_progress', side_effect=psycopg.errors.QueryCanceled()),
               patch.object(paper_live_results, 'publish', side_effect=grade),
               self.assertLogs(paper_result_worker.__name__, level='WARNING') as logs):
             worker = Thread(target=paper_result_worker.main)
             worker.start()
             try:
                 self.assertTrue(graded.wait(8), 'independent grade must finish despite dispatcher failure')
+                audit = read_paper_audit(self.connect)
+                self.assertEqual(audit['decisions']['audit_error'], 'paper_audit_timeout')
+                self.assertIsNone(audit['grading']['audit_error'])
                 with self.connect() as db:
                     self.assertEqual(committed_rows(db, campaign), [])
                     self.assertIsNone(paper_report_archive.read(db, run_id)['version'])

@@ -174,21 +174,64 @@ class CurrentService:
         self.watchdog = asyncio.create_task(self.watch(), name='predict-current-resources')
 
     async def run_worker(self, venue):
+        from psycopg import OperationalError
+        from psycopg.errors import InsufficientPrivilege, QueryCanceled
+
+        worker = self.workers[venue]
+        failures = 0
+        reason = None
+        owner = 'novig' if venue.startswith('novig_') else 'sportsgameodds' if venue == 'public_sportsbook' else venue
+        while self.dispatch and not self.globally_stopped and not source_paused(owner, self.paused_sources):
+            last_publication = worker.metrics.get('last_publication_at')
+            try:
+                worker.metrics['worker_state'] = 'running'
+                await worker.run()
+            except asyncio.CancelledError:
+                raise
+            except (OperationalError, QueryCanceled):
+                reason = 'source_commit_failed'
+                if worker.metrics.get('last_publication_at') != last_publication:
+                    failures = 0
+                failures += 1
+                retry = getattr(worker, 'reopen_after_sql_failure', None)
+                if retry is None or failures >= self.config['reconnect_failures']:
+                    break
+                worker.metrics.update(worker_state='retrying', worker_reason='source_commit_failed')
+                self.issue(owner, 'local_defect', 'source_commit_failed')
+                await asyncio.sleep(self.config['backoff_seconds'][failures - 1])
+                if self.dispatch and not self.globally_stopped and not source_paused(owner, self.paused_sources):
+                    if not retry():
+                        break
+            except InsufficientPrivilege:
+                reason = 'database_permission_denied'
+                break
+            except Exception as exc:
+                self.issue(owner, 'local_defect', type(exc).__name__)
+                break
+            else:
+                break
+        if not self.dispatch or self.globally_stopped or source_paused(owner, self.paused_sources):
+            return
+        if getattr(worker, 'storage_interval_requested', False):
+            worker.metrics.update(worker_state='waiting', worker_reason='storage_maintenance_pending')
+            return
+        if not reason and worker.metrics.get('state') in ('error', 'unavailable'):
+            reason = worker.metrics.get('reason_code') or worker.metrics.get('gap')
+        self.issue(owner, 'local_defect', reason or 'source_worker_exited')
+        worker.metrics.update(worker_state='failed', worker_reason=reason or 'source_worker_exited')
         try:
-            await self.workers[venue].run()
-        except asyncio.CancelledError: raise
-        except Exception as exc:
-            self.issue(venue, 'local_defect', type(exc).__name__)
             if venue=='novig_native':
-                self.workers[venue].metrics.update(state='unavailable', gap='novig_signed_worker_failed')
+                worker.metrics.update(state='unavailable', gap='novig_signed_worker_failed')
             elif venue=='novig_public':
-                self.workers[venue].metrics.update(state='unavailable', gap='novig_public_source_unavailable')
+                worker.metrics.update(state='unavailable', gap='novig_public_source_unavailable')
             elif venue == 'public_sportsbook':
-                self.workers[venue].metrics.update(state='unavailable', reason=type(exc).__name__)
-            elif venue == 'sportsgameodds':
-                try:await call(self, self.workers[venue].state, 'error', 'aggregate_worker_failed', 'Shared aggregate worker failed. Inspect each native worker status.')
-                except Exception:self.cleanup_errors.append('aggregate_status_failed')
-            else:await call(self, self.source_state, venue, 'error', 'Native worker failed; this source is paused.')
+                worker.metrics.update(state='unavailable', reason='source_worker_exited')
+            elif venue == 'sportsgameodds' and worker.metrics.get('state') != 'unavailable':
+                await call(self, worker.state, 'error', 'aggregate_worker_failed', 'SportsGameOdds worker exited.')
+            elif venue != 'sportsgameodds':
+                await call(self, self.source_state, venue, 'error', 'The direct price worker exited.')
+        except Exception:
+            self.issue(owner, 'local_defect', 'source_status_commit_failed')
 
     def observation(self, venue, kind, value):
         if self.evidence:
@@ -388,6 +431,8 @@ class CurrentService:
             self.issue(venue,'local_defect',type(exc).__name__)
             self.degrade(venue,'Current image was rejected; a fresh complete image is required.')
             raise ValueError('current_admission_rejected') from None
+        if worker := self.workers.get(venue):
+            worker.metrics.update(last_accepted_at=book['raw']['received_at'], last_publication_at=utc())
         self.observation(venue,'book',dict(market_id=book['raw']['ref']['market_id'],sequence=book['sequence'],
             source_at=book['raw'].get('exchange_at'),received_at=book['raw']['received_at'],projected_at=self.store._state['projected_at'],
             quotes=len(self.store.index(self.store._state))))
@@ -444,7 +489,14 @@ class CurrentService:
             self.ingress.revoke(worker.ingress_source)
             worker.closed = True
             self.tasks['public_sportsbook'].cancel()
-        if venue not in self.workers: raise ValueError('Source is not running')
+        if venue not in self.workers:
+            if venue not in ('kalshi', 'polymarket_us') or venue not in self.paused_sources:
+                raise ValueError('Source is not running')
+            if not await self.ingress.drain(self.config['cleanup_seconds'], venue):
+                errors.append(venue+':ingress_cleanup_timeout')
+                return
+            await call(self, self.source_state, venue, 'stopped', 'Dashboard source paused.')
+            return
         self.ingress.revoke(venue)
         self.workers[venue].closed=True
         if hasattr(self.workers[venue],'lifecycle'):self.workers[venue].lifecycle.revoke()

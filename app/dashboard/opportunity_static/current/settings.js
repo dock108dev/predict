@@ -4,8 +4,24 @@ const $=id=>document.getElementById(id);
 const node=(tag,text)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;return item;};
 const known=value=>value===null||value===undefined?'Unavailable':String(value);
 const words=value=>value==null?'':String(value).replaceAll('_',' ');
-const names={sportsgameodds:'SportsGameOdds',the_odds_api:'The Odds API',kalshi:'Kalshi',polymarket_us:'Polymarket US',novig:'Novig',prophetx:'ProphetX'};
+const names={sportsgameodds:'SportsGameOdds',the_odds_api:'The Odds API',kalshi:'Kalshi',polymarket_us:'Polymarket US',novig:'Novig',prophetx:'ProphetX',public_sportsbook:'Public sportsbook board'};
 const sourceProblems={terminal_failure:'Worker stopped',unavailable:'Unavailable',accounting_hold:'Credit hold',retrying:'Retry pending'};
+const ownerNames={dashboard_collector:'Dashboard collector',sportsbook_reference:'Sportsbook reference',direct_adapter:'Direct adapter',fee_catalog:'Fee catalog'};
+const workerStates={receiving:'Receiving',running:'Running',starting:'Starting',quiet:'Scheduled idle',waiting:'Waiting',deferred:'Deferred',stalled:'Stalled',retrying:'Retry pending',failed:'Worker stopped',unavailable:'Unavailable',paused:'Paused',stopped:'Stopped',degraded:'Degraded'};
+const workerReasons={
+ waiting_for_scheduled_sgo_turn:'Waiting for scheduled refresh',no_pregame_markets:'No scheduled pregame markets in the current roster',
+ waiting_for_scheduled_book_turn:'Next book refresh is scheduled',paper_worker_poll_overdue:'No worker poll during the last T−10 window',
+ no_due_occurrences:'No T−10 occurrences due',no_ungraded_final:'No retained finals awaiting grading',
+ decision_window_open:'Decision window is open',awaiting_decision_commit:'Waiting for the decision commit deadline',
+ dashboard_read_window_missed:'T−10 decision window missed',duplicate_decisions:'Duplicate decisions detected',
+ dashboard_offer_evidence_unavailable:'A decision recorded missing offer evidence',retained_final_awaiting_grade:'A retained final is awaiting grading',
+ protected_t10_capture:'Waiting for protected T−10 capture',source_commit_failed:'Publication could not commit',
+ grade_commit_failed:'Grade could not commit',decision_commit_failed:'Decision could not commit',
+ database_permission_denied:'Database permission denied',database_unavailable:'Database unavailable',
+ paper_database_unavailable:'Paper database session unavailable',venue_turn_overdue:'Book refresh worker has stopped advancing',
+ venue_receipt_overdue:'Book attempts have no new accepted receipt',vacuum_requires_migration_role:'Physical maintenance requires the migration role'
+};
+const reasonText=value=>workerReasons[value]||words(value);
 const clock=value=>{if(!value)return 'Not reported';const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString(undefined,{timeZone:timezone()}):'Not reported';};
 const bytes=value=>value===null||value===undefined?'Unavailable':(Number(value)/1048576).toFixed(1)+' MiB';
 let current=null,busy=false,refreshing=false,feeMode=null,feePending=false,feeRequested=false,feeNotice=null;
@@ -16,6 +32,23 @@ function renderFeeMode(value){
  if(value&&typeof value.enabled==='boolean')feeMode=value;
  const checkbox=$('include-fees');checkbox.checked=feePending?feeRequested:feeMode?.enabled===true;checkbox.disabled=!feeMode||busy||refreshing||feePending;
  $('fee-mode-status').textContent=feeNotice||(feeMode?(feeMode.enabled?'On · calculations use the existing fee models.':'Off · calculations assume zero fees.'):'Fee setting unavailable. Refresh status to retry.');
+}
+function renderPaper(paper) {
+ const decisions=paper?.decisions,grading=paper?.grading;
+ $('paper-workers').hidden=!decisions||!grading;
+ if(!decisions||!grading)return;
+ const worker=row=>[workerStates[row.state],reasonText(row.reason)].filter(Boolean).join(' · ');
+ const audit=row=>row.audit_error?reasonText(row.audit_error):clock(row.audit_checked_at);
+ facts($('paper-state'),[
+  ['T−10 decisions',worker(decisions)],
+  ['Due / committed (recent)',decisions.due==null?'Unavailable':decisions.due+' / '+decisions.committed],
+  ['Missing / missed / duplicate',decisions.missing==null?'Unavailable':decisions.missing+' / '+decisions.missed+' / '+decisions.duplicates],
+  ['Decision audit',audit(decisions)],
+  ['Last decision check / commit',clock(decisions.last_checked_at)+' / '+clock(decisions.last_committed_at||decisions.last_decision_at)],
+  ['Grading',worker(grading)],['Retained finals awaiting grading',grading.pending_finals],
+  ['Grading audit',audit(grading)],['Latest retained final available',clock(grading.last_final_available_at)],
+  ['Last grading check / commit',clock(grading.last_checked_at)+' / '+clock(grading.last_committed_at)],
+ ]);
 }
 function render() {
  renderFeeMode(feeMode);const s=current;if(!s)return;const healthy=s.data_runtime?.healthy!==false,running=healthy&&s.dispatch_enabled;
@@ -34,22 +67,43 @@ function render() {
  const unlistedPauses=paused.filter(provider=>!sources.some(item=>item.provider===provider)).map(provider=>({provider}));
  const sourceConfigured=id=>paused.includes(id)||(id===(config.aggregate_provider||'sportsgameodds')
   ?config.aggregate_enabled!==false:config['direct_'+id+'_enabled']!==false&&['kalshi','polymarket_us'].includes(id));
- $('source-rows').replaceChildren(...[...sources,...unlistedPauses].filter(p=>sourceConfigured(p.provider)).map(p=>{
-  const row=node('tr'), isPaused=paused.includes(p.provider), states=Object.values(p.status||{});
-  const problem=running&&!isPaused&&(sourceProblems[p.worker_behavior]||(states.some(v=>v.state==='budget_delayed')?'Budget delayed':null));
-  const state=isPaused?'Paused':!healthy?'Service unavailable':!running?'Stopped':problem||
+ const rows=s.worker_health?.feeds||[...sources,...unlistedPauses].filter(p=>sourceConfigured(p.provider)).map(p=>{
+  const states=Object.values(p.status||{});
+  const problem=running&&!paused.includes(p.provider)&&(sourceProblems[p.worker_behavior]||(states.some(v=>v.state==='budget_delayed')?'Budget delayed':null));
+  const availability=paused.includes(p.provider)?'Paused':!healthy?'Service unavailable':!running?'Stopped':problem||
    (p.worker_done?'Worker stopped':states.some(v=>v.state==='available')?'Available':'Waiting / unavailable');
-  for(const [label,value] of [['Source',names[p.provider]||p.provider],['Availability',state],['Last valid receipt',clock(p.last_valid_receipt_at||p.received_at||p.last_book_receipt_at)]]){
+  return {provider:p.provider,can_pause:true,availability,reason:problem&&p.next_action,
+   last_accepted_at:p.last_valid_receipt_at||p.received_at||p.last_book_receipt_at};
+ });
+ const controls=new Set();
+ $('source-rows').replaceChildren(...rows.map(p=>{
+  const row=node('tr'),isPaused=p.state==='paused'||paused.includes(p.provider);
+  const owner=ownerNames[p.owner];
+  const state=p.availability||workerStates[p.state]||words(p.state);
+  for(const [label,value] of [['Source',[names[p.provider]||p.provider,owner].filter(Boolean).join(' · ')],
+   ['Availability',state],['Last attempt',clock(p.last_attempt_at)],['Last accepted receipt',clock(p.last_accepted_at)],
+   ['Last publication',clock(p.last_publication_at)]]){
    const cell=node('td',value);cell.dataset.label=label;
-   if(label==='Availability'&&problem&&p.next_action)cell.append(node('small',p.next_action));
+   if(label==='Availability'&&p.reason)cell.append(node('small',reasonText(p.reason)));
+   if(label==='Availability'&&(p.retry_at||p.next_due_at))cell.append(node('small','Next check '+clock(p.retry_at||p.next_due_at)));
+   if(label==='Last accepted receipt'&&p.last_unchanged_price_at)cell.append(node('small','Same ask confirmed '+clock(p.last_unchanged_price_at)));
    row.append(cell);
   }
-  const control=node('td'),pause=node('button',isPaused?'Paused':'Pause source');
-  control.dataset.label='Control';pause.type='button';pause.dataset.control='pause';pause.dataset.source=p.provider;
-  pause.disabled=busy||!healthy||!running||isPaused;control.append(pause);row.append(control);return row;
+  const control=node('td');control.dataset.label='Control';
+  if(p.can_pause&&!controls.has(p.provider)){
+   controls.add(p.provider);
+   const pause=node('button',isPaused?'Paused':'Pause source');
+   pause.type='button';pause.dataset.control='pause';pause.dataset.source=p.provider;
+   pause.disabled=busy||!healthy||!running||isPaused;control.append(pause);
+  }
+  row.append(control);return row;
  }));
+ renderPaper(s.worker_health?.paper);
+ const maintenance=[s.database?.maintenance,s.background_work?.startup_storage_maintenance];
+ const maintenanceReasons=[...new Set(maintenance.flatMap(report=>report?.deferred||[]).map(row=>reasonText(row.reason)).filter(Boolean))];
+ $('maintenance-state').textContent=maintenanceReasons.length?'Storage maintenance · '+maintenanceReasons.join(' · '):'';
  $('collection-scope').textContent='Leagues: '+(s.config?.aggregate_sports||s.config?.sports||[]).join(', ')+'. Markets: '+(s.config?.families||[]).join(', ')+'.';
- $('operating-evidence').textContent=JSON.stringify({service:s.service_state,recovery:s.recovery,background:s.background_work,issues:s.issues,source_pauses:paused},null,2);
+ $('operating-evidence').textContent=JSON.stringify({service:s.service_state,recovery:s.recovery,background:s.background_work,workers:s.worker_health,issues:s.issues,source_pauses:paused},null,2);
 }
 function renderMode({settings, next_monitor_at}) {
  if (!settings) return;

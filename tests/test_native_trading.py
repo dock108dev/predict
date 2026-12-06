@@ -61,21 +61,60 @@ def test_depth_owner_reports_and_restarts_an_exited_dashboard_worker(monkeypatch
         async def tick(_):
             ticks.set()
 
-        monkeypatch.setattr(experiment_depth, "DASHBOARD_RETRY_SECONDS", 0, raising=False)
         monkeypatch.setattr(NativeTrading, "run", worker)
-        service = SimpleNamespace(config=dict(requests_per_source=0, source_bytes=0))
+        service = SimpleNamespace(config=dict(requests_per_source=0, source_bytes=0, backoff_seconds=[0]))
         owner = experiment_depth.ExperimentDepth(service, client_factory=nullcontext,
                                                 stage_path=tmp_path / "depth.sqlite3")
         monkeypatch.setattr(owner, "tick", tick)
         await owner.start()
         try:
             progress = await asyncio.wait_for(restarted, timeout=1)
-            assert progress["state"] == "degraded"
-            assert progress["reason"] == ("RuntimeError" if error else "native_dashboard_worker_exited")
+            supervised = progress["workers"]["native_dashboard"]
+            assert supervised["state"] == "running"
+            assert supervised["reason"] == ("RuntimeError" if error else "worker_exited")
             assert ticks.is_set()
         finally:
             await owner.close()
         assert launches == 2
+
+    asyncio.run(exercise())
+
+
+def test_source_worker_exit_is_visible_with_healthy_collector_and_independent_feed():
+    from app.collection.native_trading import NativeTrading
+    from app.collection.runtime_status import read_runtime
+    from app.collection.runtime_work import dashboard_feeds
+    from tests.test_data_runtime_unit import runtime_row
+    from unittest.mock import Mock
+
+    async def exercise():
+        service = SimpleNamespace(config=dict(backoff_seconds=[0], reconnect_failures=2))
+        worker = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
+        launches = []
+
+        async def exits():
+            launches.append('Kalshi')
+
+        await worker.supervise('native_books_kalshi', exits)
+        worker.progress['feed_activity'].update(
+            polymarket_us=dict(state='receiving', bindings=True, checked_at=AT.isoformat(),
+                               last_attempt_at=AT.isoformat(), last_accepted_at=AT.isoformat()),
+            novig=dict(state='quiet', reason='no_pregame_markets', checked_at=AT.isoformat()),
+        )
+        feeds = dashboard_feeds(worker.progress, AT)
+        db = Mock()
+        db.execute.return_value.fetchone.return_value = runtime_row(
+            heartbeat_at=AT, status=dict(worker_health=dict(feeds=feeds)))
+        runtime = read_runtime(db, AT)
+        assert runtime['healthy']
+        published = {row['provider']: row for row in runtime['status']['worker_health']['feeds']}
+        assert launches == ['Kalshi', 'Kalshi']
+        assert published['kalshi']['state'] == 'failed'
+        assert published['kalshi']['reason'] == 'worker_exited'
+        assert published['polymarket_us']['state'] == 'receiving'
+        assert published['novig']['state'] == 'quiet'
+        later = {row['provider']: row for row in dashboard_feeds(worker.progress, AT+timedelta(minutes=2))}
+        assert later['polymarket_us']['state'] == 'stalled'
 
     asyncio.run(exercise())
 

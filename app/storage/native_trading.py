@@ -323,7 +323,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         registered = {game["event"]["id"] for game in games if game["registered"]}
         count = 0
         refs, priced_expiries = {}, {}
-        notices = {}
+        notices, confirmations = {}, {}
         deferred_reason = None
         prior_sql = """SELECT o.*, snap.book_evidence->>'admitted_at' evidence_admitted_at,
                 snap.dashboard_last_known, snap.fee_mode,
@@ -588,6 +588,17 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             count += 1
             remember(cid, reference_until, receipt)
             notices[receipt["venue"], event_league(record), value["family"]] = snapshot
+            if (not reference_only and evidence["eligible"] and
+                    (not prior or stamp(receipt["received_at"]) > stamp(prior["book"]["received_at"]))):
+                venue = receipt["venue"]
+                confirmation = confirmations.setdefault(venue, {})
+                received = stamp(receipt["received_at"]).isoformat()
+                confirmation["last_accepted_at"] = max(confirmation.get("last_accepted_at", received), received)
+                preceding = (prior["previous_row"].get("posted") or {}) if prior else {}
+                ask = current_row["posted"].get("native_price_probability")
+                if ask and ask == preceding.get("native_price_probability"):
+                    confirmation["last_unchanged_price_at"] = max(
+                        confirmation.get("last_unchanged_price_at", received), received)
         if notices:
             # One committed invalidation per filter scope is enough to re-read the board.
             payloads = [encoded(dict(venue=venue, sport=sport, family=family, revision=snapshot)).decode()
@@ -599,7 +610,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         if timing is not None:
             timing.update(offer_projection_ms=round((monotonic() - projection_started) * 1000, 3),
                           exact_matches_checked=len(links), reference_events_read=len(cached))
+        feed_publications = {venue: dict(confirmations.get(venue, {}), last_publication_at=at.isoformat())
+                             for venue, _, _ in notices}
         if deferred_reason:
             return dict(state="deferred", reason=deferred_reason, published=count,
-                        references=refs, priced_expiries=priced_expiries)
-        return dict(state="ready", published=count, references=refs, priced_expiries=priced_expiries)
+                        references=refs, priced_expiries=priced_expiries, feed_publications=feed_publications)
+        return dict(state="ready", published=count, references=refs, priced_expiries=priced_expiries,
+                    feed_publications=feed_publications)

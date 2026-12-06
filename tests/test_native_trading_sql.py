@@ -315,10 +315,14 @@ class NativeTradingSQL(PregameFixture):
             original = db.execute(evidence_query).fetchone()["evidence"]
             later = at + timedelta(seconds=3)
             cached = observation(at, later)
-            self.assertEqual(native_trading.publish(db, {"one": cached}, at=later)["published"], 0)
+            discarded = native_trading.publish(db, {"one": cached}, at=later)
+            self.assertEqual((discarded["published"], discarded['feed_publications']), (0, {}))
             renewed = observation(later, later)
             admitted = native_trading.publish(db, {"one": renewed}, at=later)
             self.assertEqual(admitted["published"], 1)
+            self.assertEqual(admitted['feed_publications']['novig'],
+                             dict(last_accepted_at=later.isoformat(), last_unchanged_price_at=later.isoformat(),
+                                  last_publication_at=later.isoformat()))
             kickoff = stamp(book["contract"]["starts_at"])
             self.assertEqual(list(admitted["priced_expiries"].values()), [stamp(renewed["valid_until"])])
             current = db.execute(evidence_query).fetchone()["evidence"]

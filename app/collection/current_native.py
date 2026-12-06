@@ -992,6 +992,7 @@ class NativeWorker:
             raise BudgetStop('provider_backoff_pending')
         self._scope = scope
         self.http_active=True
+        self.metrics['last_attempt_at'] = utc()
         try:
             # No invisible per-operation retry: the source runtime owns backoff.
             response = await MockREST.get(self.client, self.client.endpoint+path, params)

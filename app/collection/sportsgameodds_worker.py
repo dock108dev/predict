@@ -130,6 +130,7 @@ class SportsGameOddsWorker:
         self.key_loader = key_loader
         self.usage_reader = usage_reader
         self.transport = transport or SportsgameoddsTransport()
+        self.owns_transport = transport is None
         self.ledger_path = Path(ledger_path or ROOT / '.local/predict-odds/sportsgameodds-ledger.sqlite3')
         # Evidence follows the injected ledger namespace. Disposable workers
         # cannot accidentally retain synthetic responses in the owner's store.
@@ -544,6 +545,7 @@ class SportsGameOddsWorker:
         await call(self.service, self.admit, **prepared, include_alternates=include_alternates)
         timings['ingress_call_seconds'] = monotonic()-tick
         timings['ingress_returned_at'] = clock().isoformat()
+        self.metrics.update(last_publication_at=timings['ingress_returned_at'], last_commit_error=None)
         self.metrics['records'] += len(prepared['records'])
         self.metrics['reference_rows'] = self.metrics.get('reference_rows', 0) + len(prepared['reference_rows'])
         return timings
@@ -630,10 +632,12 @@ class SportsGameOddsWorker:
             await owned_thread(self._retain_pull, page, retrieval)
         except Exception as exc:
             failure(__name__, 'sgo_post_admission_receipt_index', exc)
+            self.metrics['pending_receipt_index'] = True
             trace.update(state='admission_complete_receipt_index_pending', receipt_index_error=type(exc).__name__)
             return False
         else:
             self._pending_receipt_index = None
+            self.metrics.update(last_accepted_at=page.received_at, pending_receipt_index=False)
             trace['state'] = 'complete'
             return True
         finally:
@@ -694,6 +698,7 @@ class SportsGameOddsWorker:
             except (LockNotAvailable, QueryCanceled) as exc:
                 raise ActivityBudgetDelayed('ordinary_storage_busy', self.now()+timedelta(seconds=5)) from exc
             self.collector.pull_id = pull_id
+            self.metrics['last_attempt_at'] = self.now().isoformat()
             page = await self.collector.fetch(params, self.key)
             tick = monotonic()
             run = self.collection_run or {}
@@ -791,6 +796,7 @@ class SportsGameOddsWorker:
                     trace.update(publish_timings)
             except (ValueError, OperationalError, QueryCanceled) as exc:
                 failure(__name__, 'sgo_page_admission_interrupted', exc)
+                self.metrics['last_commit_error'] = 'source_commit_failed'
                 raise RuntimeError('provider page admission interrupted') from exc
             admitted_at = self.now()
             trace['admission_state'] = 'committed' if trace.get('ingress_returned_at') else 'no_fact_rows'
@@ -1174,6 +1180,9 @@ class SportsGameOddsWorker:
         await call(self.service, self.service.source_state, 'prophetx', state, reason)
 
     async def run(self):
+        from psycopg import OperationalError
+        from psycopg.errors import QueryCanceled
+
         if not self.service.database_mode:
             await self.state('unavailable', 'sgo_database_required', 'SportsGameOdds requires current-row storage.')
             return
@@ -1247,6 +1256,8 @@ class SportsGameOddsWorker:
                 await asyncio.sleep(max(0, (wake_at-at).total_seconds()))
         except asyncio.CancelledError:
             raise
+        except (OperationalError, QueryCanceled):
+            raise
         except Exception as exc:
             failure(__name__, 'sgo_worker_failed', exc)
             reasons = {'account reset evidence unavailable':'The provider did not report an account reset time.',
@@ -1265,6 +1276,14 @@ class SportsGameOddsWorker:
                     reason)
         finally:
             await self.close()
+
+    def reopen_after_sql_failure(self):
+        """Retry with the same worker and durable ledger after closing owned HTTP."""
+        if not self.owns_transport:
+            return False
+        self.transport = SportsgameoddsTransport()
+        self.closed = False
+        return True
 
     async def wait_for_dispatch(self, exc, *, retry_at):
         # Retry read-only balance checks. Paid dispatch still requires a fresh

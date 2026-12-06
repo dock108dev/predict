@@ -2,7 +2,9 @@
 import argparse
 import asyncio
 from contextlib import suppress
+from datetime import timedelta
 import inspect
+import json
 import logging
 import os
 import signal
@@ -11,7 +13,7 @@ from threading import Timer
 from app.diagnostics import failure
 from app.storage.store import connect, Store
 from app.dashboard.current_state import CurrentStore, SelectionError
-from .current_policy import PAUSABLE_SOURCES, RETIRED_ODDS_REASON, RETIRED_ODDS_SOURCE, ROOT, load, candidate
+from .current_policy import DEFAULT, PAUSABLE_SOURCES, RETIRED_ODDS_REASON, RETIRED_ODDS_SOURCE, ROOT, load, candidate
 from .current_service import CurrentService
 from .local_ownership import LocalOwnership
 from .runtime_status import RuntimeState, RUNTIME_LOCK
@@ -72,9 +74,14 @@ class DataRuntime:
         self.sql_bytes = None
         self.startup_maintenance = None
         self.daily_coverage = None
+        self.paper_health = {name: dict(state='starting') for name in ('decisions', 'grading')}
+        self.paper_audit = {}
 
     def prepare_status(self):
         from .background_work import BACKGROUND
+        from .runtime_work import prepare
+        self.service.worker_health = prepare(
+            self.service, getattr(self.board, 'experiment_depth', None), self.paper_health, self.paper_audit)
         self.service.background_work = dict(BACKGROUND.snapshot(),retained_memory=self.retained_memory,loop_progress=self.loop_progress.snapshot() if self.loop_progress else None,progress=getattr(self.board,'progress',{}),
             component_admission=dict(getattr(self.board,'admission_status',{})),coverage_progress=getattr(self.board,'last_coverage',None),
             catalog_transfer=getattr(getattr(getattr(self.service,'ingress',None),'catalog_preparer',None),'metrics',None),
@@ -89,6 +96,15 @@ class DataRuntime:
             observations='pending' if self.board is None else 'unavailable'
                 if getattr(self.board,'observation_error',None) or getattr(self.board,'task',None) and self.board.task.done()
                 else 'stopped' if getattr(self.board,'closed',False) else 'running')
+
+    def record_paper_health(self, name, status):
+        row = self.paper_health[name]
+        previous = row.get('reason')
+        if 'retry_at' not in status:
+            row.pop('retry_at', None)
+        row.update(status)
+        if status['state'] in ('failed', 'retrying') and row.get('reason') != previous:
+            self.service.issue('paper', 'local_defect', row['reason'])
 
     def persist(self, phase='running'):
         self.prepare_status()
@@ -349,7 +365,9 @@ class DataRuntime:
         elif action == 'pause' and set(body) == {'source'} and body['source'] in PAUSABLE_SOURCES:
             venue = body['source']
             worker = self.service.workers.get(venue)
-            if worker is None and (venue != 'novig' or not self.service.dispatch):
+            dashboard_depth = getattr(self.board, 'experiment_depth', None)
+            dashboard_owner = venue == 'novig' or dashboard_depth is not None and venue in ('kalshi', 'polymarket_us')
+            if worker is None and not (dashboard_owner and self.service.dispatch):
                 raise SelectionError(409, 'source_not_running', 'This source is not running.')
             if worker is not None:
                 worker.closed = True
@@ -499,14 +517,29 @@ def needs_storage_interval(report, *, sql_bytes=None):
                for r in report.get('deferred', ()))
 
 
-async def supervise_paper_results(stopping):
-    while not stopping.is_set():
+async def supervise_paper_results(runtime):
+    from .runtime_status import clock
+
+    stopping = runtime.stopping
+    failures = 0
+    while not stopping.is_set() and failures < DEFAULT['reconnect_failures']:
+        started = clock()
         try:
-            worker = await asyncio.create_subprocess_exec(sys.executable, '-m', 'app.research.paper_result_worker')
+            worker = await asyncio.create_subprocess_exec(
+                sys.executable, '-m', 'app.research.paper_result_worker', stdout=asyncio.subprocess.PIPE)
         except OSError as error:
             failure(__name__, 'paper_result_worker_start', error)
         else:
+            for status in runtime.paper_health.values():
+                status.update(state='starting', reason=None, started_at=started.isoformat())
+                status.pop('last_attempt_at', None)
             try:
+                while line := await worker.stdout.readline():
+                    try:
+                        frame = json.loads(line)
+                        runtime.record_paper_health(frame['worker'], frame['status'])
+                    except (KeyError, TypeError, ValueError) as error:
+                        failure(__name__, 'paper_worker_status', error)
                 await worker.wait()
             finally:
                 if worker.returncode is None:
@@ -520,7 +553,37 @@ async def supervise_paper_results(stopping):
                         await worker.wait()
             if not stopping.is_set():
                 logging.warning('Paper result worker exited (%s); restarting', worker.returncode)
-        await asyncio.sleep(1)
+        if clock() - started >= timedelta(seconds=60):
+            failures = 0
+        failures += 1
+        if stopping.is_set():
+            break
+        terminal = failures >= DEFAULT['reconnect_failures']
+        delay = DEFAULT['backoff_seconds'][failures - 1]
+        status = dict(state='failed' if terminal else 'retrying', reason='paper_worker_exited', failures=failures,
+                      retry_at=(clock()+timedelta(seconds=delay)).isoformat() if not terminal else None)
+        for name in runtime.paper_health:
+            runtime.record_paper_health(name, status)
+        if not terminal:
+            await asyncio.sleep(delay)
+
+
+async def observe_paper(runtime):
+    from .bulk_checkpoint import owned_thread
+    from .runtime_work import paper_progress, read_paper_audit
+    from .runtime_status import clock
+
+    incident = None
+    while not runtime.stopping.is_set():
+        audit = await owned_thread(read_paper_audit, runtime.connector)
+        for name, row in audit.items():
+            runtime.paper_audit.setdefault(name, {}).update(row)
+        decisions = paper_progress(runtime.paper_health, runtime.paper_audit, clock())['decisions']
+        current = decisions['reason'] if decisions['state'] == 'degraded' else None
+        if current and current != incident:
+            runtime.service.issue('paper', 'local_defect', current)
+        incident = current
+        await asyncio.sleep(5)
 
 
 async def run(config_path=None, shutdown_deadline=None):
@@ -538,7 +601,8 @@ async def run(config_path=None, shutdown_deadline=None):
     await runtime.start()
     from .public_fee_refresh import run as refresh_public_fees
     fee_task = asyncio.create_task(refresh_public_fees(runtime), name='predict-public-fee-schedule')
-    paper_task = asyncio.create_task(supervise_paper_results(runtime.stopping), name='predict-paper-results')
+    paper_task = asyncio.create_task(supervise_paper_results(runtime), name='predict-paper-results')
+    paper_audit = asyncio.create_task(observe_paper(runtime), name='predict-paper-audit')
     try:
         await runtime.stopping.wait()
     finally:
@@ -546,7 +610,8 @@ async def run(config_path=None, shutdown_deadline=None):
         runtime.shutdown_phase('data_runtime_fee_refresh_close')
         fee_task.cancel()
         paper_task.cancel()
-        await asyncio.gather(fee_task, paper_task, return_exceptions=True)
+        paper_audit.cancel()
+        await asyncio.gather(fee_task, paper_task, paper_audit, return_exceptions=True)
         await runtime.close()
         runtime.shutdown_phase('data_runtime_event_loop_close')
     return int(runtime.failed), runtime.storage_interval and not runtime.failed and not signalled

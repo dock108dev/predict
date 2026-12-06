@@ -275,6 +275,116 @@ def test_settings_can_retry_stop_after_watchdog_revokes_dispatch():
     asyncio.run(journey())
 
 
+def test_settings_reports_dashboard_owners_and_independent_paper_health():
+    from playwright.async_api import async_playwright, expect
+
+    async def journey():
+        mode = ModeFixture(owner=True)
+        at = "2026-12-06T15:30:00+00:00"
+        requests = []
+        kalshi = dict(
+            provider="kalshi",
+            owner="dashboard_collector",
+            state="retrying",
+            can_pause=True,
+            reason="source_commit_failed",
+            last_attempt_at=at,
+        )
+        novig = dict(
+            provider="novig",
+            owner="dashboard_collector",
+            state="receiving",
+            can_pause=True,
+            last_accepted_at=at,
+            last_publication_at=at,
+            last_unchanged_price_at=at,
+        )
+        pmus = dict(
+            provider="polymarket_us",
+            owner="dashboard_collector",
+            state="quiet",
+            reason="no_pregame_markets",
+            can_pause=True,
+        )
+        status = dict(
+            dispatch_enabled=True,
+            data_runtime=dict(healthy=True, paused_sources=[]),
+            config=dict(
+                direct_kalshi_enabled=False,
+                direct_novig_enabled=False,
+                direct_polymarket_us_enabled=False,
+            ),
+            worker_health=dict(
+                feeds=[kalshi, novig, pmus],
+                paper=dict(
+                    decisions=dict(
+                        state="degraded",
+                        reason="dashboard_read_window_missed",
+                        due=3,
+                        committed=2,
+                        missing=1,
+                        missed=0,
+                        duplicates=0,
+                    ),
+                    grading=dict(
+                        state="waiting",
+                        reason="research_sql_runway",
+                        pending_finals=1,
+                        last_final_available_at=at,
+                    ),
+                ),
+            ),
+        )
+
+        async def serve(route):
+            path = urlparse(route.request.url).path
+            if path == "/settings":
+                await route.fulfill(path=ASSETS / "settings.html")
+            elif path == "/api/admin/status":
+                await route.fulfill(json=status)
+            elif path == "/api/admin/current":
+                requests.append(route.request.post_data_json)
+                status["data_runtime"]["paused_sources"] = ["kalshi"]
+                kalshi.update(state="paused", reason="source_paused")
+                await route.fulfill(json=status)
+            elif path.startswith("/api/") and path != "/api/admin/activity-mode":
+                await route.fulfill(status=503, json={"error": "fixture_not_available"})
+            else:
+                await mode.serve(route)
+
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            page = await browser.new_page()
+            await page.route("**/*", serve)
+            await page.goto("https://predict.fixture/settings")
+            await expect(page.locator("#collection-state")).to_contain_text("Available")
+            kalshi_row = page.get_by_role("row").filter(
+                has_text="Kalshi · Dashboard collector"
+            )
+            await expect(kalshi_row).to_contain_text("Publication could not commit")
+            await expect(
+                page.get_by_role("row").filter(has_text="Novig · Dashboard collector")
+            ).to_contain_text("Same ask confirmed")
+            await expect(
+                page.get_by_role("row").filter(
+                    has_text="Polymarket US · Dashboard collector"
+                )
+            ).to_contain_text("Scheduled idle")
+            paper = page.locator("#paper-workers")
+            await expect(paper).to_contain_text("T−10 decision window missed")
+            await expect(paper).to_contain_text("3 / 2")
+            await expect(paper).to_contain_text("Latest retained final available")
+            await expect(paper).to_contain_text("research sql runway")
+            await kalshi_row.get_by_role("button", name="Pause source").click()
+            await expect(
+                kalshi_row.get_by_role("button", name="Paused")
+            ).to_be_disabled()
+            assert requests == [{"action": "pause", "source": "kalshi"}]
+            await browser.close()
+
+    asyncio.run(journey())
+
+
 @pytest.mark.parametrize(
     ("action", "stale_status"),
     [("stop", 200), ("stop", 503), ("pause", 200), ("recover", 200)],

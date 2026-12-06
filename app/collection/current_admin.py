@@ -7,7 +7,7 @@ from .current_policy import SPORTS, aggregate_provider, RETIRED_ODDS_SOURCE
 from .current_sink import utc
 
 VENUES = ('kalshi','polymarket_us','novig','prophetx')
-SITES = {'novig':'https://novig.com','prophetx':'https://prophetx.co','kalshi':'https://docs.kalshi.com','polymarket_us':'https://docs.polymarket.us','the_odds_api':'https://the-odds-api.com','sportsgameodds':'https://sportsgameodds.com','service':'local'}
+SITES = {'novig':'https://novig.com','prophetx':'https://prophetx.co','kalshi':'https://docs.kalshi.com','polymarket_us':'https://docs.polymarket.us','the_odds_api':'https://the-odds-api.com','sportsgameodds':'https://sportsgameodds.com','service':'local','paper':'local'}
 # Only developer-owned codes enter persistence. Unknown exception/provider text
 # is suppressed even when it consists entirely of letters and numbers.
 CODES = {'native_http_framing_error','native_http_length_mismatch','native_http_timeout','native_http_transport_error','http_429','http_500','http_502','http_503','http_504'} | {'issue_retention_invalid','native_identity_exclusion'} | set('''sanitized_failure ValueError OSError RuntimeError TimeoutError ConnectionError ClientError InvalidStatus KeyError TypeError BudgetStop rss_cap ownership_or_authority_unavailable worker_cleanup_timeout source_cleanup_unresolved cleanup_safety_unresolved attended_runtime_deadline retry_after_outside_operational_envelope current_discovery_retained_cap provider_backoff_pending native_source_inventory_cap current_connection_cap websocket_retry_after_outside_envelope dedicated_credential_missing_or_invalid aggregate_offering_unobserved aggregate_credentials_unavailable aggregate_transport_closed aggregate_response_byte_cap aggregate_encoding_unsupported aggregate_secret_echo_suppressed aggregate_dispatch_revoked aggregate_idle clock_jump aggregate_runtime_envelope_consumed aggregate_transport_uncertain aggregate_rate_limit aggregate_authentication aggregate_http_failure aggregate_bootstrap_schema reset_window_unknown aggregate_common_sport_unobserved aggregate_admission_failed bootstrap_budget_delayed aggregate_budget_delayed reset_window_evidence_invalid reset_window_evidence_unverified quota_missing_duplicate_or_malformed quota_ceiling_or_headers_contradictory quota_ledger_missing quota_ledger_corrupt_or_oversize quota_record_capacity clock_continuity_unknown clock_regression quota_persistence_failed quota_ledger_unavailable reset_window_not_current reset_transition_unresolved acquisition_ownership_required invalid_reservation qualification_envelope_invalid qualification_envelope_expired qualification_envelope_consumed qualification_scope_invalid reset_window_expired quota_unknown ambiguous_dispatch_unresolved quota_reserve_or_exhausted dispatch_not_reserved response_without_dispatch quota_counter_or_charge_contradictory bootstrap_unexpected_charge'''.split())
@@ -16,6 +16,7 @@ CODES.update('restart_identity_unknown restart_clock_evidence_contradictory rest
 CODES.update('native_discovery_wire_byte_cap native_discovery_decoded_byte_cap prediction_session_byte_cap prediction_discovery_request_cap current_snapshot_request_cap native_http_timeout native_http_transport_error current_observation_record_cap current_observation_storage_cap current_observation_incomplete_tail'.split())
 CODES.update('recovery_active_transport recovery_context_mismatch recovery_credential_changed recovery_evidence_invalid recovery_evidence_expired recovery_coverage_mismatch recovery_completion_invalid recovery_identity_invalid recovery_already_activated recovery_observation_failed recovery_observation_consumed late_receipt_identity_required response_identity_invalid'.split())
 CODES.update('current_observation_manifest_corrupt current_observation_integrity_failed current_observation_disk_free_floor current_observation_segment_cap current_database_storage_cap'.split())
+CODES.update('source_commit_failed source_worker_exited source_status_commit_failed dashboard_worker_retrying dashboard_worker_failed sgo_account_or_collection_unavailable paper_worker_exited decision_commit_failed grade_commit_failed duplicate_decisions dashboard_read_window_missed dashboard_offer_evidence_unavailable paper_database_unavailable database_permission_denied storage_io_error capture_priority_read_failed worker_exited research_record_capacity research_retention_capacity research_disposition_capacity research_sql_runway'.split())
 
 def code(value):
     value=str(value)
@@ -42,11 +43,11 @@ def advice(category, failure):
 
 def issue(service, venue, category, failure):
     from .current_policy import aggregate_scope, native_scope, native_markets
-    venue=venue if venue in (*VENUES,'the_odds_api','sportsgameodds','service') else 'service'
+    venue=venue if venue in (*VENUES,'the_odds_api','sportsgameodds','service','paper') else 'service'
     category=category if category in CATEGORIES else 'local_defect'
     failure=code(failure)
     provider=venue
-    affected=[venue] if venue in VENUES else ['novig','prophetx'] if venue in ('the_odds_api','sportsgameodds') else list(VENUES)
+    affected=[venue] if venue in VENUES else ['novig','prophetx'] if venue in ('the_odds_api','sportsgameodds') else [] if venue=='paper' else list(VENUES)
     kind,impact,action=advice(category,failure)
     worker=service.workers.get(provider)
     q=worker.ledger.snapshot() if worker and hasattr(getattr(worker,'ledger',None),'snapshot') else None

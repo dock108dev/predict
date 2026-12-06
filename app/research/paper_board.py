@@ -21,6 +21,7 @@ from .paper_ledger import DECISION_GRACE
 
 
 READ_WINDOW = timedelta(seconds=10)
+STATUS_WINDOW = timedelta(minutes=30)
 DISPATCH_LOCK = 120140
 EXECUTION_RULE = 'dashboard-win-target-no-fees-1'
 
@@ -29,7 +30,22 @@ class ScheduleBusy(Exception):
     pass
 
 
-def _due(db, at):
+def _due(db, at, *, audit=False):
+    decision_join = '''LEFT JOIN LATERAL (
+        SELECT count(*) AS committed, min(decided_at) AS decided_at,
+            bool_or(state IN ('trade','pass')) AS selected,
+            bool_or(state='deadline_miss') AS missed
+        FROM public.paper_first_decision decision
+        WHERE (decision.campaign_id,decision.game_id,decision.target_at)=(c.id,d.game_id,d.target_at)
+    ) saved ON true''' if audit else ''
+    window = ('d.target_at>=%(at)s-%(status_window)s' if audit else
+              '(d.target_at+%(window)s>=%(at)s OR d.deadline_at+%(finish)s<%(at)s)')
+    published_floor = '%(at)s+%(lead)s-%(status_window)s' if audit else '%(at)s'
+    observed_phase = '(' + phase_closed('e') + ')'
+    if audit:
+        observed_phase = '(b.sgo_start>%(at)s AND ' + observed_phase + ')'
+    pending = '' if audit else '''AND NOT EXISTS (SELECT 1 FROM public.paper_first_decision decision
+        WHERE (decision.campaign_id,decision.game_id,decision.target_at)=(c.id,d.game_id,d.target_at))'''
     return db.execute('''WITH published AS MATERIALIZED (
         SELECT DISTINCT ON (b.sgo_event_id) b.sgo_event_id AS source_event_id,b.sgo_start AS starts_at,
             b.league,o.record->'event' AS native_event,o.game_link->'roles' AS roles,
@@ -37,10 +53,12 @@ def _due(db, at):
         FROM public.native_trading_offer o
         JOIN public.native_trading_book_summary b ON b.offer_id=o.id
         LEFT JOIN public.current_event e ON e.provider='sportsgameodds' AND e.native_event_id=b.sgo_event_id
-        WHERE o.starts_at>%(at)s AND b.sgo_start>%(at)s AND b.sgo_start<=%(at)s+%(lead)s
+        WHERE o.starts_at>(''' + published_floor + ''') AND b.sgo_start>(''' + published_floor + ''')
+          AND b.sgo_start<=%(at)s+%(lead)s
           AND o.published_at<=%(at)s AND o.game_link->>'status'='matched'
+          ''' + ('AND o.discovered_at<=b.sgo_start-%(lead)s+%(window)s' if audit else '') + '''
           AND NOT COALESCE((e.scheduled_start::timestamptz<>b.sgo_start OR '''
-        + phase_closed('e') + '''),false)
+        + observed_phase + '''),false)
         ORDER BY b.sgo_event_id,b.sgo_start DESC,o.active DESC,o.id
     ), occurrences AS (
         SELECT p.*,g.id AS game_id,g.schedule_id AS tracked_schedule_id,g.state AS tracked_state,
@@ -64,24 +82,41 @@ def _due(db, at):
         SELECT *,starts_at-%(lead)s AS target_at,starts_at-%(lead)s+%(capture_window)s AS deadline_at
         FROM occurrences
     )
-    SELECT d.*,c.id AS campaign_id,c.payload AS config
+    SELECT ''' + ('d.target_at,d.deadline_at,saved.*' if audit else 'd.*,c.id AS campaign_id,c.payload AS config') + '''
     FROM due d
     JOIN public.paper_campaign c ON (d.starts_at AT TIME ZONE 'America/New_York')::date
         BETWEEN (c.payload->>'start_date')::date AND (c.payload->>'end_date')::date
     CROSS JOIN public.paper_first_decision_epoch epoch
     LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
-    WHERE epoch.singleton AND d.target_at>=epoch.board_active_at AND d.target_at<=%(at)s
-        AND (d.target_at+%(window)s>=%(at)s OR d.deadline_at+%(finish)s<%(at)s)
+    ''' + decision_join + '''
+    WHERE epoch.singleton AND d.target_at>=epoch.board_active_at AND d.target_at<=%(at)s AND ''' + window + '''
         AND d.target_at>=(c.payload->>'prospective_start_at')::timestamptz AND c.created_at<=d.target_at
         AND c.payload->>'depth_policy'=%(policy)s AND c.payload->'leagues' ? d.league
         AND (retired.cutoff_at IS NULL OR d.target_at<retired.cutoff_at)
         AND NOT EXISTS (SELECT 1 FROM public.paper_campaign revision WHERE revision.payload->>'supersedes'=c.id)
-        AND NOT EXISTS (SELECT 1 FROM public.paper_first_decision decision
-          WHERE (decision.campaign_id,decision.game_id,decision.target_at)=(c.id,d.game_id,d.target_at))
+        ''' + pending + '''
     ORDER BY (d.target_at+%(window)s>=%(at)s) DESC,d.target_at,d.source_event_id,c.created_at,c.id''',
         dict(at=at, lead=timedelta(seconds=experiment.LATE_SECONDS),
              capture_window=timedelta(seconds=experiment.LATE_TOLERANCE_SECONDS),
-             window=READ_WINDOW, finish=DECISION_GRACE, policy=paper_depth.NATIVE_CAMPAIGN_POLICY)).fetchall()
+             window=READ_WINDOW, finish=DECISION_GRACE, status_window=STATUS_WINDOW,
+             policy=paper_depth.NATIVE_CAMPAIGN_POLICY)).fetchall()
+
+
+def dispatch_progress(db, at):
+    """Reconcile candidate occurrences against committed decisions for operations."""
+    rows = _due(db, at, audit=True)
+    waiting = sum(row['committed'] == 0 and at <= row['target_at'] + READ_WINDOW for row in rows)
+    awaiting_commit = sum(row['committed'] == 0 and row['target_at'] + READ_WINDOW < at
+                          <= row['deadline_at'] + DECISION_GRACE for row in rows)
+    missing = sum(row['committed'] == 0 for row in rows) - waiting - awaiting_commit
+    last_commit = max((row['decided_at'] for row in rows if row['decided_at']), default=None)
+    return dict(due=len(rows), waiting=waiting, awaiting_commit=awaiting_commit, missing=missing,
+                committed=sum(row['committed'] for row in rows),
+                duplicates=sum(max(0, row['committed'] - 1) for row in rows),
+                missed=sum(bool(row['missed']) for row in rows),
+                selected=sum(bool(row['selected']) for row in rows),
+                last_decision_at=last_commit.isoformat() if last_commit else None,
+                window_seconds=int(STATUS_WINDOW.total_seconds()))
 
 
 def _bind_schedule(db, row, at):

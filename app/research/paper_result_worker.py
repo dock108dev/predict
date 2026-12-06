@@ -1,14 +1,17 @@
 """Process paper results from PostgreSQL independently of the collector."""
 
 from datetime import timedelta
+import json
 import logging
 import os
 import signal
 from threading import Event, Thread
 
-from psycopg import Error
+from psycopg import OperationalError
+from psycopg.errors import InsufficientPrivilege
 
 from app.collection.odds_http import BudgetStop
+from app.collection.current_policy import DEFAULT
 from app.diagnostics import failure
 from app.research import evidence_publication, experiment, market_census, paper_board, paper_live_results, records
 from app.storage.store import connect
@@ -19,75 +22,160 @@ POLL_SECONDS = 2
 FIRST_POLL_SECONDS = 1
 
 
-def run_dashboard_decisions(stop, *, connector=connect):
+def _ignore(_worker, _status):
+    pass
+
+
+def _report(worker, status):
+    # Diagnostics must never block dispatch behind a busy collector.
+    frame = json.dumps(dict(worker=worker, status=status), separators=(',', ':')).encode() + b'\n'
+    if len(frame) > 4096:
+        return
+    try:
+        os.write(1, frame)
+    except (BlockingIOError, BrokenPipeError):
+        pass
+
+
+def _work_error(error, *, commit=False):
+    if isinstance(error, InsufficientPrivilege):
+        return 'database_permission_denied'
+    if isinstance(error, OSError):
+        return 'storage_io_error'
+    if isinstance(error, (BudgetStop, ValueError)) and records._retention_failure(error):
+        return str(error)
+    if isinstance(error, OperationalError):
+        return 'paper_database_unavailable'
+    return 'decision_commit_failed' if commit else 'grade_commit_failed'
+
+
+def run_dashboard_decisions(stop, *, connector=connect, report=_ignore):
     """Sample committed prices and record decisions independently of grading."""
-    while not stop.is_set():
-        try:
-            with connector() as db:
-                db.execute("SET application_name = 'predict-paper-dashboard-dispatch'")
-                while not stop.is_set():
-                    paper_board.publish(db)
-                    stop.wait(FIRST_POLL_SECONDS)
-        except Error as error:
-            LOG.warning('Dashboard paper decision database temporarily unavailable (%s)', type(error).__name__)
-            stop.wait(FIRST_POLL_SECONDS)
-        except (BudgetStop, ValueError, OSError) as error:
-            LOG.warning('Dashboard paper decision admission deferred (%s)', type(error).__name__)
-            stop.wait(FIRST_POLL_SECONDS)
+    status = {}
+    try:
+        with connector() as db:
+            db.execute("SET application_name = 'predict-paper-dashboard-dispatch'")
+            while not stop.is_set():
+                status['last_attempt_at'] = experiment.utc().isoformat()
+                committed = paper_board.publish(db)
+                status.update(state='running', reason=None, last_checked_at=experiment.utc().isoformat())
+                if committed:
+                    status['last_committed_at'] = status['last_checked_at']
+                report('decisions', status)
+                stop.wait(FIRST_POLL_SECONDS)
+    except Exception as error:
+        status.update(state='failed', reason=_work_error(error, commit=True))
+        report('decisions', status)
+        raise
 
 
-def _supervise_first_decisions(stop):
+def _supervise_first_decisions(stop, report):
+    failures = 0
+
+    def record(worker, status):
+        nonlocal failures
+        if status['state'] == 'running':
+            failures = 0
+        report(worker, status)
+
     while not stop.is_set():
         try:
-            run_dashboard_decisions(stop)
+            run_dashboard_decisions(stop, report=record)
         except Exception as error:
             failure(__name__, 'paper_first_dispatch', error)
+            reason = _work_error(error, commit=True)
+            if isinstance(error, InsufficientPrivilege):
+                report('decisions', dict(state='failed', reason=reason))
+                return
         else:
             if stop.is_set():
                 return
-            LOG.warning('First paper decision dispatcher exited; retrying')
-        stop.wait(FIRST_POLL_SECONDS)
+            reason = 'worker_exited'
+        failures += 1
+        if failures >= DEFAULT['reconnect_failures']:
+            report('decisions', dict(state='failed', reason=reason, failures=failures))
+            return
+        delay = DEFAULT['backoff_seconds'][failures - 1]
+        report('decisions', dict(state='retrying', reason=reason,
+                                retry_at=(experiment.utc()+timedelta(seconds=delay)).isoformat(),
+                                failures=failures))
+        stop.wait(delay)
 
 
-def run(stop, *, connector=connect):
+def run(stop, *, connector=connect, report=_ignore):
     census_at = experiment.utc()
+    failures = 0
+    status = {}
     while not stop.is_set():
+        stage = 'database'
         try:
             with connector() as db:
                 db.execute("SET application_name = 'predict-paper-result-grader'")
                 while not stop.is_set():
                     now = experiment.utc()
-                    if not evidence_publication.late_capture_due(db, now):
+                    status['last_attempt_at'] = now.isoformat()
+                    stage = 'capture_priority'
+                    if evidence_publication.late_capture_due(db, now):
+                        status.update(state='waiting', reason='protected_t10_capture')
+                    else:
+                        stage = 'grade'
                         try:
-                            paper_live_results.publish(db)
-                        except (ValueError, OSError) as error:
+                            committed = paper_live_results.publish(db)
+                        except (ValueError, OSError, BudgetStop) as error:
                             if not records._retention_failure(error):
                                 raise
-                            # Continue serving existing grades during storage pressure.
+                            status.update(state='waiting', reason=_work_error(error))
+                            report('grading', status)
                             failure(__name__, 'live_paper_grade_storage', error)
+                            stop.wait(POLL_SECONDS)
+                            continue
+                        status.update(state='running', reason=None)
+                        if committed:
+                            status['last_committed_at'] = experiment.utc().isoformat()
                         if now >= census_at:
-                            market_census.tick(db)
+                            try:
+                                market_census.tick(db)
+                            except Exception as error:
+                                failure(__name__, 'paper_market_census', error)
+                                status['census_reason'] = 'paper_market_census_failed'
+                            else:
+                                status['census_reason'] = None
                             census_at = now + CENSUS_INTERVAL
+                    failures = 0
+                    status['last_checked_at'] = now.isoformat()
+                    report('grading', status)
                     stop.wait(POLL_SECONDS)
-        except Error as error:
-            LOG.warning("Paper result database temporarily unavailable (%s)", type(error).__name__)
-            stop.wait(POLL_SECONDS)
+        except Exception as error:
+            failure(__name__, 'paper_grade_worker', error)
+            failures += 1
+            reason = ('capture_priority_read_failed' if stage == 'capture_priority'
+                      and not isinstance(error, InsufficientPrivilege) else _work_error(error))
+            if isinstance(error, InsufficientPrivilege) or failures >= DEFAULT['reconnect_failures']:
+                report('grading', dict(status, state='failed', reason=reason, failures=failures))
+                # Keep the independent decision thread alive and visible.
+                stop.wait()
+                return
+            delay = DEFAULT['backoff_seconds'][failures - 1]
+            report('grading', dict(status, state='retrying', reason=reason, failures=failures,
+                                   retry_at=(experiment.utc()+timedelta(seconds=delay)).isoformat()))
+            stop.wait(delay)
 
 
-def main():
+def main(*, report=_ignore):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     os.nice(10)
     stop = Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    first = Thread(target=_supervise_first_decisions, args=(stop,), name='paper-first-dispatch', daemon=True)
+    first = Thread(target=_supervise_first_decisions, args=(stop, report), name='paper-first-dispatch', daemon=True)
     first.start()
     try:
-        run(stop)
+        run(stop, report=report)
     finally:
         stop.set()
         first.join(timeout=2)
 
 
 if __name__ == "__main__":
-    main()
+    os.set_blocking(1, False)
+    main(report=_report)
