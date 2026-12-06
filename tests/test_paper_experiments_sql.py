@@ -195,7 +195,7 @@ class CorrectedRecoverySQL(ResearchWorkspaceFixture):
             original = workspace_runs.replay(db, day, workspace.PILOT_VERSION, {})
             with patch.object(mens_d1, "ORIGINAL_RUN", original["run"]["id"]):
                 corrected = workspace_runs.correct_mens_d1_recovery(db)
-                with patch.object(mens_d1, "replay_retained", side_effect=AssertionError("unchanged run repriced")):
+                with patch.object(reports, "replay_retained", side_effect=AssertionError("unchanged run repriced")):
                     self.assertEqual(workspace_runs.correct_mens_d1_recovery(db), corrected)
                     zone = db.execute("SELECT current_setting('TimeZone') AS zone").fetchone()["zone"]
                     for alternate_zone in ("America/New_York", "UTC"):
