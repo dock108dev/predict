@@ -8,7 +8,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from app.reference.product import receipt, pinnacle, validate
-from app.reference.pinnacle_sample import ENDPOINT, now, save
+from app.reference.retained_receipts import ENDPOINT, now, save
 from app.collection.transport_session import ObservationJournal, reopen
 from app.dashboard.session_history import load, project_rows
 from app.dashboard.e6_live import digest

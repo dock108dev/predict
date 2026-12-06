@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 from aiohttp import web
 from app.collection.current_service import CurrentService
-from app.collection.current_quota import QuotaLedger
+from offline.odds_api.current_quota import QuotaLedger
 from app.collection.local_ownership import LocalOwnership
 from app.dashboard.multi_game_server import create_app
 from app.collection.current_policy import DEFAULT

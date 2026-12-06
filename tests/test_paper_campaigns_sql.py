@@ -5,8 +5,10 @@ from fractions import Fraction as F
 from unittest import skipUnless
 from unittest.mock import patch
 
+from offline.paper import campaign_replays, campaign_views, workspace_runs
+from offline.paper import reports
 from app.research import paper, paper_campaigns as campaigns, workspace
-from app.storage import paper_result_queue as queue
+from offline.paper import result_queue as queue
 from app.storage.store import encoded, hashed, stamp
 from psycopg.types.json import Jsonb
 from tests.latest_board_fixture import SOCKET
@@ -43,29 +45,29 @@ class CampaignSQL(ResearchWorkspaceFixture):
             self.advance(db, stamp('2026-11-30T23:00:00Z'))
             # Simulate the original registration before the later reporting window was applied.
             with patch.object(campaigns, 'WIN_25_OFFICIAL_CAMPAIGN', 'a'*64):
-                old_run = campaigns.tick(db)
+                old_run = campaign_replays.tick(db)
             assert old_run
             old = workspace._run(db, old_run)['payload']
-            old_export = campaigns.trades(db, identity, export=True)
+            old_export = campaign_views.trades(db, identity, export=True)
             self.advance(db, stamp('2026-12-01T14:00:00Z'))
             experiment.discover(db, [
                 self.game('before-december-anchor', '2026-12-01T15:30:00Z'),
                 self.game('at-december-anchor', '2026-12-01T16:00:00Z'),
             ], at=self.at)
             self.advance(db, stamp('2026-12-02T02:00:00Z'))
-            active_run = campaigns.tick(db)
+            active_run = campaign_replays.tick(db)
             assert active_run
             snapshot = workspace._run(db, active_run)['payload']
             assert [game['title'] for game in snapshot['report']['games']] == ['Away at at-december-anchor']
             assert snapshot['report']['policy']['decision_from_at'] == campaigns.WIN_25_REPLAY_START
             assert snapshot['report']['policy']['prospective_start_at'] == payload['prospective_start_at']
-            assert [row['date'] for row in campaigns.view(db, identity)['days']] == [day_active]
-            assert [row['date'] for row in campaigns.view(db, identity, history=True)['days']] == [day_old, day_active]
-            assert campaigns.daily(db, identity, day_old)['modes']['fixed_profit']['run_id'] == old_run
+            assert [row['date'] for row in campaign_views.view(db, identity)['days']] == [day_active]
+            assert [row['date'] for row in campaign_views.view(db, identity, history=True)['days']] == [day_old, day_active]
+            assert campaign_views.daily(db, identity, day_old)['modes']['fixed_profit']['run_id'] == old_run
             assert workspace._run(db, old_run)['payload'] == old
-            assert len(campaigns.trades(db, identity)['capture_details']) == 1
-            assert len(campaigns.trades(db, identity, history=True)['capture_details']) == 2
-            assert campaigns.trades(db, identity, export=True)['trades'] == old_export['trades']
+            assert len(campaign_views.trades(db, identity)['capture_details']) == 1
+            assert len(campaign_views.trades(db, identity, history=True)['capture_details']) == 2
+            assert campaign_views.trades(db, identity, export=True)['trades'] == old_export['trades']
 
     async def test_capture_health_reads_exact_timely_witnesses_and_saved_passes(self):
         from aiohttp import web
@@ -101,7 +103,7 @@ class CampaignSQL(ResearchWorkspaceFixture):
             db.execute('INSERT INTO public.paper_campaign_day(campaign_id,game_date) VALUES (%s,%s)',
                        (identity, '2026-11-29'))
             db.execute('INSERT INTO public.paper_campaign_retirement VALUES (%s,%s,%s)', (identity, cutoff, target))
-            legacy = campaigns.create(db, config())['id']
+            legacy = campaign_replays.create(db, config())['id']
 
             db.execute('''UPDATE public.ev_experiment_task SET state='missed',last_reason='daily object pacing limit'
                 WHERE game_id=%s AND checkpoint='late' ''', (tasks[refused]['game_id'],))
@@ -162,7 +164,7 @@ class CampaignSQL(ResearchWorkspaceFixture):
             return original_read(db, campaign, hours, at=at)
 
         app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
-        mount(app, campaigns_only=True)
+        mount(app)
         original_read = paper_capture_health.read
         with patch('app.dashboard.research_workspace_api.connect', self.connect), \
                 patch.object(paper_capture_health, 'read', read_fixture):
@@ -211,33 +213,33 @@ class CampaignSQL(ResearchWorkspaceFixture):
     async def test_discovery_keeps_canonical_and_new_revisions_and_leaves_archived_rows(self):
         await super().asyncSetUp()
         with self.connect() as db:
-            archived = campaigns.create(db, config(), discoverable=False)
+            archived = campaign_replays.create(db, config(), discoverable=False)
             canonical = campaigns.configuration(fixed_config(name='Win $10'))
             db.execute('INSERT INTO public.paper_campaign VALUES (%s,DEFAULT,%s,%s)',
                        (campaigns.WIN_10_CAMPAIGN, Jsonb(canonical), len(encoded(canonical))))
             assert [campaign['id'] for campaign in campaigns.index(db, active_only=True)] == [campaigns.WIN_10_CAMPAIGN]
             db.execute('UPDATE public.paper_campaign_day SET next_check_at=%s', (self.at,))
-            with patch.object(campaigns.queue, 'utc', return_value=self.at), \
-                    patch.object(campaigns.queue, '_late_capture_due', return_value=False), \
+            with patch.object(queue, 'utc', return_value=self.at), \
+                    patch.object(queue, '_late_capture_due', return_value=False), \
                     patch.object(campaigns.mens_d1, 'daily_population') as read_capture:
-                assert campaigns.tick(db) is None
+                assert campaign_replays.tick(db) is None
                 read_capture.assert_not_called()
-            current = campaigns.create(db, fixed_config(name='New experiment'))
-            revised = campaigns.create(db, fixed_config(name='New experiment', target_profit_usd='11', supersedes=current['id']))
+            current = campaign_replays.create(db, fixed_config(name='New experiment'))
+            revised = campaign_replays.create(db, fixed_config(name='New experiment', target_profit_usd='11', supersedes=current['id']))
             assert [campaign['id'] for campaign in campaigns.index(db, active_only=True)] == [
                 campaigns.WIN_10_CAMPAIGN, revised['id']]
             assert {campaign['id'] for campaign in campaigns.index(db)} == {
                 campaigns.WIN_10_CAMPAIGN, archived['id'], current['id'], revised['id']}
-            assert campaigns.view(db, current['id'])['config']['target_profit_usd'] == '10'
-            assert len(campaigns.view(db, archived['id'])['days']) == 7
-            with_floor = campaigns.create(db, fixed_config(name='Win $10', minimum_stake_usd='1.00',
+            assert campaign_views.view(db, current['id'])['config']['target_profit_usd'] == '10'
+            assert len(campaign_views.view(db, archived['id'])['days']) == 7
+            with_floor = campaign_replays.create(db, fixed_config(name='Win $10', minimum_stake_usd='1.00',
                                                             supersedes=campaigns.WIN_10_CAMPAIGN))
-            newer = campaigns.create(db, fixed_config(name='Created afterward'))
+            newer = campaign_replays.create(db, fixed_config(name='Created afterward'))
             assert [campaign['id'] for campaign in campaigns.index(db, active_only=True)] == [
                 with_floor['id'], newer['id'], revised['id']]
-            assert campaigns.view(db, with_floor['id'])['config']['minimum_stake_usd'] == '1'
-            assert 'minimum_stake_usd' not in campaigns.view(db, campaigns.WIN_10_CAMPAIGN)['config']
-            latest = campaigns.create(db, fixed_config(name='Win $10', minimum_stake_usd='2',
+            assert campaign_views.view(db, with_floor['id'])['config']['minimum_stake_usd'] == '1'
+            assert 'minimum_stake_usd' not in campaign_views.view(db, campaigns.WIN_10_CAMPAIGN)['config']
+            latest = campaign_replays.create(db, fixed_config(name='Win $10', minimum_stake_usd='2',
                                                         supersedes=with_floor['id']))
             discovery = campaigns.discovery(db)
             assert [campaign['id'] for campaign in discovery['campaigns']] == [
@@ -258,33 +260,33 @@ class CampaignSQL(ResearchWorkspaceFixture):
             self.capture(db,'late',event)
             parent=workspace._definition(db,workspace.PILOT_VERSION)
             frozen=hashed(parent)
-            campaign=campaigns.create(db,config())
-            assert campaigns.create(db,config())['id']==campaign['id']
+            campaign=campaign_replays.create(db,config())
+            assert campaign_replays.create(db,config())['id']==campaign['id']
             assert db.execute('SELECT count(*) n FROM public.paper_campaign_day').fetchone()['n']==7
-            assert campaigns.view(db, campaign['id'], 'best_venue')['weekly'] is None
+            assert campaign_views.view(db, campaign['id'], 'best_venue')['weekly'] is None
             db.execute('UPDATE public.paper_campaign_day SET next_check_at=%s',(self.at,))
             population=dict(kind='reconciled_occurrences',source='fixture',membership_version='fixture',
                 revision='p'*64,observed_at=self.at.isoformat(),expected_games=None,
                 games=[dict(scope_state='eligible',paper_eligible=True,provider_event_id='game',
                             occurrence_id='game',title='Away at game',starts_at=event['starts_at'])])
-            with patch.object(campaigns.queue,'utc',return_value=self.at), \
-                    patch.object(campaigns.queue,'_late_capture_due',return_value=False), \
+            with patch.object(queue,'utc',return_value=self.at), \
+                    patch.object(queue,'_late_capture_due',return_value=False), \
                     patch.object(campaigns.mens_d1,'daily_population',return_value=population), \
                     patch.object(campaigns.mens_d1,'daily_recovery',return_value={}), \
                     patch.object(paper.math,'calculate',side_effect=linear):
-                run_id=campaigns.tick(db)
+                run_id=campaign_replays.tick(db)
             assert run_id, db.execute('SELECT state,last_error FROM public.paper_campaign_day ORDER BY game_date').fetchall()
             run=workspace.run_detail(db,run_id)
             assert run['definition']['campaign_id']==campaign['id']
             assert run['report']['policy']['sizing_scale_usd']=='250'
             assert hashed(workspace._definition(db,workspace.PILOT_VERSION))==frozen
             assert queue.read(db,run_id,status_only=True)['pending']
-            assert campaigns.view(db,campaign['id'],'best_venue')['days'][0]['run_id']==run_id
+            assert campaign_views.view(db,campaign['id'],'best_venue')['days'][0]['run_id']==run_id
             # Unchanged capture evidence must reopen the same run, never compound stake.
-            with patch.object(campaigns.queue,'utc',return_value=self.at+timedelta(minutes=16)), \
-                    patch.object(campaigns.queue,'_late_capture_due',return_value=False), \
+            with patch.object(queue,'utc',return_value=self.at+timedelta(minutes=16)), \
+                    patch.object(queue,'_late_capture_due',return_value=False), \
                     patch.object(campaigns.mens_d1,'daily_population',return_value=population):
-                assert campaigns.tick(db)==run_id
+                assert campaign_replays.tick(db)==run_id
             assert db.execute('SELECT count(*) n FROM public.research_workspace_run WHERE id=%s',(run_id,)).fetchone()['n']==1
 
             # An expired claim survives process exit. A fresh worker can still
@@ -295,25 +297,25 @@ class CampaignSQL(ResearchWorkspaceFixture):
                 WHERE campaign_id=%s AND game_date=%s''', (self.at, later-timedelta(seconds=1),
                 campaign['id'], '2026-11-23'))
             population['revision'] = 'q'*64
-            with self.connect() as restarted, patch.object(campaigns.queue,'utc',return_value=later), \
-                    patch.object(campaigns.queue,'_late_capture_due',return_value=False), \
+            with self.connect() as restarted, patch.object(queue,'utc',return_value=later), \
+                    patch.object(queue,'_late_capture_due',return_value=False), \
                     patch.object(campaigns.mens_d1,'daily_population',return_value=population), \
                     patch.object(campaigns.mens_d1,'daily_recovery',return_value={}), \
                     patch.object(paper.math,'calculate',side_effect=linear):
-                replacement = campaigns.tick(restarted)
+                replacement = campaign_replays.tick(restarted)
             assert replacement and replacement != run_id
-            published = campaigns.view(db, campaign['id'], 'best_venue')['days'][0]
+            published = campaign_views.view(db, campaign['id'], 'best_venue')['days'][0]
             assert published['run_id'] == replacement
             assert [snapshot['id'] for snapshot in published['snapshots']] == [replacement, run_id]
             assert workspace._run(db, replacement)['supersedes'] == run_id
 
-            unchanged = campaigns.create(db, dict(config(), supersedes=campaign['id']))
+            unchanged = campaign_replays.create(db, dict(config(), supersedes=campaign['id']))
             assert unchanged == campaign
             revised_config = dict(config(), supersedes=campaign['id'], kelly_multiplier='1/80')
-            revision = campaigns.create(db, revised_config)
+            revision = campaign_replays.create(db, revised_config)
             assert revision['id'] != campaign['id'] and revision['supersedes'] == campaign['id']
-            assert campaigns.create(db, revised_config) == revision
-            assert campaigns.view(db, campaign['id'], 'best_venue')['days'][0]['run_id'] == replacement
+            assert campaign_replays.create(db, revised_config) == revision
+            assert campaign_views.view(db, campaign['id'], 'best_venue')['days'][0]['run_id'] == replacement
 
     async def test_paired_sizing_rolls_back_together_and_grades_both_arrival_orders(self):
         from app.dashboard import paper_results_view
@@ -339,21 +341,21 @@ class CampaignSQL(ResearchWorkspaceFixture):
                 requested_at=self.at, received_at=self.at, known_at=self.at)['state'] == 'captured'
             body = fixed_config(end_date='2026-11-24')
             with patch.object(queue, 'utc', return_value=self.at):
-                campaign = campaigns.create(db, body)
-                assert campaigns.create(db, body) == campaign
-                assert [day['replay_state'] for day in campaigns.view(db, campaign['id'])['days']] == [
+                campaign = campaign_replays.create(db, body)
+                assert campaign_replays.create(db, body) == campaign
+                assert [day['replay_state'] for day in campaign_views.view(db, campaign['id'])['days']] == [
                     'replay_queued', 'scheduled']
                 db.execute('''UPDATE public.paper_campaign_day SET lease_until=%s
                     WHERE campaign_id=%s AND game_date=%s''',
                     (self.at + timedelta(minutes=1), campaign['id'], '2026-11-23'))
-                assert campaigns.view(db, campaign['id'])['days'][0]['replay_state'] == 'replaying'
+                assert campaign_views.view(db, campaign['id'])['days'][0]['replay_state'] == 'replaying'
                 db.execute('UPDATE public.paper_campaign_day SET lease_until=NULL WHERE campaign_id=%s',
                            (campaign['id'],))
             population = dict(kind='reconciled_occurrences', source='fixture', membership_version='fixture',
                 revision='p'*64, observed_at=self.at.isoformat(), expected_games=None,
                 games=[dict(scope_state='eligible', paper_eligible=True, provider_event_id='paired',
                             occurrence_id='paired', title='Away at paired', starts_at=event['starts_at'])])
-            real_publish = workspace._publish
+            real_publish = workspace_runs._publish
 
             def deny_second(db, day, parent, definition, report, *, details):
                 if definition['sizing_mode'] == 'kelly':
@@ -363,28 +365,28 @@ class CampaignSQL(ResearchWorkspaceFixture):
             with (patch.object(queue, '_late_capture_due', return_value=False),
                   patch.object(campaigns.mens_d1, 'daily_population', return_value=population),
                   patch.object(campaigns.mens_d1, 'daily_recovery', return_value={})):
-                with patch.object(queue, 'utc', return_value=self.at), patch.object(workspace, '_publish', deny_second):
-                    assert campaigns.tick(db) is None
+                with patch.object(queue, 'utc', return_value=self.at), patch.object(workspace_runs, '_publish', deny_second):
+                    assert campaign_replays.tick(db) is None
                 assert db.execute('SELECT count(*) n FROM public.research_workspace_run').fetchone()['n'] == 0
-                current = campaigns.view(db, campaign['id'])['days'][0]
+                current = campaign_views.view(db, campaign['id'])['days'][0]
                 assert current['state'] == 'failed'
                 assert current['error'] == campaigns.REPLAY_FAILED
                 legacy = 'OperationalError: synthetic path and token'
                 db.execute("UPDATE public.paper_campaign_day SET last_error=%s WHERE state='failed'", (legacy,))
-                assert campaigns.view(db, campaign['id'])['days'][0]['error'] == campaigns.REPLAY_FAILED
+                assert campaign_views.view(db, campaign['id'])['days'][0]['error'] == campaigns.REPLAY_FAILED
                 assert db.execute("SELECT last_error FROM public.paper_campaign_day WHERE state='failed'"
                                   ).fetchone()['last_error'] == legacy
                 self.advance(db, stamp('2026-11-23T18:10:00Z'))
                 with self.connect() as restarted, patch.object(queue, 'utc', return_value=self.at):
-                    primary = campaigns.tick(restarted)
-                assert primary, campaigns.view(db, campaign['id'])['days'][0]
-                first_day, future_day = campaigns.view(db, campaign['id'])['days']
+                    primary = campaign_replays.tick(restarted)
+                assert primary, campaign_views.view(db, campaign['id'])['days'][0]
+                first_day, future_day = campaign_views.view(db, campaign['id'])['days']
                 pair = first_day['run_ids']
                 assert first_day['run_id'] == pair['fixed_profit'] == primary
                 assert future_day['state'] == 'scheduled' and not future_day['run_ids']
                 assert stamp(future_day['next_check_at']) == stamp('2026-11-24T00:00:00-05:00')
                 assert first_day['comparison']['jointly_qualifying_quotes'] == 1
-                pending = campaigns.view(db, campaign['id'], 'best_venue', mode='fixed_profit',
+                pending = campaign_views.view(db, campaign['id'], 'best_venue', mode='fixed_profit',
                                          include_comparison=False)
                 assert pending['weekly'] is None and pending['reported_days'] == 0
                 assert pending['selection'] == pending['days'][0]['selection']
@@ -408,9 +410,9 @@ class CampaignSQL(ResearchWorkspaceFixture):
                 policies = [first[mode]['definition']['policy'] for mode in ('fixed_profit', 'kelly')]
                 replay = dict(population=deepcopy(population), as_of=first['fixed_profit']['report']['as_of'], evidence=True)
                 with patch.object(experiment, '_closure', wraps=experiment._closure) as closure:
-                    streamed = paper.scoped_reports(db, '2026-11-23', policies, **replay)
+                    streamed = reports.scoped_reports(db, '2026-11-23', policies, **replay)
                     assert closure.call_count == 1
-                independent = [paper.report(db, '2026-11-23', policy=policy, **replay) for policy in policies]
+                independent = [reports.report(db, '2026-11-23', policy=policy, **replay) for policy in policies]
                 assert encoded(streamed) == encoded(independent)
                 assert queue.process_one(db) and queue.process_one(db)
                 assert all(queue.read(db, run_id)['report']['games'][0]['result']['state'] == 'pending'
@@ -426,17 +428,17 @@ class CampaignSQL(ResearchWorkspaceFixture):
                 new_config = fixed_config(name='Different date range and target', end_date='2026-11-23',
                                           target_profit_usd='13', portfolios=['all_venues'])
                 with patch.object(queue, 'utc', return_value=self.at):
-                    assert campaigns.tick(db) == primary
-                    second = campaigns.create(db, new_config)
-                    assert campaigns.tick(db)
+                    assert campaign_replays.tick(db) == primary
+                    second = campaign_replays.create(db, new_config)
+                    assert campaign_replays.tick(db)
                 assert queue.process_one(db) and queue.process_one(db)
                 assert queue.process_one(db) is None
-                second_day = campaigns.view(db, second['id'])['days'][0]
-                assert campaigns.view(db, second['id'])['variant'] == 'all_venues'
+                second_day = campaign_views.view(db, second['id'])['days'][0]
+                assert campaign_views.view(db, second['id'])['variant'] == 'all_venues'
                 revised_config = dict(new_config, supersedes=second['id'], target_profit_usd='17')
-                revision = campaigns.create(db, revised_config)
+                revision = campaign_replays.create(db, revised_config)
                 assert (revision['supersedes'], revision['target_profit_usd']) == (second['id'], '17')
-                assert campaigns.create(db, revised_config) == revision
+                assert campaign_replays.create(db, revised_config) == revision
 
             for identity, run_ids, variant in ((campaign['id'], pair, 'best_venue'),
                                               (second['id'], second_day['run_ids'], 'all_venues')):
@@ -448,11 +450,11 @@ class CampaignSQL(ResearchWorkspaceFixture):
                     assert report['sizing_policy']['sizing_mode'] == mode
                     trade = paper_results_view.export(view, 'trades')['rows'][0]
                     observed_trade[mode] = trade
-                    campaign_trades = campaigns.trades(db, identity, variant, mode)
+                    campaign_trades = campaign_views.trades(db, identity, variant, mode)
                     ledger, = campaign_trades['trades']
                     assert (ledger['id'], ledger['run_id'], ledger['result_id'], ledger['league']) == (
                         trade['id'], run_id, view['version']['id'], 'NCAAB')
-                    rollup = campaigns.view(db, identity, variant, mode=mode)
+                    rollup = campaign_views.view(db, identity, variant, mode=mode)
                     assert rollup['reported_days'] == 1
                     daily = rollup['days'][0]['analysis']['summary']
                     weekly = rollup['weekly']['summary']
@@ -513,11 +515,11 @@ class CampaignSQL(ResearchWorkspaceFixture):
             self.advance(db, stamp('2026-11-23T18:01:00Z'))
             # The basketball slate does not have to exist for the provider-tracked replay.
             with patch.object(queue, 'utc', return_value=self.at):
-                campaign = campaigns.create(db, config)
-                assert campaign == campaigns.create(db, dict(config, alternate_odds_below='400'))
-                assert len(campaigns.view(db, campaign['id'])['days']) == 15
-                assert not campaigns.trades(db, campaign['id'])['trades']
-                run_id = campaigns.tick(db)
+                campaign = campaign_replays.create(db, config)
+                assert campaign == campaign_replays.create(db, dict(config, alternate_odds_below='400'))
+                assert len(campaign_views.view(db, campaign['id'])['days']) == 15
+                assert not campaign_views.trades(db, campaign['id'])['trades']
+                run_id = campaign_replays.tick(db)
             assert run_id
             run = workspace.run_detail(db, run_id)['report']
             assert run['policy']['leagues'] == campaign['leagues']
@@ -528,7 +530,7 @@ class CampaignSQL(ResearchWorkspaceFixture):
             assert {F(ticket['posted_odds']) for ticket in tickets} == {399, 550}
             assert all(ticket['sizing']['target_profit_usd'] == '25' for ticket in tickets)
             with patch.object(queue, 'utc', return_value=self.at):
-                pending = campaigns.trades(db, campaign['id'])
+                pending = campaign_views.trades(db, campaign['id'])
             assert pending['summary']['resolved'] == 0
             assert pending['summary']['tickets'] == len(tickets)
             assert pending['summary']['pnl_usd'] is pending['summary']['roi_percent'] is None
@@ -558,8 +560,8 @@ class CampaignSQL(ResearchWorkspaceFixture):
             }
             assert {ticket['grade']['state'] for ticket in report['portfolios']['all_venues']['tickets']} == {'win'}
             with patch.object(queue, 'utc', return_value=self.at):
-                graded = campaigns.trades(db, campaign['id'])['trades']
-                assert campaigns.tick(db) == run_id
+                graded = campaign_views.trades(db, campaign['id'])['trades']
+                assert campaign_replays.tick(db) == run_id
             assert len(graded) == len(pending)
             assert {trade['result_id'] for trade in graded} == {latest_result}
             assert {trade['grade']['state'] for trade in graded} == {'win'}
@@ -569,9 +571,9 @@ class CampaignSQL(ResearchWorkspaceFixture):
                      for event in (nba, college)]
             assert experiment.discover(db, moved, at=self.at)['rescheduled'] == 2
             with patch.object(queue, 'utc', return_value=self.at):
-                replacement = campaigns.tick(db)
-                campaign_view = campaigns.view(db, campaign['id'])
-                assert not campaigns.trades(db, campaign['id'])['trades']
+                replacement = campaign_replays.tick(db)
+                campaign_view = campaign_views.view(db, campaign['id'])
+                assert not campaign_views.trades(db, campaign['id'])['trades']
             assert replacement and replacement != run_id
             assert workspace._run(db, replacement)['supersedes'] == run_id
             assert workspace.run_detail(db, replacement)['report']['games'] == []
@@ -613,7 +615,7 @@ class CampaignSQL(ResearchWorkspaceFixture):
         with (self.connect() as db, patch.object(queue, '_late_capture_due', return_value=False),
               patch.object(queue, 'utc', side_effect=lambda: self.at),
               patch.object(campaigns.mens_d1, 'daily_population', return_value=None)):
-            campaign = campaigns.create(db, config)
+            campaign = campaign_replays.create(db, config)
             assert campaign['leagues'] == ['NCAAB']
             experiment.discover(db, [game], at=self.at)
             for checkpoint, at in (('early', self.at), ('late', stamp(f'{day}T17:50:00Z'))):
@@ -622,7 +624,7 @@ class CampaignSQL(ResearchWorkspaceFixture):
                 frozen = experiment.capture(db, task['game_id'], checkpoint, snapshot, token=task['token'],
                     requested_at=at, received_at=at, known_at=at)
                 assert frozen['state'] == 'captured'
-            before = campaigns.tick(db)
+            before = campaign_replays.tick(db)
             old = workspace.run_detail(db, before, export=True)
             assert old['depth_receipts'] == {}
             assert old['report']['depth_analysis']['scenarios']['quoted']['unknown_reasons'] == {'no_decision_receipt': 1}
@@ -635,7 +637,7 @@ class CampaignSQL(ResearchWorkspaceFixture):
             }
             evidence = experiment_depth.save(db, task, known_at=self.at, observations=observations)
             self.advance(db, self.at + timedelta(minutes=16))
-            after = campaigns.tick(db)
+            after = campaign_replays.tick(db)
             assert after != before
             run = workspace.run_detail(db, after, export=True)
             assert set(run['depth_receipts']) == {evidence['id']}
@@ -653,7 +655,7 @@ class CampaignSQL(ResearchWorkspaceFixture):
                     experiment_depth.offer_key(main['record']): receipt(reason='followup_cache_reuse'),
                 })
             self.advance(db, self.at + timedelta(minutes=16))
-            assert campaigns.tick(db) == after
+            assert campaign_replays.tick(db) == after
             self.advance(db, stamp(f'{day}T20:00:00Z'))
             observed = self.at.isoformat()
             final = dict(game, source='sportsgameodds', final=True, result='completed', home_score=96,
@@ -664,12 +666,13 @@ class CampaignSQL(ResearchWorkspaceFixture):
                 assert queue.dispatch(db) == 1
                 assert queue.process_one(db)
                 assert queue.process_one(db)
-            ledger = campaigns.trades(db, campaign['id'])
+            ledger = campaign_views.trades(db, campaign['id'])
             assert ledger['trades'][0]['grade']['state'] == 'win'
             assert F(ledger['summary']['pnl_exact_usd']) == F('24.9975')
 
         app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
-        research_workspace_api.mount(app)
+        from offline.paper.workspace_api import mount
+        mount(app)
         route = f'{research_workspace_api.BASE}/campaigns/{campaign["id"]}'
         with (patch.object(research_workspace_api, 'connect', side_effect=self.connect),
               patch.object(queue, 'utc', side_effect=lambda: self.at)):
@@ -757,9 +760,9 @@ class CampaignSQL(ResearchWorkspaceFixture):
                 evidence[name] = capture('late', target, name)
             self.advance(db, now)
             with self.assertRaisesRegex(workspace.SelectionError, 'timely frozen checkpoint'):
-                campaigns.create(db, dict(body, retained_replay_start_at=planned['missing'].isoformat()))
-            campaign = campaigns.create(db, body)
-            first_run = campaigns.tick(db)
+                campaign_replays.create(db, dict(body, retained_replay_start_at=planned['missing'].isoformat()))
+            campaign = campaign_replays.create(db, body)
+            first_run = campaign_replays.tick(db)
             saved = workspace.run_detail(db, first_run, export=True)
             assert set(saved['depth_receipts']) == {evidence['retained']}
             assert [(game['title'], game['decision_mode'], game['depth_receipt_id']) for game in saved['report']['games']] == [
@@ -774,14 +777,14 @@ class CampaignSQL(ResearchWorkspaceFixture):
             assert not targets(db, historical-timedelta(seconds=1))
             assert [task['source_event_id'] for task in targets(db, prospective-timedelta(seconds=1))] == ['prospective']
             evidence['prospective'] = capture('late', prospective, 'prospective')
-            checked = [campaigns.tick(db) for _ in range(3)]
+            checked = [campaign_replays.tick(db) for _ in range(3)]
             assert sum(run_id is not None for run_id in checked) == 2  # No evidence on the middle game date.
-            ledger = campaigns.trades(db, campaign['id'], export=True)
+            ledger = campaign_views.trades(db, campaign['id'], export=True)
             assert {row['game_title']: row['decision_mode'] for row in ledger['trades']} == {
                 'Away at retained': 'retained_replay', 'Away at prospective': 'prospective'}
             assert set(ledger['depth_receipts']) == {evidence['retained'], evidence['prospective']}
             assert workspace.run_detail(db, first_run, export=True) == saved
-            current = campaigns.trades(db, campaign['id'])
+            current = campaign_views.trades(db, campaign['id'])
             assert {row['game_title']: row['capture_cohort'] for row in current['trades']} == {
                 'Away at retained': 'retained_replay', 'Away at prospective': 'prospective'}
             assert current['capture_counts'] == {'traded': 2, 'missing': 1}
@@ -835,13 +838,13 @@ class CampaignSQL(ResearchWorkspaceFixture):
               patch.object(campaigns.mens_d1, 'daily_population', return_value=None)):
             self.advance(db, now)
             db.execute('ALTER TABLE public.ev_experiment_depth ALTER COLUMN recorded_at SET DEFAULT public.workspace_fixture_now()')
-            active = campaigns.create(db, dict(body, name='Unrelated quote campaign'))
+            active = campaign_replays.create(db, dict(body, name='Unrelated quote campaign'))
             config = dict(body, depth_policy=paper_depth.ALL_SPORTS_VERSION, prospective_start_at=first.isoformat())
-            prepared = campaigns.create(db, config)
+            prepared = campaign_replays.create(db, config)
             assert set(prepared['leagues']) == {'NFL', 'NCAAF', 'NBA', 'NCAAB', 'MLB', 'NHL'}
             assert 'minimum_stake_usd' not in prepared
             with self.assertRaisesRegex(workspace.SelectionError, 'in the future'):
-                campaigns.create(db, dict(config, prospective_start_at=(now-timedelta(seconds=1)).isoformat()))
+                campaign_replays.create(db, dict(config, prospective_start_at=(now-timedelta(seconds=1)).isoformat()))
             cutoff = campaigns.retire(db, prepared['id'], {'cutoff_at': retirement.isoformat()})
             assert stamp(cutoff['cutoff_at']) == retirement
             assert campaigns.retire(db, prepared['id'], {'cutoff_at': retirement.isoformat()}) == cutoff
@@ -860,7 +863,7 @@ class CampaignSQL(ResearchWorkspaceFixture):
                 query_at = at-timedelta(seconds=1)
                 assert [task['source_event_id'] for task in targets(db, query_at)] == expected
                 if at == retirement:
-                    next_campaign = campaigns.create(db, dict(config, name='Unrelated depth campaign',
+                    next_campaign = campaign_replays.create(db, dict(config, name='Unrelated depth campaign',
                                                                prospective_start_at=retirement.isoformat()))
                     assert [task['source_event_id'] for task in targets(db, query_at)] == ['at_retirement']
                 self.advance(db, at)
@@ -879,8 +882,8 @@ class CampaignSQL(ResearchWorkspaceFixture):
                     observations={experiment_depth.offer_key(offer['record']): bound})
                 evidence_ids[label] = stored['id']
             for _ in range(3):
-                assert campaigns.tick(db)
-            saved = campaigns.view(db, prepared['id'])
+                assert campaign_replays.tick(db)
+            saved = campaign_views.view(db, prepared['id'])
             retired_run = saved['days'][0]['run_id']
             saved_run = workspace.run_detail(db, retired_run, export=True)
             policy = saved_run['report']['policy']
@@ -891,11 +894,12 @@ class CampaignSQL(ResearchWorkspaceFixture):
             selected, = saved_run['report']['portfolios']['best_venue']['tickets']
             assert selected['title'] == fixtures['eligible'][0]['title']
             assert saved['days'][1]['replay_state'] == 'retired'
-            assert {row['game_title'] for row in campaigns.trades(db, active['id'])['trades']} == {
+            assert {row['game_title'] for row in campaign_views.trades(db, active['id'])['trades']} == {
                 game['title'] for game, _, _ in fixtures.values()}
-            assert [row['game_title'] for row in campaigns.trades(db, next_campaign['id'])['trades']] == [
+            assert [row['game_title'] for row in campaign_views.trades(db, next_campaign['id'])['trades']] == [
                 fixtures['at_retirement'][0]['title']]
-            assert prepared['id'] not in [value['id'] for value in campaigns.index(db, active_only=True)]
+            with patch.object(experiment, 'utc', return_value=self.at):
+                assert prepared['id'] not in [value['id'] for value in campaigns.index(db, active_only=True)]
             assert db.execute('SELECT payload FROM public.paper_campaign WHERE id=%s', (prepared['id'],)).fetchone()[
                 'payload'] == {key: value for key, value in prepared.items() if key != 'id'}
 
@@ -910,7 +914,7 @@ class CampaignSQL(ResearchWorkspaceFixture):
             assert queue.process_one(db)
             assert queue.process_one(db)
             assert queue.process_one(db)
-            ledger = campaigns.trades(db, prepared['id'], export=True)
+            ledger = campaign_views.trades(db, prepared['id'], export=True)
             trade, = ledger['trades']
             assert trade['run_id'] == retired_run and trade['grade']['state'] == 'win'
             assert F(trade['pnl_exact_usd']) == F('24.9975')
@@ -931,7 +935,7 @@ class CampaignSQL(ResearchWorkspaceFixture):
               patch.object(queue, 'utc', side_effect=lambda: self.at),
               patch.object(campaigns.mens_d1, 'daily_recovery', return_value={}),
               patch.object(paper.math, 'calculate', side_effect=linear)):
-            saved = campaigns.create(db, config())
+            saved = campaign_replays.create(db, config())
             identity = saved['id']
             for day in ('2026-11-23', '2026-11-24'):
                 self.advance(db, stamp(f'{day}T17:00:00Z'))
@@ -945,13 +949,14 @@ class CampaignSQL(ResearchWorkspaceFixture):
                     games=[dict(scope_state='eligible', paper_eligible=True, provider_event_id=game['source_event_id'],
                                 occurrence_id=game['source_event_id'], title=game['title'], starts_at=game['starts_at'])])
                 with patch.object(campaigns.mens_d1, 'daily_population', return_value=population):
-                    runs[day] = campaigns.tick(db)
+                    runs[day] = campaign_replays.tick(db)
                 assert runs[day]
                 db.execute('UPDATE public.paper_campaign_day SET next_check_at=%s WHERE campaign_id=%s AND game_date=%s',
                            (self.at + timedelta(days=2), identity, day))
 
         app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
-        research_workspace_api.mount(app)
+        from offline.paper.workspace_api import mount
+        mount(app)
         route = f'{research_workspace_api.BASE}/campaigns/{identity}/trades'
         # A saved run remains available even if the browser checks before its game date.
         with (patch.object(research_workspace_api, 'connect', side_effect=self.connect),

@@ -3,8 +3,8 @@
 from urllib.parse import urlencode
 
 from app.collection import original_receipts
-from app.research import experiment, paper_campaigns, paper_results, workspace
-from app.storage import paper_result_queue
+from app.research import experiment, paper_campaigns, paper_report_stats, workspace
+from app.storage import paper_report_archive
 from app.storage.store import hashed
 from .pipeline import serial
 
@@ -25,7 +25,7 @@ def read(db, run_id, *, variant, version_id, status_only):
     if versioned_sizing and variant not in policy["portfolios"]:
         raise workspace.SelectionError("Choose a portfolio saved for this experiment.")
     try:
-        state = paper_result_queue.read(db, run_id, result_id=version_id, status_only=status_only)
+        state = paper_report_archive.read(db, run_id, result_id=version_id, status_only=status_only)
     except KeyError:
         raise workspace.UnknownSelection("Unknown result version for this paper run.") from None
 
@@ -33,16 +33,10 @@ def read(db, run_id, *, variant, version_id, status_only):
     current = state.get("latest_result_id")
     version = state.get("version")
     report = state.get("report")
-    stale = bool(current and (state.get("pending") or state.get("error")))
-    if state.get("error"):
-        status = "failed"
-        reason = state["error"] if state["error"] in ("writer_busy", "protected_tminus10_capture_due") else "paper_result_processing_failed"
-    elif state.get("pending"):
-        status = "update_pending" if current else "collecting"
-        reason = "Retained evidence is queued for automatic grading."
-    else:
-        status = state.get("state") or ("awaiting_results" if current else "collecting")
-        reason = None
+    status = state.get("state", "archived_unpublished")
+    reason = ("Historical grading stopped before the last update. Showing the saved version."
+              if version else "No result was published before historical grading ended."
+              ) if state.get("pending") or state.get("error") or not version else None
     links = {}
     quality = None
     if version:
@@ -66,14 +60,13 @@ def read(db, run_id, *, variant, version_id, status_only):
                 odds_buckets=paper_campaigns.odds_buckets(portfolio["tickets"], odds_edges))
                 for name, portfolio in report["portfolios"].items()})
     if report and versioned_sizing:
-        portfolio_status = paper_results.portfolio_status(report, variant)
-        if not state.get("error") and not state.get("pending"):
-            status = portfolio_status
+        portfolio_status = paper_report_stats.portfolio_status(report, variant)
+        status = portfolio_status
         report = dict(report, status=portfolio_status,
                       portfolios={name: report["portfolios"][name] for name in policy["portfolios"]})
     return serial(dict(schema=SCHEMA, run_id=run_id, date=run["game_date"],
         report_revision=run["report_revision"], variant=variant,
-        status=dict(state=status, reason=reason, stale=stale, updated_at=state.get("updated_at"),
+        status=dict(state=status, reason=reason, stale=False, updated_at=state.get("updated_at"),
                     latest_version=current),
         version=version, versions=state.get("versions", []), report=report, quality=quality, links=links,
         provider_requests=0, orders_submitted=0))
@@ -95,7 +88,7 @@ def export(view, kind):
     elif kind == "games":
         by_game = report["portfolios"][variant]["by_game"]
         result["rows"] = [dict(game, totals=by_game[game["game_id"]]
-                              if game.get("capture_status", "captured") in paper_results.CAPTURED else None)
+                              if game.get("capture_status", "captured") in paper_report_stats.CAPTURED else None)
                           for game in report["games"]]
     else:
         result["rows"] = report["portfolios"][variant]["tickets"]

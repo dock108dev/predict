@@ -2,8 +2,6 @@
 from hashlib import sha256
 from contextlib import contextmanager
 import psycopg
-from psycopg.types.json import Jsonb
-from .store import encoded
 from .payload_codec import payload_row
 
 # A snapshot capture is bounded to 60 seconds; its first pin must fit inside

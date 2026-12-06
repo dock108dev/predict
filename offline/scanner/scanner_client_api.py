@@ -8,7 +8,7 @@ from app.comparison.scanner_projection import VERSION
 
 def mount(app):
     async def client(req):
-        root = Path(__file__).parent / 'opportunity_static/current'
+        root = Path(__file__).resolve().parents[2] / 'app/dashboard/opportunity_static/current'
         try:
             manifest = json.loads((root / 'scanner-runtime.json').read_text())
             valid = set(manifest['assets']) == {'scanner.js', 'scanner.css', 'scanner.html'} and all(

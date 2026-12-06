@@ -38,7 +38,7 @@ def _reason(value, fallback=None):
 def _occurrences(db, campaign, leagues, start, end, cutoff):
     return db.execute('''SELECT t.game_id,t.schedule_id,t.target_at,t.deadline_at,t.state AS task_state,
         t.last_reason,t.result_id AS checkpoint_id,g.state AS game_state,g.late_id,
-        left(g.event->>'title',160) AS title,g.event->>'league' AS league,d.game_date,d.run_id,
+        left(g.event->>'title',160) AS title,g.event->>'league' AS league,kickoff.game_date,d.run_id,
         r.recorded_at AS checkpoint_recorded_at,r.kind='checkpoint' AND r.checkpoint='late'
             AND r.game_id=t.game_id AS checkpoint_matches,
         w.checkpoint_id IS NOT NULL AS commit_present,w.commit_observed_at,
@@ -52,8 +52,10 @@ def _occurrences(db, campaign, leagues, start, end, cutoff):
         s.checkpoint_id=t.result_id AS shadow_checkpoint_matches
         FROM public.ev_experiment_task t
         JOIN public.ev_experiment_game g ON (g.id,g.schedule_id)=(t.game_id,t.schedule_id)
-        JOIN public.paper_campaign_day d ON d.campaign_id=%s
-            AND d.game_date=((g.event->>'starts_at')::timestamptz AT TIME ZONE 'America/New_York')::date
+        CROSS JOIN LATERAL (SELECT ((g.event->>'starts_at')::timestamptz AT TIME ZONE 'America/New_York')::date AS game_date) kickoff
+        JOIN public.paper_campaign c ON c.id=%s AND kickoff.game_date
+            BETWEEN (c.payload->>'start_date')::date AND (c.payload->>'end_date')::date
+        LEFT JOIN public.paper_campaign_day d ON (d.campaign_id,d.game_date)=(c.id,kickoff.game_date)
         LEFT JOIN public.ev_experiment_record r ON r.id=t.result_id
         LEFT JOIN public.ev_experiment_checkpoint_commit w ON w.checkpoint_id=t.result_id
         LEFT JOIN public.ev_experiment_depth b ON (b.game_id,b.schedule_id,b.target_at,b.kind)=

@@ -72,8 +72,8 @@ class MarketCensusSQL(LatestBoardFixture):
         with self.connect() as db, TemporaryDirectory() as directory, \
                 patch.object(original_receipts, "directory", return_value=Path(directory)), \
                 patch.object(experiment, "_admit"), \
-                patch("app.storage.paper_result_queue._admit"), \
-                patch("app.storage.paper_result_queue._late_capture_due", return_value=False):
+                patch("app.research.evidence_publication.admit"), \
+                patch("app.research.evidence_publication.late_capture_due", return_value=False):
             event = market_page()["data"][0]
             event["leagueID"] = "NCAAB"
             # One scoped omission with the target event and cursor still returned.

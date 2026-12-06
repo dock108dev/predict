@@ -19,8 +19,8 @@ from app.models.core import BookSync, MarketState, SourceTimeProgress
 from . import coverage, native_payload
 from .continuous import REST
 from .prediction_producer import MockREST, PredictionBudget
-from .native_scope_bindings import selectors_for, POLICY as SCOPE_POLICY
-from .native_selectors import query, candidates, PAGE_SIZE
+from .native_scope_bindings import POLICY as SCOPE_POLICY
+from .native_selectors import candidates as candidates
 from .venue_access import ENDPOINTS, load_credentials
 from .current_sink import utc
 from .current_policy import aggregate_provider, live_enabled, native_scope, native_markets
@@ -28,9 +28,10 @@ from .odds_http import BudgetStop
 
 # Re-export existing helper imports while keeping socket ownership in this module.
 from .current_native_catalog import (
-    CATALOG_BYTES, QUARANTINE_HEADROOM, balanced_markets, overlap_event_keys,
-    overlapping_markets, identity_diagnostics, fair_order, fair_metadata_bindings,
-    unique_metadata_counts, catalog_selection,
+    CATALOG_BYTES as CATALOG_BYTES, QUARANTINE_HEADROOM, balanced_markets,
+    overlap_event_keys as overlap_event_keys, overlapping_markets, identity_diagnostics,
+    fair_order as fair_order, fair_metadata_bindings as fair_metadata_bindings,
+    unique_metadata_counts, catalog_selection as catalog_selection,
 )
 
 class CatalogResync(Exception):

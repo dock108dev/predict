@@ -14,7 +14,6 @@ class NFLPolymarketAdapter(PolymarketUSAdapter):
 
 def participant_mapping(event, *, live=False, scope_binding=None):
     from app.normalization.observations import enrich_event
-    from app.normalization.registry import Registry
     from app.normalization.native_registry import native_registry
     if live:
         from .admission_enrichment import repair_registry

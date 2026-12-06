@@ -11,7 +11,7 @@ from multiprocessing import get_context
 from multiprocessing.reduction import DupFd
 import os
 from types import SimpleNamespace
-from .bulk_checkpoint import owned_thread
+from app.collection.bulk_checkpoint import owned_thread
 from .current_quota import QuotaLedger, QuotaStop
 
 _LEDGER = None

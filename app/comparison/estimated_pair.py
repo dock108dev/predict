@@ -9,7 +9,7 @@ from itertools import product
 from app.fees.engine import generic_fee
 from .current_dependencies import digest, instant, references, link_reasons
 from .domain import CanonicalSelection
-from .estimated_content import describe, STATES as CELLS
+from .estimated_content import STATES as CELLS
 from .estimated_consumer import consume, _unit
 from .estimated_ev import _scope, _reference, _grid, _path, _fills, cell, eligibility, MAX_NATIVE
 from .estimated_policy import DEFAULT_POLICY

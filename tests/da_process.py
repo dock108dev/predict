@@ -33,8 +33,8 @@ async def run(args):
     from app.collection.data_runtime import DataRuntime
     from app.collection.local_ownership import LocalOwnership
     from app.collection.runtime_client import RuntimeClient
-    from app.dashboard.scanner_api import Scanner, mount
-    from app.dashboard.scanner_client_api import mount as mount_client
+    from offline.scanner.scanner_api import Scanner, mount
+    from offline.scanner.scanner_client_api import mount as mount_client
     from app.comparison.scanner_destinations import Destinations
     from tests.test_sc03_tickets import catalog
     clock=Clock();clock.started=args.fixture_start;stopped=asyncio.Event()
@@ -56,14 +56,17 @@ async def run(args):
                     assert runtime_id==self.runtime_id and candidate_digest==self.digest
                     self.closed=False;self.closing=False;self.dispatch=True
             runtime=DataRuntime(Source(),connector=connect,
-                owner=LocalOwnership(Path(args.directory)/'data-owner'),
-                scanner_factory=lambda service:Scanner(service,connector=connect,clock=clock,durable=True,
-                    summary_path=Path(args.directory)/'summaries'))
+                owner=LocalOwnership(Path(args.directory)/'data-owner'))
+            scanner = Scanner(runtime.service, connector=connect, clock=clock, durable=True,
+                              summary_path=Path(args.directory)/'summaries')
             try:
                 await runtime.start()
+                scanner.start()
                 print(json.dumps(dict(role='data',runtime_id=runtime.service.runtime_id)),flush=True)
                 await stopped.wait()
-            finally:await runtime.close()
+            finally:
+                await scanner.close()
+                await runtime.close()
             return
         app=web.Application();provider=RuntimeClient(connector=connect)
         scanner=mount(app,provider);scanner.connector=connect;scanner.clock=clock;scanner.projection.clock=clock

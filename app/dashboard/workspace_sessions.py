@@ -17,6 +17,30 @@ KEYS = frozenset('capture session hash cutoff contract candidate reference quant
 GENUINE_MODES = {'real', 'production', 'observation', 'current'}
 
 
+def history_paths(output, pilot_output):
+    from .native_reviews import historical_paths
+    from .session_history import list_sessions
+
+    evidence = Path(__file__).resolve().parents[2] / 'evidence'
+    paths = historical_paths()
+    roots = [output, pilot_output, evidence / 'aggregate-ingestion-20260929/sessions',
+             evidence / 'source-bindings-20260929/sessions']
+    for session_id, folder in list_sessions(roots).items():
+        paths.pop(session_id, None)
+        paths[session_id] = folder
+    return paths
+
+
+class RetainedSessions:
+    def __init__(self, output=None):
+        evidence = Path(__file__).resolve().parents[2] / 'evidence'
+        self.output = output or evidence / 'multi-game/sessions'
+        self.pilot_output = evidence / 'product-sessions'
+
+    def history_paths(self):
+        return history_paths(self.output, self.pilot_output)
+
+
 def load_original(folder, cutoff):
     from .session_history import verified, project_rows
     # Source-chain verification and the bounded reducer are sufficient for input

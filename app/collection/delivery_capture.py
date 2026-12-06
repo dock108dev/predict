@@ -13,13 +13,12 @@ import json
 import os
 from pathlib import Path
 import shutil
-import time
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
-from app.adapters.kalshi import Response, decode, parse_event, parse_market, parse_book
+from app.adapters.kalshi import Response, decode, parse_market, parse_book
 from app.adapters.kalshi_stream import BookReconstructor, RecoveryRequired
-from app.dashboard.bounds import CaptureQueue, retained_bytes
+from app.dashboard.bounds import CaptureQueue
 from app.dashboard.coverage_owner import CoverageOwner
 from app.models.core import EvidenceKind
 from . import coverage

@@ -3,7 +3,7 @@ from copy import deepcopy
 from datetime import timedelta
 import unittest
 from unittest.mock import patch
-from app.collection.current_quota import QuotaLedger, QuotaStop
+from offline.odds_api.current_quota import QuotaLedger, QuotaStop
 from app.collection.local_ownership import LocalOwnership
 from app.dashboard.current_contract import stamp
 from tests import test_current_quota as fixtures
@@ -66,7 +66,7 @@ class RestartRecovery(unittest.TestCase):
 
     def test_probe_restoration_write_failure_keeps_pause_and_original_records(self):
         self.seed();self.q.pause('clock_continuity_unknown');before=self.q._read()
-        with patch('app.collection.current_quota.os.replace',side_effect=OSError('CONTROLLED')):
+        with patch('offline.odds_api.current_quota.os.replace',side_effect=OSError('CONTROLLED')):
             with self.assertRaisesRegex(QuotaStop,'persistence_failed'):self.prepare()
         self.assertEqual(self.q._read(),before)
 
@@ -146,7 +146,7 @@ class RestartRecovery(unittest.TestCase):
         with self.assertRaisesRegex(QuotaStop,'unresolved'):reopened.prepare_clock(self.owner,'c',WINDOW,cleanup_safe=True)
     def test_failed_persistence_keeps_old_epoch(self):
         before=self.seed();self.restart()
-        with patch('app.collection.current_quota.os.replace',side_effect=OSError('CONTROLLED')):
+        with patch('offline.odds_api.current_quota.os.replace',side_effect=OSError('CONTROLLED')):
             with self.assertRaisesRegex(QuotaStop,'persistence_failed'):self.prepare()
         self.assertEqual(self.q._read(),before)
     def test_counter_contradiction_never_unlocks_paid(self):

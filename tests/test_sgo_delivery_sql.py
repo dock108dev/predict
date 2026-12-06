@@ -53,8 +53,6 @@ class SgoDeliverySQL(PregameFixture):
         with self.connect() as db:
             db.execute("TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot,native_trading_sgo_game")
             db.execute("DELETE FROM public.delivery_clock WHERE provider='sportsgameodds'")
-            if db.execute("SELECT to_regclass('public.native_trading_sgo_work') AS work").fetchone()["work"]:
-                db.execute("TRUNCATE public.native_trading_sgo_work")
         self.ingress = DatabaseIngressSink(SimpleNamespace(provider=self.service), self.service.config)
         self.service.sink = self.ingress
         self.enterContext(patch("app.collection.current_database.connect", side_effect=self.connect))
@@ -353,7 +351,6 @@ class SgoDeliverySQL(PregameFixture):
             receipt = self.ingest_page([edited])
         self.assertEqual(self.ingress.metrics["sgo_dashboard_publication"]["published"], 0)
         with self.connect() as db:
-            self.assertEqual(db.execute("SELECT count(*) n FROM native_trading_sgo_work").fetchone()["n"], 0)
             inserted = db.execute("""SELECT count(*) n FROM native_trading_snapshot
                 WHERE payload#>>'{sgo_delivery,receipt_sha256}'=%s""", (receipt["receipt_sha256"],)).fetchone()["n"]
             self.assertEqual(inserted, 0)

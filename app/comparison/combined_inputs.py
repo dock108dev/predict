@@ -278,7 +278,6 @@ def validate(bundle):
 
 
 def calculate(bundle, policy, *, details=True):
-    from app.comparison.estimated_ev import evaluate
     from app.comparison.estimated_pair import assemble
     bundle=validate(bundle);state=deepcopy(bundle['state_inputs']);at=stamp(bundle['as_of'])
     if getattr(policy,'benchmark_venue','pinnacle')!=bundle['benchmark_venue']:

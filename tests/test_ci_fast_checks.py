@@ -85,7 +85,7 @@ def test_research_changes_check_immutable_inputs_and_reproducible_export():
 
 
 @pytest.mark.parametrize(
-    "path", ["app/collection/sgo_nhl_scoring.py", "app/research/paper_results.py"]
+    "path", ["app/collection/sgo_nhl_scoring.py", "app/research/paper_scoring.py"]
 )
 def test_nhl_scoring_changes_check_exact_scores_and_later_period_proof(path):
     result = selected(path)
@@ -588,7 +588,7 @@ def test_database_role_changes_check_sql_permissions_and_release_guards():
 @pytest.mark.parametrize(
     "path",
     [
-        "app/research/paper_first_decisions.py",
+        "app/research/paper_ledger.py",
         "app/research/paper_result_worker.py",
         "app/dashboard/opportunity_static/current/experiment-depth.js",
     ],

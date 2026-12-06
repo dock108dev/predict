@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 import httpx
-from app.reference.pinnacle_sample import capture,LIMIT
+from offline.odds_api.pinnacle_sample import capture,LIMIT
 
 class BoundedSample(unittest.IsolatedAsyncioTestCase):
     def setUp(self):

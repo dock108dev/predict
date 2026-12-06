@@ -1,6 +1,11 @@
 """NBA score-scope validation atop the shared immutable resolution framework."""
-from app.resolution.core import (NBA_VERSIONS as VERSIONS, record, validate,
-    emit_records, target, resolve)
+from app.resolution.core import (
+    record as record,
+    validate as validate,
+    emit_records as emit_records,
+    target as target,
+    resolve as resolve,
+)
 
 
 def sporting_error(p):

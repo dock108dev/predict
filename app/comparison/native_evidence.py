@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.storage.store import hashed, stamp
 from .native_observation import IDENTITY, dashboard_http_clock, material_revision
-from .source_clock import NATIVE_BOOK_MAX_AGE_SECONDS, eligibility_window
+from .source_clock import eligibility_window
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 

@@ -1,10 +1,9 @@
 """Versioned, exact pregame reference selection and settlement assessment."""
-from datetime import timedelta
 from fractions import Fraction
 
 from app.storage.store import hashed, stamp
 from .cashflows import exact_wire
-from .sgo_reference import BEST_BOOKS, MAX_AGE_SECONDS, american_probability
+from .sgo_reference import BEST_BOOKS, american_probability
 
 VERSION = 'pregame-sportsbook-priority-1'
 ORDINARY_OUTCOMES = {'moneyline': ('home', 'away'), 'spread': ('home', 'away'), 'total': ('over', 'under')}

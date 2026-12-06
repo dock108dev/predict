@@ -1,7 +1,7 @@
 """Allowlisted browser projections. Financial values remain engine Decimal strings."""
 from datetime import datetime, timezone
 from decimal import Decimal
-from app.arbitrage import wire, seconds
+from app.arbitrage import seconds
 
 VENUES={'kalshi':'Kalshi','polymarket_us':'Polymarket US','prophetx':'ProphetX','novig':'Novig'}
 

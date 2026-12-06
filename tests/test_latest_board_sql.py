@@ -975,7 +975,7 @@ class LatestBoardSQL(LatestBoardFixture):
         from app.dashboard.comparison_board_api import mount
         provider=RetainedBoardClient(connector=self.connect);provider.acquire=MagicMock(side_effect=AssertionError('provider forbidden'))
         app=web.Application();mount(app,provider)
-        with patch('app.dashboard.comparison_board_api.connect',side_effect=self.connect),patch('app.dashboard.scanner_api.connect',side_effect=self.connect):
+        with patch('app.dashboard.comparison_board_api.connect',side_effect=self.connect):
             async with TestClient(TestServer(app)) as client:
                 with patch('app.dashboard.comparison_board_api.calculate_current',side_effect=AssertionError('request finance forbidden')),patch.object(latest,'calculate_current',side_effect=AssertionError('request finance forbidden')):
                     for _ in range(2):

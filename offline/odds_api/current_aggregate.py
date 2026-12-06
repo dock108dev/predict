@@ -1,7 +1,7 @@
 """Historical Odds API scheduler exercised against injected fixtures."""
 import asyncio
-from .current_ingress import operation, call
-from .bulk_checkpoint import owned_thread
+from app.collection.current_ingress import operation, call
+from app.collection.bulk_checkpoint import owned_thread
 import base64
 import json
 from copy import deepcopy
@@ -10,8 +10,9 @@ import time
 from urllib.parse import quote
 from app.dashboard.current_contract import stamp
 from app.reference.product import SPORT_KEYS
-from .current_policy import ROOT, PregameWindowClosed, aggregate_scope, aggregate_requests, live_enabled, odds_api_cutoff
-from .current_aggregate_policy import POLICY
+from app.collection.current_policy import ROOT, PregameWindowClosed, aggregate_scope, live_enabled
+from app.collection.current_aggregate_policy import POLICY
+from .requests import aggregate_requests, odds_api_cutoff
 from .current_quota import QuotaLedger, QuotaStop, load_window, now
 
 BASE=POLICY.endpoint
@@ -53,7 +54,7 @@ class CurrentOddsTransport:
             raw=bytes(body)
             import json
             from urllib.parse import unquote
-            from .current_aggregate_admission import parse_frame
+            from app.collection.current_aggregate_admission import parse_frame
             parsed_frame=None;parse_error=False
             try:
                 parsed_frame=parse_frame(raw)
@@ -300,7 +301,7 @@ class AggregateScheduler:
             if not transport_started:
                 await self.accounting('cancel_before_transport',aid)
                 raise
-            from .current_transport_diagnostics import exception_kind
+            from app.collection.current_transport_diagnostics import exception_kind
             phase=getattr(self.transport,'phase',None)
             diagnostic=dict(**exception_kind(exc),elapsed_seconds=round(time.perf_counter()-tick,6),
                 transport_phase=phase if phase in ('idle','request_start','dns','connection',
@@ -429,7 +430,7 @@ class AggregateScheduler:
         if self.bootstrapped and inventory and (stamp(now())-stamp(inventory['at'])).total_seconds()>=POLICY.inventory_seconds:self.bootstrapped=False
         if not self.bootstrapped:
             response=await self.dispatch(dict(path='/v4/sports',params={}),0,bootstrap=True)
-            from .current_aggregate_admission import parse_frame
+            from app.collection.current_aggregate_admission import parse_frame
             if response.get('parse_error'):raise QuotaStop('aggregate_bootstrap_schema')
             sports=(response.get('parsed_frame') or parse_frame(response['body'])).payload
             if not isinstance(sports,list) or len(sports)>512 or any(not isinstance(x,dict) or not isinstance(x.get('key'),str) or type(x.get('active')) is not bool for x in sports):
@@ -468,7 +469,7 @@ class AggregateScheduler:
         self.issue_context['sport']=sport
         states=deepcopy(self.service.states)
         due=self.quota_due()
-        from .current_aggregate_admission import admit_venues,market_exclusions,parse_frame,pregame_frame
+        from app.collection.current_aggregate_admission import admit_venues,market_exclusions,parse_frame,pregame_frame
         decode_started=time.perf_counter()
         self.phase='decoding'
         if response.get('parse_error'):raise ValueError('aggregate_json_invalid')
@@ -550,7 +551,7 @@ class AggregateScheduler:
                     exception_class=type(exc).__name__,runtime_id=self.service.runtime_id,
                     attempt_id=self.issue_context.get('attempt_id'),sport=self.issue_context.get('sport'),
                     received_at=self.metrics.get('last_received_at'),receipt_sha256=self.metrics.get('last_body_sha256'))
-                from .odds_http import BudgetStop
+                from app.collection.odds_http import BudgetStop
                 storage_codes={'current_observation_storage_cap','current_observation_record_cap','current_observation_incomplete_tail',
                     'current_observation_manifest_corrupt','current_observation_integrity_failed',
                     'current_observation_disk_free_floor','current_observation_segment_cap'}

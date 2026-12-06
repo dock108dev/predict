@@ -443,11 +443,13 @@ class SGODashboardDelivery(PregameFixture):
             self.assertFalse(external)
             self.assertTrue(packets)
             self.assertTrue(any(packet.get("total", 0) > 512 for packet in packets))
-            self.assertTrue(
-                any(
-                    packet.get("update_scope") == {"sport": "NBA"} for packet in packets
-                )
-            )
+            # A sport that exceeds the live-read cap is served through narrower
+            # requests. The successful NBA packet must carry this exact update.
+            self.assertTrue(any(
+                packet.get("update_scope", {}).get("sport") == "NBA"
+                and any(exact(offer) == exact(withdrawn) for offer in packet.get("tracked_offers", ()))
+                for packet in packets
+            ))
             self.assertGreaterEqual(live_statuses.count(503), 2)
             self.assertTrue(
                 all(

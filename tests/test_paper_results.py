@@ -2,7 +2,8 @@ from copy import deepcopy
 from fractions import Fraction
 from hashlib import sha256
 
-from app.research import paper, paper_results as results
+from app.research import paper, paper_scoring
+from offline.paper import paper_results as results
 from app.storage.store import encoded
 
 
@@ -184,7 +185,7 @@ def test_archived_nhl_shootout_credits_one_goal_for_spreads_and_totals(monkeypat
     raw = event("F (SO)", overtime=(0, 0), shootout=(2, 1))
     raw.update(eventID=ODDS_ID)
     raw["status"]["startsAt"] = START
-    monkeypatch.setattr(results.original_receipts, "read_by_digest", lambda _: encoded(dict(data=[raw])))
+    monkeypatch.setattr(paper_scoring.original_receipts, "read_by_digest", lambda _: encoded(dict(data=[raw])))
     checked = results._nhl_result_scoring(frozen, item, source, results._original_events)
     assert checked["shootout_attempt_scores"] == {"home": 2, "away": 1}
     assert checked["scores"] == {"home": 3, "away": 2}

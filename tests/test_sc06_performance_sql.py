@@ -6,7 +6,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 
 from app.storage.current_rows import prepare, CurrentRowStore
 from app.storage.scanner_publication import transaction
-from app.dashboard.scanner_api import Scanner
+from offline.scanner.scanner_api import Scanner
 from tests import test_sc02_sql as sql
 from tests.sc06_fixture import records, native_books, AuthoredAdapters, Clock
 from tests.test_sc03_finance import AT

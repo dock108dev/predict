@@ -1,5 +1,5 @@
 """Independent decimal wire oracle, separate from adapters and comparison reducers."""
-from collections import defaultdict,Counter
+from collections import Counter
 from decimal import Decimal as D
 from pathlib import Path
 import base64,json,sys

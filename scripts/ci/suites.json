@@ -72,6 +72,7 @@
     "tests": [
       "tests/test_current_service.py",
       "tests/test_data_runtime_unit.py",
+      "tests/test_prepared_views.py",
       "tests/test_selected_fee_operation.py"
     ]
   },

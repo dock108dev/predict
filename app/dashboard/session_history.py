@@ -212,7 +212,6 @@ def resolution_history(folder, through_cursor=None):
     Prefix token uses the same durable cursor algorithm as SessionProjection.
     No sidecar journal or mutation of completed packages is involved.
     """
-    from app.dashboard.session_projection import stable
     from app.resolution.core import validate, MAX_RECORDS
 
     negative=_retained_empty_resolution(folder) if through_cursor is None else None

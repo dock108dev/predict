@@ -326,8 +326,7 @@ class CurrentReadPrivacy(AioHTTPTestCase):
         from app.dashboard.comparison_board_api import mount
         app=web.Application()
         self.provider=SimpleNamespace(closed=False,closing=False,dispatch=True)
-        with patch('app.dashboard.scanner_api.mount'):
-            mount(app,self.provider)
+        mount(app,self.provider)
         return app
 
     async def test_internal_read_errors_are_private_and_recovery_codes_survive(self):
@@ -353,17 +352,17 @@ class CurrentReadPrivacy(AioHTTPTestCase):
 
 class ScannerReadPrivacy(AioHTTPTestCase):
     async def get_application(self):
-        from app.dashboard.scanner_api import mount
+        from offline.scanner.scanner_api import mount
         self.scanner=Mock(close=AsyncMock())
         app=web.Application()
-        with patch('app.dashboard.scanner_api.Scanner',return_value=self.scanner), \
-             patch('app.dashboard.scanner_ticket_api.mount'):
+        with patch('offline.scanner.scanner_api.Scanner',return_value=self.scanner), \
+             patch('offline.scanner.scanner_ticket_api.mount'):
             mount(app,SimpleNamespace())
         return app
 
     async def test_internal_scanner_failure_is_private_and_revision_conflict_remains_409(self):
         self.scanner.projection.view.side_effect=ValueError('SECRET source payload')
-        with self.assertLogs('app.dashboard.scanner_api',level='ERROR') as logs:
+        with self.assertLogs('offline.scanner.scanner_api',level='ERROR') as logs:
             response=await self.client.get('/api/scanner')
         self.assertEqual(response.status,400)
         self.assertNotIn('SECRET',await response.text()+' '.join(logs.output))

@@ -3,7 +3,6 @@ import asyncio
 from copy import deepcopy
 from datetime import timedelta
 import json
-from pathlib import Path
 import time
 from app.collection import coverage
 from app.collection.continuous import ContinuousSession, Discovery, REST, endpoints_for, now, rss, LIMITS

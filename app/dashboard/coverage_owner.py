@@ -340,14 +340,9 @@ class CoverageOwner(MultiOwner):
         return value
 
     def history_paths(self):
-        from app.dashboard.session_history import list_sessions
-        from app.dashboard.native_reviews import historical_paths
-        paths=historical_paths()
-        # Ordinary saved sessions retain their default selection priority.
-        for sid,folder in list_sessions([self.output,self.pilot_output,ROOT/'evidence/aggregate-ingestion-20260929/sessions',
-                                       ROOT/'evidence/source-bindings-20260929/sessions']).items():
-            paths.pop(sid,None);paths[sid]=folder
-        return paths
+        from .workspace_sessions import history_paths
+
+        return history_paths(self.output, self.pilot_output)
 
     def current_snapshot(self):
         s=self.session

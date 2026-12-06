@@ -9,8 +9,8 @@ from unittest.mock import patch
 import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from app.collection.current_aggregate import CurrentOddsTransport
-from app.collection.current_quota import QuotaStop
+from offline.odds_api.current_aggregate import CurrentOddsTransport
+from offline.odds_api.current_quota import QuotaStop
 from app.collection.current_transport_diagnostics import exception_kind
 from tests.test_current_conservative_recovery import RecoveryTransport,counters
 
@@ -79,7 +79,7 @@ class DiagnosticRecovery(RecoveryTransport):
         async with TestServer(app) as server:
             wire=CurrentOddsTransport()
             wire.client = aiohttp.ClientSession()
-            with patch('app.collection.current_aggregate.BASE',str(server.make_url('')).rstrip('/')):
+            with patch('offline.odds_api.current_aggregate.BASE',str(server.make_url('')).rstrip('/')):
                 with self.assertRaises(aiohttp.ClientPayloadError):await wire.request(dict(path='/v4/sports',params={}), 'CONTROLLED-key')
             self.assertEqual(wire.response_receipt['status'],200);self.assertEqual(wire.phase,'body');await wire.close()
     async def test_loopback_timeout_before_headers_retains_no_receipt(self):
@@ -89,7 +89,7 @@ class DiagnosticRecovery(RecoveryTransport):
         async with TestServer(app) as server:
             wire=CurrentOddsTransport()
             wire.client = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=.05))
-            with patch('app.collection.current_aggregate.BASE',str(server.make_url('')).rstrip('/')):
+            with patch('offline.odds_api.current_aggregate.BASE',str(server.make_url('')).rstrip('/')):
                 with self.assertRaises(TimeoutError):await wire.request(dict(path='/v4/sports',params={}), 'CONTROLLED-key')
             self.assertIsNone(wire.response_receipt);self.assertEqual(wire.phase,'request_start');await wire.close()
     async def test_loopback_fixture_suppresses_secret_echo(self):
@@ -98,6 +98,6 @@ class DiagnosticRecovery(RecoveryTransport):
         async with TestServer(app) as server:
             wire=CurrentOddsTransport()
             wire.client = aiohttp.ClientSession()
-            with patch('app.collection.current_aggregate.BASE',str(server.make_url('')).rstrip('/')):
+            with patch('offline.odds_api.current_aggregate.BASE',str(server.make_url('')).rstrip('/')):
                 with self.assertRaisesRegex(QuotaStop,'secret_echo'):await wire.request(dict(path='/v4/sports',params={}), 'CONTROLLED-key')
             self.assertEqual(wire.response_receipt['status'],200);await wire.close()

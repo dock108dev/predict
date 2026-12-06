@@ -1,48 +1,32 @@
 # Paper portfolios and backtests
 
-Open **Experiments** from the Predict workspace. Use **All trades** and **By
-day** for saved selections and results, **Games and coverage** for incomplete
-inputs, and **History & evidence** for immutable versions and exports.
-[Workspace navigation](personal-data-workspace.md#experiments)
+Open **Experiments** to see committed T−10 paper tickets and their sporting
+grades. The ledger compares realized and expected P&L for the same graded
+tickets. Data retains protected checkpoints and original responses. Existing
+saved report and export URLs can reopen the exact published version.
 
 ## Win $25 official liquidity
 
-The active **Win $25 · Official Liquidity · Dec 3, 7:50 PM ET** campaign covers
-all six supported leagues through December 31, 2026. The prospective cutoff is
-inclusive. The `official-native-book-win25-1` policy sizes toward $25 modeled
-net win profit from the official retained book and captured fee terms. It
-requires at least 4% unrounded EV and selects at most one side and one total
-per game, preferring main lines. Earlier campaigns and their saved results
-remain in History & evidence with their original rules.
+The collector reads committed Dashboard offers for the game at T−10 and
+records one outcome per campaign and occurrence. A missing or late window
+keeps its own disposition. A qualifying offer has at least 4% unrounded EV,
+American odds from −300 to +300, and enough quantity at the posted ask to win
+at least $25 before fees. The campaign selects at most one side and one total
+per game. When a retained final arrives, the grader settles the modeled outcome
+from the saved ticket terms and the matching score.
 
-**First paper decisions** shows the immutable outcome for each campaign,
-game, schedule and checkpoint target after the exact sportsbook and official
-evidence reaches SQL. The recorded T−9 source deadline and the first-decision
-deadline travel with each target. The panel updates automatically and exposes
-trade, auditable pass, evidence failure or deadline miss. A quote must still
-be valid at evaluation. The prospective decision ledger begins at migration 135.
+A live experiment registers its kickoff date range with the collector. Existing
+dated replay rows and result versions remain available as historical evidence.
+The hosted app no longer schedules replay jobs or builds historical reports.
+If grading ended with an unfinished generation, the saved version and its
+exports remain available under their original identities.
 
-Daily replay independently reads retained inputs, saves its own result versions,
-and attaches sporting grades when they arrive. Late publication can add evidence
-to a replay while the first decision keeps its original outcome. Preserve the
-protected original archive and staging spool with the database during an image
-fallback. [Collector recovery on Hetzner](hetzner.md#collector-recovery-after-the-win-25-receipt-expansion)
+## Offline backtests
 
-## Legacy NCAAB backtest
-
-The first saved policy defaults to
-college basketball games scheduled for November 23, 2026 in America/New_York.
-It is available on the deployed server without activating a trading account or
-leaving a browser open. Existing collector-owned first-observation/T−10 captures
-and bounded sporting-result follow-ups supply the evidence. No new polling,
-orders, account changes or acquisition budget are introduced.
-
-Choose another retained Eastern game date to replay and save it separately. A
-replay describes a retrospective paper calculation. The versioned policy and
-its hash, source checkpoint IDs and deterministic ticket IDs preserve the
-decision basis. Refreshing or repeating a replay over the same inputs reopens
-the existing run. A modified policy or changed evidence produces a separate
-saved run. Prior results and evidence stay accessible.
+From a repository checkout against a disposable database restored from retained
+evidence, run `python -m offline.paper.mens_d1 --database prediction_arb_rehearsal --date 2026-11-23`.
+The replay retains its definition and evidence identities. Repeating the same
+inputs reopens the existing run. Modified inputs create a separate run.
 
 ## Retrospective raw-response recovery
 
@@ -53,7 +37,7 @@ run. It never changes a failed task into a successful capture or borrows initial
 or later prices. Recovery chooses the last eligible response before computing
 EV, without selecting responses by their profitability.
 
-`python -m app.research.recovery --date 2026-11-23` previews admission and counts
+`python -m offline.paper.recovery --database prediction_arb_rehearsal --date 2026-11-23` previews admission and counts
 without writes. Add `--commit` to append reconstructed evidence, a separate
 definition and both portfolios. Repeating identical evidence reopens the saved
 run. The reconstruction uses the original response's prices and reference quotes

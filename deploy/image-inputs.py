@@ -20,7 +20,6 @@ WEB_FILES = {
     b"deploy/managed-config.py",
     b"deploy/image-cleanup.py",
     b"app/dashboard/opportunity_board.py",
-    b"app/dashboard/scanner_client_api.py",
     b"scripts/live_coverage_census.py",
     b"scripts/pipeline_storage_report.py",
     b"scripts/sgo_runtime_census.sql",

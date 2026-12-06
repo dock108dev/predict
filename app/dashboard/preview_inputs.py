@@ -2,7 +2,6 @@
 
 from app.comparison.trade_preview import preview
 from app.storage import comparison_snapshot as snapshots
-from app.storage.store import stamp
 
 
 def claim_cost(row):

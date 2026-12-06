@@ -14,6 +14,7 @@
     "tests/test_admin_database_sql.py": "Required in the disposable PostgreSQL lane. Verifies bounded local database reads and read-only access.",
     "tests/test_sgo_current_rows_sql.py": "Required in the disposable PostgreSQL lane. Exercises source-scoped current rows and sportsbook EV publication and withdrawal.",
     "tests/test_sgo_delivery_sql.py": "Required in the disposable PostgreSQL lane. Exercises exact accepted SGO delivery under competing publication, checkpoint protection and restart.",
+    "tests/test_sgo_last_seen_sql.py": "Required in the disposable PostgreSQL lane. Checks that materially changed sportsbook prices replace the saved Last seen record.",
     "tests/test_sgo_monitor_admission_sql.py": "Required in the disposable PostgreSQL lane. Exercises capped receipt retention, consecutive ordinary Monitor worker pages, exact native publication and the admission guard under concurrent native writes.",
     "tests/test_sgo_native_catalog_sql.py": "Required in the disposable PostgreSQL lane. Exercises exact Novig catalog evidence, replacement and expiry.",
     "tests/test_fee_pricing_sql.py": "Required in scripts/ci/postgres.py against verified disposable PostgreSQL 16: database fee edits reach SGO exchange rows, retain source clocks and leave unrelated venue output unchanged. No provider requests or owner state.",

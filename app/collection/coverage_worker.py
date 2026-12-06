@@ -51,12 +51,12 @@ def resume_arguments(module, arguments):
     return (json.dumps(admission),*arguments[1:])
 
 
-async def run(stopped, *, root, module=None, arguments=(), on_progress=None, wait_for_admission=True):
+async def run(stopped, *, root, module=None, arguments=(), on_progress=None,
+              wait_for_admission=True, pause_on_pressure=False):
     from .background_work import BACKGROUND,AcquisitionDeferred
     start=time.monotonic()
     coverage=module in (None,__name__)
     ordinary=module=='app.collection.ordinary_worker'
-    scanner=module=='app.collection.scanner_worker'
     if stopped():return dict(published=False,reason='updates_stopped')
     # A census deferred at admission otherwise waits the entire two-minute
     # publication interval, phase-locking with recurring raw-input bursts. Wait
@@ -103,7 +103,7 @@ async def run(stopped, *, root, module=None, arguments=(), on_progress=None, wai
         chunks.append(pending)
         return b''.join(chunks)
     reply=asyncio.create_task(bounded_reply())
-    pausable=(coverage or scanner) and hasattr(signal,'SIGSTOP')
+    pausable=(coverage or pause_on_pressure) and hasattr(signal,'SIGSTOP')
     paused=False;pause_started=None;paused_seconds=0;pauses=0
     try:
         while not reply.done():

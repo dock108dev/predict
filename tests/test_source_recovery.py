@@ -111,8 +111,8 @@ class PredictionBudgetForTest:
 class AggregateConnections(unittest.IsolatedAsyncioTestCase):
     async def test_retired_transport_does_not_connect_even_to_available_fixture(self):
         from aiohttp import web
-        from app.collection.current_aggregate import CurrentOddsTransport
-        from app.collection.current_quota import QuotaStop
+        from offline.odds_api.current_aggregate import CurrentOddsTransport
+        from offline.odds_api.current_quota import QuotaStop
 
         connected = []
 
@@ -129,7 +129,7 @@ class AggregateConnections(unittest.IsolatedAsyncioTestCase):
         port = site._server.sockets[0].getsockname()[1]
         transport = CurrentOddsTransport()
         try:
-            with patch('app.collection.current_aggregate.BASE', f'http://127.0.0.1:{port}'):
+            with patch('offline.odds_api.current_aggregate.BASE', f'http://127.0.0.1:{port}'):
                 with self.assertRaisesRegex(QuotaStop, 'provider_retired'):
                     await transport.request({'path':'/v4/sports','params':{}}, 'CONTROLLED-test-key')
             self.assertFalse(connected)

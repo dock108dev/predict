@@ -8,9 +8,9 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from app.collection.current_schedule import schedule
-from app.collection.current_quota import QuotaLedger,QuotaStop
-from app.collection.current_aggregate import AggregateScheduler,PARAMS
+from offline.odds_api.current_schedule import schedule
+from offline.odds_api.current_quota import QuotaLedger,QuotaStop
+from offline.odds_api.current_aggregate import AggregateScheduler,PARAMS
 from app.collection.current_policy import DEFAULT,SPORTS
 from app.collection.current_service import CurrentService
 from app.collection.current_sink import LatestStateSink
@@ -75,7 +75,7 @@ class Cycles(unittest.IsolatedAsyncioTestCase):
                 return dict(status=200,headers=[('x-requests-used',str(test.used)),('x-requests-remaining',str(100000-test.used)),('x-requests-last','0' if bootstrap else '3')],body=json.dumps(raw).encode(),received_at=test.clock())
             async def close(self):pass
         self.scheduler=AggregateScheduler(self.service,ledger=self.q,transport=Wire(),key_loader=lambda:'CONTROLLED-only',window_loader=lambda:WINDOW)
-        self.patch=patch('app.collection.current_aggregate.now',side_effect=self.clock);self.patch.start()
+        self.patch=patch('offline.odds_api.current_aggregate.now',side_effect=self.clock);self.patch.start()
     async def asyncTearDown(self):
         self.patch.stop();await self.scheduler.close();await self.store.close();self.service.ownership.release();self.temp.cleanup()
     async def test_all_scope_each_cycle_no_tabs_no_duplicates_and_sleep_skip(self):
@@ -126,7 +126,7 @@ class Cycles(unittest.IsolatedAsyncioTestCase):
         due=self.q.snapshot()['next_due_at'];count=len(self.calls)
         self.at+=timedelta(seconds=1)
         root=Path(self.temp.name)
-        with patch('app.collection.current_aggregate.ROOT',root),patch.object(self.service.sink,'commit',wraps=self.service.sink.commit) as admitted:
+        with patch('offline.odds_api.current_aggregate.ROOT',root),patch.object(self.service.sink,'commit',wraps=self.service.sink.commit) as admitted:
             await self.scheduler.refresh(['NFL'],'controlled-reference',reference=True)
         self.assertEqual(admitted.call_count,1)
         observation=admitted.call_args.args[0]
@@ -163,14 +163,14 @@ class Cycles(unittest.IsolatedAsyncioTestCase):
 
 class Credentials(unittest.TestCase):
     def test_retired_live_credential_does_not_access_local_files(self):
-        from app.collection.current_aggregate import credential
+        from offline.odds_api.current_aggregate import credential
 
         with patch('pathlib.Path.read_text', side_effect=AssertionError('credential read')):
             with self.assertRaisesRegex(QuotaStop, 'provider_retired'):
                 credential()
 
     def test_paid_headers_and_precise_failed_attempt_retention(self):
-        from app.collection.current_quota import headers
+        from offline.odds_api.current_quota import headers
         self.assertEqual(headers([('x-requests-used','0'),('x-requests-remaining','100000'),('x-requests-last','0')],100000)['remaining'],100000)
         with self.assertRaises(QuotaStop):headers([('x-requests-used','0'),('x-requests-remaining','500'),('x-requests-last','0')],100000)
 

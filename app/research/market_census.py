@@ -507,9 +507,9 @@ def _defer(db, checkpoint_id, delay, reason):
 
 def tick(db, priority=()):
     """Publish one bounded, retained-original summary without issuing any collection requests."""
-    from app.storage import paper_result_queue as queue
+    from . import evidence_publication, experiment
 
-    if queue._late_capture_due(db, queue.utc()):
+    if evidence_publication.late_capture_due(db, experiment.utc()):
         return None
     row = db.execute("""SELECT record.id FROM public.ev_experiment_record record
         JOIN public.ev_experiment_game game ON game.id=record.game_id
@@ -539,13 +539,13 @@ def tick(db, priority=()):
     size = len(encoded(census))
     try:
         with db.transaction():
-            queue._admit(db, size)
+            evidence_publication.admit(db, size)
             published = db.execute("""INSERT INTO public.research_market_census
                 (format_version,checkpoint_id,evidence_revision,payload_bytes,payload)
                 VALUES (%s,%s,%s,%s,%s) ON CONFLICT (format_version,checkpoint_id) DO NOTHING RETURNING checkpoint_id""",
                 (VERSION, checkpoint_id, census["evidence_revision"], size, Jsonb(census))).fetchone()
             db.execute("DELETE FROM public.research_market_census_retry WHERE format_version=%s AND checkpoint_id=%s",
                        (VERSION, checkpoint_id))
-    except queue.PublicationDeferred:
+    except evidence_publication.PublicationDeferred:
         return None
     return published["checkpoint_id"] if published else None

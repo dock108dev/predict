@@ -28,7 +28,7 @@ from app.collection.local_ownership import LocalOwnership
 from app.collection.runtime_client import RuntimeClient
 from app.collection.runtime_status import RuntimeState, read_runtime
 from app.dashboard.current_state import unavailable
-from app.dashboard.scanner_api import Scanner, ScannerReader
+from offline.scanner.scanner_api import Scanner, ScannerReader
 from app.storage.current_rows import CurrentRowStore, contract_id
 from app.storage.payload_codec import payload_row
 from app.storage.scanner_publication import current_revision, transaction
@@ -72,11 +72,6 @@ class FixtureService:
 
     def status(self, *, accounting=None):return dict(runtime_id=self.runtime_id,candidate_digest=self.digest,issues=[],exclusions=[])
     def status_accounting(self):return {}
-
-
-class InertScanner:
-    def start(self):pass
-    async def close(self):pass
 
 
 @skipUnless(SOCKET, 'Explicit maintained disposable DA PostgreSQL lane required')
@@ -292,12 +287,11 @@ class SeparationSQL(IsolatedAsyncioTestCase):
 
     async def test_app_lifecycle_duplicate_owners_and_acknowledged_stop(self):
         service=FixtureService();owner_path=Path(self.directory.name)/'owner'
-        runtime=DataRuntime(service,connector=self.connect,owner=LocalOwnership(owner_path),
-            scanner_factory=lambda service:InertScanner())
+        runtime=DataRuntime(service,connector=self.connect,owner=LocalOwnership(owner_path))
         # No retained Stop from another test, and no production service/adapters.
         await runtime.start()
         duplicate=DataRuntime(FixtureService(),connector=self.connect,
-            owner=LocalOwnership(Path(self.directory.name)/'other-owner'),scanner_factory=lambda service:InertScanner())
+            owner=LocalOwnership(Path(self.directory.name)/'other-owner'))
         try:
             with self.connect() as db:epoch=db.execute('SELECT epoch FROM current_row_epoch').fetchone()['epoch']
             identity=service.runtime_id
@@ -320,7 +314,7 @@ class SeparationSQL(IsolatedAsyncioTestCase):
         finally:await runtime.close()
 
     async def test_http_scanner_filter_poll_reads_do_not_evaluate_or_dispatch(self):
-        from app.dashboard.scanner_api import mount
+        from offline.scanner.scanner_api import mount
         worker=self.scanner()
         try:
             with AuthoredAdapters():
@@ -343,8 +337,8 @@ class SeparationSQL(IsolatedAsyncioTestCase):
         finally:await worker.close()
 
     async def test_full_slate_publishes_current_component_after_unrelated_global_churn(self):
-        from app.collection import scanner_worker
-        from app.dashboard.scanner_api import mount
+        from offline.scanner import scanner_worker
+        from offline.scanner.scanner_api import mount
         from app.storage import scanner_readiness
 
         original = scanner_readiness.capture
@@ -370,7 +364,7 @@ class SeparationSQL(IsolatedAsyncioTestCase):
             return original_publish(db, *args)
 
         with AuthoredAdapters(), patch('app.storage.scanner_readiness.capture', side_effect=capture_with_unrelated_change), \
-                patch('app.collection.scanner_worker.prepare_publication', side_effect=publish_after_change), \
+                patch('offline.scanner.scanner_worker.prepare_publication', side_effect=publish_after_change), \
                 patch('app.storage.current_games.utc', self.clock):
             with self.connect() as db:
                 initial = scanner_worker.turn(db, self.service.runtime_id, at=self.clock)
@@ -391,8 +385,8 @@ class SeparationSQL(IsolatedAsyncioTestCase):
                 self.assertGreater(body['coverage']['evaluated_pairs'], 0)
 
     async def test_full_slate_retains_dated_census_across_source_health_revision(self):
-        from app.collection import scanner_worker
-        from app.dashboard.scanner_api import mount
+        from offline.scanner import scanner_worker
+        from offline.scanner.scanner_api import mount
         from app.storage.scanner_latest import publish_components, read
 
         original = scanner_worker.prepare_publication
@@ -403,7 +397,7 @@ class SeparationSQL(IsolatedAsyncioTestCase):
             self.state.write(self.service)
             return original(db, *args)
 
-        with AuthoredAdapters(), patch('app.collection.scanner_worker.prepare_publication',
+        with AuthoredAdapters(), patch('offline.scanner.scanner_worker.prepare_publication',
                 side_effect=publish_after_source_change), patch('app.storage.current_games.utc', self.clock):
             with self.connect() as db:
                 result = scanner_worker.turn(db, self.service.runtime_id, at=self.clock)
@@ -452,9 +446,9 @@ class SeparationSQL(IsolatedAsyncioTestCase):
                 self.assertEqual(paused['coverage']['state'], 'unavailable')
 
     async def test_full_slate_recaptures_current_native_component_with_separate_census(self):
-        from app.collection import scanner_worker
+        from offline.scanner import scanner_worker
         from app.comparison.current_dependencies import streaming_digest
-        from app.dashboard.scanner_api import mount
+        from offline.scanner.scanner_api import mount
         from app.storage.scanner_latest import read
         from app.storage import scanner_readiness
 

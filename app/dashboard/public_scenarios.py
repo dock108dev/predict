@@ -1,6 +1,5 @@
 """Public contract scenarios on existing engines, bound to an immutable cutoff."""
 from copy import deepcopy
-from decimal import Decimal
 from app.collection import public_contracts as contracts
 
 

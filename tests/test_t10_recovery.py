@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 import pytest
 
-from app.research import experiment, paper, recovery, workspace
+from offline.paper import recovery, reports, workspace_runs
+from app.research import experiment, paper, workspace
 from app.storage.store import stamp
 from tests.latest_board_fixture import SOCKET
 from tests.test_paper_experiments import linear, priced
@@ -169,17 +170,17 @@ class DatedD1RecoverySQL(ResearchWorkspaceFixture):
             assert recovery.record_d1(db, day, 'f' * 64)['eligible_recoveries'] == 0
             preview = recovery.record_d1(db, day, identity)
             assert preview['eligible_recoveries'] == 1 and not preview['checkpoint_ids']
-            before = workspace.replay(db, day, mens_d1.DAILY, {})
+            before = workspace_runs.replay(db, day, mens_d1.DAILY, {})
             retained = recovery.record_d1(db, day, identity, commit=True)
             assert recovery.record_d1(db, day, identity, commit=True) == retained
-            after = workspace.replay(db, day, mens_d1.DAILY, {})
+            after = workspace_runs.replay(db, day, mens_d1.DAILY, {})
             assert after['run']['supersedes'] == before['run']['id']
             recovered = after['report']['games'][0]
             assert (recovered['status'], recovered['original_capture_status']) == ('reconstructed', 'missed')
             assert recovered['checkpoint_id'] == retained['checkpoint_ids'][task['game_id']]
             assert recovered['recovery']['receipt_id'] == identity
             assert db.execute('SELECT late_id FROM ev_experiment_game WHERE id=%s', (task['game_id'],)).fetchone()['late_id'] is None
-            assert workspace.replay(db, day, mens_d1.DAILY, {})['run']['id'] == after['run']['id']
+            assert workspace_runs.replay(db, day, mens_d1.DAILY, {})['run']['id'] == after['run']['id']
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
@@ -215,10 +216,10 @@ class RecoverySQL(ResearchWorkspaceFixture):
                 db.execute("""INSERT INTO research_workspace_definition(version,id,payload_bytes,payload)
                     VALUES(%s,%s,%s,%s)""", (version,version,len(encoded(payload)),Jsonb(payload)))
             with patch.object(paper.math, "calculate", side_effect=linear):
-                strict = workspace.replay(db, "2026-11-23", workspace.PILOT_VERSION, {})
-                first = workspace.replay(db, "2026-11-23", version, {})
-                with patch.object(paper, "report", side_effect=AssertionError("unchanged evidence must reopen without quote decoding")):
-                    second = workspace.replay(db, "2026-11-23", version, {})
+                strict = workspace_runs.replay(db, "2026-11-23", workspace.PILOT_VERSION, {})
+                first = workspace_runs.replay(db, "2026-11-23", version, {})
+                with patch.object(reports, "report", side_effect=AssertionError("unchanged evidence must reopen without quote decoding")):
+                    second = workspace_runs.replay(db, "2026-11-23", version, {})
             assert first["run"]["id"] == second["run"]["id"]
             assert strict["report"]["portfolios"]["all_venues"]["count"] == 0
             assert first["run"]["coverage"]["captured_games"] == 0
@@ -241,12 +242,12 @@ class RecoverySQL(ResearchWorkspaceFixture):
             ):
                 with db.transaction(force_rollback=True):
                     db.execute(query,(original['id'],))
-                    assert workspace._unchanged_recovery_run(db,'2026-11-23',definition) is None
+                    assert workspace_runs._unchanged_recovery_run(db,'2026-11-23',definition) is None
             db.commit()
             with db.transaction():
                 experiment._write(db, "attempt", dict(at="2026-11-23T17:50:10Z",reason="new_evidence"),
                                   game_id=original["id"], checkpoint="late")
             with patch.object(paper.math, "calculate", side_effect=linear):
-                changed = workspace.replay(db, "2026-11-23", version, {})
+                changed = workspace_runs.replay(db, "2026-11-23", version, {})
             assert changed["run"]["id"] != first["run"]["id"]
             assert changed["report"]["games"][0]["attempt_ids"] != first["report"]["games"][0]["attempt_ids"]

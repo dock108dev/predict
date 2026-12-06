@@ -21,9 +21,3 @@ def candidate_files(root):
                 and not any(part.startswith('.') or part=='__pycache__' for part in relative.parts)
                 and path.suffix in ('.py','.js','.cjs','.html','.css','.json','.md','.sh')):
                 yield path
-
-
-def paid_prompt():
-    from .current_policy import RETIRED_ODDS_REASON
-
-    raise SystemExit(RETIRED_ODDS_REASON)

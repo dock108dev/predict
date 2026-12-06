@@ -33,7 +33,7 @@ class Integrated(IsolatedAsyncioTestCase):
     async def test_http_owner_uses_selected_fresh_proof_and_storage_failure_withdraws_authority(self):
         from types import SimpleNamespace
         from aiohttp import web
-        from app.dashboard.scanner_ticket_api import mount
+        from offline.scanner.scanner_ticket_api import mount
         p,f,x,row=ready();captures=[]
         def targeted(capture):
             self.assertFalse(p.lock._is_owned())

@@ -10,9 +10,8 @@ from hashlib import sha256
 import json
 from app.dashboard.session_projection import stable
 from app.dashboard.current_contract import stamp, bounded_decimal
-from app.reference.odds_sample import normalize
+from app.reference.odds_observations import normalize
 from app.reference.aggregate import bind, VENUES
-from app.reference.product import SPORT_KEYS
 from .current_aggregate_policy import MARKET_FAMILIES
 
 
@@ -24,7 +23,7 @@ class ParsedAggregateFrame:
 
 def parse_frame(body):
     """One strict decode retaining original decimal spellings for every adapter."""
-    from app.reference.odds_acquire import strict_json
+    from app.reference.odds_observations import strict_json
     return ParsedAggregateFrame(strict_json(body,parse_float=str),sha256(body).hexdigest())
 
 

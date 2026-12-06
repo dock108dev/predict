@@ -12,7 +12,7 @@ class AlternateAdmissionSQL(LatestBoardFixture):
     async def test_exact_missing_event_withdraws_only_its_alternate_scope(self):
         import json
         from unittest.mock import patch
-        from app.collection.alternate_acquisition import _save_response
+        from offline.odds_api.alternate_acquisition import _save_response
         payload=json.loads(alternate_fixture());eid=payload['id']
         alt,_,_=admit_alternate(json.dumps(payload).encode(),'MLB',AT)
         payload['id']='different-source-event'
@@ -50,8 +50,8 @@ class AlternateAdmissionSQL(LatestBoardFixture):
         import asyncio
         from unittest.mock import patch
         from app.storage.current_rows import LOCK
-        from app.collection.alternate_acquisition import save_response, _save_response, priority_requests
-        from app.collection.current_quota import QuotaStop
+        from offline.odds_api.alternate_acquisition import save_response, _save_response, priority_requests
+        from offline.odds_api.current_quota import QuotaStop
         import json
         payload=alternate_fixture();eid=json.loads(payload)['id']
         response=dict(body=payload,received_at=AT)
@@ -59,7 +59,7 @@ class AlternateAdmissionSQL(LatestBoardFixture):
             db=self.connect();db.execute("SET lock_timeout='30ms'");return db
         with self.connect() as blocker, patch('app.storage.store.connect',side_effect=connection), \
                 patch('app.storage.current_rows.utc',return_value=AT), \
-                patch('app.collection.alternate_acquisition._save_response',wraps=_save_response) as attempts:
+                patch('offline.odds_api.alternate_acquisition._save_response',wraps=_save_response) as attempts:
             blocker.execute('SELECT pg_advisory_lock(%s)',(LOCK,))
             task=asyncio.create_task(asyncio.to_thread(save_response,'MLB',eid,response,'authored-cycle'))
             for _ in range(100):
@@ -85,7 +85,7 @@ class AlternateAdmissionSQL(LatestBoardFixture):
         from datetime import timedelta
         import json
         from unittest.mock import patch
-        from app.collection.alternate_acquisition import _save_response
+        from offline.odds_api.alternate_acquisition import _save_response
         from app.collection.runtime_status import AUTHORITY_LOCK
         from app.storage.store import stamp
 
@@ -128,7 +128,7 @@ class AlternateAdmissionSQL(LatestBoardFixture):
         import asyncio
         import json
         from unittest.mock import patch
-        from app.collection.alternate_acquisition import _save_response
+        from offline.odds_api.alternate_acquisition import _save_response
         from app.collection.runtime_status import AUTHORITY_LOCK
         from app.storage.current_rows import LOCK
 

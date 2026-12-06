@@ -13,20 +13,18 @@ COHORTS = ('pregame_monitor', 'pregame_live', 'pregame_combined')
 SCHEMAS = ('public', 'retained', *COHORTS)
 ARCHIVE_TABLES = ('odds_archive_batch', 'odds_archive_feed_status', 'odds_archive_stage', 'odds_archive_usage')
 
-# Several writes are by normal triggers: saved runs register result jobs,
-# and fee settings invalidate prices.
+# Fee settings invalidate prices. Migration 139 suppresses the remaining
+# runtime-triggered inserts into historical paper_result_input.
 WEB_WRITES = {
     'INSERT': tuple("""
         comparison_snapshot comparison_snapshot_result comparison_publication
         comparison_policy_revision comparison_result_reference current_pregame_work
-        data_runtime_command paper_campaign paper_campaign_day paper_result_dependency
-        paper_result_input paper_result_job paper_result_report research_issue_disposition
-        research_workspace_definition
-        research_workspace_finding research_workspace_run public_fee_schedule
+        data_runtime_command paper_campaign paper_result_input
+        research_issue_disposition public_fee_schedule
     """.split()),
     'UPDATE': tuple("""
         comparison_policy_revision comparison_publication comparison_result_reference
-        paper_campaign_day paper_result_input paper_result_job public_fee_schedule
+        public_fee_schedule
     """.split()),
     'DELETE': ('comparison_result_reference',),
 }
@@ -117,8 +115,6 @@ def _grant_policy(db):
         grant(db, 'INSERT, UPDATE, DELETE', 'public', ('native_trading_offer',), COLLECTOR)
         grant(db, 'INSERT, DELETE', 'public', ('native_trading_snapshot',), COLLECTOR)
         grant(db, 'INSERT', 'public', ('native_trading_sgo_game',), COLLECTOR)
-    if db.execute("SELECT to_regclass('public.native_trading_sgo_work') IS NOT NULL AS present").fetchone()['present']:
-        grant(db, 'INSERT, UPDATE, DELETE', 'public', ('native_trading_sgo_work',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.native_trading_book_summary') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT, UPDATE', 'public', ('native_trading_book_summary',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.paper_campaign_retirement') IS NOT NULL AS present").fetchone()['present']:

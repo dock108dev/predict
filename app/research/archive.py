@@ -1,10 +1,8 @@
 """Connect verified SGO receipt-cutoff replay to the general research population."""
 
 from datetime import date
-from fractions import Fraction as F
 
 from app.comparison import current_pregame as math
-from app.comparison.cashflows import exact_wire as wire
 from app.storage.odds_archive import digest
 from app.storage.odds_archive_replay import replay_event
 from app.storage.store import stamp

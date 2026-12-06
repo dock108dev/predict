@@ -8,6 +8,7 @@ from unittest import skipUnless
 import httpx
 import pytest
 
+from offline.paper import reports
 from app.collection.native_experiment_depth import (
     NativeExperimentDepth, PMUS_CURRENT_HASH, PMUS_TERMS, _pmus_fee, native_bindings, synchronized_native,
 )
@@ -472,7 +473,7 @@ class NativeReplacementSQL(ResearchWorkspaceFixture):
             policy = dict(fixed_policy(target='25'), league='NCAAB', defer_results=True,
                 portfolio_rule=paper.MAIN_FIRST_ONE_PER_GAME, market_scope=paper.MAIN_SPREADS_TOTALS,
                 depth_policy=paper_depth.VERSION, depth_receipts={task['game_id']: saved['id']})
-            report = paper.report(db, day, policy=policy, as_of=self.at, evidence=True)
+            report = reports.report(db, day, policy=policy, as_of=self.at, evidence=True)
 
         selection, = report['portfolios']['best_venue']['tickets']
         comparison, = [row['depth_comparison'] for row in report['games']]

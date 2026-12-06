@@ -1,6 +1,5 @@
 """Finite offline example using invented V4-shaped selections; no network."""
 from datetime import datetime, timezone
-from decimal import Decimal
 from app.adapters.prophetx import Response, book, decode
 from app.models.core import EvidenceKind
 

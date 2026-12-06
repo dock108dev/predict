@@ -5,7 +5,6 @@ from time import monotonic
 from app.storage.store import hashed, encoded, stamp
 from app.storage.current_games import engine_binding, utc
 from app.comparison.combined_inputs import build
-from app.comparison.occurrence_matching import OccurrenceResolver
 
 LOCK = 901091
 MAX_ASSOCIATIONS = 16384

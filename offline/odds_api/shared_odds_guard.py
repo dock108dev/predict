@@ -3,7 +3,7 @@ from functools import wraps
 
 import httpx
 
-from .current_policy import RETIRED_ODDS_REASON
+from app.collection.current_policy import RETIRED_ODDS_REASON
 
 
 def require_mock_transport(transport):

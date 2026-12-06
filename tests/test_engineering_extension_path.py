@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from app.collection.continuous import Discovery, Venue
-from app.collection.source_session import AggregateWorker
+from offline.odds_api.source_session import AggregateWorker
 from app.dashboard.session_history import verified
 from app.dashboard.session_projection import SessionProjection, stamp
 from tests.test_live_completion_bindings import FOURTH
@@ -91,7 +91,7 @@ class ExecutablePath(unittest.IsolatedAsyncioTestCase):
         async def response(http):
             self.assertEqual(http.target,dict(path='/v4/sports',params={}))
             return dict(complete=True,status=200,data=[])
-        with patch.dict('os.environ',{'ODDS_API_KEY':''}),patch('app.collection.credential_handoff.existing_key',return_value='dummy-extension-test-key') as handoff,patch('app.collection.source_session.AggregateHTTP.request',response):
+        with patch.dict('os.environ',{'ODDS_API_KEY':''}),patch('app.collection.credential_handoff.existing_key',return_value='dummy-extension-test-key') as handoff,patch('offline.odds_api.source_session.AggregateHTTP.request',response):
             worker=AggregateWorker(session)
             self.assertIsNone(worker.startup_error)
             await worker.request('/v4/sports',{})

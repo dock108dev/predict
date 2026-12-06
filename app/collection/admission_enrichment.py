@@ -57,7 +57,6 @@ def repair_registry():
 
 def resolve_team(team, competition, venue):
     """Exact observed name/native ID; safeName is evidence, never a fuzzy alias."""
-    from app.normalization.native_registry import native_registry
     reg=repair_registry()
     resolutions=[reg.resolve('team',team.get(k),league=competition,venue=venue,environment='production',native_id=team.get('id')) for k in ('name','safeName') if team.get(k)]
     # Unmapped IDs may bind by exact names. A mapped ID disagreeing with an
@@ -190,7 +189,6 @@ def enrich_game(event, *, share_metadata=False):
     roles=e.get('source_participant_roles',{})
     if set(roles)=={'home','away'} and None not in roles.values() and set(roles.values())==set(e.get('participants',{}).values()):
         e.update(home=roles['home'],away=roles['away'])
-    from app.normalization.native_registry import native_registry
     reg=repair_registry();role_pairs=[]
     for fact in facts:
         roles={role:reg.resolve('team',league=e.get('competition'),venue='kalshi',environment='production',native_id=fact.get(role+'_team_id')).canonical_id for role in ('home','away')}
@@ -260,7 +258,6 @@ def award(event,market,venue):
         block('Unsupported exact award predicate')
     else:
         label,declared=match;native_id=(n.get('custom_strike') or {}).get(TEAM_KEYS[sport])
-        from app.normalization.native_registry import native_registry
         resolved=repair_registry().resolve('team',label,league=sport,venue=venue,environment='production',native_id=native_id)
         entrant=resolved.canonical_id if native_id and resolved.status=='resolved' else None
         if not entrant and native_id and resolved.status!='conflicting':

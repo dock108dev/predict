@@ -7,8 +7,10 @@ from unittest.mock import patch
 
 from psycopg.types.json import Jsonb
 
-from app.research import experiment, paper_campaigns, paper_result_worker, paper_results, records, workspace
-from app.storage import mens_d1_coverage, paper_result_queue as queue
+from offline.paper import campaign_replays, paper_results, workspace_runs
+from app.research import experiment, paper_result_worker, records, workspace
+from app.storage import mens_d1_coverage
+from offline.paper import result_queue as queue
 from app.storage.store import encoded, hashed, stamp
 from tests.latest_board_fixture import SOCKET
 from tests.test_mens_d1_coverage_sql import DAY, MORNING, game, persist
@@ -44,7 +46,7 @@ class PaperResultQueueSQL(ResearchWorkspaceFixture):
         return experiment.observe_outcomes(db, [result], at=self.at)
 
     def save(self, db, registration=None):
-        return workspace.replay(db, "2026-11-23", workspace.PILOT_VERSION, {},
+        return workspace_runs.replay(db, "2026-11-23", workspace.PILOT_VERSION, {},
                                 registration=registration)["run"]["id"]
 
     @staticmethod
@@ -190,7 +192,7 @@ class PaperResultQueueSQL(ResearchWorkspaceFixture):
 
     def test_prior_day_and_official_retention_and_repair_invalidate_result(self):
         with self.connect() as db:
-            run_id = workspace.replay(db, str(DAY), workspace.PILOT_VERSION, {})["run"]["id"]
+            run_id = workspace_runs.replay(db, str(DAY), workspace.PILOT_VERSION, {})["run"]["id"]
             before = queue.process_one(db)
             source = game("official-fixture", ("Duke", "Dartmouth"))
             persist(db, MORNING, [source], purpose="schedule_fixture")
@@ -322,7 +324,7 @@ class PaperResultQueueSQL(ResearchWorkspaceFixture):
             self.discover(db)
             run = self.save(db)
             before = queue.read(db, run)
-        with (patch.object(paper_campaigns, "tick", side_effect=AssertionError("replayed")),
+        with (patch.object(campaign_replays, "tick", side_effect=AssertionError("replayed")),
               patch.object(queue, "repair", side_effect=AssertionError("repaired old work")),
               patch.object(queue, "dispatch", side_effect=AssertionError("dispatched old work")),
               patch.object(queue, "process_one", side_effect=AssertionError("graded old work"))):

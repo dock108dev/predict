@@ -1,7 +1,7 @@
 """Bounded Polymarket subscription groups on one connection, without roster caps."""
 from uuid import uuid4
 from math import ceil
-from app.adapters.polymarket_us import next_market_data, market_slug
+from app.adapters.polymarket_us import market_slug
 
 
 def plan(groups, previous, current, changed):

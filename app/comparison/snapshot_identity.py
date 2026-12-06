@@ -3,7 +3,7 @@ from collections import defaultdict
 from copy import deepcopy
 
 from app.comparison.event_links import instant
-from app.comparison.occurrence_matching import OccurrenceResolver, UNKNOWN
+from app.comparison.occurrence_matching import OccurrenceResolver
 from app.comparison.same_outcome import descriptor, selection_identity
 from app.storage.store import hashed
 

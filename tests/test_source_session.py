@@ -18,6 +18,7 @@ from app.dashboard.session_history import load,project_rows
 from app.collection.transport_session import reopen
 from app.collection.source_session import VERSION,ROLES,validate,configure
 from app.dashboard.price_comparison import comparisons
+from offline.odds_api.source_session import fixture_session
 
 
 def settings(**kw):
@@ -65,7 +66,7 @@ class UnifiedFixture(Fixture):
             value=spec();value.update(mode='mock',reference_enabled=False)
             value['v1_comparison_policy']=None  # Original winner-wire control.
             return value
-        self.owner=CoverageOwner(Path(path)/'unused',pilot_output=Path(path)/'sessions',endpoints=self.endpoints,product_mode=True,spec_factory=config)
+        self.owner=CoverageOwner(Path(path)/'unused',pilot_output=Path(path)/'sessions',endpoints=self.endpoints,product_mode=True,spec_factory=config,session_factory=fixture_session)
         self.client=TestClient(TestServer(create_app(owner=self.owner,sessions={},watch_path=Path(path)/'watches.json')));await self.client.start_server()
         self.origin={'Origin':str(self.client.make_url('/')).rstrip('/')}
         return self.owner
@@ -234,7 +235,7 @@ class Integrated(unittest.IsolatedAsyncioTestCase):
         from app.collection.source_session import bind as original
         def stop_after_normalization(rows):
             result=original(rows);self.o.session.request_stop('SIMULATED stop during processing');return result
-        with patch('app.collection.source_session.bind',side_effect=stop_after_normalization):
+        with patch('offline.odds_api.source_session.bind',side_effect=stop_after_normalization):
             await self.f.start_route();await self.o.session.task;await self.o.finalizer
         self.assertFalse(self.o.session.projection.aggregates);self.assertIsNone(self.o.error)
         self.assertTrue(any(r['type']=='aggregate_http' and r['complete'] for r in reopen(self.o.session.journal.path)['rows']))

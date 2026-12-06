@@ -189,7 +189,7 @@ class ArithmeticResponse(AioHTTPTestCase):
 
 class ScannerFailure(unittest.IsolatedAsyncioTestCase):
     async def test_reconciliation_and_failed_withdrawal_are_safe_and_visible(self):
-        from app.dashboard.scanner_api import Scanner
+        from offline.scanner.scanner_api import Scanner
         from threading import RLock, Event
         scanner=object.__new__(Scanner)
         scanner.closed=False;scanner.durable=True;scanner.wake=Event()
@@ -200,7 +200,7 @@ class ScannerFailure(unittest.IsolatedAsyncioTestCase):
             scanner.closed=True
             raise OSError('SECRET provider payload')
         scanner.once=broken
-        with self.assertLogs('app.dashboard.scanner_api',level='ERROR') as logs:
+        with self.assertLogs('offline.scanner.scanner_api',level='ERROR') as logs:
             await scanner.run()
         scanner.projection.fail.assert_called_once_with('scanner_reconciliation_failed')
         self.assertIn('scanner_failure_withdrawal',' '.join(logs.output))

@@ -33,3 +33,20 @@ include = ["app*"]
 "app.dashboard" = ["static/*", "opportunity_static/*", "opportunity_static/u0/*", "opportunity_static/current/*", "e6_live_static/*", "e6_real_static/*", "e6_recovery_static/*", "*.json"]
 
 "app.dashboard.historical" = ["e5_static/*"]
+
+[tool.setuptools.exclude-package-data]
+# Offline fixture servers read these assets directly from the checkout.
+"app.dashboard" = [
+    "opportunity_static/current/pregame-explanation.js",
+    "opportunity_static/current/pregame-ranking.js",
+    "opportunity_static/current/research-ledger.js",
+    "opportunity_static/current/research-results.js",
+    "opportunity_static/current/pregame-math.js",
+    "opportunity_static/current/pregame.js",
+    "opportunity_static/current/pregame-arbs.js",
+    "opportunity_static/current/pregame.html",
+    "opportunity_static/current/pregame-arbs.html",
+    "opportunity_static/current/research-workspace.js",
+    "opportunity_static/current/research-workspace.html",
+    "opportunity_static/current/scanner[.-]*",
+]

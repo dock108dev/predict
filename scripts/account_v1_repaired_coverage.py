@@ -2,11 +2,9 @@
 """Versioned coverage accounting; no acquisition or invented quotes."""
 import json,sys
 from pathlib import Path
-from collections import Counter,defaultdict
+from collections import defaultdict
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
-from scripts.repair_v1_retained_admission import OUT,OLD,SESSION
-from app.dashboard.session_history import verified
-from app.dashboard.session_projection import stable
+from scripts.repair_v1_retained_admission import OUT,OLD
 from app.collection.source_bindings import SOURCES
 
 def main():

@@ -12,7 +12,6 @@ from psycopg.types.json import Jsonb
 from app.comparison.current_dependencies import digest, encoded_size
 from app.storage.current_rows import LOCK
 from app.storage.scanner_publication import current_revision
-from app.storage.store import encoded
 
 MAX_BYTES = 32 * 1024 * 1024
 FIELDS = ('server_id','epoch','generation','publication','frame','targets','rows','receipts',

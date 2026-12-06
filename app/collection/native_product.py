@@ -6,14 +6,13 @@ explicit approved Start. REST observations are dated snapshots, never stream cla
 import asyncio
 import base64
 from dataclasses import asdict, replace
-from datetime import datetime, timezone
+from datetime import datetime
 from hashlib import sha256
 import json
 from decimal import Decimal
 from urllib.parse import urlsplit
 from app.collection.prediction_producer import PredictionBudget
 from app.collection.native_semantics import purchase_book, SEMANTICS
-from app.models.core import EvidenceKind
 
 SOURCES = ('kalshi','polymarket_us','novig','prophetx')
 REFERENCES = {
@@ -126,7 +125,7 @@ def catalog_from(events,markets,environment,*,at=None):
         elif not outcomes:row['exclusion']='unresolved native participants'
         elif m.state.value!='active':row['exclusion']='inactive or unknown market state'
         cat['markets'].append(row);objects[row['id']]=m
-    from .continuous import select_inventory,now
+    from .continuous import now
     ids=[m['id'] for m in cat['markets'] if m['status']=='active' and not by_event[m['event_id']]['exclusion'] and by_event[m['event_id']]['scheduled_start'] and datetime.fromisoformat(by_event[m['event_id']]['scheduled_start'])>(at or now())][:10]
     cat['selection']=dict(ids=ids,eligible=len(ids))
     return cat,objects

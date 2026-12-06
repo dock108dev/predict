@@ -3,7 +3,7 @@
 Values are explicit semantic assessments, never inferred by comparing prose.
 None is unknown; equivalent assessments need a separate pair-bound approval.
 """
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from app.matching import clone, digest
 
 VERSION = 'settlement-comparator-1'

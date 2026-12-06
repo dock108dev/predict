@@ -2,8 +2,8 @@
 
 The data process owns source collection, admission and affected-game calculations.
 The web process serves Dashboard, Data, Experiments and Settings from committed PostgreSQL
-records and local owner settings. Archive export, paper grading and the retained
-Scanner APIs consume admitted observations through their own workflows.
+records and local owner settings. Archive export and paper grading consume admitted
+observations through their own workflows. Scanner previews run in checkout fixtures.
 [Current pregame](current-pregame.md) · [Runtime](data-app-runtime-contract.md)
 
 ## Personal workspace
@@ -58,12 +58,12 @@ collection does not construct a journal or import old diagnostics. Migrations
 Protected accounts, quota, reservations, settings and financial records retain
 their separate owners. No sports reset is part of separation.
 
-`AggregateScheduler.admit_response` sends admitted `current_aggregate_records`
-through that SQL sink. Shared strict frame parsing and independent venue/reference
-admission belong to `current_aggregate_admission.py`. Raw responses, legacy batch
-wrappers and unknown observation types fail at the ordinary SQL boundary rather
-than being normalized again. Explicit injected `LatestStateSink` fixtures retain
-their separate raw-response adapter.
+SportsGameOdds commits its affected offers through the native trading publication
+path. The Odds API provider value still identifies historical data and its saved
+Novig pause. The installed runtime reads that provider's sealed accounting history
+without inspecting credential files. Historical response parsers preserve the
+source event identity, original prices, clocks and receipt digests.
+[Retained provider fixtures](../offline/odds_api/README.md)
 
 The data CLI selects `CurrentService(database_mode=True)`. The app CLI selects
 `RuntimeClient` and current SQL readers. `DatabasePipeline` owns startup, expiry
@@ -163,22 +163,22 @@ Paths are relative to `app/`.
 
 | Domain | Authoritative modules |
 | --- | --- |
-| Entry points and workspace routes | `dashboard/opportunity_board.py`, `dashboard/multi_game_server.py`, `dashboard/workspace_routes.py` |
+| Entry points and workspace routes | `dashboard/opportunity_board.py`, `dashboard/workspace_app.py`, `dashboard/workspace_routes.py` |
 | Workbench and paper results | `dashboard/research_workspace_api.py`, `research/workspace.py`, `research/paper_campaigns.py`, `dashboard/paper_results_view.py` |
 | Dashboard publication and committed reads | `storage/native_trading.py` owns publication and exposes the read entry points. `storage/native_trading_dashboard.py` reads committed boards, exact offers and coverage. Both use `storage/native_trading_values.py` for exact valuation and retained calculations. |
 | Dashboard browser state | `dashboard/opportunity_static/current/dashboard.js` owns rendering, read lifetimes and viewport state. Its `dashboard-committed.js` and `dashboard-follow.js` apply committed packets and retain exact offer evidence. |
 | Data views and evidence | `dashboard/research_api.py`, `storage/market_board.py`, `storage/acquisition_snapshot.py`, `storage/research_catalog.py`, `dashboard/replay_api.py` |
 | Background lifecycle/status/controls | `collection/data_runtime.py`, `collection/runtime_status.py`, `collection/runtime_client.py` |
 | Configuration and lifecycle | `collection/current_policy.py`, `collection/current_service.py`, `collection/local_ownership.py`, `collection/current_native.py` |
-| Aggregate schedule and accounting | `collection/current_aggregate_policy.py`, `collection/current_schedule.py`, `collection/current_quota.py`, `collection/current_conservative.py` |
-| Credentials and recovery | `collection/credential_handoff.py`, `collection/current_account_recovery.py`, `collection/venue_access.py` |
+| Sportsbook scheduling and accounting | `collection/sportsgameodds_schedule.py`, `collection/sportsgameodds_ledger.py`. Historical Odds API accounting reads use `collection/current_quota.py`. |
+| Credentials and recovery | `collection/sportsgameodds_worker.py`, `collection/venue_access.py`, `collection/current_service.py` |
 | Native HTTP transport | `collection/native_http_transport.py`; `collection/continuous_rest.py` owns sequential admission/pacing/retries with session-owned budgets and an explicit clock |
 | Native discovery selection | `collection/current_native_catalog.py` owns pure bounded selection/diagnostics; `collection/current_native.py` owns discovery/stream lifecycle |
 | Direct admitted-only current ingress and guards | `collection/current_database.py`, `collection/current_storage_policy.py` |
 | Current pregame writes and committed-row reads | `storage/current_pregame.py` owns affected-game calculation/recovery and keeps the public `read` facade; `storage/current_pregame_read.py` owns pure SQL filtering, grouping and pagination. The facade supplies the clock and configured route resolver without changing transaction ownership. |
 | Current SQL ownership and reset | `storage/current_rows.py`, migration 012, `storage/current_reset.py` |
 | PostgreSQL authority | `storage/store.py` owns connections and migrations. `storage/database_roles.py` owns the managed grants for web, collector and archive operations. |
-| Shared latest publications and readers | `storage/scanner_latest.py`, `storage/latest_board.py`, `dashboard/scanner_api.py`; `storage/board_capture.py` owns bounded capture planning and `storage/board_view.py` owns pure captured-result rendering |
+| Shared latest publications and readers | `storage/latest_board.py`; `storage/board_capture.py` owns bounded capture planning and `storage/board_view.py` owns pure captured-result rendering |
 | Selected current inputs and transient calculations | `storage/comparison_board.py`, `dashboard/comparison_board_api.py`, `dashboard/comparison_slate.py` |
 | Occurrence and native adaptation | `comparison/occurrence_matching.py`, `comparison/event_links.py`, `comparison/combined_inputs.py`, `comparison/combined_native.py`, `comparison/domain.py`, `comparison/source_inputs.py` |
 | Policy and request overrides | `comparison/estimated_policy.py`, `comparison/effective_policy.py`, `dashboard/query_policy.py` |
@@ -267,7 +267,7 @@ See [acquisition](acquisition.md) for ownership, capacity and completeness limit
 | SportsGameOdds discovery scope | `app/collection/sportsgameodds_worker.py`, `app/collection/sportsgameodds_adapter.py` | The worker builds the exact request used across a cursor walk. The adapter owns the supported leagues and page bounds. | Worker, transport, checkpoint restore, accounting and SQL admission. |
 | The Odds API featured market keys | `app/collection/current_aggregate_policy.py` | Maps the product market families to their provider request keys. | Configuration, scheduler, quota declarations, quote admission and coverage reporting. |
 | Persisted current event and contract identity | `app/storage/current_rows.py` | Builds the identifiers used to persist and find exact event and contract rows. | Admission, desk overlays, ordinary publication, Scanner and Coverage. |
-| Ordinary page and API routing | `app/dashboard/workspace_routes.py` and `app/dashboard/multi_game_server.py` | Mounts Dashboard, Data, Experiments and Settings and keeps compatibility redirects in one place. The pregame API and retained readers have independent handlers. | `opportunity_board`, workspace navigation and saved bookmarks. |
+| Ordinary page and API routing | `app/dashboard/workspace_routes.py` and `app/dashboard/workspace_app.py` | Mounts Dashboard, Data, Experiments and Settings and keeps compatibility redirects in one place. The pregame API and retained readers have independent handlers. | `opportunity_board`, workspace navigation and saved bookmarks. |
 | Desk and replay phase selection | `app/dashboard/snapshot_display.py` | Applies the pregame boundary consistently to selected rows and related games and pairs. | Current and captured snapshot reads, replay lists and replay details. |
 | Best sportsbook payout and two-sided de-vig | `app/comparison/sgo_reference.py` | Owns the book order, tie-break, exact American-price parsing and normalization of a qualified pair. | Settlement-reviewed SGO reference, direct public book estimates, Browse odds and same-frame SGO baseline. |
 | Desk sportsbook line selection and enrichment | `app/dashboard/desk_sportsbooks.py` | Matches sportsbook prices to the exact displayed live line and applies live freshness. | Live snapshot list and Quote Quality. |

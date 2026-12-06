@@ -10,8 +10,9 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from offline.paper import reports
 from app.comparison import fee_mode, fixed_profit
-from app.dashboard.paper_api import mount
+from offline.paper.paper_api import mount
 from app.dashboard.request_guard import dashboard_guard
 from app.research import paper, paper_evidence
 from app.storage.store import stamp
@@ -298,7 +299,7 @@ def test_one_per_game_leaves_unanchored_and_conflicting_lines_in_candidate_evide
         rows, _ = paper.candidates(snapshot, game_id="g", checkpoint_id="frozen", at=AT, policy=policy)
         [unranked] = rows
         assert unranked["portfolio_selection"] == {"tier": "unranked", "line_role": "alternate", "reason": reason}
-        report = paper.assemble("2026-11-22", AT, policy, [dict(game_id="g", status="captured")], rows, {})
+        report = reports.assemble("2026-11-22", AT, policy, [dict(game_id="g", status="captured")], rows, {})
         assert report["portfolios"]["best_venue"]["count"] == report["games"][0]["tickets"] == 0
         assert report["portfolios"]["all_venues"]["count"] == 1
         assert report["portfolios"]["all_venues"]["candidate_pool_only"]
@@ -446,7 +447,7 @@ async def api_contract():
     client=TestClient(TestServer(app))
     value=dict(report_revision="a"*64,provider_requests=0,orders_submitted=0)
     await client.start_server()
-    with patch("app.dashboard.paper_api.connect",return_value=db),patch.object(paper,"report",return_value=value) as report:
+    with patch("offline.paper.paper_api.connect",return_value=db),patch.object(reports,"report",return_value=value) as report:
         response=await client.get("/api/research/paper?date=2026-11-23")
         assert response.status==200 and await response.json()==value
         assert "READ ONLY" in db.statements[0]

@@ -9,7 +9,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from psycopg.types.json import Jsonb
 
-from app.research.paper_latest import latest
+from offline.paper import reports, workspace_runs
+from offline.paper.paper_latest import latest
 from app.storage import acquisition_snapshot as acquisition
 from app.storage.store import encoded, hashed, stamp
 from tests.latest_board_fixture import LatestBoardFixture, SOCKET
@@ -129,19 +130,19 @@ class MensD1WorkspaceSQL(ResearchWorkspaceFixture):
             self.capture(db, "early", eligible)
             self.advance(db, stamp("2026-11-23T17:50:00Z"))
             self.capture(db, "late", eligible)
-            original = workspace.replay(db, day, workspace.PILOT_VERSION, {})
+            original = workspace_runs.replay(db, day, workspace.PILOT_VERSION, {})
             retained = dict(population, revision="provider-snapshot", kind="retained_provider_snapshot",
                             games=deepcopy(population["games"][:2]))
             with patch.object(mens_d1, "retained_provider_population", return_value=retained):
-                old_snapshot = workspace.save_mens_d1_provider_snapshot(db, day)
+                old_snapshot = workspace_runs.save_mens_d1_provider_snapshot(db, day)
             with patch.object(mens_d1, "daily_population", side_effect=lambda db, day: deepcopy(population)):
-                first = workspace.replay(db, day, mens_d1.DAILY, {})
-                with patch.object(paper, "report", side_effect=AssertionError("unchanged replay decoded checkpoints")):
-                    self.assertEqual(workspace.replay(db, day, mens_d1.DAILY, {}), first)
+                first = workspace_runs.replay(db, day, mens_d1.DAILY, {})
+                with patch.object(reports, "report", side_effect=AssertionError("unchanged replay decoded checkpoints")):
+                    self.assertEqual(workspace_runs.replay(db, day, mens_d1.DAILY, {}), first)
                 population["revision"] = "schedule-2"
                 population["games"][2]["scope_state"] = "unresolved"
                 population["membership_version"] = "season-2"
-                next_run = workspace.replay(db, day, mens_d1.DAILY, {})
+                next_run = workspace_runs.replay(db, day, mens_d1.DAILY, {})
             self.assertNotEqual(next_run["run"]["id"], first["run"]["id"])
             self.assertIsNone(first["run"]["coverage"]["expected_games"])
             self.assertEqual(first["run"]["coverage"]["untracked_games"], 1)
@@ -191,15 +192,15 @@ class CorrectedRecoverySQL(ResearchWorkspaceFixture):
             self.capture(db, "early", excluded)
             self.advance(db, stamp("2026-11-23T18:50:00Z"))
             self.capture(db, "late", excluded)
-            original = workspace.replay(db, day, workspace.PILOT_VERSION, {})
+            original = workspace_runs.replay(db, day, workspace.PILOT_VERSION, {})
             with patch.object(mens_d1, "ORIGINAL_RUN", original["run"]["id"]):
-                corrected = workspace.correct_mens_d1_recovery(db)
+                corrected = workspace_runs.correct_mens_d1_recovery(db)
                 with patch.object(mens_d1, "replay_retained", side_effect=AssertionError("unchanged run repriced")):
-                    self.assertEqual(workspace.correct_mens_d1_recovery(db), corrected)
+                    self.assertEqual(workspace_runs.correct_mens_d1_recovery(db), corrected)
                     zone = db.execute("SELECT current_setting('TimeZone') AS zone").fetchone()["zone"]
                     for alternate_zone in ("America/New_York", "UTC"):
                         db.execute("SELECT set_config('TimeZone',%s,false)", (alternate_zone,))
-                        self.assertEqual(workspace.correct_mens_d1_recovery(db)["run"]["id"], corrected["run"]["id"])
+                        self.assertEqual(workspace_runs.correct_mens_d1_recovery(db)["run"]["id"], corrected["run"]["id"])
                     db.execute("SELECT set_config('TimeZone',%s,false)", (zone,))
             coverage = corrected["run"]["coverage"]
             self.assertEqual(coverage["captured_games"], 1)
@@ -236,11 +237,11 @@ class FrozenOriginalWorkspaceSQL(ResearchWorkspaceFixture):
             receipt = original_receipts.capture(scope,
                 PageResponse(200, body, self.at.isoformat(), None), root=root)
             self.capture(db, "late", game, receipt_sha256=receipt["receipt_sha256"])
-            replay = workspace.replay(db, "2026-11-23", workspace.PILOT_VERSION, {})
+            replay = workspace_runs.replay(db, "2026-11-23", workspace.PILOT_VERSION, {})
             game_id = replay["report"]["games"][0]["game_id"]
             endpoint = f'{research_workspace_api.BASE}/runs/{replay["run"]["id"]}/evidence/{game_id}'
             app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
-            research_workspace_api.mount(app, campaigns_only=True)
+            research_workspace_api.mount(app)
             with patch.object(original_receipts, "directory", return_value=root), \
                     patch.object(research_workspace_api, "connect", self.connect):
                 async with TestClient(TestServer(app)) as client:
@@ -308,7 +309,7 @@ class ResearchWorkspaceSQL(ResearchWorkspaceFixture):
 
     async def test_saved_replay_keeps_evidence_and_definition_history(self):
         from app.dashboard.request_guard import dashboard_guard
-        from app.dashboard.research_workspace_api import BASE, mount
+        from offline.paper.workspace_api import BASE, mount
         from app.research import experiment, paper, workspace
 
         game = self.game("source-captured", "2026-11-23T18:00:00Z")

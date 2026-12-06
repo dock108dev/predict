@@ -106,7 +106,6 @@ class RefreshWriter:
 
     def run(self,snapshot):
         from app.dashboard.pipeline import Pipeline
-        from app.dashboard.bounds import DeadlineConnection
         entered=monotonic()
         state=pickle.loads(snapshot)
         if state['sid']!=self.sid:raise ValueError('refresh session mismatch')

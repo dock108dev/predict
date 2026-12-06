@@ -5,7 +5,6 @@ All durations use a monotonic clock; estimated bytes are serialized fixture byte
 not an estimate of Python heap use. Database readback, not return counts, proves
 commit. Timings are inclusive and must not be added across nested stages.
 """
-import asyncio
 from collections import deque
 from contextlib import contextmanager
 from time import perf_counter

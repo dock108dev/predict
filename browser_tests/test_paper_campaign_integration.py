@@ -20,7 +20,7 @@ class LiveExperimentIntegration(LatestBoardFixture):
     async def test_create_revise_and_end_a_live_experiment(self):
         provider = InjectedTestProvider()
         provider.status = lambda: {}
-        today = paper_campaigns.queue.utc().astimezone(paper_campaigns.EASTERN).date()
+        today = paper_campaigns.experiment.utc().astimezone(paper_campaigns.EASTERN).date()
         start, end = str(today), str(today + timedelta(days=7))
         name = "Live Win $25 fixture"
         async with TestServer(create_app(provider, owner())) as server, async_playwright() as runtime:

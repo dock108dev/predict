@@ -3,7 +3,6 @@ from datetime import timezone
 import re
 import json
 import sys
-from app.normalization.registry import Registry
 from app.normalization import reviewed_winner
 from app.reference.product import time
 LEAGUE='NCAAF'

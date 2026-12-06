@@ -16,7 +16,7 @@ from time import monotonic
 
 from .current_ingress import call, operation
 from .current_policy import ROOT, PregameWindowClosed, aggregate_scope, live_enabled
-from .sportsgameodds_adapter import PROPHETX_BOOKMAKER_ID, Traversal, clock_sample, exact_event_retrieval
+from .sportsgameodds_adapter import Traversal, clock_sample, exact_event_retrieval
 from .sportsgameodds_collector import (
     AccountAdmissionDelayed, DailyObjectPacing, DiscoveryScopeMismatch, GuardedPageCollector,
     InvalidProviderPage, RejectedCursor,

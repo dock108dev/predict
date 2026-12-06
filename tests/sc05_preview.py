@@ -11,8 +11,8 @@ import resource
 import sys
 from pathlib import Path
 from aiohttp import web
-from app.dashboard.scanner_api import mount
-from app.dashboard.scanner_client_api import mount as mount_client
+from offline.scanner.scanner_api import mount
+from offline.scanner.scanner_client_api import mount as mount_client
 from app.comparison.scanner_destinations import Destinations
 from tests.sc03_fixture import ready
 from tests.test_sc03_tickets import catalog

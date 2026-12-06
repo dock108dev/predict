@@ -27,7 +27,7 @@ def period_binding(sport, key):
 
 def normalize_event(body, sport, received_at):
     """Single-event odds response, retaining the ORIGINAL body hash and all fields."""
-    from app.reference.odds_sample import normalize
+    from app.reference.odds_observations import normalize
     return normalize(body, sport, received_at, _event_object=True)
 
 

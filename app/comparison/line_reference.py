@@ -6,7 +6,6 @@ this is neither a settlement equivalence nor a complete probability model.
 from collections import defaultdict
 from copy import deepcopy
 from dataclasses import replace
-from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
 

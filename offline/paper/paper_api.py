@@ -7,7 +7,7 @@ import re
 from aiohttp import web
 
 from app.storage.store import connect, encoded
-from .local_security import HEADERS, PublicRequestError
+from app.dashboard.local_security import HEADERS, PublicRequestError
 
 
 def mount(app):
@@ -36,8 +36,8 @@ def mount(app):
             raise PublicRequestError("Invalid paper report revision.")
 
         def work():
-            from app.research.paper import report
-            from app.research.paper_latest import latest
+            from .reports import report
+            from .paper_latest import latest
             with connect() as db, db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 db.execute("SET LOCAL statement_timeout='10s'")

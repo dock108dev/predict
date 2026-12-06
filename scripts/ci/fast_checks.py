@@ -54,6 +54,7 @@ SQL_WORKSPACE = SQL_CORE | {
 }
 SQL_SGO = {
     "tests/test_sgo_delivery_sql.py",
+    "tests/test_sgo_last_seen_sql.py",
     SGO_MONITOR_SQL,
     "tests/test_sportsgameodds_ingress_sql.py",
     "tests/test_sportsgameodds_reference_sql.py",
@@ -113,6 +114,7 @@ DOMAINS = {
         "tests/test_paper_experiments.py",
         "tests/test_experiment_api.py",
         "tests/test_data_workspace_client.py",
+        "tests/test_prepared_views.py",
         "tests/test_catalog_admission.py",
         "tests/test_workspace_fee_mode_api.py",
         "tests/test_workspace_capture_client.py",
@@ -272,7 +274,9 @@ def plan(root, paths, *, broad=False):
             "app/storage/migrations/138_live_paper_grades.sql",
             "app/storage/migrations/140_dashboard_paper_decisions.sql",
             "app/research/paper_board.py",
-            "app/research/paper_first_decisions.py",
+            "app/research/paper_ledger.py",
+            "app/research/paper_scoring.py",
+            "app/research/evidence_publication.py",
             "app/research/paper_live_results.py",
             "app/research/paper_result_worker.py",
             "app/dashboard/research_workspace_api.py",
@@ -379,17 +383,15 @@ def plan(root, paths, *, broad=False):
                     "tests/test_native_experiment_depth.py::NativeReplacementSQL",
                 }
             )
-        if (
-            path.startswith("app/research/paper")
-            or path == "app/dashboard/paper_api.py"
-        ):
+        if path.startswith("app/research/paper") or path.startswith("offline/paper/"):
             sql.add("tests/test_paper_experiments_sql.py")
         if path.startswith(
             (
                 "app/research/paper_result",
                 "app/research/paper_campaign",
                 "tests/test_paper_campaign",
-                "app/storage/paper_result",
+                "app/storage/paper_report",
+                "offline/paper/",
                 "app/dashboard/paper_result",
                 "tests/test_paper_result",
             )
@@ -419,7 +421,8 @@ def plan(root, paths, *, broad=False):
             "app/collection/sgo_nhl_scoring.py",
             "app/collection/sportsgameodds_adapter.py",
             "app/research/experiment.py",
-            "app/research/paper_results.py",
+            "app/research/paper_scoring.py",
+            "offline/paper/paper_results.py",
             "tests/test_sgo_nhl_scoring.py",
             "tests/test_paper_results.py",
         ):
@@ -427,7 +430,7 @@ def plan(root, paths, *, broad=False):
             sql.add(
                 "tests/test_ev_experiment_sql.py::ExperimentSQL::test_same_score_nhl_outcomes_retain_new_period_proof_without_losing_it_on_repeats"
             )
-        if path in ("app/research/recovery.py", "tests/test_t10_recovery.py"):
+        if path in ("offline/paper/recovery.py", "tests/test_t10_recovery.py"):
             pure.add("tests/test_t10_recovery.py")
             sql.add("tests/test_t10_recovery.py::RecoverySQL")
         if path.startswith(("app/", "tests/")) and (

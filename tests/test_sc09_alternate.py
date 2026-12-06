@@ -4,9 +4,9 @@ from pathlib import Path
 import tempfile
 from unittest import TestCase
 from unittest.mock import patch
-from app.collection.alternate_plan import plan
-from app.collection.alternate_acquisition import authority, validate_request, event_request, prioritize
-from app.collection.current_quota import QuotaStop
+from offline.odds_api.alternate_plan import plan
+from offline.odds_api.alternate_acquisition import authority, validate_request, event_request, prioritize
+from offline.odds_api.current_quota import QuotaStop
 from tests import test_current_quota as quota_tests
 WINDOW=quota_tests.WINDOW
 
@@ -16,7 +16,7 @@ GRANT=dict(schema='predict-alternate-authority-1',enabled=True,credits_per_cycle
 
 class AlternatePlan(TestCase):
     def test_missing_event_is_only_exact_zero_charge_alternate_404(self):
-        from app.collection.alternate_acquisition import missing_event
+        from offline.odds_api.alternate_acquisition import missing_event
         r=plan({'NFL':[dict(id='abc')]})['requests'][0]
         req={k:r[k] for k in ('path','params')}
         self.assertTrue(missing_event(req,2,404,0))
@@ -39,7 +39,7 @@ class AlternatePlan(TestCase):
     def test_authority_expires_and_cannot_inflate(self):
         with tempfile.TemporaryDirectory() as directory:
             p=Path(directory)/'authority.json';p.write_text(json.dumps(GRANT))
-            with patch('app.collection.alternate_acquisition.AUTHORITY_PATH',p):
+            with patch('offline.odds_api.alternate_acquisition.AUTHORITY_PATH',p):
                 self.assertIsNotNone(authority('2026-10-31T23:59:59+00:00'))
                 self.assertIsNone(authority('2026-11-01T00:00:00+00:00'))
                 p.write_text(json.dumps(dict(GRANT,credits_per_cycle=236,credits_per_day=13216)))
@@ -54,7 +54,8 @@ class AlternateLedger(TestCase):
     bootstrap=quota_tests.DurableQuota.bootstrap
 
     def test_pregame_lower_bound_tightens_but_cannot_expand_or_duplicate_sealed_cycle(self):
-        from app.collection.current_policy import DEFAULT, aggregate_requests
+        from app.collection.current_policy import DEFAULT
+        from offline.odds_api.requests import aggregate_requests
 
         self.at='2026-10-03T14:00:00+00:00';self.q.bind_window(WINDOW);self.bootstrap()
         manifest, = aggregate_requests(DEFAULT, at=self.at)
@@ -73,7 +74,7 @@ class AlternateLedger(TestCase):
 
     def test_exact_scope_duplicate_and_cycle_budget(self):
         self.at='2026-10-03T14:00:00+00:00';self.q.bind_window(WINDOW);self.bootstrap()
-        with patch('app.collection.alternate_acquisition.authority',return_value=GRANT):
+        with patch('offline.odds_api.alternate_acquisition.authority',return_value=GRANT):
             cid=self.q.begin_cycle(self.owner,[])
             requests=[dict(path=r['path'],params=r['params']) for r in plan({'NFL':[dict(id=str(i)) for i in range(117)]})['requests']]
             with self.assertRaisesRegex(QuotaStop,'budget_exceeded'):self.q.extend_cycle(self.owner,cid,requests,2)
@@ -88,21 +89,21 @@ class AlternateLedger(TestCase):
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock
-from app.collection.alternate_acquisition import acquire
+from offline.odds_api.alternate_acquisition import acquire
 
 
 class CompleteRoute(IsolatedAsyncioTestCase):
     def setUp(self):
         self.now='2026-10-31T20:00:00+00:00'
-        clock=patch('app.collection.current_quota.now',side_effect=lambda:self.now)
+        clock=patch('offline.odds_api.current_quota.now',side_effect=lambda:self.now)
         clock.start();self.addCleanup(clock.stop)
-        priority=patch('app.collection.alternate_acquisition.priority_requests',side_effect=lambda requests,sports:requests)
+        priority=patch('offline.odds_api.alternate_acquisition.priority_requests',side_effect=lambda requests,sports:requests)
         priority.start();self.addCleanup(priority.stop)
 
     async def test_over_budget_census_keeps_featured_and_sends_no_alternate_subset(self):
         scheduler=SimpleNamespace(service=SimpleNamespace(ownership=object(),config={}),cycle_id='cycle',metrics={},quota_due=lambda:'2026-10-31T20:15:00+00:00',ledger=Mock())
         scheduler.dispatch=AsyncMock(return_value=dict(parsed_frame=SimpleNamespace(payload=[dict(id=str(i),commence_time='2026-10-31T23:00:00Z') for i in range(108)])))
-        with patch('app.collection.alternate_acquisition.authority',return_value=GRANT),patch('app.collection.alternate_acquisition.save_event_census'):
+        with patch('offline.odds_api.alternate_acquisition.authority',return_value=GRANT),patch('offline.odds_api.alternate_acquisition.save_event_census'):
             await acquire(scheduler,['NFL'])
         self.assertEqual(scheduler.dispatch.await_count,1)
         self.assertEqual(scheduler.metrics['alternate_state'],'blocked_full_census_exceeds_authorized_cycle')
@@ -115,7 +116,7 @@ class CompleteRoute(IsolatedAsyncioTestCase):
         response=dict(body=b'original')
         scheduler=SimpleNamespace(service=SimpleNamespace(ownership=object(),config={}),cycle_id='cycle',metrics={},quota_due=lambda:'2026-10-31T20:15:00+00:00',ledger=Mock(),permitted=Mock())
         scheduler.dispatch=AsyncMock(side_effect=[census,response])
-        with patch('app.collection.alternate_acquisition.authority',return_value=GRANT),patch('app.collection.alternate_acquisition.save_response') as saved,patch('app.collection.alternate_acquisition.save_event_census'):
+        with patch('offline.odds_api.alternate_acquisition.authority',return_value=GRANT),patch('offline.odds_api.alternate_acquisition.save_response') as saved,patch('offline.odds_api.alternate_acquisition.save_event_census'):
             await acquire(scheduler,['NFL'])
         self.assertEqual(scheduler.metrics['alternate_completed'],1)
         self.assertEqual(scheduler.dispatch.await_args.args[1],2)
@@ -126,7 +127,7 @@ class CompleteRoute(IsolatedAsyncioTestCase):
     async def test_deadline_defers_before_census_without_dispatch_or_reservation(self):
         self.now='2026-10-31T20:14:00+00:00'
         scheduler=SimpleNamespace(metrics={},quota_due=lambda:'2026-10-31T20:15:00+00:00',dispatch=AsyncMock(),ledger=Mock())
-        with patch('app.collection.alternate_acquisition.authority',return_value=GRANT):
+        with patch('offline.odds_api.alternate_acquisition.authority',return_value=GRANT):
             await acquire(scheduler,['NFL'])
         scheduler.dispatch.assert_not_awaited();scheduler.ledger.extend_cycle.assert_not_called()
         self.assertEqual(scheduler.metrics['alternate_state'],'deferred_for_scheduled_refresh')
@@ -143,7 +144,7 @@ class CompleteRoute(IsolatedAsyncioTestCase):
             self.now='2026-10-31T20:14:01+00:00'
             return response
         scheduler.dispatch=AsyncMock(side_effect=dispatch)
-        with patch('app.collection.alternate_acquisition.authority',return_value=GRANT),patch('app.collection.alternate_acquisition.save_response') as saved,patch('app.collection.alternate_acquisition.save_event_census'):
+        with patch('offline.odds_api.alternate_acquisition.authority',return_value=GRANT),patch('offline.odds_api.alternate_acquisition.save_response') as saved,patch('offline.odds_api.alternate_acquisition.save_event_census'):
             await acquire(scheduler,['NFL'])
         self.assertEqual(scheduler.dispatch.await_count,2)
         saved.assert_called_once_with('NFL','a',response,'cycle',pregame_only=True)
@@ -169,7 +170,7 @@ class ExpandedTransport(IsolatedAsyncioTestCase):
         grant=dict(GRANT,credits_per_cycle=300,credits_per_day=16800)
         self.service.database_mode=True
         self.wire.headers=quota_tests.quota(22,2)
-        with patch('app.collection.alternate_acquisition.authority',return_value=grant):
+        with patch('offline.odds_api.alternate_acquisition.authority',return_value=grant):
             self.scheduler.cycle_id=self.q.begin_cycle(self.service.ownership,[])
             r=plan({'NFL':[dict(id='last')]})['requests'][0]
             request=dict(path=r['path'],params=r['params'])
@@ -193,12 +194,12 @@ def test_alternate_plan_interleaves_leagues_without_omitting_events_or_changing_
 
 
 def test_explicit_renewal_supersedes_cutoff_without_changing_budget_guards(tmp_path):
-    from app.collection.alternate_acquisition import check_expiry
+    from offline.odds_api.alternate_acquisition import check_expiry
     import pytest
     p=tmp_path/'renewal.json'
     renewal=dict(GRANT,schema='predict-alternate-authority-2',expires_at=None,credits_per_cycle=300,credits_per_day=16800)
     p.write_text(json.dumps(renewal))
-    with patch('app.collection.alternate_acquisition.AUTHORITY_PATH',p):
+    with patch('offline.odds_api.alternate_acquisition.AUTHORITY_PATH',p):
         check_expiry('2026-11-01T01:00:00+00:00')
         assert authority('2026-11-01T01:00:00+00:00')['credits_per_day']==16800
         p.write_text(json.dumps(dict(renewal,credits_per_cycle=302,credits_per_day=16912)))

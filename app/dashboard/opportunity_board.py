@@ -1,15 +1,16 @@
 """Opportunity board entry point and retained-capture presentation helpers."""
 import argparse
 from aiohttp import web
-from app.dashboard import e6_real as historical
-from app.dashboard.e6_live import validate_saved
-from app.collection.transport_session import reopen
-from app.opportunities.board import display
+from pathlib import Path
 
-ROOT=historical.ROOT
+ROOT=Path(__file__).resolve().parents[2]
 SECOND='2a1fa76c-46a3-4fb8-9d55-403b3b5313b7'
 
 def load_sessions():
+    from app.collection.transport_session import reopen
+    from app.dashboard import e6_real as historical
+    from app.dashboard.e6_live import validate_saved
+
     first=historical.load_package()
     folder=ROOT/'evidence/e6/live-watch/sessions'/SECOND
     second=validate_saved(folder)
@@ -17,6 +18,8 @@ def load_sessions():
             second['session']:(second,reopen(folder/'observations.jsonl')['rows'])}
 
 def present(result):
+    from app.opportunities.board import display
+
     for c in result['candidates']:
         c['display']={k:display(c[k],4 if k in ('raw_gap','raw_combined_price') else 2) for k in ('profit','return_pct','cash','notional','fees','raw_gap','raw_combined_price')}
         for leg in c['legs']:leg['display']={k:display(leg[k],4 if k=='ask' else 2) for k in ('ask','cash','fee','notional','top_size','visible_size')}
@@ -25,9 +28,15 @@ def present(result):
     return result
 
 def create_app(sessions=None, **kwargs):
-    """Keep the public entry point on the authoritative multi-game routes."""
-    from app.dashboard.multi_game_server import create_app as multi_app
-    return multi_app(sessions=sessions, **kwargs)
+    """Use the installed workspace for the SQL owner and the offline fixture otherwise."""
+    provider = kwargs.get('current_provider')
+    if getattr(provider, 'database_mode', False):
+        from .workspace_app import create_app as create_workspace_app
+
+        return create_workspace_app(provider, kwargs.get('owner'), retained_output=kwargs.get('output'))
+    from .multi_game_server import create_app as preview_app
+
+    return preview_app(sessions=sessions, **kwargs)
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--port',type=int,default=8783)

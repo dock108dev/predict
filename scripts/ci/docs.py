@@ -69,6 +69,8 @@ DOCUMENTS = (
     "docs/contracts/predict-admin-1.md",
     "docs/contracts/predict-current-1.md",
     "docs/contracts/predict-retained-prices-1.md",
+    "offline/odds_api/README.md",
+    "offline/scanner/README.md",
 )
 
 

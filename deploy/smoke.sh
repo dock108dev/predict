@@ -104,6 +104,12 @@ request -fsS "$web/" > "$scratch/dashboard.html"
 grep -q '/view/current/dashboard.js' "$scratch/dashboard.html"
 request -fsS "$web/experiments" > "$scratch/experiments.html"
 grep -q '/view/current/experiment-workspace.js' "$scratch/experiments.html"
+for path in /scanner /arbs /my-bets /trading-fees; do
+    [[ $(request -s -o /dev/null -w '%{http_code}' "$web$path") == 410 ]]
+done
+for asset in scanner.js pregame-explanation.js pregame-ranking.js research-ledger.js research-results.js; do
+    [[ $(request -s -o /dev/null -w '%{http_code}' "$web/view/current/$asset") == 404 ]]
+done
 [[ $(request -s -o /dev/null -w '%{http_code}' "$web/api/scanner/summaries") == 404 ]]
 request -fsS "$web/api/research/catalog" > "$scratch/research-catalog.json"
 jq -e '.schema == "predict-research-catalog-1" and .provider_requests == 0 and .scheduled_calculations == 0' "$scratch/research-catalog.json" >/dev/null

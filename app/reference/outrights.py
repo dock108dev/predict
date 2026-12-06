@@ -1,7 +1,6 @@
 """Award observations: no game teams, inferred seasons or exhaustive field claims."""
 from copy import deepcopy
 from hashlib import sha256
-import json
 from app.reference.odds_bindings import BOOKS, CHAMPIONSHIPS
 from app.reference.product import probability, time
 from app.normalization.college_registry import aggregate_registry
@@ -11,7 +10,7 @@ VERSION='odds-award-observation-1'
 AWARDS=dict(NFL='Super Bowl',NBA='NBA Championship',MLB='World Series',NHL='Stanley Cup',NCAAF='CFP National Championship',NCAAB='NCAA Men Division I Championship')
 
 def normalize(body,sport,received_at):
-    from app.reference.odds_acquire import strict_json
+    from app.reference.odds_observations import strict_json
     time(received_at);events=strict_json(body)
     if not isinstance(events,list) or len(events)>32:raise ValueError('Award response bound/shape')
     rows=[];seen=set()

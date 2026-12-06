@@ -1,26 +1,19 @@
 """Explicit one-request owner-approved Pinnacle sample. No startup hook, retries or fallback."""
 import asyncio
-from datetime import datetime,timezone
 from hashlib import sha256
-import json
 import logging
 from pathlib import Path
 import os
 import httpx
-from app.reference.odds_credentials import REFERENCE
+from .odds_credentials import REFERENCE
+from app.reference.retained_receipts import ENDPOINT, now, save
 
-ENDPOINT='https://api.the-odds-api.com/v4/sports/americanfootball_nfl/odds'
 PARAMS=dict(bookmakers='pinnacle',markets='h2h',oddsFormat='decimal',dateFormat='iso')
 LIMIT=256*1024
 ROOT=Path(__file__).resolve().parents[2]
 OUTPUT=ROOT/'evidence/b4-pinnacle-sample-20260921'
 
-def now():return datetime.now(timezone.utc).isoformat()
-def save(folder,name,value):
-    with (folder/name).open('x') as f:
-        json.dump(value,f,indent=2);f.write('\n');f.flush();os.fsync(f.fileno())
-
-from app.collection.shared_odds_guard import shared_capture
+from .shared_odds_guard import shared_capture
 
 @shared_capture
 async def capture(folder,key,*,transport=None):

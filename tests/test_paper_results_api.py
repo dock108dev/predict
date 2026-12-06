@@ -65,16 +65,19 @@ def test_result_status_history_and_exact_variant_exports():
         app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
         mount(app)
         with patch("app.dashboard.research_workspace_api.connect", side_effect=Connection), \
-                patch("app.dashboard.paper_results_view.paper_result_queue.read", side_effect=read_queue):
+                patch("app.dashboard.paper_results_view.paper_report_archive.read", side_effect=read_queue):
             async with TestClient(TestServer(app)) as client:
                 response = await client.get(url + "?status=1")
                 assert response.status == 200
                 value = await response.json()
-                assert value["status"]["stale"]
-                assert value["status"]["state"] == "update_pending"
+                assert not value["status"]["stale"]
+                assert value["status"]["state"] == "graded"
+                assert "Historical grading stopped" in value["status"]["reason"]
                 assert value["status"]["latest_version"] == latest
                 assert value["report"] is None
-                assert (await client.get(url + "?export=report")).status == 409
+                latest_export = await client.get(url + "?export=report")
+                assert latest_export.status == 200
+                assert (await latest_export.json())["version"]["id"] == latest
                 assert (await client.get(url + "?version=" + "f" * 64)).status == 404
                 assert (await client.get(url + "?status=1&status=1")).status == 422
                 assert (await client.get(url + "?variant=combined")).status == 422
@@ -135,5 +138,23 @@ def test_direct_paper_game_and_trade_links_open_experiments():
             legacy = await client.get("/research?game=legacy-catalog-game", allow_redirects=False)
             assert legacy.status == 302
             assert legacy.headers["Location"] == "/data?game=legacy-catalog-game"
+
+    asyncio.run(check())
+
+
+def test_installed_workspace_rejects_historical_generation_before_database_access():
+    async def check():
+        from app.dashboard.research_api import mount as mount_installed
+
+        app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
+        mount_installed(app)
+        with patch("app.dashboard.research_workspace_api.connect", side_effect=AssertionError("database accessed")):
+            async with TestClient(TestServer(app)) as client:
+                origin = str(client.make_url("/")).rstrip("/")
+                replay = await client.post(BASE + "/runs", headers={"Origin": origin},
+                                           json=dict(date="2026-11-24", definition_version="mens-d1"))
+                assert replay.status == 404
+                assert (await client.get(BASE + "/mens-d1-jobs/archived")).status == 404
+                assert (await client.get("/api/research/paper")).status == 404
 
     asyncio.run(check())

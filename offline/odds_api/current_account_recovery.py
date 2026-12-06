@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 from app.dashboard.current_contract import packed, stamp
-from .current_policy import ROOT, RETIRED_ODDS_REASON
+from app.collection.current_policy import ROOT, RETIRED_ODDS_REASON
 from .current_conservative import POLICY, AUTHORITY, digest, recovery_preflight
 from .current_quota import QuotaStop, load_window, owner_runtime
 
@@ -58,7 +58,7 @@ async def observe_and_activate(ledger, owner, candidate_digest, covered, recover
         probes.append(dict(id=recovery_id,at=at,state='observing',runtime_id=runtime,candidate_digest=candidate_digest,
                            authority=AUTHORITY,covered=deepcopy(covered),credential_binding=binding))
     ledger.transact(begin)
-    from .current_transport_diagnostics import exception_kind, receipt
+    from app.collection.current_transport_diagnostics import exception_kind, receipt
     started=time.monotonic();phase='credential';primary=None;cleanup=None
     lag=[0.0];last=[started]
     async def monitor():
@@ -95,7 +95,7 @@ async def observe_and_activate(ledger, owner, candidate_digest, covered, recover
         from .current_quota import headers
         headers(response['headers'],v['ceiling'])
         if response['status']!=200:raise QuotaStop('aggregate_authentication' if response['status'] in (401,403) else 'recovery_observation_failed')
-        from app.reference.odds_acquire import strict_json
+        from app.reference.odds_observations import strict_json
         from app.reference.product import SPORT_KEYS
         sports=strict_json(response['body'])
         if not isinstance(sports,list) or len(sports)>512 or any(not isinstance(s,dict) or not isinstance(s.get('key'),str) or type(s.get('active')) is not bool for s in sports):

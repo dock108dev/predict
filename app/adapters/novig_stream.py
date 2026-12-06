@@ -5,7 +5,7 @@ import json
 import time
 import sys
 from websockets.exceptions import ConnectionClosed, InvalidStatus
-from app.adapters.novig import (OrderImage, Response, HOSTS, decode, identity, native_state)
+from app.adapters.novig import (OrderImage, Response, HOSTS, decode, identity)
 from app.models.core import MarketState
 from app.cleanup import close_outcome
 from app.diagnostics import failure

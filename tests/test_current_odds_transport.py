@@ -2,8 +2,8 @@
 import unittest
 import asyncio
 from multidict import CIMultiDict
-from app.collection.current_aggregate import CurrentOddsTransport
-from app.collection.current_quota import QuotaStop
+from offline.odds_api.current_aggregate import CurrentOddsTransport
+from offline.odds_api.current_quota import QuotaStop
 
 class Content:
     def __init__(self,body):self.body=body
@@ -59,6 +59,6 @@ class WireSafety(unittest.IsolatedAsyncioTestCase):
         transport.client = client
         with self.assertRaises(asyncio.CancelledError):await transport.request(dict(path='/v4/sports',params={}), 'CONTROLLED-dummy-key')
         self.assertEqual(transport.response_receipt['status'],200)
-        from app.collection.current_quota import headers,QuotaStop
+        from offline.odds_api.current_quota import headers,QuotaStop
         with self.assertRaisesRegex(QuotaStop,'missing_duplicate'):headers(transport.response_receipt['headers'])
         self.assertEqual(len(client.calls),1);await transport.close()

@@ -1,7 +1,7 @@
 """Bounded NBX CASH market data; no trading or account operations."""
 import asyncio
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 import json

@@ -1,6 +1,5 @@
 """Fresh socket-only PostgreSQL; every connection verifies exact local identity."""
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess

@@ -1,5 +1,5 @@
 """NCAAB H1 scope; no NBA, football, full-game or ACHIEVEMENTS tie-rule inheritance."""
-from app.normalization.ncaab import event_key, EVENT_FIELDS
+from app.normalization.ncaab import event_key as event_key, EVENT_FIELDS as EVENT_FIELDS
 from app.normalization.first_half import PERIOD, validate_payout
 COMPLETION='first_20_minute_half_definitively_completed'
 SERIES={'moneyline':'KXNCAAMB1HWINNER','spread':'KXNCAAMB1HSPREAD','total':'KXNCAAMB1HTOTAL'}

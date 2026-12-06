@@ -7,8 +7,8 @@ from fractions import Fraction as F
 from app.storage.acquisition_snapshot import read_snapshot
 from app.storage.market_board import offer as display_offer
 from app.storage.store import stamp
-from .ev_movement import offer_measurements
-from .paper import MINIMUM, POLICY, candidates, portfolios
+from app.research.ev_movement import offer_measurements
+from app.research.paper import MINIMUM, POLICY, candidates, portfolios
 
 
 def dated_pulls(db, day, *, selected=None, covering=False, limit=50):

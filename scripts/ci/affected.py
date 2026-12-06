@@ -40,6 +40,7 @@ SGO_SQL = [
     SGO_EXPERIMENT_SQL,
     SGO_MONITOR_SQL,
     "tests/test_sgo_delivery_sql.py",
+    "tests/test_sgo_last_seen_sql.py",
     "tests/test_sportsgameodds_ingress_sql.py",
     "tests/test_sportsgameodds_reference_sql.py",
 ]

@@ -49,14 +49,14 @@ def targets(db, at, *, exclude=()):
                 bool_or(c.payload->>'depth_policy'<>%s) AS legacy_capture,
                 bool_or(c.payload->>'depth_policy'=%s) AS native_capture
              FROM public.paper_campaign c
-             JOIN public.paper_campaign_day d ON d.campaign_id=c.id
              LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
              WHERE (c.payload->>'depth_policy'=%s AND g.event->>'league'='NCAAB'
                  OR c.payload->>'depth_policy' IN (%s,%s)
                      AND t.target_at>=(c.payload->>'prospective_start_at')::timestamptz)
              AND c.created_at<=%s
              AND (retired.cutoff_at IS NULL OR t.target_at<retired.cutoff_at)
-             AND d.game_date=((g.event->>'starts_at')::timestamptz AT TIME ZONE 'America/New_York')::date
+             AND ((g.event->>'starts_at')::timestamptz AT TIME ZONE 'America/New_York')::date
+                 BETWEEN (c.payload->>'start_date')::date AND (c.payload->>'end_date')::date
              AND NOT EXISTS (SELECT 1 FROM public.paper_campaign revision WHERE revision.payload->>'supersedes'=c.id)
         ) AS campaigns ON campaigns.all_sports IS NOT NULL
         WHERE t.checkpoint='late' AND t.state='pending' AND g.early_id IS NOT NULL

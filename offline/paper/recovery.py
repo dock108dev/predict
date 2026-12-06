@@ -13,10 +13,11 @@ from psycopg.types.json import Jsonb
 from app.collection import original_receipts
 from app.comparison import fee_mode
 from app.storage.store import encoded, hashed, stamp
-from . import experiment as owner, paper, workspace
-from .ev_movement import build_snapshot
+from app.research import experiment as owner, paper, workspace
+from . import workspace_runs
+from app.research.ev_movement import build_snapshot
 
-VERSION = "raw-t10-opportunity-recovery-1"
+from app.research.mens_d1 import RECOVERY_VERSION as VERSION
 
 
 def eligible_attempt(game, checkpoint, attempt, metadata):
@@ -147,7 +148,7 @@ def prepare(db, day, *, provider_ids=None, receipt_id=None):
 
 def record_d1(db, day, receipt_id, *, commit=False):
     """Record a selected original on the dated D1 path, independent of live task state."""
-    from . import mens_d1
+    from app.research import mens_d1
 
     if not workspace.HASH.fullmatch(receipt_id):
         raise workspace.SelectionError("Select a retained original response receipt.")
@@ -212,7 +213,7 @@ def record(db, day, *, commit=False):
             db.execute("""INSERT INTO public.research_workspace_definition
                 (version,id,supersedes,payload_bytes,payload) VALUES (%s,%s,NULL,%s,%s)""",
                 (version, identity, size, Jsonb(payload)))
-    result = workspace.replay(db, day, version, {})
+    result = workspace_runs.replay(db, day, version, {})
     return dict(run=result["run"], dispositions=dispositions, provider_requests=0, orders_submitted=0)
 
 
@@ -221,11 +222,12 @@ if __name__ == "__main__":
     from app.storage.store import connect
 
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--database", required=True, help="Name of the offline evidence database.")
     parser.add_argument("--date", required=True)
     parser.add_argument("--commit", action="store_true")
     parser.add_argument("--d1-receipt", help="Recover only eligible men’s D1 games from this exact retained receipt.")
     args = parser.parse_args()
-    with connect() as connection:
+    with connect(args.database) as connection:
         result = (record_d1(connection, args.date, args.d1_receipt, commit=args.commit) if args.d1_receipt else
                   record(connection, args.date, commit=args.commit))
         print(json.dumps(result, default=str))

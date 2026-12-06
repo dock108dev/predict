@@ -1,5 +1,4 @@
 """Explicit retained score-predicate reviews; no discovery or inferred native terms."""
-from copy import deepcopy
 from decimal import Decimal, ROUND_FLOOR, ROUND_CEILING
 from hashlib import sha256
 import json

@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from app.collection.current_quota import QuotaLedger,QuotaStop,headers
+from offline.odds_api.current_quota import QuotaLedger,QuotaStop,headers
 from app.collection.local_ownership import LocalOwnership
 
 AT='2026-10-03T12:00:00+00:00'
@@ -24,8 +24,8 @@ class DurableQuota(unittest.TestCase):
         self.q.dispatched(aid,self.owner);self.q.reconcile(aid,quota(used));return aid
     def paid(self,cost=3):return self.q.reserve(self.owner,'candidate',dict(path='/v4/sports/baseball_mlb/odds',params={}),cost)
     def test_exact_missing_event_repair_preserves_ledger_and_refuses_other_failures(self):
-        from app.collection.alternate_plan import plan
-        from app.collection.current_conservative import digest
+        from offline.odds_api.alternate_plan import plan
+        from offline.odds_api.current_conservative import digest
         self.q.bind_window(WINDOW);self.bootstrap()
         self.at='2026-10-03T12:01:00+00:00'
         aid=self.paid(2);self.q.dispatched(aid,self.owner)
@@ -33,7 +33,7 @@ class DurableQuota(unittest.TestCase):
         request=plan({'NFL':[dict(id='abc')]})['requests'][0]
         self.q.transact(lambda v,at:v['attempts'][aid].update(request={k:request[k] for k in ('path','params')}))
         self.q.pause('aggregate_http_failure');before=self.q._read()
-        with patch('app.collection.current_policy.candidate',return_value=('candidate',{})),patch('app.collection.current_quota.load_window',return_value=WINDOW):
+        with patch('app.collection.current_policy.candidate',return_value=('candidate',{})),patch('offline.odds_api.current_quota.load_window',return_value=WINDOW):
             with self.assertRaisesRegex(QuotaStop,'evidence_mismatch'):
                 self.q.repair_missing_event(self.owner,'candidate',aid,'wrong')
             self.q.repair_missing_event(self.owner,'candidate',aid,digest(before['attempts'][aid]))
@@ -107,11 +107,11 @@ class DurableQuota(unittest.TestCase):
 
     def test_status_jobs_reuse_unchanged_verified_ledger_and_detect_replacement(self):
         from app.collection.quota_status import account_projection, _account_reads
-        from app.collection.current_quota import packed
+        from offline.odds_api.current_quota import packed
         self.q.bind_window(WINDOW);self.bootstrap()
         args=(self.q.directory,)
         with patch.dict(_account_reads,clear=True), \
-             patch('app.collection.current_quota.QuotaLedger',return_value=self.q), \
+             patch('app.collection.current_quota.RetainedQuotaLedger',return_value=self.q), \
              patch.object(self.q,'_read',wraps=self.q._read) as reader, \
              patch('app.collection.current_quota.packed',wraps=packed) as encoder:
             first=account_projection(*args)
@@ -131,7 +131,7 @@ class DurableQuota(unittest.TestCase):
             self.assertEqual((self.q.directory/'quota.json').read_text(),'{}')
 
     def test_accounting_encoder_preserves_existing_canonical_seals(self):
-        from app.collection.current_quota import packed
+        from offline.odds_api.current_quota import packed
         from app.dashboard.current_contract import packed as original
         value={'z': [{'unicode':'é\n', 'decimal':1.25, 'null':None, 'bool':True}], 'a':{}}
         self.assertEqual(packed(value),original(value))
@@ -142,7 +142,7 @@ class DurableQuota(unittest.TestCase):
         self.assertEqual(envelope['sha256'],sha256(original(envelope['value'])).hexdigest())
 
     def test_expanded_capacity_preserves_history_on_restart_and_failed_replace(self):
-        from app.collection.current_quota import ATTEMPT_CAP,LEDGER_BYTE_CAP
+        from offline.odds_api.current_quota import ATTEMPT_CAP,LEDGER_BYTE_CAP
         self.assertGreaterEqual(ATTEMPT_CAP,6*56*153+2000)
         self.assertGreaterEqual(LEDGER_BYTE_CAP,128*1024*1024)
         self.q.bind_window(WINDOW);self.bootstrap()
@@ -156,7 +156,7 @@ class DurableQuota(unittest.TestCase):
         self.q._write(before)
         restart=QuotaLedger(self.q.directory,clock=lambda:self.at)
         self.assertEqual(restart._read(),before)
-        with patch('app.collection.current_quota.os.replace',side_effect=OSError('fixture disk failure')):
+        with patch('offline.odds_api.current_quota.os.replace',side_effect=OSError('fixture disk failure')):
             with self.assertRaises(OSError):restart._write(dict(before,rotation=999))
         self.assertEqual(restart._read(),before)
         self.assertEqual(restart._read()['attempts'][uncertain],before['attempts'][uncertain])
@@ -264,7 +264,7 @@ class DurableQuota(unittest.TestCase):
                 with self.assertRaises(QuotaStop):q.reserve(self.owner,'candidate',{},3)
     def test_write_failure_prevents_dispatch_and_latches(self):
         self.q.bind_window(WINDOW);self.bootstrap()
-        with patch('app.collection.current_quota.os.replace',side_effect=OSError('CONTROLLED')):
+        with patch('offline.odds_api.current_quota.os.replace',side_effect=OSError('CONTROLLED')):
             with self.assertRaisesRegex(QuotaStop,'persistence_failed'):self.paid()
         self.assertEqual(self.q.snapshot()['attempts'],1)
         with self.assertRaises(QuotaStop):self.paid()
@@ -308,7 +308,7 @@ class DurableQuota(unittest.TestCase):
 
     def test_competing_process_cannot_reserve_without_owner(self):
         import subprocess,sys
-        code="from app.collection.local_ownership import LocalOwnership; from app.collection.current_quota import QuotaLedger; import sys; o=LocalOwnership(sys.argv[1]); o.acquire('competitor'); QuotaLedger(sys.argv[2]).reserve(o,'c',{},3)"
+        code="from app.collection.local_ownership import LocalOwnership; from offline.odds_api.current_quota import QuotaLedger; import sys; o=LocalOwnership(sys.argv[1]); o.acquire('competitor'); QuotaLedger(sys.argv[2]).reserve(o,'c',{},3)"
         result=subprocess.run([sys.executable,'-c',code,str(self.root/'owner'),str(self.root/'quota')],capture_output=True)
         self.assertNotEqual(result.returncode,0);self.assertEqual(self.q.snapshot()['attempts'],0)
     def test_restart_clock_jump_missing_file_and_capacity(self):
@@ -325,7 +325,7 @@ class DurableQuota(unittest.TestCase):
         def fill(v,at):
             for i in range(510):v['attempts'][str(i)]=dict(id=str(i),cost=0,state='confirmed',consumed=True)
         self.q.transact(fill)
-        with __import__('unittest.mock',fromlist=['patch']).patch('app.collection.current_quota.ATTEMPT_CAP',512), self.assertRaisesRegex(QuotaStop,'capacity'):self.q.reserve(self.owner,'c',{},0,bootstrap=True)
+        with __import__('unittest.mock',fromlist=['patch']).patch('offline.odds_api.current_quota.ATTEMPT_CAP',512), self.assertRaisesRegex(QuotaStop,'capacity'):self.q.reserve(self.owner,'c',{},0,bootstrap=True)
         self.assertEqual(self.q.snapshot()['reserved'],3)
     def test_unexpected_charge_reduces_observed_allowance(self):
         self.q.bind_window(WINDOW);self.bootstrap();aid=self.paid();self.q.dispatched(aid,self.owner)

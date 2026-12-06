@@ -32,8 +32,6 @@ PUBLIC_READ_REASONS = frozenset((
 
 
 def mount(app,provider):
-    from .scanner_api import mount as mount_scanner
-    mount_scanner(app,provider)
     work=ReadWork();app[READ_WORK]=work
     read_frames=CapturedReads()
     read_frames.guard=work.guard

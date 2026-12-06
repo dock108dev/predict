@@ -1,10 +1,8 @@
 """Invented NFL/provider payloads. No captured provider data or live access."""
-from dataclasses import replace
 from datetime import timedelta, datetime
 from functools import lru_cache
 import json
 
-from .adapter import Response
 from .enrichment import Assessment
 from .records import EVENT, SourceRevision
 

@@ -1,9 +1,10 @@
 """Complete event-odds route with explicit owner authority and durable raw values."""
 from datetime import datetime, timedelta
 import json
-from .current_policy import ROOT, PregameWindowClosed, live_enabled, odds_api_cutoff
+from app.collection.current_policy import ROOT, PregameWindowClosed, live_enabled
 from .current_quota import QuotaStop
-from .current_aggregate_policy import POLICY
+from app.collection.current_aggregate_policy import POLICY
+from .requests import odds_api_cutoff
 from app.reference.product import SPORT_KEYS
 
 AUTHORITY_PATH=ROOT/'.local/predict-alternate-authority.json'
@@ -74,7 +75,7 @@ def save_response(sport,event_id,response,cycle_id,*,pregame_only=False):
     from psycopg.errors import LockNotAvailable, DeadlockDetected, SerializationFailure
     if pregame_only and not response.get('event_missing'):
         from app.storage.odds_retention import pregame
-        from .current_aggregate_admission import parse_frame
+        from app.collection.current_aggregate_admission import parse_frame
 
         frame = response.get('parsed_frame') or parse_frame(response['body'])
         if isinstance(frame.payload, dict) and not pregame(frame.payload.get('commence_time'), response['received_at']):
@@ -95,8 +96,8 @@ def _save_response(sport,event_id,response,cycle_id):
     from app.storage.store import connect
     from app.storage.current_rows import CurrentRowStore, LOCK
     from app.storage import aggregate_receipts
-    from .current_aggregate_admission import admit_alternate, parse_frame
-    from .runtime_status import AUTHORITY_LOCK
+    from app.collection.current_aggregate_admission import admit_alternate, parse_frame
+    from app.collection.runtime_status import AUTHORITY_LOCK
 
     frame = None
     records, complete = [], POLICY.bookmakers
@@ -163,7 +164,7 @@ def handoff_due(scheduler, at, deadline, remaining):
 
 async def acquire(scheduler,sports):
     from .alternate_plan import plan
-    from .bulk_checkpoint import owned_thread
+    from app.collection.bulk_checkpoint import owned_thread
     from .current_quota import now
     grant=authority(now())
     if grant is None:return

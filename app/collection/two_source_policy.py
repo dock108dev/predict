@@ -1,6 +1,6 @@
 """Frozen, prediction-only two-source qualification scope; pure validation."""
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from uuid import UUID
 from .venue_access import REFERENCES
 

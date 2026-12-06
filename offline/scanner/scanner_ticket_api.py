@@ -1,7 +1,7 @@
 """Bounded local ticket commands. Same-origin middleware remains owner."""
 import asyncio
 from aiohttp import web
-from .local_security import read_json, PublicRequestError
+from app.dashboard.local_security import read_json, PublicRequestError
 from app.comparison.scanner_tickets import Tickets, TicketError, selector
 from app.comparison.calculation_control import CalculationStopped
 

@@ -10,8 +10,7 @@ from psycopg import Error
 
 from app.collection.odds_http import BudgetStop
 from app.diagnostics import failure
-from app.research import market_census, paper_board, paper_live_results, records
-from app.storage import paper_result_queue as queue
+from app.research import evidence_publication, experiment, market_census, paper_board, paper_live_results, records
 from app.storage.store import connect
 
 LOG = logging.getLogger(__name__)
@@ -51,14 +50,14 @@ def _supervise_first_decisions(stop):
 
 
 def run(stop, *, connector=connect):
-    census_at = queue.utc()
+    census_at = experiment.utc()
     while not stop.is_set():
         try:
             with connector() as db:
                 db.execute("SET application_name = 'predict-paper-result-grader'")
                 while not stop.is_set():
-                    now = queue.utc()
-                    if not queue._late_capture_due(db, now):
+                    now = experiment.utc()
+                    if not evidence_publication.late_capture_due(db, now):
                         try:
                             paper_live_results.publish(db)
                         except (ValueError, OSError) as error:

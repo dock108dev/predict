@@ -1,7 +1,6 @@
 """Shared native review and settlement logic for bounded winner comparisons."""
 from hashlib import sha256
 import json
-from app.normalization.registry import Registry
 from app.normalization.college_registry import for_event
 from app.reference.product import time
 

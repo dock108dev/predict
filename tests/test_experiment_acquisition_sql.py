@@ -192,14 +192,14 @@ class ExperimentAcquisitionSQL(PregameFixture):
                 {}, {}, worker.now() + timedelta(seconds=1)))
             await asyncio.wait_for(fetching.wait(), timeout=5)
             with self.connect() as db:
-                from app.storage import paper_result_queue
+                from app.research import evidence_publication
 
                 usage = records.retention_usage(db)
                 self.assertEqual(usage['market_page_reserved_bytes'], acquisition_snapshot.ORDINARY_PAGE_BYTES)
                 self.assertLess(cap - usage['total'] - usage['reserved'], experiment.late_checkpoint_bytes('NBA'))
-                with self.assertRaisesRegex(paper_result_queue.PublicationDeferred, 'protected_tminus10_capture_due'):
+                with self.assertRaisesRegex(evidence_publication.PublicationDeferred, 'protected_tminus10_capture_due'):
                     with db.transaction():
-                        paper_result_queue._admit(db, 1024)
+                        evidence_publication.admit(db, 1024)
                 self.assertTrue(acquisition_snapshot.renew_ordinary_page(db, ordinary_pull))
             with self.assertRaisesRegex(ActivityBudgetDelayed, 'protected_tminus10_capture_due'):
                 await SportsGameOddsWorker._fetch(worker, {'leagueID': 'NCAAB'})

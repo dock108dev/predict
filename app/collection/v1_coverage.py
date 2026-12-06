@@ -1,7 +1,6 @@
 """Finite missing-pair discovery; observed links locate, predicates admit."""
 import re
 from .native_scope_bindings import series_binding
-from .source_bindings import required_cells
 from .odds_http import BudgetStop
 from . import coverage
 

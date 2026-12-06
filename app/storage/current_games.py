@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
-from .store import Store, connect, encoded, hashed, stamp, exact_time
+from .store import encoded, hashed, stamp, exact_time
 
 VERSION='predict-stored-game-1'
 MAX_PAYLOAD=8*1024*1024
@@ -27,17 +27,12 @@ def engine_binding():
     paths += ['app/storage/comparison_board.py','app/dashboard/comparison_board.py','app/dashboard/comparison_board_api.py','app/dashboard/grouped_odds.py','app/dashboard/query_policy.py','app/collection/current_database.py','app/comparison/calculation_control.py','app/normalization/registry.py']
     paths += ['app/comparison/calculation_availability.py','app/storage/current_rows.py','app/storage/schedule_metadata.py','app/dashboard/comparison_slate.py']
     paths += ['app/comparison/combined_inputs.py','app/comparison/combined_native.py','app/comparison/occurrence_matching.py','app/collection/current_sink.py','app/collection/current_aggregate_admission.py','app/dashboard/current_normalized.py','app/collection/current_comparison_inputs.py','app/storage/current_games.py']
-    paths += ['app/collection/current_aggregate.py','app/collection/alternate_acquisition.py','app/collection/current_benchmark.py','app/reference/odds_sample.py','app/reference/odds_acquire.py','app/comparison/coverage.py']
-    paths += ['app/comparison/readiness_encoding.py','app/comparison/scanner_readiness.py','app/comparison/readiness_inputs.py','app/storage/scanner_readiness.py','app/fixtures/scanner-readiness-policy-v1.json']
-    paths += ['app/comparison/scanner_finance.py','app/comparison/scanner_projection.py','app/storage/scanner_publication.py','app/dashboard/scanner_api.py',
-              'app/storage/scanner_component.py','app/collection/scanner_worker.py',
-              'app/comparison/scanner_native.py','app/comparison/scanner_kalshi.py','app/comparison/scanner_polymarket.py',
+    paths += ['app/collection/current_benchmark.py','app/reference/odds_observations.py','app/comparison/coverage.py']
+    paths += ['app/comparison/scanner_native.py','app/comparison/scanner_kalshi.py','app/comparison/scanner_polymarket.py',
               'app/fees/product_schedules.py','app/comparison/snapshot_fee_scope.py',
               'app/fixtures/native-scoring-scope/full-game-source-rules.json',
               'app/fixtures/native-scoring-scope/hockey-winner-review-20261112.pdf']
-    paths += ['app/comparison/scanner_ticket_finance.py','app/comparison/scanner_tickets.py','app/comparison/scanner_destinations.py','app/dashboard/scanner_ticket_api.py','app/fixtures/scanner-destinations-v1.json']
-    paths += ['app/comparison/scanner_transitions.py','app/comparison/scanner_summaries.py','app/storage/scanner_preparation.py']
-    paths += ['app/storage/scanner_latest.py','app/storage/latest_board.py','app/storage/grid_read_packet.py','app/storage/grid_packet_store.py','app/storage/board_capture.py','app/storage/board_view.py','app/storage/selected_frame.py','app/storage/shared_json.py','app/storage/slate_reads.py','app/dashboard/read_work.py',
+    paths += ['app/storage/latest_board.py','app/storage/grid_read_packet.py','app/storage/grid_packet_store.py','app/storage/board_capture.py','app/storage/board_view.py','app/storage/selected_frame.py','app/storage/shared_json.py','app/storage/slate_reads.py','app/dashboard/read_work.py',
               'app/collection/runtime_status.py','app/collection/runtime_client.py','app/collection/data_runtime.py']
     paths += ['app/collection/selected_fee_operation.py','app/collection/current_native.py','app/collection/current_native_catalog.py','app/collection/native_sporting_state.py',
               'app/collection/native_fee_metadata.py','app/collection/native_http_transport.py',
@@ -220,7 +215,6 @@ class GameStore:
             inventory=dict(inventory,events=events,markets=[m for m in inventory['markets'] if m['event_id']==native])
             from app.dashboard.session_projection import SessionProjection
             from app.collection.current_sink import normalized_records
-            from app.collection.current_policy import DEFAULT
             reducer=SessionProjection();reducer.inventory={source:inventory}
             rows=self.db.execute("SELECT payload,envelope_id FROM current_source_projection WHERE source=%s AND kind='book'",(source,)).fetchall()
             rows=[r for r in rows if json.loads(r['payload'])['book']['raw']['ref']['event_id']==native]

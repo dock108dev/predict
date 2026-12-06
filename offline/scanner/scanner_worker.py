@@ -13,12 +13,12 @@ from app.comparison.calculation_control import cancellation, checkpoint
 from app.comparison.current_dependencies import digest, instant
 from app.comparison.scanner_projection import Projection
 from app.comparison.scanner_readiness import Selection
-from app.dashboard.scanner_api import component_binding, scanner_marker, scanner_policy
+from offline.scanner.scanner_api import component_binding, scanner_marker, scanner_policy
 from app.storage import scanner_latest, scanner_readiness, store
 from app.storage.scanner_preparation import PreparationCache
-from .continuous import rss
-from .coverage_worker import MAX_PROCESS_BYTES, MAX_SECONDS
-from .runtime_status import read_runtime
+from app.collection.continuous import rss
+from app.collection.coverage_worker import MAX_PROCESS_BYTES, MAX_SECONDS
+from app.collection.runtime_status import read_runtime
 
 
 NATIVE_SELECTION = Selection(venues=('kalshi', 'polymarket_us'))

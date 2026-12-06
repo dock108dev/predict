@@ -14,7 +14,9 @@ from multidict import MultiDict
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from app.collection import current_aggregate, current_policy, current_quota, current_schedule
+from app.collection import current_policy
+from offline.odds_api import current_aggregate, current_quota, current_schedule
+from offline.odds_api.requests import aggregate_markets
 from app.collection.current_aggregate_policy import POLICY
 from tests.test_current_odds_transport import Client, Response
 from app.collection.current_service import CurrentService
@@ -95,11 +97,11 @@ class RuntimeEntrypoints(unittest.TestCase):
     def test_data_runtime_owns_foreground_configuration(self):
         from app.collection import data_runtime
         with patch('sys.argv', ['predict-data', '--current-config', 'synthetic.json']), \
-                patch.object(data_runtime, 'run', new_callable=AsyncMock, return_value=0) as run, \
+                patch.object(data_runtime, 'run', new_callable=AsyncMock, return_value=(0, False)) as run, \
                 self.assertRaises(SystemExit) as error:
             data_runtime.main()
         self.assertEqual(error.exception.code, 0)
-        run.assert_awaited_once_with('synthetic.json')
+        run.assert_awaited_once_with('synthetic.json', unittest.mock.ANY)
 
     def test_launcher_rejects_ignored_config_before_any_local_operations(self):
         root = Path(__file__).resolve().parents[1]
@@ -178,8 +180,8 @@ class RuntimeEntrypoints(unittest.TestCase):
 
 class PolicyOwnership(unittest.TestCase):
     def test_consumers_share_immutable_policy_and_attempt_declaration(self):
-        for consumer in (current_aggregate.POLICY, current_policy.AGGREGATE_POLICY,
-                         current_quota.POLICY, current_schedule.POLICY):
+        for consumer in (current_aggregate.POLICY, current_quota.POLICY,
+                         current_schedule.POLICY):
             self.assertIs(consumer, POLICY)
         with self.assertRaises(FrozenInstanceError):
             POLICY.interval_seconds = 1
@@ -200,12 +202,12 @@ class PolicyOwnership(unittest.TestCase):
             retained=json.loads((Path(temp)/'attempt-controlled-winners.json').read_text())
         self.assertEqual(retained,attempt)
         self.assertEqual(attempt['aggregate_policy'],dict(provider='the_odds_api',scope=['NFL'],status='retired'))
-        legacy = POLICY.record(['NFL'], markets=current_policy.aggregate_markets(config))
+        legacy = POLICY.record(['NFL'], markets=aggregate_markets(config))
         self.assertEqual(legacy['markets'],['h2h'])
         self.assertEqual(legacy['worst_case_credits_per_cycle'],18)
         self.assertEqual(POLICY.markets,('h2h','spreads','totals'))
         for families in ([],['winner'],['moneyline','moneyline']):
-            with self.assertRaises(ValueError):current_policy.aggregate_markets(dict(config,families=families))
+            with self.assertRaises(ValueError):aggregate_markets(dict(config,families=families))
         with self.assertRaises(ValueError):POLICY.record(['NFL'],markets=['props'])
 
     def test_incomplete_config_never_enables_acquisition_implicitly(self):

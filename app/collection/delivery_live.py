@@ -12,15 +12,14 @@ import multiprocessing
 from multiprocessing.reduction import DupFd
 import os
 from pathlib import Path
-import resource
 import shutil
 import time
 
 from .continuous import rss
 from .delivery_budget import CAP, Clock, MIB
 from .delivery_capture import KalshiTransport, Session
-from .delivery_manifest import (ROOT, PRODUCTION_ROOT, SCHEMA, digest, packed, read_json,
-    specification, executable_manifest, verify, validate_spec, validate_approval, validate_session_spec)
+from .delivery_manifest import (SCHEMA, digest, packed, read_json,
+    executable_manifest, verify, validate_spec, validate_approval, validate_session_spec)
 from .delivery_watchdog import Deadlines, terminate, watch, limit_cpu, usage
 from .segmented import fsync_dir
 from .supervised import PROFILE

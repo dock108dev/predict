@@ -77,12 +77,12 @@ Later updates to the current book head do not change the price or evidence of
 an older offer. An observation without a unique match keeps its own price and
 source clocks and supplies no book depth to readers.
 
-The ordinary app answers the superseded board endpoints with HTTP 410 and
-points to `/api/comparison-current`. `/api/boards/readiness`, `/api/coverage` and
-`/api/scanner` are still served. The historical `latest_board` tables are
-available in Admin under `retained`. The data runtime starts `PregameOwner` for current pregame recovery; that owner
-also starts `OrdinaryOwner` for independent research publication. Migration 082
-owns the historical table transition.
+The installed app returns HTTP 410 for the retired Scanner page. Its APIs
+and frontend assets are checkout-only. Data uses the retained
+`/api/odds-replay` read for saved captures. The collector starts `PregameOwner`
+for current pregame recovery and the paper worker reads committed Dashboard
+offers. Historical `latest_board` records remain retained.
+[Scanner fixture](../offline/scanner/README.md)
 
 For an installed upgrade, quiesce the app and data processes and create a
 private custom-format PostgreSQL dump with `pg_dump -Fc`. Capture exports

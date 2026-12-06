@@ -7,8 +7,8 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 
 from app.collection.mens_d1_jobs import _late_capture_due
-from app.collection.odds_http import BudgetStop
-from app.research import experiment, records
+from app.research.evidence_publication import PublicationDeferred, admit as _admit
+from app.storage.paper_report_archive import NATIVE_VERSION, NHL_VERSION, VERSION, load_versions
 from app.storage.experiment_depth import NATIVE_CAMPAIGN_POLICY
 from app.storage.mens_d1_coverage import OFFICIAL_CORROBORATION_VERSION
 from app.storage.store import encoded, hashed
@@ -16,7 +16,6 @@ from app.storage.store import encoded, hashed
 LOG = logging.getLogger(__name__)
 LEASE = timedelta(seconds=90)
 INPUT_BATCH = 64
-VERSION_FIELDS = "r.id,r.supersedes,r.processed_at,r.observed_at,r.evidence_revision,r.grading_rule,r.status"
 
 # CBBD occurrence reconciliation considers adjacent Eastern dates. Provider
 # signals also resolve by exact frozen game or source ID for every sport.
@@ -38,17 +37,13 @@ WHEN job.league IN ('NHL','all-sports') AND EXISTS (
 ) THEN %s ELSE %s END"""
 
 
-class PublicationDeferred(ValueError):
-    """An explicit capacity or capture constraint prevented publication."""
-
-
 def utc():
     return datetime.now(timezone.utc)
 
 
 def repair(db, rule=None):
     """Restore missing job/dependency rows and seed the outbox from retained evidence."""
-    from app.research import paper_results
+    from . import paper_results
 
     with db.transaction():
         db.execute("""SELECT public.paper_result_register(run.id,run.game_date,run.payload)
@@ -114,36 +109,6 @@ def claim(db, *, at=None):
         (at, at, uuid4().hex, at + LEASE)).fetchone()
 
 
-def _admit(db, size):
-    from app.collection.current_storage_policy import SQL_BYTE_CAP, require_disk_space, sql_usage
-    from app.storage.acquisition_snapshot import ORDINARY_LEASE_METADATA_BYTES, ORDINARY_PAGE_BYTES
-    from app.storage.store import ROOT
-
-    # Never wait on a collection writer or publish over a protected capture.
-    for lock in (records.CURRENT_LOCK, records.LOCK):
-        if not db.execute("SELECT pg_try_advisory_xact_lock(%s) held", (lock,)).fetchone()["held"]:
-            raise PublicationDeferred("writer_busy")
-    if _late_capture_due(db, utc()):
-        raise PublicationDeferred("protected_tminus10_capture_due")
-    used = records.retention_usage(db)
-    retained = used["total"] + used["reserved"]
-    if size > records.EVALUATION_RECORD_BYTE_CAP or retained + size > records.TOTAL_BYTE_CAP:
-        raise PublicationDeferred("research_result_storage_capacity")
-    ordinary_page = ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES
-    ordinary_headroom = max(0, ordinary_page - used["market_page_reserved_bytes"])
-    if retained + experiment.sql_runway_bytes(size) + ordinary_headroom > records.TOTAL_BYTE_CAP:
-        raise PublicationDeferred("research_result_ordinary_page_headroom")
-    # A retained lease reserves logical bytes. Its receipt can still grow the
-    # database, so keep the ordinary page's physical runway as well.
-    append_bytes = (size + ordinary_page) * 3
-    if sql_usage(db) + experiment.sql_runway_bytes(size + ordinary_page) > SQL_BYTE_CAP:
-        raise PublicationDeferred("research_result_storage_runway")
-    try:
-        require_disk_space(ROOT / ".local/postgres", append_bytes=append_bytes)
-    except BudgetStop as error:
-        raise PublicationDeferred("research_result_disk_runway") from error
-
-
 def publish(db, job, report, rule):
     identity = hashed([job["run_id"], rule, report["evidence_revision"]])
     size = len(encoded(report))
@@ -183,7 +148,7 @@ def _release(db, job, *, delay=0, error=None):
 
 
 def process_one(db, *, grader=None):
-    from app.research import paper_results
+    from . import paper_results
 
     if _late_capture_due(db, utc()):
         return None
@@ -215,41 +180,22 @@ def process_one(db, *, grader=None):
     return identity
 
 
-def _version(row):
-    return dict(id=row["id"], supersedes=row["supersedes"], processed_at=row["processed_at"].isoformat(),
-        observed_at=row["observed_at"].isoformat() if row["observed_at"] else None,
-        evidence_revision=row["evidence_revision"], grading_rule_version=row["grading_rule"], status=row["status"])
-
-
 def read(db, run_id, result_id=None, *, status_only=False, include_history=True):
-    """Read the publication and dirty state without doing any grading or acquisition."""
-    from app.research import paper_results
-
+    """Read generation state during an explicit offline grading session."""
     job = db.execute(f"""SELECT job.current_result_id,job.last_error,job.applied_rule,
         job.generation,job.processed_generation,{EXPECTED_RULE} AS expected_rule,
         EXISTS (SELECT 1 FROM public.paper_result_input input
             WHERE input.dispatched_at IS NULL AND {MATCH}) AS input_pending
         FROM public.research_workspace_run run LEFT JOIN public.paper_result_job job ON job.run_id=run.id
         WHERE run.id=%s AND (job.run_id IS NOT NULL OR public.paper_result_is_run(run.payload))""",
-        (NATIVE_CAMPAIGN_POLICY, paper_results.NATIVE_VERSION, paper_results.NHL_VERSION,
-         paper_results.VERSION, run_id)).fetchone()
+        (NATIVE_CAMPAIGN_POLICY, NATIVE_VERSION, NHL_VERSION, VERSION, run_id)).fetchone()
     if job is None:
         return None
-    identity = result_id or job["current_result_id"]
-    current = None
-    if identity:
-        columns = VERSION_FIELDS if status_only else VERSION_FIELDS + ",r.payload"
-        current = db.execute(f"""SELECT {columns} FROM public.paper_result_report r
-            WHERE r.run_id=%s AND r.id=%s""", (run_id, identity)).fetchone()
-        if current is None:
-            raise KeyError(identity)
-    pending = (job["applied_rule"] != job["expected_rule"] or job["input_pending"]
-               or job["generation"] != job["processed_generation"])
-    state = "failed" if job["last_error"] else "update_pending" if pending else current["status"]
-    version = _version(current) if current else None
-    versions = [] if status_only or not include_history else [_version(row) for row in db.execute(f"""
-        SELECT {VERSION_FIELDS} FROM public.paper_result_report r
-        WHERE r.run_id=%s ORDER BY r.processed_at DESC,r.id""", (run_id,))]
-    return dict(state=state, pending=pending, error=job["last_error"],
-        updated_at=version["processed_at"] if version else None, latest_result_id=job["current_result_id"],
-        version=version, versions=versions, report=current.get("payload") if current else None)
+    job["pending"] = (job["applied_rule"] != job["expected_rule"] or job["input_pending"]
+                      or job["generation"] != job["processed_generation"])
+    result = load_versions(db, run_id, result_id, job, status_only=status_only, include_history=include_history)
+    if job["last_error"]:
+        result["state"] = "failed"
+    elif job["pending"]:
+        result["state"] = "update_pending"
+    return result

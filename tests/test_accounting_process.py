@@ -5,8 +5,8 @@ import fcntl
 from pathlib import Path
 import tempfile
 from unittest import IsolatedAsyncioTestCase
-from app.collection.accounting_process import AccountingProcess
-from app.collection.current_quota import QuotaLedger, now
+from offline.odds_api.accounting_process import AccountingProcess
+from offline.odds_api.current_quota import QuotaLedger, now
 from app.collection.local_ownership import LocalOwnership
 
 
@@ -33,6 +33,7 @@ class ProcessAccounting(IsolatedAsyncioTestCase):
         return aid
 
     async def test_status_process_returns_exact_accounting_without_writing_ledger(self):
+        from app.collection.current_quota import RetainedQuotaLedger
         from app.collection.quota_status import AccountProjection
         await self.bootstrap()
         path=self.ledger.directory/'quota.json';original=path.read_bytes()
@@ -40,7 +41,8 @@ class ProcessAccounting(IsolatedAsyncioTestCase):
         status=AccountProjection()
         try:
             result=await status.read(directory)
-            expected=self.ledger.snapshot()
+            expected=RetainedQuotaLedger(directory).snapshot()
+            self.assertEqual(result['blocking_reason'], 'provider_retired')
             for value in (result,expected):value.pop('observation_age_seconds',None)
             self.assertEqual(result,expected)
             self.assertEqual(path.read_bytes(),original)

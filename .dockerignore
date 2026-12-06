@@ -20,3 +20,17 @@
 **/__pycache__
 **/.DS_Store
 app/reviews/
+
+# Checkout-only Scanner and historical page preview assets.
+app/dashboard/opportunity_static/current/pregame-explanation.js
+app/dashboard/opportunity_static/current/pregame-ranking.js
+app/dashboard/opportunity_static/current/research-ledger.js
+app/dashboard/opportunity_static/current/research-results.js
+app/dashboard/opportunity_static/current/pregame-math.js
+app/dashboard/opportunity_static/current/pregame.js
+app/dashboard/opportunity_static/current/pregame-arbs.js
+app/dashboard/opportunity_static/current/pregame.html
+app/dashboard/opportunity_static/current/pregame-arbs.html
+app/dashboard/opportunity_static/current/research-workspace.js
+app/dashboard/opportunity_static/current/research-workspace.html
+app/dashboard/opportunity_static/current/scanner[.-]*

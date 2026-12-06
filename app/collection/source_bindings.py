@@ -230,7 +230,7 @@ def build_ledger(root=ROOT):
             by_id[key]['sources'][source].setdefault('event_only_associations', []).append(deepcopy(association))
 
     # Replay each selected original aggregate body, then use the existing binding.
-    from app.reference.odds_sample import normalize
+    from app.reference.odds_observations import normalize
     from app.reference.odds_bindings import normalize_event
     from app.reference.aggregate import bind
     aggregate_rows = []

@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from aiohttp.test_utils import TestClient,TestServer
-from app.collection.current_aggregate import AggregateScheduler,PARAMS
+from offline.odds_api.current_aggregate import AggregateScheduler,PARAMS
 from app.collection.current_policy import DEFAULT
-from app.collection.current_quota import QuotaLedger,QuotaStop
+from offline.odds_api.current_quota import QuotaLedger,QuotaStop
 from app.collection.current_service import CurrentService
 from app.collection.current_sink import LatestStateSink,utc
 from app.collection.local_ownership import LocalOwnership
@@ -53,7 +53,7 @@ class Wire:
 
 class SchedulerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.authority_patch=patch('app.collection.alternate_acquisition.authority',return_value=None)
+        self.authority_patch=patch('offline.odds_api.alternate_acquisition.authority',return_value=None)
         self.authority_patch.start();self.addCleanup(self.authority_patch.stop)
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
         self.service=CurrentService(config=dict(DEFAULT,sports=['MLB'],live_enabled=True),directory=self.root/'service',ownership=LocalOwnership(self.root/'owner'),worker_factory=FakeWorker)
@@ -61,9 +61,9 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.service.sink=LatestStateSink(self.store,self.service.initial_state(),self.service.config);self.service.ownership.acquire(self.service.runtime_id)
         self.service.dispatch=True;self.service.deadline=__import__('time').monotonic()+300;self.service.digest='CONTROLLED-candidate'
         self.q=QuotaLedger(self.root/'quota');self.wire=Wire()
-        from app.collection.current_schedule import schedule
+        from offline.odds_api.current_schedule import schedule
         fixed=datetime.now(timezone.utc).replace(hour=14,minute=0,second=0,microsecond=0).isoformat()
-        self.schedule_patch=patch('app.collection.current_schedule.schedule',side_effect=lambda at:schedule(fixed))
+        self.schedule_patch=patch('offline.odds_api.current_schedule.schedule',side_effect=lambda at:schedule(fixed))
         self.schedule_patch.start()
         now=datetime.now(timezone.utc)
         self.window=dict(WINDOW,starts_at=now.replace(day=1,hour=0,minute=0,second=0,microsecond=0).isoformat(),
@@ -167,7 +167,7 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
                             task.cancel();asyncio.current_task().cancel()
                         else:self.service.dispatch=False
                     return task
-                with patch('app.collection.current_aggregate.asyncio.create_task',side_effect=create):
+                with patch('offline.odds_api.current_aggregate.asyncio.create_task',side_effect=create):
                     with self.assertRaises(asyncio.CancelledError if action=='cancel' else QuotaStop):
                         await self.scheduler.dispatch(dict(path='/v4/sports/baseball_mlb/odds',params=PARAMS),3)
                 attempt=self.q._read()['attempts'][self.scheduler.issue_context['attempt_id']]
@@ -189,7 +189,7 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         # Keep the receipt due time ahead of the real ledger clock. The shared
         # fixture's fixed 14:00 slot is already past when this runs later today.
         plan=dict(open=True,slot=utc(),next_due_at=(datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat())
-        with patch.object(self.q,'snapshot',side_effect=checked),patch('app.collection.current_schedule.schedule',return_value=plan):
+        with patch.object(self.q,'snapshot',side_effect=checked),patch('offline.odds_api.current_schedule.schedule',return_value=plan):
             await self.scheduler.step()
             paid=len(self.wire.calls)
             await self.scheduler.step()
@@ -203,7 +203,7 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         await self.scheduler.step()
         self.q.pause('clock_continuity_unknown');before=self.q._read();calls=len(self.wire.calls)
         self.scheduler.prepared=False
-        with patch('app.collection.current_schedule.schedule',return_value=dict(open=False,next_due_at='2026-10-29T13:00:00+00:00')):
+        with patch('offline.odds_api.current_schedule.schedule',return_value=dict(open=False,next_due_at='2026-10-29T13:00:00+00:00')):
             await self.scheduler.step()
         after=self.q._read()
         self.assertEqual(len(self.wire.calls),calls)
@@ -240,7 +240,7 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual([item['request'] for item in charged], paid)
 
     async def test_pregame_alternate_kickoff_after_ledger_marker_cancels_without_dispatch(self):
-        from app.collection.alternate_plan import plan
+        from offline.odds_api.alternate_plan import plan
         from app.collection.current_policy import PregameWindowClosed
 
         await self.scheduler.step()
@@ -257,7 +257,7 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
             clock = kickoff
             return result
 
-        with patch('app.collection.current_aggregate.now', side_effect=lambda: clock.isoformat()), \
+        with patch('offline.odds_api.current_aggregate.now', side_effect=lambda: clock.isoformat()), \
                 patch.object(self.q, 'dispatched', side_effect=crossed_boundary):
             with self.assertRaises(PregameWindowClosed):
                 await self.scheduler.dispatch(request, 2, kickoff=kickoff.isoformat())
@@ -319,7 +319,7 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.config['sports'],['MLB'])
     async def test_persisted_bootstrap_delay_keeps_scheduler_waiting(self):
         self.store.subscribers.add(asyncio.Queue(maxsize=1))
-        from app.collection.current_quota import QuotaStop
+        from offline.odds_api.current_quota import QuotaStop
         calls=0
         async def delayed_then_stop():
             nonlocal calls
@@ -327,7 +327,7 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
             if calls==1:raise QuotaStop('bootstrap_budget_delayed')
             self.scheduler.closed=True
         async def yield_only(seconds):pass
-        with patch.object(self.scheduler,'step',side_effect=delayed_then_stop),patch('app.collection.current_aggregate.asyncio.sleep',side_effect=yield_only):
+        with patch.object(self.scheduler,'step',side_effect=delayed_then_stop),patch('offline.odds_api.current_aggregate.asyncio.sleep',side_effect=yield_only):
             await self.scheduler.run()
         self.assertEqual(calls,2)
         self.assertEqual(self.service.states['novig']['state'],'budget_delayed')
@@ -589,10 +589,10 @@ class PinnacleDelivery(unittest.IsolatedAsyncioTestCase):
 def test_idle_scheduler_waits_until_due_without_changing_dispatch_checks():
     from types import SimpleNamespace
     from unittest.mock import patch
-    from app.collection.current_aggregate import AggregateScheduler
+    from offline.odds_api.current_aggregate import AggregateScheduler
     # This is only an interruptible waiting interval, never dispatch authority.
     worker=SimpleNamespace(next_check_at='2026-10-27T14:15:00+00:00')
-    with patch('app.collection.current_aggregate.now',return_value='2026-10-27T14:00:00+00:00'):
+    with patch('offline.odds_api.current_aggregate.now',return_value='2026-10-27T14:00:00+00:00'):
         assert AggregateScheduler.idle_delay(worker)==30
         worker.next_check_at='2026-10-27T14:00:02+00:00'
         assert AggregateScheduler.idle_delay(worker)==2

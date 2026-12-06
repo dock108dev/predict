@@ -1505,7 +1505,7 @@ class NativeTradingSQL(PregameFixture):
         await super().asyncSetUp()
         with self.connect() as db:
             db.execute(
-                "TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot,native_trading_sgo_game,native_trading_sgo_work"
+                "TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot,native_trading_sgo_game"
             )
             db.execute(
                 "DELETE FROM public.delivery_clock WHERE provider='sportsgameodds'"

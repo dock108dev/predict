@@ -9,7 +9,7 @@ import hashlib
 import json
 from app.collection.public_contracts import load, VERSION
 from app.fees.public_bindings import integer_scale
-from app.dashboard.session_projection import stamp, stable
+from app.dashboard.session_projection import stamp
 
 FORMATS={'kalshi_market':('kalshi','kalshi-market'),
          'us_instrument':('polymarket_us','us-instrument-settlement'),

@@ -5,7 +5,6 @@ matchers. No saved pair dictionary alone can establish current confirmation.
 """
 from copy import deepcopy
 from dataclasses import dataclass, asdict
-from datetime import datetime
 from decimal import Context, Decimal, localcontext, ROUND_FLOOR
 from hashlib import sha256
 from math import lcm

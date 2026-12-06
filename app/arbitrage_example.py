@@ -16,7 +16,7 @@ from app.normalization.native_registry import native_registry
 from app.moneyline_captures import captured_inputs
 from app.settlement import DIMENSIONS, SCENARIOS, fact, profile
 from app.fee_example import scenario
-from app.models.core import (Venue, EvidenceKind, RawPayload, NativeRef, Quote,
+from app.models.core import (Venue, EvidenceKind, Quote,
                              QuoteSide, Probability, Quantity, MarketState)
 from decimal import Decimal
 

@@ -2,7 +2,7 @@
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 from app.dashboard.current_contract import stamp
-from .current_aggregate_policy import POLICY
+from app.collection.current_aggregate_policy import POLICY
 EASTERN=ZoneInfo(POLICY.timezone)
 
 def schedule(at):

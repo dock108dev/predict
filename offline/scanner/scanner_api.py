@@ -1,8 +1,10 @@
 """Shared background scanner owner and database-only app reader."""
 import asyncio
 from app.diagnostics import failure
-from .local_security import public_reason
+from app.dashboard.local_security import public_reason
 from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
 from threading import Event
 from time import perf_counter
 from aiohttp import web
@@ -12,7 +14,7 @@ from app.comparison.calculation_control import cancellation
 from app.collection.background_work import AcquisitionDeferred,optional_cancelled
 from app.storage.scanner_readiness import capture
 from app.storage.store import connect
-from app.storage.current_games import utc, engine_binding
+from app.storage.current_games import utc, engine_binding as market_engine_binding
 from app.comparison.current_dependencies import digest, instant
 from app.comparison.estimated_policy import load
 from app.storage.scanner_publication import subscribe, lookup
@@ -20,6 +22,33 @@ from app.storage.scanner_publication import subscribe, lookup
 INTERVAL_SECONDS = .25
 CAPTURE_TURN_SECONDS = 5
 FULL_SLATE_INTERVAL_SECONDS = 5
+
+
+def engine_binding():
+    """Include the preview's own calculation and evidence code in its witness."""
+    root = Path(__file__).resolve().parents[2]
+    modules = (
+        'app/comparison/scanner_destinations.py',
+        'app/comparison/scanner_finance.py',
+        'app/comparison/scanner_projection.py',
+        'app/comparison/scanner_readiness.py',
+        'app/comparison/scanner_summaries.py',
+        'app/comparison/scanner_ticket_finance.py',
+        'app/comparison/scanner_tickets.py',
+        'app/comparison/scanner_transitions.py',
+        'app/fixtures/scanner-destinations-v1.json',
+        'app/fixtures/scanner-readiness-policy-v1.json',
+        'app/storage/scanner_component.py',
+        'app/storage/scanner_latest.py',
+        'app/storage/scanner_preparation.py',
+        'app/storage/scanner_publication.py',
+        'app/storage/scanner_readiness.py',
+        'offline/scanner/scanner_api.py',
+        'offline/scanner/scanner_ticket_api.py',
+        'offline/scanner/scanner_worker.py',
+    )
+    return digest([market_engine_binding(),
+                   {name: sha256((root / name).read_bytes()).hexdigest() for name in modules}])
 
 
 def scanner_policy():
@@ -51,7 +80,6 @@ class Scanner:
         from app.storage.scanner_preparation import PreparationCache
         self.preparation=PreparationCache()
         self.ticket_preparation=PreparationCache(max_entries=32,max_bytes=4*1024*1024)
-        from pathlib import Path
         from app.storage.store import ROOT
         from app.comparison.scanner_summaries import SummaryWorker
         self.summaries=SummaryWorker(summary_path or Path(ROOT)/'.local/scanner-summary/episodes.sc06')
@@ -342,8 +370,8 @@ class Scanner:
                 withdrew = False
                 try:
                     self.admission_status = dict(state='capturing', provider_requests=0)
-                    result = await run(self.stopped, root=ROOT, module='app.collection.scanner_worker',
-                                       arguments=(self.provider.runtime_id,))
+                    result = await run(self.stopped, root=ROOT, module='offline.scanner.scanner_worker',
+                                       arguments=(self.provider.runtime_id,), pause_on_pressure=True)
                     self.admission_status = dict(state='published' if result['published'] else 'deferred', **result)
                     self.error = None
                     if result['published']:
@@ -611,7 +639,7 @@ def mount(app, provider):
             scanner.start()
             scanner._withdraw_if_stopped()
             out=scanner.projection.view(filters=filters,**args)
-            from .product_finance import visible_assumptions
+            from app.dashboard.product_finance import visible_assumptions
 
             out['policy'] = visible_assumptions(out['policy'])
             if filters.category == 'ev':
@@ -646,6 +674,6 @@ def mount(app, provider):
             return web.json_response(dict(error='transition_query_invalid'),status=400)
     app.router.add_get('/api/scanner/transitions',transitions)
     app.router.add_get('/api/scanner',handle)
-    from .scanner_ticket_api import mount as mount_tickets
+    from offline.scanner.scanner_ticket_api import mount as mount_tickets
     scanner.tickets=mount_tickets(app,scanner)
     return scanner

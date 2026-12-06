@@ -8,7 +8,7 @@ from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSIO
 from app.diagnostics import failure
 from app.storage.store import encoded
 
-from . import experiment, paper, paper_board, paper_results, records
+from . import experiment, paper, paper_board, paper_scoring, records
 
 
 def _grade(ticket, known, result):
@@ -18,7 +18,7 @@ def _grade(ticket, known, result):
         return dict(state='unresolved', reason='saved_scoring_terms_unavailable')
     identity = dict(family=ticket['family'], outcome=ticket['side'], line=ticket['line'],
                     period=ticket.get('period', 'full_game'))
-    winner, reason, _ = paper_results._score_selection(identity, known['league'], result)
+    winner, reason, _ = paper_scoring.score_selection(identity, known['league'], result)
     if reason:
         return dict(state='unresolved', reason=reason)
     state = 'win' if ticket['side'] == winner else 'loss'
@@ -34,17 +34,17 @@ def _result(row, saved):
     known = experiment._value(schedule, saved)['event']
     value = experiment._value(outcome, saved)
     data = dict(value['data'], schedule_id=value['schedule_id'])
-    roles, names = paper_results._native_game(known, None)
-    evidence = paper_results._sgo_evidence(row, known, roles, outcome['id'], data, outcome['recorded_at'].isoformat())
+    roles, names = paper_scoring.native_game(known, None)
+    evidence = paper_scoring.sgo_evidence(row, known, roles, outcome['id'], data, outcome['recorded_at'].isoformat())
     if (not evidence or (schedule['kind'], outcome['kind']) != ('schedule', 'outcome')
             or (schedule['game_id'], outcome['game_id']) != (row['game_id'], row['game_id'])):
         result = dict(state='unresolved', reason='saved_result_does_not_match_live_game')
     else:
         if known['league'] == 'NHL' and evidence['state'] == 'final':
-            scoring = paper_results._nhl_result_scoring(known, evidence, data, paper_results._original_events)
+            scoring = paper_scoring.nhl_result_scoring(known, evidence, data, paper_scoring.original_events)
             if scoring:
                 evidence['nhl_scoring'] = scoring
-        result = paper_results._game_result(roles, names, [evidence])
+        result = paper_scoring.game_result(roles, names, [evidence])
     return dict(tickets={ticket['id']: _grade(ticket, known, result) for ticket in row['tickets']},
                 score={role: result.get(role + '_score') for role in ('away', 'home')})
 

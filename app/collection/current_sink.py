@@ -9,7 +9,7 @@ from decimal import Decimal, localcontext
 from time import perf_counter
 from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
 from app.dashboard.session_projection import SessionProjection, stable
-from app.dashboard.current_contract import packed, serialize, quotes_of
+from app.dashboard.current_contract import packed
 from app.dashboard.current_normalized import catalog_from_normalized
 
 

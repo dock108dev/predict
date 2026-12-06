@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from app.collection.current_native import NativeWorker, balanced_markets
-from app.collection.current_policy import DEFAULT, validate, native_scope, native_markets, aggregate_scope, aggregate_markets
+from app.collection.current_policy import DEFAULT, validate, native_scope, native_markets, aggregate_scope
+from offline.odds_api.requests import aggregate_markets
 from app.collection.admission_enrichment import us_score
 from app.collection.public_contracts import us_type
 from tests.multisport_fixtures import SPORTS, FAMILIES, source_case, fake_discovery, current_book
@@ -356,7 +357,7 @@ class AggregateHold(unittest.IsolatedAsyncioTestCase):
             before=deepcopy(fixture.q._read());calls=deepcopy(fixture.wire.calls)
             request_scope=(aggregate_scope(fixture.service.config),aggregate_markets(fixture.service.config))
             fixture.service.config=validate(dict(fixture.service.config,native_sports=list(SPORTS),native_families=list(FAMILIES)))
-            from app.collection.current_quota import QuotaStop
+            from offline.odds_api.current_quota import QuotaStop
             with self.assertRaises(QuotaStop):await fixture.scheduler.step()
             self.assertEqual(fixture.wire.calls,calls)
             self.assertEqual(fixture.q._read(),before)

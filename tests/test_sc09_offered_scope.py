@@ -114,7 +114,7 @@ class OfferedScope(unittest.TestCase):
     def test_processing_failure_correlates_without_exposing_exception_text(self):
         import asyncio
         from types import SimpleNamespace
-        from app.collection.current_aggregate import AggregateScheduler
+        from offline.odds_api.current_aggregate import AggregateScheduler
         scheduler=AggregateScheduler.__new__(AggregateScheduler)
         scheduler.closed=False;scheduler.phase='database_ingress'
         scheduler.issue_context=dict(attempt_id='attempt',sport='NCAAF')
@@ -125,7 +125,7 @@ class OfferedScope(unittest.TestCase):
         scheduler.attended=lambda:True;scheduler.state=lambda *args:None
         async def fail():raise RuntimeError('PRIVATE-provider-url-and-credential')
         scheduler.step=fail
-        with self.assertLogs('app.collection.current_aggregate',level='ERROR') as logs:
+        with self.assertLogs('offline.odds_api.current_aggregate',level='ERROR') as logs:
             asyncio.run(scheduler.run())
         self.assertNotIn('PRIVATE',str(logs.output)+str(scheduler.metrics))
         diagnostic=scheduler.metrics['last_processing_failure']

@@ -481,19 +481,9 @@ class DatabaseIngressSink:
                 cohort_key = None
                 last_seen_changes = set() if sgo_links is not None and row.get('collection_mode', 'monitor') in ('monitor', 'live') else None
                 last_seen_projection = dashboard_publication = None
-                from app.storage.scanner_publication import transaction as published_transaction
                 sql_started = phase('sql_transaction_open')
                 sql_committed_at = sql_committed = None
-
-                def observe_commit():
-                    nonlocal sql_committed_at, sql_committed
-                    sql_committed_at = utc()
-                    sql_committed = phase('scanner_commit_wake')
-                    if row.get('collection_mode') == 'monitor':
-                        self.sgo_monitor_admission_idle.set()
-
-                commit_observers = dict(before_commit=lambda: phase('commit_observation'), after_commit=observe_commit) if sgo_links is not None else {}
-                with published_transaction(db, **commit_observers):
+                with db.transaction():
                     if sgo_links is not None:
                         # Small indexed admission reads cost less than starting
                         # parallel workers on the shared collection host.
@@ -695,7 +685,13 @@ class DatabaseIngressSink:
                             failure(__name__, 'sgo_last_seen_projection', exc)
                             last_seen_projection = dict(state='projection_failed', saved=0)
                         if revoked is not None and revoked.is_set():raise asyncio.CancelledError()
-                    phase('scanner_commit_probe')
+                    if sgo_links is not None:
+                        phase('commit_observation')
+                if sgo_links is not None:
+                    sql_committed_at = utc()
+                    sql_committed = phase('sql_committed')
+                    if row.get('collection_mode') == 'monitor':
+                        self.sgo_monitor_admission_idle.set()
                 if dashboard_publication is not None:
                     self.metrics['sgo_dashboard_publication'] = dashboard_publication
                 if last_seen_projection is not None:

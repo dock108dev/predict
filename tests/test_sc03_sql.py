@@ -7,7 +7,7 @@ from unittest import skipUnless, IsolatedAsyncioTestCase
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from app.comparison.scanner_tickets import selector
-from app.dashboard.scanner_api import Scanner, mount
+from offline.scanner.scanner_api import Scanner, mount
 from tests import test_sc02_sql as parent
 SOCKET=parent.SOCKET
 from tests.test_sc02_projection import frame, fake

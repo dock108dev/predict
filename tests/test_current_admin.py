@@ -12,7 +12,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from app.collection.current_service import CurrentService
 from app.collection.current_policy import DEFAULT
 from app.collection.local_ownership import LocalOwnership
-from app.collection.current_quota import QuotaLedger
+from offline.odds_api.current_quota import QuotaLedger
 from app.dashboard.current_state import CurrentStore, SelectionError
 from app.dashboard.multi_game_server import create_app
 from tests.test_current_service import FakeWorker, native_fixture

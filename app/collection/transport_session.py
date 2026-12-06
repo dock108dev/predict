@@ -148,9 +148,10 @@ def reference_identity(record, spec):
 
 
 class TransportSession:
-    def __init__(self, spec, output, endpoints, *, credentials=None, budgets=None):
+    def __init__(self, spec, output, endpoints, *, credentials=None, budgets=None, aggregate_factory=None):
         self.spec=deepcopy(spec); self.output=Path(output); self.endpoints=deepcopy(endpoints)
         self.credentials=credentials; self.budgets=budgets or {}
+        self.aggregate_factory = aggregate_factory
         self.state='idle'; self.stop_event=asyncio.Event(); self.task=None; self.reason=None
         self.health={s:'idle' for s in ('reference','kalshi','polymarket_us')}
         if not reference_enabled(spec):self.health.pop('reference')
@@ -274,7 +275,9 @@ class TransportSession:
         return ObservationJournal(self.output/(self.sid+'.jsonl'),**options)
 
     async def start(self):
-        if self.spec.get('mode') == 'real' and (self.spec.get('source_session') or reference_enabled(self.spec)):
+        aggregate = self.spec.get('source_session')
+        real = self.spec.get('mode') == 'real'
+        if (aggregate and (real or self.aggregate_factory is None)) or (real and reference_enabled(self.spec)):
             from .current_policy import RETIRED_ODDS_REASON
 
             raise ValueError(RETIRED_ODDS_REASON)
@@ -305,9 +308,9 @@ class TransportSession:
         if self.state!='idle':raise ValueError('session already started')
         # Constructors validate all destinations before a file or connection is opened.
         if self.spec.get('source_session'):
-            from .source_session import configure, AggregateWorker
+            from .source_session import configure
             configure(self.spec,self.spec['source_session'],self.endpoints,prepare_approved=getattr(self,'native_authorized',False))
-            self.aggregate=AggregateWorker(self)
+            self.aggregate = self.aggregate_factory(self)
         def ref_sink(row):self.emit('reference',row)
         if reference_enabled(self.spec):
             p=dict(self.spec['http'])

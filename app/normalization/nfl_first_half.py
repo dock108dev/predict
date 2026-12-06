@@ -1,5 +1,9 @@
 """Reviewed NFL pregame H1 scope; source annotations remain bound to receipts."""
-from app.normalization.nfl_lines import event_key, EVENT_FIELDS, TERM_FIELDS
+from app.normalization.nfl_lines import (
+    event_key as event_key,
+    EVENT_FIELDS as EVENT_FIELDS,
+    TERM_FIELDS as TERM_FIELDS,
+)
 PERIOD='first_half'
 SERIES={'moneyline':'KXNFL1H','spread':'KXNFL1HSPREAD','total':'KXNFL1HTOTAL'}
 COMPLETION='first_two_quarters_definitively_completed'

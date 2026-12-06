@@ -306,6 +306,7 @@ def main(argv=None):
                     "tests/test_novig_current_admission.py",
                     "tests/test_sgo_current_rows_sql.py",
                     "tests/test_sgo_delivery_sql.py",
+                    "tests/test_sgo_last_seen_sql.py",
                     "tests/test_sgo_monitor_admission_sql.py",
                     "tests/test_sgo_native_catalog_sql.py",
                     "tests/test_sportsgameodds_ingress_sql.py",

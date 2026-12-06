@@ -6,11 +6,9 @@ from dataclasses import asdict
 import getpass
 import hashlib
 import json
-import os
 from pathlib import Path
 from app.adapters.novig import NovigAdapter
 from app.adapters.novig_stream import MarketStream
-from app.models.core import OrderBook
 
 
 def credentials(environment):

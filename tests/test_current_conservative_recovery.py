@@ -8,10 +8,10 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from app.collection.current_quota import QuotaLedger, QuotaStop
-from app.collection.current_conservative import digest, pending_reason, POLICY
+from offline.odds_api.current_quota import QuotaLedger, QuotaStop
+from offline.odds_api.current_conservative import digest, pending_reason, POLICY
 from app.collection.local_ownership import LocalOwnership
-from app.collection.current_account_recovery import credential_binding, observe_and_activate
+from offline.odds_api.current_account_recovery import credential_binding, observe_and_activate
 from app.dashboard.current_contract import stamp
 from tests.test_current_quota import WINDOW
 
@@ -116,7 +116,7 @@ class ConservativeRecovery(unittest.TestCase):
         self.assertEqual(self.q.snapshot()['held_uncertain_credits'],3)
         self.assertIsNone(self.q.snapshot()['blocking_reason'])
     def test_scoped_429_requires_exact_context_attempts_and_observation_id(self):
-        from app.collection import current_conservative as policy
+        from offline.odds_api import current_conservative as policy
         receipt=dict(status=429,headers=[],received_at='2026-10-03T14:00:01+00:00')
         self.q.reconcile(self.aid,[],received_at=receipt['received_at'])
         self.q.record_response(self.aid,receipt)
@@ -143,7 +143,7 @@ class ConservativeRecovery(unittest.TestCase):
         self.assert_usability_grant('USABILITY_1700_429')
 
     def assert_usability_grant(self, prefix):
-        from app.collection import current_conservative as policy
+        from offline.odds_api import current_conservative as policy
         receipt=dict(status=429,headers=[],received_at='2026-10-03T14:00:01+00:00')
         self.q.reconcile(self.aid,[],received_at=receipt['received_at'])
         self.q.record_response(self.aid,receipt)
@@ -182,7 +182,7 @@ class ConservativeRecovery(unittest.TestCase):
                 self.assertEqual((self.q.directory/'quota.json').read_bytes(),before)
     def test_duplicate_activation_and_atomic_persistence_failure(self):
         before=(self.q.directory/'quota.json').read_bytes()
-        with patch('app.collection.current_quota.os.replace',side_effect=OSError('CONTROLLED')):
+        with patch('offline.odds_api.current_quota.os.replace',side_effect=OSError('CONTROLLED')):
             with self.assertRaisesRegex(QuotaStop,'persistence'):self.activate()
         self.assertEqual((self.q.directory/'quota.json').read_bytes(),before)
         self.q.failed=None;self.activate();before=(self.q.directory/'quota.json').read_bytes()
@@ -300,7 +300,7 @@ class ConservativeRecovery(unittest.TestCase):
         evidence=dict(replay_verified=True,path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),
             attempt_id=aid,repair='database_ingress_wire_bytes')
         before=self.q._read()
-        with patch('app.collection.current_policy.candidate',return_value=(CANDIDATE,{})),patch('app.collection.current_account_recovery.credential_binding',return_value=self.binding),patch('app.collection.current_quota.load_window',return_value=WINDOW):
+        with patch('app.collection.current_policy.candidate',return_value=(CANDIDATE,{})),patch('offline.odds_api.current_account_recovery.credential_binding',return_value=self.binding),patch('offline.odds_api.current_quota.load_window',return_value=WINDOW):
             with self.assertRaisesRegex(QuotaStop,'ownership'):self.q.repair_admission(evidence,candidate=CANDIDATE)
             with self.assertRaisesRegex(QuotaStop,'evidence'):self.q.repair_admission(dict(evidence,sha256='0'*64),owner=self.owner,candidate=CANDIDATE)
             self.q.repair_admission(evidence,owner=self.owner,candidate=CANDIDATE)
@@ -402,7 +402,7 @@ class RecoveryTransport(unittest.IsolatedAsyncioTestCase):
 
     async def test_ordinary_owned_scheduler_finishes_with_covered_hold(self):
         await self.observe(self.wire());self.at='2026-10-03T20:00:00+00:00'
-        from app.collection.current_aggregate import AggregateScheduler
+        from offline.odds_api.current_aggregate import AggregateScheduler
         from types import SimpleNamespace
         import time
         svc=SimpleNamespace(dispatch=True,ownership=self.owner,digest=CANDIDATE,deadline=time.monotonic()+100,store=SimpleNamespace(closed=False),
@@ -412,7 +412,7 @@ class RecoveryTransport(unittest.IsolatedAsyncioTestCase):
         wire=self.wire()
         async def paid(req,key):return dict(status=200,headers=counters(653,3),received_at=self.at,body=b'[]')
         wire.request=paid;worker.transport=wire
-        with patch.object(worker,'check_account_binding'),patch('app.collection.current_aggregate.now',side_effect=lambda:self.at):
+        with patch.object(worker,'check_account_binding'),patch('offline.odds_api.current_aggregate.now',side_effect=lambda:self.at):
             response=await worker.dispatch(request,3)
         self.assertEqual(response['status'],200);self.assertEqual(self.q.snapshot()['reserved'],3)
         self.assertEqual(self.q.snapshot()['available'],99294)

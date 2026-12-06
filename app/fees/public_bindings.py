@@ -5,7 +5,6 @@ new document snapshots; audits embed the selected registry for exact reopening.
 """
 from copy import deepcopy
 from decimal import Decimal
-import json
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from app.fees.engine import Registry, load_registry, number, stamp, digest

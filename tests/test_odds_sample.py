@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 import httpx
-from app.reference.odds_sample import BOOKS, SPORT_KEYS, capture, normalize
+from offline.odds_api.odds_sample import BOOKS, SPORT_KEYS, capture, normalize
 
 AT='2026-09-29T12:00:00Z'
 KEY='test-credential-not-real'

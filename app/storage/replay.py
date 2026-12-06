@@ -3,8 +3,6 @@ from dataclasses import asdict
 from datetime import datetime
 from decimal import Decimal
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from app.arbitrage import Observation, Policy, detect
 from app.models.core import (RawPayload, NativeRef, Venue, EvidenceKind, Quote,

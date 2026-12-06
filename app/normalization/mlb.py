@@ -4,7 +4,6 @@ Annotations are review artifacts, not a parser that guesses terms from titles.
 Every annotation must bind the exact native listing and explicit literal evidence.
 """
 from datetime import timezone
-from hashlib import sha256
 import json
 import re
 from app.normalization.registry import Registry

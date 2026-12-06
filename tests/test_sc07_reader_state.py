@@ -18,7 +18,7 @@ from app.collection.current_policy import DEFAULT
 from app.comparison.current_dependencies import digest, instant
 from app.comparison.estimated_policy import DEFAULT_POLICY
 from app.comparison.scanner_projection import Projection
-from app.dashboard.scanner_api import ScannerReader, component_binding, mount
+from offline.scanner.scanner_api import ScannerReader, component_binding, mount
 from app.storage.scanner_latest import control, native_source_health, snapshot
 from tests.test_sc02_projection import AT, fake, frame
 
@@ -66,8 +66,8 @@ class ReaderStates(IsolatedAsyncioTestCase):
         for name, replacement in (
                 ('app.collection.runtime_status.read_runtime', lambda db:deepcopy(self.runtime)),
                 ('app.storage.scanner_publication.current_revision', lambda db:deepcopy(self.proof)),
-                ('app.dashboard.scanner_api.engine_binding', lambda:'authored-engine'),
-                ('app.dashboard.scanner_api.load', lambda:self.policy)):
+                ('offline.scanner.scanner_api.engine_binding', lambda:'authored-engine'),
+                ('offline.scanner.scanner_api.load', lambda:self.policy)):
             replacement_patch = patch(name, replacement)
             replacement_patch.start();self.addCleanup(replacement_patch.stop)
         self.reader.refresh()
@@ -90,7 +90,7 @@ class ReaderStates(IsolatedAsyncioTestCase):
 
     async def request(self, path):
         app = web.Application()
-        with patch('app.dashboard.scanner_api.ScannerReader', return_value=self.reader):
+        with patch('offline.scanner.scanner_api.ScannerReader', return_value=self.reader):
             mount(app, SimpleNamespace(remote_runtime=True))
         route = next(route for route in app.router.routes()
             if route.method == 'GET' and route.resource.canonical == path.split('?')[0])

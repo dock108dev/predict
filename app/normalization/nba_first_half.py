@@ -1,5 +1,5 @@
 """NBA H1 scope; no football, full-game or ACHIEVEMENTS tie-rule inheritance."""
-from app.normalization.nba import event_key, EVENT_FIELDS
+from app.normalization.nba import event_key as event_key, EVENT_FIELDS as EVENT_FIELDS
 from app.normalization.first_half import COMPLETION, PERIOD, validate_payout
 SERIES={'moneyline':'KXNBA1HWINNER','spread':'KXNBA1HSPREAD','total':'KXNBA1HTOTAL'}
 TERM_FIELDS={'completion','cancellation','suspension','postponement','void','corrections','settlement_fee','abandonment','shortened_game','refund','forfeit','venue_change'}

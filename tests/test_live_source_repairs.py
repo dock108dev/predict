@@ -69,7 +69,7 @@ class RetainedDeliveryRepairs(unittest.TestCase):
 
 class RetiredProvider(unittest.TestCase):
     def test_legacy_source_session_refuses_real_aggregate_workers(self):
-        from app.collection.source_session import AggregateWorker
+        from offline.odds_api.source_session import AggregateWorker
         from tests.test_source_session import settings
 
         session = SimpleNamespace(spec=dict(mode='real', source_session=settings()), native_authorized=True)

@@ -4,7 +4,6 @@ All records are immutable annotations of retained JSON literals. Corrections are
 explicit edges, not last-write-wins. Prediction snapshots are never modified.
 """
 from copy import deepcopy
-from decimal import Decimal
 import json
 from hashlib import sha256
 from app.reference.product import digest, time, number
@@ -12,7 +11,6 @@ from app.normalization.nfl_lines import event_key as nfl_event_key
 from app.normalization.nba import event_key as nba_event_key
 from app.normalization.ncaaf import event_key as ncaaf_event_key
 from app.normalization.ncaab import event_key as ncaab_event_key
-from app.normalization.registry import Registry
 from app.normalization import score_periods,futures
 from app.normalization.mlb import event_key as mlb_event_key
 from app.normalization.nhl_lines import event_key as nhl_event_key

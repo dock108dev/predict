@@ -12,7 +12,7 @@ from pathlib import Path
 import resource
 import time
 
-from .delivery_budget import Clock, CAP, MIB
+from .delivery_budget import Clock, CAP
 from .delivery_capture import DiagnosticOwner, Session
 
 

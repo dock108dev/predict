@@ -82,7 +82,7 @@ def bind(quotes, references, settings, at):
         # Full-game aggregate reference scoring is a reviewed source rule,
         # never borrowed from the native instrument it is meant to price.
         if row['venue']==venue and venue=='pinnacle' and record['quote']['source']['provider']=='the_odds_api':
-            from app.comparison.line_reference import scoring, RULE_PATH, RULE_URL
+            from app.comparison.line_reference import scoring
             if not record.get('comparison_scope') and not record.get('comparison_source_metadata',{}).get('scoring_scope'):
                 record['comparison_scope']=scoring(record['event']['competition'])
         row['original_record']=record

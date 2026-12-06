@@ -6,7 +6,7 @@ from pathlib import Path
 from collections import Counter
 from hashlib import sha256
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
-from app.dashboard.session_history import verified,load,project_rows
+from app.dashboard.session_history import verified,load
 from app.dashboard.session_projection import stable
 from app.collection.coverage import catalog,stamp
 from app.collection.native_payload import parse,validate_envelope

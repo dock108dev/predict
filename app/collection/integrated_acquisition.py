@@ -1,6 +1,5 @@
 """Sealed r3 acquisition launcher. Local checks, then idle ordinary app; never auto-Start."""
 import argparse
-from copy import deepcopy
 import json
 from pathlib import Path
 from .native_approval import digest,implementation,validate_approval

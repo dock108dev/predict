@@ -1,6 +1,12 @@
 """Four-school men's Division I result scope atop the shared resolution engine."""
-from app.resolution.core import (NCAAB_VERSIONS as VERSIONS, record, validate,
-    emit_records, target, resolve, revision_error)
+from app.resolution.core import (
+    record as record,
+    validate as validate,
+    emit_records as emit_records,
+    target as target,
+    resolve as resolve,
+    revision_error,
+)
 from app.normalization.ncaab_first_half import COMPLETION
 SCHOOLS={'NCAAB:M:D1:'+name for name in ('ALA','AAMU','MIAFL','MIAOH')}
 OVERTIME='repeated_5_minutes'

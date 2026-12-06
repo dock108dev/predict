@@ -119,7 +119,7 @@ class ExperimentAPI(IsolatedAsyncioTestCase):
 
 class ScopedReplayAPI(IsolatedAsyncioTestCase):
     async def test_replay_outlives_post_and_reuses_active_date(self):
-        from app.dashboard.research_workspace_api import BASE, mount as mount_workspace
+        from offline.paper.workspace_api import BASE, mount as mount_workspace
         from app.owned_work import joined_thread
         from app.research import mens_d1
 
@@ -136,7 +136,7 @@ class ScopedReplayAPI(IsolatedAsyncioTestCase):
 
         with patch("app.dashboard.research_workspace_api.joined_thread", new=joined_thread), \
              patch("app.dashboard.research_workspace_api.connect", return_value=ReadConnection([])), \
-             patch("app.dashboard.research_workspace_api.workspace.replay", side_effect=replay):
+             patch("offline.paper.workspace_api.workspace_runs.replay", side_effect=replay):
             async with TestClient(TestServer(app)) as client:
                 try:
                     origin = str(client.make_url("/")).rstrip("/")

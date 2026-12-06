@@ -6,9 +6,9 @@ import json
 import unittest
 from unittest.mock import patch
 
-from app.collection.current_conservative import digest
+from offline.odds_api.current_conservative import digest
 from app.collection.current_journal import CurrentJournal
-from app.collection.current_quota import QuotaStop
+from offline.odds_api.current_quota import QuotaStop
 from app.collection.current_storage_policy import (
     VERSION, JOURNAL_SEGMENT_BYTE_CAP, JOURNAL_BYTE_CAP, JOURNAL_RECORD_BYTE_CAP,
     LOCAL_SQL_BYTE_CAP, FREE_DISK_BYTE_FLOOR,
@@ -58,8 +58,8 @@ class StorageAdmissionRepair(unittest.TestCase):
     @contextmanager
     def owned_context(self):
         with patch('app.collection.current_policy.candidate',return_value=(CANDIDATE,{})), \
-                patch('app.collection.current_account_recovery.credential_binding',return_value=self.binding), \
-                patch('app.collection.current_quota.load_window',return_value=WINDOW):
+                patch('offline.odds_api.current_account_recovery.credential_binding',return_value=self.binding), \
+                patch('offline.odds_api.current_quota.load_window',return_value=WINDOW):
             yield
 
     def repair(self,proof=None):
@@ -141,7 +141,7 @@ class StorageAdmissionRepair(unittest.TestCase):
                 self.q.repair_admission(evidence,candidate=CANDIDATE)
             with self.assertRaisesRegex(QuotaStop,'candidate_changed'):
                 self.q.repair_admission(evidence,owner=self.owner,candidate='c'*64)
-        with self.owned_context(),patch('app.collection.current_account_recovery.credential_binding',return_value={}):
+        with self.owned_context(),patch('offline.odds_api.current_account_recovery.credential_binding',return_value={}):
             with self.assertRaisesRegex(QuotaStop,'context'):self.q.repair_admission(evidence,owner=self.owner,candidate=CANDIDATE)
 
 

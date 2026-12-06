@@ -15,7 +15,7 @@ import json
 import time
 import uuid
 
-from app.adapters.polymarket_us import (Response, decode, next_market_data, market_slug, parse_book, source_time_value)
+from app.adapters.polymarket_us import (Response, decode, market_slug, parse_book, source_time_value)
 from app.models.core import BookSync, EvidenceKind, ReceiptFreshness, SourceTimeProgress
 
 WS_PATH = '/v1/ws/markets'

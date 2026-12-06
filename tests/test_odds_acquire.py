@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import patch
 
 import httpx
-from app.reference import odds_acquire as runner
-from app.reference.odds_sample import LIMIT
+from offline.odds_api import odds_acquire as runner
+from offline.odds_api.odds_sample import LIMIT
 from tests.test_odds_bindings import event, AT
 from app.dashboard.session_history import load
 from app.dashboard.price_comparison import comparisons
@@ -225,7 +225,7 @@ class Acquisition(unittest.TestCase):
 import asyncio, json, os, sys
 from pathlib import Path
 import httpx
-from app.reference.odds_acquire import capture
+from offline.odds_api.odds_acquire import capture
 folder=Path(sys.argv[1]);auth=json.loads(sys.argv[2])
 def crash(request):os._exit(17)
 asyncio.run(capture(folder,'syntheticCredential00000000000000',auth,transport=httpx.MockTransport(crash)))

@@ -1,7 +1,7 @@
 """Bounded 2026 college H1 review, with no FBS-to-FCS contract inheritance."""
-from app.normalization.ncaaf import event_key,EVENT_FIELDS
-from app.normalization.ncaaf_lines import TERM_FIELDS
-from app.normalization.first_half import COMPLETION,PERIOD,validate_payout,score_value
+from app.normalization.ncaaf import event_key as event_key, EVENT_FIELDS as EVENT_FIELDS
+from app.normalization.ncaaf_lines import TERM_FIELDS as TERM_FIELDS
+from app.normalization.first_half import COMPLETION, PERIOD, validate_payout, score_value as score_value
 SERIES={'moneyline':'KXNCAAF1H','spread':'KXNCAAF1HSPREAD','total':'KXNCAAF1HTOTAL'}
 
 def scope(identity):

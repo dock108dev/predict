@@ -1,6 +1,5 @@
 """NBA single-game winner identity and explicit source/model review configuration."""
 from datetime import timezone
-import json
 import re
 from app.normalization.registry import Registry
 from app.reference.product import time

@@ -64,6 +64,7 @@ const referenceReasons = {
 };
 
 function referenceSummary(reference, note, includeReceipt) {
+  if (reference.state === 'retired') return 'The Odds API is retired. Retained prices and accounting remain available.';
   const state = {blocked:'blocked', ready:'ready', stale:'stale', paused:'paused',
     stopped:'stopped', unavailable:'unavailable', checking:'checking'}[reference.state];
   if (!state) return '';
@@ -136,7 +137,7 @@ function mountCollectionStatus(nav) {
   let reading = false, latestReference;
   function updateReference(note) {
     if (!latestReference) return;
-    const issue = ['blocked','stale','paused','stopped','unavailable'].includes(latestReference.state);
+    const issue = ['blocked','stale','paused','retired','stopped','unavailable'].includes(latestReference.state);
     const message = referenceSummary(latestReference, note, true);
     if (banner) {
       banner.hidden = !issue;

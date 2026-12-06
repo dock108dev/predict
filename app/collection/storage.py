@@ -6,7 +6,7 @@ from app.storage.store import Store, CapturePolicy, now
 from app.storage.workflow import packet
 from app.storage.replay import observation_load
 from app.reference.storage import ReferenceStore
-from app.reference.records import unwire, packed, SourceRevision
+from app.reference.records import unwire, packed
 from app.pricing.storage import FairPriceStore
 from app.opportunities.storage import OpportunityStore
 

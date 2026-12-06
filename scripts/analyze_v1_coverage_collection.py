@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Versioned local accounting of the single completed capture. No acquisition."""
-import json,sys,hashlib
+import json,sys
 from pathlib import Path
-from collections import Counter,defaultdict
+from collections import defaultdict
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 from app.dashboard.session_history import verified,load
 from app.reference.aggregate import augment

@@ -1,5 +1,5 @@
 """MLB line-only review bounds. Winner rules are never inherited."""
-from app.normalization.mlb import event_key, EVENT_FIELDS as WINNER_EVENT_FIELDS
+from app.normalization.mlb import event_key as event_key, EVENT_FIELDS as WINNER_EVENT_FIELDS
 
 EVENT_FIELDS=('competition','sport',*WINNER_EVENT_FIELDS)
 TERM_FIELDS={'completion','cancellation','suspension','postponement','void','corrections',

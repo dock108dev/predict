@@ -15,7 +15,6 @@ from app.storage import database_roles as roles, odds_archive, odds_archive_expo
 from app.storage.payload_codec import payload_row
 from tests.test_odds_archive_sql import FEED, db, quote, staged, status, usage
 from tests.pregame_fixture import PregameFixture, page
-from tests.test_paper_campaigns import fixed_config
 
 
 def connection(admin, user):
@@ -46,6 +45,10 @@ def test_runtime_role_writes_and_denials(db, monkeypatch):
             assert identity == {'login': role, 'actor': role, 'rolsuper': False}
         for runtime in (web, collector):
             store.Store(runtime).require_current_schema()
+            assert runtime.execute("""SELECT
+                to_regclass('public.native_trading_sgo_work') IS NULL AS queue_removed,
+                to_regclass('public.native_trading_sgo_occurrence') IS NOT NULL AS occurrence_retained
+            """).fetchone() == {'queue_removed': True, 'occurrence_retained': True}
         with monkeypatch.context() as unsafe_socket:
             unsafe_socket.setenv('PREDICT_DB_ROLE', roles.WEB)
             unsafe_socket.setenv('PREDICT_DB_PASSWORD', 'synthetic')
@@ -53,8 +56,12 @@ def test_runtime_role_writes_and_denials(db, monkeypatch):
                 roles.verify_socket_login(web)
         with inspection(lambda: connection(db, roles.WEB)) as reader:
             assert any(r['schema'] == 'retained' for r in catalog(reader)['relations'])
-        campaign = paper_campaigns.create(web, fixed_config())
-        assert paper_campaigns.view(web, campaign['id'])['config']['target_profit_usd'] == '10'
+        today = paper_campaigns.experiment.utc().astimezone(paper_campaigns.EASTERN).date().isoformat()
+        campaign = paper_campaigns.create_live(web, dict(name='Prospective fixture', start_date=today, end_date=today))
+        assert campaign['target_profit_usd'] == '25'
+        assert web.execute('SELECT count(*) n FROM paper_campaign_day').fetchone()['n'] == 0
+        for table in ('paper_campaign_day', 'paper_result_job', 'paper_result_report', 'research_workspace_run'):
+            assert not web.execute("SELECT has_table_privilege(%s, 'INSERT') allowed", (table,)).fetchone()['allowed']
         assert web.execute('SELECT active_at FROM public.paper_first_decision_epoch').fetchone()['active_at']
         assert not web.execute("SELECT has_table_privilege('public.paper_first_decision', 'INSERT') allowed"
                                ).fetchone()['allowed']
@@ -75,11 +82,6 @@ def test_runtime_role_writes_and_denials(db, monkeypatch):
         assert web.execute(
             'SELECT count(*) n FROM pregame_monitor.current_pregame_price'
         ).fetchone()['n'] > 0
-        for privilege in ('SELECT', 'INSERT', 'UPDATE', 'DELETE'):
-            assert collector.execute(
-                "SELECT has_table_privilege('public.native_trading_sgo_work', %s) allowed",
-                (privilege,),
-            ).fetchone()['allowed']
         assert web.execute('SELECT count(*) AS n FROM public.sgo_last_seen').fetchone()['n'] == 0
         for privilege in ('INSERT', 'UPDATE'):
             assert collector.execute("SELECT has_table_privilege('public.sgo_last_seen', %s) allowed",
@@ -109,7 +111,7 @@ def test_runtime_role_writes_and_denials(db, monkeypatch):
                    "UPDATE paper_first_decision_epoch SET active_at=now()",
                    "DELETE FROM ev_experiment_accounting", "DELETE FROM ev_experiment_task",
                    "INSERT INTO ev_experiment_depth DEFAULT VALUES", "DELETE FROM sgo_event_evidence",
-                   "DELETE FROM native_trading_snapshot", "DELETE FROM native_trading_sgo_work",
+                   "DELETE FROM native_trading_snapshot",
                    "INSERT INTO sgo_last_seen DEFAULT VALUES")),
             (collector, ("UPDATE paper_campaign SET payload='{}'", "DELETE FROM odds_archive_batch",
                          "DELETE FROM paper_first_decision",

@@ -3,12 +3,11 @@ from dataclasses import asdict
 from copy import deepcopy
 from hashlib import sha256
 import json
-from pathlib import Path
 
-from app.arbitrage_example import historical, synthetic_inputs, NOW
+from app.arbitrage_example import historical, NOW
 from app.depth_example import historical_depth, fixture, run
 from app.arbitrage import wire, book_observations
-from .replay import detector_audit, observation_dump
+from .replay import detector_audit
 from .store import ROOT, CapturePolicy
 
 

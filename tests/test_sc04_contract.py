@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.parse import urljoin
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from app.dashboard.scanner_client_api import mount
+from offline.scanner.scanner_client_api import mount
 from tests.sc04_preview import create_app
 
 ROOT = Path(__file__).resolve().parents[1]

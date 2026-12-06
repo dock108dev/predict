@@ -6,7 +6,6 @@ Replay is sequential from segment zero; checkpoints are deliberately not used.
 """
 import fcntl
 from hashlib import sha256
-import json
 import os
 from pathlib import Path
 import shutil

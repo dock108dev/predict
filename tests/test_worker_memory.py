@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from app.comparison.current_dependencies import encoded, encoded_size, digest, streaming_digest
 from app.storage.scanner_preparation import PreparationCache, is_immutable_fact
-from app.dashboard.scanner_api import Scanner
+from offline.scanner.scanner_api import Scanner
 from app.collection.background_work import BackgroundWork
 from tests.test_sc02_projection import frame, fake
 from tests.test_ev09_n01 import AT

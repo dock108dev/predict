@@ -3,7 +3,7 @@ import asyncio,json
 from datetime import datetime,timezone
 from contextlib import aclosing
 from app.adapters.kalshi import KalshiAdapter
-from app.adapters.polymarket_us import PolymarketUSAdapter,next_market_data
+from app.adapters.polymarket_us import PolymarketUSAdapter
 from app.adapters.kalshi_stream import MarketStream as KStream,AuthenticatedTransport as KTransport,keychain_signer
 from app.adapters.polymarket_us_stream import MarketStream as PStream,AuthenticatedTransport as PTransport,RuntimeSigner
 from app.models.core import MarketType,MarketState

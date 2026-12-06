@@ -5,7 +5,6 @@ from pathlib import Path
 import time
 from types import MappingProxyType
 from uuid import UUID
-from app.dashboard.bounds import retained_bytes
 from .odds_http import BudgetStop
 
 NAME = 'predict-supervised-segmented-5m-v1'

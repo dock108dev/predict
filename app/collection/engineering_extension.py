@@ -1,5 +1,4 @@
 """Narrow integrated extension; original controller and spent ledgers are immutable."""
-import json
 from pathlib import Path
 from . import engineering_authorization as base
 

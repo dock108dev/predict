@@ -27,13 +27,13 @@ def selected_game(games, game_id):
 
 
 def create_app(output=OUTPUT,owner=None,sessions=None,watch_path=None,current_provider=None):
-    if owner is None:
-        from app.dashboard.coverage_owner import CoverageOwner
-        owner=CoverageOwner(output,spec_factory=configuration,product_mode=True,pilot_output=ROOT/'evidence/product-sessions')
     if getattr(current_provider, 'database_mode', False):
         from .workspace_app import create_app as create_workspace_app
 
-        return create_workspace_app(current_provider, owner)
+        return create_workspace_app(current_provider, owner, retained_output=output)
+    if owner is None:
+        from app.dashboard.coverage_owner import CoverageOwner
+        owner=CoverageOwner(output,spec_factory=configuration,product_mode=True,pilot_output=ROOT/'evidence/product-sessions')
     from app.dashboard.opportunity_history import WatchStore, Signals
     watches=WatchStore(watch_path or ROOT/'.local/predict-watchlists.json')
     signals=Signals()

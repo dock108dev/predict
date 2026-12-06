@@ -17,6 +17,7 @@ from uuid import NAMESPACE_URL, uuid5
 import psycopg
 from psycopg.types.json import Jsonb
 
+from offline.paper import campaign_replays, campaign_views
 from app.collection import experiment_depth as collector
 from app.collection.experiment_depth_stage import DepthStage
 from app.collection.native_trading import NativeTrading
@@ -238,7 +239,8 @@ class ExperimentDepthSQL(LatestBoardFixture):
             db.execute("UPDATE public.ev_experiment_game SET early_id=schedule_id WHERE id=%s", (task['game_id'],))
             at = experiment.utc()
             self.assertEqual(collector.targets(db, at), [])
-            config = dict(depth_policy=depth.POLICY)
+            game_day = str(experiment.stamp(event['starts_at']).astimezone(campaign_replays.EASTERN).date())
+            config = dict(depth_policy=depth.POLICY, start_date=game_day, end_date=game_day)
             campaign_id = hashed(config)
             db.execute('INSERT INTO public.paper_campaign VALUES (%s,DEFAULT,%s,%s)',
                        (campaign_id, Jsonb(config), len(encoded(config))))
@@ -275,9 +277,9 @@ class ExperimentDepthSQL(LatestBoardFixture):
             _, after, _ = self.declare(db, event_id='official-after', at=outside)
             db.execute('UPDATE public.ev_experiment_game SET early_id=schedule_id WHERE id=ANY(%s)',
                        ([task['game_id'] for task in (before, first, last, after)],))
-            old = dict(depth_policy=depth.ALL_SPORTS_POLICY,
+            old = dict(depth_policy=depth.ALL_SPORTS_POLICY, start_date='2026-11-29', end_date='2026-11-29',
                        prospective_start_at=depth.clock(at-timedelta(days=1)))
-            config = dict(depth_policy=depth.NATIVE_CAMPAIGN_POLICY,
+            config = dict(depth_policy=depth.NATIVE_CAMPAIGN_POLICY, start_date='2026-11-29', end_date='2026-12-31',
                           retained_replay_start_at=depth.clock(before['target_at']),
                           prospective_start_at=depth.clock(first['target_at']))
             for campaign, days in ((old, ('2026-11-29',)), (config, ('2026-11-29', '2026-12-31'))):
@@ -329,9 +331,9 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
         offers = [replay_offer(dict(target_at=target))] if with_replay else []
         early = self.write_checkpoint(db, claim, declared, offers=offers)
         self.assertEqual(early['state'], 'captured')
-        config = dict(depth_policy=depth.POLICY)
+        day = str(paper_campaigns._target_day(target))
+        config = dict(depth_policy=depth.POLICY, start_date=day, end_date=day)
         if with_replay:
-            day = str(paper_campaigns._target_day(target))
             body = fixed_config(name='Win $25 wide native book', start_date=day, end_date=day,
                 scope=paper_campaigns.ALL_SPORTS, market_scope=paper.MAIN_SPREADS_TOTALS,
                 alternate_odds_below='400', target_profit_usd='25', kelly_comparison=False,
@@ -474,9 +476,9 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             # Replay the fixture game date even when capture starts just before
             # midnight Eastern and the fixture's kickoff is after midnight.
             replay_at = task['target_at'] + timedelta(minutes=10)
-            with (patch.object(paper_campaigns.queue, 'utc', return_value=replay_at),
+            with (patch.object(campaign_replays.queue, 'utc', return_value=replay_at),
                   patch.object(paper_campaigns.mens_d1, 'daily_population', return_value=None)):
-                run_id = paper_campaigns.tick(db)
+                run_id = campaign_replays.tick(db)
             self.assertIsNotNone(run_id)
             run = workspace.run_detail(db, run_id, export=True)
             self.assertEqual(run['depth_receipts'], {receipt_id: dict(expected, id=receipt_id)})
@@ -500,8 +502,8 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
         from app.comparison.experiment_depth_execution import evaluate_official
         from app.comparison.native_observation import STREAM_GAP
         from app.comparison.scanner_kalshi import resolve
-        from app.research import paper_campaigns, paper_depth, paper_results, records, workspace
-        from app.storage import paper_result_queue as queue
+        from app.research import evidence_publication, paper_campaigns, paper_depth, records, workspace
+        from offline.paper import paper_results, result_queue as queue
         from app.storage.acquisition_snapshot import observe_checkpoint_commit
         from tests.test_paper_campaigns import native_fixed_config
         from tests.test_scanner_kalshi import AT as kalshi_at, inputs
@@ -645,9 +647,9 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
 
             def tick():
                 db.execute('UPDATE paper_campaign_day SET next_check_at=%s', (task['target_at'],))
-                with (patch.object(paper_campaigns.queue, 'utc', return_value=task['target_at']+timedelta(minutes=10)),
+                with (patch.object(campaign_replays.queue, 'utc', return_value=task['target_at']+timedelta(minutes=10)),
                       patch.object(paper_campaigns.mens_d1, 'daily_population', return_value=None)):
-                    return paper_campaigns.tick(db)
+                    return campaign_replays.tick(db)
 
             actual_evaluator = execution.evaluate_official
 
@@ -687,7 +689,7 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
                 end_date=str(first_day+timedelta(days=2)), retained_replay_start_at=depth.clock(task['target_at']),
                 prospective_start_at=depth.clock(task['target_at']+timedelta(minutes=15)))
             with self.assertRaisesRegex(workspace.SelectionError, 'timely committed checkpoint'):
-                paper_campaigns.create(db, native_config)
+                campaign_replays.create(db, native_config)
             identity = dict(checkpoint_id=checkpoint['id'],
                             **{key: task[key] for key in ('game_id', 'schedule_id', 'target_at', 'deadline_at')})
             self.assertTrue(observe_checkpoint_commit(db, pull_id, **identity))
@@ -711,7 +713,7 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             self.assertTrue(all(execution['qualified'] for execution in executions.values()), executions)
             self.assertEqual(executions['novig']['contract_id'], cid)
             campaign_id = export['definition']['campaign_id']
-            campaign_export = paper_campaigns.trades(db, campaign_id, export=True)
+            campaign_export = campaign_views.trades(db, campaign_id, export=True)
             self.assertEqual(campaign_export['official_shadow_exports'], {run_id: export['official_shadow_export']})
             legacy_version, legacy_id = hashed('legacy-shadow-definition'), hashed('legacy-shadow-report')
             db.execute('''INSERT INTO research_workspace_definition (version,id,supersedes,payload_bytes,payload)
@@ -728,7 +730,7 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             self.assertNotIn('official_shadow_export', legacy_export)
             db.execute('TRUNCATE public.market_pull CASCADE')  # Disposable cluster: simulate acquisition retention.
             self.assertEqual(workspace.run_detail(db, run_id, export=True), export)
-            self.assertEqual(paper_campaigns.trades(db, campaign_id, export=True), campaign_export)
+            self.assertEqual(campaign_views.trades(db, campaign_id, export=True), campaign_export)
             self.assertEqual(workspace.official_shadow_export(db, run_id, game_id), verified_shadow)
             self.assertEqual(workspace.run_detail(db, legacy_id, export=True), legacy_export)
             another = dict(event, source_event_id='fixture-new-scheduled-game', event_id=hashed('fixture-new-scheduled-game'))
@@ -737,12 +739,12 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             self.assertNotEqual(later_run, run_id)
             self.assertEqual(workspace.official_shadow_export(db, later_run, game_id)['decision'], replay)
 
-            native = paper_campaigns.create(db, native_config)
+            native = campaign_replays.create(db, native_config)
             db.execute('UPDATE paper_campaign_day SET next_check_at=%s WHERE campaign_id=%s AND game_date=%s',
                        (task['target_at'], native['id'], first_day))
-            with (patch.object(paper_campaigns.queue, 'utc', return_value=task['target_at']+timedelta(minutes=10)),
-                  patch.object(paper_campaigns.queue, '_late_capture_due', return_value=False)):
-                native_run = paper_campaigns.tick(db)
+            with (patch.object(campaign_replays.queue, 'utc', return_value=task['target_at']+timedelta(minutes=10)),
+                  patch.object(campaign_replays.queue, '_late_capture_due', return_value=False)):
+                native_run = campaign_replays.tick(db)
             self.assertIsNotNone(native_run)
             document = workspace._run(db, native_run)['payload']
             frozen = document['report']
@@ -766,7 +768,7 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             self.assertEqual(exported_offer['selected_tickets'], {'best_venue': ticket['id']})
             self.assertEqual(exported_offer['native_contract_id'], cid)
             self.assertEqual(exported_offer['offer_index'], document['witnesses'][ticket['id']]['offer_index'])
-            native_export = paper_campaigns.trades(db, native['id'], export=True)
+            native_export = campaign_views.trades(db, native['id'], export=True)
             self.assertEqual(native_export['official_shadow_exports'], {
                 native_run: {game_id: workspace.official_shadow_url(native_run, game_id)}})
             compared, = (game for game in workspace.run_detail(db, native_run)['venue_coverage']['games']
@@ -776,7 +778,7 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             self.assertEqual({row['venue']: row['selected_tickets'] for row in compared['venues']},
                              dict(novig=1, kalshi=0, polymarket_us=0, prophetx=0))
             self.assertNotIn('depth_analysis', native_export)
-            self.assertEqual(len(paper_campaigns.view(db, native['id'])['days']), 3)
+            self.assertEqual(len(campaign_views.view(db, native['id'])['days']), 3)
 
             final_at = task['target_at'] + timedelta(hours=3)
             final = dict(event, event_id=event['source_event_id'], source='sportsgameodds', final=True,
@@ -784,7 +786,8 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
                 knowledge_at=depth.clock(final_at), receipt_sha256=hashed('official-shadow-fixture-final'))
             self.assertEqual(experiment.observe_outcomes(db, [final], at=final_at)['matched'], 1)
             with (patch.object(queue, 'utc', return_value=final_at),
-                  patch.object(queue, '_late_capture_due', return_value=False)):
+                  patch.object(queue, '_late_capture_due', return_value=False),
+                  patch.object(evidence_publication, 'late_capture_due', return_value=False)):
                 self.assertEqual(queue.dispatch(db), 1)
                 pending = db.execute('''SELECT count(*) n FROM public.paper_result_job
                     WHERE generation>processed_generation''').fetchone()['n']
@@ -1120,9 +1123,9 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
             self.assertEqual(rows[hashed(wide)]['known_at'], experiment.stamp(wide['known_at']))
             self.assertEqual(rows[hashed(wide)]['cutoff_at'], task['target_at'])
             replay_at = task['target_at'] + timedelta(minutes=10)
-            with (patch.object(paper_campaigns.queue, 'utc', return_value=replay_at),
+            with (patch.object(campaign_replays.queue, 'utc', return_value=replay_at),
                   patch.object(paper_campaigns.mens_d1, 'daily_population', return_value=None)):
-                run_id = paper_campaigns.tick(db)
+                run_id = campaign_replays.tick(db)
             self.assertIsNotNone(run_id)
             run = workspace.run_detail(db, run_id, export=True)
             self.assertEqual(run['depth_receipts'], {hashed(wide): dict(wide, id=hashed(wide))})

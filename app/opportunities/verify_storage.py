@@ -3,8 +3,6 @@
 No default DB connection helper is called. Retained reference and pricing inputs are read-only.
 """
 from copy import deepcopy
-from dataclasses import replace
-from hashlib import sha256
 import json
 from pathlib import Path
 import shutil
@@ -19,18 +17,14 @@ from psycopg.rows import dict_row
 
 from app.storage.store import Store
 from app.reference.storage import ReferenceStore
-from app.reference.records import Receipt, SourceRevision, QuoteRevision, as_of, export_records, packed
-from app.reference.enrichment import enrich
-from app.reference.fixtures import source, assessment, before
-from app.pricing.fixtures import target, receipt
-from app.pricing.baseline import calculate, recompute, Estimate
+from app.reference.records import packed
 from app.pricing.storage import FairPriceStore
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / 'evidence/e4/durable'
 
 
-from app.opportunities.service import evaluate, replay, rank, Audit
+from app.opportunities.service import replay, rank, Audit
 from app.opportunities.storage import OpportunityStore
 from app.opportunities.fixtures import inputs
 

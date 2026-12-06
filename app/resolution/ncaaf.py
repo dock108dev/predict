@@ -1,6 +1,12 @@
 """Six-school 2026 college score contracts; shared journal and payout dispatch."""
-from app.resolution.core import (NCAAF_VERSIONS as VERSIONS, record, validate,
-    emit_records, target, resolve, revision_error)
+from app.resolution.core import (
+    record as record,
+    validate as validate,
+    emit_records as emit_records,
+    target as target,
+    resolve as resolve,
+    revision_error,
+)
 from app.normalization.ncaaf_lines import OVERTIME, SCORING
 
 SCHOOLS={'NCAAF:ALA','NCAAF:AAMU','NCAAF:MIAFL','NCAAF:MIAOH','NCAAF:NDSU','NCAAF:SDAKST'}

@@ -1,5 +1,4 @@
 """Fresh ordinary-app observation policy; historical 90-second policy remains sealed."""
-from copy import deepcopy
 VERSION='live-comparison-nfl-1'
 
 

@@ -20,7 +20,7 @@ def pytest_ignore_collect(collection_path, config):
 @pytest.fixture(autouse=True)
 def isolated_acquisition_authority(tmp_path, monkeypatch):
     # Scenarios exercising explicit grants install their own authored file.
-    monkeypatch.setattr('app.collection.alternate_acquisition.AUTHORITY_PATH',
+    monkeypatch.setattr('offline.odds_api.alternate_acquisition.AUTHORITY_PATH',
                         tmp_path / 'alternate-authority.json')
     # Background personal tracking must never write fixture observations into
     # the workstation owner's durable My Bets journal.

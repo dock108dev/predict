@@ -3,11 +3,11 @@ import json
 from datetime import timedelta
 import unittest
 from unittest.mock import patch
-from app.collection.current_quota import QuotaStop
+from offline.odds_api.current_quota import QuotaStop
 from tests import test_current_aggregate as fixtures
 from tests.test_current_service import native_fixture
 from tests import test_current_conservative_recovery as recovery_fixtures
-from app.collection.current_conservative import digest
+from offline.odds_api.current_conservative import digest
 from app.dashboard.current_contract import stamp
 
 
@@ -34,7 +34,8 @@ class ConfiguredAggregateScope(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.wire.calls,[])
 
     async def test_all_six_requests_include_each_selected_family(self):
-        from app.collection.current_policy import SPORTS,aggregate_requests
+        from app.collection.current_policy import SPORTS
+        from offline.odds_api.requests import aggregate_requests
         self.service.config.update(aggregate_sports=list(SPORTS),families=['moneyline','spread','total'])
         expected=aggregate_requests(self.service.config)
         with patch.object(self.scheduler,'admit_response'):

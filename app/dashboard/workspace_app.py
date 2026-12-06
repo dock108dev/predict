@@ -33,17 +33,17 @@ WORKSPACE_ASSETS = frozenset("""
     data-evidence.js data-market.js data-sessions.js data-upcoming.js data-workbench.js data.js decision-workspace.css
     desk-preferences.js experiment-depth.js experiment-populations.js experiment-workspace.css
     experiment-workspace.js experiment.js ibm-plex-sans.woff2 manrope.ttf
-    mens-d1-coverage.js predict-icon.png pregame-evidence.js pregame-explanation.js
-    pregame-labels.js pregame-liquidity.js pregame-prices.js pregame-ranking.js pregame.css
-    research-campaigns.js research-issues.js research-ledger.js research-quality.js research-tools.js
-    research-results.js research-run.js research-workspace.css research.css
+    mens-d1-coverage.js predict-icon.png pregame-evidence.js
+    pregame-labels.js pregame-liquidity.js pregame-prices.js pregame.css
+    research-campaigns.js research-issues.js research-quality.js research-tools.js
+    research-run.js research-workspace.css research.css
     settings-accounting.js settings.css settings.js workbench-shell.css
     workspace-format.js workspace-nav.js workspace-scope.js workspace-ui.js
 """.split())
 _WORKSPACE_ASSET_PATHS = {name: ASSETS / name for name in WORKSPACE_ASSETS}
 
 
-def create_app(provider, owner, *, prepared=None):
+def create_app(provider, owner=None, *, prepared=None, retained_output=None):
     app = web.Application(
         middlewares=[dashboard_guard(provider, logger=__name__),
                      workspace_routes.compatibility_middleware()],
@@ -51,13 +51,14 @@ def create_app(provider, owner, *, prepared=None):
         handler_args={'auto_decompress': False},
     )
     workspace_routes.mount(app, ROOT)
-    workspace_sessions.mount(app, owner)
+    sessions = owner if owner is not None else workspace_sessions.RetainedSessions(retained_output)
+    workspace_sessions.mount(app, sessions)
     current_pregame_api.mount(app, health_only=True)
     activity_mode_api.mount(app, read_only=True)
     admin_database.mount(app)
     if prepared is None and getattr(provider, 'remote_runtime', False):
         prepared = PreparedViews()
-    research_api.mount(app, campaigns_only=True, prepared=prepared)
+    research_api.mount(app, prepared=prepared)
     snapshot_api.mount(app, retained_only=True)
     replay_api.mount(app)
     raw_price_api.mount(app)
@@ -72,5 +73,6 @@ def create_app(provider, owner, *, prepared=None):
         await owner.close()
 
     app.router.add_get('/view/current/{name}', asset)
-    app.on_cleanup.append(close)
+    if owner is not None:
+        app.on_cleanup.append(close)
     return app

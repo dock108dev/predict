@@ -687,7 +687,7 @@ class ExperimentSQL(LatestBoardFixture):
             assert inputs['n'] == 3
 
     async def test_ordinary_terminal_dispute_supersedes_a_final_until_corrected(self):
-        from app.research import paper_results
+        from app.research import paper_scoring
 
         with self.connect() as db:
             now = owner.utc()
@@ -711,7 +711,7 @@ class ExperimentSQL(LatestBoardFixture):
             prior = current["supersedes_id"]
             prior_index = owner._closure(db, [prior])
             self.assertTrue(owner._value(prior_index[prior], prior_index)["data"]["final"])
-            evidence = paper_results._sgo_evidence(game, event, dict(home="home", away="away"),
+            evidence = paper_scoring.sgo_evidence(game, event, dict(home="home", away="away"),
                 game["outcome_id"], current["data"], owner.clock(self.now))
             self.assertEqual(evidence["state"], "conflicting")
             self.advance(self.now+timedelta(minutes=1))

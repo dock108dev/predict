@@ -577,13 +577,13 @@ class RuntimeFailureHandling(IsolatedRuntimeClient):
         runtime=self.runtime();db=runtime.lock_connection
         original=OSError('SECRET worker')
         runtime.board=SimpleNamespace(close=AsyncMock(side_effect=original))
-        runtime.scanner=SimpleNamespace(close=AsyncMock())
+        accounting=runtime.account_projection=SimpleNamespace(close=AsyncMock())
         db.close.side_effect=RuntimeError('SECRET database')
         with self.assertLogs('app.collection.data_runtime',level='ERROR') as logs:
             with self.assertRaises(OSError) as caught:await runtime.close()
         self.assertIs(caught.exception,original)
         runtime.service.close.assert_awaited_once()
-        runtime.scanner.close.assert_awaited_once()
+        accounting.close.assert_awaited_once()
         runtime.store.close.assert_awaited_once()
         runtime.owner.release.assert_called_once()
         self.assertTrue(runtime.failed)

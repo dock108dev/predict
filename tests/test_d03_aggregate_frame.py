@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from app.collection.current_aggregate import AggregateScheduler
+from offline.odds_api.current_aggregate import AggregateScheduler
 from app.collection.current_aggregate_admission import admit,admit_venues,parse_frame,market_exclusions
 from app.comparison.coverage import CoverageLedger
 from app.dashboard.current_state import unavailable
@@ -60,7 +60,7 @@ class AggregateFrame(unittest.TestCase):
 
     def test_transport_and_admission_share_the_only_response_decode(self):
         import asyncio
-        from app.collection.current_aggregate import CurrentOddsTransport
+        from offline.odds_api.current_aggregate import CurrentOddsTransport
         raw=body('NFL',books=('novig','prophetx','pinnacle'))
         # Warm the shared reviewed registry before measuring response decoding.
         admit(raw,'NFL',AT,venue='novig')
@@ -93,7 +93,7 @@ class AggregateFrame(unittest.TestCase):
         self.assertEqual(scheduler.service.coverage.observations[('NFL','prophetx')]['latest']['status'],'rejected_payload')
 
     def test_normalizer_optional_frame_matches_unchanged_default(self):
-        from app.reference.odds_sample import normalize
+        from offline.odds_api.odds_sample import normalize
         raw=body('NFL',books=('novig','prophetx','pinnacle')).replace(b'"2.5000"',b'2.500000000000000000000001')
         frame=parse_frame(raw)
         self.assertEqual(normalize(raw,'NFL',AT),normalize(raw,'NFL',AT,_parsed_events=frame.payload,_receipt_sha256=frame.receipt_sha256))

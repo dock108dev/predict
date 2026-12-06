@@ -3,13 +3,11 @@
 Contract sources and limitations: docs/configuration.md. No order/account endpoints.
 """
 import asyncio
-import base64
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 import json
 import time
-from urllib.parse import quote, urlsplit
 
 import httpx
 from app.adapters.base import ReadOnlyAdapter

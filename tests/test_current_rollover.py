@@ -4,10 +4,10 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 import unittest
-from app.collection.current_account_recovery import observe_and_activate
-from app.collection.current_conservative import digest, exposure, pending_reason
-from app.collection.current_quota import QuotaStop
-from app.collection.current_rollover import import_rollover
+from offline.odds_api.current_account_recovery import observe_and_activate
+from offline.odds_api.current_conservative import digest, exposure, pending_reason
+from offline.odds_api.current_quota import QuotaStop
+from offline.odds_api.current_rollover import import_rollover
 from tests import test_current_conservative_recovery as fixture
 from tests.test_current_conservative_recovery import counters, CANDIDATE
 
@@ -118,7 +118,7 @@ class Rollover(unittest.TestCase):
 
     def test_later_same_window_recovery_carries_historical_coverage(self):
         self.transition()
-        from app.collection.current_conservative import recovery_preflight
+        from offline.odds_api.current_conservative import recovery_preflight
         recovery_preflight(self.q._read(),self.at,self.covered,owner_runtime='another',recovery_id='later')
 
     def test_current_window_accepted_balance_cannot_be_reset(self):
@@ -135,7 +135,7 @@ class Rollover(unittest.TestCase):
     def test_persistence_failure_does_not_partially_transition(self):
         from unittest.mock import patch
         before=(self.q.directory/'quota.json').read_bytes()
-        with patch('app.collection.current_quota.os.replace',side_effect=OSError('fictional failure')):
+        with patch('offline.odds_api.current_quota.os.replace',side_effect=OSError('fictional failure')):
             with self.assertRaisesRegex(QuotaStop,'persistence'):self.transition()
         self.assertEqual((self.q.directory/'quota.json').read_bytes(),before)
 

@@ -8,7 +8,8 @@ import pytest
 from app.collection.native_trading_identity import native_event, record
 from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSION
-from app.research import paper_native, paper_results
+from app.research import paper_native
+from offline.paper import paper_results
 from tests.test_liquidity_execution import AT, START, admitted
 
 

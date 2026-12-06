@@ -1,5 +1,5 @@
 """Pure complete-scope alternate request plan. No paid dispatch authority."""
-from .current_aggregate_policy import POLICY
+from app.collection.current_aggregate_policy import POLICY
 from app.reference.product import SPORT_KEYS
 
 

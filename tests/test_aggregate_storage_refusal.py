@@ -1,5 +1,5 @@
 import unittest
-from app.collection.current_aggregate import AggregateScheduler
+from offline.odds_api.current_aggregate import AggregateScheduler
 from app.collection.odds_http import BudgetStop
 from unittest.mock import AsyncMock,Mock
 from types import SimpleNamespace

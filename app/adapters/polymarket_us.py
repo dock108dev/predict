@@ -1,7 +1,7 @@
 """Bounded US retail REST ingestion. No account discovery or order functionality."""
 import asyncio
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from email.utils import parsedate_to_datetime

@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import re
 from app.models.core import Event, Venue
-from .registry import Registry, Resolution
+from .registry import Resolution
 
 
 @dataclass(frozen=True)

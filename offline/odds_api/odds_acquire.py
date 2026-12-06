@@ -14,10 +14,11 @@ import re
 import time as monotonic_time
 
 import httpx
-from app.reference.odds_sample import bounded_request, LIMIT
+from .odds_sample import bounded_request, LIMIT
+from app.reference.odds_observations import strict_json
 from app.reference.odds_bindings import acquisition_plan, select_event, normalize_event
 from app.reference.aggregate_import import import_event_response
-from app.reference.pinnacle_sample import now, save
+from app.reference.retained_receipts import now, save
 from app.reference.product import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,6 +35,8 @@ def identity():
     files = {str(p.relative_to(ROOT)): sha256(p.read_bytes()).hexdigest()
              for p in sorted((ROOT/'app').rglob('*'))
              if p.is_file() and p.suffix in ('.py','.json','.js','.html','.css','.sql')}
+    for path in sorted((ROOT/'offline/odds_api').glob('*.py')):
+        files[str(path.relative_to(ROOT))] = sha256(path.read_bytes()).hexdigest()
     for name in ('tests/test_odds_acquire.py', 'tests/test_odds_sample.py',
                  'tests/test_odds_bindings.py', 'tests/test_aggregate_ingestion.py'):
         files[name] = sha256((ROOT/name).read_bytes()).hexdigest()
@@ -52,20 +55,6 @@ def authorize(authorization, folder):
     if folder.exists():
         raise FileExistsError('Attempt consumed or uncertain; never retry')
     return candidate
-
-
-def strict_json(body, *, parse_float=None):
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError('Duplicate JSON key')
-            result[key] = value
-        return result
-    def invalid(value):
-        raise ValueError('Nonfinite JSON')
-    options={} if parse_float is None else dict(parse_float=parse_float)
-    return json.loads(body, object_pairs_hook=pairs, parse_constant=invalid, **options)
 
 
 def quota(result, maximum_cost):
@@ -104,7 +93,7 @@ def validate_odds(event, selected):
                 raise ValueError('Missing outcomes list')
 
 
-from app.collection.shared_odds_guard import shared_capture
+from .shared_odds_guard import shared_capture
 
 @shared_capture
 async def capture(folder, key, authorization, *, transport=None, clock=now,
@@ -193,7 +182,7 @@ async def capture(folder, key, authorization, *, transport=None, clock=now,
                 if monotonic() - start > 45:
                     raise TimeoutError('Wall limit')
                 summary.update(outcome='acquired', observations=len(rows),
-                    import_command='python -m app.reference.odds_acquire --import-retained')
+                    import_command='python -m offline.odds_api.odds_acquire --import-retained')
     except Exception as exc:
         summary.update(outcome='stopped', error_type=type(exc).__name__)
     finally:

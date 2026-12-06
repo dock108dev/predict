@@ -16,7 +16,7 @@ from psycopg.errors import LockNotAvailable, SerializationFailure, DeadlockDetec
 
 from .store import ROOT, connect, encoded, hashed, stamp
 from .current_games import GameStore, engine_binding, observation_binding, utc
-from .comparison_board import ReadContext, discover, calculate_current, context_identity, observation_identity
+from .comparison_board import ReadContext, calculate_current, context_identity, observation_identity
 from app.comparison.estimated_policy import load
 from app.dashboard.comparison_board import response, financial_responses, entries
 from app.comparison.calculation_availability import summary, result_availability

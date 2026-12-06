@@ -7,7 +7,6 @@ markets are independently selected and reviewed rather than discarded as terms.
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 import json
-from app.dashboard.session_projection import stable
 POLICY = 'native-semantic-review-v1'
 CURRENT_POLICY = 'native-semantic-review-v2'
 POLICIES=(POLICY,CURRENT_POLICY)

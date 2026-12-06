@@ -1,9 +1,8 @@
 """Versioned men's Division I populations for opportunity-only paper analyses."""
-from collections import Counter
 from datetime import date, datetime, timezone
 
 from app.storage.store import hashed
-from . import experiment, paper
+from . import experiment
 
 SCOPE = "mens-d1"
 SCOPE_VERSION = "mens-d1-vs-d1-1"
@@ -13,6 +12,9 @@ DAILY_DESIGNATION = "mens_d1_daily"
 RECONCILED = "mens_d1_reconciled_occurrences"
 RETAINED = "mens_d1_retained_provider_snapshot"
 ORIGINAL_RUN = "85dd517e0f454701f281c0ada636607d738f6ed5538a2801dc8ad00f69ed40bb"
+
+
+RECOVERY_VERSION = "raw-t10-opportunity-recovery-1"
 
 
 def in_paper_cohort(row):
@@ -84,30 +86,6 @@ def retained_population(db, original):
     return dict(basis, revision=hashed(basis))
 
 
-def replay_retained(db, day, policy, population, original):
-    """Recalculate only with the exact frozen/corrected checkpoints named by the saved run."""
-    dispositions, tickets, gaps = [], [], Counter()
-    eligible = {row["game_id"] for row in population["games"] if row["scope_state"] == "eligible"}
-    for game in original["payload"]["report"]["games"]:
-        if game["game_id"] not in eligible:
-            continue
-        entry = dict(game, outcome_id=None)
-        if entry["status"] in ("captured", "reconstructed"):
-            key = entry["checkpoint_id"]
-            index = experiment._closure(db, [key])
-            row = index[key]
-            checkpoint = experiment._value(row, index)
-            if row["game_id"] != entry["game_id"] or checkpoint["schedule_id"] != entry["schedule_id"]:
-                raise ValueError("saved_checkpoint_binding_changed")
-            checkpoint = dict(checkpoint, persisted_at=experiment.clock(row["recorded_at"]))
-            found, excluded = paper.scoped_candidates(entry, checkpoint, policy)
-            tickets.extend(found)
-            gaps.update(excluded)
-        dispositions.append(entry)
-    return paper.assemble(day, datetime.now(timezone.utc).isoformat(), policy, dispositions, tickets, gaps,
-                          evidence=True, population=population)
-
-
 def daily_population(db, day):
     from app.storage.mens_d1_coverage import read_reconciled_population
 
@@ -136,8 +114,6 @@ def retained_provider_population(db, day):
 
 def daily_recovery(db, day, population):
     """Admit earlier reconstructions only for still-exact reviewed match occurrences."""
-    from .recovery import VERSION as RECOVERY_VERSION
-
     providers = [row["provider_event_id"] for row in population["games"]
                  if in_paper_cohort(row) and row.get("provider_event_id")]
     if not providers:
@@ -169,30 +145,3 @@ def daily_recovery(db, day, population):
     fees = "Original captures preserve their fee mode; reconstructed responses explicitly assume $0 fees."
     return dict(recovered_checkpoints=checkpoints, recovery_version=record["policy"]["recovery_version"] if record else RECOVERY_VERSION,
                 fees=record["policy"]["fees"] if record else fees)
-
-
-def main():
-    import argparse
-    from app.storage.store import connect, encoded
-    from . import workspace
-
-    parser = argparse.ArgumentParser(description=__doc__)
-    modes = parser.add_mutually_exclusive_group(required=True)
-    modes.add_argument("--correct-original", action="store_true",
-                       help="Save the retrospective scope correction of the original November 23 run.")
-    modes.add_argument("--date", help="Save an opportunity analysis for a verified Eastern game date.")
-    modes.add_argument("--retained-provider-date", help="Save a limited analysis of retained odds-provider observations.")
-    args = parser.parse_args()
-    with connect() as db:
-        if args.correct_original:
-            value = workspace.correct_mens_d1_recovery(db)
-        elif args.retained_provider_date:
-            value = workspace.save_mens_d1_provider_snapshot(db, workspace.game_day(args.retained_provider_date))
-        else:
-            value = workspace.replay(db, workspace.game_day(args.date), DAILY, {})
-    print(encoded(dict(run=value["run"], population=value["report"]["population"],
-                       provider_requests=0, orders_submitted=0)).decode())
-
-
-if __name__ == "__main__":
-    main()

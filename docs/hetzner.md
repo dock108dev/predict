@@ -138,6 +138,19 @@ for investigation. To restore from loss of the server, follow the off-host
 checksum and disposable restore steps, then reconcile the separate acquisition
 and accounting state before resuming dispatch. [Off-host restore](odds-archive-operations.md#off-host-restore)
 
+For the migration from 140 to 141, preserve the retired SGO valuation queue
+before dispatching schema maintenance. Run [the offline export](../scripts/export_retired_sgo_queue.sql)
+through `psql -XqAt -v ON_ERROR_STOP=1` on the existing project socket. Save
+stdout as CSV and stderr as the source manifest in private evidence storage.
+Record the file SHA-256. In a disposable database migrated through 140, use
+`\copy public.native_trading_sgo_work FROM 'queue.csv' WITH (FORMAT CSV, HEADER MATCH)`
+and rerun the export to verify the row count and source digest. The guarded
+pre-migration custom dump also contains the table. Recover it before reopening
+the prior revision by restoring that dump into a disposable PostgreSQL 16
+database and checking the same count and digest. Migration 141 removes the
+retired table and its local indexes. The occurrence index on `native_trading_offer`
+and the delivery evidence in `native_trading_snapshot` remain in use.
+
 For the personal Monitor/Live deployment, install and run the committed
 `deploy/configure-retention.sh` as root before dispatching the image release.
 It creates a persistent host archive and `archive.env` only if no archive

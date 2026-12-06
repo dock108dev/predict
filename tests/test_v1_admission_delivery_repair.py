@@ -79,7 +79,7 @@ class Repair(unittest.TestCase):
   for m in self.cats['kalshi']['markets']:
    if m.get('native_scope_binding'):self.assertEqual(current(m['_native'],m['native_scope_binding']),namespace['bind'](m['_native'],m['native_scope_binding']),m['id'])
  def test_reference_prices_never_enable_repeat_award_poll(self):
-  from app.collection.source_session import AggregateWorker
+  from offline.odds_api.source_session import AggregateWorker
   w=object.__new__(AggregateWorker);w.session=SimpleNamespace(spec=dict(v1_comparison_policy=REPAIR_POLICY));w.counterpart_empty=set();w.emit=Mock()
   w.counterpart_interest('award','NFL',[dict(role='reference_only',reasons=[],implied='.5')]);self.assertIn(('award','NFL'),w.counterpart_empty)
   w.counterpart_interest('award','NBA',[dict(role='aggregated_venue_observation',reasons=[],implied='.5')]);self.assertNotIn(('award','NBA'),w.counterpart_empty)

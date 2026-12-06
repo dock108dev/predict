@@ -5,9 +5,7 @@ No automatic collection on construction/restart; injected transports only.
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from dataclasses import asdict
 from datetime import datetime
-import json
 import math
 import os
 from pathlib import Path

@@ -80,7 +80,7 @@ class DataGameSnapshot(PregameFixture):
                 partial(data_browser.mount, connector=self.connect),
             ),
         ):
-            research_api.mount(app, campaigns_only=True, prepared=prepared)
+            research_api.mount(app, prepared=prepared)
         return app, reads
 
     async def test_upcoming_data_groups_main_lines_and_opens_alternates_by_game(self):

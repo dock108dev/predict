@@ -1,5 +1,5 @@
 """Compact, sorted views of the ordinary publication for the three-page desk."""
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from fractions import Fraction
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 import re

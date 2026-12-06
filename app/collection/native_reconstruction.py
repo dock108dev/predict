@@ -3,7 +3,6 @@ import asyncio
 import time
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import replace
 from multiprocessing import get_context
 from types import SimpleNamespace
 from .bulk_checkpoint import owned_thread
@@ -102,7 +101,7 @@ def initialize(venue,markets,connection,request,highwater,market_requests=None,p
 def reconfigure(markets, market_requests, retired):
     """Ordered with reconstruction jobs; old request IDs never acquire new meaning."""
     global _MARKETS,_CATALOG_REVISION,_LEVEL_IMAGES
-    from app.adapters.polymarket_us import next_market_data, market_slug
+    from app.adapters.polymarket_us import market_slug
     _MARKETS={m.raw.ref.market_id:m for m in markets}
     _LEVEL_IMAGES={mid:value for mid,value in _LEVEL_IMAGES.items() if mid in _MARKETS}
     if _VENUE=='kalshi':

@@ -11,7 +11,7 @@ from threading import Timer
 from app.diagnostics import failure
 from app.storage.store import connect, Store
 from app.dashboard.current_state import CurrentStore, SelectionError
-from .current_policy import PAUSABLE_SOURCES, ROOT, load, candidate
+from .current_policy import PAUSABLE_SOURCES, RETIRED_ODDS_REASON, RETIRED_ODDS_SOURCE, ROOT, load, candidate
 from .current_service import CurrentService
 from .local_ownership import LocalOwnership
 from .runtime_status import RuntimeState, RUNTIME_LOCK
@@ -47,7 +47,7 @@ class ShutdownDeadline:
 
 class DataRuntime:
     """One OS + database owner, with fixture-injectable source/calculation owners."""
-    def __init__(self, service=None, *, connector=connect, owner=None, scanner_factory=None,
+    def __init__(self, service=None, *, connector=connect, owner=None,
                  board_factory=None, config_path=None, shutdown_deadline=None):
         self.connector = connector
         self.state = RuntimeState(connector)
@@ -55,9 +55,8 @@ class DataRuntime:
         self.service = service
         self.config_path = config_path
         self.shutdown_deadline = shutdown_deadline
-        self.scanner_factory = scanner_factory
         self.board_factory = board_factory
-        self.scanner = self.board = self.store = self.lock_connection = None
+        self.board = self.store = self.lock_connection = None
         self.paused_sources = set()
         self.global_stopped = False
         self.stopping = asyncio.Event()
@@ -78,12 +77,9 @@ class DataRuntime:
         from .background_work import BACKGROUND
         self.service.background_work = dict(BACKGROUND.snapshot(),retained_memory=self.retained_memory,loop_progress=self.loop_progress.snapshot() if self.loop_progress else None,progress=getattr(self.board,'progress',{}),
             component_admission=dict(getattr(self.board,'admission_status',{})),coverage_progress=getattr(self.board,'last_coverage',None),
-            scanner_admission=getattr(self.scanner,'admission_status',None),
             catalog_transfer=getattr(getattr(getattr(self.service,'ingress',None),'catalog_preparer',None),'metrics',None),
             startup_storage_maintenance=self.startup_maintenance)
         self.service.background_calculations = dict(
-            scanner='retired' if self.scanner is None else 'unavailable' if getattr(self.scanner, 'error', None) else 'stopped' if getattr(self.scanner, 'closed', False) else 'running',
-            scanner_error=None if self.scanner is None or not getattr(self.scanner, 'error', None) else 'background_scanner_unavailable',
             board='pending' if self.board is None else 'unavailable' if getattr(self.board, 'error', None) else 'running',
             board_error=None if self.board is None or not getattr(self.board, 'error', None) else 'background_board_unavailable',
             coverage='retired' if self.board is None or not getattr(self.board, 'coverage_task', None) else 'unavailable'
@@ -159,11 +155,6 @@ class DataRuntime:
             BACKGROUND.acquisition_pressure=self.acquisition_pressure
             BACKGROUND.critical_acquisition_pressure=lambda:self.acquisition_pressure(critical=True)
             await self.persist_control()
-            if self.scanner_factory:
-                self.scanner = self.scanner_factory(self.service)
-                result = self.scanner.start()
-                if inspect.isawaitable(result):
-                    await result
             if self.board_factory:
                 self.board = self.board_factory(self.service)
                 result = self.board.start()
@@ -246,7 +237,6 @@ class DataRuntime:
                     # hands recovery back to the process supervisor.
                     raise RuntimeError('data_runtime_resource_shutdown')
                 for worker, attribute, error_field in (
-                    (self.scanner, 'task', 'error'),
                     (self.board, 'task', 'observation_error'),
                     (self.board, 'estimate_task', 'estimate_error'),
                     (self.board, 'coverage_task', 'coverage_error'),
@@ -354,8 +344,7 @@ class DataRuntime:
             if not persisted:
                 raise SelectionError(409, persistence_error, 'Acquisition is withdrawn. Retry Stop to confirm it is saved.')
         elif (action in ('refresh', 'recover_accounting')
-                or action == 'pause' and body == {'source': 'the_odds_api'}):
-            from .current_policy import RETIRED_ODDS_REASON
+                or action == 'pause' and body == {'source': RETIRED_ODDS_SOURCE}):
             raise SelectionError(409, 'provider_retired', RETIRED_ODDS_REASON)
         elif action == 'pause' and set(body) == {'source'} and body['source'] in PAUSABLE_SOURCES:
             venue = body['source']
@@ -469,8 +458,8 @@ class DataRuntime:
             await attempt('data_runtime_source_close', lambda: self.service.close(storage_interval=True)
                           if self.storage_interval else self.service.close())
             if getattr(self.service, 'cleanup_errors', None):self.failed = True
-            for worker in (self.board, self.scanner):
-                if worker:await attempt(f'data_runtime_close_{type(worker).__name__}', worker.close)
+            if self.board:
+                await attempt('data_runtime_board_close', self.board.close)
             if self.store:
                 await attempt('data_runtime_store_close', self.store.close)
                 await attempt('data_runtime_terminal_status', lambda: self.persist_control('failed' if self.failed else 'stopped'))

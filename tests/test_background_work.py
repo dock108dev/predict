@@ -265,7 +265,7 @@ class CatchupResume(IsolatedAsyncioTestCase):
 def test_scanner_defers_before_expensive_reservation_queries():
     from types import SimpleNamespace
     from unittest.mock import patch
-    from app.dashboard.scanner_api import Scanner
+    from offline.scanner.scanner_api import Scanner
     from app.collection.background_work import AcquisitionDeferred
     owner=SimpleNamespace(durable=True,stopped=lambda:False,
         connector=lambda:(_ for _ in ()).throw(AssertionError('SQL planning must wait')))
@@ -278,7 +278,7 @@ def test_scanner_defers_before_expensive_reservation_queries():
 
 def test_scanner_turn_yields_worker_and_reservation_without_clearing_preparation():
     import pytest
-    from app.dashboard.scanner_api import Scanner
+    from offline.scanner.scanner_api import Scanner
     from app.collection.background_work import AcquisitionDeferred
     work=budget();prepared={'completed_group':'retained'}
     class DB:
@@ -295,7 +295,7 @@ def test_scanner_turn_yields_worker_and_reservation_without_clearing_preparation
     owner._once_background=lambda:Scanner._once_background(owner)
     with patch('app.collection.background_work.BACKGROUND',work),\
             patch('app.storage.scanner_readiness.capture_reservation',return_value=100),\
-            patch('app.dashboard.scanner_api.perf_counter',side_effect=[0,0,6]):
+            patch('offline.scanner.scanner_api.perf_counter',side_effect=[0,0,6]):
         with pytest.raises(AcquisitionDeferred,match='background_turn_yielded'):Scanner.once(owner)
     assert work.snapshot()['active']=={}
     assert owner.preparation is prepared and prepared=={'completed_group':'retained'}

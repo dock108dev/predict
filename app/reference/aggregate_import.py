@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from app.reference.aggregate import VERSION, bind
-from app.reference.odds_sample import normalize
+from app.reference.odds_observations import normalize
 from app.collection.transport_session import ObservationJournal
 
 ROOT=Path(__file__).resolve().parents[2]

@@ -71,14 +71,14 @@ def prepare(ledgers):
 
 def account_projection(directory):
     """Read historical liabilities without gating or changing active sources."""
-    from .current_quota import QuotaLedger
+    from .current_quota import RetainedQuotaLedger
     from pathlib import Path
     key = str(Path(directory).absolute()) if directory is not None else None
     for previous in tuple(_account_reads):
         if previous != key:
             _account_reads.pop(previous)
     with projection(_account_reads):
-        return QuotaLedger(directory).snapshot() if directory is not None else None
+        return RetainedQuotaLedger(directory).snapshot() if directory is not None else None
 
 
 def status_priority():

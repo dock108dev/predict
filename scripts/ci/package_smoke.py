@@ -7,6 +7,8 @@ import os
 import platform
 import shutil
 from pathlib import Path
+from fnmatch import fnmatch
+import tomllib
 import subprocess
 import sys
 import tempfile
@@ -33,11 +35,19 @@ UI_ASSETS = frozenset(
 
 
 def validate_wheel(names, source):
+    manifest = source / "pyproject.toml"
+    package = tomllib.loads(manifest.read_text()) if manifest.is_file() else {}
+    setuptools = package.get("tool", {}).get("setuptools", {})
+    offline_assets = setuptools.get("exclude-package-data", {}).get("app.dashboard", ())
     expected = {
         p.relative_to(source).as_posix()
         for p in (source / "app").rglob("*")
         if p.is_file()
         and "__pycache__" not in p.parts
+        and not any(
+            fnmatch(p.relative_to(source).as_posix(), "app/dashboard/" + asset)
+            for asset in offline_assets
+        )
         and (
             p.suffix in {".py", ".json", ".js", ".css", ".html", ".sql"}
             or p.relative_to(source).as_posix() in UI_ASSETS
@@ -54,7 +64,10 @@ def validate_wheel(names, source):
         raise ValueError(
             "Unexpected/stale package inputs: " + ", ".join(sorted(actual - expected))
         )
-    if any(n.startswith(("tests/", "evidence/", ".env", ".local/")) for n in names):
+    if any(
+        n.startswith(("offline/", "tests/", "evidence/", ".env", ".local/"))
+        for n in names
+    ):
         raise ValueError("Private/check-out-only inputs entered wheel")
 
 
@@ -161,15 +174,15 @@ def main():
         code = """
 from pathlib import Path
 import app.dashboard.current_contract, app.collection.current_service
-import app.dashboard.multi_game_server, app.normalization, app.storage
-import app.comparison.scanner_summaries
+import app.dashboard.workspace_app, app.normalization, app.storage
+import importlib.util
+import sys
 import app.dashboard
 root = Path(app.dashboard.__file__).parent
 for name in ('index.html', 'current.js', 'arbs.html', 'arbs.js', 'admin.html', 'admin.js',
              'research.html', 'research.js', 'research.css',
              'ev.html', 'ev.js', 'coverage.html', 'coverage.js', 'comparison-board.js',
-             'comparison-view.js', 'scanner.html', 'scanner.js',
-             'scanner.css', 'scanner-runtime.json', 'stored.html', 'stored.js',
+             'comparison-view.js', 'stored.html', 'stored.js',
              'stored.css', 'ui-common.js', 'coverage-shell.js',
              'sora-400.ttf', 'sora-500.ttf', 'sora-600.ttf', 'sora-700.ttf', 'sora-LICENSE.txt',
              'manrope.ttf', 'manrope-OFL.txt', 'barlow-semi-condensed-600.ttf',
@@ -180,6 +193,16 @@ for name in ('index.html', 'current.js', 'arbs.html', 'arbs.js', 'admin.html', '
              'desk-polling.js', 'desk-quote-display.js', 'opportunity-cards.js', 'predict-icon.png'):
     assert (root / 'opportunity_static/current' / name).is_file(), name
 assert '/env/' in str(root), root
+retired_assets = ('pregame-explanation.js', 'pregame-ranking.js', 'research-ledger.js',
+                  'research-results.js', 'scanner.js', 'scanner.css', 'scanner.html')
+assert not any((root / 'opportunity_static/current' / name).exists() for name in retired_assets)
+for name in ('offline', 'app.collection.scanner_worker', 'app.dashboard.scanner_api',
+             'app.collection.current_aggregate', 'app.collection.current_account_recovery',
+             'app.reference.odds_sample', 'app.research.paper_first_decisions',
+             'app.research.paper_results', 'app.storage.paper_result_queue',
+             'app.dashboard.paper_api'):
+    assert importlib.util.find_spec(name) is None, name
+
 # Imports alone do not prove that current model evidence survived packaging.
 from app.comparison.conditional_benchmark import basis
 from app.comparison.current_dependencies import instant
@@ -210,7 +233,9 @@ async def smoke():
     from app.dashboard.current_state import CurrentStateProvider
     provider=CurrentStateProvider()
     provider.database_mode = True
-    app=app_module.create_app(owner=owner, sessions={},current_provider=provider)
+    app=app_module.create_app(provider, owner)
+    assert 'app.dashboard.coverage_owner' not in sys.modules
+    assert 'app.dashboard.multi_game_server' not in sys.modules
     runner=web.AppRunner(app)
     await runner.setup()
     try:
@@ -241,9 +266,13 @@ async def smoke():
             ):
                 async with client.get(url+path, allow_redirects=False) as response:
                     assert response.status==302 and response.headers['Location']==destination, (path,response.status)
-            for path in ('/arbs', '/scanner', '/my-bets', '/api/current'):
+            for path in ('/arbs', '/scanner', '/my-bets', '/trading-fees', '/api/current'):
                 async with client.get(url+path) as response:
                     assert response.status==410,(path,response.status)
+            for name in retired_assets:
+                async with client.get(url+'/view/current/'+name) as response:
+                    status = 410 if name.endswith('.html') else 404
+                    assert response.status==status,(name,response.status)
             for path in ('/api/bet-journal', '/api/scanner/summaries', '/api/comparison-current'):
                 async with client.get(url+path) as response:
                     assert response.status==404,(path,response.status)
@@ -255,7 +284,7 @@ async def smoke():
             assert fixed('0.40')=='0.4'
     finally:
         await runner.cleanup()
-from app.dashboard import multi_game_server as app_module
+from app.dashboard import workspace_app as app_module
 asyncio.run(smoke())
 """
         environment = smoke_environment(root)

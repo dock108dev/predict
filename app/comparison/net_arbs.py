@@ -12,7 +12,7 @@ from itertools import combinations, product
 
 from app.comparison.buffers import age_gate, adverse_price, depth_allocation, fixed_sensitivity
 from app.comparison.cashflows import ScenarioCashflows, cashflow_inputs, evaluate_portfolio
-from app.comparison.costs import DEFAULT_POLICY, CostRequest, FillInputs, UnitSpec
+from app.comparison.costs import DEFAULT_POLICY, CostRequest, FillInputs
 from app.comparison.domain import ExactNumber
 from app.comparison.net_costs import VERSION as COST_VERSION, calculate_net_costs, revision, wire
 from app.comparison.payouts import BoundLeg, bind_profile

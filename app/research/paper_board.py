@@ -10,10 +10,10 @@ from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import evaluate_at_posted_profit
 from app.storage.native_trading_dashboard import paper_offers
 from app.storage.native_trading_values import dashboard_execution_until
-from app.storage.store import encoded, hashed, stamp
+from app.storage.store import hashed, stamp
 
 from . import experiment, paper, paper_depth
-from .paper_first_decisions import VISIBLE_BUDGET
+from .paper_ledger import DECISION_GRACE
 
 
 READ_WINDOW = timedelta(seconds=10)
@@ -28,9 +28,9 @@ def _due(db, at):
         c.id AS campaign_id,c.payload AS config
       FROM public.ev_experiment_task t
       JOIN public.ev_experiment_game g ON (g.id,g.schedule_id)=(t.game_id,t.schedule_id)
-      JOIN public.paper_campaign_day day ON day.game_date=
+      JOIN public.paper_campaign c ON
         ((g.event->>'starts_at')::timestamptz AT TIME ZONE 'America/New_York')::date
-      JOIN public.paper_campaign c ON c.id=day.campaign_id
+        BETWEEN (c.payload->>'start_date')::date AND (c.payload->>'end_date')::date
       CROSS JOIN public.paper_first_decision_epoch epoch
       LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
       WHERE t.checkpoint='late' AND g.state<>'cancelled' AND t.state<>'cancelled'
@@ -43,7 +43,7 @@ def _due(db, at):
         AND NOT EXISTS (SELECT 1 FROM public.paper_first_decision d
           WHERE (d.campaign_id,d.game_id,d.schedule_id,d.target_at)=(c.id,t.game_id,t.schedule_id,t.target_at))
       ORDER BY (t.target_at+%(window)s>=%(at)s) DESC,t.target_at,t.game_id,c.created_at,c.id''',
-      dict(at=at, window=READ_WINDOW, finish=VISIBLE_BUDGET,
+      dict(at=at, window=READ_WINDOW, finish=DECISION_GRACE,
                          policy=paper_depth.NATIVE_CAMPAIGN_POLICY)).fetchall()
 
 
@@ -121,7 +121,7 @@ def _save(db, row, state, reason, at, tickets=()):
         %(observed)s,decision.at,%(state)s,%(reason)s,%(expires)s,%(payload)s FROM decision
       WHERE (%(state)s='deadline_miss' OR decision.at<=%(deadline_at)s+%(finish)s)
       ON CONFLICT DO NOTHING''', dict(row, observed=at, state=state, reason=reason, expires=expires,
-                                      payload=Jsonb(payload), finish=VISIBLE_BUDGET)).rowcount
+                                      payload=Jsonb(payload), finish=DECISION_GRACE)).rowcount
 
 
 def publish(db):

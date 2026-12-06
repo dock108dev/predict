@@ -5,7 +5,7 @@ Matcher. report() requires that current parent matcher too, so historical linkag
 cannot accidentally stand in for confirmation. Revisions retain all input evidence.
 """
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime
 from itertools import combinations
 from hashlib import sha256
 import json

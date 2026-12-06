@@ -3,15 +3,13 @@
 import asyncio
 from hashlib import sha256
 import re
-from uuid import uuid4
 
 from aiohttp import web
 
 from app.collection.odds_http import BudgetStop
-from app.diagnostics import failure
 from app.owned_work import joined_thread
-from app.research import mens_d1, workspace
-from app.research import paper_campaigns, paper_capture_health, paper_first_decisions
+from app.research import workspace
+from app.research import paper_campaigns, paper_capture_health, paper_ledger
 from app.storage.store import connect, encoded
 from . import paper_results_view
 from .local_security import HEADERS, PublicRequestError, read_json
@@ -32,12 +30,8 @@ def _identity(value):
     return value
 
 
-def mount(app, *, campaigns_only=False):
+def workspace_work():
     gate = asyncio.Semaphore(2)
-    first_decision_gate = asyncio.Semaphore(1)
-    dated_export = asyncio.Lock()
-    jobs = {}
-    active = None
 
     async def work(fn, *args, read_only=True, timeout=45, lane=gate, **kwargs):
         def operation():
@@ -62,18 +56,20 @@ def mount(app, *, campaigns_only=False):
             raise web.HTTPServiceUnavailable(reason="The research workspace is busy. Retry shortly.",
                                              headers={"Retry-After": "1"}) from None
 
-    async def index(request):
-        if request.query:
-            raise PublicRequestError("The research workspace takes no filters.")
-        return _response(await work(workspace.index))
+    return work
+
+
+def mount(app):
+    work = workspace_work()
+    first_decision_gate = asyncio.Semaphore(1)
+    dated_export = asyncio.Lock()
 
     async def campaigns(request):
         if request.query:
             raise PublicRequestError('Campaign options belong in the JSON body.')
         if request.method == 'POST':
             body = await read_json(request)
-            create = paper_campaigns.create_live if campaigns_only else paper_campaigns.create
-            return _response(await work(create, body, read_only=False))
+            return _response(await work(paper_campaigns.create_live, body, read_only=False))
         return _response(await work(paper_campaigns.discovery))
 
     async def paper_trades(request):
@@ -83,19 +79,7 @@ def mount(app, *, campaigns_only=False):
                 or not re.fullmatch(r'[1-9][0-9]{0,3}', page)):
             raise PublicRequestError('Choose a valid paper trade page.')
         identity = _identity(query['campaign']) if 'campaign' in query else None
-        return _response(await work(paper_first_decisions.read_paper_trades, identity, page=int(page), timeout=5))
-
-    async def campaign(request):
-        query = request.query
-        if (set(query) - {'variant', 'mode', 'export', 'comparison', 'history'} or len(query) != len(set(query))
-                or query.get('export') not in (None, '1') or query.get('comparison') not in (None, '0')
-                or query.get('history') not in (None, '1')):
-            raise PublicRequestError('Select an experiment sizing mode and portfolio.')
-        value = await work(paper_campaigns.view, _identity(request.match_info['campaign_id']),
-                           query.get('variant'), mode=query.get('mode'), include_comparison=query.get('comparison') != '0',
-                           history=query.get('history') == '1')
-        name = f'predict-week-{value["config"]["start_date"]}-{value["mode"]}-{value["variant"]}.json'
-        return _response(value, filename=name if query.get('export') else None)
+        return _response(await work(paper_ledger.read_paper_trades, identity, page=int(page), timeout=5))
 
     async def retire_campaign(request):
         if request.query:
@@ -103,27 +87,6 @@ def mount(app, *, campaigns_only=False):
         value = await work(paper_campaigns.retire, _identity(request.match_info['campaign_id']),
                            await read_json(request), read_only=False)
         return _response(value)
-
-    async def campaign_day(request):
-        query = request.query
-        if (set(query) - {'variant', 'export'} or len(query) != len(set(query))
-                or query.get('export') not in (None, '1')):
-            raise PublicRequestError('Select an experiment portfolio.')
-        value = await work(paper_campaigns.daily, _identity(request.match_info['campaign_id']),
-                           request.match_info['game_date'], query.get('variant'))
-        name = f'predict-comparison-{value["date"]}-{value["variant"]}.json'
-        return _response(value, filename=name if query.get('export') else None)
-
-    async def campaign_trades(request):
-        query = request.query
-        if (set(query) - {'variant', 'mode', 'export', 'history'} or len(query) != len(set(query))
-                or query.get('export') not in (None, '1') or query.get('history') not in (None, '1')):
-            raise PublicRequestError('Select an experiment sizing mode and portfolio.')
-        identity = _identity(request.match_info['campaign_id'])
-        export = query.get('export') == '1'
-        value = await work(paper_campaigns.trades, identity, query.get('variant'), mode=query.get('mode'),
-                           export=export, history=query.get('history') == '1')
-        return _response(value, filename=f'predict-experiment-trades-{identity[:12]}.json' if export else None)
 
     async def campaign_capture_health(request):
         query = request.query
@@ -137,7 +100,7 @@ def mount(app, *, campaigns_only=False):
         query = request.query
         if set(query) - {'date'} or len(query) != len(set(query)):
             raise PublicRequestError('Choose a single game date.')
-        value = await work(paper_campaigns.read_first_decisions, _identity(request.match_info['campaign_id']),
+        value = await work(paper_ledger.read_first_decisions, _identity(request.match_info['campaign_id']),
                            day=query.get('date'), timeout=5, lane=first_decision_gate)
         return _response(value)
 
@@ -173,8 +136,8 @@ def mount(app, *, campaigns_only=False):
                            version_id=version_id, status_only=status == "1")
         if export is None:
             return _response(value)
-        if not value["report"] or value["status"]["stale"] and version_id is None:
-            raise web.HTTPConflict(reason="Current results are updating. Select a published version to export it.")
+        if not value["report"]:
+            raise web.HTTPConflict(reason="This run has no saved result to export.")
         name = f'predict-paper-{value["date"]}-{variant}-{value["version"]["id"][:12]}-{export}.json'
         return _response(paper_results_view.export(value, export), filename=name)
 
@@ -220,65 +183,6 @@ def mount(app, *, campaigns_only=False):
             raise
         return response
 
-    async def replay(request):
-        nonlocal active
-        if request.query:
-            raise PublicRequestError("Replay options belong in the JSON body.")
-        body = await read_json(request)
-        fields = {"date", "definition_version"}
-        if not isinstance(body, dict) or not fields <= set(body) or set(body) - fields - {"assumptions", "experiment"}:
-            raise PublicRequestError("Provide the Eastern game date and experiment definition version.")
-        version = body["definition_version"]
-        if not isinstance(version, str) or not re.fullmatch(r"[0-9a-z-]{1,64}", version):
-            raise PublicRequestError("Select an experiment definition version.")
-        try:
-            day = workspace.game_day(body["date"])
-            values = workspace.assumptions(body.get("assumptions", {}))
-            registration = workspace.experiment_registration(body["experiment"]) if "experiment" in body else None
-        except workspace.SelectionError as exc:
-            raise PublicRequestError(str(exc)) from None
-        if version == mens_d1.DAILY:
-            if values or registration:
-                raise PublicRequestError("Daily coverage uses the published paper policy.")
-            if active and not active.done():
-                current = next(reversed(jobs.values()))
-                if current["date"] != day:
-                    raise web.HTTPServiceUnavailable(reason="A dated replay is running.", headers={"Retry-After": "5"})
-                return web.json_response(current, headers=HEADERS, status=202)
-            if len(jobs) >= 8:
-                del jobs[next(iter(jobs))]
-            identity = uuid4().hex
-            job = jobs[identity] = dict(job_id=identity, status_url=f"{BASE}/mens-d1-jobs/{identity}",
-                                        date=day, state="queued")
-            active = asyncio.create_task(replay_scoped(job))
-            return web.json_response(job, headers=HEADERS, status=202)
-        return _response(await work(workspace.replay, day, version, values, registration=registration, read_only=False))
-
-    async def replay_scoped(job):
-        job["state"] = "running"
-        try:
-            saved = await work(workspace.replay, job["date"], mens_d1.DAILY, {},
-                               read_only=False, timeout=None)
-        except PublicRequestError as exc:
-            job.update(state="failed", reason=str(exc))
-        except web.HTTPException as exc:
-            job.update(state="failed", reason=exc.reason)
-        except Exception as exc:
-            failure(__name__, "mens_d1_scoped_replay", exc)
-            job.update(state="failed", reason="The dated replay could not be saved.")
-        else:
-            job.update(state="succeeded", run_id=saved["run"]["id"])
-
-    async def replay_status(request):
-        value = jobs.get(request.match_info["job_id"])
-        if value is None:
-            raise web.HTTPNotFound(reason="This replay job is unavailable. Select the date to retry.")
-        return _response(value)
-
-    async def drain_jobs(_app):
-        if active:
-            await active
-
     async def ticket(request):
         if request.query:
             raise PublicRequestError("The saved ticket takes no filters.")
@@ -298,17 +202,9 @@ def mount(app, *, campaigns_only=False):
         value = await work(workspace.game_evidence, identity, game, export=bool(query))
         return _response(value, filename=f"predict-checkpoint-{game[:12]}.json" if query else None)
 
-    if not campaigns_only:
-        app.router.add_get(BASE, index)
-        app.router.add_post(BASE + "/runs", replay)
-        app.router.add_get(BASE + "/mens-d1-jobs/{job_id}", replay_status)
     app.router.add_get(BASE + '/campaigns', campaigns)
     app.router.add_get(BASE + '/paper-trades', paper_trades)
     app.router.add_post(BASE + '/campaigns', campaigns)
-    if not campaigns_only:
-        app.router.add_get(BASE + '/campaigns/{campaign_id}', campaign)
-        app.router.add_get(BASE + '/campaigns/{campaign_id}/days/{game_date}', campaign_day)
-        app.router.add_get(BASE + '/campaigns/{campaign_id}/trades', campaign_trades)
     app.router.add_post(BASE + '/campaigns/{campaign_id}/retire', retire_campaign)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/capture-health', campaign_capture_health)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/first-decisions', campaign_first_decisions)
@@ -319,4 +215,3 @@ def mount(app, *, campaigns_only=False):
     app.router.add_get(BASE + "/runs/{run_id}/offers", offers)
     app.router.add_get(BASE + "/runs/{run_id}/tickets/{ticket_id}", ticket)
     app.router.add_get(BASE + "/runs/{run_id}/evidence/{game_id}", evidence)
-    app.on_cleanup.append(drain_jobs)

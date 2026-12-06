@@ -1,8 +1,7 @@
 """Offline official examples and explicitly synthetic fee scenarios."""
-from copy import deepcopy
 from decimal import Decimal
 import json
-from app.fees import calculate, replay, load_registry, Registry
+from app.fees import calculate, replay
 
 
 def scenario(venue='polymarket_us', product='event_contract', price='0.50', quantity='1000', role='taker'):

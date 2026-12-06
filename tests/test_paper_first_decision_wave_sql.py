@@ -17,12 +17,14 @@ import psycopg
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
+from offline.paper import campaign_replays, workspace_runs
 from app.collection.experiment_depth import ExperimentDepth
 from app.collection.native_trading_identity import record as native_record
 from app.comparison import fee_mode
 from app.comparison.execution_contract import expected
-from app.research import experiment, paper, paper_board, paper_campaigns, paper_first_decisions, paper_live_results, paper_result_worker, workspace
-from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_result_queue
+from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSION
+from app.research import experiment, paper, paper_board, paper_campaigns, paper_ledger, paper_live_results, paper_result_worker, workspace
+from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_report_archive
 from app.storage.store import encoded, hashed, stamp
 from tests.latest_board_fixture import SOCKET, LatestBoardFixture
 from tests.pregame_fixture import PregameFixture, page
@@ -78,7 +80,7 @@ def witness(db, claim, checkpoint, received):
         schedule_id=claim['schedule_id'], target_at=claim['target_at'], deadline_at=claim['deadline_at'])
 
 
-def fixture_campaign(db, target, *, name=None):
+def fixture_campaign(db, target, *, name=None, retained_day=False):
     day = paper_campaigns._target_day(target).isoformat()
     body = native_fixed_config(start_date=day, end_date=day, prospective_start_at=experiment.clock(target))
     if name:
@@ -88,7 +90,8 @@ def fixture_campaign(db, target, *, name=None):
     db.execute('UPDATE public.paper_first_decision_epoch SET active_at=%s', (target,))
     db.execute('INSERT INTO public.paper_campaign VALUES (%s,%s,%s,%s)',
                (campaign, target, Jsonb(config), len(encoded(config))))
-    db.execute('INSERT INTO public.paper_campaign_day(campaign_id,game_date) VALUES (%s,%s)', (campaign, day))
+    if retained_day:
+        db.execute('INSERT INTO public.paper_campaign_day(campaign_id,game_date) VALUES (%s,%s)', (campaign, day))
     return campaign
 
 
@@ -158,12 +161,6 @@ async def publish_turn(collector):
     await collector.tick(None)
     if collector.shadow_publisher:
         await collector.shadow_publisher
-
-
-def decisions_turn(connector):
-    with connector() as db:
-        return [paper_first_decisions.record_first_decision(db, row)
-                for row in paper_first_decisions.pending_first_decisions(db)]
 
 
 def committed_rows(db, campaign):
@@ -237,7 +234,7 @@ class WaveFixture(LatestBoardFixture):
         if overlapping:
             events.append(fixture_game('protected-overlap', target + timedelta(seconds=2)))
         with self.connect() as db:
-            campaign = fixture_campaign(db, target)
+            campaign = fixture_campaign(db, target, retained_day=True)
             experiment.discover(db, events, at=early)
             while early_claims := experiment.due(db, at=early, limit=len(events)):
                 for claim in early_claims:
@@ -264,6 +261,7 @@ class FirstDecisionWaveSQL(WaveFixture):
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
             game = seed_dashboard_wave(self, db, now, target, with_total=True)
             overlapping = fixture_campaign(db, target, name='Overlapping fixture')
+            self.assertEqual(db.execute("SELECT count(*) AS n FROM public.paper_campaign_day").fetchone()['n'], 0)
             self.assertEqual(paper_board.publish(db), 2)
             decisions = [committed_rows(db, identity)[0] for identity in (campaign, overlapping)]
             self.assertCountEqual([finding['state'] for finding in decisions], ['trade', 'pass'])
@@ -281,7 +279,7 @@ class FirstDecisionWaveSQL(WaveFixture):
             self.assertEqual((ticket['stake_usd'], ticket['win_profit_usd'], ticket['returns']['loss']),
                              ('8.34', '25.01', '0'))
             self.assertFalse(row['payload']['fees_included'])
-            ledger = paper_first_decisions.read_paper_trades(db, campaign)
+            ledger = paper_ledger.read_paper_trades(db, campaign)
             self.assertEqual(ledger['summary']['trades'], 2)
             self.assertIsNotNone(ledger['rows'][0]['board_read_at'])
             self.assertEqual(paper_board.publish(db), 0)
@@ -295,7 +293,7 @@ class FirstDecisionWaveSQL(WaveFixture):
                          knowledge_at=final_at.isoformat())
             self.assertEqual(experiment.observe_outcomes(db, [final], at=final_at)['matched'], 1)
             self.assertEqual(paper_live_results.publish(db), 1)
-            grade = paper_first_decisions.read_paper_trades(db, campaign)['rows'][0]['result']['tickets'][ticket['id']]
+            grade = paper_ledger.read_paper_trades(db, campaign)['rows'][0]['result']['tickets'][ticket['id']]
             self.assertEqual((grade['state'], grade['pnl_usd']), ('win', '25.01'))
 
     async def test_past_dashboard_window_records_a_miss_without_selecting_today_quotes(self):
@@ -320,8 +318,8 @@ class FirstDecisionWaveSQL(WaveFixture):
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
             experiment.discover(db, [fixture_game('worker-fixture', target)], at=target-timedelta(minutes=1))
             db.execute("UPDATE public.ev_experiment_task SET state='refused' WHERE checkpoint='late'")
-            run_id = workspace.replay(db, '2026-11-23', workspace.PILOT_VERSION, {})['run']['id']
-            self.assertTrue(paper_result_queue.read(db, run_id, status_only=True)['pending'])
+            run_id = workspace_runs.replay(db, '2026-11-23', workspace.PILOT_VERSION, {})['run']['id']
+            self.assertTrue(paper_report_archive.read(db, run_id, status_only=True)['pending'])
 
         stop, failed, allow_retry, retrying, graded = (Event() for _ in range(5))
         dispatch_board = paper_board.publish
@@ -340,7 +338,7 @@ class FirstDecisionWaveSQL(WaveFixture):
             if not failed.wait(8):
                 raise AssertionError('dispatcher did not reach the injected error')
             result = original_grade(db)
-            self.assertTrue(paper_result_queue.read(db, run_id, status_only=True)['pending'])
+            self.assertTrue(paper_report_archive.read(db, run_id, status_only=True)['pending'])
             graded.set()
             return result
 
@@ -360,7 +358,7 @@ class FirstDecisionWaveSQL(WaveFixture):
                 self.assertTrue(graded.wait(8), 'independent grade must finish despite dispatcher failure')
                 with self.connect() as db:
                     self.assertEqual(committed_rows(db, campaign), [])
-                    self.assertIsNone(paper_result_queue.read(db, run_id)['version'])
+                    self.assertIsNone(paper_report_archive.read(db, run_id)['version'])
                 allow_retry.set()
                 self.assertTrue(retrying.wait(4), 'dispatcher did not retry after its fatal poll')
                 for _ in range(80):
@@ -378,11 +376,10 @@ class FirstDecisionWaveSQL(WaveFixture):
         self.assertTrue(any('paper_first_dispatch' in entry and 'RuntimeError' in entry for entry in logs.output))
         self.assertNotIn('fixture-private-error-detail', '\n'.join(logs.output))
         with self.connect() as db:
-            self.assertEqual(paper_first_decisions.pending_first_decisions(db), [])
             self.assertEqual([row['decided_at'] for row in committed_rows(db, campaign)],
                              [row['decided_at'] for row in rows])
 
-    async def test_live_ticket_is_graded_from_retained_final_without_repricing(self):
+    async def test_retained_checkpoint_ticket_grade_updates_without_repricing(self):
         target = experiment.utc().replace(microsecond=0) - timedelta(seconds=3)
         campaign, claims = self.prepare_wave(target, ['trade'])
         claim = claims['trade']
@@ -394,21 +391,33 @@ class FirstDecisionWaveSQL(WaveFixture):
             witness(db, claim, checkpoint, received)
         await publish_turn(collector)
         with self.connect() as db:
-            pending, = paper_first_decisions.pending_first_decisions(db)
-            decision = paper_first_decisions.record_first_decision(db, pending)
-            self.assertEqual(decision['state'], 'trade')
-            original = decision['payload']
-            before = paper_first_decisions.read_paper_trades(db, campaign)
+            proof = db.execute("""SELECT w.checkpoint_id,w.commit_observed_at,s.id AS shadow_id,
+                s.original_id,s.recorded_at FROM public.ev_experiment_checkpoint_commit w
+                JOIN public.ev_experiment_depth_shadow s ON s.checkpoint_id=w.checkpoint_id
+                WHERE w.game_id=%s""", (claim['game_id'],)).fetchone()
+            original = dict(title=claim['event']['title'], league='NCAAB', tickets=[
+                dict(id='retained-ticket', family='spread', side='away', line='+1.5', ev='1/25',
+                     execution_rule=NATIVE_FIXED_PROFIT_VERSION, cash_commitment_usd='10',
+                     returns=dict(win='35', loss='0'))])
+            db.execute("""INSERT INTO public.paper_first_decision
+                (campaign_id,game_id,schedule_id,target_at,deadline_at,checkpoint_id,base_id,shadow_id,
+                 source_commit_at,official_recorded_at,decided_at,state,reason,quote_expires_at,payload)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'trade','qualified_paper_trade',%s,%s)""",
+                (campaign, claim['game_id'], claim['schedule_id'], claim['target_at'], claim['deadline_at'],
+                 proof['checkpoint_id'], proof['original_id'], proof['shadow_id'], proof['commit_observed_at'],
+                 proof['recorded_at'], proof['recorded_at'], claim['deadline_at'], Jsonb(original)))
+            before = paper_ledger.read_paper_trades(db, campaign)
+            self.assertEqual(before['rows'][0]['pull_id'], hashed([claim['event']['source_event_id'], 'pull']))
             self.assertIsNone(before['rows'][0]['result'])
             stored, = original['tickets']
             at = stamp(claim['event']['starts_at']) + timedelta(hours=3)
             source = dict(claim['event'], source='sportsgameodds', event_id=claim['event']['source_event_id'],
                           final=True, result='completed', home_score=110, away_score=80,
                           receipt_sha256=hashed('original final'), received_at=at.isoformat(), knowledge_at=at.isoformat())
-            with patch.object(paper_first_decisions, '_price', side_effect=AssertionError('graded by repricing')):
+            with patch.object(paper_board, 'paper_offers', side_effect=AssertionError('graded by repricing')):
                 self.assertEqual(experiment.observe_outcomes(db, [source], at=at)['matched'], 1)
                 self.assertEqual(paper_live_results.publish(db), 1)
-                live = paper_first_decisions.read_paper_trades(db, campaign)
+                live = paper_ledger.read_paper_trades(db, campaign)
                 grade = live['rows'][0]['result']['tickets'][stored['id']]
                 self.assertEqual(grade['state'], 'loss')
                 self.assertEqual(grade['pnl_usd'], paper.money('-' + stored['cash_commitment_usd']))
@@ -420,15 +429,15 @@ class FirstDecisionWaveSQL(WaveFixture):
                 source.update(home_score=80, away_score=110, receipt_sha256=hashed('corrected final'),
                               received_at=at.isoformat(), knowledge_at=at.isoformat())
                 self.assertEqual(experiment.observe_outcomes(db, [source], at=at)['matched'], 1)
-                stale = paper_first_decisions.read_paper_trades(db, campaign)
+                stale = paper_ledger.read_paper_trades(db, campaign)
                 self.assertIsNone(stale['rows'][0]['result'])
                 self.assertEqual(paper_live_results.publish(db), 1)
-                updated = paper_first_decisions.read_paper_trades(db, campaign)
+                updated = paper_ledger.read_paper_trades(db, campaign)
                 self.assertEqual(updated['rows'][0]['result']['tickets'][stored['id']]['state'],
                                  'loss' if grade['state'] == 'win' else 'win')
             self.assertEqual(committed_rows(db, campaign)[0]['payload'], original)
 
-    async def test_concurrent_wave_uses_exact_witness_and_survives_commit_before_acknowledgement(self):
+    async def test_checkpoint_witness_wave_survives_commit_before_acknowledgement(self):
         cases = dict([('evidence_failure', 'evidence_failure'), ('trade', 'trade'), ('expired', 'expired'),
                       ('slow', 'pass'), *((f'pass-{index}', 'pass') for index in range(8))])
         target = experiment.utc().replace(microsecond=0) - timedelta(seconds=4)
@@ -477,28 +486,8 @@ class FirstDecisionWaveSQL(WaveFixture):
         with self.connect() as db:
             official_seen = observed_official_commits(db)
             self.assertEqual(len(official_seen), 11)
-            pending = {row['game_id']: row for row in paper_first_decisions.pending_first_decisions(db)}
-            self.assertEqual(len(pending), 11)
-            self.assertNotIn(claims['slow']['game_id'], pending)
-        with self.connect() as writer, writer.transaction():
-            experiment._lock(writer)
-            self.assertEqual(await asyncio.to_thread(decisions_turn, self.connect), [None] * 11)
-            with self.connect() as reader:
-                self.assertEqual(committed_rows(reader, campaign), [])
-        with self.assertRaisesRegex(RuntimeError, 'interrupted before commit'):
-            with self.connect() as writer, writer.transaction():
-                evaluated = paper_first_decisions.record_first_decision(writer, pending[trade_game])
-                self.assertEqual(evaluated['state'], 'trade')
-                with self.connect() as reader:
-                    self.assertEqual(committed_rows(reader, campaign), [])
-                raise RuntimeError('interrupted before commit')
-        with self.connect() as reader:
-            self.assertEqual(committed_rows(reader, campaign), [])
-            self.assertEqual(len(paper_first_decisions.pending_first_decisions(reader)), 11)
-        self.assertEqual(len([row for row in await asyncio.to_thread(decisions_turn, self.connect) if row]), 11)
-        with self.connect() as db:
-            self.assertIsNone(paper_first_decisions.record_first_decision(db, pending[trade_game]))
-            decisions_seen = {row['game_id']: row['first_commit_observed_at'] for row in committed_rows(db, campaign)}
+            self.assertNotIn(claims['slow']['game_id'], official_seen)
+            self.assertEqual(committed_rows(db, campaign), [])
         self.assertTrue(any(row['game_id'] == trade_game for row in collector.shadow_stage.entries()))
 
         resumed = self.restart_collector()
@@ -512,32 +501,19 @@ class FirstDecisionWaveSQL(WaveFixture):
         slow_game = claims['slow']['game_id']
         with self.connect() as db:
             official_seen[slow_game] = observed_official_commits(db)[slow_game]
-        self.assertEqual(len([row for row in await asyncio.to_thread(decisions_turn, self.connect) if row]), 1)
         self.assertEqual(resumed.shadow_stage.entries(), [])
         with self.connect() as db:
-            rows = {row['source_event_id']: row for row in committed_rows(db, campaign)}
-            self.assertEqual(len(rows), 12)
-            self.assertEqual((rows['trade']['state'], rows['trade']['reason']), ('trade', 'qualified_paper_trade'))
-            self.assertEqual((rows['expired']['state'], rows['expired']['reason']), ('pass', 'quote_expired'))
-            self.assertEqual((rows['evidence_failure']['state'], rows['evidence_failure']['reason']),
-                             ('evidence_failure', 'official_feed_gap'))
-            self.assertLess(rows['trade']['decided_at'], rows['trade']['quote_expires_at'])
-            self.assertGreaterEqual(rows['expired']['decided_at'], rows['expired']['quote_expires_at'])
-            for label, row in rows.items():
-                if cases[label] == 'pass':
-                    self.assertEqual((row['state'], row['reason']), ('pass', 'ev_below_floor'))
-                self.assertLessEqual(row['source_commit_at'], row['deadline_at'])
-                self.assertLessEqual(row['source_commit_at'], row['official_recorded_at'])
-                self.assertLessEqual(row['official_recorded_at'], row['decided_at'])
-                self.assertLessEqual(row['decided_at'], row['deadline_at'] + timedelta(seconds=30))
-                row['official_commit_observed_at'] = official_seen[row['game_id']]
-                if row['game_id'] in decisions_seen:
-                    row['first_commit_observed_at'] = decisions_seen[row['game_id']]
-            self.assertLess(max(row['decided_at'] for label, row in rows.items() if label != 'slow'),
-                            rows['slow']['source_commit_at'])
-        if os.environ.get('PREDICT_FIRST_WAVE_REPORT'):
-            payload = json.dumps(dict(fixture='reconstructed_stage_load', outcomes=rows), default=str)
-            print('FIRST_WAVE_TIMING ' + payload, flush=True)
+            proofs = db.execute("""SELECT w.game_id,w.commit_observed_at,w.deadline_at,s.recorded_at,
+                    w.target_at=s.target_at AND w.schedule_id=s.schedule_id AND w.checkpoint_id=s.checkpoint_id AS same
+                FROM public.ev_experiment_checkpoint_commit w
+                JOIN public.ev_experiment_depth_shadow s ON s.checkpoint_id=w.checkpoint_id""").fetchall()
+            self.assertEqual(len(proofs), 12)
+            self.assertEqual({row['game_id'] for row in proofs}, set(official_seen))
+            for row in proofs:
+                self.assertTrue(row['same'])
+                self.assertLessEqual(row['commit_observed_at'], row['deadline_at'])
+                self.assertLessEqual(row['commit_observed_at'], row['recorded_at'])
+            self.assertEqual(committed_rows(db, campaign), [])
 
     async def test_late_recovery_and_source_failure_keep_their_original_outcomes(self):
         target = experiment.utc().replace(microsecond=0) - timedelta(minutes=2)
@@ -567,23 +543,25 @@ class FirstDecisionWaveSQL(WaveFixture):
                 VALUES (%s,%s,%s,%s,%s,%s,'fixture-pull','fixture-attempt',%s,%s,%s)''',
                 (checkpoint['id'], claim['game_id'], claim['schedule_id'], claim['target_at'], claim['deadline_at'],
                  checkpoint['recorded_at'], hashed('fixture-receipt'), historical, historical + timedelta(milliseconds=1)))
-        self.assertEqual(len([row for row in decisions_turn(self.connect) if row]), 2)
+        with self.connect() as db:
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            self.assertEqual(paper_board.publish(db), 2)
+            self.assertEqual(paper_board.publish(db), 0)
         collector = self.restart_collector()
         stage_pair(collector, claim, 'trade')
         await publish_turn(collector)
         with self.connect() as db:
             rows = {row['source_event_id']: row for row in committed_rows(db, campaign)}
             self.assertEqual((rows['failed-source']['state'], rows['failed-source']['reason']),
-                             ('source_failure', 'source_http_503'))
+                             ('deadline_miss', 'dashboard_read_window_missed'))
             self.assertEqual((rows['late']['state'], rows['late']['reason']),
-                             ('deadline_miss', 'official_evidence_not_available_by_deadline'))
+                             ('deadline_miss', 'dashboard_read_window_missed'))
             self.assertIsNone(rows['late']['shadow_id'])
             shadow, = db.execute('SELECT id FROM public.ev_experiment_depth_shadow').fetchall()
-            self.assertEqual(paper_first_decisions.pending_first_decisions(db), [])
             with self.assertRaises(psycopg.DatabaseError), db.transaction():
                 db.execute("UPDATE public.paper_first_decision SET state='trade' WHERE campaign_id=%s", (campaign,))
-            with patch.object(paper_campaigns.queue, 'utc', return_value=target + timedelta(minutes=10)):
-                run = paper_campaigns.tick(db)
+            with patch.object(campaign_replays.queue, 'utc', return_value=target + timedelta(minutes=10)):
+                run = campaign_replays.tick(db)
             self.assertIsNotNone(run)
             replay = workspace.run_detail(db, run, export=True)
             recovered = next(game for game in replay['report']['games'] if game['game_id'] == claim['game_id'])

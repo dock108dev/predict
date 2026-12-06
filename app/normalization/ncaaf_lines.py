@@ -1,5 +1,5 @@
 """College score-line review configuration; no implied FCS contract qualification."""
-from app.normalization.ncaaf import event_key,EVENT_FIELDS
+from app.normalization.ncaaf import event_key as event_key, EVENT_FIELDS as EVENT_FIELDS
 
 OVERTIME='ncaa_2026_possession_series_second_period_two_point_third_alternating_tries'
 SCORING='official_final_points_including_all_extra_period_tries'

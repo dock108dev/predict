@@ -4,7 +4,6 @@ from pathlib import Path
 from hashlib import sha256
 from app.collection.transport_session import reopen
 from app.collection.coverage import catalog,match_catalogs,stamp
-from app.dashboard.session_projection import stable
 out=Path('evidence/native-retained-coverage-20260930-v1');ledger=[]
 for path in sorted(Path('evidence/e6/prediction-only').glob('real-*/discovery.jsonl')):
  saved=reopen(path);pages=[];receipts=[]

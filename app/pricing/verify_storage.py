@@ -18,7 +18,7 @@ from psycopg.rows import dict_row
 
 from app.storage.store import Store
 from app.reference.storage import ReferenceStore
-from app.reference.records import Receipt, SourceRevision, QuoteRevision, as_of, export_records, packed
+from app.reference.records import Receipt, QuoteRevision, as_of, packed
 from app.reference.enrichment import enrich
 from app.reference.fixtures import source, assessment, before
 from app.pricing.fixtures import target, receipt

@@ -4,14 +4,11 @@ import asyncio
 from collections import Counter
 from dataclasses import asdict
 from datetime import datetime,timezone,timedelta
-from hashlib import sha256
 import json
 from pathlib import Path
 import signal
 import time
 from app.adapters.kalshi import KalshiAdapter
-from app.adapters.polymarket_us import PolymarketUSAdapter,next_market_data
-from app.normalization.observations import enrich_event
 from .prediction_producer import MockREST,PredictionBudget
 from .prediction_discovery import NFLPolymarketAdapter,participant_mapping
 from .transport_session import ObservationJournal,TransportSession,reopen

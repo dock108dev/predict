@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.research import paper, paper_campaigns as campaigns, paper_depth, paper_evidence, paper_results, paper_venue_coverage, workspace
+from app.research import paper, paper_campaigns as campaigns, paper_depth, paper_evidence, paper_report_stats, paper_venue_coverage, workspace
 from tests.test_paper_experiments import AT, linear, priced
 from tests.test_ev_movement import checkpoint
 
@@ -298,17 +298,17 @@ def test_portfolio_status_explains_independent_grading_and_zero_trade_evidence()
     graded = ticket('settled', '.04')
     pending = dict(ticket('pending', '.04', state='pending'), return_exact_usd=None)
     report = dict(games=[dict(capture_status='captured')], portfolios={
-        'best_venue': dict(summary=paper_results._summary([graded])),
-        'all_venues': dict(summary=paper_results._summary([graded, pending]))})
-    assert paper_results.portfolio_status(report, 'best_venue') == 'graded'
-    assert paper_results.portfolio_status(report, 'all_venues') == 'partially_graded'
-    report['portfolios']['best_venue']['summary'] = paper_results._summary([])
-    assert paper_results.portfolio_status(report, 'best_venue') == 'no_selected_tickets'
+        'best_venue': dict(summary=paper_report_stats._summary([graded])),
+        'all_venues': dict(summary=paper_report_stats._summary([graded, pending]))})
+    assert paper_report_stats.portfolio_status(report, 'best_venue') == 'graded'
+    assert paper_report_stats.portfolio_status(report, 'all_venues') == 'partially_graded'
+    report['portfolios']['best_venue']['summary'] = paper_report_stats._summary([])
+    assert paper_report_stats.portfolio_status(report, 'best_venue') == 'no_selected_tickets'
     report['games'].append(dict(capture_status='claimed'))
-    assert paper_results.portfolio_status(report, 'best_venue') == 'collecting'
+    assert paper_report_stats.portfolio_status(report, 'best_venue') == 'collecting'
     report['games'] = [dict(capture_status='missed')]
-    assert paper_results.portfolio_status(report, 'best_venue') == 'no_usable_capture'
+    assert paper_report_stats.portfolio_status(report, 'best_venue') == 'no_usable_capture'
     report['games'] = [dict(capture_status='captured', official_depth_usable=False)]
-    assert paper_results.portfolio_status(report, 'best_venue') == 'no_usable_capture'
+    assert paper_report_stats.portfolio_status(report, 'best_venue') == 'no_usable_capture'
     report['games'].append(dict(capture_status='captured', official_depth_usable=True))
-    assert paper_results.portfolio_status(report, 'best_venue') == 'no_selected_tickets'
+    assert paper_report_stats.portfolio_status(report, 'best_venue') == 'no_selected_tickets'

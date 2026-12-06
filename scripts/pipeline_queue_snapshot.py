@@ -3,7 +3,7 @@ import sys,json
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from app.storage.store import connect,hashed,stamp
-from app.storage.board_capture import capture_batches,prioritize_window_waiters,capture_reservation
+from app.storage.board_capture import capture_batches,prioritize_window_waiters
 from app.storage.current_games import utc,engine_binding
 with connect() as db,db.transaction():
  db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')

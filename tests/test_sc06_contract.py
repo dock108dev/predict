@@ -15,7 +15,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from app.comparison.scanner_projection import Projection
 from app.comparison.scanner_summaries import SummaryWorker, SummaryStore, observation
-from app.dashboard.scanner_api import Scanner, mount
+from offline.scanner.scanner_api import Scanner, mount
 from tests.test_sc02_projection import frame, fake
 from tests.test_ev09_n01 import AT
 from tests.test_sc06_summaries import clock, fact, snapshot

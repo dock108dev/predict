@@ -34,10 +34,10 @@ def test_legacy_conflict_recovers_only_after_observed_bound_and_same_occurrence(
 
 
 def test_alternate_lock_retry_never_dispatches_or_changes_receipt():
-    from app.collection.alternate_acquisition import save_response
+    from offline.odds_api.alternate_acquisition import save_response
     response={'body':b'original','received_at':'2026-10-28T17:00:00Z'}
     before=deepcopy(response)
-    with patch('app.collection.alternate_acquisition._save_response',side_effect=[LockNotAvailable(),None]) as save:
+    with patch('offline.odds_api.alternate_acquisition._save_response',side_effect=[LockNotAvailable(),None]) as save:
         save_response('NBA','event',response,'cycle')
     assert save.call_count==2
     assert save.call_args_list[0]==save.call_args_list[1]
@@ -45,9 +45,9 @@ def test_alternate_lock_retry_never_dispatches_or_changes_receipt():
 
 
 def test_alternate_stop_is_not_retried():
-    from app.collection.alternate_acquisition import save_response
-    from app.collection.current_quota import QuotaStop
-    with patch('app.collection.alternate_acquisition._save_response',side_effect=QuotaStop('aggregate_owner_stopped')) as save:
+    from offline.odds_api.alternate_acquisition import save_response
+    from offline.odds_api.current_quota import QuotaStop
+    with patch('offline.odds_api.alternate_acquisition._save_response',side_effect=QuotaStop('aggregate_owner_stopped')) as save:
         with pytest.raises(QuotaStop):save_response('NBA','event',{},'cycle')
     assert save.call_count==1
 

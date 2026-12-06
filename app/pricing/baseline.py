@@ -7,7 +7,7 @@ from dataclasses import dataclass, asdict
 from decimal import Decimal, localcontext, Context, ROUND_HALF_EVEN
 import json
 
-from app.edge_contracts import MarketTerms, dumps, loads
+from app.edge_contracts import MarketTerms, loads
 from app.models.core import Venue
 from app.reference.records import (Receipt, QuoteRevision, SourceRevision, import_records,
                                    as_of, packed, digest, wire)

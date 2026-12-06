@@ -1,45 +1,30 @@
 """Sporting-result reports over frozen paper selections and retained evidence."""
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import date
 from fractions import Fraction
 from functools import lru_cache
-import json
 
-from app.collection import original_receipts
-from app.collection.sgo_nhl_scoring import BASIS as NHL_SCORE_BASIS, nhl_scoring
 from app.comparison import execution_contract
 from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSION
 from app.storage import mens_d1_coverage as d1
 from app.storage.mens_d1_occurrences import occurrence_ledger
 from app.storage.store import hashed, stamp
-from . import experiment, paper, paper_depth, records, workspace
+from app.storage.paper_report_archive import VERSION, NHL_VERSION, NATIVE_VERSION
+from app.research import experiment, paper, paper_depth, workspace
+from app.research.paper_report_stats import CAPTURED, VARIANTS, _breakdown, _money, _summary, _usable_capture, portfolio_status
+from app.research.paper_scoring import (
+    EXCEPTION, NHL_LINE_FAMILIES, SGO, SGO_ORIGINAL, SPORT_SCORING, scores_for_teams, clock_match as _clock_match,
+    game_result as _game_result, native_game as _native_game, nhl_result_scoring as _nhl_result_scoring,
+    original_events as _original_events, score_selection as _score_selection, sgo_evidence as _sgo_evidence,
+)
 
-VERSION = "paper-sporting-grades-1"
-NHL_VERSION = "paper-sporting-grades-nhl-2"
-NATIVE_VERSION = "paper-sporting-grades-native-1"
 SCHEMA = "predict-paper-results-1"
-VARIANTS = ("best_venue", "all_venues")
-RESOLVED = frozenset(("win", "loss", "push", "void"))
 # SportsGameOdds documents the physical game-score basis at
 # https://sportsgameodds.com/docs/data-types/periods. Venue terms may differ.
-SPORT_SCORING = {
-    "NCAAB": "full-game points including overtime",
-    "NBA": "full-game points including overtime",
-    "NCAAF": "full-game points including overtime",
-    "NFL": "full-game points including overtime",
-    "MLB": "full-game runs including extra innings",
-    "NHL": "the full-game winner including a shootout",
-}
-CAPTURED = frozenset(("captured", "reconstructed"))
-EXCEPTION = frozenset(("cancelled", "postponed", "removed"))
-SGO = "sportsgameodds"
 BASE = "/api/workspace/mens-d1"
-SGO_ORIGINAL = "/api/research/workspace/result-evidence"
 ODD_NAMES = dict(moneyline="ml", spread="sp", total="ou")
 SIDES = dict(moneyline=("home", "away"), spread=("home", "away"), total=("over", "under"))
-NHL_LINE_FAMILIES = frozenset(("spread", "total"))
-# The published full-game rules for these venues count one goal for a shootout win.
 # The paper quotes remain SGO observations, without venue settlement confirmation.
 NHL_LINE_VENUES = frozenset(("novig", "polymarket_us"))
 
@@ -52,22 +37,6 @@ def _nhl_line_games(report):
             (ticket.get("family") or ticket["identity"]["family"]) in NHL_LINE_FAMILIES}
 
 
-def _scores(teams):
-    result = {}
-    for team in teams:
-        identity, score = team.get("canonical_id"), team.get("score")
-        if not identity or score is None or isinstance(score, bool) or identity in result:
-            return {}
-        try:
-            value = Fraction(score)
-        except (TypeError, ValueError, ZeroDivisionError):
-            return {}
-        if value.denominator != 1 or value < 0:
-            return {}
-        result[identity] = int(value)
-    return result if len(result) == 2 else {}
-
-
 def _latest(items, publisher):
     def recency(item):
         return (stamp(item.get("observed_at") or item["recorded_at"]),
@@ -77,10 +46,6 @@ def _latest(items, publisher):
     for item in sorted(items, key=recency, reverse=True):
         unique.setdefault(item[publisher], item)
     return list(unique.values())
-
-
-def _clock_match(left, right):
-    return bool(left and right and stamp(left) == stamp(right))
 
 
 def _source_evidence(occurrence, frozen_start, receipt_hashes):
@@ -104,7 +69,7 @@ def _source_evidence(occurrence, frozen_start, receipt_hashes):
             continue
         receipt = item["receipt_id"]
         evidence.append(dict(id=item["id"], revision=item["revision"], source=item["source"],
-            source_game_id=item["source_game_id"], state=item["status"], scores=_scores(item["teams"]),
+            source_game_id=item["source_game_id"], state=item["status"], scores=scores_for_teams(item["teams"]),
             overtime_periods=item.get("overtime_periods"), observed_at=item["observed_at"],
             recorded_at=item["recorded_at"], published_at=item.get("published_at"),
             receipt_id=receipt, receipt_sha256=receipt_hashes.get(receipt),
@@ -113,116 +78,10 @@ def _source_evidence(occurrence, frozen_start, receipt_hashes):
         if item["status"] != "final":
             continue
         evidence.append(dict(id=item["id"], source=item["publisher"], source_game_id=item["source_game_id"],
-            state="final", scores=_scores(item["teams"]), overtime_periods=item.get("overtime_periods"),
+            state="final", scores=scores_for_teams(item["teams"]), overtime_periods=item.get("overtime_periods"),
             observed_at=item["observed_at"], recorded_at=item["recorded_at"],
             receipt_sha256=item.get("artifact_sha256"), url=item.get("source_url")))
     return evidence
-
-
-def _sgo_evidence(game, known, roles, identity, data, recorded_at, url=None):
-    source = data.get("source_result") or {}
-    if (source.get("source"), source.get("event_id"), source.get("league")) != (
-            SGO, known["source_event_id"], known["league"]):
-        return None
-    if not source.get("receipt_sha256") or not _clock_match(source.get("starts_at"), known["starts_at"]):
-        return None
-    if game.get("schedule_id") and data.get("schedule_id") and game["schedule_id"] != data["schedule_id"]:
-        return None
-    reason = source.get("reason")
-    observed_at = data.get("observed_at") or source.get("received_at")
-    if not observed_at or (reason != "sporting_result_cancelled"
-                           and stamp(observed_at) < stamp(known["starts_at"])):
-        return None
-    same_orientation = all(source.get(role) == known.get(role) for role in ("home", "away"))
-    if not same_orientation and reason != "sporting_result_canonical_role_mapping_changed":
-        return None
-    state = ("conflicting" if reason and ("conflict" in reason or "role_mapping" in reason)
-             else "cancelled" if reason == "sporting_result_cancelled"
-             else "final" if data.get("final") and data.get("result") == "completed"
-             else "unresolved")
-    scores = _scores([dict(canonical_id=roles.get(role), score=data.get(role + "_score"))
-                      for role in ("home", "away")]) if state == "final" else {}
-    return dict(id=identity, source=SGO, source_game_id=source["event_id"], state=state, scores=scores,
-                observed_at=observed_at,
-                recorded_at=recorded_at, published_at=data.get("published_at"),
-                receipt_sha256=source["receipt_sha256"], url=url)
-
-
-def _original_events(digest):
-    body = original_receipts.read_by_digest(digest)
-    if body is None:
-        return ()
-    try:
-        payload = json.loads(body)
-    except (ValueError, UnicodeError):
-        return ()
-    events = payload.get("data") if isinstance(payload, dict) else None
-    return tuple(event for event in events if isinstance(event, dict)) if isinstance(events, list) else ()
-
-
-def _nhl_result_scoring(known, result, source, originals):
-    roles = ("home", "away")
-    final_scores = {role: result["scores"].get(known[role]) for role in roles}
-    source = source.get("source_result") or {}
-    stored = source.get("nhl_scoring")
-    if (isinstance(stored, dict) and stored.get("basis") == NHL_SCORE_BASIS and
-            stored.get("scores") == final_scores and stored.get("decision") in ("regulation", "overtime", "shootout")):
-        return stored
-    event_id = result["source_game_id"]
-    events = [event for event in originals(result["receipt_sha256"]) if event.get("eventID") == event_id]
-    if len(events) != 1:
-        return None
-    return nhl_scoring(events[0], event_id=event_id, starts_at=known["starts_at"],
-        team_ids={role: source.get(f"{role}_provider_id") for role in roles},
-        final_scores=final_scores)
-
-
-def _native_game(known, occurrence):
-    provider = (occurrence or {}).get("provider_evidence") or {}
-    teams = {team["role"]: team for team in provider.get("teams", ())}
-    roles, names = {}, {}
-    away, separator, home = known.get("title", "").partition(" at ")
-    labels = dict(away=away, home=home) if separator else {}
-    for role in ("home", "away"):
-        team = teams.get(role, {})
-        if (team.get("original_canonical_id") or team.get("canonical_id")) == known.get(role):
-            roles[role] = team.get("canonical_id") or known.get(role)
-        else:
-            roles[role] = known.get(role)
-        names[role] = labels.get(role) or team.get("name") or roles[role]
-    return roles, names
-
-
-def _game_result(roles, names, evidence, unavailable=None):
-    ids = {roles.get("home"), roles.get("away")}
-    finals = [item for item in evidence if item["state"] == "final" and set(item["scores"]) == ids]
-    scores = finals[0]["scores"] if finals else {}
-    state, reason = "pending", "final_not_yet_retained"
-    if any(item["state"] == "conflicting" for item in evidence) or any(
-            item["scores"] != scores for item in finals[1:]) or (finals and any(
-                item["state"] in EXCEPTION for item in evidence)):
-        state, reason = "conflicting", "retained_result_evidence_disagrees"
-    elif unavailable:
-        state, reason = unavailable
-    elif any(item["state"] == "final" and item["scores"] and set(item["scores"]) != ids for item in evidence):
-        state, reason = "unresolved", "retained_result_participants_disagree"
-    elif finals:
-        state, reason = "final", "retained_final_score"
-    elif evidence:
-        state = evidence[0]["state"] if evidence[0]["state"] in EXCEPTION else "unresolved"
-        reason = "retained_" + state if state in EXCEPTION else "retained_final_score_or_participant_binding_unavailable"
-    result = dict(state=state, reason=reason, home=names.get("home"), away=names.get("away"),
-                home_id=roles.get("home"), away_id=roles.get("away"),
-                home_score=scores.get(roles.get("home")) if state == "final" else None,
-                away_score=scores.get(roles.get("away")) if state == "final" else None,
-                overtime_periods=next((item["overtime_periods"] for item in finals
-                                      if item.get("overtime_periods") is not None), None),
-                observed_at=max((item["observed_at"] for item in evidence if item.get("observed_at")),
-                                key=stamp, default=None),
-                evidence=evidence)
-    if state == "final" and (scoring := finals[0].get("nhl_scoring")):
-        result["nhl_scoring"] = scoring
-    return result
 
 
 def _game_context(game, source, known, current, occurrence, evidence):
@@ -306,7 +165,7 @@ def _lookup_games(db, run):
         occurrence_id = game.get("occurrence_id") or saved.get("occurrence_id")
         native_id = known.get("source_event_id") or saved.get("provider_event_id")
         occurrence = by_provider.get(native_id) if native_id else by_occurrence.get(occurrence_id)
-        if occurrence and not native_id and _scores([dict(t, score=0) for t in saved.get("teams", ())]) != _scores(
+        if occurrence and not native_id and scores_for_teams([dict(t, score=0) for t in saved.get("teams", ())]) != scores_for_teams(
                 [dict(t, score=0) for t in occurrence["teams"]]):
             occurrence = None
         roles, _ = _native_game(known, occurrence)
@@ -436,24 +295,6 @@ def _native_grading_rule(ticket, calculation, known):
     return None, None
 
 
-def _score_selection(identity, league, result):
-    family, line, side = identity["family"], identity["line"], identity["outcome"]
-    basis = SPORT_SCORING[league]
-    scores = {role: result[role + "_score"] for role in ("home", "away")}
-    if league == "NHL" and family in NHL_LINE_FAMILIES:
-        scoring = result.get("nhl_scoring") or {}
-        if scoring.get("basis") != NHL_SCORE_BASIS or scoring.get("scores") != scores:
-            return None, "shootout_score_basis_unverified", None
-        basis = "the official NHL full-game score"
-        if scoring["decision"] == "shootout":
-            basis += " including one goal for the shootout winner"
-    if family == "spread" and side == "away":
-        line = str(-Fraction(line))
-    winner, reason = records.resolved_side(dict(family=family, period=identity["period"], line=line),
-        dict(final=True, result="completed", home_score=scores["home"], away_score=scores["away"]))
-    return winner, reason, basis
-
-
 def _grade(ticket, calculation, known, result, commitment):
     if result["state"] == "conflicting":
         return "conflicting", result["reason"], "Retained result evidence contains conflicting scores or participant roles.", None
@@ -494,14 +335,6 @@ def _grade(ticket, calculation, known, result, commitment):
     return state, "decisive_full_game_score", explanation, returned
 
 
-def _money(row, **fields):
-    for key, value in fields.items():
-        key = key.removesuffix("_")
-        row[key + "_usd"] = paper.money(value) if value is not None else None
-        row[key + "_exact_usd"] = str(value) if value is not None else None
-    return row
-
-
 def _ticket(run_id, ticket, witness, game, known):
     calculation = workspace._sized_calculation(witness) if witness else {}
     stake = Fraction(ticket["cash_commitment_usd"])
@@ -529,52 +362,6 @@ def _ticket(run_id, ticket, witness, game, known):
                capture_origin="reconstructed" if game["capture_status"] == "reconstructed" else "frozen")
     return _money(row, stake=stake, expected_profit=expected, return_=returned,
                   pnl=returned-stake if returned is not None else None)
-
-
-def _summary(tickets):
-    states = Counter(t["grade"]["state"] for t in tickets)
-    resolved = [t for t in tickets if t["grade"]["state"] in RESOLVED]
-    stake = sum((Fraction(t["stake_exact_usd"]) for t in tickets), Fraction())
-    resolved_stake = sum((Fraction(t["stake_exact_usd"]) for t in resolved), Fraction())
-    expected = sum((Fraction(t["expected_profit_exact_usd"]) for t in tickets), Fraction())
-    expected_resolved = sum((Fraction(t["expected_profit_exact_usd"]) for t in resolved), Fraction())
-    returned = sum((Fraction(t["return_exact_usd"]) for t in resolved), Fraction()) if resolved or not tickets else None
-    pnl = returned - resolved_stake if returned is not None else None
-    roi = str(pnl/resolved_stake) if resolved_stake else None
-    bases = dict(tickets=len(tickets), games=len({t["game_id"] for t in tickets}), resolved=len(resolved),
-                 unresolved=len(tickets)-len(resolved), wins=states["win"], losses=states["loss"],
-                 pushes=states["push"], voids=states["void"], roi=roi,
-                 roi_percent=paper.money(Fraction(roi) * 100) if roi is not None else None, grade_counts=dict(states),
-                 roi_denominator="resolved_ticket_stake" if len(resolved) != len(tickets) else "total_stake")
-    return _money(bases, stake=stake, expected_profit=expected, resolved_expected_profit=expected_resolved,
-                  unresolved_stake=stake-resolved_stake, roi_stake=resolved_stake, return_=returned, pnl=pnl)
-
-
-def _breakdown(tickets, key, categories=()):
-    groups = {category: [] for category in categories}
-    for ticket in tickets:
-        groups.setdefault(ticket[key], []).append(ticket)
-    return {category: _summary(values) for category, values in groups.items()}
-
-
-def portfolio_status(report, variant):
-    summary = report["portfolios"][variant]["summary"]
-    if summary["tickets"]:
-        if not summary["unresolved"]:
-            return "graded"
-        if summary["resolved"]:
-            return "partially_graded"
-        return "awaiting_results" if summary["grade_counts"].get("pending") else "unresolved"
-    games = report["games"]
-    if any(game["capture_status"] in ("pending", "claimed") for game in games):
-        return "collecting"
-    if any(_usable_capture(game) for game in games):
-        return "no_selected_tickets"
-    return "no_usable_capture"
-
-
-def _usable_capture(game):
-    return game["capture_status"] in CAPTURED and game.get("official_depth_usable") is not False
 
 
 def build_report(run, contexts):

@@ -250,7 +250,8 @@ class Assets(unittest.IsolatedAsyncioTestCase):
             response = await client.head('/view/current/dashboard.js')
             self.assertEqual(response.status, 200)
             self.assertIn('javascript', response.headers['Content-Type'])
-            for name in ('scanner.js', 'unknown.js'):
+            for name in ('scanner.js', 'pregame-explanation.js', 'pregame-ranking.js',
+                         'research-ledger.js', 'research-results.js', 'unknown.js'):
                 with self.subTest(name=name):
                     response = await client.get(f'/view/current/{name}')
                     self.assertEqual(response.status, 404)

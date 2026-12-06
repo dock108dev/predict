@@ -10,7 +10,6 @@ from pathlib import Path
 import re
 from aiohttp import web
 from app.collection.transport_session import TransportSession,reopen
-from app.collection.native_replay import verify_native
 from app.collection.venue_access import ENDPOINTS
 from app.dashboard import e6_real as historical
 

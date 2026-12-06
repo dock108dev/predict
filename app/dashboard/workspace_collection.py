@@ -6,7 +6,7 @@ from aiohttp import web
 from .current_state import SelectionError
 
 from app.collection.activity_mode import read_status
-from app.collection.current_policy import PAUSABLE_SOURCES
+from app.collection.current_policy import PAUSABLE_SOURCES, RETIRED_ODDS_REASON, RETIRED_ODDS_SOURCE
 from app.comparison.sgo_reference import BEST_BOOKS
 from app.owned_work import joined_thread
 from app.storage.native_trading import REFERENCE_AGE
@@ -96,11 +96,14 @@ def status(provider):
     runtime = current.get('data_runtime', {})
     sources = current.get('sources', [])
     aggregate = current.get('config', {}).get('aggregate_provider', 'sportsgameodds')
+    retired = aggregate == RETIRED_ODDS_SOURCE
     source = next((row for row in sources if row.get('provider') == aggregate), {})
-    last_pull_at = source.get('last_valid_receipt_at')
+    last_pull_at = None if retired else source.get('last_valid_receipt_at')
     active = bool(current.get('dispatch_enabled'))
     paused = runtime.get('paused_sources') or []
-    reference = _sportsbook_reference(current, runtime, sources, active, paused)
+    reference = (dict(source=RETIRED_ODDS_SOURCE, scope='sportsbook_reference',
+                      state='retired', reason_code='provider_retired') if retired
+                 else _sportsbook_reference(current, runtime, sources, active, paused))
     state = 'Collecting'
     problem = None
     if runtime.get('healthy') is False or current.get('service_state') == 'unavailable':
@@ -108,6 +111,9 @@ def status(provider):
         problem = 'Collector heartbeat unavailable'
     elif runtime.get('global_stopped'):
         state = 'Collection stopped'
+    elif retired:
+        state = 'Collecting native venues' if active else 'Collection idle'
+        problem = RETIRED_ODDS_REASON
     elif aggregate in paused:
         state = 'Source paused'
     elif not active:
@@ -128,7 +134,7 @@ def status(provider):
 
     next_pull_at = None
     reference_blocked = aggregate == 'sportsgameodds' and reference and reference['state'] == 'blocked'
-    if active and not reference_blocked and aggregate not in paused and problem not in (
+    if active and not retired and not reference_blocked and aggregate not in paused and problem not in (
             'Odds worker stopped', 'Odds source unavailable', 'Waiting on a credit hold'):
         at = datetime.now(timezone.utc)
         with connect() as db, db.transaction():
@@ -175,9 +181,7 @@ def mount(app, provider):
         if not isinstance(body, dict):
             raise PublicRequestError('Exact collection control required.')
         if (body.get('action') in ('refresh', 'recover_accounting')
-                or body == {'action': 'pause', 'source': 'the_odds_api'}):
-            from app.collection.current_policy import RETIRED_ODDS_REASON
-
+                or body == {'action': 'pause', 'source': RETIRED_ODDS_SOURCE}):
             raise SelectionError(409, 'provider_retired', RETIRED_ODDS_REASON)
         if body == {'action': 'stop'}:
             await provider.stop()

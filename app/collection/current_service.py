@@ -2,7 +2,6 @@
 import asyncio
 from .current_ingress import operation, call
 from copy import deepcopy
-from datetime import datetime, timezone
 from pathlib import Path
 import json
 import os
@@ -13,7 +12,7 @@ from .current_policy import (load, validate, candidate, consume, ROOT, VERSION, 
 from .local_ownership import LocalOwnership
 from .current_sink import LatestStateSink, utc
 from app.dashboard.current_state import unavailable
-from app.dashboard.current_contract import packed, stamp
+from app.dashboard.current_contract import packed
 
 
 class CurrentService:
@@ -37,8 +36,8 @@ class CurrentService:
         self.retained_directory = retained_directory
         self.retained_quota = None
         if retained_directory is not None:
-            from .current_quota import QuotaLedger
-            self.retained_quota = QuotaLedger(Path(retained_directory).parent)
+            from .current_quota import RetainedQuotaLedger
+            self.retained_quota = RetainedQuotaLedger(Path(retained_directory).parent)
         self.database = None
         if type(database_mode) is not bool:raise ValueError('Explicit current database mode required')
         self.database_mode = database_mode

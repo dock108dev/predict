@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 
-from app.collection.current_quota import QuotaLedger, QuotaStop
+from offline.odds_api.current_quota import QuotaLedger, QuotaStop
 from app.collection.local_ownership import LocalOwnership
 from app.comparison.current_dependencies import KINDS, encoded, profile, validate_profiles
 from app.comparison.domain import UnknownValue

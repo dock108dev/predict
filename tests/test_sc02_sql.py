@@ -17,7 +17,7 @@ from app.storage.store import Store
 from app.storage.current_rows import CurrentRowStore
 from app.storage.scanner_readiness import capture,read
 from app.storage.scanner_publication import transaction,subscribe,lookup
-from app.dashboard.scanner_api import Scanner,mount
+from offline.scanner.scanner_api import Scanner,mount
 from app.collection.current_policy import DEFAULT,GRANT
 from tests.test_d03_current_rows import fixture_records
 from tests.test_ev09_n01 import AT
