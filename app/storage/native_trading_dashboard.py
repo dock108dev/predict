@@ -128,13 +128,20 @@ def _reference_changed(reference):
 def _reference_check(reference):
     # Confirmation-only pages leave the priced revision intact. The oldest
     # exact contributing side determines how far confirmation can advance.
+    # The partial current-head index admits at most one row per witness ID.
+    # Keep this lookup local to the witness instead of joining the current
+    # quote book anew for every displayed offer.
     return f"""(SELECT min(COALESCE(
-        to_timestamp(COALESCE(current_input.checked_order,current_input.received_order)),
+        confirmed.checked_at,
         (COALESCE(witness->>'checked_at',witness->>'received_at'))::timestamptz))
         FROM jsonb_array_elements({_reference_witnesses(reference)}) witness
-        LEFT JOIN public.sgo_quote_revision current_input ON current_input.id=witness->>'input_id'
-          AND current_input.is_current AND ({_reference_state_matches()})
-          AND current_input.facts->'available'='true'::jsonb)"""
+        LEFT JOIN LATERAL (
+            SELECT to_timestamp(COALESCE(current_input.checked_order,current_input.received_order)) AS checked_at
+            FROM public.sgo_quote_revision current_input
+            WHERE current_input.id=witness->>'input_id' AND current_input.is_current
+              AND ({_reference_state_matches()}) AND current_input.facts->'available'='true'::jsonb
+            LIMIT 1
+        ) confirmed ON true)"""
 
 
 def _reference_interrupted(db, at):
