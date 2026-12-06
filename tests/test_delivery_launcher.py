@@ -43,6 +43,14 @@ async def until(predicate,seconds=15):
         while not predicate():await asyncio.sleep(.02)
 
 
+class CollectingClock:
+    def __init__(self):
+        self.collecting = multiprocessing.get_context('spawn').Event()
+
+    def __call__(self):
+        return time.monotonic() + (240 if self.collecting.is_set() else 0)
+
+
 class Contracts(unittest.TestCase):
     def test_fixture_observations_bounded(self):
         from tests.delivery_launcher_fixture import Runtime
@@ -396,11 +404,23 @@ class Processes(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(launcher.attempt.lock)
 
     async def test_scheduled_stop_same_handler_short_clock(self):
-        launcher,approval=self.launcher(watch_clock=JumpClock(240,after=3))
-        await launcher.start(approval);await asyncio.wait_for(launcher.done.wait(),20)
-        self.assertEqual(launcher.state,'finished',launcher.result)
-        self.assertTrue(any(x['event']=='stop_sent' and x['source']=='scheduled' for x in launcher.events))
-        self.assertTrue(any(x.get('value',{}).get('event')=='stop_received' for x in launcher.events))
+        clock = CollectingClock()
+        launcher, approval = self.launcher(watch_clock=clock)
+        worker_event = launcher.worker_event
+
+        def observe_collecting(event):
+            worker_event(event)
+            if event['event'] == 'collecting':
+                clock.collecting.set()
+
+        launcher.worker_event = observe_collecting
+        await launcher.start(approval)
+        await asyncio.wait_for(launcher.done.wait(), 20)
+        self.assertEqual(launcher.state, 'finished', launcher.result)
+        self.assertTrue(any(x['event'] == 'stop_sent' and x['source'] == 'scheduled' for x in launcher.events))
+        observed = [x.get('value', {}).get('event') for x in launcher.events]
+        self.assertLess(observed.index('collecting'), observed.index('scheduled_stop_due'))
+        self.assertLess(observed.index('scheduled_stop_due'), observed.index('stop_received'))
 
     async def test_watchdog_loss_kills_blocked_worker(self):
         launcher,approval=self.launcher(fixture_options={'block_worker':True})
