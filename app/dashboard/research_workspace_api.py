@@ -32,7 +32,7 @@ def _identity(value):
     return value
 
 
-def mount(app, *, campaigns_only=False, prepared=None):
+def mount(app, *, campaigns_only=False):
     gate = asyncio.Semaphore(2)
     first_decision_gate = asyncio.Semaphore(1)
     dated_export = asyncio.Lock()
@@ -57,7 +57,7 @@ def mount(app, *, campaigns_only=False, prepared=None):
         except workspace.SelectionError as exc:
             raise PublicRequestError(str(exc)) from None
         except BudgetStop:
-            raise web.HTTPServiceUnavailable(reason="Research storage has insufficient free disk for this replay.") from None
+            raise web.HTTPServiceUnavailable(reason="Research storage has insufficient free disk for this operation.") from None
         except TimeoutError:
             raise web.HTTPServiceUnavailable(reason="The research workspace is busy. Retry shortly.",
                                              headers={"Retry-After": "1"}) from None
@@ -67,18 +67,13 @@ def mount(app, *, campaigns_only=False, prepared=None):
             raise PublicRequestError("The research workspace takes no filters.")
         return _response(await work(workspace.index))
 
-    async def landing(request):
-        query = request.query
-        if set(query) - {'version'} or len(query) != len(set(query)):
-            raise PublicRequestError('Results can be filtered from the experiment details.')
-        return prepared.response('experiments', known_version=query.get('version'))
-
     async def campaigns(request):
         if request.query:
             raise PublicRequestError('Campaign options belong in the JSON body.')
         if request.method == 'POST':
             body = await read_json(request)
-            return _response(await work(paper_campaigns.create, body, read_only=False))
+            create = paper_campaigns.create_live if campaigns_only else paper_campaigns.create
+            return _response(await work(create, body, read_only=False))
         return _response(await work(paper_campaigns.discovery))
 
     async def paper_trades(request):
@@ -307,15 +302,14 @@ def mount(app, *, campaigns_only=False, prepared=None):
         app.router.add_get(BASE, index)
         app.router.add_post(BASE + "/runs", replay)
         app.router.add_get(BASE + "/mens-d1-jobs/{job_id}", replay_status)
-    if prepared is not None:
-        app.router.add_get(BASE + '/landing', landing)
     app.router.add_get(BASE + '/campaigns', campaigns)
     app.router.add_get(BASE + '/paper-trades', paper_trades)
     app.router.add_post(BASE + '/campaigns', campaigns)
-    app.router.add_get(BASE + '/campaigns/{campaign_id}', campaign)
+    if not campaigns_only:
+        app.router.add_get(BASE + '/campaigns/{campaign_id}', campaign)
+        app.router.add_get(BASE + '/campaigns/{campaign_id}/days/{game_date}', campaign_day)
+        app.router.add_get(BASE + '/campaigns/{campaign_id}/trades', campaign_trades)
     app.router.add_post(BASE + '/campaigns/{campaign_id}/retire', retire_campaign)
-    app.router.add_get(BASE + '/campaigns/{campaign_id}/days/{game_date}', campaign_day)
-    app.router.add_get(BASE + '/campaigns/{campaign_id}/trades', campaign_trades)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/capture-health', campaign_capture_health)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/first-decisions', campaign_first_decisions)
     app.router.add_get(BASE + "/result-evidence/{result_id}", result_evidence)

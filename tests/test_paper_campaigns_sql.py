@@ -2,7 +2,6 @@
 from copy import deepcopy
 from datetime import timedelta
 from fractions import Fraction as F
-from tempfile import TemporaryDirectory
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -23,69 +22,6 @@ class CampaignSQL(ResearchWorkspaceFixture):
             db.execute('''TRUNCATE public.ev_experiment_game,public.ev_experiment_record,public.paper_campaign,
                 public.research_workspace_run,public.paper_result_input CASCADE''')
             db.execute('INSERT INTO public.ev_experiment_accounting(singleton) VALUES (true) ON CONFLICT DO NOTHING')
-
-    async def test_prepared_result_keeps_saved_replay_when_retention_refuses_update(self):
-        from app.dashboard.experiment_landing import ExperimentLanding
-        from app.dashboard.prepared_views import PreparedViews
-        from app.dashboard.prepared_worker import _builders
-        from app.research import experiment, records
-
-        await super().asyncSetUp()
-        with (self.connect() as db, patch.object(queue, 'utc', side_effect=lambda: self.at),
-              patch.object(queue, '_late_capture_due', return_value=False)):
-            self.advance(db, stamp('2026-11-29T18:00:00Z'))
-            payload = dict(campaigns.configuration(native_fixed_config(end_date='2026-11-29')), discoverable=True)
-            identity = hashed(payload)
-            db.execute('INSERT INTO public.paper_campaign VALUES (%s,%s,%s,%s)',
-                       (identity, self.at, Jsonb(payload), len(encoded(payload))))
-            db.execute('''INSERT INTO public.paper_campaign_day(campaign_id,game_date,next_check_at)
-                VALUES (%s,%s,%s)''', (identity, '2026-11-29', self.at))
-            db.execute('UPDATE public.paper_first_decision_epoch SET active_at=%s', (self.at,))
-            experiment.discover(db, [self.game('earlier', '2026-11-29T20:00:00Z')], at=self.at)
-            self.advance(db, stamp('2026-11-29T21:00:00Z'))
-            run = campaigns.tick(db)
-            assert run
-            landing = ExperimentLanding()
-            first = landing.build(self.connect)['result']
-            day, = first['days']
-            assert day['saved']['run_id'] == run and first['coverage']['tracked'] == 1
-            assert day['replay_error'] is None and first['saved_summary']['tickets'] == 0
-            assert first['live']['counts'] == {}
-
-            db.execute('''INSERT INTO public.paper_first_decision(campaign_id,game_id,schedule_id,target_at,deadline_at,
-                decided_at,state,reason,payload)
-                SELECT %s,game_id,schedule_id,target_at,deadline_at,%s,'source_failure',
-                    'research_retention_capacity_before_dispatch','{"title":"Earlier game"}'
-                FROM public.ev_experiment_task WHERE checkpoint='late' ''', (identity, self.at))
-
-            experiment.discover(db, [self.game('later', '2026-11-29T23:00:00Z')], at=self.at)
-            self.advance(db, stamp('2026-11-29T22:00:00Z'))
-            with patch.object(records, 'TOTAL_BYTE_CAP', 1):
-                assert campaigns.tick(db) is None
-            with patch('app.dashboard.experiment_landing._saved_day', side_effect=AssertionError('immutable run was reread')):
-                retry = landing.build(self.connect)['result']
-            failed, = retry['days']
-            assert failed['state'] == 'failed' and failed['replay_error'] == 'replay_research_retention_full'
-            assert failed['saved'] == day['saved']
-            assert retry['coverage'] == first['coverage']
-            assert failed['decisions'] == retry['live']['counts'] == {'source_failure': 1}
-            assert retry['live']['reasons'] == [['research_retention_capacity_before_dispatch', 1]]
-            assert retry['live']['preview'][0]['title'] == 'Earlier game'
-            assert campaigns.view(db, identity)['days'][0]['error'] == failed['replay_error']
-
-            with TemporaryDirectory() as directory:
-                views = PreparedViews(directory)
-                build = _builders()['experiments']
-                packet = build(self.connect, {}, {})
-                views.publish('experiments', packet)
-                previous = views.frame('experiments')
-                assert all(previous[key] == item for key, item in packet.items())
-                unchanged = build(self.connect, previous, {})
-                assert unchanged is None
-                views.publish('experiments', unchanged)
-                version = previous['snapshot_version']
-                assert views.frame('experiments')['snapshot_version'] == version
-                assert views.response('experiments', known_version=version).status == 304
 
     async def test_official_campaign_reports_from_december_and_keeps_november_runs(self):
         from app.research import experiment
@@ -733,7 +669,7 @@ class CampaignSQL(ResearchWorkspaceFixture):
             assert F(ledger['summary']['pnl_exact_usd']) == F('24.9975')
 
         app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
-        research_workspace_api.mount(app, campaigns_only=True)
+        research_workspace_api.mount(app)
         route = f'{research_workspace_api.BASE}/campaigns/{campaign["id"]}'
         with (patch.object(research_workspace_api, 'connect', side_effect=self.connect),
               patch.object(queue, 'utc', side_effect=lambda: self.at)):
@@ -1015,7 +951,7 @@ class CampaignSQL(ResearchWorkspaceFixture):
                            (self.at + timedelta(days=2), identity, day))
 
         app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
-        research_workspace_api.mount(app, campaigns_only=True)
+        research_workspace_api.mount(app)
         route = f'{research_workspace_api.BASE}/campaigns/{identity}/trades'
         # A saved run remains available even if the browser checks before its game date.
         with (patch.object(research_workspace_api, 'connect', side_effect=self.connect),

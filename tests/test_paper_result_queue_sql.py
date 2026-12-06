@@ -284,16 +284,12 @@ class PaperResultQueueSQL(ResearchWorkspaceFixture):
             self.assertIsNotNone(queue.process_one(db))
             self.assertIsNone(queue.read(db, "analysis"))
 
-    def test_declared_result_capture_and_worker_ignore_stale_in_flight_generation(self):
-        class OnePass(Event):
-            def wait(self, timeout=None):
-                self.set()
-                return True
-
+    def test_declared_result_capture_ignores_stale_in_flight_generation(self):
         with self.connect() as db:
             event = self.discover(db)
             run_id = self.save(db)
-            paper_result_worker.run(OnePass(), connector=self.connect)
+            queue.dispatch(db)
+            self.assertIsNotNone(queue.process_one(db))
             pending = queue.read(db, run_id)
             db.execute("""UPDATE public.paper_result_job SET generation=generation+1, due_at=clock_timestamp()
                 WHERE run_id=%s""", (run_id,))
@@ -309,24 +305,27 @@ class PaperResultQueueSQL(ResearchWorkspaceFixture):
             self.assertEqual(records.import_sporting(db, [result])["unmatched"], 1)
             self.assertTrue(queue.read(db, run_id, status_only=True)["pending"])
             self.assertIsNone(queue.publish(db, lease, pending["report"], paper_results.VERSION))
-            paper_result_worker.run(OnePass(), connector=self.connect)
+            queue.dispatch(db)
+            self.assertIsNotNone(queue.process_one(db))
             fresh = queue.read(db, run_id)
             self.assertEqual(fresh["version"]["supersedes"], pending["version"]["id"])
             self.assertEqual(fresh["report"]["games"][0]["result"]["state"], "final")
             self.assertFalse(fresh["pending"])
 
-    def test_worker_grades_two_due_reports_before_starting_next_replay(self):
-        stop = Event()
+    def test_live_worker_does_not_replay_or_process_legacy_reports(self):
+        class OnePass(Event):
+            def wait(self, timeout=None):
+                self.set()
+                return True
+
         with self.connect() as db:
             self.discover(db)
-            first = self.save(db)
-            second = self.save(db, dict(title="Paired report scheduling", question="When did the grades publish?",
-                                       claim_ids=["positive-net-returns"]))
-
-        def next_replay(db):
-            for identity in (first, second):
-                self.assertFalse(queue.read(db, identity, status_only=True)["pending"])
-            stop.set()
-
-        with patch.object(paper_result_worker.paper_campaigns, "tick", side_effect=next_replay):
-            paper_result_worker.run(stop, connector=self.connect)
+            run = self.save(db)
+            before = queue.read(db, run)
+        with (patch.object(paper_result_worker.paper_campaigns, "tick", side_effect=AssertionError("replayed")),
+              patch.object(queue, "repair", side_effect=AssertionError("repaired old work")),
+              patch.object(queue, "dispatch", side_effect=AssertionError("dispatched old work")),
+              patch.object(queue, "process_one", side_effect=AssertionError("graded old work"))):
+            paper_result_worker.run(OnePass(), connector=self.connect)
+        with self.connect() as db:
+            self.assertEqual(queue.read(db, run), before)

@@ -16,7 +16,7 @@ from . import experiment, paper_depth, records, workspace
 VISIBLE_BUDGET = timedelta(seconds=30)
 MAX_PAYLOAD = 4096
 _TICKET_FIELDS = ('id', 'frozen_quote_id', 'venue', 'family', 'label', 'side', 'line',
-                  'posted_odds', 'ev', 'stake_usd', 'cash_commitment_usd')
+                  'period', 'posted_odds', 'probability', 'ev', 'stake_usd', 'cash_commitment_usd')
 
 
 def pending_first_decisions(db, *, limit=64):
@@ -158,6 +158,9 @@ def _priced_outcome(priced, now):
         summaries = [dict({key: ticket[key] for key in _TICKET_FIELDS},
                           contract_id=ticket['witness']['native_contract_id'],
                           execution_rule=ticket['depth']['version'],
+                          returns={name: cashflow['net_receipt_usd'] for name, cashflow in
+                                   ticket['witness']['sized_calculation']['fee']['cashflows'].items()
+                                   if name in ('win', 'loss')},
                           quote_expires_at=ticket['quote_expires_at'].isoformat()) for ticket in selected]
         return 'trade', 'qualified_paper_trade', min(ticket['quote_expires_at'] for ticket in selected), dict(tickets=summaries)
     if tickets:
@@ -273,26 +276,50 @@ def read_paper_trades(db, identity=None, *, page=1):
     from . import paper_campaigns
 
     now = paper_campaigns.queue.utc()
-    discovered = paper_campaigns.discovery(db)['campaigns']
-    choices = [dict(id=item['id'], name=item['name']) for item in discovered
-               if not paper_campaigns._retired(item, now)]
+    configs = paper_campaigns.index(db)
+    replaced = {item.get('supersedes') for item in configs}
+    discovered = [item for item in configs if item.get('discoverable')
+                  and item.get('depth_policy') == paper_depth.NATIVE_CAMPAIGN_POLICY
+                  and item.get('prospective_start_at')]
+    today = now.astimezone(paper_campaigns.EASTERN).date().isoformat()
+    choices = [dict(id=item['id'], name=item['name'], start_date=item['start_date'], end_date=item['end_date'],
+                    active=item['id'] not in replaced and not paper_campaigns._retired(item, now)
+                    and item['end_date'] >= today) for item in discovered]
     current = next((item for item in discovered if item['id'] == identity), None) if identity else None
     if identity and current is None:
         raise workspace.UnknownSelection('Unknown scheduled experiment.')
-    campaign = dict(id=current['id'], name=current['name']) if current else next(iter(choices), None)
+    campaign = (next(item for item in choices if item['id'] == identity) if current else
+                next((item for item in choices if item['active']), next(iter(choices), None)))
     if campaign is None:
         return dict(campaign=None, campaigns=choices, rows=[], has_next=False)
     size = 25
     rows = db.execute('''SELECT d.game_id,d.schedule_id,d.target_at,d.checkpoint_id,d.decided_at,
             d.payload->>'title' title,d.payload->>'league' league,d.payload->'tickets' tickets,
-            w.pull_id,w.received_at
+            w.pull_id,w.received_at,grade.payload AS result
         FROM public.paper_first_decision d
+        JOIN public.ev_experiment_game g ON g.id=d.game_id
+        LEFT JOIN public.paper_first_decision_grade grade ON
+          (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,grade.outcome_id)
+          =(d.campaign_id,d.game_id,d.schedule_id,d.target_at,g.outcome_id)
         LEFT JOIN public.ev_experiment_checkpoint_commit w ON w.checkpoint_id=d.checkpoint_id
           AND (w.game_id,w.schedule_id,w.target_at,w.commit_observed_at)
             =(d.game_id,d.schedule_id,d.target_at,d.source_commit_at)
         WHERE d.campaign_id=%s AND d.state='trade'
         ORDER BY d.target_at DESC,d.game_id,d.schedule_id LIMIT %s OFFSET %s''',
         (campaign['id'], size + 1, (page - 1) * size)).fetchall()
-    return dict(campaign=campaign, campaigns=choices, has_next=len(rows) > size,
+    summary = db.execute('''SELECT count(*) AS trades,
+          count(*) FILTER (WHERE result->>'state'='win') AS wins,
+          count(*) FILTER (WHERE result->>'state'='loss') AS losses,
+          count(result->>'pnl_usd') AS priced_grades,
+          sum((result->>'pnl_usd')::numeric)::text AS pnl_usd,
+          sum((result->>'expected_usd')::numeric)::text AS expected_usd
+        FROM public.paper_first_decision d JOIN public.ev_experiment_game g ON g.id=d.game_id
+        LEFT JOIN public.paper_first_decision_grade grade ON
+          (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,grade.outcome_id)
+          =(d.campaign_id,d.game_id,d.schedule_id,d.target_at,g.outcome_id)
+        CROSS JOIN LATERAL jsonb_array_elements(d.payload->'tickets') AS ticket(value)
+        CROSS JOIN LATERAL (SELECT grade.payload->'tickets'->(ticket.value->>'id') AS result) AS graded
+        WHERE d.campaign_id=%s AND d.state='trade' ''', (campaign['id'],)).fetchone()
+    return dict(campaign=campaign, campaigns=choices, summary=summary, has_next=len(rows) > size,
                 rows=[{key: value.isoformat() if isinstance(value, datetime) else value
                        for key, value in row.items()} for row in rows[:size]])

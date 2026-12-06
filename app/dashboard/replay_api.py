@@ -142,6 +142,8 @@ def mount(app):
         dataset = req.query.get('dataset', 'frozen')
         if dataset not in (*odds_replay.DATASETS, 'retained'):
             raise PublicRequestError('Unknown replay dataset')
+        if dataset != 'retained':
+            raise web.HTTPGone(reason='Open Data to view saved market history.')
 
         def work():
             allow_live = False

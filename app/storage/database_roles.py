@@ -126,6 +126,8 @@ def _grant_policy(db):
         grant(db, 'INSERT', 'public', ('paper_campaign_retirement',), WEB)
     if db.execute("SELECT to_regclass('public.paper_first_decision') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT', 'public', ('paper_first_decision',), WEB)
+    if db.execute("SELECT to_regclass('public.paper_first_decision_grade') IS NOT NULL AS present").fetchone()['present']:
+        grant(db, 'INSERT, UPDATE', 'public', ('paper_first_decision_grade',), WEB)
     if db.execute("SELECT to_regclass('public.sgo_last_seen') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT, UPDATE', 'public', ('sgo_last_seen',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.pregame_cohort_work') IS NOT NULL AS present").fetchone()['present']:

@@ -436,6 +436,24 @@ def _native_grading_rule(ticket, calculation, known):
     return None, None
 
 
+def _score_selection(identity, league, result):
+    family, line, side = identity["family"], identity["line"], identity["outcome"]
+    basis = SPORT_SCORING[league]
+    scores = {role: result[role + "_score"] for role in ("home", "away")}
+    if league == "NHL" and family in NHL_LINE_FAMILIES:
+        scoring = result.get("nhl_scoring") or {}
+        if scoring.get("basis") != NHL_SCORE_BASIS or scoring.get("scores") != scores:
+            return None, "shootout_score_basis_unverified", None
+        basis = "the official NHL full-game score"
+        if scoring["decision"] == "shootout":
+            basis += " including one goal for the shootout winner"
+    if family == "spread" and side == "away":
+        line = str(-Fraction(line))
+    winner, reason = records.resolved_side(dict(family=family, period=identity["period"], line=line),
+        dict(final=True, result="completed", home_score=scores["home"], away_score=scores["away"]))
+    return winner, reason, basis
+
+
 def _grade(ticket, calculation, known, result, commitment):
     if result["state"] == "conflicting":
         return "conflicting", result["reason"], "Retained result evidence contains conflicting scores or participant roles.", None
@@ -449,20 +467,10 @@ def _grade(ticket, calculation, known, result, commitment):
     if result["state"] != "final":
         return "unresolved", result["reason"], "The final score could not be bound to the frozen occurrence and participants.", None
     identity = ticket["identity"]
-    family, line, side = identity["family"], identity["line"], identity["outcome"]
-    basis = SPORT_SCORING[known["league"]]
-    scores = {role: result[role + "_score"] for role in ("home", "away")}
-    if known["league"] == "NHL" and family in NHL_LINE_FAMILIES:
-        scoring = result.get("nhl_scoring") or {}
-        if scoring.get("basis") != NHL_SCORE_BASIS or scoring.get("scores") != scores:
-            return "unsupported", "shootout_score_basis_unverified", "Retained NHL periods do not verify the official full-game score.", None
-        basis = "the official NHL full-game score"
-        if scoring["decision"] == "shootout":
-            basis += " including one goal for the shootout winner"
-    if family == "spread" and side == "away":
-        line = str(-Fraction(line))
-    winner, reason = records.resolved_side(dict(family=family, period=identity["period"], line=line),
-        dict(final=True, result="completed", home_score=scores["home"], away_score=scores["away"]))
+    family, side = identity["family"], identity["outcome"]
+    winner, reason, basis = _score_selection(identity, known["league"], result)
+    if reason == "shootout_score_basis_unverified":
+        return "unsupported", reason, "Retained NHL periods do not verify the official full-game score.", None
     if reason == "tie_or_push_outside_decisive_conditioning":
         return "unsupported", "push_refund_unverified", "The full-game score ties the modeled selection. A recorded push or refund cashflow is unavailable.", None
     if reason:
@@ -480,7 +488,7 @@ def _grade(ticket, calculation, known, result, commitment):
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         return "unresolved", "recorded_cashflow_unverified", "The original price model or grade cashflow could not be verified.", None
     score = f"{result['away']} {result['away_score']}, {result['home']} {result['home_score']}"
-    selection = f"{ticket['label']} ({side} {identity['line']})" if line is not None else ticket["label"]
+    selection = f"{ticket['label']} ({side} {identity['line']})" if identity['line'] is not None else ticket["label"]
     winner_name = (result.get(winner) or winner)
     explanation = f"{score}. Using {basis}, the {family} outcome was {winner_name}. {selection} grades as a {state}."
     return state, "decisive_full_game_score", explanation, returned

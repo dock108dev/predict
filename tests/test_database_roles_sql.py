@@ -55,6 +55,10 @@ def test_runtime_role_writes_and_denials(db, monkeypatch):
                            ).fetchone()['allowed']
         assert not collector.execute("SELECT has_table_privilege('public.paper_first_decision', 'INSERT') allowed"
                                      ).fetchone()['allowed']
+        for privilege in ('INSERT', 'UPDATE'):
+            for actor, allowed in ((web, True), (collector, False)):
+                assert actor.execute("SELECT has_table_privilege('public.paper_first_decision_grade', %s) allowed",
+                                     (privilege,)).fetchone()['allowed'] is allowed
         assert fee_mode.set_enabled(web, True)['enabled']
         assert fee_mode.read(collector)['enabled']
         assert fee_mode.set_enabled(web, False)['enabled'] is False

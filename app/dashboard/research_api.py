@@ -273,8 +273,9 @@ def mount(app, *, campaigns_only=False, prepared=None):
     from .paper_api import mount as mount_paper
     from .research_workspace_api import mount as mount_workspace
     mount_data_browser(app)
-    mount_paper(app)
-    mount_workspace(app, campaigns_only=campaigns_only, prepared=prepared)
+    if not campaigns_only:
+        mount_paper(app)
+    mount_workspace(app, campaigns_only=campaigns_only)
     reads = CatalogReads(connect)
     gate = asyncio.Semaphore(CATALOG_READ_CAPACITY)
     focused_reads = _FocusedReads()

@@ -191,13 +191,6 @@
   },
   "preflight_optional_skips": {
     "browser_tests/test_desk_navigation.py::test_phone_comparison_return[webkit]": "Install the optional WebKit browser to exercise Safari navigation locally",
-    "browser_tests/test_paper_campaigns.py::test_official_campaign_shows_same_game_venue_coverage_before_results[webkit-iphone-15]": "WebKit is unavailable in the Chromium-only browser lane",
-    "browser_tests/test_paper_campaigns.py::test_official_campaign_shows_same_game_venue_coverage_before_results[webkit-narrow]": "WebKit is unavailable in the Chromium-only browser lane",
-    "browser_tests/test_paper_results.py::test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence[webkit-iphone-13-mini]": "Install the optional WebKit browser to exercise iPhone layouts locally",
-    "browser_tests/test_paper_results.py::test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence[webkit-iphone-15]": "Install the optional WebKit browser to exercise iPhone layouts locally",
-    "browser_tests/test_predict_usability.py::test_missing_final_keeps_exact_game_and_separate_capture_status[webkit-iphone-13-mini]": "Install the optional WebKit browser to exercise iPhone layouts locally",
-    "browser_tests/test_predict_usability.py::test_missing_final_keeps_exact_game_and_separate_capture_status[webkit-iphone-15]": "Install the optional WebKit browser to exercise iPhone layouts locally",
-    "browser_tests/test_predict_usability.py::test_missing_final_keeps_exact_game_and_separate_capture_status[webkit-320px]": "Install the optional WebKit browser to exercise iPhone layouts locally",
     "tests/test_ci_environment.py::IsolationTests::test_directory_relative_reads_distinguish_disposable_and_private_state": "Linux descriptor-relative audit regression",
     "tests/test_kalshi_fee_renderer.py::test_renderer_extracts_real_pdf_and_hashes_original_bytes": "Poppler is a renderer deployment dependency",
     "tests/test_sc09_bulk_sql.py::Checkpoints::test_repeat_converted_native_catalogs_over_equal_populations": "Requires bounded captured recovery population"

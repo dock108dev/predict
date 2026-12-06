@@ -900,7 +900,7 @@ def test_candidate_preflight_requires_complete_executed_case_evidence(
 
     module = load("fast_checks")
     selected = dict(
-        browser=["browser_tests/test_paper_results.py"],
+        browser=["browser_tests/test_desk_navigation.py"],
         commands=[
             ("portable", ["python", "-m", "pytest", "tests/test_portable.py"]),
             (
@@ -951,12 +951,12 @@ def test_candidate_preflight_requires_complete_executed_case_evidence(
                     suite, "testcase", classname=classname, name="test_required"
                 )
                 SubElement(case, "skipped", message="socket missing")
-            if target == "browser_tests/test_paper_results.py":
+            if target == "browser_tests/test_desk_navigation.py":
                 case = SubElement(
                     suite,
                     "testcase",
                     classname=classname,
-                    name="test_campaign_trade_filters_span_dates_and_open_exact_daily_evidence[webkit-iphone-15]",
+                    name="test_phone_comparison_return[webkit]",
                 )
                 SubElement(
                     case,
@@ -964,7 +964,7 @@ def test_candidate_preflight_requires_complete_executed_case_evidence(
                     message=(
                         "Unexpected crash suppression"
                         if fault == "wrong-optional-reason"
-                        else "Install the optional WebKit browser to exercise iPhone layouts locally"
+                        else "Install the optional WebKit browser to exercise Safari navigation locally"
                     ),
                 )
         suite.set("tests", str(len(suite)))

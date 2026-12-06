@@ -593,13 +593,13 @@ function gameDetail(row, value, query) {
   const tickets = row.ticket_clocks?.[variant] || [];
   const analysis = value.analysis_run || value.run;
   if (tickets.length && analysis) {
-    const context = new URLSearchParams({...coverageContext(query), run:analysis.id, variant});
     const dataContext = new URLSearchParams(query);
     const other = variant === 'all_venues' ? 'best_venue' : 'all_venues';
     root.append(node('h4', variant === 'all_venues' ? 'All venues quote clocks' : 'Best venue quote clocks'),
       link(other === 'all_venues' ? 'Show all venues' : 'Show best venue', coverageURL(dataContext, {variant:other})),
       table(['Saved ticket', 'Quote source at receipt', 'Quote receipt'], tickets.map(ticket => [
-        link(`${ticket.label} · ${state(ticket.venue)}`, researchURL(context, {ticket:ticket.id})),
+        link(`${ticket.label} · ${state(ticket.venue)}`,
+          '/api/research/workspace/runs/'+encodeURIComponent(analysis.id)+'/tickets/'+encodeURIComponent(ticket.id)),
         observed(ticket.times?.source_at, ticket.times?.received_at), time(ticket.times?.received_at),
       ])));
   }

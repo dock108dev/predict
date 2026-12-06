@@ -269,7 +269,9 @@ def plan(root, paths, *, broad=False):
             "app/collection/experiment_depth.py",
             "app/storage/experiment_depth.py",
             "app/storage/migrations/135_paper_first_decision.sql",
+            "app/storage/migrations/138_live_paper_grades.sql",
             "app/research/paper_first_decisions.py",
+            "app/research/paper_live_results.py",
             "app/research/paper_result_worker.py",
             "app/dashboard/research_workspace_api.py",
         ) or path.startswith("app/dashboard/opportunity_static/current/experiment-"):

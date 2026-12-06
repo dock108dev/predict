@@ -14,7 +14,7 @@ from .prepared_views import PreparedViews, utc
 
 
 LOG = logging.getLogger(__name__)
-CADENCE = {'experiments': 5, 'dashboard': 90, 'market-history': 60}
+CADENCE = {'dashboard': 90, 'market-history': 60}
 
 
 def _builder_connector(name, connector):
@@ -31,25 +31,16 @@ def _builder_connector(name, connector):
 
 
 def _builders():
-    from .experiment_landing import ExperimentLanding
     from .market_history import build_market_history
     from .research_api import build_dashboard
-
-    experiments = ExperimentLanding()
 
     def dashboard(connector, _previous, timings):
         return build_dashboard(connector, timings=timings)
 
-    def campaign(connector, previous, _timings):
-        packet = experiments.build(connector)
-        if all(key in previous and previous[key] == value for key, value in packet.items()):
-            return None
-        return packet
-
     def market_history(connector, previous, _timings):
         return build_market_history(connector, previous)
 
-    return {'experiments': campaign, 'dashboard': dashboard, 'market-history': market_history}
+    return {'dashboard': dashboard, 'market-history': market_history}
 
 
 def run(stop, views, *, connector=connect, builders=None):

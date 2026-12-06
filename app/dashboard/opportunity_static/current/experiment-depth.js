@@ -231,19 +231,19 @@ export function verifiedDecisionWave(rows) {
     Date.parse(row.decision_deadline_at)>=newestTarget));
 }
 
-function firstDecisionSummary(rows, date, truncated, prepared) {
+function firstDecisionSummary(rows, date, truncated) {
   if (!rows.length) return `No first paper decisions recorded ${date ? 'for this game date' : 'since yesterday'} (Eastern time).`;
-  const totals=Object.fromEntries(Object.keys(firstStateCounts).map(state=>[state,prepared?.counts[state] || 0]));
-  if (!prepared) for (const {state} of rows) totals[state]++;
+  const totals=Object.fromEntries(Object.keys(firstStateCounts).map(state=>[state,0]));
+  for (const {state} of rows) totals[state]++;
   const values=Object.entries(firstStateCounts).filter(([state])=>state==='trade' || state==='pass' || totals[state])
     .map(([state,labels])=>captureCount(totals[state],...labels));
   const population=Object.values(totals).reduce((sum,value)=>sum+value,0);
-  const window=prepared?.since ? `since ${exactClock(prepared.since)}` : date ? 'for this date' : 'since yesterday';
-  return [`${count(population)} recorded ${window}`, ...values,
-    truncated && 'Choose a game date for more'].filter(Boolean).join(' · ');
+  const window=date ? 'for this date' : 'since yesterday';
+  return [`${count(population)} recorded decisions ${window}`, ...values,
+    truncated && 'Showing the most recent decisions'].filter(Boolean).join(' · ');
 }
 
-export function firstDecisions(endpoint,campaign,date,landing) {
+export function firstDecisions(endpoint,campaign,date) {
   const section=node('section',undefined,'experiment-capture-health experiment-first-decisions');
   const title=node('h3','First paper decisions');
   title.id='experiment-first-decision-title';
@@ -260,7 +260,7 @@ export function firstDecisions(endpoint,campaign,date,landing) {
   const audit=link('Open first-decision audit JSON',endpoint);
   audit.hidden=true;
   section.append(title,status,outcomes,skipped,earlier,audit);
-  let request, closed=false, rendered=null, known=new Set(), timer, version, message;
+  let request, closed=false, rendered=null, known=new Set(), timer;
   async function refresh() {
     if (closed || request || document.hidden || !section.isConnected) return;
     clearTimeout(timer);
@@ -268,32 +268,12 @@ export function firstDecisions(endpoint,campaign,date,landing) {
     request=active;
     try {
       const signal=AbortSignal.any([active.signal,AbortSignal.timeout(5000)]);
-      let value, prepared;
-      if (landing) {
-        const parameters=version ? '?'+new URLSearchParams({version}) : '';
-        const response=await fetch(landing+parameters,{cache:'no-store',signal});
-        if (response.status===304) {
-          if (message && status.textContent!==message) status.textContent=message;
-          return;
-        }
-        if (response.status===404) landing=null;
-        else if (response.ok) {
-          const frame=await response.json();
-          if (frame.result?.campaign_id===campaign) {
-            if (frame.snapshot_state==='delayed' && rendered!==null) throw Error();
-            prepared=frame.result.live;
-            version=frame.snapshot_version;
-            value={campaign_id:campaign,decisions:prepared.preview};
-          } else if (Array.isArray(frame.campaigns)) landing=null;
-        }
-      }
-      if (!value && rendered===null) value=await readJSON(endpoint,{signal});
-      if (!value) return;
+      const value=await readJSON(endpoint,{signal});
       if (closed || request!==active) return;
       if (value.campaign_id!==campaign || !Array.isArray(value.decisions) ||
           value.decisions.some(row=>!Number.isFinite(Date.parse(row.decision_deadline_at)))) throw Error();
       const rows=value.decisions;
-      message=firstDecisionSummary(rows,date,value.truncated,prepared);
+      const message=firstDecisionSummary(rows,date,value.truncated);
       if (status.textContent!==message) status.textContent=message;
       audit.hidden=false;
       const identities=rows.map(({game_id,schedule_id,target_at,decided_at})=>JSON.stringify([game_id,schedule_id,target_at,decided_at]));
@@ -320,10 +300,10 @@ export function firstDecisions(endpoint,campaign,date,landing) {
       if (status.textContent!==message) status.textContent=message;
     } finally {
       if (request===active) request=null;
-      if (landing && !closed) timer=window.setTimeout(refresh,10000);
+      if (!closed) timer=window.setTimeout(refresh,5000);
     }
   }
-  if (landing) document.addEventListener('visibilitychange',refresh);
+  document.addEventListener('visibilitychange',refresh);
   return {section,refresh,close:()=>{
     closed=true;
     request?.abort();

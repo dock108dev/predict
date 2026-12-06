@@ -262,7 +262,23 @@ def _retained_anchor(db, target_at, leagues, *, official=False):
     return False
 
 
-def create(db, body, *, discoverable=True):
+def create_live(db, body):
+    if not isinstance(body, dict) or set(body) - {'name', 'start_date', 'end_date', 'supersedes'}:
+        raise workspace.SelectionError('Enter a name and dates for the live experiment.')
+    start = date.fromisoformat(workspace.game_day(body.get('start_date')))
+    now = db.execute('SELECT clock_timestamp() now').fetchone()['now']
+    if start < now.astimezone(EASTERN).date():
+        raise workspace.SelectionError('Choose today or a future start date.')
+    start_of_window = datetime.combine(start, time.min, EASTERN) - timedelta(minutes=10)
+    policy = dict(body, scope=ALL_SPORTS, portfolios=['best_venue'], sizing_mode='fixed_profit',
+                  target_profit_usd='25', kelly_comparison=False, minimum_ev='1/25',
+                  bucket_edges=['1/25', '2/25', '3/20', '1/4'], portfolio_rule=paper.MAIN_FIRST_SIDE_AND_TOTAL,
+                  depth_policy=paper_depth.NATIVE_CAMPAIGN_POLICY,
+                  prospective_start_at=max(now, start_of_window).isoformat(timespec='seconds'))
+    return create(db, policy, live=True)
+
+
+def create(db, body, *, discoverable=True, live=False):
     if not isinstance(body, dict):
         raise workspace.SelectionError('Provide an experiment configuration.')
     ancestor = body.get('supersedes')
@@ -291,7 +307,7 @@ def create(db, body, *, discoverable=True):
         if db.execute('SELECT 1 FROM public.paper_campaign WHERE id=%s', (identity,)).fetchone():
             return dict(id=identity, **config)
         now = db.execute('SELECT clock_timestamp() now').fetchone()['now']
-        if config.get('prospective_start_at') and stamp(config['prospective_start_at']) <= now:
+        if not live and config.get('prospective_start_at') and stamp(config['prospective_start_at']) <= now:
             raise workspace.SelectionError('The first eligible T−10 decision cutoff must be in the future.')
         if retained := config.get('retained_replay_start_at'):
             official = config.get('depth_policy') == paper_depth.NATIVE_CAMPAIGN_POLICY

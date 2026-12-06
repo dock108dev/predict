@@ -12,8 +12,6 @@ from unittest.mock import patch
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 
-from app.dashboard import prepared_worker
-from app.dashboard.prepared_views import PreparedViews
 from app.dashboard.workspace_app import create_app
 from app.research import experiment, paper_first_decisions, paper_result_worker
 from app.storage import database_roles
@@ -63,9 +61,7 @@ class FirstDecisionBrowser(WaveFixture):
         provider = InjectedTestProvider()
         provider.database_mode = True
         provider.status = lambda: {}
-        prepared = PreparedViews(self.stage_path.parent / "prepared")
-        prepared.root.mkdir()
-        server = TestServer(create_app(provider, owner(), prepared=prepared))
+        server = TestServer(create_app(provider, owner()))
         await server.start_server()
         self.addAsyncCleanup(server.close)
         stop = Event()
@@ -100,26 +96,12 @@ class FirstDecisionBrowser(WaveFixture):
 
         path = "/experiments?view=audit"
         with (
-            patch.dict(os.environ, {"PREDICT_DB_ROLE": database_roles.WEB}),
+            patch.dict(os.environ, {"PREDICT_DB_ROLE": database_roles.WEB, "PREDICT_DB_SOCKET": SOCKET}),
             patch(
                 "app.dashboard.research_workspace_api.connect",
                 side_effect=lambda: connect(self.name),
             ),
         ):
-            def connector():
-                return connect(self.name)
-
-            build = prepared_worker._builders()["experiments"]
-            source = prepared_worker._builder_connector("experiments", connector)
-            prepared.publish("experiments", build(source, {}, {}))
-            preparation = Thread(
-                target=prepared_worker.run,
-                args=(stop, prepared),
-                kwargs={"connector": connector, "builders": {"experiments": build}},
-            )
-            preparation.start()
-            self.addCleanup(preparation.join, 6)
-            self.addCleanup(stop.set)
             async with async_playwright() as pw:
                 browser = await pw.chromium.launch(
                     executable_path=os.getenv("PREDICT_CI_CHROMIUM")
@@ -129,9 +111,9 @@ class FirstDecisionBrowser(WaveFixture):
                 api_reply = asyncio.get_running_loop().create_future()
 
                 async def capture_api_reply(response):
-                    if response.ok and "/api/research/workspace/landing" in response.url:
+                    if response.ok and "/first-decisions" in response.url:
                         value = await response.json()
-                        decisions = (value.get("result") or {}).get("live", {}).get("preview", [])
+                        decisions = value.get("decisions", [])
                         if (
                             len(decisions) == len(claims)
                             and not api_reply.done()
@@ -253,7 +235,7 @@ class FirstDecisionBrowser(WaveFixture):
                     )
                 self.assertEqual(errors, [])
                 self.assertTrue(all(method == "GET" for method, _ in requests))
-                self.assertFalse(any("/api/research/workspace/campaigns" in url for _, url in requests))
+                self.assertFalse(any("/landing" in url or "/runs/" in url for _, url in requests))
                 self.assertEqual(
                     sum(url == str(server.make_url(path)) for _, url in requests), 1
                 )

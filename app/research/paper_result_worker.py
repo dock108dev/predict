@@ -11,12 +11,12 @@ from psycopg import Error
 
 from app.collection.odds_http import BudgetStop
 from app.diagnostics import failure
-from app.research import market_census, paper_campaigns
+from app.research import market_census, paper_campaigns, paper_live_results, records
 from app.storage import paper_result_queue as queue
 from app.storage.store import connect
 
 LOG = logging.getLogger(__name__)
-REPAIR_INTERVAL = timedelta(minutes=10)
+CENSUS_INTERVAL = timedelta(seconds=15)
 POLL_SECONDS = 2
 FIRST_POLL_SECONDS = 1
 FIRST_WORKERS = 3
@@ -29,7 +29,7 @@ def _decide(connector, row):
 
 
 def run_first_decisions(stop, *, connector=connect):
-    """Run short exact decisions independently of dated replay and grading."""
+    """Run short exact decisions independently of sporting results."""
     inflight = {}
     with ThreadPoolExecutor(max_workers=FIRST_WORKERS) as pool:
         while not stop.is_set():
@@ -71,8 +71,7 @@ def _supervise_first_decisions(stop):
 
 
 def run(stop, *, connector=connect):
-    repair_at = queue.utc()
-    census_priority = ()
+    census_at = queue.utc()
     while not stop.is_set():
         try:
             with connector() as db:
@@ -80,17 +79,16 @@ def run(stop, *, connector=connect):
                 while not stop.is_set():
                     now = queue.utc()
                     if not queue._late_capture_due(db, now):
-                        if now >= repair_at:
-                            queue.repair(db)
-                            census_priority = market_census.campaign_checkpoints(db, now)
-                            repair_at = now + REPAIR_INTERVAL
-                        queue.dispatch(db)
-                        if queue.process_one(db):
-                            # A paired replay queues two grades. Give both a turn
-                            # before starting the next potentially large replay.
-                            queue.process_one(db)
-                        paper_campaigns.tick(db)
-                        market_census.tick(db, priority=census_priority)
+                        try:
+                            paper_live_results.publish(db)
+                        except (ValueError, OSError) as error:
+                            if not records._retention_failure(error):
+                                raise
+                            # Continue serving existing grades during storage pressure.
+                            failure(__name__, 'live_paper_grade_storage', error)
+                        if now >= census_at:
+                            market_census.tick(db)
+                            census_at = now + CENSUS_INTERVAL
                     stop.wait(POLL_SECONDS)
         except Error as error:
             LOG.warning("Paper result database temporarily unavailable (%s)", type(error).__name__)
