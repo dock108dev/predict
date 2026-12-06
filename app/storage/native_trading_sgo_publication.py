@@ -1,6 +1,6 @@
 """Publish exact native reference dependencies inside SGO source admission."""
 
-from psycopg.errors import LockNotAvailable, QueryCanceled
+from psycopg.errors import DiskFull, LockNotAvailable, QueryCanceled
 from psycopg.types.json import Jsonb
 
 from app.collection.current_policy import source_paused
@@ -120,6 +120,8 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
                 raise NativePublicationDeferred(result["reason"])
     except NativePublicationDeferred as error:
         reason = str(error)
+    except DiskFull:
+        reason = "native_snapshot_capacity"
     except (LockNotAvailable, QueryCanceled):
         reason = "native_reference_publication_busy"
     if reason:

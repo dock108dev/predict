@@ -178,8 +178,13 @@ async function showNativeObservation(query,version){
   if(query.get(key))exact.set(param,query.get(key));
  }
  const title=$('game-title'), root=$('game-content');
- const back=node('a','Back to Dashboard','research-button');
- back.href=dashboardReturnHref(query,dashboardHref());
+ const upcomingGame=query.has('upcoming_game');
+ const back=node('a',upcomingGame?'Back to game':'Back to Dashboard','research-button');
+ if(upcomingGame){
+  const previous=new URLSearchParams(query);
+  for(const key of ['view','market','pull','offer','revision'])previous.delete(key);
+  back.href='/data?'+previous;
+ }else back.href=dashboardReturnHref(query,dashboardHref());
  const content=node('div');
  const progress=node('p','Reading the retained native observation…');
  progress.setAttribute('role','status');

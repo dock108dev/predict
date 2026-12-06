@@ -2,7 +2,7 @@
 
 import asyncio
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from functools import partial
 import json
 import re
@@ -17,7 +17,7 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 from psycopg.types.json import Jsonb
 
-from app.dashboard import data_browser, data_upcoming, market_history, research_api
+from app.dashboard import data_browser, market_history, research_api
 from app.dashboard.prepared_views import PreparedViews
 from app.dashboard.request_guard import dashboard_guard
 from app.dashboard.workspace_app import WORKSPACE_ASSETS
@@ -84,59 +84,139 @@ class DataGameSnapshot(PregameFixture):
         return app, reads
 
     async def test_upcoming_data_groups_main_lines_and_opens_alternates_by_game(self):
-        at = '2026-11-23T00:20:00Z'
-        with self.connect() as db:
-            pull = self.start(db, game='Main Away at Main Home')
-            self.publish(db, pull, test_market_board_sql.captured_offer(ev='1/10'),
-                         test_market_board_sql.captured_offer(ev='1/5', line='-3.5', venue='novig'),
-                         test_market_board_sql.captured_offer(ev='1/2', line='-8', main='alternate'),
-                         game='Main Away at Main Home',
-                         transform=lambda item: item['record']['quote']['original'].update(
-                             value='+225' if item['record']['quote']['venue'] == 'novig' else '+175'))
-            db.execute('''INSERT INTO public.sgo_last_seen VALUES(%s,%s,%s,%s,%s,%s,%s)''',
-                       ('reference-only', 'NCAAB', 'First Away at First Home', '2026-11-23T00:40:00Z',
-                        at, 'a' * 64, Jsonb([dict(family='moneyline', side='home', line=None,
-                                                price_american='-110', bookmaker_id='fanduel')])))
+        from app.collection.native_trading_identity import expected, record
+        from app.comparison import fee_mode
 
-        read = partial(data_upcoming.read, at=at)
+        at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        kickoff = (at + timedelta(minutes=50)).isoformat()
+        title = 'Milwaukee Bucks at Orlando Magic'
+        schedule = json.loads(json.dumps(fixture_page())
+                             .replace('2026-11-17T19:59:00Z', (at - timedelta(minutes=1)).isoformat())
+                             .replace('2026-11-17T21:00:00Z', kickoff))
+        with self.connect() as db, patch('tests.pregame_fixture.AT', at.isoformat()):
+            db.execute('''TRUNCATE public.native_trading_offer,public.native_trading_snapshot,
+                public.native_trading_book_summary,public.native_trading_sgo_game CASCADE''')
+            self.ingest(db, schedule)
+            fee_mode.set_enabled(db, False)
+            _, main = native_book(db, at)
+            main['_record']['comparison_source_metadata']['alternate'] = False
+            main['levels'] = [dict(price='.25', quantity='200000')]
+            main['valid_until'] = (at + timedelta(minutes=3)).isoformat()
+            alternate = deepcopy(main)
+            alternate['market_id'] = 'alternate-market'
+            alternate['_record'] = record('novig', main['_record']['event'], alternate['market_id'],
+                                          main['outcome_id'], 'buy', 'spread', 'home', '-8',
+                                          settlement={}, main=False)
+            alternate['contract'] = dict(alternate['contract'], **expected(alternate['_record']))
+            assert native_trading.publish(db, dict(main=main, alternate=alternate), at=at)['published'] == 2
+
+            earlier = deepcopy(schedule)
+            earlier.pop('_fixture_acquisition', None)
+            game = earlier['data'][0]
+            game.update(eventID='reference-only', leagueID='NCAAB')
+            game['status']['startsAt'] = (at + timedelta(minutes=30)).isoformat()
+            for side, name in (('home', 'First Home'), ('away', 'First Away')):
+                game['teams'][side]['names']['long'] = name
+            self.ingest(db, earlier)
+
+            # A different price and EV for the same game are retained as history.
+            scope = dict(test_market_board_sql.SCOPE, eventIDs='event')
+            pull = self.start(db, scope=scope, game=title, starts_at=kickoff)
+            self.publish(db, pull, test_market_board_sql.captured_offer(ev='1/2'), game=title,
+                         event_id='event', starts_at=kickoff,
+                         transform=lambda item: item['record']['quote']['original'].update(value='+175'))
+
         app, _ = self.workspace()
-        with patch.object(data_upcoming, 'read', side_effect=read):
-            async with TestServer(app) as server, async_playwright() as pw:
-                browser = await pw.chromium.launch()
-                for width in (1180, 390):
-                    page = await browser.new_page(viewport={'width':width, 'height':760})
-                    await page.goto(str(server.make_url('/data')))
-                    rows = page.locator('[data-upcoming-id]')
-                    await expect(rows).to_have_count(2)
-                    await expect(rows.first).to_contain_text('First Away at First Home')
-                    await expect(rows.first).to_contain_text('-110')
-                    await expect(rows.last).to_contain_text('+225')
-                    await expect(rows.last).to_contain_text('+20.00% EV')
-                    await expect(rows.last).not_to_contain_text('+50.00%')
-                    await expect(rows.last).not_to_contain_text('+175')
-                    assert await page.evaluate('document.documentElement.scrollWidth === innerWidth')
+        async with TestServer(app) as server, async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            for width in (1180, 390):
+                page = await browser.new_page(viewport={'width':width, 'height':760})
+                await page.goto(str(server.make_url('/data')))
+                rows = page.locator('[data-upcoming-id]')
+                await expect(rows).to_have_count(2)
+                await expect(rows.first).to_contain_text('First Away at First Home')
+                await expect(rows.first).to_contain_text('Sportsbook reference')
+                await expect(rows.last).to_contain_text('+300')
+                await expect(rows.last).to_contain_text('Fair ')
+                await expect(rows.last).not_to_contain_text('+175')
+                assert await page.evaluate('document.documentElement.scrollWidth === innerWidth')
 
-                    form = page.locator('#data-upcoming-filters')
-                    await form.get_by_label('Game', exact=True).fill('Main Away @ Main Home')
-                    await form.get_by_label('Sport').select_option('NBA')
-                    await form.get_by_label('Game time').select_option('1')
-                    await form.get_by_label('Min odds').fill('+175')
-                    await form.get_by_label('Max odds').fill('+175')
-                    await form.get_by_role('button', name='Apply').click()
-                    await expect(rows).to_have_count(1)
-                    await expect(rows.first).to_contain_text('+10.00% EV')
-                    await expect(rows.first).not_to_contain_text('+225')
-
-                    await rows.first.get_by_role('link', name='Main Away at Main Home').click()
-                    alternate = page.get_by_text('Alternates (1) · best saved EV +50.00%', exact=True)
-                    await expect(alternate).to_be_visible()
-                    await alternate.click()
-                    await expect(page.locator('details[open] .data-game-offers')).to_contain_text('+50.00% EV')
-                    await page.get_by_role('button', name='Back to games').click()
-                    await expect(rows.first.get_by_role('link')).to_be_focused()
-                    await expect(form.get_by_label('Max odds')).to_have_value('+175')
+                form = page.locator('#data-upcoming-filters')
+                await form.get_by_label('Game', exact=True).fill('Milwaukee Bucks @ Orlando Magic')
+                await form.get_by_label('Sport').select_option('NBA')
+                await form.get_by_label('Game time').select_option('1')
+                await form.get_by_label('Min odds').fill('+300')
+                await form.get_by_label('Max odds').fill('+300')
+                await form.get_by_role('button', name='Apply').click()
+                await expect(rows).to_have_count(1)
+                await expect(rows.first).to_contain_text('+300')
+                await rows.first.get_by_role('link', name=title).click()
+                alternates = page.get_by_text('Alternates (1)', exact=True)
+                await expect(alternates).to_be_visible()
+                await alternates.click()
+                await expect(page.locator('details[open] .data-game-offers')).to_contain_text('-8')
+                await page.get_by_role('button', name='Back to games').click()
+                await expect(rows.first.get_by_role('link')).to_be_focused()
+                await expect(form.get_by_label('Max odds')).to_have_value('+300')
+                if width == 1180:
                     await page.close()
-                await browser.close()
+
+            # Read A from the current board before a one-transaction B and withdrawal.
+            event_url = str(server.make_url('/api/research/data-upcoming?event=event'))
+            a = await (await page.request.get(event_url)).json()
+            a_line = a['rows'][0]['markets']['spread']['main'][0]
+            await rows.first.get_by_role('link', name=title).click()
+            main_line = page.locator('.data-game-market .data-main-line').first
+            await expect(main_line).to_have_attribute('data-offer-revision', a_line['revision'])
+            a_evidence = await page.get_by_role('link', name='Exact evidence').first.get_attribute('href')
+            assert parse_qs(urlsplit(a_evidence).query)['revision'] == [a_line['revision']]
+            await alternates.click()
+            sportsbook = page.get_by_text('Sportsbook main lines', exact=True)
+            await sportsbook.click()
+            await sportsbook.focus()
+            await page.evaluate('window.scrollTo(0, 210)')
+            scroll = await page.evaluate('scrollY')
+
+            changed = datetime.now(timezone.utc)
+            clock = dict(source_at=changed.isoformat(), received_at=changed.isoformat(), sequence=11)
+            with self.connect() as db:
+                updated = dict(main, **clock, levels=[dict(price='.30', quantity='200000')])
+                withdrawn = dict(alternate, **clock, levels=[], reason='native_market_withdrawn')
+                assert native_trading.publish(db, dict(main=updated, alternate=withdrawn), at=changed)['published'] == 2
+            b = await (await page.request.get(event_url)).json()
+            b_line = b['rows'][0]['markets']['spread']['main'][0]
+            assert b_line['revision'] != a_line['revision']
+            assert b_line['fair_odds'] == a_line['fair_odds']
+            assert b_line['ev'] != a_line['ev']
+            assert (b['provider_requests'], b['scheduled_calculations']) == (0, 0)
+            await expect(main_line).to_have_attribute('data-offer-revision', b_line['revision'])
+            await expect(main_line).to_contain_text('+233')
+            await expect(alternates).to_have_count(0)
+            await expect(sportsbook).to_be_focused()
+            await expect(sportsbook.locator('..')).to_have_attribute('open', '')
+            assert abs(await page.evaluate('scrollY') - scroll) <= 1
+
+            refresh = page.get_by_role('button', name='Refresh prices')
+            match = '**/api/research/data-upcoming?event=event'
+            await page.route(match, lambda route: route.fulfill(json=a), times=1)
+            await refresh.click()
+            await expect(page.locator('#data-upcoming-results')).to_have_attribute('aria-busy', 'false')
+            await expect(main_line).to_have_attribute('data-offer-revision', b_line['revision'])
+            await page.route(match, lambda route: route.fulfill(status=503), times=1)
+            await refresh.click()
+            await expect(page.locator('#data-upcoming-status')).to_contain_text('Showing the last successful read')
+            await expect(main_line).to_have_attribute('data-offer-revision', b_line['revision'])
+            await page.get_by_role('button', name='Try again').click()
+            await expect(refresh).to_be_visible()
+            await expect(main_line).to_have_attribute('data-offer-revision', b_line['revision'])
+
+            await page.goto(str(server.make_url(a_evidence)))
+            saved = page.get_by_role('link', name='Export this exact observation')
+            await expect(saved).to_have_attribute('href', re.compile('revision=' + a_line['revision']))
+            await expect(page.locator('#game-content')).to_contain_text('25% (+300)')
+            await page.get_by_role('link', name='Back to game').click()
+            await expect(main_line).to_have_attribute('data-offer-revision', b_line['revision'])
+            await browser.close()
 
     async def test_recent_market_landing_is_prepared_and_pages_same_capture_version(self):
         with TemporaryDirectory() as root:

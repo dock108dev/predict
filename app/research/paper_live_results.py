@@ -35,7 +35,12 @@ def _result(row, saved):
     value = experiment._value(outcome, saved)
     data = dict(value['data'], schedule_id=value['schedule_id'])
     roles, names = paper_scoring.native_game(known, None)
-    evidence = paper_scoring.sgo_evidence(row, known, roles, outcome['id'], data, outcome['recorded_at'].isoformat())
+    # Data can register its own schedule record after a board-only decision.
+    # For board tickets the result must still match the frozen source ID,
+    # league, kickoff and roles. Historical capture tickets use their schedule ID.
+    occurrence = {} if row['board_read_at'] is not None else row
+    evidence = paper_scoring.sgo_evidence(occurrence, known, roles, outcome['id'], data,
+                                          outcome['recorded_at'].isoformat())
     if (not evidence or (schedule['kind'], outcome['kind']) != ('schedule', 'outcome')
             or (schedule['game_id'], outcome['game_id']) != (row['game_id'], row['game_id'])):
         result = dict(state='unresolved', reason='saved_result_does_not_match_live_game')

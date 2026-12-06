@@ -85,8 +85,7 @@ def _dashboard_packet(connector, selection, options, *, timings, focused=False, 
         horizon = options.get('horizon', HORIZON)
         packet = dashboard(db, at=at, until=at + horizon, focused=focused, timings=timings,
                            **selection, **options)
-        schema = ('predict-dashboard-prepared-2' if options.get('landing') else
-                  'predict-dashboard-live-1' if focused else 'predict-dashboard-1')
+        schema = 'predict-dashboard-live-1' if focused else 'predict-dashboard-1'
         packet.update(schema=schema,
                       read_at=at.isoformat(), provider_requests=0, scheduled_calculations=0)
         if pre_read_ms is not None:
@@ -98,13 +97,6 @@ def _dashboard_packet(connector, selection, options, *, timings, focused=False, 
         if not focused and 'positive_offers' in packet:
             packet.update(focused_updates=True, focused_scopes=True)
         return packet
-
-
-def build_dashboard(connector=connect, *, timings=None):
-    """Build the structural first page from one committed read-only snapshot."""
-    return _dashboard_packet(connector, dict(sport=None, family=None, venue=None),
-                             dict(view='upcoming', limit=DASHBOARD_PAGE_SIZE, live_projection=True, landing=True),
-                             timings={} if timings is None else timings)
 
 
 class CatalogReads(RawReads):
@@ -491,17 +483,14 @@ def mount(app, *, prepared=None):
             options['horizon'] = timedelta(hours=int(hours))
         if query.get('filter_odds'):
             options['filter_odds'] = True
-        if (prepared is not None and request.path == '/api/research/dashboard' and live and not pins
+        coverage_path = request.path == '/api/research/dashboard-coverage'
+        if (not focused and not coverage_path and live and not pins
                 and options['view'] == 'upcoming' and options['offset'] == 0 and options['limit'] == DASHBOARD_PAGE_SIZE
                 and not (search or options['sort'] or any(selection.values()) or options.get('filter_odds'))
                 and options.get('horizon', timedelta(hours=24)) == timedelta(hours=24)
                 and stake == parse_amount(DASHBOARD_MIN_DEPTH_USD)
                 and (odds_min, odds_max) == (DASHBOARD_ODDS_MIN, DASHBOARD_ODDS_MAX)):
-            response = prepared.response('dashboard', request.headers.get('If-None-Match'))
-            response.headers['Server-Timing'] = timing_header({'handler': (monotonic() - request_started) * 1000})
-            return response
-
-        coverage_path = request.path == '/api/research/dashboard-coverage'
+            options['compact'] = True
 
         def work():
             return _dashboard_packet(reads.connector, selection, options, timings=timings, focused=focused,

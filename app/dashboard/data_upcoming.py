@@ -1,78 +1,23 @@
-"""Read the upcoming game index from committed sportsbook and capture data."""
+"""Group committed current offers for Data’s upcoming lists and game detail."""
 
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 from fractions import Fraction
+from zoneinfo import ZoneInfo
 
 from app.collection.current_policy import SPORTS
-from app.comparison.pregame_valuation import american
-from app.storage import market_board
-from app.storage.pregame_known_withdrawals import phase_closed
-from app.storage.research_catalog import game_search
+from app.comparison.native_evidence import sportsbook_side
+from app.comparison.reference_scope import REQUEST_BOOKS
+from app.storage.native_trading_dashboard import current_games, current_offers
+from app.storage.pregame_known_withdrawals import reference_known_unavailable
 from app.storage.store import stamp
 
 from .local_security import PublicRequestError
-from .market_history import PULL_LIMIT
 
 
 FAMILIES = ('moneyline', 'spread', 'total')
 HOURS = ('1', '3', '6', '12', '24')
-SLOTS = '''
-    WITH recent AS MATERIALIZED (
-        SELECT pull_id, started_order, details FROM public.market_pull
-        ORDER BY started_order DESC LIMIT %(pull_limit)s
-    ), scopes AS MATERIALIZED (
-        SELECT DISTINCT ON (s.event_id,s.family) s.event_id,s.family,s.pull_id,s.state,p.started_order
-        FROM recent p JOIN public.market_pull_scope s USING(pull_id)
-        WHERE s.period='full_game' AND s.coverage->>'covers_board'='true'
-            AND (%(event)s::text IS NULL OR s.event_id=%(event)s)
-        ORDER BY s.event_id,s.family,p.started_order DESC
-    ), capture_schedule AS (
-        SELECT DISTINCT ON (s.event_id) s.event_id,
-            COALESCE(s.snapshot#>>'{event,scheduled_start}',p.details#>>'{event,starts_at}')::timestamptz starts_at,
-            COALESCE(s.snapshot#>>'{event,competition}',p.details#>>'{event,league}') sport,
-            COALESCE(s.snapshot#>>'{event,title}',p.details#>>'{event,title}') title
-        FROM scopes newest JOIN public.market_pull_scope s USING(pull_id,event_id,family)
-        JOIN recent p USING(pull_id) WHERE s.period='full_game'
-        ORDER BY s.event_id,newest.started_order DESC,s.family
-    ), games AS (
-        SELECT event_id,COALESCE(NULLIF(e.facts->>'title',event_id),l.title,c.title,event_id) title,
-            COALESCE(e.competition,l.league,c.sport) sport,
-            COALESCE(e.scheduled_start::timestamptz,l.starts_at,c.starts_at) starts_at,
-            l.starts_at last_seen_start,l.received_at last_seen_at,l.members
-        FROM public.sgo_last_seen l FULL JOIN capture_schedule c USING(event_id)
-        LEFT JOIN public.current_event e ON e.provider='sportsgameodds' AND e.native_event_id=event_id
-        WHERE NOT COALESCE(''' + phase_closed('e') + ''',false)
-    ), selected AS MATERIALIZED (
-        SELECT * FROM games WHERE starts_at>%(at)s AND starts_at<=%(until)s
-            AND (%(event)s::text IS NULL OR event_id=%(event)s)
-            AND sport=ANY(%(sports)s)
-            AND (%(date)s::date IS NULL OR (starts_at AT TIME ZONE 'America/New_York')::date=%(date)s)
-    )
-    SELECT g.*,s.family,s.pull_id,s.state,
-        COALESCE(snap.snapshot#>>'{event,scheduled_start}',p.details#>>'{event,starts_at}')::timestamptz capture_start,
-        snap.snapshot#>>'{times,received_at}' capture_at,
-        CASE WHEN s.pull_id IS NOT NULL THEN ''' + market_board._game_identity_sql(
-            'snap', 's.started_order', 'p.details') + ''' END game_id,
-        snap.snapshot->'event' capture_event,snap.snapshot->'fee_mode' fee_mode,
-        snap.snapshot#>'{source_event,teams}' teams, offers.items
-    FROM (SELECT * FROM selected WHERE {search}) g
-    LEFT JOIN scopes s ON s.event_id=g.event_id AND s.family=ANY(%(families)s)
-    LEFT JOIN public.market_pull_scope snap ON (snap.pull_id,snap.event_id,snap.family,snap.period)
-        =(s.pull_id,s.event_id,s.family,'full_game')
-    LEFT JOIN recent p ON p.pull_id=s.pull_id
-    LEFT JOIN LATERAL (
-        SELECT jsonb_agg(jsonb_build_object('value',o.value,'ev_checked',
-            CASE WHEN s.state='complete' THEN ({guards}) ELSE false END)) items
-        FROM jsonb_array_elements(COALESCE(snap.snapshot->'offers','[]'::jsonb)) o(value)
-        WHERE o.value#>>'{record,market_identity,family}'=s.family
-            AND o.value#>>'{record,market_identity,period}'='full_game'
-            AND o.value#>>'{record,quote,venue}'=ANY(%(venues)s)
-            AND o.value#>>'{main,status}'=ANY(%(roles)s)
-            AND o.value#>>'{record,quote,state}'='available'
-    ) offers ON true
-    ORDER BY g.starts_at,g.title,g.event_id,s.family
-'''
+EASTERN = ZoneInfo('America/New_York')
 
 
 def _bound(query, name):
@@ -110,28 +55,6 @@ def validate(query):
     return offset, minimum, maximum
 
 
-def _american_price(value, units):
-    try:
-        price = Fraction(str(value))
-        if units == 'american_odds':
-            return int(price) if price.denominator == 1 and abs(price) >= 100 else None
-        if units == 'decimal_odds':
-            result = american(price)
-        else:
-            scales = dict(usd_per_contract=1, probability=1, cents_per_contract=100, percent=100)
-            scale = scales.get(units)
-            if scale is None or not 0 < price < scale:
-                return None
-            result = american(scale / price)
-        return int(result) if result is not None else None
-    except (ValueError, ZeroDivisionError):
-        return None
-
-
-def _rank(row):
-    return (-Fraction(row['ev']), row['book'], row['offer_id'])
-
-
 def _best_prices(offers):
     by_side = defaultdict(list)
     for offer in offers:
@@ -147,97 +70,118 @@ def _best_prices(offers):
     return result
 
 
-def _reference_lines(row, family, in_range, *, full):
-    if row['last_seen_start'] != row['starts_at']:
-        return []
-    result = []
-    away, separator, home = row['title'].partition(' at ')
-    teams = {'away': away, 'home': home} if separator else {}
-    for member in row['members'] or []:
-        if member['family'] != family:
+def _reference_lines(db, games, families, *, at, in_range):
+    """Read accepted, exact sportsbook main lines when no venue mark is available."""
+    references = defaultdict(list)
+    if not games:
+        return references
+    events, starts = zip(*games, strict=True)
+    rows = db.execute('''SELECT q.id,q.revision,q.event_id,q.bookmaker_id,q.facts,game.starts_at,
+            to_timestamp(COALESCE(q.checked_order,q.received_order)) AS checked_at,
+            to_timestamp(COALESCE(q.price_source_order,q.source_order)) AS price_at
+        FROM unnest(%(events)s::text[],%(starts)s::timestamptz[]) AS game(event_id,starts_at)
+        JOIN public.sgo_quote_revision q ON q.event_id=game.event_id AND q.is_current
+        WHERE q.bookmaker_id=ANY(%(books)s) AND q.facts->>'market'=ANY(%(families)s)
+          AND q.facts->>'period'='game' AND q.facts->>'alternate'='false'
+          AND q.facts->>'partition' IS DISTINCT FROM 'three_way'
+          AND q.facts->>'phase'='pregame'
+          AND q.facts->>'available'='true' AND q.facts->>'provider_available'='true'
+          AND q.facts->>'source_at' IS NOT NULL AND q.facts->>'price_american' IS NOT NULL
+          AND COALESCE(q.checked_order,q.received_order)<=extract(epoch FROM %(at)s::timestamptz)
+          AND (q.facts->>'starts_at')::timestamptz=game.starts_at
+          AND NOT ''' + reference_known_unavailable('q.id', dashboard=True) + '''
+        ORDER BY q.event_id,q.facts->>'market',q.bookmaker_id,q.id''',
+        dict(events=list(events), starts=list(starts), books=list(REQUEST_BOOKS), families=families, at=at))
+    for row in rows:
+        facts = row['facts']
+        price = int(facts['price_american'])
+        window = sportsbook_side(facts, at=at, kickoff=row['starts_at'])
+        if not in_range(price) or not window or not window['known'] or window['expired']:
             continue
-        price = _american_price(member['price_american'], 'american_odds')
-        if price is None or not in_range(price):
-            continue
-        result.append(dict(
-            side=member['side'], label=teams.get(member['side']), line=member['line'], american=price, book=member['bookmaker_id'],
-            price_at=member.get('source_at'), reference=True, checked_at=row['last_seen_at'].isoformat()))
-    return result if full else _best_prices(result)
+        game = games[row['event_id'], row['starts_at']]
+        side = facts.get('canonical_side') or facts['side']
+        away, separator, home = game['title'].partition(' at ')
+        labels = dict(away=away, home=home) if separator else {}
+        references[row['event_id'], facts['market']].append(dict(
+            side=side, label=labels.get(side), line=facts['line'], american=price,
+            book=row['bookmaker_id'], price_at=(row['price_at'] or stamp(facts['source_at'])).isoformat(),
+            checked_at=row['checked_at'].isoformat(), reference=True,
+            revision=row['revision'], offer_id=row['id'], period='full_game'))
+    return references
 
 
-def _venue_lines(row, in_range):
-    if row['capture_start'] != row['starts_at']:
-        return []
-    snapshot = dict(event=row['capture_event'], fee_mode=row['fee_mode'], source_event={'teams': row['teams'] or {}})
-    result = []
-    for stored in row['items'] or []:
-        offer = market_board.offer(snapshot, stored['value'], row['pull_id'])
-        price = _american_price(offer['price'], offer['price_units'])
-        if price is None or not in_range(price):
-            continue
-        ev = offer['calculation'].get('net_ev_ratio') if stored['ev_checked'] else None
-        result.append(dict(
-            label=offer['outcome'], side=offer['side'], line=offer['line'], american=price, book=offer['venue'],
-            role=offer['main_role'], ev=ev, captured_at=row['capture_at'],
-            fee_mode=offer['fee_mode'], offer_id=offer['id'], revision=offer['revision'],
-            market_id='|'.join((row['game_id'], row['family'], 'full_game')), pull_id=row['pull_id']))
-    return result
+def _venue_line(mark):
+    quote = mark['quote']
+    display, calculation, clocks = (quote[key] for key in ('display', 'calculation', 'times'))
+    price = display.get('posted_odds')
+    if not price or not mark['executable']:
+        return None
+    role = quote['line_role']
+    if role == 'unknown' and (mark['reference'] or {}).get('main_line_evidence') is True:
+        role = 'main'
+    return dict(
+        label=quote['selection_label'], side=quote['side'], line=quote['line'],
+        american=int(price), book=quote['venue'], role=role, period=quote['period'],
+        fair_odds=display.get('fair_odds'), ev=calculation.get('net_ev_ratio'),
+        basis=calculation, reference_status=quote.get('reference_status'),
+        reference_as_of=quote.get('reference_as_of'), reference_checked_at=quote.get('reference_checked_at'),
+        price_at=clocks.get('source_at') or clocks.get('received_at'),
+        checked_at=clocks.get('confirmed_at') or clocks.get('received_at'),
+        published_at=mark['published_at'].isoformat(), offer_id=quote['id'],
+        revision=mark['snapshot_id'], market_id=quote['market_id'], pull_id=quote['pull_id'])
+
+
+def _ev_order(line):
+    ev = line['ev']
+    return ev is None, -Fraction(ev) if ev is not None else 0, line['book'], line['offer_id']
 
 
 def read(connector, query, *, at=None):
     offset, minimum, maximum = validate(query)
-    event = query.get('event')
+    event = query.get('event') or None
     families = [query['family']] if query.get('family') and not event else list(FAMILIES)
-    guard, _ = market_board._offer_guards({'include_alternates': '1'})
-    search, args = game_search(query['search'], 'event_id') if query.get('search') and not event else ('true', [])
-    named_search = search.split('%s')
-    search = ''.join(part + (f'%(search_{index})s' if index < len(args) else '')
-                     for index, part in enumerate(named_search))
-    # The single guard parameter is the configured venue list already used by this read.
-    sql = SLOTS.replace('{search}', search).replace('{guards}', guard.replace('%s', '%(venues)s'))
+    eastern_day = date.fromisoformat(query['date']) if query.get('date') and not event else None
+    horizon = timedelta(hours=int(query.get('hours') or 24) if not event else 24)
+
+    def in_range(price):
+        return bool(event) or (minimum is None or price >= minimum) and (maximum is None or price <= maximum)
+
     with connector() as db, db.transaction():
         db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         db.execute("SET LOCAL statement_timeout='4s'")
         db.execute("SET LOCAL jit='off'")
         at = stamp(at) if at else db.execute('SELECT transaction_timestamp() at').fetchone()['at']
-        rows = db.execute(sql, dict(
-            pull_limit=PULL_LIMIT, event=event, at=at,
-            until=at + timedelta(hours=int(query.get('hours') or 24) if not event else 24),
-            sports=[query['sport']] if query.get('sport') and not event else SPORTS,
-            date=(query.get('date') or None) if not event else None, families=families,
-            venues=list(market_board.VENUES), roles=['main', 'alternate'] if event else ['main'],
-            **{f'search_{index}': value for index, value in enumerate(args)})).fetchall()
+        sport, search = (None, None) if event else (query.get('sport') or None, query.get('search') or None)
+        games = current_games(db, at=at, until=at + horizon, event=event, sport=sport, search=search)
+        by_occurrence = {(row['event_id'], row['kickoff']): row for row in games
+                         if not eastern_day or row['kickoff'].astimezone(EASTERN).date() == eastern_day}
+        slots = defaultdict(list)
+        if by_occurrence:
+            for mark in current_offers(db, at=at, until=at + horizon, games=by_occurrence, executable_only=True,
+                                       main_only=not event,
+                                       family=families[0] if len(families) == 1 else None):
+                line = _venue_line(mark)
+                if line and in_range(line['american']):
+                    slots[mark['event_id'], mark['quote']['family']].append(line)
+        references = _reference_lines(db, by_occurrence, families, at=at, in_range=in_range)
 
-    def in_range(price):
-        return (event or minimum is None or price >= minimum) and (event or maximum is None or price <= maximum)
-
-    games = {}
-    by_family = {(row['event_id'], row['family']): row for row in rows}
-    for row in rows:
-        key = row['event_id']
-        if key in games:
-            continue
-        game = dict(id=key, title=row['title'], sport=row['sport'], starts_at=row['starts_at'].isoformat(), markets={})
+    values = []
+    for (key, kickoff), row in by_occurrence.items():
+        game = dict(id=key, title=row['title'], sport=row['league'], starts_at=kickoff.isoformat(), markets={})
         for family in families:
-            captured = by_family.get((key, family))
-            venue = _venue_lines(captured, in_range) if captured else []
-            references = _reference_lines(row, family, in_range, full=bool(event))
-            ranked = sorted((offer for offer in venue if offer['role'] == 'main' and offer['ev'] is not None), key=_rank)
-            main = [offer for offer in venue if offer['role'] == 'main']
-            market = dict(main=ranked[:1] or references or _best_prices(main))
+            lines = sorted(slots[key, family], key=_ev_order)
+            main = [line for line in lines if line['role'] == 'main']
+            books = references[key, family]
             if event:
-                market.update(main=ranked + [offer for offer in main if offer['ev'] is None], references=references,
-                              alternates=sorted((offer for offer in venue if offer['role'] == 'alternate'),
-                                                key=lambda offer: (offer['ev'] is None, _rank(offer) if offer['ev'] else ())))
-                if captured and captured['capture_start'] == row['starts_at']:
-                    market.update(pull_id=captured['pull_id'],
-                                  market_id='|'.join((captured['game_id'], family, 'full_game')))
+                market = dict(main=main, references=books,
+                              alternates=[line for line in lines if line['role'] != 'main'])
+            else:
+                market = dict(main=main[:1] or _best_prices(books))
             game['markets'][family] = market
         if event or any(market['main'] for market in game['markets'].values()):
-            games[key] = game
+            values.append(game)
     page_size = 25
-    total = len(games)
-    values = list(games.values())
+    total = len(values)
     return dict(rows=values[offset:offset+page_size], total=total, offset=offset, page_size=page_size,
                 next_offset=offset+page_size if offset+page_size < total else None,
                 read_at=at.isoformat(), provider_requests=0, scheduled_calculations=0)

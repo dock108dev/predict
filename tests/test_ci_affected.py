@@ -195,6 +195,23 @@ class AffectedSelection(unittest.TestCase):
             self.assertEqual(len(owners), 1)
             self.assertIn("scripts/ci/postgres.py", owners[0])
 
+    def test_shared_market_reader_selects_web_and_paper_with_postgres(self):
+        root = Path(__file__).resolve().parents[1]
+        selected = self.module.plan(root, ["app/storage/native_trading_dashboard.py"])
+        self.assertFalse(selected["fallback"])
+        for path in (
+            "tests/test_sgo_delivery_sql.py",
+            "tests/test_paper_first_decision_wave_sql.py",
+            "browser_tests/test_data_game_snapshot.py",
+            "browser_tests/test_dashboard_workspace.py",
+            "browser_tests/test_paper_first_decision_wave.py",
+            "browser_tests/test_sgo_dashboard_delivery.py",
+        ):
+            with self.subTest(path=path):
+                owners = [command for command in selected["commands"] if path in command]
+                self.assertEqual(len(owners), 1)
+                self.assertIn("scripts/ci/postgres.py", owners[0])
+
     def test_data_javascript_selects_both_runnable_browser_journeys(self):
         plan = self.module.plan(
             Path(__file__).resolve().parents[1],

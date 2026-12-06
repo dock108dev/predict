@@ -6,13 +6,17 @@ from fractions import Fraction as F
 
 from psycopg.types.json import Jsonb
 
+from app.collection.odds_http import BudgetStop
+from app.comparison.event_links import provider_key
 from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import evaluate_at_posted_profit
-from app.storage.native_trading_dashboard import paper_offers
+from app.diagnostics import failure
+from app.storage.native_trading_dashboard import current_offers
 from app.storage.native_trading_values import dashboard_execution_until
+from app.storage.pregame_known_withdrawals import phase_closed
 from app.storage.store import hashed, stamp
 
-from . import experiment, paper, paper_depth
+from . import experiment, paper, paper_depth, records
 from .paper_ledger import DECISION_GRACE
 
 
@@ -21,30 +25,97 @@ DISPATCH_LOCK = 120140
 EXECUTION_RULE = 'dashboard-win-target-no-fees-1'
 
 
+class ScheduleBusy(Exception):
+    pass
+
+
 def _due(db, at):
-    return db.execute('''SELECT t.game_id,t.schedule_id,t.target_at,t.deadline_at,
-        g.source_event_id, (g.event->>'starts_at')::timestamptz AS starts_at,
-        left(g.event->>'title',160) AS title,g.event->>'league' AS league,
-        c.id AS campaign_id,c.payload AS config
-      FROM public.ev_experiment_task t
-      JOIN public.ev_experiment_game g ON (g.id,g.schedule_id)=(t.game_id,t.schedule_id)
-      JOIN public.paper_campaign c ON
-        ((g.event->>'starts_at')::timestamptz AT TIME ZONE 'America/New_York')::date
+    return db.execute('''WITH published AS MATERIALIZED (
+        SELECT DISTINCT ON (b.sgo_event_id) b.sgo_event_id AS source_event_id,b.sgo_start AS starts_at,
+            b.league,o.record->'event' AS native_event,o.game_link->'roles' AS roles,
+            e.facts AS source_event
+        FROM public.native_trading_offer o
+        JOIN public.native_trading_book_summary b ON b.offer_id=o.id
+        LEFT JOIN public.current_event e ON e.provider='sportsgameodds' AND e.native_event_id=b.sgo_event_id
+        WHERE o.starts_at>%(at)s AND b.sgo_start>%(at)s AND b.sgo_start<=%(at)s+%(lead)s
+          AND o.published_at<=%(at)s AND o.game_link->>'status'='matched'
+          AND NOT COALESCE((e.scheduled_start::timestamptz<>b.sgo_start OR '''
+        + phase_closed('e') + '''),false)
+        ORDER BY b.sgo_event_id,b.sgo_start DESC,o.active DESC,o.id
+    ), occurrences AS (
+        SELECT p.*,g.id AS game_id,g.schedule_id AS tracked_schedule_id,g.state AS tracked_state,
+            CASE WHEN (g.event->>'starts_at')::timestamptz=p.starts_at AND g.state<>'cancelled'
+                 THEN g.schedule_id END AS schedule_id,
+            left(COALESCE(p.source_event->>'title',p.native_event->>'title',p.source_event_id),160) AS title
+        FROM published p LEFT JOIN public.ev_experiment_game g
+            ON g.provider='sportsgameodds' AND g.source_event_id=p.source_event_id
+        UNION ALL
+        SELECT g.source_event_id,(g.event->>'starts_at')::timestamptz,g.event->>'league',
+            NULL::jsonb,NULL::jsonb,NULL::jsonb,g.id,g.schedule_id,g.state,g.schedule_id,
+            left(g.event->>'title',160)
+        FROM public.ev_experiment_game g
+        LEFT JOIN public.current_event e ON e.provider=g.provider AND e.native_event_id=g.source_event_id
+        WHERE g.provider='sportsgameodds' AND g.state<>'cancelled'
+            AND NOT COALESCE(e.scheduled_start::timestamptz<>(g.event->>'starts_at')::timestamptz,false)
+            AND NOT (COALESCE(''' + phase_closed('e') + ''',false)
+                     AND (g.event->>'starts_at')::timestamptz>%(at)s)
+            AND NOT EXISTS (SELECT 1 FROM published p WHERE p.source_event_id=g.source_event_id)
+    ), due AS (
+        SELECT *,starts_at-%(lead)s AS target_at,starts_at-%(lead)s+%(capture_window)s AS deadline_at
+        FROM occurrences
+    )
+    SELECT d.*,c.id AS campaign_id,c.payload AS config
+    FROM due d
+    JOIN public.paper_campaign c ON (d.starts_at AT TIME ZONE 'America/New_York')::date
         BETWEEN (c.payload->>'start_date')::date AND (c.payload->>'end_date')::date
-      CROSS JOIN public.paper_first_decision_epoch epoch
-      LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
-      WHERE t.checkpoint='late' AND g.state<>'cancelled' AND t.state<>'cancelled'
-        AND epoch.singleton AND t.target_at>=epoch.board_active_at AND t.target_at<=%(at)s
-        AND (t.target_at+%(window)s>=%(at)s OR t.deadline_at+%(finish)s<%(at)s)
-        AND t.target_at>=(c.payload->>'prospective_start_at')::timestamptz AND c.created_at<=t.target_at
-        AND c.payload->>'depth_policy'=%(policy)s AND c.payload->'leagues' ? (g.event->>'league')
-        AND (retired.cutoff_at IS NULL OR t.target_at<retired.cutoff_at)
+    CROSS JOIN public.paper_first_decision_epoch epoch
+    LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
+    WHERE epoch.singleton AND d.target_at>=epoch.board_active_at AND d.target_at<=%(at)s
+        AND (d.target_at+%(window)s>=%(at)s OR d.deadline_at+%(finish)s<%(at)s)
+        AND d.target_at>=(c.payload->>'prospective_start_at')::timestamptz AND c.created_at<=d.target_at
+        AND c.payload->>'depth_policy'=%(policy)s AND c.payload->'leagues' ? d.league
+        AND (retired.cutoff_at IS NULL OR d.target_at<retired.cutoff_at)
         AND NOT EXISTS (SELECT 1 FROM public.paper_campaign revision WHERE revision.payload->>'supersedes'=c.id)
-        AND NOT EXISTS (SELECT 1 FROM public.paper_first_decision d
-          WHERE (d.campaign_id,d.game_id,d.schedule_id,d.target_at)=(c.id,t.game_id,t.schedule_id,t.target_at))
-      ORDER BY (t.target_at+%(window)s>=%(at)s) DESC,t.target_at,t.game_id,c.created_at,c.id''',
-      dict(at=at, window=READ_WINDOW, finish=DECISION_GRACE,
-                         policy=paper_depth.NATIVE_CAMPAIGN_POLICY)).fetchall()
+        AND NOT EXISTS (SELECT 1 FROM public.paper_first_decision decision
+          WHERE (decision.campaign_id,decision.game_id,decision.target_at)=(c.id,d.game_id,d.target_at))
+    ORDER BY (d.target_at+%(window)s>=%(at)s) DESC,d.target_at,d.source_event_id,c.created_at,c.id''',
+        dict(at=at, lead=timedelta(seconds=experiment.LATE_SECONDS),
+             capture_window=timedelta(seconds=experiment.LATE_TOLERANCE_SECONDS),
+             window=READ_WINDOW, finish=DECISION_GRACE, policy=paper_depth.NATIVE_CAMPAIGN_POLICY)).fetchall()
+
+
+def _bind_schedule(db, row, at):
+    """Give a published occurrence an immutable grading link if Data has none."""
+    if row["schedule_id"]:
+        return row["game_id"], row["schedule_id"]
+    source, roles = row["source_event"] or {}, row["roles"] or {}
+    identity = row["source_event_id"]
+    event = dict(provider="sportsgameodds", source_event_id=identity,
+                 league=row["league"], starts_at=row["starts_at"], title=row["title"],
+                 home=source.get("home") or roles.get("home"), away=source.get("away") or roles.get("away"),
+                 status=source.get("status") or {}, source_received_at=source.get("received_at"))
+    try:
+        event["event_id"] = hashed(provider_key("sportsgameodds", dict(
+            id=identity, competition=row["league"], home=event["home"], away=event["away"])))
+        with db.transaction():
+            # Follow the ordinary evidence writer's lock order. A protected
+            # capture can defer new metadata without blocking existing links.
+            if not db.execute('''SELECT CASE WHEN pg_try_advisory_xact_lock(%s)
+                THEN CASE WHEN pg_try_advisory_xact_lock(%s)
+                    THEN pg_try_advisory_xact_lock(%s) ELSE false END
+                ELSE false END AS held''',
+                (records.CURRENT_LOCK, records.LOCK, experiment.LOCK)).fetchone()["held"]:
+                raise ScheduleBusy
+            return experiment.record_board_schedule(db, event, row if row["game_id"] else None, at=at)
+    except ScheduleBusy:
+        return None
+    except (ValueError, OSError, BudgetStop) as error:
+        if not isinstance(error, BudgetStop) and not records._retention_failure(error) and str(error) not in (
+            "Exact provider event and roles required", "experiment_event_identity_changed",
+        ):
+            raise
+        failure(__name__, 'paper_occurrence_link', error)
+        return None
 
 
 def _slot(family):
@@ -68,7 +139,9 @@ def _shortlist(rows, campaigns):
     shortlisted = defaultdict(list)
     for offer in rows:
         quote, ref = offer['quote'], offer['reference']
-        if not ref or not ref.get('probability') or not quote['posted'].get('native_price_probability'):
+        if not offer['executable'] or not ref or not ref.get('probability'):
+            continue
+        if not quote['posted'].get('native_price_probability'):
             continue
         key = offer['game_link']['sgo_event_id'], stamp(offer['game_link']['sgo_start'])
         price = F(quote['posted']['native_price_probability'])
@@ -77,9 +150,9 @@ def _shortlist(rows, campaigns):
     return shortlisted
 
 
-def _ticket(row, offer, saved, at):
+def _ticket(row, offer, at):
     revision = offer['snapshot_id']
-    quote, book, reference = (saved[name] for name in ('row', 'book', 'reference'))
+    quote, book, reference = (offer[name] for name in ('quote', 'book', 'reference'))
     limits = [row['starts_at'], stamp(quote['kickoff']), offer['reference_valid_until']]
     if execution_until := dashboard_execution_until(book):
         limits.append(execution_until)
@@ -87,7 +160,7 @@ def _ticket(row, offer, saved, at):
         limits.append(stamp(lifecycle))
     until = min(limits)
     depth = evaluate_at_posted_profit(dict(book, valid_until=until.isoformat(), reason=None), at=at,
-        target=row['config']['target_profit_usd'], expected=expected(saved['record']),
+        target=row['config']['target_profit_usd'], expected=expected(offer['record']),
         probability=reference['probability'], fees_enabled=False)
     if (not depth.get('eligible') or F(depth['modeled_net_ev']) < F(row['config']['minimum_ev'])
             or F(depth['modeled_win_profit_usd']) < F(row['config']['target_profit_usd'])):
@@ -98,22 +171,30 @@ def _ticket(row, offer, saved, at):
                 frozen_quote_id=revision, game_id=row['game_id'], venue=quote['venue'], family=quote['family'],
                 side=quote['side'], line=quote['line'], period=quote['period'], label=quote['selection_label'],
                 posted_odds=quote['display']['posted_odds'], probability=reference['probability'],
+                fair_odds=reference.get('fair_odds'),
                 ev=depth['modeled_net_ev'], stake_usd=paper.money(depth['modeled_stake_usd']),
                 cash_commitment_usd=depth['modeled_stake_usd'], win_profit_usd=paper.money(depth['modeled_win_profit_usd']),
                 returns=dict(win=depth['modeled_win_receipt_usd'], loss='0'),
                 evidence=dict(posted_probability=quote['posted']['native_price_probability'],
                               native_quantity=depth['modeled_native_quantity'],
                               book_received_at=book['received_at'],
+                              book_revision=book.get('revision'),
+                              reference_as_of=quote.get('reference_as_of'),
                               posted_purchase_depth_usd=depth['at_price_liquidity']['total_purchase_usd']),
                 execution_rule=EXECUTION_RULE, contract_id=quote['id'], market_id=quote['market_id'],
                 portfolio_selection={'line_role': 'main' if is_main else 'alternate'},
                 quote_expires_at=until.isoformat())
 
 
-def _save(db, row, state, reason, at, tickets=()):
+def _save(db, row, state, reason, at, tickets=(), offers=()):
     expires = min((stamp(ticket['quote_expires_at']) for ticket in tickets), default=None)
     payload = dict(title=row['title'], league=row['league'], tickets=list(tickets),
                    source='dashboard', fees_included=False)
+    if at is not None:
+        usable = [offer for offer in offers if offer['executable'] and offer['reference']]
+        payload['board'] = dict(offers=len(offers), usable=len(usable))
+        if example := next(iter(usable or offers), None):
+            payload['board'].update(offer_id=example['quote']['id'], revision=example['snapshot_id'])
     return db.execute('''WITH decision AS MATERIALIZED (SELECT clock_timestamp() AS at)
       INSERT INTO public.paper_first_decision(campaign_id,game_id,schedule_id,target_at,deadline_at,
         board_read_at,decided_at,state,reason,quote_expires_at,payload)
@@ -143,26 +224,31 @@ def publish(db):
                 key = row['source_event_id'],row['starts_at']
                 minimum = F(row['config']['minimum_ev'])
                 floors[key] = min(floors.get(key, minimum), minimum)
-            quotes = paper_offers(db, games=floors, at=at)
+            quotes = current_offers(db, games=floors, at=at, paper=True)
             shortlist = _shortlist(quotes, floors)
-            ids = [offer['snapshot_id'] for offers in shortlist.values() for offer in offers]
-            saved = {item['id']:item['payload'] for item in db.execute('''SELECT id,payload
-                     FROM public.native_trading_snapshot WHERE id=ANY(%s)''', (ids,))} if ids else {}
-            blocked = _occupied(db, {row['game_id'] for row in live})
-            observed = {(offer['game_link']['sgo_event_id'], stamp(offer['game_link']['sgo_start']))
-                        for offer in quotes}
+            blocked = _occupied(db, {row['game_id'] for row in live if row['game_id']})
+            sampled = defaultdict(list)
+            for offer in quotes:
+                sampled[offer['event_id'], offer['starts_at']].append(offer)
             experiment._storage_runway(db, len(rows) * 4096)
             count = 0
+            identities = {}
             for row in rows:
+                key = row['source_event_id'], row['starts_at']
+                if key not in identities:
+                    identities[key] = _bind_schedule(db, row, at)
+                if not identities[key]:
+                    continue
+                row['game_id'], row['schedule_id'] = identities[key]
                 if at > row['target_at'] + READ_WINDOW:
                     count += _save(db,row,'deadline_miss','dashboard_read_window_missed',None)
                     continue
                 game = row['game_id']
-                key = row['source_event_id'],row['starts_at']
+                offers = sampled[key]
                 candidates = []
                 for offer in shortlist.get(key, ()):
                     try:
-                        ticket = _ticket(row, offer, saved[offer['snapshot_id']], at)
+                        ticket = _ticket(row, offer, at)
                     except (KeyError, ValueError, ArithmeticError, TypeError):
                         continue
                     if ticket and _slot(ticket['family']) not in blocked[game]:
@@ -171,14 +257,14 @@ def publish(db):
                 if selected:
                     for ticket in selected:
                         del ticket['portfolio_selection']
-                    added = _save(db,row,'trade','qualified_dashboard_trade',at,selected)
+                    added = _save(db,row,'trade','qualified_dashboard_trade',at,selected,offers)
                     if added:
                         blocked[game].update(_slot(ticket['family']) for ticket in selected)
                     count += added
-                elif key in observed:
-                    count += _save(db,row,'pass','no_nonconflicting_dashboard_trade',at)
+                elif any(offer['executable'] and offer['reference'] for offer in offers):
+                    count += _save(db,row,'pass','no_nonconflicting_dashboard_trade',at,offers=offers)
                 else:
-                    count += _save(db,row,'evidence_failure','dashboard_offers_unavailable',at)
+                    count += _save(db,row,'evidence_failure','dashboard_offers_unavailable',at,offers=offers)
             return count
     finally:
         db.execute('SELECT pg_advisory_unlock(%s)', (DISPATCH_LOCK,))

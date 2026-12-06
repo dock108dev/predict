@@ -247,12 +247,42 @@ def _event(event):
     return value
 
 
+def _game_identity(event):
+    return hashed([VERSION, event["provider"], event["source_event_id"],
+                   event["league"], event["home"], event["away"]])
+
+
 def _schedule_value(event, *, at, previous=None):
     starts = stamp(event["starts_at"])
     return dict(event=event, observed_at=clock(at), previous_schedule_id=previous,
                 starts_at=clock(starts), target_at=clock(starts-timedelta(seconds=LATE_SECONDS)),
                 deadline_at=clock(starts-timedelta(seconds=LATE_SECONDS-LATE_TOLERANCE_SECONDS)),
                 cancelled=event["status"].get("cancelled") is True)
+
+
+def record_board_schedule(db, event, tracked, *, at):
+    """Retain occurrence metadata for grading without registering a Data capture."""
+    event = _event(event)
+    game_id = _game_identity(event)
+    if tracked and tracked["game_id"] != game_id:
+        raise ValueError("experiment_event_identity_changed")
+    policy = db.execute("SELECT policy_id FROM public.ev_experiment_accounting WHERE singleton").fetchone()
+    if not policy["policy_id"]:
+        policy["policy_id"] = activate(db, at=at)["id"]
+    previous = tracked["tracked_schedule_id"] if tracked else None
+    schedule = _schedule_value(event, at=at, previous=previous)
+    schedule_id, size = _write(db, "schedule", schedule, game_id=game_id)
+    if not tracked:
+        db.execute("""INSERT INTO public.ev_experiment_game
+            (id,policy_id,provider,source_event_id,event,discovered_at,first_observed_at,schedule_id,unique_payload_bytes,state)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,'paper_only')""",
+            (game_id, policy["policy_id"], event["provider"], event["source_event_id"], Jsonb(event),
+             at, at, schedule_id, size))
+    elif tracked["tracked_state"] == "paper_only":
+        db.execute("""UPDATE public.ev_experiment_game SET event=%s,schedule_id=%s,
+            unique_payload_bytes=unique_payload_bytes+%s,updated_at=clock_timestamp() WHERE id=%s""",
+            (Jsonb(event), schedule_id, size, game_id))
+    return game_id, schedule_id
 
 
 def _active_game_count(db, at):
@@ -282,7 +312,7 @@ def discover(db, events, *, at=None):
                         AND t.state IN ('pending','claimed')) metadata_reserved
                     FROM public.ev_experiment_game g WHERE provider=%s AND source_event_id=%s FOR UPDATE OF g""",
                                  (event["provider"], event["source_event_id"])).fetchone()
-                if not row:
+                if not row or row["state"] == "paper_only":
                     if not 0 < (stamp(event["starts_at"])-at).total_seconds() <= 86400:
                         result["outside_window"] += 1
                         continue
@@ -291,16 +321,24 @@ def discover(db, events, *, at=None):
                     event["discovery_kind"] = event.get("discovery_kind") or (
                         "new_received_event" if event.get("source_metadata_received_at") and
                         stamp(event["source_metadata_received_at"]) >= stamp(policy["activated_at"]) else "policy_activation_existing_game")
-                    game_id = hashed([VERSION, event["provider"], event["source_event_id"],
-                                      event["league"], event["home"], event["away"]])
-                    schedule = _schedule_value(event, at=at)
+                    game_id = _game_identity(event)
+                    if row and row["id"] != game_id:
+                        raise ValueError("experiment_event_identity_changed")
+                    schedule = _schedule_value(event, at=at, previous=row["schedule_id"] if row else None)
                     growth = GAME_METADATA_BYTES if schedule["cancelled"] else 2 * GAME_METADATA_BYTES
                     schedule_id, size = _write(db, "schedule", schedule, game_id=game_id, reserve=growth)
-                    db.execute("""INSERT INTO public.ev_experiment_game
-                        (id,policy_id,provider,source_event_id,event,discovered_at,first_observed_at,schedule_id,unique_payload_bytes,state)
-                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                        (game_id, policy["id"], event["provider"], event["source_event_id"], Jsonb(event), at, at, schedule_id, size,
-                         "cancelled" if schedule["cancelled"] else "tracking"))
+                    state = "cancelled" if schedule["cancelled"] else "tracking"
+                    if row:
+                        db.execute("""UPDATE public.ev_experiment_game SET policy_id=%s,event=%s,
+                            discovered_at=%s,first_observed_at=%s,schedule_id=%s,
+                            unique_payload_bytes=unique_payload_bytes+%s,state=%s,updated_at=clock_timestamp()
+                            WHERE id=%s""", (policy["id"], Jsonb(event), at, at, schedule_id, size, state, game_id))
+                    else:
+                        db.execute("""INSERT INTO public.ev_experiment_game
+                            (id,policy_id,provider,source_event_id,event,discovered_at,first_observed_at,schedule_id,unique_payload_bytes,state)
+                            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                            (game_id, policy["id"], event["provider"], event["source_event_id"],
+                             Jsonb(event), at, at, schedule_id, size, state))
                     starts = stamp(event["starts_at"])
                     for checkpoint, target, deadline in (
                         ("early", at, starts),
@@ -599,6 +637,9 @@ def fail_checkpoint(db, game_id, checkpoint, reason, *, token=None, at=None, dis
 def _checkpoint_view(db, game, checkpoint, index=None):
     identity = game[checkpoint+"_id"]
     task = db.execute("SELECT * FROM public.ev_experiment_task WHERE game_id=%s AND checkpoint=%s", (game["id"], checkpoint)).fetchone()
+    if not task and game["state"] == "paper_only":
+        return dict(status="not_registered", reason="data_capture_not_registered",
+                    actual_at=None, captured_at=None, persisted_at=None, snapshot=None)
     if not identity:
         return dict(status=task["state"], reason=task["last_reason"], target_at=clock(task["target_at"]),
                     window_start=clock(task["target_at"]), deadline_at=clock(task["deadline_at"]),
@@ -1007,6 +1048,7 @@ def status(db):
         LEFT JOIN public.ev_experiment_task lt ON lt.game_id=g.id AND lt.checkpoint='late'
         LEFT JOIN public.ev_experiment_record e ON e.id=g.early_id
         LEFT JOIN public.ev_experiment_record l ON l.id=g.late_id
+        WHERE g.state<>'paper_only'
     ) SELECT count(*) n,count(*) FILTER(WHERE valid_pair) complete,
         COALESCE(sum(unique_payload_bytes),0) bytes,
         COALESCE(sum(late_reserved_bytes),0) late_reserved,
@@ -1043,7 +1085,9 @@ def _policy(db):
 def catalog(db, *, include_context=False, outcomes_only=False, limit=50, offset=0, filters=None):
     limit = max(1, min(100, int(limit)))
     offset = max(0, int(offset))
-    predicates = ["outcome_id IS NOT NULL" if outcomes_only else "true" if include_context else "retained_cases>0"]
+    predicates = ["outcome_id IS NOT NULL"] if outcomes_only else ["state<>'paper_only'"]
+    if not (outcomes_only or include_context):
+        predicates.append("retained_cases>0")
     filters = filters or {}
     values = []
     for key, column in (('sport', "event->>'league'"), ('provider', 'provider'),

@@ -15,10 +15,14 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
 
 from lane_targets import (
+    CURRENT_MARKET_SOURCES,
+    CURRENT_MARKET_SQL,
     DASHBOARD_FOCUS_SQL,
     DASHBOARD_PAIR_BROWSER,
     DATA_BROWSER,
     PAPER_FIRST_DECISION_BROWSER,
+    PAPER_FIRST_DECISION_SQL,
+    SGO_DASHBOARD_DELIVERY_SQL,
     SGO_EXPERIMENT_SQL,
     SGO_MONITOR_SQL,
     native_dashboard_path,
@@ -53,14 +57,13 @@ SQL_WORKSPACE = SQL_CORE | {
     "tests/test_research_catalog_sql.py",
 }
 SQL_SGO = {
-    "tests/test_sgo_delivery_sql.py",
+    SGO_DASHBOARD_DELIVERY_SQL,
     "tests/test_sgo_last_seen_sql.py",
     SGO_MONITOR_SQL,
     "tests/test_sportsgameodds_ingress_sql.py",
     "tests/test_sportsgameodds_reference_sql.py",
 }
 SQL_DATABASE_ROLES = "tests/test_database_roles_sql.py"
-PAPER_FIRST_DECISION_SQL = "tests/test_paper_first_decision_wave_sql.py"
 PAPER_FIRST_DECISION_UNIT = "tests/test_paper_first_decisions.py"
 OFFSITE_TESTS = {
     "tests/test_predict_offsite_database.py",
@@ -327,6 +330,8 @@ def plan(root, paths, *, broad=False):
             sql.update(SQL_CORE)
         if native_dashboard_path(path):
             sql.add(DASHBOARD_FOCUS_SQL)
+        if path in CURRENT_MARKET_SOURCES or path in CURRENT_MARKET_SQL:
+            sql.update(CURRENT_MARKET_SQL)
         if path.startswith(
             (
                 "app/collection/native_trading",

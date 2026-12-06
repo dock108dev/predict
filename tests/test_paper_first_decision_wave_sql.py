@@ -175,7 +175,7 @@ def observed_official_commits(db):
         statement_timestamp() AS seen FROM public.ev_experiment_depth_shadow''')}
 
 
-def seed_dashboard_wave(fixture, db, now, target, *, with_total=False):
+def seed_dashboard_wave(fixture, db, now, target, *, with_total=False, discover=True):
     start = target + timedelta(minutes=10)
     page_fixture = page()
     event, = page_fixture['data']
@@ -191,7 +191,8 @@ def seed_dashboard_wave(fixture, db, now, target, *, with_total=False):
             event['odds'][identity] = dict(oddID=identity, opposingOddID=f'points-all-game-ou-{opposing}',
                 sideID=side, statEntityID='all', statID='points', periodID='game', betTypeID='ou', byBookmaker=books)
     game = dict(fixture_game(event['eventID'], target), league='NBA')
-    experiment.discover(db, [game], at=target-timedelta(minutes=1))
+    if discover:
+        experiment.discover(db, [game], at=target-timedelta(minutes=1))
     fee_mode.set_enabled(db, True)
     with patch('tests.pregame_fixture.AT', experiment.clock(now)):
         PregameFixture.ingest(fixture, db, page_fixture)
@@ -221,7 +222,8 @@ class WaveFixture(LatestBoardFixture):
         await super().asyncSetUp()
         with self.connect() as db:
             db.execute('''TRUNCATE public.ev_experiment_game,public.ev_experiment_record,public.paper_campaign,
-                public.research_workspace_run,public.paper_result_input,public.market_pull CASCADE''')
+                public.research_workspace_run,public.paper_result_input,public.market_pull,
+                public.native_trading_sgo_game,public.native_trading_offer,public.native_trading_snapshot CASCADE''')
             db.execute('INSERT INTO public.ev_experiment_accounting(singleton) VALUES (true) ON CONFLICT DO NOTHING')
         folder = TemporaryDirectory(prefix='predict-first-decision-')
         self.addCleanup(folder.cleanup)
@@ -296,13 +298,62 @@ class FirstDecisionWaveSQL(WaveFixture):
             grade = paper_ledger.read_paper_trades(db, campaign)['rows'][0]['result']['tickets'][ticket['id']]
             self.assertEqual((grade['state'], grade['pnl_usd']), ('win', '25.01'))
 
+    async def test_published_game_with_refused_data_registration_freezes_a_and_grades_after_b(self):
+        now = experiment.utc()
+        target = now - timedelta(seconds=1)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            source = seed_dashboard_wave(self, db, now, target, discover=False)['source_event_id']
+            event = db.execute("""SELECT facts FROM public.current_event
+                WHERE provider='sportsgameodds' AND native_event_id=%s""", (source,)).fetchone()['facts']
+            game = dict(fixture_game(source, target), league='NBA', home=event['home'], away=event['away'])
+            with patch.object(experiment, 'MAX_ACTIVE_GAMES', 0):
+                self.assertEqual(experiment.discover(db, [game], at=now)['refused'], 1)
+            self.assertIsNone(db.execute('SELECT id FROM public.ev_experiment_game').fetchone())
+            a = db.execute("""SELECT snapshot_id FROM public.native_trading_offer
+                WHERE native_market_id='best-at-ask'""").fetchone()['snapshot_id']
+
+            self.assertEqual(paper_board.publish(db), 1)
+            decision, = committed_rows(db, campaign)
+            ticket, = decision['payload']['tickets']
+            self.assertEqual((decision['state'], ticket['frozen_quote_id'], ticket['posted_odds']),
+                             ('trade', a, '+300'))
+            self.assertEqual(db.execute('SELECT count(*) AS n FROM public.ev_experiment_task').fetchone()['n'], 0)
+            self.assertEqual(experiment.catalog(db, include_context=True)['total_games'], 0)
+            self.assertEqual(experiment.detail(db, decision['game_id'])['early']['status'], 'not_registered')
+
+            later = experiment.utc()
+            _, book = native_book(db, later)
+            book.update(market_id='best-at-ask', sequence=11, levels=[dict(price='.35', quantity='5000')])
+            book['_record']['quote']['source']['native_market_id'] = 'best-at-ask'
+            self.assertEqual(native_trading.publish(db, {'best-at-ask': book}, at=later)['published'], 1)
+            b = db.execute("""SELECT snapshot_id FROM public.native_trading_offer
+                WHERE native_market_id='best-at-ask'""").fetchone()['snapshot_id']
+            self.assertNotEqual(a, b)
+            self.assertEqual(paper_board.publish(db), 0)
+            self.assertEqual(committed_rows(db, campaign)[0]['payload']['tickets'], [ticket])
+
+            self.assertEqual(experiment.discover(db, [game], at=later)['discovered'], 1)
+            self.assertEqual(paper_board.publish(db), 0)
+            start = target + timedelta(minutes=10)
+            final_at = start + timedelta(hours=3)
+            final = dict(game, source='sportsgameodds', event_id=source, final=True,
+                         result='completed', home_score=110, away_score=80,
+                         receipt_sha256=hashed('paper result after Data registration'),
+                         received_at=final_at.isoformat(), knowledge_at=final_at.isoformat())
+            self.assertEqual(experiment.observe_outcomes(db, [final], at=final_at)['matched'], 1)
+            self.assertEqual(paper_live_results.publish(db), 1)
+            grade = paper_ledger.read_paper_trades(db, campaign)['rows'][0]['result']['tickets'][ticket['id']]
+            self.assertEqual((grade['state'], grade['pnl_usd']), ('win', '25.01'))
+
     async def test_past_dashboard_window_records_a_miss_without_selecting_today_quotes(self):
         target = experiment.utc() - timedelta(minutes=2)
         with self.connect() as db:
             campaign = fixture_campaign(db, target)
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
             experiment.discover(db, [fixture_game('late-fixture', target)], at=target-timedelta(minutes=1))
-            with patch.object(paper_board, 'paper_offers', wraps=paper_board.paper_offers) as read:
+            with patch.object(paper_board, 'current_offers', wraps=paper_board.current_offers) as read:
                 self.assertEqual(paper_board.publish(db), 1)
                 self.assertEqual(read.call_args.kwargs['games'], {})
             row, = committed_rows(db, campaign)
@@ -414,7 +465,7 @@ class FirstDecisionWaveSQL(WaveFixture):
             source = dict(claim['event'], source='sportsgameodds', event_id=claim['event']['source_event_id'],
                           final=True, result='completed', home_score=110, away_score=80,
                           receipt_sha256=hashed('original final'), received_at=at.isoformat(), knowledge_at=at.isoformat())
-            with patch.object(paper_board, 'paper_offers', side_effect=AssertionError('graded by repricing')):
+            with patch.object(paper_board, 'current_offers', side_effect=AssertionError('graded by repricing')):
                 self.assertEqual(experiment.observe_outcomes(db, [source], at=at)['matched'], 1)
                 self.assertEqual(paper_live_results.publish(db), 1)
                 live = paper_ledger.read_paper_trades(db, campaign)

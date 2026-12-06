@@ -255,11 +255,10 @@ def test_guarded_dispatch_includes_failed_application_commit_and_test_followup(
     assert set(first["paths"]) == original
     assert set(second["paths"]) == original | {followup_path}
     plan = module.plan(ROOT, second["paths"])
-    assert plan["browser"] == [
+    assert set(plan["browser"]) == load("lane_targets").CURRENT_MARKET_BROWSER | {
         module.DASHBOARD_PAIR_BROWSER,
         "browser_tests/test_dashboard_win_target.py",
-        "browser_tests/test_dashboard_workspace.py",
-    ]
+    }
     assert followup_path in command(plan, "portable")
     assert "tests/test_experiment_depth_stage.py" in command(plan, "portable")
     assert "tests/test_experiment_acquisition_sql.py" in command(plan, "postgres")
@@ -501,6 +500,7 @@ def test_exact_audit_path_mappings_run_in_the_owning_lane():
         module.DASHBOARD_PAIR_BROWSER,
         "browser_tests/test_dashboard_win_target.py",
         "browser_tests/test_dashboard_workspace.py",
+        "browser_tests/test_sgo_dashboard_delivery.py",
     ]
     assert module.DASHBOARD_PAIR_SQL in command(dashboard, "postgres")
 
@@ -515,6 +515,14 @@ def test_native_trading_selects_dashboard_focus_in_exact_and_broadened_plans():
     ):
         assert target in command(plan, "postgres")
         assert target not in command(plan, "portable")
+
+
+@pytest.mark.parametrize("path", sorted(load("lane_targets").CURRENT_MARKET_SOURCES))
+def test_current_market_changes_cover_the_shared_read_consumers(path):
+    targets = load("lane_targets")
+    selection = selected(path)
+    assert targets.CURRENT_MARKET_SQL <= set(command(selection, "postgres"))
+    assert targets.CURRENT_MARKET_BROWSER <= set(selection["browser"])
 
 
 def test_data_javascript_uses_both_exact_browser_journeys():

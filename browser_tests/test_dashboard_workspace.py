@@ -2091,7 +2091,7 @@ def test_dashboard_reconnects_and_coalesces_fallback_while_catching_up(venue):
 @pytest.mark.parametrize(
     "width,activation", [(1360, "pointer"), (390, "touch"), (1360, "keyboard")]
 )
-def test_live_dashboard_updates_values_without_reordering_visible_rows(
+def test_live_dashboard_reranks_while_preserving_the_open_quote_and_exact_activation(
     width, activation
 ):
     import asyncio
@@ -2276,20 +2276,20 @@ def test_live_dashboard_updates_values_without_reordering_visible_rows(
                 await expect(
                     alpha.locator('td[data-label="Posted odds"]')
                 ).to_have_text("50% (+100)")
-                await expect(rows.first).to_have_attribute("data-bet", "alpha")
-                await expect(heading).to_have_attribute("aria-sort", "none")
+                await expect(rows.first).to_have_attribute("data-bet", "beta")
+                await expect(heading).to_have_attribute("aria-sort", "descending")
                 await expect(alternate).to_be_visible()
                 await expect(alternate).to_be_focused()
 
                 await page.clock.run_for(5_000)
-                await expect(rows.first).to_have_attribute("data-bet", "alpha")
+                await expect(rows.first).to_have_attribute("data-bet", "beta")
                 await page.evaluate("document.activeElement.blur()")
                 await page.clock.run_for(100)
-                await expect(rows.first).to_have_attribute("data-bet", "alpha")
+                await expect(rows.first).to_have_attribute("data-bet", "beta")
                 await page.clock.run_for(5_000)
-                await expect(rows.first).to_have_attribute("data-bet", "alpha")
-                await expect(rows.last).to_have_attribute("data-bet", "beta")
-                await expect(heading).to_have_attribute("aria-sort", "none")
+                await expect(rows.first).to_have_attribute("data-bet", "beta")
+                await expect(rows.last).to_have_attribute("data-bet", "alpha")
+                await expect(heading).to_have_attribute("aria-sort", "descending")
                 await expect(alternate).to_be_visible()
 
                 target = alpha.get_by_role(
@@ -2321,7 +2321,7 @@ def test_live_dashboard_updates_values_without_reordering_visible_rows(
                 )
                 await page.clock.run_for(500)
                 await expect(alpha_ev).to_have_text("-5.00%")
-                await expect(rows.first).to_have_attribute("data-bet", "alpha")
+                await expect(rows.nth(1)).to_have_attribute("data-bet", "alpha")
                 arrival = page.get_by_role("region", name="New +EV").get_by_role(
                     "button", name=re.compile("Gamma")
                 )

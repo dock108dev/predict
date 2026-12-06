@@ -50,6 +50,7 @@ function harness(query=initial,{mobile=false}={}){
  document.querySelectorAll=selector=>selector==='#catalog th'?$('catalog').querySelectorAll('th'):document.body.querySelectorAll(selector);
  const listEndpoint=(query.includes('game=')||query.includes('view=history'))?'/api/research/games':'/api/research/markets';
  const window={addEventListener(type,fn){listeners[type]=fn;},location};
+ document.addEventListener=window.addEventListener;
  const context={document,window,history,location,URLSearchParams,URL,Blob,Date,Intl,JSON,Math,Number,String,Error,AbortController,AbortSignal,DOMException,console,
   matchMedia:()=>({matches:mobile}),
   referenceOnly:value=>value.original_bookmaker_id==='fanduel',isTradingVenue:value=>['kalshi','polymarket','polymarket_us','novig','prophetx','prophetexchange'].includes(value),tradingContext:()=>false,

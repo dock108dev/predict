@@ -167,10 +167,27 @@ class SgoDeliverySQL(PregameFixture):
         return quote, follow
 
     def test_confirmation_preserves_original_price_clock_then_change_and_withdrawal_commit(self):
+        from app.dashboard.data_upcoming import read as read_upcoming
+
+        def assert_same_current_marks(quote, followed):
+            preview = followed["preview_offer"]
+            data, = read_upcoming(self.connect, {"event": TARGET})["rows"]
+            market = data["markets"]["spread"]
+            line, = [line for line in (*market["main"], *market["alternates"]) if line["offer_id"] == self.target]
+            self.assertEqual((preview["revision"], line["revision"]), (quote["revision"],) * 2)
+            self.assertEqual((line["book"], line["side"], line["line"], line["period"]),
+                             tuple(quote[field] for field in ("venue", "side", "line", "period")))
+            self.assertEqual(preview["display"], quote["display"])
+            self.assertEqual(line["american"], int(quote["display"]["posted_odds"]))
+            self.assertEqual(line["fair_odds"], quote["display"]["fair_odds"])
+            self.assertEqual(line["ev"], quote["calculation"]["net_ev_ratio"])
+            self.assertEqual(line["basis"]["basis_usd"], quote["calculation"]["basis_usd"])
+
         initial = self.snapshot()
         first, first_follow = self.read()
         self.assertEqual(first["calculation"], initial["snapshot"]["dashboard_calculation"])
         self.assertEqual(first["calculation"], first_follow["preview_offer"]["calculation"])
+        assert_same_current_marks(first, first_follow)
         edited = deepcopy(self.events[TARGET])
         for odd in edited["odds"].values():
             for price in odd["byBookmaker"].values():
@@ -222,6 +239,7 @@ class SgoDeliverySQL(PregameFixture):
                 self.assertNotEqual(after["net_ev"], initial["net_ev"])
                 self.assertEqual(shown["calculation"]["net_ev_percent"],
                                  followed["preview_offer"]["calculation"]["net_ev_percent"])
+                assert_same_current_marks(shown, followed)
             self.report["cases"]["withdrawal" if withdrawal else "material_price"] = dict(
                 receipt, publication=after["published_at"], revision=after["snapshot_id"],
                 calculation=shown["calculation"], source_at=shown["reference_as_of"],
@@ -365,6 +383,42 @@ class SgoDeliverySQL(PregameFixture):
         exact = next(item for item in receipt["inputs"] if item["book"] == "fanduel"
                      and self.exact_reference(item["id"])["facts"]["price_american"] == "+120")
         self.assertEqual(self.exact_reference(exact["id"])["revision"], exact["revision"])
+
+    def test_optional_snapshot_disk_error_keeps_paid_reference_and_other_offers(self):
+        from app.storage.native_trading_dashboard import current_offers
+
+        old = self.snapshot()
+        unrelated_id, = self.books[NATIVE]
+        unrelated = self.snapshot(unrelated_id)
+        edited = deepcopy(self.events[TARGET])
+        edited["odds"][HOME]["byBookmaker"]["fanduel"].update(
+            odds="+120", lastUpdatedAt=clock().isoformat(),
+        )
+        publish = native_trading.publish
+
+        def exhaust_snapshot_storage(db, observations, **kwargs):
+            result = publish(db, observations, **kwargs)
+            self.assertEqual(result["published"], 1)
+            # Abort the savepoint as PostgreSQL would on a failed snapshot write.
+            db.execute("DO $$ BEGIN RAISE EXCEPTION 'fixture disk full' USING ERRCODE = '53100'; END $$")
+
+        with patch.object(native_trading, "publish", exhaust_snapshot_storage):
+            receipt = self.ingest_page([edited])
+        exact = next(item for item in receipt["inputs"] if item["book"] == "fanduel"
+                     and self.exact_reference(item["id"])["facts"]["price_american"] == "+120")
+        self.assertEqual(self.exact_reference(exact["id"])["revision"], exact["revision"])
+        self.assertEqual(self.snapshot()["snapshot"], old["snapshot"])
+        with self.connect() as db:
+            self.assertEqual(db.execute("""SELECT facts->>'receipt_sha256' receipt
+                FROM current_sgo_event_frame WHERE event_id=%s""", (TARGET,)).fetchone()["receipt"],
+                receipt["receipt_sha256"])
+            self.assertIsNone(db.execute("""SELECT id FROM native_trading_snapshot
+                WHERE payload#>>'{sgo_delivery,receipt_sha256}'=%s""", (receipt["receipt_sha256"],)).fetchone())
+            marks = {row["quote"]["id"]: row
+                     for row in current_offers(db, at=clock(), ids=[self.target, unrelated_id])}
+        self.assertIsNone(marks[self.target]["reference"])
+        self.assertEqual(marks[self.target]["quote"]["calculation"]["reason"], "native_snapshot_capacity")
+        self.assertEqual(marks[unrelated_id]["quote"]["calculation"], unrelated["snapshot"]["dashboard_calculation"])
 
     async def test_exact_spread_routes_both_sides_and_excludes_alternate(self):
         at = clock()

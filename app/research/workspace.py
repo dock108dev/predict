@@ -106,7 +106,8 @@ def index(db):
             AND t.schedule_id=g.schedule_id) AS captured_games
         FROM public.ev_experiment_game g
         LEFT JOIN public.ev_experiment_task t ON t.game_id=g.id AND t.checkpoint='late'
-        WHERE g.event->>'league'=%s GROUP BY 1 ORDER BY 1 DESC""", (pilot["policy"]["league"],)))
+        WHERE g.event->>'league'=%s AND g.state<>'paper_only' GROUP BY 1 ORDER BY 1 DESC""",
+        (pilot["policy"]["league"],)))
     return dict(schema=SCHEMA, pilot=dict(date=PILOT_DAY, title=pilot["title"], definition_version=PILOT_VERSION),
         theories=[_record(row) for row in catalog if row["kind"] == "theory"],
         claims=[_record(row) for row in catalog if row["kind"] == "claim"],

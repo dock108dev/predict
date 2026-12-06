@@ -43,9 +43,9 @@ class MarketBoardSQL(LatestBoardFixture):
         with self.connect() as db:
             db.execute('TRUNCATE public.market_pull CASCADE')
 
-    def start(self, db, *, scope=None, game='Away at Home', league='NBA'):
+    def start(self, db, *, scope=None, game='Away at Home', league='NBA', starts_at='2026-11-23T01:00:00Z'):
         return acquisition.start(db,scope or SCOPE,at=stamp(AT),event=dict(title=game,
-            league=league,starts_at='2026-11-23T01:00:00Z'))
+            league=league,starts_at=starts_at))
 
     def assert_exact_headline(self, expected, actual):
         # List rows carry a compact projection; exact detail restores the full
@@ -58,7 +58,8 @@ class MarketBoardSQL(LatestBoardFixture):
                              (actual.get('reference') or {}).get(key),key)
 
     def publish(self, db, pull_id, *offers, state='complete', transform=None, canonical_game_id=None,
-                game='Away at Home', league='NBA', legacy_projection=False, event_id='source-game'):
+                game='Away at Home', league='NBA', legacy_projection=False, event_id='source-game',
+                starts_at='2026-11-23T01:00:00Z'):
         from app.comparison.acquisition import validate
 
         provenance = dict(pull_id=pull_id,attempt_id='accepted:'+pull_id,
@@ -75,7 +76,7 @@ class MarketBoardSQL(LatestBoardFixture):
             if transform:
                 transform(item)
         snapshot = dict(event=dict(title=game,competition=league,
-            scheduled_start='2026-11-23T01:00:00Z'),offers=list(offers),references=[],raw_quotes=[],
+            scheduled_start=starts_at),offers=list(offers),references=[],raw_quotes=[],
             times=dict(received_at=AT,captured_at=AT),fee_mode=dict(enabled=False))
         if canonical_game_id:
             snapshot['canonical_game_id'] = canonical_game_id

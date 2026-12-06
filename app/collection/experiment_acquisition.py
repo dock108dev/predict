@@ -191,13 +191,14 @@ def discover_events(db, *, at, leagues):
     """Observe retained event metadata now; never backdate an early checkpoint."""
     # Existing games must receive cancellations and reschedules even outside
     # the new-game 24-hour window. The store applies that window on creation.
-    rows = list(db.execute('''SELECT f.event_id,f.facts-'members' AS facts,g.event AS tracked_event
+    rows = list(db.execute('''SELECT f.event_id,f.facts-'members' AS facts,
+            CASE WHEN g.state<>'paper_only' THEN g.event END AS tracked_event
         FROM public.current_sgo_event_frame f
         LEFT JOIN public.ev_experiment_game g
           ON g.provider='sportsgameodds' AND g.source_event_id=f.event_id
         WHERE f.facts#>>'{event_context,league}'=ANY(%s)
           AND (((f.facts->>'starts_at')::timestamptz>%s
-              AND (f.facts->>'starts_at')::timestamptz<=%s) OR g.id IS NOT NULL)
+              AND (f.facts->>'starts_at')::timestamptz<=%s) OR g.state<>'paper_only')
         ORDER BY (f.facts->>'starts_at')::timestamptz,f.event_id LIMIT 2049''',
         (list(leagues), at, at+timedelta(hours=24))))
     if len(rows) > 2048:

@@ -1,5 +1,44 @@
 # Phase 2 completion and deferred backlog
 
+## Predict current market publication and live paper
+
+The December 6 assignment shares one committed current-market read across
+Dashboard, Follow, Data Upcoming and game detail, and the T−10 paper worker.
+Local `main` and the three healthy hosted roles started at
+`fe16bd4b89c0f1e1040a1366d74315286e2295a3`. The installed database was on
+migration 142. The hosted collector was running with dispatch enabled and no
+global Stop or source pauses at the kickoff read.
+
+The active Win $25 · Official Liquidity · Dec 5 campaign runs through
+December 31. Its live terms specify a 4% minimum EV before fees, -300 to +300,
+size at the ask to win $25, main-line preference, and one side and one total
+slot per game. The first naturally due December 6 batch at kickoff was 11:50
+AM Eastern, with Vermont at Florida, Maryland at Ohio State, and Tennessee
+Martin at South Carolina. The next scheduled batch was 12:50 PM Eastern.
+
+On the baseline, Dashboard and Follow showed the same Polymarket US Florida
+−32.5 full-game offer against Vermont on revision `9134737c` at 8:51 AM
+Eastern. The ask was 49¢ (+104), fair odds were +100, and before-fee EV was
+2.04% at the default $25 basis, with $490 executable. The exact BetMGM
+spread pair was −110 on each side. The venue receipt arrived at 8:50:56 AM
+and PostgreSQL published it at 8:50:59 AM. The default first Dashboard packet
+had the previous prepared revision `856a8609`, with the same priced values.
+During the same read window, the Data list showed a Novig +104 reference
+for Florida and Hard Rock +100 for Vermont. The drilldown had no native
+main offer in this spread. A second witness had Data showing Novig
+Tennessee Martin at +900 and 1.14% EV from capture `95c873fe` while
+Dashboard and Follow agreed on +953 and expired execution for native
+revision `c3fbc8d1`. The browser and PostgreSQL evidence is retained in
+`.local/current-market-source-20261206/`.
+
+Disposable acceptance compares one exact offer across two committed revisions,
+with one qualifying T−10 decision on the first revision. It also exercises the
+independent capture and publication failure cases. Hosted acceptance looks
+for the first eligible naturally changing book through the read paths and
+the first completed naturally due T−10 batch on the installed revision. The
+assigned criteria use real changes and the observed decisions as the stopping
+conditions.
+
 ## Predict price flow and collector recovery
 
 Active December 5 assignment on the existing `main` checkout. Data owns fresh

@@ -16,13 +16,22 @@ SETTINGS_BROWSER = "browser_tests/test_activity_mode_ui.py"
 SGO_MONITOR_SQL = "tests/test_sgo_monitor_admission_sql.py"
 SGO_EXPERIMENT_SQL = "tests/test_experiment_acquisition_sql.py"
 PAPER_FIRST_DECISION_BROWSER = "browser_tests/test_paper_first_decision_wave.py"
+PAPER_FIRST_DECISION_SQL = "tests/test_paper_first_decision_wave_sql.py"
+SGO_DASHBOARD_DELIVERY_BROWSER = "browser_tests/test_sgo_dashboard_delivery.py"
+SGO_DASHBOARD_DELIVERY_SQL = "tests/test_sgo_delivery_sql.py"
+CURRENT_MARKET_SQL = {PAPER_FIRST_DECISION_SQL, SGO_DASHBOARD_DELIVERY_SQL}
+CURRENT_MARKET_BROWSER = DATA_BROWSER | {
+    DASHBOARD_WORKSPACE_BROWSER,
+    PAPER_FIRST_DECISION_BROWSER,
+    SGO_DASHBOARD_DELIVERY_BROWSER,
+}
 SQL_BROWSER = {
     DASHBOARD_WIN_TARGET_BROWSER,
     DASHBOARD_WORKSPACE_BROWSER,
     "browser_tests/test_data_game_snapshot.py",
     "browser_tests/test_paper_campaign_integration.py",
     PAPER_FIRST_DECISION_BROWSER,
-    "browser_tests/test_sgo_dashboard_delivery.py",
+    SGO_DASHBOARD_DELIVERY_BROWSER,
 }
 
 
@@ -50,6 +59,17 @@ WIN_TARGET_SOURCES = {
     "app/comparison/fixed_profit.py",
     "app/storage/native_trading_dashboard.py",
 }
+CURRENT_MARKET_SOURCES = {
+    "app/collection/native_trading.py",
+    "app/dashboard/data_upcoming.py",
+    "app/dashboard/prepared_worker.py",
+    "app/dashboard/research_api.py",
+    "app/research/paper_board.py",
+    "app/storage/native_trading.py",
+    "app/storage/native_trading_dashboard.py",
+    "app/storage/native_trading_sgo_publication.py",
+    "app/storage/native_trading_values.py",
+}
 
 
 def native_dashboard_path(path):
@@ -58,6 +78,10 @@ def native_dashboard_path(path):
 
 def workspace_browser(path):
     targets = set()
+    if path in CURRENT_MARKET_SOURCES:
+        targets.update(CURRENT_MARKET_BROWSER)
+    if path in {CURRENT + "dashboard.js", CURRENT + "data-upcoming.js"}:
+        targets.add(SGO_DASHBOARD_DELIVERY_BROWSER)
     if path in WIN_TARGET_SOURCES:
         targets.add(DASHBOARD_WIN_TARGET_BROWSER)
     if path in BROWSER_SETUP:

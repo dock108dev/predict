@@ -157,8 +157,9 @@
   background: var(--p-accent);
   border-color: var(--p-accent);
 }
-#data-upcoming-status { color: var(--muted); font-size: .875rem; margin: .5rem 0; }
-#data-upcoming-status:empty { display: none; }
+.data-upcoming-status-bar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-block: .5rem; }
+#data-upcoming-status { color: var(--muted); font-size: .875rem; margin: 0; }
+#data-upcoming-refresh { min-height: 44px; margin-inline-start: auto; flex-shrink: 0; }
 .data-game-row {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr));

@@ -117,7 +117,7 @@ class NativeTradingSQL(PregameFixture):
                 self.assertEqual(native_trading.publish(db, books, at=checked, reference_only=True)['published'], 3)
 
             packet = native_trading.dashboard(db, at=checked, until=checked + native_trading.HORIZON,
-                                              view='upcoming', live_projection=True, landing=True)
+                                              view='upcoming', live_projection=True)
             quotes = {q['native_source']['native_market_id']: q
                       for row in packet['rows'] for q in (row, *row['other_quotes'])}
             self.assertEqual([q['native_source']['native_market_id'] for q in packet['positive_offers']],
@@ -144,7 +144,7 @@ class NativeTradingSQL(PregameFixture):
                 VALUES ('depth-gap',1,%s,%s,'running','{}','{}',true,%s,'fixture','[]',false)""",
                 (at, at, Jsonb({})))
             stale = native_trading.dashboard(db, at=checked, until=checked + native_trading.HORIZON,
-                                             view='upcoming', live_projection=True, landing=True)
+                                             view='upcoming', live_projection=True)
             self.assertEqual(stale['positive_offers'], [])
             stale_stream = next(quote for row in stale['rows'] for quote in (row, *row['other_quotes'])
                                 if quote['native_source']['native_market_id'] == 'polymarket_us-stream')
@@ -156,7 +156,7 @@ class NativeTradingSQL(PregameFixture):
             db.execute("UPDATE data_runtime SET heartbeat_at=%s,status=%s WHERE singleton", (gap_at, Jsonb(status)))
             after_gap = gap_at + timedelta(seconds=2)
             packet = native_trading.dashboard(db, at=after_gap, until=after_gap + native_trading.HORIZON,
-                                              view='upcoming', live_projection=True, landing=True)
+                                              view='upcoming', live_projection=True)
             self.assertEqual(packet['positive_offers'], [])
             stream_before = quotes['polymarket_us-stream']
             current_quotes = {q['native_source']['native_market_id']: q

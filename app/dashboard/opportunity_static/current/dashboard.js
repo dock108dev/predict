@@ -1271,6 +1271,12 @@ function evRank(row) {
     ?? number(row.display.net_ev?.replace('%', '')) ?? -Infinity) / 100);
 }
 
+function compareRankedOffers(a, b) {
+  return verificationRank(a) - verificationRank(b) ||
+    Number(Boolean(a.last_seen)) - Number(Boolean(b.last_seen)) ||
+    (a.last_seen ? Date.parse(b.last_seen.stopped_at) - Date.parse(a.last_seen.stopped_at) : evRank(a) - evRank(b));
+}
+
 function resolvePinned(prior, matching, now, checked = snapshot.tracked_offers && snapshotPins.has(prior.id)) {
   if (matching?.outside_odds_filter) return null;
   if (upcomingView() && prior.upcoming) {
@@ -1332,7 +1338,8 @@ function stablePage(page, packet, now) {
   const priorByBet = new Map(displayedRows.map(row => [betKey(row), row]));
   const pageByBet = new Map(page.map(row => [betKey(row), row]));
   const tracked = new Map((packet.tracked_offers || []).map(row => [venueOfferKey(row), row]));
-  const protectedSlots = new Map();
+  const retainedBets = new Map();
+  let activationSlot, activationRow;
   for (const [index, element] of priorSlots.entries()) {
     const identity = element.dataset.bet;
     const prior = priorByBet.get(identity);
@@ -1342,23 +1349,36 @@ function stablePage(page, packet, now) {
         (inspector.open && selectedQuote && betKey(selectedQuote.row) === identity))))) {
       const retained = ranked ? retainedPosition(prior, candidate, tracked, now) : candidate || prior;
       if (!retained) continue;
-      protectedSlots.set(index, retained);
-      protectedBets.add(identity);
+      if (element === activating) {
+        // Keep the physical control under the pointer until the exact activation finishes.
+        activationSlot = index;
+        activationRow = retained;
+        protectedBets.add(identity);
+      } else {
+        const [first, ...other_quotes] = [retained, ...retained.other_quotes].sort(compareRankedOffers);
+        retainedBets.set(identity, {...first, other_quotes});
+      }
     }
   }
-  if (!protectedSlots.size) return {page, protectedBets};
-  const incoming = page.filter(row => !protectedBets.has(betKey(row)));
-  const used = new Set([...protectedBets, ...incoming.map(betKey)]);
+  if (!activationRow && !retainedBets.size) return {page, protectedBets};
+  const incoming = page.filter(row => !protectedBets.has(betKey(row)))
+    .map(row => retainedBets.get(betKey(row)) || row);
+  if (ranked) {
+    incoming.push(...[...retainedBets].filter(([key]) => !pageByBet.has(key)).map(([, row]) => row));
+    incoming.sort(compareRankedOffers);
+  }
+  if (!activationRow) return {page: incoming, protectedBets};
+  const used = new Set([betKey(activationRow), ...incoming.map(betKey)]);
+  // Fill any vacated slots before the active control while the action is in flight.
   const fillers = displayedRows.filter(row => !used.has(betKey(row)) &&
     !(upcomingView() && row.upcoming && Date.parse(row.kickoff) <= now));
-  const length = Math.max(page.length, Math.max(...protectedSlots.keys()) + 1);
-  return {protectedBets, page: Array.from({length}, (_, index) => {
-    const candidate = protectedSlots.get(index) || incoming.shift();
-    if (candidate) return candidate;
+  while (incoming.length < activationSlot && fillers.length) {
     const prior = fillers.shift();
-    if (!prior) return null;
-    return ranked ? retainedPosition(prior, null, tracked, now) : prior;
-  }).filter(Boolean)};
+    const retained = ranked ? retainedPosition(prior, null, tracked, now) : prior;
+    if (retained) incoming.push(retained);
+  }
+  incoming.splice(activationSlot, 0, activationRow);
+  return {page: incoming, protectedBets};
 }
 
 function renderArrivals(packet, now) {
@@ -1489,7 +1509,9 @@ async function refreshFollow() {
       packet = await response.json();
     }
     if (followed !== state || attempt.signal.aborted || document.hidden) return;
-    if (!response.ok) throw Error('Stored offer unavailable');
+    if (!response.ok || packet.partial || !packet.result?.liquidity || !Number.isFinite(Date.parse(packet.read_at))) {
+      throw Error('Stored offer unavailable');
+    }
     if (!adoptFollow(state, packet)) return;
     dashboardClock.observe(packet.read_at, started, packet.pre_read_ms);
     if (followAgainstVenueZero()?.order > 0 && snapshot) {
@@ -1569,10 +1591,9 @@ unfollow.onclick = () => {
 };
 inspectorFollow.onclick = () => { if (selectedQuote) followOffer(selectedQuote.row); };
 
-function reconcileRows(groups, rankedOrder, protectedBets) {
+function reconcileRows(groups, protectedBets) {
   const byBet = new Map(groups.map(row => [betKey(row), row]));
-  const ordered = groups.length === rankedOrder.length && groups.every((row, index) =>
-    venueOfferKey(row) === venueOfferKey(rankedOrder[index]));
+  const ordered = groups.every((row, index) => !index || compareRankedOffers(groups[index - 1], row) <= 0);
   const hasLive = !rankedView() || groups.some(row => liveEV(row));
   const evOrder = hasLive && ordered && rankedView() ? 'descending' : 'none';
   if (evHeading.getAttribute('aria-sort') !== evOrder) evHeading.setAttribute('aria-sort', evOrder);
@@ -1722,6 +1743,7 @@ function showBoardStatus(message, state = 'checked') {
 }
 
 function render(packet) {
+  const scrollY = window.scrollY;
   renderVenueBooks(packet.venue_books);
   renderFollow();
   showAppliedFilters(packet.filters || requestedThresholds);
@@ -1735,15 +1757,11 @@ function render(packet) {
   const page = withLiveRanking(packet.rows, currentRanking).flatMap(group => {
     const quotes = [group, ...(group.other_quotes || [])].map(row => visibleQuote(row, now)).filter(Boolean);
     if (!quotes.length) return [];
-    if (ranked) quotes.sort((a, b) => verificationRank(a) - verificationRank(b) ||
-      Number(Boolean(a.last_seen)) - Number(Boolean(b.last_seen)) || (a.last_seen
-      ? Date.parse(b.last_seen.stopped_at) - Date.parse(a.last_seen.stopped_at) : evRank(a) - evRank(b)));
+    if (ranked) quotes.sort(compareRankedOffers);
     const [first, ...other_quotes] = quotes;
     return [{...first, other_quotes}];
   });
-  if (ranked) page.sort((a, b) => verificationRank(a) - verificationRank(b) ||
-    Number(Boolean(a.last_seen)) - Number(Boolean(b.last_seen)) ||
-    (a.last_seen ? 0 : evRank(a) - evRank(b)));
+  if (ranked) page.sort(compareRankedOffers);
   if (currentRanking.length) page.splice(pageSize());
   const {page: currentRows, protectedBets} = stablePage(page, packet, now);
   displayedRows = currentRows;
@@ -1765,14 +1783,16 @@ function render(packet) {
     rememberRemoved(ranked ? quotes : quotes.filter(row => current(row) && !quoteStatus(row)));
   }
   else updateInspectorStatus();
-  reconcileRows(currentRows, page, protectedBets);
+  reconcileRows(currentRows, protectedBets);
   compareSelectedVenues();
   openSnapshot.hidden = !ranked || Boolean(currentRows.length) || needSlate;
   table.hidden = !currentRows.length;
   feeNote.hidden = savedView() || !rankedHere.some(row => row.liquidity?.fee_mode?.enabled === false);
   if (focusedBet && document.activeElement !== focused) {
     const refreshed = dashboardRow(focusedBet);
-    const control = focused.dataset.focusKey ? rowButton(focused.dataset.focusKey, savedView() ? focused.dataset.exactQuote : null) : refreshed?.querySelector('summary');
+    const control = focused.dataset.focusKey ? rowButton(focused.dataset.focusKey, savedView() ? focused.dataset.exactQuote : null)
+      : focused.dataset.followKey ? [...refreshed?.querySelectorAll('[data-follow-key]') || []]
+        .find(item => item.dataset.followKey === focused.dataset.followKey) : refreshed?.querySelector('summary');
     const saved = recentButton(focused.dataset.exactQuote);
     (control || refreshed?.querySelector('button') || (saved && (recent.open ? saved : recent.querySelector('summary'))) || reload).focus({preventScroll: true});
   }
@@ -1800,6 +1820,8 @@ function render(packet) {
   } else if (showFilteredResults) {
     showFilteredResults = false;
     showPhoneResults(currentRows.length ? table : status);
+  } else if (!activation && scrollY !== window.scrollY) {
+    window.scrollTo({top: scrollY, behavior: 'instant'});
   }
   restoreDashboardWindow(cameFromHistory);
 }
@@ -1846,10 +1868,14 @@ function requestRefresh() {
 function refreshCommitted(focused = false) {
   cancelUpdateBatch();
   if (closed || document.hidden) return;
-  selectedQuote?.follow?.dispatchEvent(new Event('refresh'));
-  refreshFollow();
+  refreshCurrentDetail();
   if (focused && supportsFocusedUpdates()) refreshFocused();
   else requestRefresh();
+}
+
+function refreshCurrentDetail() {
+  selectedQuote?.follow?.dispatchEvent(new Event('refresh'));
+  refreshFollow();
 }
 
 function supportsFocusedUpdates() {
@@ -1976,7 +2002,8 @@ async function refreshFocused(retry = false) {
   try {
     const adopt = (packet, started) => {
       if (!ownsRead()) return false;
-      if (!Number.isFinite(Date.parse(packet.read_at)) || !Array.isArray(packet.tracked_offers) || !Array.isArray(packet.positive_offers) ||
+      if (!Number.isFinite(Date.parse(packet.read_at)) || packet.partial ||
+          !Array.isArray(packet.tracked_offers) || !Array.isArray(packet.positive_offers) ||
           (packet.confirmed_venue_books && !validVenueBookSummary(packet))) {
         throw Error('Stored live offers unavailable');
       }
@@ -2217,6 +2244,7 @@ async function refresh(resetOrder = false, manual = false) {
       return;
     }
     snapshotWaiting = false;
+    if (!Array.isArray(packet.rows) || packet.partial) throw Error('Stored prices unavailable');
     if (matchingSnapshot && compareReadTimes(packet.read_at, snapshot.read_at) < 0) return;
     packet = withPreparedCompatibility(packet);
     const prebuiltRefresh = hasPrebuiltPage && packet.snapshot_built_at;
@@ -2235,8 +2263,7 @@ async function refresh(resetOrder = false, manual = false) {
       }
     }
     if (matchingSnapshot && compareReadTimes(packet.read_at, focusedReadAt) < 0) {
-      // Preserve exact pins across structure changes without rerunning the broad board query.
-      fullReconciliation = packet;
+      if (packet.snapshot_built_at) fullReconciliation = packet;
       if (!document.hidden) refreshFocused();
       return;
     }
@@ -2248,6 +2275,8 @@ async function refresh(resetOrder = false, manual = false) {
       requestStarted = performance.now();
       pins.clear();
       packet = withPreparedCompatibility(await get('/api/research/dashboard', {...params, ...(rankedView() && {live: '1'})}, signal));
+      if (!Array.isArray(packet.rows) || packet.partial) throw Error('Stored prices unavailable');
+      if (matchingSnapshot && compareReadTimes(packet.read_at, focusedReadAt) < 0) return;
     }
     if (!currentRequest()) return;
     if (resetOrder) {
@@ -2302,8 +2331,8 @@ async function refresh(resetOrder = false, manual = false) {
   }
 }
 
-reload.onclick = () => refresh(!rankedView(), true);
-retry.onclick = () => refresh(true, true);
+reload.onclick = () => { refreshCurrentDetail(); refresh(!rankedView(), true); };
+retry.onclick = () => { refreshCurrentDetail(); refresh(true, true); };
 openSnapshot.onclick = () => {
   field('view').value = 'all';
   changeSelection();

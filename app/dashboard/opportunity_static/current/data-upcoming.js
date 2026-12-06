@@ -1,5 +1,7 @@
 import {dateTime, number, odds, percent, selection, venue} from './workspace-format.js';
 import {node} from './workspace-ui.js';
+import {compareReadTimes} from './dashboard-committed.js';
+import {adjustViewport, visibleDashboardRow} from './dashboard-position.js';
 
 const families = {moneyline: 'Moneyline', spread: 'Spread', total: 'Total'};
 const fields = ['search', 'sport', 'hours', 'date', 'family', 'odds_min', 'odds_max'];
@@ -7,7 +9,8 @@ const sideNames = {home: 'Home', away: 'Away', over: 'Over', under: 'Under'};
 const form = document.getElementById('data-upcoming-filters');
 const status = document.getElementById('data-upcoming-status');
 const results = document.getElementById('data-upcoming-results');
-let pending, returnToGame;
+const refresh = document.getElementById('data-upcoming-refresh');
+let upcoming, returnToGame;
 
 export function isUpcomingData(query) {
   return !['view','game','game_key','bet','market','pull','offer','id','bet_id','quote_key','line',
@@ -20,6 +23,7 @@ function gameLink(game, query, navigate) {
   const next = new URLSearchParams(query);
   next.set('upcoming_game', game.id);
   const link = node('a', game.title, 'data-game-link');
+  link.dataset.upcomingControl = 'game:' + game.id;
   link.href = '/data?' + next;
   link.addEventListener('click', event => {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -34,23 +38,25 @@ function offerLabel(offer, family) {
   return selection({...offer, family, outcome: offer.label || sideNames[offer.side] || offer.side});
 }
 
-function evidenceLink(offer, text) {
-  const link = node('a', text);
-  const exact = new URLSearchParams({view:'captures', market:offer.market_id, pull:offer.pull_id});
-  if (offer.offer_id) {
-    exact.set('offer', offer.offer_id);
-    exact.set('revision', offer.revision);
-  }
+function evidenceLink(offer, query) {
+  const link = node('a', 'Exact evidence');
+  const exact = new URLSearchParams(query);
+  for (const [key, value] of Object.entries({view:'captures', market:offer.market_id, pull:offer.pull_id,
+    offer:offer.offer_id, revision:offer.revision})) exact.set(key, value);
+  link.dataset.upcomingControl = 'offer:' + offer.offer_id;
   link.href = '/data?' + exact;
   return link;
 }
 
 function lineSummary(offer, family) {
   const item = node('div', undefined, 'data-main-line');
+  if (offer.revision) item.dataset.offerRevision = offer.revision;
   item.append(node('strong', offerLabel(offer, family)), node('span', odds(offer.american), 'data-main-odds'));
-  const meta = node('small', venue(offer.book));
+  const meta = node('small', [venue(offer.book), offer.reference && 'Sportsbook reference',
+    offer.fair_odds && 'Fair ' + odds(offer.fair_odds)].filter(Boolean).join(' · '));
   const ev = number(offer.ev);
   if (ev !== null) meta.append(' · ', node('span', percent(ev * 100) + ' EV', ev > 0 ? 'data-positive-ev' : ''));
+  else if (!offer.reference) meta.append(' · EV unavailable');
   item.append(meta);
   return item;
 }
@@ -64,6 +70,7 @@ function grid(games, query, navigate) {
   for (const game of games) {
     const row = node('article', undefined, 'data-game-row');
     row.dataset.upcomingId = game.id;
+    row.dataset.upcomingAnchor = game.id;
     const matchup = node('div');
     const heading = node('h3');
     heading.append(gameLink(game, query, navigate));
@@ -77,7 +84,7 @@ function grid(games, query, navigate) {
         for (const offer of market.main) cell.append(lineSummary(offer, family));
       } else {
         cell.append(node('span', '—', 'research-muted'));
-        cell.lastChild.setAttribute('aria-label', 'No saved ' + label.toLowerCase() + ' lines match');
+        cell.lastChild.setAttribute('aria-label', 'No current ' + label.toLowerCase() + ' lines match');
       }
       row.append(cell);
     }
@@ -86,30 +93,35 @@ function grid(games, query, navigate) {
   return root;
 }
 
-function offerList(offers, family) {
+function offerList(offers, family, query) {
   const list = node('ul', undefined, 'data-game-offers');
   for (const offer of offers) {
     const line = node('li');
     line.append(lineSummary(offer, family));
-    if (offer.reference && (offer.price_at || offer.checked_at)) {
+    if (offer.price_at || offer.checked_at) {
       line.append(node('small', dateTime(offer.price_at || offer.checked_at)));
     }
-    if (offer.offer_id) line.append(evidenceLink(offer, 'Exact capture'));
+    if (offer.offer_id && offer.pull_id) line.append(evidenceLink(offer, query));
     list.append(line);
   }
   return list;
 }
 
-function disclosure(label, content) {
+function disclosure(key, label, content, disclosureState, defaultOpen = false) {
   const details = node('details');
-  details.append(node('summary', label), content);
+  details.dataset.upcomingDisclosure = key;
+  const summary = node('summary', label);
+  summary.dataset.upcomingControl = 'disclosure:' + key;
+  details.open = disclosureState.get(key) ?? defaultOpen;
+  details.append(summary, content);
   return details;
 }
 
-function renderGame(game, query, navigate) {
+function renderGame(game, query, navigate, disclosureState, focusHeading) {
   const header = node('header', undefined, 'data-game-detail-heading');
   const back = node('button', 'Back to games');
   back.type = 'button';
+  back.dataset.upcomingControl = 'back';
   back.onclick = () => {
     const next = new URLSearchParams(query);
     next.delete('upcoming_game');
@@ -118,34 +130,36 @@ function renderGame(game, query, navigate) {
   };
   const heading = node('h2', game?.title || 'Game unavailable');
   heading.tabIndex = -1;
+  heading.dataset.upcomingControl = 'heading';
   header.append(heading, back);
   results.append(header);
-  heading.focus({preventScroll:true});
+  if (focusHeading) heading.focus({preventScroll:true});
   if (!game) {
     results.append(node('p', 'This game may have started or its schedule may have changed. Search Market history for saved captures.'));
     return;
   }
   results.append(node('p', game.sport + ' · ' + dateTime(game.starts_at), 'research-muted'));
   const history = node('a', 'Game history');
-  history.href = '/data?' + new URLSearchParams({view:'captures', event_id:game.id});
+  history.href = '/data?' + new URLSearchParams({view:'captures', event_id:game.history_event_id || game.id});
+  history.dataset.upcomingControl = 'history';
   results.append(history);
   for (const [family, market] of Object.entries(game.markets)) {
     const section = node('section', undefined, 'data-game-market');
+    section.dataset.upcomingAnchor = family;
     section.append(node('h3', families[family]));
-    if (market.main.length) section.append(offerList(market.main, family));
-    else if (!market.references.length) section.append(node('p', 'No saved main lines.', 'research-muted'));
+    if (market.main.length) section.append(offerList(market.main, family, query));
+    else if (!market.references.length) section.append(node('p', 'No current main lines.', 'research-muted'));
     if (market.references.length) {
-      const sportsbook = disclosure('Sportsbook main lines', offerList(market.references, family));
-      sportsbook.open = !market.main.length;
-      section.append(sportsbook);
+      section.append(disclosure(family + ':references', 'Sportsbook main lines',
+        offerList(market.references, family, query), disclosureState, !market.main.length));
     }
     if (market.alternates.length) {
       const best = number(market.alternates[0].ev);
       const summary = 'Alternates (' + market.alternates.length + ')' +
-        (best === null ? '' : ' · best saved EV ' + percent(best * 100));
-      section.append(disclosure(summary, offerList(market.alternates, family)));
+        (best === null ? '' : ' · best EV ' + percent(best * 100));
+      section.append(disclosure(family + ':alternates', summary,
+        offerList(market.alternates, family, query), disclosureState));
     }
-    if (market.pull_id) section.append(evidenceLink(market, 'Full capture & history'));
     results.append(section);
   }
 }
@@ -179,13 +193,13 @@ function pageButtons(packet, query, navigate) {
 }
 
 export function cancelUpcoming() {
-  pending?.abort();
+  if (!upcoming) return;
+  suspendUpcoming();
+  upcoming = undefined;
 }
 
-export async function showUpcoming(query, navigate) {
+export function showUpcoming(query, navigate) {
   cancelUpcoming();
-  const controller = new AbortController();
-  pending = controller;
   const event = query.get('upcoming_game');
   form.hidden = Boolean(event);
   for (const name of fields) form.elements.namedItem(name).value = query.get(name) || '';
@@ -203,46 +217,150 @@ export async function showUpcoming(query, navigate) {
   const request = new URLSearchParams();
   if (event) request.set('event', event);
   else for (const name of [...fields, 'offset']) if (query.get(name)) request.set(name, query.get(name));
-  status.textContent = event ? 'Reading saved prices for this game…' : 'Reading saved main lines…';
+  const state = {query, request, event, navigate};
+  upcoming = state;
+  refresh.textContent = 'Refresh prices';
+  refresh.onclick = () => readUpcoming(state);
+  const reading = readUpcoming(state);
+  connectUpdates(state);
+  return reading;
+}
+
+function closeUpdates(state) {
+  state.stream?.close();
+  state.stream = undefined;
+  clearTimeout(state.batch);
+  clearTimeout(state.reconnect);
+  state.batch = state.reconnect = undefined;
+}
+
+function connectUpdates(state) {
+  if (upcoming !== state || document.hidden || state.stream || typeof EventSource === 'undefined') return;
+  const scope = new URLSearchParams();
+  const sport = state.event ? state.packet?.rows[0]?.sport : state.query.get('sport');
+  if (sport) scope.set('sport', sport);
+  if (!state.event && state.query.get('family')) scope.set('family', state.query.get('family'));
+  const stream = new EventSource('/api/research/dashboard-updates?' + scope);
+  state.stream = stream;
+  stream.onmessage = () => {
+    if (state.stream !== stream || state.batch !== undefined) return;
+    state.batch = setTimeout(() => {
+      state.batch = undefined;
+      refreshOnSignal(state);
+    }, 200);
+  };
+  stream.onerror = () => {
+    if (state.stream !== stream || stream.readyState !== EventSource.CLOSED) return;
+    stream.close();
+    state.stream = undefined;
+    state.reconnect = setTimeout(() => connectUpdates(state), 5000);
+  };
+}
+
+function refreshOnSignal(state) {
+  if (upcoming !== state || document.hidden) return;
+  if (state.pending) state.queued = true;
+  else void readUpcoming(state);
+}
+
+function setStatus(message) {
+  if (status.textContent !== message) status.textContent = message;
+}
+
+function renderUpcoming(state, packet) {
+  const {event, query, navigate, request} = state;
+  const key = JSON.stringify([packet.rows, packet.total, packet.offset, packet.next_offset]);
+  if (state.rendered === key) return state.message;
+  const active = document.activeElement?.dataset.upcomingControl;
+  const anchor = [...results.querySelectorAll('[data-upcoming-anchor]')].find(visibleDashboardRow);
+  const top = anchor?.getBoundingClientRect().top;
+  const y = window.scrollY;
+  const disclosureState = new Map([...results.querySelectorAll('[data-upcoming-disclosure]')]
+    .map(details => [details.dataset.upcomingDisclosure, details.open]));
+  results.replaceChildren();
+  let message = '';
+  if (event) renderGame(packet.rows[0], query, navigate, disclosureState, !state.packet);
+  else if (packet.rows.length) {
+    const view = grid(packet.rows, query, navigate);
+    const family = query.get('family');
+    if (family) view.dataset.family = family;
+    results.append(view);
+    message = packet.total + (packet.total === 1 ? ' game' : ' games') + ' · Next start first';
+    pageButtons(packet, query, navigate);
+    if (returnToGame) {
+      const row = [...view.querySelectorAll('[data-upcoming-id]')].find(item => item.dataset.upcomingId === returnToGame);
+      row?.querySelector('a')?.focus();
+      returnToGame = null;
+    }
+  } else {
+    message = packet.total ? 'No games on this page.' : request.size
+      ? 'No upcoming games match. Adjust the filters or clear them.'
+      : 'No current main lines for games in the next 24 hours.';
+    if (packet.offset) pageButtons(packet, query, navigate);
+  }
+  if (state.packet) {
+    const sameAnchor = anchor && [...results.querySelectorAll('[data-upcoming-anchor]')]
+      .find(item => item.dataset.upcomingAnchor === anchor.dataset.upcomingAnchor);
+    if (active) [...results.querySelectorAll('[data-upcoming-control]')]
+      .find(item => item.dataset.upcomingControl === active)?.focus({preventScroll:true});
+    adjustViewport(top, sameAnchor, y);
+  }
+  state.rendered = key;
+  return message;
+}
+
+async function readUpcoming(state) {
+  state.pending?.abort();
+  const controller = new AbortController();
+  state.pending = controller;
+  state.queued = false;
   results.setAttribute('aria-busy','true');
-  showLoading(event);
+  if (!state.packet) {
+    setStatus(state.event ? 'Reading current prices for this game…' : 'Reading current main lines…');
+    showLoading(state.event);
+  }
   try {
-    const response = await fetch('/api/research/data-upcoming?' + request, {
+    const response = await fetch('/api/research/data-upcoming?' + state.request, {
       cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
     });
     const packet = await response.json().catch(() => null);
     if (controller.signal.aborted) return;
-    if (!response.ok || !Array.isArray(packet?.rows)) throw Error(packet?.message || packet?.error || 'Saved lines could not load.');
-    results.replaceChildren();
-    status.textContent = '';
-    if (event) renderGame(packet.rows[0], query, navigate);
-    else if (packet.rows.length) {
-      const filteredFamily = query.get('family');
-      const view = grid(packet.rows, query, navigate);
-      if (filteredFamily) view.dataset.family = filteredFamily;
-      results.append(view);
-      status.textContent = packet.total + (packet.total === 1 ? ' game' : ' games') + ' · Next start first';
-      pageButtons(packet, query, navigate);
-      if (returnToGame) {
-        const row = [...view.querySelectorAll('[data-upcoming-id]')].find(item => item.dataset.upcomingId === returnToGame);
-        row?.querySelector('a')?.focus();
-        returnToGame = null;
-      }
-    } else {
-      status.textContent = packet.total ? 'No games on this page.' :
-        request.size ? 'No upcoming games match. Adjust the filters or clear them.' :
-          'No saved main lines for games in the next 24 hours.';
-      if (packet.offset) pageButtons(packet, query, navigate);
-    }
+    if (!response.ok || !Array.isArray(packet?.rows) || !Number.isFinite(Date.parse(packet.read_at)) || packet.partial)
+      throw Error(packet?.message || packet?.error || 'Current prices could not be read.');
+    if (compareReadTimes(packet.read_at, state.packet?.read_at) < 0) return;
+    state.message = renderUpcoming(state, packet);
+    state.packet = packet;
+    setStatus(state.message);
+    refresh.textContent = 'Refresh prices';
   } catch (error) {
     if (controller.signal.aborted) return;
-    results.replaceChildren();
-    status.textContent = error.name === 'TimeoutError' ? 'Saved lines took too long to load.' : error.message;
-    const retry = node('button', 'Try again');
-    retry.type = 'button';
-    retry.onclick = () => showUpcoming(query, navigate);
-    results.append(retry);
+    if (!state.packet) results.replaceChildren();
+    const message = error.name === 'TimeoutError' ? 'Current prices took too long to load.' : error.message;
+    setStatus(message + (state.packet ? ' Showing the last successful read.' : ''));
+    refresh.textContent = 'Try again';
   } finally {
-    if (!controller.signal.aborted) results.setAttribute('aria-busy','false');
+    if (state.pending === controller) {
+      state.pending = undefined;
+      results.setAttribute('aria-busy','false');
+      if (state.queued) refreshOnSignal(state);
+    }
   }
 }
+
+function suspendUpcoming() {
+  if (!upcoming) return;
+  closeUpdates(upcoming);
+  upcoming.pending?.abort();
+  upcoming.pending = undefined;
+  upcoming.queued = false;
+}
+
+function resumeUpcoming() {
+  if (!upcoming || document.hidden) return;
+  connectUpdates(upcoming);
+  refreshOnSignal(upcoming);
+}
+
+document.addEventListener('visibilitychange', () => document.hidden ? suspendUpcoming() : resumeUpcoming());
+window.addEventListener('pagehide', suspendUpcoming);
+window.addEventListener('pageshow', event => { if (event.persisted) resumeUpcoming(); });

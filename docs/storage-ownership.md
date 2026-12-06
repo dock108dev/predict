@@ -25,11 +25,12 @@ retains its own provider provenance.
 | Calculation settings, inputs, and results | `comparison_policy_revision` has one active settings revision. `comparison_snapshot` and `comparison_snapshot_result` preserve original inputs and exact result bytes. New results also bind the settings revision with a foreign key. Ordinary results hold EV values and the default $100 modeled arbitrage payoff, with its fee evidence identity. | Live and manual comparisons, replay, and pinned Details. |
 | Display and inspection | `comparison_publication` holds live and manual heads, current components, Coverage, and Scanner. `comparison_result_reference` holds ordered members, review pins, and leases. The compact read projection is on the exact result row. | Historical/research comparisons, modeled Arbitrage, Coverage, Raw Odds, and Scanner. |
 | Current Opportunities | `current_pregame_calculation` holds complete per-offer values. `current_pregame_work` retains accepted affected-event work, and `current_pregame_revision` supplies a cheap read cursor. | Opportunities, Browse, Open Game, comparison and Trading Fees examples. |
-| Live Dashboard | The collector updates `native_trading_offer` and its compact book summary and exact snapshot in one transaction. Readers use committed default-stake valuations, check exact validity and apply view filters and ordering. | Dashboard, Follow, and the official experiment's market catalog. |
+| Current market offers | The collector updates `native_trading_offer`, `native_trading_book_summary`, and the exact `native_trading_snapshot` in one transaction. The shared reader binds the published quote, exact revision, valuation basis, book and reference status at one database read time. | Dashboard, Follow, Data Upcoming and game detail, and the live T−10 paper worker. |
+| Saved market captures | `market_pull` and `market_pull_scope` retain captured offers and inputs. `sgo_last_seen` preserves the last accepted observation for history. | Market history, First seen, Last seen, T−10 captures, and exact evidence. |
 | Personal decisions and quote history | The separate private SQLite journal owns original decision snapshots, append-only corrections and observed closes. Source PostgreSQL remains read-only to the journal sampler. | [My Bets, opportunity logging, consistent exports and backup](bet-journal.md). |
 | Owner appearance | The separate private preferences SQLite file owns the applied palette, colors and appearance. Browser state is a cache; an uncommitted first save is not an applied preference. | [Appearance persistence and recovery](ui-design.md#composition-and-responsive-behavior), private `/api/appearance`. |
 | Operations and policy evidence | `data_runtime` and `data_runtime_command` own Stop, pauses, heartbeat, and control acknowledgments. `current_row_state` holds reset epoch, committed source status, and refresh ordering. `delivery_clock` holds delivery telemetry. `public_fee_schedule` holds reviewed fee evidence and `schema_migration` records the upgrade history. | Admin, runtime authority, delivery diagnostics, and calculation. |
-| First paper decisions | `paper_first_decision` owns one immutable first outcome per campaign, game, schedule and checkpoint target. Protected capture commits the evidence before the dispatcher evaluates it. | The live First paper decisions panel and its evidence exports. |
+| First paper decisions | `paper_first_decision` owns one immutable first outcome per campaign, game, schedule and T−10 target. The dispatcher starts from the current published game and kickoff and preserves each selected offer revision and posted-ask sizing inputs. The grading link uses the retained game identity and result. | The live First paper decisions panel and its evidence exports. |
 | Paper replay and grades | Campaign daily replay saves frozen run snapshots. Sporting results and the grading queue preserve versioned results on their own cadence. | Experiments trade and day ledgers, History & evidence, and exports. |
 | Odds history | The opt-in collector stages admitted pregame material changes and their source witnesses in `odds_archive_*`. An independent worker verifies immutable off-host shards before acknowledging their staged membership. In-game quotes are working data, with exact evidence retained for saved or pinned inspections. | [Archive verification and replay](odds-archive-operations.md). |
 
@@ -59,15 +60,18 @@ charged to the shared allowance, while native publication takes only its
 publication lock and checks the Dashboard allowance. The process still
 checks the combined physical limit and the host's free disk floor. Working
 snapshot expiry and protected evidence retention have their existing owners.
-Live book refreshes and prepared board reads continue during T−10. Bulk
+Live book refreshes and current board reads continue during T−10. Bulk
 venue discovery still yields to the capture window, and both paths retain
 their existing venue transport budgets.
 
-The first Dashboard page starts with a prepared snapshot. Focused reads
-then return current ranked candidates from the same work tables, alongside
-exact updates for displayed offers. Newly qualified offers can enter the
-ranking immediately. The browser merges these committed results and orders
-the visible rows by EV.
+Dashboard initial load, refresh and notification-driven updates read the
+same working offers as Follow and Data Upcoming. Notifications signal a
+committed change. Each read applies its own grouping and filters over the
+published values. Dashboard and Follow preserve the exact selection during
+updates. Data Upcoming sorts by next start and groups the best eligible main
+line per family. It labels a sportsbook-only reference when a family has
+no eligible venue line. These reads use PostgreSQL without provider requests
+or scheduling recalculation.
 
 An admitted native offer links to the book revision whose source and receipt
 clocks, confirmation, units, and exact same-outcome ask match the observation.
@@ -80,8 +84,9 @@ source clocks and supplies no book depth to readers.
 The installed app returns HTTP 410 for the retired Scanner page. Its APIs
 and frontend assets are checkout-only. Data uses the retained
 `/api/odds-replay` read for saved captures. The collector starts `PregameOwner`
-for current pregame recovery and the paper worker reads committed Dashboard
-offers. Historical `latest_board` records remain retained.
+for current pregame recovery. The T−10 worker can record a decision from
+committed working offers when the independent Data capture could not register
+or complete. Historical `latest_board` records remain retained.
 [Scanner fixture](../offline/scanner/README.md)
 
 For an installed upgrade, quiesce the app and data processes and create a

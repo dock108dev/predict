@@ -14,6 +14,8 @@ import tempfile
 
 from lane_targets import (
     BROWSER_SETUP,
+    CURRENT_MARKET_SOURCES,
+    CURRENT_MARKET_SQL,
     DASHBOARD_FOCUS_SQL,
     DASHBOARD_WORKSPACE_BROWSER,
     SGO_EXPERIMENT_SQL,
@@ -51,7 +53,7 @@ WORKSPACE_SQL = [
     "tests/test_paper_campaigns_sql.py",
     "tests/test_paper_experiments_sql.py",
 ]
-SELECTABLE_SQL = set(SQL + SGO_SQL + WORKSPACE_SQL) | {
+SELECTABLE_SQL = set(SQL + SGO_SQL + WORKSPACE_SQL) | CURRENT_MARKET_SQL | {
     DASHBOARD_FOCUS_SQL,
     "tests/test_database_roles_sql.py",
 }
@@ -181,7 +183,7 @@ def plan(root, paths, *, full=False):
         elif path in SELECTABLE_SQL:
             sql.add(path)
             reasons.append(f"Changed SQL test {path}")
-        elif native_dashboard_path(path):
+        elif native_dashboard_path(path) or path in CURRENT_MARKET_SOURCES:
             unit.update(
                 portable
                 & {
@@ -191,6 +193,8 @@ def plan(root, paths, *, full=False):
                 }
             )
             sql.update({DASHBOARD_FOCUS_SQL, "tests/test_native_trading_sql.py"})
+            if path in CURRENT_MARKET_SOURCES:
+                sql.update(CURRENT_MARKET_SQL)
             browser.add(DASHBOARD_WORKSPACE_BROWSER)
             reasons.append(f"Native trading and focused Dashboard reads: {path}")
         elif path in BROWSER_SETUP and path.startswith("requirements-browser."):
