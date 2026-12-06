@@ -15,9 +15,9 @@ def test_default_experiments_shows_only_committed_paper_trades():
                     active=False)
     game = dict(result=dict(tickets={'ticket':dict(state='win', pnl_usd='25.00', expected_usd='1.17')},
                             score=dict(away=80,home=76)), title='Stetson at Miami (FL)', league='NCAAB', target_at='2026-12-05T21:50:00Z',
-                pull_id='b' * 64, game_id='c' * 64, tickets=[dict(
+                board_read_at='2026-12-05T21:50:00.320Z', game_id='c' * 64, tickets=[dict(
                     id='ticket', label='Stetson', family='spread', line='28.5', venue='polymarket_us',
-                    posted_odds='+245', ev='1143/10000', stake_usd='10.20')])
+                    posted_odds='+245', ev='1143/10000', stake_usd='10.20', win_profit_usd='25.00')])
     responses = iter([[], [game], None])
     requests = []
 
@@ -52,7 +52,8 @@ def test_default_experiments_shows_only_committed_paper_trades():
             'href', f"/experiments?campaign={campaign['id']}&view=audit")
         page.clock.fast_forward(11000)
         rows = page.get_by_role('list', name='Recorded paper trades')
-        for value in ('Stetson at Miami (FL)', 'Stetson +28.5', '+245', '11.43% EV', '$10.20', 'Won', '$25.00 paper P&L'):
+        for value in ('Stetson at Miami (FL)', 'Stetson +28.5', '+245', '11.43% EV before fees',
+                      '$10.20', 'To win $25.00', 'Won', '$25.00 paper P&L'):
             expect(rows).to_contain_text(value)
         expect(page.get_by_text('Expected P&L')).to_be_visible()
         expect(page.get_by_text('$1.17',exact=True)).to_be_visible()

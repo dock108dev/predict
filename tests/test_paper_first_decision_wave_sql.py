@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from copy import deepcopy
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -17,11 +18,15 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from app.collection.experiment_depth import ExperimentDepth
+from app.collection.native_trading_identity import record as native_record
+from app.comparison import fee_mode
 from app.comparison.execution_contract import expected
-from app.research import experiment, paper, paper_campaigns, paper_first_decisions, paper_live_results, paper_result_worker, workspace
-from app.storage import acquisition_snapshot, experiment_depth, paper_result_queue
+from app.research import experiment, paper, paper_board, paper_campaigns, paper_first_decisions, paper_live_results, paper_result_worker, workspace
+from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_result_queue
 from app.storage.store import encoded, hashed, stamp
 from tests.latest_board_fixture import SOCKET, LatestBoardFixture
+from tests.pregame_fixture import PregameFixture, page
+from tests.test_native_trading_sql import native_book
 from tests.test_paper_campaigns import native_fixed_config
 from tests.test_paper_native import decision
 
@@ -73,9 +78,11 @@ def witness(db, claim, checkpoint, received):
         schedule_id=claim['schedule_id'], target_at=claim['target_at'], deadline_at=claim['deadline_at'])
 
 
-def fixture_campaign(db, target):
+def fixture_campaign(db, target, *, name=None):
     day = paper_campaigns._target_day(target).isoformat()
     body = native_fixed_config(start_date=day, end_date=day, prospective_start_at=experiment.clock(target))
+    if name:
+        body['name'] = name
     config = dict(paper_campaigns.configuration(body), discoverable=True)
     campaign = hashed(config)
     db.execute('UPDATE public.paper_first_decision_epoch SET active_at=%s', (target,))
@@ -171,6 +178,47 @@ def observed_official_commits(db):
         statement_timestamp() AS seen FROM public.ev_experiment_depth_shadow''')}
 
 
+def seed_dashboard_wave(fixture, db, now, target, *, with_total=False):
+    start = target + timedelta(minutes=10)
+    page_fixture = page()
+    event, = page_fixture['data']
+    event['status']['startsAt'] = experiment.clock(start)
+    for odd in event['odds'].values():
+        for book in odd['byBookmaker'].values():
+            book['lastUpdatedAt'] = experiment.clock(now)
+    if with_total:
+        for side, opposing in (('over', 'under'), ('under', 'over')):
+            books = {venue: dict(available=True, odds='-110', overUnder='200.5', lastUpdatedAt=experiment.clock(now))
+                     for venue in ('fanduel', 'draftkings')}
+            identity = f'points-all-game-ou-{side}'
+            event['odds'][identity] = dict(oddID=identity, opposingOddID=f'points-all-game-ou-{opposing}',
+                sideID=side, statEntityID='all', statID='points', periodID='game', betTypeID='ou', byBookmaker=books)
+    game = dict(fixture_game(event['eventID'], target), league='NBA')
+    experiment.discover(db, [game], at=target-timedelta(minutes=1))
+    fee_mode.set_enabled(db, True)
+    with patch('tests.pregame_fixture.AT', experiment.clock(now)):
+        PregameFixture.ingest(fixture, db, page_fixture)
+    _, original = native_book(db, now)
+    books = {}
+    for market, price, size in (
+            ('best-at-ask', '.25', '3400'), ('second-at-ask', '.30', '4000'),
+            ('not-enough-at-ask', '.25', '3333'), ('outside-range', '.24', '10000'),
+            ('below-ev-floor', '.55', '10000')):
+        book = deepcopy(original)
+        book.update(market_id=market, levels=[dict(price=price, quantity=size)])
+        book['_record']['quote']['source']['native_market_id'] = market
+        books[market] = book
+    if with_total:
+        total = deepcopy(original)
+        record = native_record('novig', total['_record']['event'], 'total', 'over', 'buy',
+                              'total', 'over', '200.5', settlement={}, main=True)
+        total.update(market_id='total', outcome_id='over', opposite_outcome_id='under', _record=record,
+                     contract=dict(total['contract'], **expected(record)))
+        books['total'] = total
+    assert native_trading.publish(db, books, at=now)['published'] == len(books)
+    return game
+
+
 class WaveFixture(LatestBoardFixture):
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -207,34 +255,86 @@ class WaveFixture(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class FirstDecisionWaveSQL(WaveFixture):
-    async def test_worker_entry_point_recovers_dispatch_without_stopping_grading(self):
-        target = experiment.utc().replace(microsecond=0) - timedelta(seconds=4)
-        campaign, claims = self.prepare_wave(target, ['trade', 'pass'], offsets={'pass': 2})
-        collector = self.restart_collector()
+    async def test_dashboard_ticket_is_sized_to_win_25_without_first_seen_or_checkpoint(self):
+        now = experiment.utc()
+        target = now - timedelta(seconds=1)
+        start = target + timedelta(minutes=10)
         with self.connect() as db:
-            for label, claim in claims.items():
-                stage_pair(collector, claim, label)
-                received = experiment._dbclock(db)
-                checkpoint = fixture_capture(db, claim, received)
-                witness(db, claim, checkpoint, received)
+            campaign = fixture_campaign(db, target)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            game = seed_dashboard_wave(self, db, now, target, with_total=True)
+            overlapping = fixture_campaign(db, target, name='Overlapping fixture')
+            self.assertEqual(paper_board.publish(db), 2)
+            decisions = [committed_rows(db, identity)[0] for identity in (campaign, overlapping)]
+            self.assertCountEqual([finding['state'] for finding in decisions], ['trade', 'pass'])
+            row = next(finding for finding in decisions if finding['state'] == 'trade')
+            campaign = row['campaign_id']
+            self.assertEqual((row['state'], row['reason']), ('trade', 'qualified_dashboard_trade'))
+            self.assertIsNone(row['checkpoint_id'])
+            self.assertIsNone(row['shadow_id'])
+            self.assertIsNotNone(row['board_read_at'])
+            self.assertCountEqual([ticket['family'] for ticket in row['payload']['tickets']], ['spread', 'total'])
+            ticket, = [item for item in row['payload']['tickets'] if item['family'] == 'spread']
+            saved = db.execute('SELECT native_market_id FROM public.native_trading_offer WHERE snapshot_id=%s',
+                               (ticket['frozen_quote_id'],)).fetchone()
+            self.assertEqual(saved['native_market_id'], 'best-at-ask')
+            self.assertEqual((ticket['stake_usd'], ticket['win_profit_usd'], ticket['returns']['loss']),
+                             ('8.34', '25.01', '0'))
+            self.assertFalse(row['payload']['fees_included'])
+            ledger = paper_first_decisions.read_paper_trades(db, campaign)
+            self.assertEqual(ledger['summary']['trades'], 2)
+            self.assertIsNotNone(ledger['rows'][0]['board_read_at'])
+            self.assertEqual(paper_board.publish(db), 0)
+            later = fixture_campaign(db, target, name='Later fixture')
+            self.assertEqual(paper_board.publish(db), 1)
+            self.assertEqual(committed_rows(db, later)[0]['state'], 'pass')
+            final_at = start + timedelta(hours=3)
+            final = dict(game, source='sportsgameodds', event_id=game['source_event_id'], final=True,
+                         result='completed', home_score=110, away_score=80,
+                         receipt_sha256=hashed('dashboard paper final'), received_at=final_at.isoformat(),
+                         knowledge_at=final_at.isoformat())
+            self.assertEqual(experiment.observe_outcomes(db, [final], at=final_at)['matched'], 1)
+            self.assertEqual(paper_live_results.publish(db), 1)
+            grade = paper_first_decisions.read_paper_trades(db, campaign)['rows'][0]['result']['tickets'][ticket['id']]
+            self.assertEqual((grade['state'], grade['pnl_usd']), ('win', '25.01'))
+
+    async def test_past_dashboard_window_records_a_miss_without_selecting_today_quotes(self):
+        target = experiment.utc() - timedelta(minutes=2)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            experiment.discover(db, [fixture_game('late-fixture', target)], at=target-timedelta(minutes=1))
+            with patch.object(paper_board, 'paper_offers', wraps=paper_board.paper_offers) as read:
+                self.assertEqual(paper_board.publish(db), 1)
+                self.assertEqual(read.call_args.kwargs['games'], {})
+            row, = committed_rows(db, campaign)
+            self.assertEqual((row['state'], row['reason']), ('deadline_miss', 'dashboard_read_window_missed'))
+            self.assertIsNone(row['board_read_at'])
+            self.assertEqual(row['payload']['tickets'], [])
+            self.assertEqual(paper_board.publish(db), 0)
+
+    async def test_worker_entry_point_recovers_dispatch_without_stopping_grading(self):
+        target = experiment.utc() - timedelta(seconds=1)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            experiment.discover(db, [fixture_game('worker-fixture', target)], at=target-timedelta(minutes=1))
+            db.execute("UPDATE public.ev_experiment_task SET state='refused' WHERE checkpoint='late'")
             run_id = workspace.replay(db, '2026-11-23', workspace.PILOT_VERSION, {})['run']['id']
             self.assertTrue(paper_result_queue.read(db, run_id, status_only=True)['pending'])
-        await publish_turn(collector)
 
         stop, failed, allow_retry, retrying, graded = (Event() for _ in range(5))
-        original_pending = paper_campaigns.pending_first_decisions
+        dispatch_board = paper_board.publish
         original_grade = paper_live_results.publish
 
         def fail_once(db):
-            pending = original_pending(db)
             if not failed.is_set():
-                self.assertEqual(len(pending), 2)
                 failed.set()
                 raise RuntimeError('fixture-private-error-detail')
             if not allow_retry.wait(8):
                 raise AssertionError('grading did not finish while dispatch was down')
             retrying.set()
-            return pending
+            return dispatch_board(db)
 
         def grade(db):
             if not failed.wait(8):
@@ -244,14 +344,14 @@ class FirstDecisionWaveSQL(WaveFixture):
             graded.set()
             return result
 
-        dispatch = partial(paper_result_worker.run_first_decisions, connector=self.connect)
+        dispatch = partial(paper_result_worker.run_dashboard_decisions, connector=self.connect)
         grader = partial(paper_result_worker.run, connector=self.connect)
         with (patch.object(paper_result_worker.os, 'nice'),
               patch.object(paper_result_worker.signal, 'signal'),
               patch.object(paper_result_worker, 'Event', return_value=stop),
-              patch.object(paper_result_worker, 'run_first_decisions', dispatch),
+              patch.object(paper_result_worker, 'run_dashboard_decisions', dispatch),
               patch.object(paper_result_worker, 'run', grader),
-              patch.object(paper_campaigns, 'pending_first_decisions', side_effect=fail_once),
+              patch.object(paper_board, 'publish', side_effect=fail_once),
               patch.object(paper_live_results, 'publish', side_effect=grade),
               self.assertLogs(paper_result_worker.__name__, level='WARNING') as logs):
             worker = Thread(target=paper_result_worker.main)
@@ -266,10 +366,10 @@ class FirstDecisionWaveSQL(WaveFixture):
                 for _ in range(80):
                     with self.connect() as db:
                         rows = committed_rows(db, campaign)
-                    if len(rows) == 2:
+                    if rows:
                         break
                     stop.wait(0.05)
-                self.assertEqual({row['state'] for row in rows}, {'trade', 'pass'})
+                self.assertEqual([row['reason'] for row in rows], ['dashboard_offers_unavailable'])
             finally:
                 allow_retry.set()
                 stop.set()

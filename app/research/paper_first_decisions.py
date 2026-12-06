@@ -293,7 +293,7 @@ def read_paper_trades(db, identity=None, *, page=1):
     if campaign is None:
         return dict(campaign=None, campaigns=choices, rows=[], has_next=False)
     size = 25
-    rows = db.execute('''SELECT d.game_id,d.schedule_id,d.target_at,d.checkpoint_id,d.decided_at,
+    rows = db.execute('''SELECT d.game_id,d.schedule_id,d.target_at,d.checkpoint_id,d.decided_at,d.board_read_at,
             d.payload->>'title' title,d.payload->>'league' league,d.payload->'tickets' tickets,
             w.pull_id,w.received_at,grade.payload AS result
         FROM public.paper_first_decision d

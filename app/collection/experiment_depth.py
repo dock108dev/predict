@@ -251,7 +251,8 @@ class ExperimentDepth:
 
     def _targets(self, at, exclude):
         with self.connector() as db:
-            return [task for task in targets(db, at, exclude=exclude) if not task['observed']]
+            return [dict(task, native_capture=False) for task in targets(db, at, exclude=exclude)
+                    if task['legacy_capture'] and not task['observed']]
 
     def _bindings(self, task, at):
         from .native_experiment_depth import VENUES, native_bindings

@@ -44,9 +44,10 @@ function paperTradeRow(row) {
       wager.append(node('strong',selection({...ticket,outcome:ticket.label})),node('small',venue(ticket.venue)));
       const quote=node('div');
       quote.append(node('strong',odds(ticket.posted_odds)));
-      if (ticket.ev!=null) quote.append(node('small',pct(ticket.ev)+' EV','experiment-paper-ev'));
+      if (ticket.ev!=null) quote.append(node('small',pct(ticket.ev)+(row.board_read_at ? ' EV before fees' : ' EV'),'experiment-paper-ev'));
       const stake=node('div');
       if (ticket.stake_usd!=null) stake.append(node('strong',usd(ticket.stake_usd)),node('small','Paper stake'));
+      if (row.board_read_at && ticket.win_profit_usd!=null) stake.append(node('small','To win '+usd(ticket.win_profit_usd)));
       const result=node('div');
       result.append(node('strong',outcomeNames[grade?.state] || (grade ? 'Result unverified' : 'Awaiting result')));
       if (grade?.pnl_usd!=null) result.append(node('small',usd(grade.pnl_usd)+' paper P&L'));

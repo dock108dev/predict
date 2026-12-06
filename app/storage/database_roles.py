@@ -13,23 +13,22 @@ COHORTS = ('pregame_monitor', 'pregame_live', 'pregame_combined')
 SCHEMAS = ('public', 'retained', *COHORTS)
 ARCHIVE_TABLES = ('odds_archive_batch', 'odds_archive_feed_status', 'odds_archive_stage', 'odds_archive_usage')
 
-# Web includes the paper-results subprocess. Several writes are by normal
-# triggers: saved runs register result jobs, and fee settings invalidate prices.
+# Several writes are by normal triggers: saved runs register result jobs,
+# and fee settings invalidate prices.
 WEB_WRITES = {
     'INSERT': tuple("""
         comparison_snapshot comparison_snapshot_result comparison_publication
         comparison_policy_revision comparison_result_reference current_pregame_work
         data_runtime_command paper_campaign paper_campaign_day paper_result_dependency
         paper_result_input paper_result_job paper_result_report research_issue_disposition
-        research_market_census research_market_census_retry research_workspace_definition
+        research_workspace_definition
         research_workspace_finding research_workspace_run public_fee_schedule
     """.split()),
     'UPDATE': tuple("""
         comparison_policy_revision comparison_publication comparison_result_reference
         paper_campaign_day paper_result_input paper_result_job public_fee_schedule
-        research_market_census_retry
     """.split()),
-    'DELETE': ('comparison_result_reference', 'research_market_census_retry'),
+    'DELETE': ('comparison_result_reference',),
 }
 WEB_COLUMNS = {
     'comparison_snapshot': ('lease_until',),
@@ -47,8 +46,8 @@ COLLECTOR_WRITES = {
         current_native_book current_offer current_offer_storage current_native_catalog_recovery
         current_native_market_body current_native_market_recovery current_row_state current_sgo_history
         current_pregame_calculation current_pregame_price current_pregame_work data_runtime_command
-        delivery_clock native_book_revision native_ladder_revision sgo_event_evidence
-        sgo_line_presence sgo_quote_revision
+        delivery_clock native_book_revision native_ladder_revision research_market_census_retry
+        sgo_event_evidence sgo_line_presence sgo_quote_revision
     """.split()),
     'INSERT, UPDATE': tuple("""
         activity_collection_run activity_mode current_pregame_revision data_runtime
@@ -58,7 +57,7 @@ COLLECTOR_WRITES = {
         public_fee_schedule research_record research_retention_accounting research_retention_disposition
         odds_archive_feed_status odds_archive_head
     """.split()),
-    'INSERT': ('paper_result_input',),
+    'INSERT': ('paper_result_input', 'research_market_census'),
     'DELETE': ('odds_archive_head',),
 }
 COHORT_WRITES = tuple("""
@@ -125,9 +124,13 @@ def _grant_policy(db):
     if db.execute("SELECT to_regclass('public.paper_campaign_retirement') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT', 'public', ('paper_campaign_retirement',), WEB)
     if db.execute("SELECT to_regclass('public.paper_first_decision') IS NOT NULL AS present").fetchone()['present']:
-        grant(db, 'INSERT', 'public', ('paper_first_decision',), WEB)
+        db.execute('REVOKE INSERT ON public.paper_first_decision FROM predict_web')
+        grant(db, 'INSERT', 'public', ('paper_first_decision',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.paper_first_decision_grade') IS NOT NULL AS present").fetchone()['present']:
-        grant(db, 'INSERT, UPDATE', 'public', ('paper_first_decision_grade',), WEB)
+        db.execute('REVOKE INSERT, UPDATE ON public.paper_first_decision_grade FROM predict_web')
+        grant(db, 'INSERT, UPDATE', 'public', ('paper_first_decision_grade',), COLLECTOR)
+    db.execute('REVOKE INSERT ON public.research_market_census FROM predict_web')
+    db.execute('REVOKE INSERT, UPDATE, DELETE ON public.research_market_census_retry FROM predict_web')
     if db.execute("SELECT to_regclass('public.sgo_last_seen') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT, UPDATE', 'public', ('sgo_last_seen',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.pregame_cohort_work') IS NOT NULL AS present").fetchone()['present']:

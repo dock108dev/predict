@@ -56,12 +56,12 @@ def test_runtime_role_writes_and_denials(db, monkeypatch):
         campaign = paper_campaigns.create(web, fixed_config())
         assert paper_campaigns.view(web, campaign['id'])['config']['target_profit_usd'] == '10'
         assert web.execute('SELECT active_at FROM public.paper_first_decision_epoch').fetchone()['active_at']
-        assert web.execute("SELECT has_table_privilege('public.paper_first_decision', 'INSERT') allowed"
-                           ).fetchone()['allowed']
-        assert not collector.execute("SELECT has_table_privilege('public.paper_first_decision', 'INSERT') allowed"
-                                     ).fetchone()['allowed']
+        assert not web.execute("SELECT has_table_privilege('public.paper_first_decision', 'INSERT') allowed"
+                               ).fetchone()['allowed']
+        assert collector.execute("SELECT has_table_privilege('public.paper_first_decision', 'INSERT') allowed"
+                                 ).fetchone()['allowed']
         for privilege in ('INSERT', 'UPDATE'):
-            for actor, allowed in ((web, True), (collector, False)):
+            for actor, allowed in ((web, False), (collector, True)):
                 assert actor.execute("SELECT has_table_privilege('public.paper_first_decision_grade', %s) allowed",
                                      (privilege,)).fetchone()['allowed'] is allowed
         for actor in (web, collector):
@@ -105,13 +105,14 @@ def test_runtime_role_writes_and_denials(db, monkeypatch):
         for runtime, queries in (
             (web, ("DELETE FROM data_runtime", "UPDATE odds_archive_stage SET batch_id=NULL",
                    "UPDATE current_pregame_price SET game_key='invalid'", "DELETE FROM paper_campaign",
-                   "DELETE FROM paper_first_decision", "UPDATE paper_first_decision_epoch SET active_at=now()",
+                   "INSERT INTO paper_first_decision DEFAULT VALUES", "DELETE FROM paper_first_decision",
+                   "UPDATE paper_first_decision_epoch SET active_at=now()",
                    "DELETE FROM ev_experiment_accounting", "DELETE FROM ev_experiment_task",
                    "INSERT INTO ev_experiment_depth DEFAULT VALUES", "DELETE FROM sgo_event_evidence",
                    "DELETE FROM native_trading_snapshot", "DELETE FROM native_trading_sgo_work",
                    "INSERT INTO sgo_last_seen DEFAULT VALUES")),
             (collector, ("UPDATE paper_campaign SET payload='{}'", "DELETE FROM odds_archive_batch",
-                         "INSERT INTO paper_first_decision DEFAULT VALUES",
+                         "DELETE FROM paper_first_decision",
                          "DELETE FROM odds_archive_stage", "DELETE FROM ev_experiment_accounting",
                          "INSERT INTO odds_archive_stage(batch_id) VALUES (NULL)",
                          "INSERT INTO public.schema_migration VALUES('fake','fake')", "DELETE FROM sgo_last_seen")),

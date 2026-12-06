@@ -8,13 +8,13 @@ from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSIO
 from app.diagnostics import failure
 from app.storage.store import encoded
 
-from . import experiment, paper, paper_results, records
+from . import experiment, paper, paper_board, paper_results, records
 
 
 def _grade(ticket, known, result):
     if result['state'] != 'final':
         return dict(state=result['state'], reason=result['reason'])
-    if ticket.get('execution_rule') != NATIVE_FIXED_PROFIT_VERSION or not ticket.get('side'):
+    if ticket.get('execution_rule') not in (NATIVE_FIXED_PROFIT_VERSION, paper_board.EXECUTION_RULE) or not ticket.get('side'):
         return dict(state='unresolved', reason='saved_scoring_terms_unavailable')
     identity = dict(family=ticket['family'], outcome=ticket['side'], line=ticket['line'],
                     period=ticket.get('period', 'full_game'))
@@ -50,7 +50,7 @@ def _result(row, saved):
 
 
 def publish(db, *, limit=8):
-    rows = db.execute('''SELECT d.campaign_id,d.game_id,d.schedule_id,d.target_at,
+    rows = db.execute('''SELECT d.campaign_id,d.game_id,d.schedule_id,d.target_at,d.board_read_at,
             d.payload->'tickets' AS tickets,g.outcome_id
         FROM public.paper_first_decision d JOIN public.ev_experiment_game g ON g.id=d.game_id
         LEFT JOIN public.paper_first_decision_grade grade ON
@@ -72,7 +72,8 @@ def publish(db, *, limit=8):
         with db.transaction():
             if not db.execute('SELECT pg_try_advisory_xact_lock(%s) AS held', (records.LOCK,)).fetchone()['held']:
                 break
-            experiment._admit(db, len(encoded(payload)))
+            admission = experiment._storage_runway if row['board_read_at'] else experiment._admit
+            admission(db, len(encoded(payload)))
             changed += db.execute('''INSERT INTO public.paper_first_decision_grade AS grade
                 (campaign_id,game_id,schedule_id,target_at,outcome_id,payload)
                 SELECT %(campaign_id)s,id,%(schedule_id)s,%(target_at)s,outcome_id,%(payload)s

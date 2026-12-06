@@ -170,6 +170,10 @@ const firstStateCounts={trade:['paper trade'],pass:['verified pass','verified pa
   evidence_failure:['lacked evidence','lacked evidence'],source_failure:['sportsbook capture failure'],
   deadline_miss:['missed the processing deadline','missed the processing deadline']};
 const firstReasons={ev_below_floor:'Below the EV floor',qualified_paper_trade:'Qualified at the live decision',
+  qualified_dashboard_trade:'Qualified from the live Dashboard',
+  dashboard_read_window_missed:'No Dashboard read during the T−10 window',
+  no_nonconflicting_dashboard_trade:'No eligible nonconflicting trade on the Dashboard',
+  dashboard_offers_unavailable:'No current matched Dashboard offers at the read',
   insufficient_displayed_size:'Insufficient displayed size',quote_expired:'Quote expired before the decision',
   no_usable_official_offer:'No verified official offer',
   official_evidence_not_available_by_deadline:'Official evidence missed the decision deadline',
@@ -198,7 +202,8 @@ function firstDecisionRows(rows) {
     audit.append(node('summary',`Decided ${exactClock(row.decided_at)}`),pairs({
       'T−10 checkpoint':exactClock(row.target_at),'Source deadline':exactClock(row.deadline_at),
       'First visible deadline':exactClock(row.decision_deadline_at),
-      'Source commit':exactClock(row.source_commit_at),'Official evidence recorded':exactClock(row.official_recorded_at),
+      ...(row.payload?.source==='dashboard' ? {'Dashboard read':exactClock(row.board_read_at)} :
+        {'Source commit':exactClock(row.source_commit_at),'Official evidence recorded':exactClock(row.official_recorded_at)}),
       ...(row.quote_expires_at ? {'Quote expiry':exactClock(row.quote_expires_at)} : {}),
     }));
     item.append(detail,audit);

@@ -201,6 +201,31 @@ def _current_reference(row):
     return None
 
 
+def paper_offers(db, *, games, at):
+    """Read every current board offer for the sampled games, independent of paging."""
+    if not games:
+        return []
+    events, starts = zip(*games, strict=True)
+    return db.execute(f'''SELECT o.snapshot_id, o.game_link,
+        snap.payload->'row' AS quote, snap.payload->'reference' AS reference,
+        o.reference_valid_until
+        FROM unnest(%(events)s::text[],%(starts)s::timestamptz[]) game(event_id,starts_at)
+        JOIN public.native_trading_book_summary b ON (b.sgo_event_id,b.sgo_start)=(game.event_id,game.starts_at)
+        JOIN public.native_trading_offer o ON o.id=b.offer_id
+        JOIN public.native_trading_snapshot snap ON snap.id=o.snapshot_id
+        {_source_event('o.game_link')}
+        WHERE o.active AND o.starts_at>%(at)s AND o.published_at<=%(at)s
+          AND b.priced AND b.reason IS NULL AND COALESCE(b.lifecycle_until>%(at)s,true)
+          AND NOT {_stream_interrupted('b.receipt_source','b.venue','b.received_at::timestamptz')}
+          AND NOT {_game_closed('o.game_link','%(at)s')}
+          AND COALESCE(({_execution_deadline_sql('o.book','b.receipt_source')})>%(at)s,true)
+          AND o.game_link->>'status'='matched' AND o.game_link->>'reference_publication_reason' IS NULL
+          AND o.reference_valid_until>%(at)s
+          AND {_reference_current('o.game_link', "(snap.payload->'reference')")}
+          AND NOT {_reference_changed("(snap.payload->'reference')")}
+        ORDER BY o.id''', dict(events=list(events), starts=list(starts), at=at)).fetchall()
+
+
 def _dashboard_row(row, found):
     if until := found.get('execution_valid_until'):
         row['execution_valid_until'] = until.astimezone(timezone.utc).isoformat()

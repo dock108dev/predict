@@ -1,6 +1,7 @@
 """Independent collection and shared calculation owner for the ordinary database."""
 import argparse
 import asyncio
+from contextlib import suppress
 import inspect
 import logging
 import os
@@ -509,6 +510,30 @@ def needs_storage_interval(report, *, sql_bytes=None):
                for r in report.get('deferred', ()))
 
 
+async def supervise_paper_results(stopping):
+    while not stopping.is_set():
+        try:
+            worker = await asyncio.create_subprocess_exec(sys.executable, '-m', 'app.research.paper_result_worker')
+        except OSError as error:
+            failure(__name__, 'paper_result_worker_start', error)
+        else:
+            try:
+                await worker.wait()
+            finally:
+                if worker.returncode is None:
+                    with suppress(ProcessLookupError):
+                        worker.terminate()
+                    try:
+                        await asyncio.wait_for(worker.wait(), timeout=5)
+                    except TimeoutError:
+                        with suppress(ProcessLookupError):
+                            worker.kill()
+                        await worker.wait()
+            if not stopping.is_set():
+                logging.warning('Paper result worker exited (%s); restarting', worker.returncode)
+        await asyncio.sleep(1)
+
+
 async def run(config_path=None, shutdown_deadline=None):
     from app.collection.pregame_owner import PregameOwner
     runtime = DataRuntime(config_path=config_path, board_factory=PregameOwner,
@@ -524,13 +549,15 @@ async def run(config_path=None, shutdown_deadline=None):
     await runtime.start()
     from .public_fee_refresh import run as refresh_public_fees
     fee_task = asyncio.create_task(refresh_public_fees(runtime), name='predict-public-fee-schedule')
+    paper_task = asyncio.create_task(supervise_paper_results(runtime.stopping), name='predict-paper-results')
     try:
         await runtime.stopping.wait()
     finally:
         runtime.begin_shutdown()
         runtime.shutdown_phase('data_runtime_fee_refresh_close')
         fee_task.cancel()
-        await asyncio.gather(fee_task, return_exceptions=True)
+        paper_task.cancel()
+        await asyncio.gather(fee_task, paper_task, return_exceptions=True)
         await runtime.close()
         runtime.shutdown_phase('data_runtime_event_loop_close')
     return int(runtime.failed), runtime.storage_interval and not runtime.failed and not signalled

@@ -270,6 +270,8 @@ def plan(root, paths, *, broad=False):
             "app/storage/experiment_depth.py",
             "app/storage/migrations/135_paper_first_decision.sql",
             "app/storage/migrations/138_live_paper_grades.sql",
+            "app/storage/migrations/140_dashboard_paper_decisions.sql",
+            "app/research/paper_board.py",
             "app/research/paper_first_decisions.py",
             "app/research/paper_live_results.py",
             "app/research/paper_result_worker.py",

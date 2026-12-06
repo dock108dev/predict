@@ -1,4 +1,4 @@
-"""Supervise the web server and its independent read preparation and results workers."""
+"""Supervise the web server and its independent read preparation worker."""
 
 import signal
 import subprocess
@@ -11,15 +11,12 @@ def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     args = sys.argv[1:]
-    local = '--local' in args
-    if local:
+    if '--local' in args:
         args.remove('--local')
     commands = [
         [sys.executable, "-m", "app.dashboard.opportunity_board", *args],
         [sys.executable, "-m", "app.dashboard.prepared_worker"],
     ]
-    if not local:
-        commands.append([sys.executable, "-m", "app.research.paper_result_worker"])
     children = []
     try:
         for command in commands:
