@@ -72,10 +72,7 @@ function legResult(pin, leg, now) {
     section.append(facts([
       ['Saved price', savedPrice == null ? 'Unavailable' :
         `${Number((savedPrice * 100).toFixed(6))}¢ per $1 payout${american ? ` (${american})` : ''}`],
-      ['Event / market / outcome', [leg.event_id, leg.market_id, leg.outcome_id].join(' / ')],
-      ['Scheduled start', time(leg.kickoff)],
-      ['Source time', time(leg.source_at)], ['Received', time(leg.received_at)],
-      ['Settlement', terms.available ? [terms.rule_id, readable(terms.overtime), readable(terms.equality)].filter(Boolean).join(' · ') : 'Unverified'],
+      ['Settlement', terms.available ? [readable(terms.overtime), readable(terms.equality)].filter(Boolean).join(' · ') : 'Unverified'],
       ['Cancellation and void treatment', terms.void ? readable(terms.void) : 'Unverified'],
       ['Venue access', [access?.gap && reason(access.gap), access?.collection && reason(access.collection), 'Account access unverified'].filter(Boolean).join(' · ')],
       ...(fill?.supported_payout_usd != null ? [
@@ -100,7 +97,6 @@ function renderCheck(output, result, pins, now, earlier = false) {
     element('p', `Target winning payout ${money(result.requested_gross_payout_per_leg_usd)} per leg.`));
   if (result.reason && result.reason !== 'one_or_both_legs_unavailable') output.append(element('p', reason(result.reason)));
   if (result.saved_overlap) {
-    output.append(element('p', `Saved overlap ${time(result.saved_overlap.start)} to ${time(result.saved_overlap.end)}.`));
     if (windowEnded) output.append(element('p', 'The saved books no longer overlap.'));
   }
   if (result.status === 'modeled') {
@@ -119,7 +115,7 @@ function renderCheck(output, result, pins, now, earlier = false) {
 export function opposingLegs(row, {signal, clock} = {}) {
   const section = element('section');
   section.className = 'amount-research';
-  section.append(element('h3', 'Compare opposing legs'), element('p', 'Keep this exact quote, then open and keep its opposing quote.'));
+  section.append(element('p', 'Keep this quote, then open and keep the opposing quote.'));
   const identity = quoteId(row);
   const pin = {identity, label: `${selection(row)} · ${row.game} · ${bookName(row.venue)}`};
   const controls = element('div');

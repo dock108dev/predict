@@ -158,7 +158,6 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
 #dashboard-inspector-content section { margin-block: .9rem; }
 #dashboard-inspector-content :is(h3,p,ul) { margin-block: .45rem; }
 #dashboard-inspector-content details { margin-block: .65rem; }
-#dashboard-inspector-content pre { max-height: 22rem; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .dashboard-facts { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: .25rem .85rem; margin-block: .45rem; }
 .dashboard-facts dt { font-weight: 600; }
 .dashboard-facts dd { margin: 0; overflow-wrap: anywhere; }
@@ -424,7 +423,6 @@ html:has(#dashboard-main) { overflow-anchor: none; }
 .dashboard-inspector .amount-research form:has([data-price-scope]) :is(input, select) { width: 100%; max-width: none; }
 .dashboard-amount-result-status { color: var(--muted); font-size: .83rem; }
 .dashboard-amount-result-status[data-pass] { color: var(--decision-warning); }
-.dashboard-amount-evidence { font-size: .83rem; }
 .dashboard-inspector #dashboard-inspector-content .amount-research { margin-block: .6rem; border-block: 0; padding-block: 0; }
 .dashboard-inspector :is(.dashboard-facts,.liquidity-details dl) { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
 @container dashboard (width < 600px) {

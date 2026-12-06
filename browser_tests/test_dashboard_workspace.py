@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 from unittest import skipUnless
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
 
@@ -196,11 +196,10 @@ class DashboardUpcoming(PregameFixture):
             self.assertEqual(narrowed["rows"][0]["native_source"]["native_market_id"], "ref-gap")
             self.assertEqual(narrowed["confirmed_venue_books"]["scope"]["horizon_seconds"], 3600)
             self.assertFalse(narrowed["schedule_only"])
-            await quiet.get_by_role("button", name=re.compile("View evidence")).click()
+            await quiet.get_by_role("button", name=re.compile("View details")).click()
             dialog = tab.get_by_role("dialog")
             await dialog.locator("#dashboard-inspector-details > summary").click()
-            await dialog.get_by_text("Price and evidence", exact=True).click()
-            await expect(dialog.get_by_text("Last observed venue price")).to_be_visible()
+            await expect(dialog.locator("#dashboard-odds-comparison").get_by_text("Saved ask")).to_be_visible()
             await dialog.get_by_role("button", name="Close").click()
             games = tab.get_by_role(
                 "region", name="Scheduled games without venue offers"
@@ -728,11 +727,10 @@ class DashboardFollowBooks(PregameFixture):
                 await dialog.locator(INSPECTOR_DETAILS).click()
                 await dialog.get_by_text("Advanced sizing", exact=True).click()
                 await expect(budget).to_be_visible()
-                export = dialog.get_by_role("link", name="Export saved evidence")
-                async with tab.expect_download() as first_export:
-                    await export.click()
-                opening_export = (await (await first_export.value).path()).read_bytes()
-                opening_native = json.loads(opening_export)["native_offer"]
+                export_url = origin + "api/research/market-export?" + urlencode(identity)
+                opening_export = await tab.request.get(export_url)
+                opening_native = (await opening_export.json())["native_offer"]
+                await expect(dialog.get_by_role("link", name="Export saved evidence")).to_have_count(0)
                 assert opening_native["row"]["revision"] == initial["revision"]
 
                 await selected_budget(25, 25)
@@ -751,7 +749,7 @@ class DashboardFollowBooks(PregameFixture):
                 assert hundred["size_status"] == "partial_size"
                 await expect(result).to_contain_text("$75.00")
                 assert Fraction(hundred["limit_price"]) == Fraction(".25")
-                await expect(result).to_contain_text("Book source timeNot recorded")
+                await expect(result.get_by_text("Book source time", exact=True)).to_have_count(0)
                 await expect(result).to_contain_text("Book ageConfirmed")
 
                 await budget.focus()
@@ -797,8 +795,8 @@ class DashboardFollowBooks(PregameFixture):
                 await tab.evaluate("setDashboardHidden(true)")
                 repaired = publish([(".5", "26000")])
                 await tab.evaluate("setDashboardHidden(false)")
-                await expect(dialog.locator(".native-quote-summary")).to_contain_text(
-                    "50% (+100)", timeout=7500
+                await expect(dialog.locator("#dashboard-odds-comparison")).to_contain_text(
+                    "50%", timeout=7500
                 )
                 await expect(result).to_contain_text("$100.00", timeout=7500)
                 await expect(budget).to_have_value("100")
@@ -829,17 +827,14 @@ class DashboardFollowBooks(PregameFixture):
                     {key: request[key] for key in identity} == identity
                     for request in amount_requests
                 )
-                async with tab.expect_download() as final_export:
-                    await export.click()
-                assert (
-                    await (await final_export.value).path()
-                ).read_bytes() == opening_export
+                final_export = await tab.request.get(export_url)
+                assert (await final_export.json())["native_offer"] == opening_native
 
                 current_history = dialog.get_by_role(
-                    "link", name="Open current quote in Market history"
+                    "link", name="Current quote in Data"
                 )
                 original_history = dialog.get_by_role(
-                    "link", name="Open originally opened quote in Market history"
+                    "link", name="Original quote in Data"
                 )
                 original_href = await original_history.get_attribute("href")
                 assert parse_qs(urlparse(original_href).query)["revision"] == [
@@ -1147,7 +1142,7 @@ class DashboardCommittedBooks(LatestBoardFixture):
                 ).to_have_count(0)
                 if not selected_venue:
                     saved = row.get_by_role(
-                        "button", name=re.compile(r"View evidence$")
+                        "button", name=re.compile(r"View details$")
                     )
                     async with page.expect_response(
                         lambda response: (
@@ -2036,7 +2031,7 @@ def test_dashboard_reconnects_and_coalesces_fallback_while_catching_up(venue):
                 await page.clock.fast_forward(7000)
                 assert len(board_scopes) == 2
                 release.set()
-                quote = page.get_by_role("button", name=re.compile(r"View evidence$"))
+                quote = page.get_by_role("button", name=re.compile(r"View details$"))
                 await expect(quote).to_be_visible()
                 await expect(
                     page.get_by_role("button", name="Refresh Dashboard")
@@ -2267,7 +2262,7 @@ def test_live_dashboard_updates_values_without_reordering_visible_rows(
                 await alpha.scroll_into_view_if_needed()
                 await alpha.get_by_text("1 other quote", exact=True).click()
                 alternate = alpha.get_by_role(
-                    "button", name=re.compile(r"Kalshi · View evidence$")
+                    "button", name=re.compile(r"Kalshi · View details$")
                 )
                 await alternate.focus()
 
@@ -2298,7 +2293,7 @@ def test_live_dashboard_updates_values_without_reordering_visible_rows(
                 await expect(alternate).to_be_visible()
 
                 target = alpha.get_by_role(
-                    "button", name=re.compile(r"Novig · View evidence$")
+                    "button", name=re.compile(r"Novig · View details$")
                 )
                 # Finish inside the same physical control after the visible odds
                 # and exact revision have changed due to a committed notice.
@@ -2606,13 +2601,13 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         trigger = table.get_by_role(
             "button",
-            name="Orlando Magic -1.5 · Milwaukee Bucks at Orlando Magic · ProphetX · View evidence",
+            name="Orlando Magic -1.5 · Milwaukee Bucks at Orlando Magic · ProphetX · View details",
         )
         trigger.focus()
         trigger.press("Enter")
         inspector = page.get_by_role("dialog")
         expect(
-            inspector.get_by_role("heading", name="Reference prices")
+            inspector.locator("#dashboard-odds-comparison").get_by_text("FanDuel", exact=False)
         ).to_be_visible()
         expect(
             inspector.get_by_role("heading", name="Liquidity at $100.00")
@@ -2620,8 +2615,8 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         expect(
             inspector.get_by_text("Full size · +10.50% at $100.00", exact=False)
         ).to_be_visible()
-        inspector.get_by_text("Public book evidence", exact=True).click()
-        expect(inspector.get_by_text("exact-native-market", exact=True)).to_be_visible()
+        expect(inspector.get_by_text("Public book evidence", exact=True)).to_have_count(0)
+        expect(inspector.get_by_text("exact-native-market", exact=True)).to_have_count(0)
         inspector.get_by_role("button", name="$25", exact=True).click()
         expect(
             inspector.get_by_role("heading", name="Liquidity at $25.00")
@@ -2629,24 +2624,12 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         expect(
             inspector.get_by_text("Full size · +12.00% at $25.00", exact=False)
         ).to_be_visible()
-        expect(inspector.get_by_text("$0 modeled fees", exact=False)).to_be_visible()
-        expect(
-            inspector.get_by_text("home (this bet) · -110", exact=False)
-        ).to_be_visible()
-        inspector.get_by_text("Net expected value", exact=True).click()
-        expect(
-            inspector.get_by_text(
-                "Net EV = p × win return + (1 − p) × loss return.", exact=True
-            )
-        ).to_be_visible()
-        expect(
-            inspector.get_by_role("link", name="Open original odds pull in Data")
-        ).to_have_attribute(
-            "href", "/data?evidence=pulls&pull=covering-pull&sport=NBA&family=spread"
+        expect(inspector.get_by_text("Calculation evidence", exact=True)).to_have_count(0)
+        inspector.locator(INSPECTOR_DETAILS).click()
+        expect(inspector.get_by_role("link", name="View market history")).to_have_attribute(
+            "href", re.compile(r"pull=covering-pull.*revision=offer-revision")
         )
-        with page.expect_download() as transfer:
-            inspector.get_by_role("link", name="Export this calculation").click()
-        assert "offer-revision" in transfer.value.path().read_text()
+        expect(inspector.get_by_role("link", name="Export this calculation")).to_have_count(0)
         assert urlparse(page.url).path == "/"
         inspector.get_by_role("button", name="Close", exact=True).click()
         expect(trigger).to_be_focused()
@@ -2710,7 +2693,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         other_quotes = game_rows.nth(1).get_by_text("1 other quote", exact=True)
         other_quotes.click()
         other_trigger = game_rows.nth(1).get_by_role(
-            "button", name=re.compile("Kalshi · View evidence$")
+            "button", name=re.compile("Kalshi · View details$")
         )
         expect(other_trigger).to_be_visible()
         other_trigger.click()
@@ -2720,7 +2703,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
             )
         ).to_be_visible()
         expect(
-            inspector.get_by_role("heading", name="Reference prices")
+            inspector.locator("#dashboard-odds-comparison").get_by_text("FanDuel", exact=False)
         ).to_be_visible()
         inspector.get_by_role("button", name="Close", exact=True).click()
         expect(other_trigger).to_be_focused()
@@ -2970,16 +2953,15 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
             "Availability unknown"
         )
         table.get_by_role(
-            "button", name=re.compile(r"Home University -3\.5.*View evidence")
+            "button", name=re.compile(r"Home University -3\.5.*View details")
         ).click()
         dialog = page.get_by_role("dialog")
+        expect(dialog.get_by_text("Advanced details", exact=True)).to_be_visible()
+        expect(dialog.get_by_role("link", name="View market history")).to_be_hidden()
         open_advanced_sizing(dialog)
-        dialog.get_by_text("Price and evidence", exact=True).click()
         dialog.get_by_text("Fill details", exact=True).click()
-        expect(
-            dialog.get_by_text("Exact sportsbook reference unavailable.", exact=True)
-        ).to_be_visible()
-        expect(dialog.get_by_text("canonical:fixture", exact=True)).to_be_visible()
+        expect(dialog.get_by_text("canonical:fixture", exact=True)).to_have_count(0)
+        expect(dialog.locator("pre")).to_have_count(0)
         expect(
             dialog.get_by_role("heading", name="Liquidity at $100.00")
         ).to_have_count(1)
@@ -3008,16 +2990,13 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
             ).to_be_visible()
         expect(dialog.get_by_text("Modeled fee", exact=True)).to_be_visible()
         expect(dialog.get_by_text("Modeled EV", exact=False)).to_have_count(0)
-        evidence = dialog.locator("#dashboard-inspector-evidence")
-        expect(
-            dialog.locator("#dashboard-inspector-content").get_by_text(
-                "25% (+300)", exact=True
-            )
-        ).to_be_visible()
-        expect(evidence.get_by_text("30% (+233)", exact=True)).to_be_visible()
-        with page.expect_download() as transfer:
-            dialog.get_by_role("link", name="Export saved evidence").click()
-        assert "official-home" in transfer.value.path().read_text()
+        dialog.get_by_text("Originally opened quote", exact=True).click()
+        expect(dialog.locator("#dashboard-inspector-evidence").get_by_text("25% (+300)", exact=True)).to_be_visible()
+        expect(dialog.locator("#dashboard-odds-comparison dd").first).to_have_text(re.compile(r"30%.*\+233"))
+        expect(dialog.get_by_role("link", name="View market history")).to_have_attribute(
+            "href", re.compile(r"offer=.*revision=")
+        )
+        expect(dialog.get_by_role("link", name="Export saved evidence")).to_have_count(0)
         dialog.get_by_role("button", name="Close", exact=True).click()
         coverage = page.locator("#dashboard-liquidity-coverage")
         page.locator("#dashboard-support > summary").click()
@@ -3184,7 +3163,7 @@ def test_open_dashboard_amount_retains_through_cache_window_then_rechecks_same_s
         page.clock.install(time=now - timedelta(hours=4))
         page.route("**/*", serve)
         page.goto("http://predict.fixture/?board_view=all")
-        page.get_by_role("button", name=re.compile("View evidence")).click()
+        page.get_by_role("button", name=re.compile("View details")).click()
         dialog = page.get_by_role("dialog")
         if native:
             open_advanced_sizing(dialog)
@@ -3199,28 +3178,12 @@ def test_open_dashboard_amount_retains_through_cache_window_then_rechecks_same_s
         expect(output.get_by_text("Full size", exact=False)).to_be_visible()
         expect(output.get_by_text("Supported cash budget", exact=True)).to_be_visible()
         expect(latest).to_be_hidden()
-        expect(
-            output.get_by_text("Book source time", exact=True).locator(
-                "xpath=following-sibling::dd[1]"
-            )
-        ).to_have_text("Not recorded")
-        expect(
-            output.get_by_text("Book received", exact=True).locator(
-                "xpath=following-sibling::dd[1]"
-            )
-        ).to_contain_text("3:00:00 PM ET")
-        expect(
-            output.get_by_text("Book expires", exact=True).locator(
-                "xpath=following-sibling::dd[1]"
-            )
-        ).to_contain_text("3:00:20 PM ET")
-        output.get_by_text("Public book evidence", exact=False).click()
-        expect(output.get_by_text("330 native units", exact=False)).to_be_visible()
+        expect(output.get_by_text("Book source time", exact=True)).to_have_count(0)
+        expect(output.get_by_text("Public book evidence", exact=True)).to_have_count(0)
 
         page.clock.fast_forward(21_000)
         expect(output.get_by_text("Full size", exact=False)).to_be_visible()
         expect(output.get_by_text("Supported cash budget", exact=True)).to_be_visible()
-        expect(output.get_by_text("330 native units", exact=False)).to_be_visible()
         expect(budget).to_have_value("500")
         expect(latest).to_be_hidden()
 
@@ -3252,7 +3215,7 @@ def test_open_dashboard_amount_retains_through_cache_window_then_rechecks_same_s
         expect(latest).to_contain_text(
             "Modeled $24.80 using a matching book at the time of this check."
         )
-        expect(output.get_by_text("150 native units", exact=False)).to_be_visible()
+        expect(output.get_by_text("40.00¢ (+150)", exact=True)).to_be_visible()
         if native:
             summary = dialog.locator(".native-quote-summary")
             comparison = dialog.locator("#dashboard-odds-comparison")
@@ -3423,7 +3386,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         page.route("**/*", serve)
         page.goto("http://predict.fixture/")
         table = page.get_by_role("table", name="Upcoming markets")
-        live = table.get_by_role("button", name=re.compile("View evidence"))
+        live = table.get_by_role("button", name=re.compile("View details"))
         expect(live).to_be_visible()
         expect(table).to_contain_text(posted)
         expect(table).to_contain_text("$99.63 supported")
@@ -3475,7 +3438,6 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
             expect(dialog.locator("#dashboard-inspector-status")).to_contain_text(
                 "Originally opened quote · Quote withdrawn."
             )
-            dialog.get_by_text("Price and evidence", exact=True).click()
             dialog.get_by_text("Originally opened quote", exact=True).click()
             expect(
                 dialog.locator("#dashboard-inspector-evidence").get_by_text(
@@ -3510,7 +3472,6 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
             f"Originally opened quote · {last_status}."
         )
         open_advanced_sizing(dialog)
-        dialog.get_by_text("Price and evidence", exact=True).click()
         dialog.get_by_text("Originally opened quote", exact=True).click()
         expect(dialog.get_by_text("Saved venue price", exact=True)).to_be_visible()
         expect(
@@ -3591,7 +3552,6 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         )
         live.click()
         dialog.locator(INSPECTOR_DETAILS).click()
-        dialog.get_by_text("Price and evidence", exact=True).click()
         previous = dialog.locator(".dashboard-last-calculated")
         expect(previous).to_contain_text("-0.18%")
         expect(previous).to_contain_text("at +108")
@@ -3768,7 +3728,7 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
             has=page.get_by_role("button", name=re.compile("Washington Huskies -23.5"))
         )
         winner_button = winner.get_by_role(
-            "button", name=re.compile(r"Polymarket US · View evidence$")
+            "button", name=re.compile(r"Polymarket US · View details$")
         )
         expect(rows.first).to_have_attribute("data-bet", "washington")
         expect(winner).to_contain_text("$252.50")
@@ -3781,8 +3741,8 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
             dialog.get_by_role("heading", name=re.compile("Polymarket US"))
         ).to_be_visible()
         dialog.locator(INSPECTOR_DETAILS).click()
-        dialog.get_by_text("Price and evidence", exact=True).click()
-        expect(dialog.get_by_text("3042967", exact=True)).to_be_visible()
+        expect(dialog.get_by_text("3042967", exact=True)).to_have_count(0)
+        expect(dialog.get_by_role("link", name="View market history")).to_have_attribute("href", re.compile("revision="))
         top = table.evaluate("el => el.getBoundingClientRect().top + scrollY")
 
         page.clock.run_for(10_000)
@@ -4131,7 +4091,7 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         expect(saved_rows.nth(1)).to_contain_text("Current book")
         expect(saved_rows.nth(2)).to_contain_text("Withdrawn")
         opener = saved_rows.nth(1).get_by_role(
-            "button", name=re.compile(r"View evidence$")
+            "button", name=re.compile(r"View details$")
         )
         opener.click()
         dialog = page.get_by_role("dialog")
@@ -4554,21 +4514,19 @@ def test_exact_native_amount_check_reopens_without_reviving_interrupted_depth():
         page.clock.install(time=now)
         page.route("**/*", serve)
         page.goto("http://predict.fixture/?board_view=all")
-        evidence = page.get_by_role("button", name=re.compile("View evidence"))
+        evidence = page.get_by_role("button", name=re.compile("View details"))
         evidence.click()
         dialog = page.get_by_role("dialog")
         open_advanced_sizing(dialog)
         summary = dialog.locator(".native-quote-summary")
-        dialog.get_by_text("Price and evidence", exact=True).click()
         details = dialog.locator(".dashboard-advanced-sizing .liquidity-details")
         latest = dialog.locator(".amount-last-evaluation")
         expect(summary).to_contain_text(
             "$86.50 of $100.00 modeled · 50.00¢ (+100) average buy price"
         )
-        expect(summary).to_contain_text("A current two-sided reference is required")
-        expect(summary).to_contain_text("The modeled return is before fees")
+        expect(summary).to_contain_text("Fees excluded")
         history_href = dialog.get_by_role(
-            "link", name="Open this exact offer in Market history"
+            "link", name="View market history"
         ).get_attribute("href")
         assert parse_qs(urlparse(history_href).query) == dict(
             market=[row["market_id"]],

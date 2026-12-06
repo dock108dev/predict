@@ -124,10 +124,10 @@ export function liquidityBadge(row){
 }
 
 export function dashboardAmountDetails(row, now){
-  return liquidityDetails(row, {dashboard:true, now});
+  return liquidityDetails(row, {dashboard:true, now, audit:false});
 }
 
-export function liquidityDetails(row,{saved=false,dashboard=false,now=Date.now()}={}){
+export function liquidityDetails(row,{saved=false,dashboard=false,now=Date.now(),audit=true}={}){
   const depth=row.liquidity;
   if(!depth)return null;
   const section=node('section',undefined,'liquidity-details');
@@ -172,7 +172,7 @@ export function liquidityDetails(row,{saved=false,dashboard=false,now=Date.now()
     add('Contracts at posted price',ratio(depth.best_level_quantity).toLocaleString('en-US',{maximumFractionDigits:6}));
   }
   add(dashboard?'Price limit per $1 payout':'Price limit used',price(depth.limit_price));
-  add('Calculated',clock(depth.as_of));
+  if(audit)add('Calculated',clock(depth.as_of));
   const evidence=row.liquidity_evidence;
   const sameBook=evidence&&!row.liquidity_evidence_is_saved?evidence:null;
   const sourceAt=depth.book_source_at||sameBook?.source_at;
@@ -180,9 +180,9 @@ export function liquidityDetails(row,{saved=false,dashboard=false,now=Date.now()
   const confirmedAt=row.preview_offer?.times?.confirmed_at;
   const validUntil=dashboard?(row.preview_offer?.eligible_until||depth.valid_until):bookValidity(depth,sameBook);
   const prefix=saved||row.liquidity_book_inactive?'Saved book':'Book';
-  if(sameBook||sourceAt||receivedAt||validUntil){
-    if(dashboard)add('Book age',confirmedAt?ageNode(confirmedAt,'Confirmed ',now):sourceAt?ageNode(sourceAt,'Source ',now):
-      receivedAt?ageNode(receivedAt,'Received ',now):'Unavailable');
+  if(dashboard&&(confirmedAt||sourceAt||receivedAt))add('Book age',confirmedAt?ageNode(confirmedAt,'Confirmed ',now):
+    sourceAt?ageNode(sourceAt,'Source ',now):ageNode(receivedAt,'Received ',now));
+  if(audit&&(sameBook||sourceAt||receivedAt||validUntil)){
     add(prefix+' source time',evidenceClock(sourceAt)||'Not recorded');
     add(prefix+' received',evidenceClock(receivedAt)||'Not recorded');
     add(dashboard?'Pregame eligible through':prefix+' expires',evidenceClock(validUntil)||'Not recorded');
@@ -190,17 +190,17 @@ export function liquidityDetails(row,{saved=false,dashboard=false,now=Date.now()
       add('Validity limited by',row.preview_offer.eligible_until_reason.replaceAll('_',' '));
     }
   }
-  if(evidence&&row.liquidity_evidence_is_saved){
+  if(audit&&evidence&&row.liquidity_evidence_is_saved){
     add('Saved book source time',evidenceClock(evidence.source_at)||'Not recorded');
     add('Saved book received',evidenceClock(evidence.received_at)||'Not recorded');
     add('Saved book expires',evidenceClock(evidence.valid_until)||'Not recorded');
   }
-  add('Published',clock(depth.published_at));
+  if(audit)add('Published',clock(depth.published_at));
   if(rows.childElementCount)section.append(rows);
   if(depth.reason&&(!dashboard||depth.reason!=='net_ev_below_minimum')){
     section.append(node('p',reasons[depth.reason]||depth.reason.replaceAll('_',' '),'comparison-context'));
   }
-  if(evidence){
+  if(audit&&evidence){
     const details=node('details');
     const facts=node('dl');
     for(const [label,value] of [['Receipt',evidence.receipt_id||depth.receipt_id],['Market',evidence.market_id],['Outcome',evidence.outcome_id],

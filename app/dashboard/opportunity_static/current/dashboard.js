@@ -7,8 +7,7 @@ import {targetProfitSummary} from './dashboard-win-target.js';
 import {clock} from './desk-preferences.js';
 import {adjustViewport, captureQuotePosition, rememberQuotePosition, showPhoneResults, takeQuotePosition,
   visibleDashboardRow, visibleRowPosition} from './dashboard-position.js';
-import {payoutExample, quoteFeeAssumption} from './pregame-evidence.js';
-import {explanation} from './pregame-explanation.js';
+import {quoteFeeAssumption} from './pregame-evidence.js';
 import {bookName} from './pregame-labels.js';
 import {coverageRows, dashboardAmountDetails, depthFeeAssumption, evidenceClock, liquidityDetails, modeledSizeSummary} from './pregame-liquidity.js';
 import {nativeVenuePrice} from './pregame-prices.js';
@@ -264,11 +263,6 @@ function cell(tr, heading, ...values) {
   td.setAttribute('role', 'cell');
   td.append(...values);
   tr.append(td);
-}
-
-function exactPrice(row) {
-  const posted = row.posted || {};
-  return posted.value == null ? 'Not recorded' : `${posted.value} ${readable(posted.units)}`;
 }
 
 function venuePrice(row) {
@@ -674,7 +668,7 @@ function evidenceButton(row, label) {
   button.dataset.focusKey = focusKey(row);
   button.dataset.exactQuote = exactKey(row);
   button.setAttribute('aria-haspopup', 'dialog');
-  button.setAttribute('aria-label', `${bet(row)} · ${row.game} · ${bookName(row.venue)} · View evidence`);
+  button.setAttribute('aria-label', `${bet(row)} · ${row.game} · ${bookName(row.venue)} · View details`);
   activationOffers.set(button, row);
   button.onclick = event => inspect(activationOffer(event.currentTarget), undefined, event.currentTarget);
   return button;
@@ -887,13 +881,6 @@ function facts(entries) {
   return dl;
 }
 
-function mathSection(row, kind) {
-  const [heading, ...lines] = explanation(row, kind);
-  const detail = node('details');
-  detail.append(node('summary', heading), ...lines.map(line => node('p', line)));
-  return detail;
-}
-
 function link(text, href) {
   const a = node('a', text);
   a.href = href;
@@ -901,10 +888,10 @@ function link(text, href) {
 }
 
 function savedLiquidity(row) {
-  const liquidity = liquidityDetails(row, {saved: true});
+  const liquidity = liquidityDetails(row, {saved: true, audit: false});
   if (!liquidity) return null;
   const saved = node('details');
-  saved.append(node('summary', 'Saved liquidity estimate and book'), liquidity);
+  saved.append(node('summary', 'Earlier size estimate'), liquidity);
   return saved;
 }
 
@@ -951,7 +938,6 @@ function amountSummary(modeled) {
 
 function nativeDecision(section, native, row, modeled, archived, follow) {
   const depth = modeled.liquidity || {};
-  const book = modeled.liquidity_evidence_is_saved ? null : modeled.liquidity_evidence;
   const now = dashboardClock.now();
   const until = previewDeadline(depth, modeled.preview_offer, row.kickoff);
   const original = native.row || row;
@@ -970,60 +956,13 @@ function nativeDecision(section, native, row, modeled, archived, follow) {
     : comparisonQuote === preview ? preview.reference : native.reference;
   showOddsComparison(comparisonQuote, {reference: comparisonReference,
     fair: usable && !fairUsable ? null : comparisonQuote.display?.fair_odds, saved: !usable});
+  if (follow) return;
   const fee = depthFeeAssumption(modeled.liquidity_book_inactive ? native.row?.liquidity || {fee_mode: native.fee_mode} : depth);
-  const timeSource = usable ? depth.book_source_at || book?.source_at : native.book.source_at;
-  const timeReceived = usable ? depth.book_received_at || book?.received_at : native.book.received_at;
-  const summary = facts([
-    ...(usable ? [['Current venue price', offered]] : interrupted && offered !== 'Unavailable'
-      ? [['Last observed venue price', offered]] : offered !== 'Unavailable' && (!follow && !row.savedSnapshot || modeled.amount_read_failed)
-        ? [['Saved venue price', offered]] : []),
-    ...(usable && !follow && !row.savedSnapshot && preview?.revision && preview.revision !== row.revision
-      ? [['Saved venue price', venuePrice(original)]] : []),
-    ['Price status', modeled.amount_read_failed ? 'Latest read failed · saved quote' :
-      confirmationExpired ? 'Venue confirmation expired' : interrupted ? 'Venue feed interrupted' : usable ? 'Current' : 'Current price unavailable'],
-    ...(usable || !follow ? [[usable ? 'Price source time' : 'Saved price source time', evidenceClock(timeSource)],
-    [usable ? 'Price received' : 'Saved price received', evidenceClock(timeReceived)],
-    ['Qualified confirmation', evidenceClock((usable ? preview : original)?.times?.confirmed_at)],
-    ['Confirmation basis', (usable ? preview : original)?.times?.confirmation_basis &&
-      readable((usable ? preview : original).times.confirmation_basis)],
-    ['Validity limited by', (usable ? preview : original)?.eligible_until_reason &&
-      readable((usable ? preview : original).eligible_until_reason)]] : []),
-    ...(!follow ? [[usable ? 'Fee treatment' : 'Saved fee treatment', fee],
-      ['Size at requested budget', usable ? modeledSizeSummary(depth) : 'Current size unknown']] : []),
-  ]);
-  const referenceOpen = Boolean(section.querySelector('details[open]'));
-  const referenceFocused = section.contains(document.activeElement);
-  const heading = node('h3', 'Exact quote');
-  section.replaceChildren(heading, summary);
-  if (!usable && !follow) section.append(node('p', 'Executable size requires a synchronized or confirmed matching book.', 'research-muted'));
-  if (!fairUsable && !follow) {
-    if (!reference?.prices?.length) section.append(node('p', 'Exact sportsbook reference unavailable.'));
-    section.append(node('p', 'A current two-sided reference is required to evaluate EV for this exact line.', 'research-muted'));
-  }
-  if (usable && !follow && fee !== 'Fees included') {
-    section.append(node('p', fee === 'Fees excluded' ? 'The modeled return is before fees.' :
-      'An after-fee return requires verified fee terms.', 'research-muted'));
-  }
-  const capturedReference = reference?.prices?.length ? reference : native.reference;
-  if (capturedReference?.prices?.length) {
-    const details = node('details'), prices = node('ul');
-    details.open = referenceOpen;
-    for (const price of capturedReference.required_input_prices || capturedReference.prices) {
-      const side = readable(price.side) + (price.side === capturedReference.selected_outcome ? ' (this bet)' : '');
-      prices.append(node('li', [
-        bookName(price.venue || capturedReference.book), side, priceWithAmerican(price.price_american, 'american_odds'),
-        'Provider last update ' + (evidenceClock(price.source_at) || 'unrecorded'),
-        'Last checked ' + (evidenceClock(price.checked_at || price.received_at) || 'unrecorded'),
-      ].join(' · ')));
-    }
-    details.append(node('summary', fairUsable ? 'Reference prices' : 'Saved reference prices'),
-      node('p', `${bookName(capturedReference.book)}${capturedReference.fair_odds ? ` · Fair odds ${capturedReference.fair_odds}` : ''}`), prices);
-    section.append(details);
-    if (referenceFocused) details.querySelector('summary').focus({preventScroll: true});
-  } else if (referenceFocused) {
-    heading.tabIndex = -1;
-    heading.focus({preventScroll: true});
-  }
+  section.replaceChildren(facts([
+    ...(!usable ? [['Price status', modeled.amount_read_failed ? 'Could not refresh' : confirmationExpired ? 'Venue confirmation expired'
+      : interrupted ? 'Venue feed interrupted' : 'Current price unavailable']] : []),
+    ['Fees', fee], ['Size at requested budget', usable ? modeledSizeSummary(depth) : 'Current size unavailable'],
+  ]));
 }
 
 function nativeHistoryUrl(row, exact = row) {
@@ -1059,7 +998,7 @@ function advancedSizing(row, book, {signal, follow, initialAnchor, savedLiquidit
     controller = new AbortController();
     tools.replaceChildren(amountResearch('dashboard', {...row, ...book}, (output, modeled) => {
       onModel?.(modeled);
-      const liquidity = follow ? dashboardAmountDetails(modeled, dashboardClock.now()) : liquidityDetails(modeled);
+      const liquidity = follow ? dashboardAmountDetails(modeled, dashboardClock.now()) : liquidityDetails(modeled, {audit: false});
       const fills = node('details');
       if (liquidity) fills.append(node('summary', 'Fill details'), liquidity);
       output.replaceChildren(...amountSummary(modeled), ...[liquidity && fills].filter(Boolean));
@@ -1070,15 +1009,15 @@ function advancedSizing(row, book, {signal, follow, initialAnchor, savedLiquidit
   return details;
 }
 
-function renderEvidence(row, evidence, query, signal, archived, follow, exactExport, initialAnchor) {
+function renderEvidence(row, evidence, signal, archived, follow, initialAnchor) {
   if (evidence.native_offer) {
     const native = evidence.native_offer;
     const book = follow ? {liquidity: {reason: 'native_book_unverified'}} :
       {liquidity: (archived && native.row?.liquidity) || evidence.liquidity || row.liquidity,
         liquidity_evidence: archived ? native.book : evidence.liquidity_evidence};
     const summary = node('section', undefined, 'native-quote-summary');
-    const originalHistory = quoteHistoryLink('Open this exact offer in Market history', nativeHistoryUrl(row));
-    const currentHistory = quoteHistoryLink('Open current quote in Market history', nativeHistoryUrl(row));
+    const originalHistory = quoteHistoryLink('View market history', nativeHistoryUrl(row));
+    const currentHistory = quoteHistoryLink('Current quote in Data', nativeHistoryUrl(row));
     currentHistory.hidden = true;
     if (archived || !follow) nativeDecision(summary, native, row, book, archived, follow);
     const size = archived ? savedLiquidity({...row, ...book}) : follow ? amountResearch('dashboard', {...row, ...book}, (output, modeled) => {
@@ -1089,10 +1028,10 @@ function renderEvidence(row, evidence, query, signal, archived, follow, exactExp
         if (follow && preview?.revision && preview.revision !== row.revision) {
           currentHistory.href = nativeHistoryUrl(row, preview);
           currentHistory.hidden = false;
-          currentHistory.textContent = 'Open current quote in Market history';
-          originalHistory.textContent = 'Open originally opened quote in Market history';
+          currentHistory.textContent = 'Current quote in Data';
+          originalHistory.textContent = 'Original quote in Data';
         } else if (!currentHistory.hidden) {
-          currentHistory.textContent = 'Open last checked revision in Market history';
+          currentHistory.textContent = 'Last checked quote in Data';
         }
         if (follow) inspector.scrollTop = scroll;
       }, {signal, clock: dashboardClock, follow, initialAnchor, targetProfit: true}) : null;
@@ -1100,108 +1039,50 @@ function renderEvidence(row, evidence, query, signal, archived, follow, exactExp
       signal, follow, initialAnchor, savedLiquidity: native.row?.liquidity,
       onModel: follow ? null : modeled => nativeDecision(summary, native, row, modeled, false),
     });
-    const sources = facts([
-      ['Venue event', native.book.event_id],
-      ['Native market', native.book.market_id], ['Native outcome', native.book.outcome_id],
-      ['Native side', native.book.native_side], ['Saved book source time', evidenceClock(native.book.source_at)],
-      ['Saved book received', evidenceClock(native.book.received_at)],
-      ['Saved confirmation', evidenceClock(native.book_evidence?.confirmed_at)],
-      ['Saved receipt validity', evidenceClock(native.book.valid_until)],
-      ['Saved validity limited by', native.book_evidence?.limiting_dependency && readable(native.book_evidence.limiting_dependency)],
-      ['Sportsbook price time', evidenceClock(row.reference_as_of)],
-      ['Sportsbook last checked', evidenceClock(row.reference_checked_at)],
-      ['Calculation time', native.calculated_at], ['Shared game', native.game_link.canonical_game_id],
-      ['Game match', native.game_link.method || native.game_link.reason],
-      ['SportsGameOdds event', native.game_link.sgo_event_id],
-    ]);
-    const exact = node('details');
-    exact.append(node('summary', 'Native book, fees, game match and SGO audit'), node('pre', JSON.stringify(native, null, 2)));
     const actions = node('div', undefined, 'dashboard-evidence-actions');
-    const exportLink = link('Export saved evidence', '/api/research/market-export?' + query);
-    if (exactExport != null) {
-      const url = URL.createObjectURL(new Blob([exactExport], {type: 'application/json'}));
-      exportLink.href = url;
-      exportLink.download = 'predict-market-evidence.json';
-      signal.addEventListener('abort', () => URL.revokeObjectURL(url), {once: true});
-    }
-    actions.append(originalHistory, currentHistory, exportLink);
+    actions.append(originalHistory, currentHistory);
     const saved = row.savedSnapshot || follow ? facts([
       ['Saved venue price', venuePrice(row)], ['Saved fair odds', row.display.fair_odds || 'Unavailable'],
-      ['Saved EV', ev(row)], ['Saved price received', evidenceClock(row.times?.received_at)],
+      ['Saved EV', ev(row)],
     ]) : null;
-    const original = follow ? node('details') : null;
+    const original = saved ? node('details') : null;
     if (original) original.append(node('summary', 'Originally opened quote'), saved);
-    const evidenceGroup = node('details', undefined, 'dashboard-amount-evidence');
-    evidenceGroup.append(...[node('summary', 'Price and evidence'), summary, original,
-      !row.savedSnapshot && !liveEV(row) ? lastCalculatedEV(row) : null, sources, exact].filter(Boolean));
-    content.replaceChildren(...[original ? null : saved, archived ? lastAmountEvaluation(row) : null, size].filter(Boolean));
-    inspectorEvidence.replaceChildren(...[evidenceGroup, advanced, actions, opposingLegs(row, {signal, clock: dashboardClock})].filter(Boolean));
+    const comparison = node('details');
+    comparison.append(node('summary', 'Compare opposing legs'), opposingLegs(row, {signal, clock: dashboardClock}));
+    content.replaceChildren(...[row.savedSnapshot && facts([['Saved EV', ev(row)]]),
+      archived && lastAmountEvaluation(row), size].filter(Boolean));
+    inspectorEvidence.replaceChildren(...[!follow && summary, original,
+      !row.savedSnapshot && !liveEV(row) ? lastCalculatedEV(row) : null, advanced, comparison, actions].filter(Boolean));
     return;
   }
   const offer = evidence.selected_offer;
   const stored = offer?.calculation_payload;
+  const history = offer ? quoteHistoryLink('View market history', nativeHistoryUrl(row))
+    : link('View odds pull in Data', '/data?' + new URLSearchParams({evidence: 'pulls', pull: row.pull_id}));
+  inspectorEvidence.replaceChildren(history);
   if (!stored || !['positive', 'negative', 'zero'].includes(offer.calculation?.status)) {
     if (row.savedSnapshot && offer) {
-      const exact = node('details');
-      exact.append(node('summary', 'Exact captured offer'), node('pre', JSON.stringify(offer, null, 2)));
-      content.replaceChildren(node('p', `${row.game} · ${dateTime(row.kickoff)}`), facts([
-        ['Saved posted odds', venuePrice(row)], ['Saved EV', 'Unavailable'], ['Received', row.times?.received_at],
-      ]), link('Open this exact offer in Market history', '/data?' + new URLSearchParams({
-        market: row.market_id, pull: row.pull_id, offer: row.id, revision: row.revision,
-      })), link('Export saved evidence', '/api/research/market-export?' + query), exact);
+      content.replaceChildren(facts([['Saved EV', 'Unavailable']]));
       return;
     }
-    throw Error('Exact calculation evidence unavailable.');
+    throw Error('Quote details unavailable.');
   }
   const saved = archived || row.savedSnapshot;
   showOddsComparison(row, {reference: stored.reference, saved});
-  const quote = node('section');
-  quote.append(node('h3', 'Exact quote'), facts([
-    [saved ? 'Saved posted odds' : 'Posted odds', venuePrice(row)],
-    ['Original source value', exactPrice(row)],
-    [saved ? 'Saved fair odds' : 'Fair odds', row.display.fair_odds],
-    [saved ? 'Saved net EV' : 'Net EV', row.display.net_ev == null ? null : `${row.display.net_ev} · ${quoteFeeAssumption(stored)}`],
-    ['Source', stored.source?.provider === 'sportsgameodds' ? 'SportsGameOdds' : bookName(stored.source?.provider)],
-    ['Source timestamp', row.times?.source_at],
-    ['Received', row.times?.received_at],
-    ['Calculated', stored.calculated_at],
+  inspectorEvidence.prepend(facts([
     ['Period', readable(offer.period || row.period)],
-    ['Settlement rules', offer.normalized_record?.market_identity?.rules],
-    ['Fee assumption', stored.fee_mode?.enabled === false ? '$0 modeled fees · fees disabled when calculated' : readable(stored.fee?.classification)],
+    ['Fees', quoteFeeAssumption(stored)],
   ]));
-
-  const reference = node('section');
-  const used = stored.reference;
-  reference.append(node('h3', 'Reference prices'), node('p', `${bookName(used.book)} sets the fair odds for the exact line.`));
-  const prices = node('ul');
-  for (const price of used.prices || []) {
-    const side = readable(price.side) + (price.side === used.selected_outcome ? ' (this bet)' : '');
-    prices.append(node('li', `${side} · ${priceWithAmerican(price.price_american, 'american_odds')} · ${dateTime(price.source_at)}`));
-  }
-  reference.append(prices, mathSection(stored, 'fair'));
-
-  const calculation = node('section');
-  calculation.append(node('h3', 'Calculation evidence'), node('p', 'EV is expected net profit divided by committed cash. This estimate uses the stored no-vig probability and models win and loss cashflows.'), mathSection(stored, 'ev'), mathSection(stored, 'after'));
-  const exact = node('details');
-  exact.append(node('summary', 'Exact inputs, cashflows and calculation record'), node('pre', JSON.stringify(evidence.selected_offer, null, 2)));
-  const actions = node('div', undefined, 'dashboard-evidence-actions');
-  actions.append(link('Open original odds pull in Data', '/data?' + new URLSearchParams({evidence: 'pulls', pull: row.pull_id, sport: row.league, family: row.family})),
-    link('Open this exact offer in Market history', '/data?' + new URLSearchParams({
-      market: row.market_id, pull: row.pull_id, offer: row.id, revision: row.revision, sport: row.league, family: row.family,
-    })),
-    link('Export this calculation', '/api/research/market-export?' + query));
 
   const book = {liquidity: evidence.liquidity || row.liquidity,
     liquidity_evidence: evidence.liquidity_evidence};
   const size = archived ? savedLiquidity({...row, ...book}) : book.liquidity ? amountResearch('dashboard', {...row, ...book}, (output, modeled) => {
-    const currentBook = liquidityDetails(modeled);
+    const currentBook = liquidityDetails(modeled, {audit: false});
     output.replaceChildren(...[currentBook].filter(Boolean));
   }, {signal, clock: dashboardClock}) : null;
 
-  content.replaceChildren(...[node('p', `${row.game} · ${dateTime(row.kickoff)}`),
-    node('p', 'Snapshot from the Dashboard read. The original source time is shown below.', 'research-muted'),
-    quote, reference, archived ? lastAmountEvaluation(row) : null, size,
-    payoutExample(stored), calculation, actions, exact].filter(Boolean));
+  content.replaceChildren(...[facts([[saved ? 'Saved EV' : 'Net EV', ev(row)]]),
+    archived ? lastAmountEvaluation(row) : null, size].filter(Boolean));
 }
 
 function drawSelectedEvidence(selected) {
@@ -1210,8 +1091,8 @@ function drawSelectedEvidence(selected) {
   const targetFocused = document.activeElement?.id === 'dashboard-win-target';
   selected.presentation?.abort();
   selected.presentation = new AbortController();
-  renderEvidence(selected.row, selected.evidence, selected.query, selected.presentation.signal, selected.archived,
-    selected.follow, selected.exactExport, selected.followAnchor);
+  renderEvidence(selected.row, selected.evidence, selected.presentation.signal, selected.archived,
+    selected.follow, selected.followAnchor);
   selected.renderedArchived = selected.archived;
   for (const summary of inspector.querySelectorAll('details > summary')) {
     if (opened.has(summary.textContent) || opened.has(summary.textContent.replace(/^Saved /, ''))) {
@@ -1245,13 +1126,13 @@ async function inspect(row, lastStatus, origin) {
   compareSelectedVenues();
   for (const item of rows.children) item.toggleAttribute('data-selected', item.dataset.bet === betKey(row));
   inspectorFollow.hidden = !row.native_source || Boolean(row.savedSnapshot);
-  inspectorFollow.textContent = followed?.identity === instrumentKey(row) ? 'Following' : 'Follow exact offer';
+  inspectorFollow.textContent = followed?.identity === instrumentKey(row) ? 'Following' : 'Follow offer';
   updateInspectorStatus();
   byId('dashboard-inspector-title').textContent = `${bet(row)} · ${bookName(row.venue)}`;
   inspectorMeta.textContent = `${row.game} · ${dateTime(row.kickoff)}`;
   showOddsComparison(row, {saved: Boolean(savedLiveRow(row) || row.savedSnapshot || row.price_is_saved || row.last_seen || executionExpired(row)),
     fairSaved: Boolean(savedLiveRow(row) || row.savedSnapshot || row.fair_is_saved || row.last_seen)});
-  const progress = node('p', 'Reading this exact saved quote…');
+  const progress = node('p', 'Loading quote details…');
   progress.setAttribute('role', 'status');
   content.replaceChildren(progress);
   inspectorEvidence.replaceChildren();
@@ -1266,7 +1147,6 @@ async function inspect(row, lastStatus, origin) {
   evidenceRead = controller;
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
   const query = new URLSearchParams({market_id: row.market_id, pull_id: row.pull_id, offer_id: row.id, revision: row.revision});
-  selected.query = query;
   try {
     const params = new URLSearchParams(query);
     if (!lastStatus && !follow) params.set('liquidity', '1');
@@ -1276,8 +1156,7 @@ async function inspect(row, lastStatus, origin) {
       const response = await fetch('/api/research/market-export?' + params, {cache: 'no-store', signal});
       if (!response.ok) throw Error('Exact saved quote unavailable.');
       selected.followAnchor = response.headers.get('X-Predict-Quote-Follow');
-      selected.exactExport = await response.text();
-      evidence = JSON.parse(selected.exactExport);
+      evidence = await response.json();
     } else {
       evidence = await get(lastStatus ? '/api/research/market-export' : '/api/research/market', params, signal);
     }
@@ -1289,16 +1168,15 @@ async function inspect(row, lastStatus, origin) {
   } catch {
     if (evidenceRead !== controller || !inspector.open) return;
     selected.evidence = undefined;
-    progress.textContent = 'The exact saved quote could not be loaded.';
-    const retry = node('button', 'Retry evidence');
+    progress.textContent = 'Quote details could not be loaded.';
+    const retry = node('button', 'Retry');
     retry.type = 'button';
     retry.onclick = () => inspect(row, selected.archived ? selected.lastStatus || 'Saved quote' : lastStatus);
     showOddsComparison(row, {saved: true});
-    const fallback = facts([['Last accepted ask', venuePrice(row)],
-      ['Received', evidenceClock(row.times?.received_at)], ['Qualified confirmation', evidenceClock(row.times?.confirmed_at)]]);
-    content.replaceChildren(progress, fallback, ...[lastCalculatedEV(row)].filter(Boolean), retry);
-    if (row.native_source) content.append(quoteHistoryLink('Open this exact offer in Market history', nativeHistoryUrl(row)));
-    else content.append(link('Open original odds pull in Data', '/data?' + new URLSearchParams({evidence: 'pulls', pull: row.pull_id})));
+    content.replaceChildren(progress, ...[lastCalculatedEV(row)].filter(Boolean), retry);
+    inspectorEvidence.replaceChildren(row.native_source
+      ? quoteHistoryLink('View market history', nativeHistoryUrl(row))
+      : link('View odds pull in Data', '/data?' + new URLSearchParams({evidence: 'pulls', pull: row.pull_id})));
   }
 }
 
@@ -1652,7 +1530,7 @@ function stopFollowing() {
   delete followCurrent.dataset.currentExact;
   followed = undefined;
   followPanel.hidden = true;
-  inspectorFollow.textContent = 'Follow exact offer';
+  inspectorFollow.textContent = 'Follow offer';
 }
 
 async function followOffer(row, thresholds = requestedThresholds) {

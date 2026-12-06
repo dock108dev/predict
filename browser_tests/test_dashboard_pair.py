@@ -190,12 +190,12 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
 
         def select(team):
             rows.get_by_role(
-                "button", name=re.compile(rf"^{team} · .*View evidence$")
+                "button", name=re.compile(rf"^{team} · .*View details$")
             ).click()
             dialog.locator("#dashboard-inspector-details > summary").click()
-            section = dialog.locator(".amount-research").filter(
-                has=page.get_by_role("heading", name="Compare opposing legs")
-            )
+            comparison = dialog.get_by_text("Compare opposing legs", exact=True)
+            comparison.click()
+            section = comparison.locator("..")
             try:
                 section.get_by_role(
                     "button", name="Keep this quote", exact=True
