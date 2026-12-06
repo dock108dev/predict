@@ -225,21 +225,18 @@ db_psql -qc 'DROP DATABASE prediction_arb_recovery'
 db_psql -qc 'CREATE EXTENSION IF NOT EXISTS pgstattuple'
 bootstrap roles-enable
 
-for role in web collector archive migrator; do
-    openssl rand -hex 32 > "$scratch/postgres-$role"
-done
-compose run --rm --no-deps -T --user 0:0 --volume "$scratch:/role-input:ro" web python - <<'PY'
-from pathlib import Path
-from psycopg import sql
-from app.storage.database_roles import ROLES
-from app.storage.store import connect
-
-with connect() as db:
-    db.execute("SET password_encryption='scram-sha-256'")
-    for role in ROLES:
-        password = Path('/role-input', 'postgres-' + role.split('_', 1)[1]).read_text().strip()
-        db.execute(sql.SQL('ALTER ROLE {} PASSWORD {}').format(sql.Identifier(role), sql.Literal(password)))
-PY
+# Provision through the trusted database socket. Application containers with
+# dropped capabilities cannot traverse the Linux runner's private scratch root.
+(
+    umask 077
+    printf '%s\n' "SET log_statement='none'; SET password_encryption='scram-sha-256'; BEGIN;"
+    for role in web collector archive migrator; do
+        credential=$(openssl rand -hex 32)
+        printf '%s\n' "$credential" > "$scratch/postgres-$role"
+        printf "ALTER ROLE predict_%s PASSWORD '%s';\n" "$role" "$credential"
+    done
+    printf '%s\n' 'COMMIT;'
+) | db_psql -q
 # This disposable helper changes the four generated fixture files only.
 docker run --rm --user 0:0 --volume "$scratch:$scratch" --entrypoint /bin/sh \
     "${PREDICT_WEB_IMAGE:-${PREDICT_IMAGE:?Set the tested web image}}" -ec '
