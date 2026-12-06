@@ -10,7 +10,7 @@ import re
 from app.dashboard.current_contract import stamp
 from .current_policy import ROOT
 from .current_aggregate_policy import POLICY
-from .current_conservative import covering, digest, exposure, validate_audits
+from .current_conservative import covering, digest, exposure, pending_reason, validate_audits
 
 SCHEMA = 'predict-shared-odds-quota-1'
 DIRECTORY = ROOT / '.local/predict-odds'
@@ -77,8 +77,9 @@ class RetainedQuotaLedger:
         self.clock = clock
         self.failed = None
 
-    def eligibility(self, _value, _at, *, own_reservation=None):
-        return 'provider_retired'
+    def eligibility(self, value, _at, *, own_reservation=None):
+        # A retained hold still needs its original accounting disposition in Settings.
+        return pending_reason(value, own_reservation=own_reservation) or 'provider_retired'
 
     def _read(self):
         path = self.directory/'quota.json'
