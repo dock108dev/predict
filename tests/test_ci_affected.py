@@ -208,7 +208,9 @@ class AffectedSelection(unittest.TestCase):
             "browser_tests/test_sgo_dashboard_delivery.py",
         ):
             with self.subTest(path=path):
-                owners = [command for command in selected["commands"] if path in command]
+                owners = [
+                    command for command in selected["commands"] if path in command
+                ]
                 self.assertEqual(len(owners), 1)
                 self.assertIn("scripts/ci/postgres.py", owners[0])
 

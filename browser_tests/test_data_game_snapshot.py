@@ -62,7 +62,7 @@ class DataGameSnapshot(PregameFixture):
             return web.FileResponse(ASSETS / "data.html")
 
         async def asset(request):
-            if request.match_info['name'] not in WORKSPACE_ASSETS:
+            if request.match_info["name"] not in WORKSPACE_ASSETS:
                 raise web.HTTPNotFound()
             return web.FileResponse(ASSETS / request.match_info["name"])
 
@@ -89,208 +89,345 @@ class DataGameSnapshot(PregameFixture):
 
         at = datetime.now(timezone.utc) - timedelta(seconds=1)
         kickoff = (at + timedelta(minutes=50)).isoformat()
-        title = 'Milwaukee Bucks at Orlando Magic'
-        schedule = json.loads(json.dumps(fixture_page())
-                             .replace('2026-11-17T19:59:00Z', (at - timedelta(minutes=1)).isoformat())
-                             .replace('2026-11-17T21:00:00Z', kickoff))
-        with self.connect() as db, patch('tests.pregame_fixture.AT', at.isoformat()):
-            db.execute('''TRUNCATE public.native_trading_offer,public.native_trading_snapshot,
-                public.native_trading_book_summary,public.native_trading_sgo_game CASCADE''')
+        title = "Milwaukee Bucks at Orlando Magic"
+        schedule = json.loads(
+            json.dumps(fixture_page())
+            .replace("2026-11-17T19:59:00Z", (at - timedelta(minutes=1)).isoformat())
+            .replace("2026-11-17T21:00:00Z", kickoff)
+        )
+        with self.connect() as db, patch("tests.pregame_fixture.AT", at.isoformat()):
+            db.execute("""TRUNCATE public.native_trading_offer,public.native_trading_snapshot,
+                public.native_trading_book_summary,public.native_trading_sgo_game CASCADE""")
             self.ingest(db, schedule)
             fee_mode.set_enabled(db, False)
             _, main = native_book(db, at)
-            main['_record']['comparison_source_metadata']['alternate'] = False
-            main['levels'] = [dict(price='.25', quantity='200000')]
-            main['valid_until'] = (at + timedelta(minutes=3)).isoformat()
+            main["_record"]["comparison_source_metadata"]["alternate"] = False
+            main["levels"] = [dict(price=".25", quantity="200000")]
+            main["valid_until"] = (at + timedelta(minutes=3)).isoformat()
             alternate = deepcopy(main)
-            alternate['market_id'] = 'alternate-market'
-            alternate['_record'] = record('novig', main['_record']['event'], alternate['market_id'],
-                                          main['outcome_id'], 'buy', 'spread', 'home', '-8',
-                                          settlement={}, main=False)
-            alternate['contract'] = dict(alternate['contract'], **expected(alternate['_record']))
-            assert native_trading.publish(db, dict(main=main, alternate=alternate), at=at)['published'] == 2
+            alternate["market_id"] = "alternate-market"
+            alternate["_record"] = record(
+                "novig",
+                main["_record"]["event"],
+                alternate["market_id"],
+                main["outcome_id"],
+                "buy",
+                "spread",
+                "home",
+                "-8",
+                settlement={},
+                main=False,
+            )
+            alternate["contract"] = dict(
+                alternate["contract"], **expected(alternate["_record"])
+            )
+            assert (
+                native_trading.publish(db, dict(main=main, alternate=alternate), at=at)[
+                    "published"
+                ]
+                == 2
+            )
 
             earlier = deepcopy(schedule)
-            earlier.pop('_fixture_acquisition', None)
-            game = earlier['data'][0]
-            game.update(eventID='reference-only', leagueID='NCAAB')
-            game['status']['startsAt'] = (at + timedelta(minutes=30)).isoformat()
-            for side, name in (('home', 'First Home'), ('away', 'First Away')):
-                game['teams'][side]['names']['long'] = name
+            earlier.pop("_fixture_acquisition", None)
+            game = earlier["data"][0]
+            game.update(eventID="reference-only", leagueID="NCAAB")
+            game["status"]["startsAt"] = (at + timedelta(minutes=30)).isoformat()
+            for side, name in (("home", "First Home"), ("away", "First Away")):
+                game["teams"][side]["names"]["long"] = name
             self.ingest(db, earlier)
 
             # A different price and EV for the same game are retained as history.
-            scope = dict(test_market_board_sql.SCOPE, eventIDs='event')
+            scope = dict(test_market_board_sql.SCOPE, eventIDs="event")
             pull = self.start(db, scope=scope, game=title, starts_at=kickoff)
-            self.publish(db, pull, test_market_board_sql.captured_offer(ev='1/2'), game=title,
-                         event_id='event', starts_at=kickoff,
-                         transform=lambda item: item['record']['quote']['original'].update(value='+175'))
+            self.publish(
+                db,
+                pull,
+                test_market_board_sql.captured_offer(ev="1/2"),
+                game=title,
+                event_id="event",
+                starts_at=kickoff,
+                transform=lambda item: item["record"]["quote"]["original"].update(
+                    value="+175"
+                ),
+            )
 
         app, _ = self.workspace()
         async with TestServer(app) as server, async_playwright() as pw:
             browser = await pw.chromium.launch()
             for width in (1180, 390):
-                page = await browser.new_page(viewport={'width':width, 'height':760})
-                await page.goto(str(server.make_url('/data')))
-                rows = page.locator('[data-upcoming-id]')
+                page = await browser.new_page(viewport={"width": width, "height": 760})
+                await page.goto(str(server.make_url("/data")))
+                rows = page.locator("[data-upcoming-id]")
                 await expect(rows).to_have_count(2)
-                await expect(rows.first).to_contain_text('First Away at First Home')
-                await expect(rows.first).to_contain_text('Sportsbook reference')
-                await expect(rows.last).to_contain_text('+300')
-                await expect(rows.last).to_contain_text('Fair ')
-                await expect(rows.last).not_to_contain_text('+175')
-                assert await page.evaluate('document.documentElement.scrollWidth === innerWidth')
+                await expect(rows.first).to_contain_text("First Away at First Home")
+                await expect(rows.first).to_contain_text("Sportsbook reference")
+                await expect(rows.last).to_contain_text("+300")
+                await expect(rows.last).to_contain_text("Fair ")
+                await expect(rows.last).not_to_contain_text("+175")
+                assert await page.evaluate(
+                    "document.documentElement.scrollWidth === innerWidth"
+                )
 
-                form = page.locator('#data-upcoming-filters')
-                await form.get_by_label('Game', exact=True).fill('Milwaukee Bucks @ Orlando Magic')
-                await form.get_by_label('Sport').select_option('NBA')
-                await form.get_by_label('Game time').select_option('1')
-                await form.get_by_label('Min odds').fill('+300')
-                await form.get_by_label('Max odds').fill('+300')
-                await form.get_by_role('button', name='Apply').click()
+                form = page.locator("#data-upcoming-filters")
+                await form.get_by_label("Game", exact=True).fill(
+                    "Milwaukee Bucks @ Orlando Magic"
+                )
+                await form.get_by_label("Sport").select_option("NBA")
+                await form.get_by_label("Game time").select_option("1")
+                await form.get_by_label("Min odds").fill("+300")
+                await form.get_by_label("Max odds").fill("+300")
+                await form.get_by_role("button", name="Apply").click()
                 await expect(rows).to_have_count(1)
-                await expect(rows.first).to_contain_text('+300')
-                await rows.first.get_by_role('link', name=title).click()
-                alternates = page.get_by_text('Alternates (1)', exact=True)
+                await expect(rows.first).to_contain_text("+300")
+                await rows.first.get_by_role("link", name=title).click()
+                alternates = page.get_by_text("Alternates (1)", exact=True)
                 await expect(alternates).to_be_visible()
                 await alternates.click()
-                await expect(page.locator('details[open] .data-game-offers')).to_contain_text('-8')
-                await page.get_by_role('button', name='Back to games').click()
-                await expect(rows.first.get_by_role('link')).to_be_focused()
-                await expect(form.get_by_label('Max odds')).to_have_value('+300')
+                await expect(
+                    page.locator("details[open] .data-game-offers")
+                ).to_contain_text("-8")
+                await page.get_by_role("button", name="Back to games").click()
+                await expect(rows.first.get_by_role("link")).to_be_focused()
+                await expect(form.get_by_label("Max odds")).to_have_value("+300")
                 if width == 1180:
                     await page.close()
 
             # Read A from the current board before a one-transaction B and withdrawal.
-            event_url = str(server.make_url('/api/research/data-upcoming?event=event'))
+            event_url = str(server.make_url("/api/research/data-upcoming?event=event"))
             a = await (await page.request.get(event_url)).json()
-            a_line = a['rows'][0]['markets']['spread']['main'][0]
-            await rows.first.get_by_role('link', name=title).click()
-            main_line = page.locator('.data-game-market .data-main-line').first
-            await expect(main_line).to_have_attribute('data-offer-revision', a_line['revision'])
-            a_evidence = await page.get_by_role('link', name='Exact evidence').first.get_attribute('href')
-            assert parse_qs(urlsplit(a_evidence).query)['revision'] == [a_line['revision']]
+            a_line = a["rows"][0]["markets"]["spread"]["main"][0]
+            await rows.first.get_by_role("link", name=title).click()
+            main_line = page.locator(".data-game-market .data-main-line").first
+            await expect(main_line).to_have_attribute(
+                "data-offer-revision", a_line["revision"]
+            )
+            a_evidence = await page.get_by_role(
+                "link", name="Exact evidence"
+            ).first.get_attribute("href")
+            assert parse_qs(urlsplit(a_evidence).query)["revision"] == [
+                a_line["revision"]
+            ]
             await alternates.click()
-            sportsbook = page.get_by_text('Sportsbook main lines', exact=True)
+            sportsbook = page.get_by_text("Sportsbook main lines", exact=True)
             await sportsbook.click()
             await sportsbook.focus()
-            await page.evaluate('window.scrollTo(0, 210)')
-            scroll = await page.evaluate('scrollY')
+            await page.evaluate("window.scrollTo(0, 210)")
+            scroll = await page.evaluate("scrollY")
 
             changed = datetime.now(timezone.utc)
-            clock = dict(source_at=changed.isoformat(), received_at=changed.isoformat(), sequence=11)
+            clock = dict(
+                source_at=changed.isoformat(),
+                received_at=changed.isoformat(),
+                sequence=11,
+            )
             with self.connect() as db:
-                updated = dict(main, **clock, levels=[dict(price='.30', quantity='200000')])
-                withdrawn = dict(alternate, **clock, levels=[], reason='native_market_withdrawn')
-                assert native_trading.publish(db, dict(main=updated, alternate=withdrawn), at=changed)['published'] == 2
+                updated = dict(
+                    main, **clock, levels=[dict(price=".30", quantity="200000")]
+                )
+                withdrawn = dict(
+                    alternate, **clock, levels=[], reason="native_market_withdrawn"
+                )
+                assert (
+                    native_trading.publish(
+                        db, dict(main=updated, alternate=withdrawn), at=changed
+                    )["published"]
+                    == 2
+                )
             b = await (await page.request.get(event_url)).json()
-            b_line = b['rows'][0]['markets']['spread']['main'][0]
-            assert b_line['revision'] != a_line['revision']
-            assert b_line['fair_odds'] == a_line['fair_odds']
-            assert b_line['ev'] != a_line['ev']
-            assert (b['provider_requests'], b['scheduled_calculations']) == (0, 0)
-            await expect(main_line).to_have_attribute('data-offer-revision', b_line['revision'])
-            await expect(main_line).to_contain_text('+233')
+            b_line = b["rows"][0]["markets"]["spread"]["main"][0]
+            assert b_line["revision"] != a_line["revision"]
+            assert b_line["fair_odds"] == a_line["fair_odds"]
+            assert b_line["ev"] != a_line["ev"]
+            assert (b["provider_requests"], b["scheduled_calculations"]) == (0, 0)
+            await expect(main_line).to_have_attribute(
+                "data-offer-revision", b_line["revision"]
+            )
+            await expect(main_line).to_contain_text("+233")
             await expect(alternates).to_have_count(0)
             await expect(sportsbook).to_be_focused()
-            await expect(sportsbook.locator('..')).to_have_attribute('open', '')
-            assert abs(await page.evaluate('scrollY') - scroll) <= 1
+            await expect(sportsbook.locator("..")).to_have_attribute("open", "")
+            assert abs(await page.evaluate("scrollY") - scroll) <= 1
 
-            refresh = page.get_by_role('button', name='Refresh prices')
-            match = '**/api/research/data-upcoming?event=event'
+            refresh = page.get_by_role("button", name="Refresh prices")
+            match = "**/api/research/data-upcoming?event=event"
             await page.route(match, lambda route: route.fulfill(json=a), times=1)
             await refresh.click()
-            await expect(page.locator('#data-upcoming-results')).to_have_attribute('aria-busy', 'false')
-            await expect(main_line).to_have_attribute('data-offer-revision', b_line['revision'])
+            await expect(page.locator("#data-upcoming-results")).to_have_attribute(
+                "aria-busy", "false"
+            )
+            await expect(main_line).to_have_attribute(
+                "data-offer-revision", b_line["revision"]
+            )
             await page.route(match, lambda route: route.fulfill(status=503), times=1)
             await refresh.click()
-            await expect(page.locator('#data-upcoming-status')).to_contain_text('Showing the last successful read')
-            await expect(main_line).to_have_attribute('data-offer-revision', b_line['revision'])
-            await page.get_by_role('button', name='Try again').click()
+            await expect(page.locator("#data-upcoming-status")).to_contain_text(
+                "Showing the last successful read"
+            )
+            await expect(main_line).to_have_attribute(
+                "data-offer-revision", b_line["revision"]
+            )
+            await page.get_by_role("button", name="Try again").click()
             await expect(refresh).to_be_visible()
-            await expect(main_line).to_have_attribute('data-offer-revision', b_line['revision'])
+            await expect(main_line).to_have_attribute(
+                "data-offer-revision", b_line["revision"]
+            )
 
             await page.goto(str(server.make_url(a_evidence)))
-            saved = page.get_by_role('link', name='Export this exact observation')
-            await expect(saved).to_have_attribute('href', re.compile('revision=' + a_line['revision']))
-            await expect(page.locator('#game-content')).to_contain_text('25% (+300)')
-            await page.get_by_role('link', name='Back to game').click()
-            await expect(main_line).to_have_attribute('data-offer-revision', b_line['revision'])
+            saved = page.get_by_role("link", name="Export this exact observation")
+            await expect(saved).to_have_attribute(
+                "href", re.compile("revision=" + a_line["revision"])
+            )
+            await expect(page.locator("#game-content")).to_contain_text("25% (+300)")
+            await page.get_by_role("link", name="Back to game").click()
+            await expect(main_line).to_have_attribute(
+                "data-offer-revision", b_line["revision"]
+            )
             await browser.close()
 
-    async def test_recent_market_landing_is_prepared_and_pages_same_capture_version(self):
+    async def test_recent_market_landing_is_prepared_and_pages_same_capture_version(
+        self,
+    ):
         with TemporaryDirectory() as root:
             prepared = PreparedViews(root)
             app, reads = self.workspace(prepared)
             empty = market_history.build_market_history(self.connect)
-            assert empty['rows'] == []
+            assert empty["rows"] == []
             with self.connect() as db:
-                old = self.start(db, game='Earlier high EV')
-                self.publish(db, old, test_market_board_sql.captured_offer(ev='22357/10000'),
-                             game='Earlier high EV')
-                with patch.object(test_market_board_sql, 'AT', '2026-11-22T22:02:00Z'):
-                    recent = self.start(db, scope=dict(test_market_board_sql.SCOPE, eventIDs='recent'),
-                                        game='Newest saved game')
+                old = self.start(db, game="Earlier high EV")
+                self.publish(
+                    db,
+                    old,
+                    test_market_board_sql.captured_offer(ev="22357/10000"),
+                    game="Earlier high EV",
+                )
+                with patch.object(test_market_board_sql, "AT", "2026-11-22T22:02:00Z"):
+                    recent = self.start(
+                        db,
+                        scope=dict(test_market_board_sql.SCOPE, eventIDs="recent"),
+                        game="Newest saved game",
+                    )
 
                     def missing_reference(item):
-                        item['calculation_payload'].pop('reference')
-                        item['reason'] = 'reference_exact_pair_unavailable'
+                        item["calculation_payload"].pop("reference")
+                        item["reason"] = "reference_exact_pair_unavailable"
 
-                    self.publish(db, recent, test_market_board_sql.captured_offer(venue='novig'),
-                                 game='Newest saved game', event_id='recent', state='partial', transform=missing_reference)
+                    self.publish(
+                        db,
+                        recent,
+                        test_market_board_sql.captured_offer(venue="novig"),
+                        game="Newest saved game",
+                        event_id="recent",
+                        state="partial",
+                        transform=missing_reference,
+                    )
             first = market_history.build_market_history(self.connect, empty)
-            assert stamp(first['range_end']) == stamp('2026-11-22T22:02:00Z')
-            assert {row['pull_id'] for row in first['rows'][:3]} == {recent}
-            saved_price = next(row for row in first['rows'] if row['pull_id'] == recent and row['saved_price'])
-            assert saved_price['saved_price']['venue'] == 'novig'
-            assert not saved_price['reference_saved'] and not saved_price['calculation_saved']
+            assert stamp(first["range_end"]) == stamp("2026-11-22T22:02:00Z")
+            assert {row["pull_id"] for row in first["rows"][:3]} == {recent}
+            saved_price = next(
+                row
+                for row in first["rows"]
+                if row["pull_id"] == recent and row["saved_price"]
+            )
+            assert saved_price["saved_price"]["venue"] == "novig"
+            assert (
+                not saved_price["reference_saved"]
+                and not saved_price["calculation_saved"]
+            )
             assert market_history.build_market_history(self.connect, first) is None
 
             async with TestServer(app) as server, async_playwright() as pw:
                 browser = await pw.chromium.launch()
-                list_url = str(server.make_url('/api/research/markets'))
-                data_url = str(server.make_url('/data?view=captures'))
-                desktop = await browser.new_page(viewport={'width': 1280, 'height': 800})
-                mobile = await browser.new_page(viewport={'width': 390, 'height': 650}, is_mobile=True, has_touch=True)
-                with patch.object(reads, 'connector', side_effect=AssertionError('passive market page opened SQL')) as sql:
-                    await mobile.route('**/api/research/markets?*', lambda route: route.fulfill(json={
-                        'schema': 'predict-market-history-1', 'snapshot_state': 'unavailable',
-                    }), times=1)
+                list_url = str(server.make_url("/api/research/markets"))
+                data_url = str(server.make_url("/data?view=captures"))
+                desktop = await browser.new_page(
+                    viewport={"width": 1280, "height": 800}
+                )
+                mobile = await browser.new_page(
+                    viewport={"width": 390, "height": 650},
+                    is_mobile=True,
+                    has_touch=True,
+                )
+                with patch.object(
+                    reads,
+                    "connector",
+                    side_effect=AssertionError("passive market page opened SQL"),
+                ) as sql:
+                    await mobile.route(
+                        "**/api/research/markets?*",
+                        lambda route: route.fulfill(
+                            json={
+                                "schema": "predict-market-history-1",
+                                "snapshot_state": "unavailable",
+                            }
+                        ),
+                        times=1,
+                    )
                     await mobile.goto(data_url)
-                    await expect(mobile.locator('#catalog-status')).to_contain_text('temporarily unavailable')
-                    await expect(mobile.get_by_role('button', name='Try again')).to_be_visible()
+                    await expect(mobile.locator("#catalog-status")).to_contain_text(
+                        "temporarily unavailable"
+                    )
+                    await expect(
+                        mobile.get_by_role("button", name="Try again")
+                    ).to_be_visible()
                     warming = await (await desktop.request.get(list_url)).json()
-                    assert warming['snapshot_state'] == 'preparing' and warming['rows'] == []
+                    assert (
+                        warming["snapshot_state"] == "preparing"
+                        and warming["rows"] == []
+                    )
                     await mobile.goto(data_url)
-                    loading = mobile.locator('#catalog-loading')
+                    loading = mobile.locator("#catalog-loading")
                     await expect(loading).to_be_visible()
-                    await expect(loading).to_have_attribute('aria-hidden', 'true')
-                    await expect(mobile.locator('#catalog-status')).to_contain_text('being prepared')
-                    await expect(mobile.locator('#catalog')).to_have_attribute('aria-busy', 'true')
+                    await expect(loading).to_have_attribute("aria-hidden", "true")
+                    await expect(mobile.locator("#catalog-status")).to_contain_text(
+                        "being prepared"
+                    )
+                    await expect(mobile.locator("#catalog")).to_have_attribute(
+                        "aria-busy", "true"
+                    )
                     prepared.publish(market_history.NAME, None, failed=True)
-                    await mobile.get_by_role('button', name='Check again').click()
-                    await expect(mobile.locator('#catalog-status')).to_contain_text('could not be prepared')
+                    await mobile.get_by_role("button", name="Check again").click()
+                    await expect(mobile.locator("#catalog-status")).to_contain_text(
+                        "could not be prepared"
+                    )
                     await expect(loading).to_be_hidden()
                     prepared.publish(market_history.NAME, empty)
                     zero = await (await desktop.request.get(list_url)).json()
-                    assert zero['snapshot_state'] == 'ready' and zero['rows'] == []
-                    await mobile.get_by_role('button', name='Try again').click()
-                    await expect(mobile.locator('#catalog-status')).to_contain_text('No market captures were saved')
+                    assert zero["snapshot_state"] == "ready" and zero["rows"] == []
+                    await mobile.get_by_role("button", name="Try again").click()
+                    await expect(mobile.locator("#catalog-status")).to_contain_text(
+                        "No market captures were saved"
+                    )
                     await expect(loading).to_be_hidden()
-                    await mobile.get_by_role('button', name='Find older captures').click()
-                    await expect(mobile.locator('#date')).to_be_focused()
+                    await mobile.get_by_role(
+                        "button", name="Find older captures"
+                    ).click()
+                    await expect(mobile.locator("#date")).to_be_focused()
                     prepared.publish(market_history.NAME, first)
                     requests = []
                     for page in (desktop, mobile):
-                        page.on('request', lambda request: requests.append(urlsplit(request.url).path))
+                        page.on(
+                            "request",
+                            lambda request: requests.append(urlsplit(request.url).path),
+                        )
                     await asyncio.gather(desktop.goto(data_url), mobile.goto(data_url))
                     for page in (desktop, mobile):
-                        await expect(page.locator('#catalog-status')).to_contain_text('newest first')
-                        await expect(page.locator('#catalog-rows tr').first).to_contain_text('Newest saved game')
-                        await expect(page.locator('#catalog-rows')).to_contain_text('Novig')
-                        await expect(page.locator('#catalog-rows')).to_contain_text('Partial capture')
-                        await expect(page.locator('#catalog-rows')).not_to_contain_text('+223.57%')
-                        await expect(page.locator('#catalog-loading')).to_be_hidden()
+                        await expect(page.locator("#catalog-status")).to_contain_text(
+                            "newest first"
+                        )
+                        await expect(
+                            page.locator("#catalog-rows tr").first
+                        ).to_contain_text("Newest saved game")
+                        await expect(page.locator("#catalog-rows")).to_contain_text(
+                            "Novig"
+                        )
+                        await expect(page.locator("#catalog-rows")).to_contain_text(
+                            "Partial capture"
+                        )
+                        await expect(page.locator("#catalog-rows")).not_to_contain_text(
+                            "+223.57%"
+                        )
+                        await expect(page.locator("#catalog-loading")).to_be_hidden()
                         contrasts = await page.evaluate("""() => {
                           const channels = rgb => rgb.match(/[\\d.]+/g).map(Number);
                           const luminance = rgb => channels(rgb).slice(0, 3).map(channel => {
@@ -312,101 +449,234 @@ class DataGameSnapshot(PregameFixture):
                           }));
                         }""")
                         assert min(contrasts.values()) >= 4.5, contrasts
-                    await expect(mobile.locator('#data-filter-panel')).not_to_have_attribute('open', '')
-                    first_mobile_row = mobile.locator('#catalog-rows tr').first
+                    await expect(
+                        mobile.locator("#data-filter-panel")
+                    ).not_to_have_attribute("open", "")
+                    first_mobile_row = mobile.locator("#catalog-rows tr").first
                     await expect(first_mobile_row).to_be_in_viewport()
-                    for column in ('Saved venue price', 'Evidence', 'Capture'):
-                        await expect(first_mobile_row.locator(f'td[data-label="{column}"] strong')).to_be_in_viewport()
+                    for column in ("Saved venue price", "Evidence", "Capture"):
+                        await expect(
+                            first_mobile_row.locator(
+                                f'td[data-label="{column}"] strong'
+                            )
+                        ).to_be_in_viewport()
                     desktop_version, mobile_version = await asyncio.gather(
-                        desktop.evaluate('window.predictDataPage.token'), mobile.evaluate('window.predictDataPage.token'))
+                        desktop.evaluate("window.predictDataPage.token"),
+                        mobile.evaluate("window.predictDataPage.token"),
+                    )
                     assert desktop_version == mobile_version
-                    assert requests.count('/api/research/markets') == 2
-                    assert '/api/research/read' not in requests and not reads.frames
+                    assert requests.count("/api/research/markets") == 2
+                    assert "/api/research/read" not in requests and not reads.frames
 
                     prepared.publish(market_history.NAME, None, failed=True)
                     await desktop.reload()
-                    await expect(desktop.locator('#catalog-status')).to_contain_text('Showing the last saved view')
-                    assert await desktop.evaluate('window.predictDataPage.token') == desktop_version
-                    prepared.publish(market_history.NAME, dict(first, rows=first['rows'][3:]))
-                    continuation = await (await desktop.request.get(list_url, params=dict(
-                        token=desktop_version, limit=1, offset=1))).json()
-                    assert continuation['token'] == desktop_version and continuation['rows'] == first['rows'][1:2]
+                    await expect(desktop.locator("#catalog-status")).to_contain_text(
+                        "Showing the last saved view"
+                    )
+                    assert (
+                        await desktop.evaluate("window.predictDataPage.token")
+                        == desktop_version
+                    )
+                    prepared.publish(
+                        market_history.NAME, dict(first, rows=first["rows"][3:])
+                    )
+                    continuation = await (
+                        await desktop.request.get(
+                            list_url,
+                            params=dict(token=desktop_version, limit=1, offset=1),
+                        )
+                    ).json()
+                    assert (
+                        continuation["token"] == desktop_version
+                        and continuation["rows"] == first["rows"][1:2]
+                    )
                     assert not sql.called
-                original = saved_price['saved_price']
-                export = await desktop.request.get(str(server.make_url('/api/research/market-export')), params=dict(
-                    token=desktop_version, market_id=saved_price['id'], pull_id=recent,
-                    offer_id=original['id'], revision=original['revision']))
+                original = saved_price["saved_price"]
+                export = await desktop.request.get(
+                    str(server.make_url("/api/research/market-export")),
+                    params=dict(
+                        token=desktop_version,
+                        market_id=saved_price["id"],
+                        pull_id=recent,
+                        offer_id=original["id"],
+                        revision=original["revision"],
+                    ),
+                )
                 assert export.ok, await export.text()
-                selected = (await export.json())['selected_offer']
-                assert (selected['id'], selected['revision'], selected['price']) == (
-                    original['id'], original['revision'], original['price'])
+                selected = (await export.json())["selected_offer"]
+                assert (selected["id"], selected["revision"], selected["price"]) == (
+                    original["id"],
+                    original["revision"],
+                    original["price"],
+                )
                 await browser.close()
 
-    async def test_recent_market_keeps_fixed_captures_and_last_seen_on_its_exact_version(self):
-        first_at = '2026-11-22T22:00:02Z'
-        failed_at = '2026-11-23T00:45:02Z'
-        late_at = '2026-11-23T00:50:02Z'
-        kickoff = '2026-11-23T01:00:00Z'
-        event_id = 'checkpoint-event'
+    async def test_recent_market_keeps_fixed_captures_and_last_seen_on_its_exact_version(
+        self,
+    ):
+        first_at = "2026-11-22T22:00:02Z"
+        failed_at = "2026-11-23T00:45:02Z"
+        late_at = "2026-11-23T00:50:02Z"
+        kickoff = "2026-11-23T01:00:00Z"
+        event_id = "checkpoint-event"
         scope = dict(test_market_board_sql.SCOPE, eventIDs=event_id)
-        event = dict(provider='sportsgameodds', source_event_id=event_id, event_id='canonical-checkpoint-game', title='Checkpoint game',
-                     league='NBA', home='home', away='away', starts_at=kickoff, status={})
+        event = dict(
+            provider="sportsgameodds",
+            source_event_id=event_id,
+            event_id="canonical-checkpoint-game",
+            title="Checkpoint game",
+            league="NBA",
+            home="home",
+            away="away",
+            starts_at=kickoff,
+            status={},
+        )
 
         def save_point(db, game, checkpoint, at):
-            with patch.object(test_market_board_sql, 'AT', at):
-                pull = self.start(db, scope=scope, game=event['title'])
-                self.publish(db, pull, test_market_board_sql.captured_offer(), event_id=event_id, game=event['title'])
-            saved, _ = experiment._write(db, 'checkpoint', dict(snapshot={}), game_id=game['id'],
-                checkpoint=checkpoint, summary=dict(received_at=at))
-            db.execute('''UPDATE public.ev_experiment_task SET state='captured', result_id=%s
-                WHERE game_id=%s AND checkpoint=%s''', (saved, game['id'], checkpoint))
-            db.execute('''UPDATE public.ev_experiment_game SET early_id=CASE WHEN %s THEN %s ELSE early_id END,
-                late_id=CASE WHEN %s THEN %s ELSE late_id END WHERE id=%s''',
-                (checkpoint == 'early', saved, checkpoint == 'late', saved, game['id']))
-            db.execute('''UPDATE public.market_pull SET details=details||%s WHERE pull_id=%s''',
-                       (Jsonb(dict(checkpoint=checkpoint, checkpoint_identity=dict(id=saved, schedule_id=game['schedule_id']))), pull))
-            if checkpoint == 'late':
-                db.execute('''INSERT INTO public.ev_experiment_checkpoint_commit
+            with patch.object(test_market_board_sql, "AT", at):
+                pull = self.start(db, scope=scope, game=event["title"])
+                self.publish(
+                    db,
+                    pull,
+                    test_market_board_sql.captured_offer(),
+                    event_id=event_id,
+                    game=event["title"],
+                )
+            saved, _ = experiment._write(
+                db,
+                "checkpoint",
+                dict(snapshot={}),
+                game_id=game["id"],
+                checkpoint=checkpoint,
+                summary=dict(received_at=at),
+            )
+            db.execute(
+                """UPDATE public.ev_experiment_task SET state='captured', result_id=%s
+                WHERE game_id=%s AND checkpoint=%s""",
+                (saved, game["id"], checkpoint),
+            )
+            db.execute(
+                """UPDATE public.ev_experiment_game SET early_id=CASE WHEN %s THEN %s ELSE early_id END,
+                late_id=CASE WHEN %s THEN %s ELSE late_id END WHERE id=%s""",
+                (checkpoint == "early", saved, checkpoint == "late", saved, game["id"]),
+            )
+            db.execute(
+                """UPDATE public.market_pull SET details=details||%s WHERE pull_id=%s""",
+                (
+                    Jsonb(
+                        dict(
+                            checkpoint=checkpoint,
+                            checkpoint_identity=dict(
+                                id=saved, schedule_id=game["schedule_id"]
+                            ),
+                        )
+                    ),
+                    pull,
+                ),
+            )
+            if checkpoint == "late":
+                db.execute(
+                    """INSERT INTO public.ev_experiment_checkpoint_commit
                     (checkpoint_id,game_id,schedule_id,target_at,deadline_at,checkpoint_recorded_at,pull_id,
                      attempt_id,receipt_sha256,received_at,commit_observed_at)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',
-                    (saved, game['id'], game['schedule_id'], '2026-11-23T00:50:00Z', '2026-11-23T00:51:00Z',
-                     at, pull, 'accepted:'+pull, 'a'*64, at, at))
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (
+                        saved,
+                        game["id"],
+                        game["schedule_id"],
+                        "2026-11-23T00:50:00Z",
+                        "2026-11-23T00:51:00Z",
+                        at,
+                        pull,
+                        "accepted:" + pull,
+                        "a" * 64,
+                        at,
+                        at,
+                    ),
+                )
             return pull
 
         def last_seen(db, event_id, title, at, quote, digest):
-            members = [dict(bookmaker_id='hardrockbet', family='spread', side='home', line='-3',
-                            price_american=quote, revision='c'*64, source_at=at, price_received_at=at)]
-            db.execute('''INSERT INTO public.sgo_last_seen
+            members = [
+                dict(
+                    bookmaker_id="hardrockbet",
+                    family="spread",
+                    side="home",
+                    line="-3",
+                    price_american=quote,
+                    revision="c" * 64,
+                    source_at=at,
+                    price_received_at=at,
+                )
+            ]
+            db.execute(
+                """INSERT INTO public.sgo_last_seen
                 (event_id,league,title,starts_at,received_at,receipt_sha256,members) VALUES (%s,'NBA',%s,%s,%s,%s,%s)
                 ON CONFLICT (event_id) DO UPDATE SET received_at=excluded.received_at,
-                receipt_sha256=excluded.receipt_sha256,members=excluded.members''',
-                (event_id, title, kickoff, at, digest*64, Jsonb(members)))
+                receipt_sha256=excluded.receipt_sha256,members=excluded.members""",
+                (event_id, title, kickoff, at, digest * 64, Jsonb(members)),
+            )
 
         with self.connect() as db:
-            assert experiment.discover(db, [event], at=stamp(first_at))['discovered'] == 1
-            game = db.execute('''SELECT id,schedule_id FROM public.ev_experiment_game
-                WHERE provider='sportsgameodds' AND source_event_id=%s''', (event_id,)).fetchone()
-            early = save_point(db, game, 'early', first_at)
-            with patch.object(test_market_board_sql, 'AT', failed_at):
-                failed = self.start(db, scope=scope, game=event['title'])
-                acquisition_snapshot.finish(db, failed, 'failed', details=dict(reason='research_retention_capacity'))
-            last_seen(db, 'only-working', 'Last-seen-only game', '2026-11-23T00:47:00Z', '-112', 'b')
+            assert (
+                experiment.discover(db, [event], at=stamp(first_at))["discovered"] == 1
+            )
+            game = db.execute(
+                """SELECT id,schedule_id FROM public.ev_experiment_game
+                WHERE provider='sportsgameodds' AND source_event_id=%s""",
+                (event_id,),
+            ).fetchone()
+            early = save_point(db, game, "early", first_at)
+            with patch.object(test_market_board_sql, "AT", failed_at):
+                failed = self.start(db, scope=scope, game=event["title"])
+                acquisition_snapshot.finish(
+                    db,
+                    failed,
+                    "failed",
+                    details=dict(reason="research_retention_capacity"),
+                )
+            last_seen(
+                db,
+                "only-working",
+                "Last-seen-only game",
+                "2026-11-23T00:47:00Z",
+                "-112",
+                "b",
+            )
         old = market_history.build_market_history(self.connect)
-        spread = next(row for row in old['rows'] if row['event_id'] == event_id and row['family'] == 'spread')
-        assert spread['pull_id'] == failed and not spread['saved_price']
-        earlier = spread['checkpoints']['first_seen']['capture']
-        assert earlier['pull_id'] == early and earlier['saved_price'] and earlier['calculation_saved']
+        spread = next(
+            row
+            for row in old["rows"]
+            if row["event_id"] == event_id and row["family"] == "spread"
+        )
+        assert spread["pull_id"] == failed and not spread["saved_price"]
+        earlier = spread["checkpoints"]["first_seen"]["capture"]
+        assert (
+            earlier["pull_id"] == early
+            and earlier["saved_price"]
+            and earlier["calculation_saved"]
+        )
         with self.connect() as db:
-            late = save_point(db, game, 'late', late_at)
-            last_seen(db, 'only-working', 'Last-seen-only game', '2026-11-23T00:55:00Z', '-105', 'd')
+            late = save_point(db, game, "late", late_at)
+            last_seen(
+                db,
+                "only-working",
+                "Last-seen-only game",
+                "2026-11-23T00:55:00Z",
+                "-105",
+                "d",
+            )
         fresh = market_history.build_market_history(self.connect, old)
         assert market_history.build_market_history(self.connect, fresh) is None
-        latest = next(row for row in fresh['rows'] if row['event_id'] == event_id and row['family'] == 'spread')
-        assert latest['pull_id'] == late and latest['saved_price']
-        assert latest['checkpoints']['first_seen']['capture']['pull_id'] == early
-        assert latest['checkpoints']['t_minus_10']['capture']['pull_id'] == late
-        assert latest['checkpoints']['t_minus_10']['commit_verified']
+        latest = next(
+            row
+            for row in fresh["rows"]
+            if row["event_id"] == event_id and row["family"] == "spread"
+        )
+        assert latest["pull_id"] == late and latest["saved_price"]
+        assert latest["checkpoints"]["first_seen"]["capture"]["pull_id"] == early
+        assert latest["checkpoints"]["t_minus_10"]["capture"]["pull_id"] == late
+        assert latest["checkpoints"]["t_minus_10"]["commit_verified"]
 
         with TemporaryDirectory() as root:
             prepared = PreparedViews(root)
@@ -414,67 +684,116 @@ class DataGameSnapshot(PregameFixture):
             app, reads = self.workspace(prepared)
             async with TestServer(app) as server, async_playwright() as pw:
                 browser = await pw.chromium.launch()
-                page = await browser.new_page(viewport={'width': 390, 'height': 720})
-                url = str(server.make_url('/data?view=captures'))
-                with patch.object(reads, 'connector', side_effect=AssertionError('prepared history read SQL')) as sql:
+                page = await browser.new_page(viewport={"width": 390, "height": 720})
+                url = str(server.make_url("/data?view=captures"))
+                with patch.object(
+                    reads,
+                    "connector",
+                    side_effect=AssertionError("prepared history read SQL"),
+                ) as sql:
                     await page.goto(url)
-                    working = page.locator('#catalog-rows tr').filter(has_text='Last-seen-only game')
-                    await expect(working).to_contain_text('First seen')
-                    await expect(working).to_contain_text('T−10')
-                    await expect(working).to_contain_text('No checkpoint capture saved')
-                    failed_spread = page.locator('#catalog-rows tr').filter(has_text='Checkpoint game').filter(has_text='spread')
-                    await expect(failed_spread).to_contain_text('Research storage limit reached')
-                    await expect(failed_spread).to_contain_text('No saved venue price')
-                    await expect(failed_spread).not_to_contain_text('No matching reference')
-                    await expect(failed_spread).to_contain_text('Earlier saved')
-                    await expect(failed_spread.get_by_role('link', name='First seen')).to_have_attribute(
-                        'href', re.compile(re.escape(f'pull={early}')))
-                    await expect(failed_spread.get_by_role('link', name='Offers & history')).to_have_attribute(
-                        'href', re.compile(re.escape(f'pull={failed}')))
-                    version = await page.evaluate('window.predictDataPage.token')
+                    working = page.locator("#catalog-rows tr").filter(
+                        has_text="Last-seen-only game"
+                    )
+                    await expect(working).to_contain_text("First seen")
+                    await expect(working).to_contain_text("T−10")
+                    await expect(working).to_contain_text("No checkpoint capture saved")
+                    failed_spread = (
+                        page.locator("#catalog-rows tr")
+                        .filter(has_text="Checkpoint game")
+                        .filter(has_text="spread")
+                    )
+                    await expect(failed_spread).to_contain_text(
+                        "Research storage limit reached"
+                    )
+                    await expect(failed_spread).to_contain_text("No saved venue price")
+                    await expect(failed_spread).not_to_contain_text(
+                        "No matching reference"
+                    )
+                    await expect(failed_spread).to_contain_text("Earlier saved")
+                    await expect(
+                        failed_spread.get_by_role("link", name="First seen")
+                    ).to_have_attribute("href", re.compile(re.escape(f"pull={early}")))
+                    await expect(
+                        failed_spread.get_by_role("link", name="Offers & history")
+                    ).to_have_attribute("href", re.compile(re.escape(f"pull={failed}")))
+                    version = await page.evaluate("window.predictDataPage.token")
                     prepared.publish(market_history.NAME, fresh)
-                    await working.get_by_text('Last seen', exact=True).click()
-                    await expect(working).to_contain_text('-112')
-                    detail_url = str(server.make_url('/api/research/market-history-last-seen'))
-                    original = await page.request.get(detail_url, params=dict(token=version, event='only-working', family='spread'))
-                    assert (await original.json())['receipt_sha256'] == 'b'*64
-                    missing = await page.request.get(detail_url, params=dict(token=version, event='only-working', family='total'))
+                    await working.get_by_text("Last seen", exact=True).click()
+                    await expect(working).to_contain_text("-112")
+                    detail_url = str(
+                        server.make_url("/api/research/market-history-last-seen")
+                    )
+                    original = await page.request.get(
+                        detail_url,
+                        params=dict(
+                            token=version, event="only-working", family="spread"
+                        ),
+                    )
+                    assert (await original.json())["receipt_sha256"] == "b" * 64
+                    missing = await page.request.get(
+                        detail_url,
+                        params=dict(
+                            token=version, event="only-working", family="total"
+                        ),
+                    )
                     assert missing.status == 404
-                    expired = await page.request.get(detail_url, params=dict(
-                        token=market_history.TOKEN_PREFIX+'0'*32, event='only-working', family='spread'))
+                    expired = await page.request.get(
+                        detail_url,
+                        params=dict(
+                            token=market_history.TOKEN_PREFIX + "0" * 32,
+                            event="only-working",
+                            family="spread",
+                        ),
+                    )
                     assert expired.status == 410
                     await page.reload()
-                    await working.get_by_text('Last seen', exact=True).click()
-                    await expect(working).to_contain_text('-105')
-                    await expect(failed_spread.get_by_role('link', name='First seen')).to_have_attribute(
-                        'href', re.compile(re.escape(f'pull={early}')))
-                    await expect(failed_spread.get_by_role('link', name='T−10')).to_have_attribute(
-                        'href', re.compile(re.escape(f'pull={late}')))
-                    assert await page.evaluate('document.documentElement.scrollWidth === innerWidth')
+                    await working.get_by_text("Last seen", exact=True).click()
+                    await expect(working).to_contain_text("-105")
+                    await expect(
+                        failed_spread.get_by_role("link", name="First seen")
+                    ).to_have_attribute("href", re.compile(re.escape(f"pull={early}")))
+                    await expect(
+                        failed_spread.get_by_role("link", name="T−10")
+                    ).to_have_attribute("href", re.compile(re.escape(f"pull={late}")))
+                    assert await page.evaluate(
+                        "document.documentElement.scrollWidth === innerWidth"
+                    )
                     assert not sql.called
                 await browser.close()
 
-    async def test_cancelled_capture_names_exact_source_game_without_substituting_capture(self):
+    async def test_cancelled_capture_names_exact_source_game_without_substituting_capture(
+        self,
+    ):
         data = fixture_page()
-        event = data['data'][0]
-        event['eventID'] = 'cancelled-labelled'
-        event['teams']['home']['names']['long'] = 'Dallas Mavericks'
-        event['teams']['away']['names']['long'] = 'San Antonio Spurs'
-        id_without_evidence = 'cancelled-without-evidence'
+        event = data["data"][0]
+        event["eventID"] = "cancelled-labelled"
+        event["teams"]["home"]["names"]["long"] = "Dallas Mavericks"
+        event["teams"]["away"]["names"]["long"] = "San Antonio Spurs"
+        id_without_evidence = "cancelled-without-evidence"
         with self.connect() as db:
-            for source_id in (event['eventID'], id_without_evidence):
+            for source_id in (event["eventID"], id_without_evidence):
                 scope = dict(test_market_board_sql.SCOPE, eventIDs=source_id)
                 pull = acquisition_snapshot.start(db, scope, at=stamp(AT))
-                acquisition_snapshot.finish(db, pull, 'cancelled')
+                acquisition_snapshot.finish(db, pull, "cancelled")
         empty_titles = market_history.build_market_history(self.connect)
-        assert len(empty_titles['rows']) == 6 and all(row['title'] is None for row in empty_titles['rows'])
-        legacy = dict(empty_titles, rows=[dict(row, title=row['event_id']) for row in empty_titles['rows']])
+        assert len(empty_titles["rows"]) == 6 and all(
+            row["title"] is None for row in empty_titles["rows"]
+        )
+        legacy = dict(
+            empty_titles,
+            rows=[dict(row, title=row["event_id"]) for row in empty_titles["rows"]],
+        )
         with self.connect() as db:
             self.ingest_linked(db, data)
         result = market_history.build_market_history(self.connect, legacy)
-        assert result['source_watermark'] == legacy['source_watermark']
-        for original, row in zip(legacy['rows'], result['rows']):
-            actual_title = None if row['event_id'] == id_without_evidence else 'San Antonio Spurs at Dallas Mavericks'
+        assert result["source_watermark"] == legacy["source_watermark"]
+        for original, row in zip(legacy["rows"], result["rows"]):
+            actual_title = (
+                None
+                if row["event_id"] == id_without_evidence
+                else "San Antonio Spurs at Dallas Mavericks"
+            )
             assert row == dict(original, title=actual_title)
         assert market_history.build_market_history(self.connect, result) is None
 
@@ -484,15 +803,19 @@ class DataGameSnapshot(PregameFixture):
             app, _ = self.workspace(prepared)
             async with TestServer(app) as server, async_playwright() as pw:
                 browser = await pw.chromium.launch()
-                page = await browser.new_page(viewport={'width': 390, 'height': 650})
-                await page.goto(str(server.make_url('/data?view=captures')))
-                rows = page.locator('#catalog-rows')
-                await expect(rows).to_contain_text('San Antonio Spurs at Dallas Mavericks')
-                unknown = rows.locator('tr', has_text='Game name unavailable').first
-                await expect(unknown).to_contain_text('Capture cancelled')
+                page = await browser.new_page(viewport={"width": 390, "height": 650})
+                await page.goto(str(server.make_url("/data?view=captures")))
+                rows = page.locator("#catalog-rows")
+                await expect(rows).to_contain_text(
+                    "San Antonio Spurs at Dallas Mavericks"
+                )
+                unknown = rows.locator("tr", has_text="Game name unavailable").first
+                await expect(unknown).to_contain_text("Capture cancelled")
                 await expect(unknown).not_to_contain_text(id_without_evidence)
-                await unknown.get_by_role('link', name='Offers & history').click()
-                await expect(page.locator('#game-content')).to_contain_text(id_without_evidence)
+                await unknown.get_by_role("link", name="Offers & history").click()
+                await expect(page.locator("#game-content")).to_contain_text(
+                    id_without_evidence
+                )
                 await browser.close()
 
     async def test_damaged_quote_snapshot_keeps_market_and_odds_pull_evidence(self):
@@ -669,8 +992,12 @@ class DataGameSnapshot(PregameFixture):
             await expect(odds.get_by_text("-110", exact=True)).to_be_visible()
             await expect(odds.get_by_text("+100", exact=True)).to_be_visible()
             await expect(evidence).to_contain_text("via SportsGameOdds")
-            await expect(evidence).to_contain_text("Price time Nov 17, 2026, 2:59:00 PM ET")
-            await expect(evidence).to_contain_text("Last checked Nov 17, 2026, 3:00:00 PM ET")
+            await expect(evidence).to_contain_text(
+                "Price time Nov 17, 2026, 2:59:00 PM ET"
+            )
+            await expect(evidence).to_contain_text(
+                "Last checked Nov 17, 2026, 3:00:00 PM ET"
+            )
             export = evidence.get_by_role("link", name="Export this exact observation")
             export_query = parse_qs(urlsplit(await export.get_attribute("href")).query)
             self.assertEqual(

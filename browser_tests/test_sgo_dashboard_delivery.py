@@ -169,10 +169,16 @@ class SGODashboardDelivery(PregameFixture):
             )
 
         def history_url(row):
-            return "data?" + urlencode(dict(
-                market=row["market_id"], pull=row["pull_id"], offer=row["id"],
-                revision=row["revision"], sport=row["league"], family=row["family"],
-            ))
+            return "data?" + urlencode(
+                dict(
+                    market=row["market_id"],
+                    pull=row["pull_id"],
+                    offer=row["id"],
+                    revision=row["revision"],
+                    sport=row["league"],
+                    family=row["family"],
+                )
+            )
 
         held_scope = dict(sport="NCAAF", prefix="abcdef")
         focused_admitted, release_focused = Event(), Event()
@@ -189,12 +195,17 @@ class SGODashboardDelivery(PregameFixture):
         provider = InjectedTestProvider()
         provider.status = lambda: {}
         provider_http = self.enterContext(
-            patch("aiohttp.ClientSession._request", side_effect=AssertionError("Web read dispatched HTTP"))
+            patch(
+                "aiohttp.ClientSession._request",
+                side_effect=AssertionError("Web read dispatched HTTP"),
+            )
         )
-        passive_projection = self.enterContext(patch(
-            "app.storage.native_trading_dashboard.projection",
-            side_effect=AssertionError("Passive web read recalculated an offer"),
-        ))
+        passive_projection = self.enterContext(
+            patch(
+                "app.storage.native_trading_dashboard.projection",
+                side_effect=AssertionError("Passive web read recalculated an offer"),
+            )
+        )
         with patch("app.dashboard.research_api.connect", self.connect):
             app = create_app(provider, owner())
         async with TestServer(app) as server, async_playwright() as playwright:
@@ -202,7 +213,8 @@ class SGODashboardDelivery(PregameFixture):
             tab = await browser.new_page(
                 viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True
             )
-            await tab.add_init_script("""(offer => {
+            await tab.add_init_script(
+                """(offer => {
               window.sgoPaints = [];
               const seen = new Set();
               const read = window.fetch;
@@ -245,7 +257,10 @@ class SGODashboardDelivery(PregameFixture):
                 requestAnimationFrame(frame);
               }
               requestAnimationFrame(frame);
-            })(""" + json.dumps(initial["id"]) + """)""")
+            })("""
+                + json.dumps(initial["id"])
+                + """)"""
+            )
             origin = str(server.make_url("/"))
             external, responses, full_reads = [], [], []
             live_statuses = []
@@ -349,7 +364,9 @@ class SGODashboardDelivery(PregameFixture):
                 self.assertTrue(await asyncio.to_thread(focused_admitted.wait, 5))
                 before_busy = len(full_reads)
                 async with tab.expect_response(scoped_busy):
-                    unchanged, reconfirmed = await commit_reference(deepcopy(schedule), material=False)
+                    unchanged, reconfirmed = await commit_reference(
+                        deepcopy(schedule), material=False
+                    )
                 async with tab.expect_response(scoped_busy):
                     await tab.wait_for_function(
                         "at => window.sgoFollowResult?.preview_offer?.reference_checked_at === at",
@@ -392,16 +409,21 @@ class SGODashboardDelivery(PregameFixture):
             data_reads = []
             data_tab.on(
                 "response",
-                lambda response: data_reads.append(response)
-                if response.ok and urlparse(response.url).path == "/api/research/data-upcoming"
-                else None,
+                lambda response: (
+                    data_reads.append(response)
+                    if response.ok
+                    and urlparse(response.url).path == "/api/research/data-upcoming"
+                    else None
+                ),
             )
             await data_tab.goto(origin + "data")
             game = data_tab.locator(f'[data-upcoming-id="{event_id}"]')
 
             async def same_current_values(expected, *, list_view=False):
                 revision = expected["revision"]
-                await expect(data_tab.locator(f'[data-offer-revision="{revision}"]')).to_be_visible()
+                await expect(
+                    data_tab.locator(f'[data-offer-revision="{revision}"]')
+                ).to_be_visible()
                 data_offer = None
                 for response in reversed(data_reads):
                     query = parse_qs(urlparse(response.url).query)
@@ -416,7 +438,8 @@ class SGODashboardDelivery(PregameFixture):
                             for game in packet["rows"]
                             if game["id"] == event_id
                             for offer in game["markets"]["spread"]["main"]
-                            if (offer["offer_id"], offer["revision"]) == (expected["id"], revision)
+                            if (offer["offer_id"], offer["revision"])
+                            == (expected["id"], revision)
                         ),
                         None,
                     )
@@ -425,12 +448,20 @@ class SGODashboardDelivery(PregameFixture):
                 self.assertIsNotNone(data_offer, revision)
                 dashboard_offer = None
                 for response in reversed(responses):
-                    if urlparse(response.url).path == "/api/research/dashboard-liquidity":
+                    if (
+                        urlparse(response.url).path
+                        == "/api/research/dashboard-liquidity"
+                    ):
                         continue
                     packet = await response.json()
                     dashboard_offer = next(
-                        (offer for key in ("rows", "tracked_offers") for offer in packet.get(key, ())
-                         if offer["id"] == expected["id"] and offer["revision"] == revision),
+                        (
+                            offer
+                            for key in ("rows", "tracked_offers")
+                            for offer in packet.get(key, ())
+                            if offer["id"] == expected["id"]
+                            and offer["revision"] == revision
+                        ),
                         None,
                     )
                     if dashboard_offer:
@@ -439,10 +470,20 @@ class SGODashboardDelivery(PregameFixture):
                 preview = await tab.evaluate("window.sgoFollowResult.preview_offer")
                 self.assertEqual(preview["revision"], revision)
                 for mark in (dashboard_offer, preview):
-                    self.assertEqual(int(mark["display"]["posted_odds"]), data_offer["american"])
-                    self.assertEqual(mark["display"]["fair_odds"], data_offer["fair_odds"])
-                    self.assertEqual(Fraction(mark["calculation"]["net_ev_ratio"]), Fraction(data_offer["ev"]))
-                    self.assertEqual(mark["calculation"]["basis_usd"], data_offer["basis"]["basis_usd"])
+                    self.assertEqual(
+                        int(mark["display"]["posted_odds"]), data_offer["american"]
+                    )
+                    self.assertEqual(
+                        mark["display"]["fair_odds"], data_offer["fair_odds"]
+                    )
+                    self.assertEqual(
+                        Fraction(mark["calculation"]["net_ev_ratio"]),
+                        Fraction(data_offer["ev"]),
+                    )
+                    self.assertEqual(
+                        mark["calculation"]["basis_usd"],
+                        data_offer["basis"]["basis_usd"],
+                    )
 
             await same_current_values(initial, list_view=True)
             await game.get_by_role("link").click()
@@ -472,8 +513,13 @@ class SGODashboardDelivery(PregameFixture):
 
             await asyncio.to_thread(
                 ingress.prepare,
-                dict(type="sgo_status", source="sportsgameodds", state="unavailable",
-                     reason_code="fixture_feed_interrupted", reason="Fixture feed interrupted."),
+                dict(
+                    type="sgo_status",
+                    source="sportsgameodds",
+                    state="unavailable",
+                    reason_code="fixture_feed_interrupted",
+                    reason="Fixture feed interrupted.",
+                ),
                 self.service.states,
             )
             last_known = "EV using last-known sportsbook odds"
@@ -495,7 +541,9 @@ class SGODashboardDelivery(PregameFixture):
                 "data-exact-quote", exact(withdrawn)
             )
             await expect(ev).to_have_text("EV unavailable")
-            await expect(ev.locator('[title]')).to_have_attribute("title", re.compile(r"sportsbook reference", re.I))
+            await expect(ev.locator("[title]")).to_have_attribute(
+                "title", re.compile(r"sportsbook reference", re.I)
+            )
             await expect(ev).not_to_contain_text(last_known)
             await expect(fair).to_contain_text("Saved fair odds")
             await expect(follow).not_to_have_attribute(
@@ -519,11 +567,16 @@ class SGODashboardDelivery(PregameFixture):
             self.assertTrue(any(packet.get("total", 0) > 512 for packet in packets))
             # A sport that exceeds the live-read cap is served through narrower
             # requests. The successful NBA packet must carry this exact update.
-            self.assertTrue(any(
-                packet.get("update_scope", {}).get("sport") == "NBA"
-                and any(exact(offer) == exact(withdrawn) for offer in packet.get("tracked_offers", ()))
-                for packet in packets
-            ))
+            self.assertTrue(
+                any(
+                    packet.get("update_scope", {}).get("sport") == "NBA"
+                    and any(
+                        exact(offer) == exact(withdrawn)
+                        for offer in packet.get("tracked_offers", ())
+                    )
+                    for packet in packets
+                )
+            )
             self.assertGreaterEqual(live_statuses.count(503), 2)
             self.assertTrue(
                 all(
@@ -562,7 +615,10 @@ class SGODashboardDelivery(PregameFixture):
                 measurements[kind] = dict(
                     receipt_to_commit_ms=round(committed - receipt, 1),
                     sql_lock_ms=round(clocks["sql_lock_ms"], 1),
-                    in_viewport={surface: frame["visible"] for surface, frame in first_frames.items()},
+                    in_viewport={
+                        surface: frame["visible"]
+                        for surface, frame in first_frames.items()
+                    },
                     commit_to_frame_ms={
                         surface: round(frame["at"] - committed, 1)
                         for surface, frame in first_frames.items()
@@ -589,12 +645,24 @@ class SGODashboardDelivery(PregameFixture):
             # Data reopens the withdrawn revision while Dashboard and Follow
             # have already advanced to a successful later one.
             for width in (1113, 390):
-                history = await browser.new_page(viewport={"width": width, "height": 844})
+                history = await browser.new_page(
+                    viewport={"width": width, "height": 844}
+                )
                 await history.goto(origin + history_url(withdrawn))
-                await expect(history.get_by_text("Published in Predict", exact=True)).to_be_visible()
-                await expect(history.get_by_text("Saved EV", exact=True)).to_be_visible()
-                await expect(history.get_by_text("EV unavailable", exact=True)).to_be_visible()
-                self.assertTrue(await history.evaluate("document.documentElement.scrollWidth === innerWidth"))
+                await expect(
+                    history.get_by_text("Published in Predict", exact=True)
+                ).to_be_visible()
+                await expect(
+                    history.get_by_text("Saved EV", exact=True)
+                ).to_be_visible()
+                await expect(
+                    history.get_by_text("EV unavailable", exact=True)
+                ).to_be_visible()
+                self.assertTrue(
+                    await history.evaluate(
+                        "document.documentElement.scrollWidth === innerWidth"
+                    )
+                )
                 await history.close()
 
             # A new native ask has a new EV at the same exact instrument, and its
@@ -606,9 +674,15 @@ class SGODashboardDelivery(PregameFixture):
                 _, short_book = native_book(db, renewed_at)
                 short_book.update(
                     valid_until=(renewed_at + timedelta(seconds=5)).isoformat(),
-                    levels=[dict(price=".31", quantity="200000")], sequence=book["sequence"] + 1,
+                    levels=[dict(price=".31", quantity="200000")],
+                    sequence=book["sequence"] + 1,
                 )
-                self.assertEqual(native_trading.publish(db, {"short": short_book}, at=renewed_at)["published"], 1)
+                self.assertEqual(
+                    native_trading.publish(db, {"short": short_book}, at=renewed_at)[
+                        "published"
+                    ],
+                    1,
+                )
                 native_committed = datetime.now(timezone.utc)
                 native = db.execute(
                     """SELECT s.payload FROM native_trading_offer o
@@ -617,15 +691,28 @@ class SGODashboardDelivery(PregameFixture):
                 ).fetchone()["payload"]
             short = native["row"]
             self.assertEqual(short["times"]["received_at"], renewed_at.isoformat())
-            self.assertEqual(Fraction(short["posted"]["native_price_probability"]), Fraction(".31"))
-            self.assertNotEqual(short["calculation"]["net_ev_percent"], restored["calculation"]["net_ev_percent"])
-            published_ev = format(float(Fraction(native["dashboard_calculation"]["net_ev_percent"])), "+.2f") + "%"
+            self.assertEqual(
+                Fraction(short["posted"]["native_price_probability"]), Fraction(".31")
+            )
+            self.assertNotEqual(
+                short["calculation"]["net_ev_percent"],
+                restored["calculation"]["net_ev_percent"],
+            )
+            published_ev = (
+                format(
+                    float(Fraction(native["dashboard_calculation"]["net_ev_percent"])),
+                    "+.2f",
+                )
+                + "%"
+            )
             posted = row.locator('td[data-label="Posted odds"]')
             await expect(evidence).to_have_attribute("data-exact-quote", exact(short))
             await expect(follow).to_have_attribute("data-current-exact", exact(short))
             await expect(posted).to_contain_text("31%")
             await expect(ev).to_contain_text(published_ev)
-            await expect(follow).to_contain_text(f"Current 31% ({short['display']['posted_odds']}) · {published_ev} EV")
+            await expect(follow).to_contain_text(
+                f"Current 31% ({short['display']['posted_odds']}) · {published_ev} EV"
+            )
             await tab.wait_for_function(
                 "exact => new Set(sgoPaints.filter(frame => frame.exact === exact).map(frame => frame.surface)).size === 2",
                 arg=exact(short),
@@ -636,16 +723,27 @@ class SGODashboardDelivery(PregameFixture):
                 if frame.get("exact") == exact(short):
                     first_native_frames.setdefault(frame["surface"], frame["at"])
             measurements["native_price"] = dict(
-                game=short["game"], venue=short["venue"], bet=short["selection_label"], line=short["line"],
-                revision=short["revision"], previous_ask="30%", ask="31%", ev=published_ev,
-                source_at=short["times"]["source_at"], received_at=short["times"]["received_at"],
+                game=short["game"],
+                venue=short["venue"],
+                bet=short["selection_label"],
+                line=short["line"],
+                revision=short["revision"],
+                previous_ask="30%",
+                ask="31%",
+                ev=published_ev,
+                source_at=short["times"]["source_at"],
+                received_at=short["times"]["received_at"],
                 committed_observed_at=native_committed.isoformat(),
-                commit_to_frame_ms={surface: round(frame - native_committed.timestamp() * 1000, 1)
-                                    for surface, frame in first_native_frames.items()},
+                commit_to_frame_ms={
+                    surface: round(frame - native_committed.timestamp() * 1000, 1)
+                    for surface, frame in first_native_frames.items()
+                },
             )
             await expect(follow).to_contain_text("Venue confirmation expired")
             await expect(follow).to_contain_text("Last observed")
-            await expect(follow).not_to_have_attribute("data-current-exact", exact(short))
+            await expect(follow).not_to_have_attribute(
+                "data-current-exact", exact(short)
+            )
             await expect(follow).to_contain_text("31%")
             await expect(tab.locator("#dashboard-rows tr").first).to_be_visible()
             # At this slate size the expired row can sort off the first page.
@@ -660,14 +758,21 @@ class SGODashboardDelivery(PregameFixture):
             )
             history = await browser.new_page(viewport={"width": 1113, "height": 844})
             await history.goto(origin + history_url(short))
-            await expect(history.get_by_text("Published Dashboard EV", exact=True)).to_be_visible()
+            await expect(
+                history.get_by_text("Published Dashboard EV", exact=True)
+            ).to_be_visible()
             await expect(history.get_by_text(published_ev, exact=True)).to_be_visible()
             await history.close()
             async with tab.expect_response(
-                lambda response: response.ok and urlparse(response.url).path == "/api/research/dashboard"
-                and parse_qs(urlparse(response.url).query).get("sport") == ["NBA"]
+                lambda response: (
+                    response.ok
+                    and urlparse(response.url).path == "/api/research/dashboard"
+                    and parse_qs(urlparse(response.url).query).get("sport") == ["NBA"]
+                )
             ) as filter_read:
-                await tab.get_by_role("combobox", name="Sport", exact=True).select_option("NBA")
+                await tab.get_by_role(
+                    "combobox", name="Sport", exact=True
+                ).select_option("NBA")
             filtered = await (await filter_read.value).json()
             await expect(tab.locator("#dashboard-applied")).to_contain_text("NBA")
             self.assertTrue(all(item["league"] == "NBA" for item in filtered["rows"]))

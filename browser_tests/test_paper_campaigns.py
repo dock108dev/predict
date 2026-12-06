@@ -10,33 +10,74 @@ from browser_tests.test_research_workspace import research_http_fixture
 
 
 def test_default_experiments_shows_only_committed_paper_trades():
-    campaign = dict(id='a' * 64, name='Win $25 · Official Liquidity')
-    previous = dict(id='d' * 64, name='Win $25 · Official Liquidity · Dec 3, 7:50 PM ET · Original campaign revision',
-                    active=False)
-    game = dict(result=dict(tickets={'ticket':dict(state='win', pnl_usd='25.00', expected_usd='1.17')},
-                            score=dict(away=80,home=76)), title='Stetson at Miami (FL)', league='NCAAB', target_at='2026-12-05T21:50:00Z',
-                board_read_at='2026-12-05T21:50:00.320Z', game_id='c' * 64, tickets=[dict(
-                    id='ticket', label='Stetson', family='spread', line='28.5', venue='polymarket_us',
-                    posted_odds='+245', ev='1143/10000', stake_usd='10.20', win_profit_usd='25.00')])
+    campaign = dict(id="a" * 64, name="Win $25 · Official Liquidity")
+    previous = dict(
+        id="d" * 64,
+        name="Win $25 · Official Liquidity · Dec 3, 7:50 PM ET · Original campaign revision",
+        active=False,
+    )
+    game = dict(
+        result=dict(
+            tickets={"ticket": dict(state="win", pnl_usd="25.00", expected_usd="1.17")},
+            score=dict(away=80, home=76),
+        ),
+        title="Stetson at Miami (FL)",
+        league="NCAAB",
+        target_at="2026-12-05T21:50:00Z",
+        board_read_at="2026-12-05T21:50:00.320Z",
+        game_id="c" * 64,
+        tickets=[
+            dict(
+                id="ticket",
+                label="Stetson",
+                family="spread",
+                line="28.5",
+                venue="polymarket_us",
+                posted_odds="+245",
+                ev="1143/10000",
+                stake_usd="10.20",
+                win_profit_usd="25.00",
+            )
+        ],
+    )
     responses = iter([[], [game], None])
     requests = []
 
     def serve(route):
         path = urlsplit(route.request.url).path
-        if path.startswith('/view/current/'):
+        if path.startswith("/view/current/"):
             route.fulfill(path=ASSETS / Path(path).name)
-        elif path == '/experiments':
-            route.fulfill(path=ASSETS / 'experiment-workspace.html')
-        elif path == '/api/research/workspace/paper-trades':
+        elif path == "/experiments":
+            route.fulfill(path=ASSETS / "experiment-workspace.html")
+        elif path == "/api/research/workspace/paper-trades":
             requests.append(path)
             rows = next(responses)
             if rows is None:
-                route.fulfill(status=503, json={'error':'Busy'})
+                route.fulfill(status=503, json={"error": "Busy"})
             else:
-                summary = dict(trades=1, wins=1, losses=0, priced_grades=1, pnl_usd='25.00', expected_usd='1.17') if rows else None
-                route.fulfill(json=dict(rows=rows, campaign=campaign, campaigns=[campaign, previous], summary=summary, has_next=False))
+                summary = (
+                    dict(
+                        trades=1,
+                        wins=1,
+                        losses=0,
+                        priced_grades=1,
+                        pnl_usd="25.00",
+                        expected_usd="1.17",
+                    )
+                    if rows
+                    else None
+                )
+                route.fulfill(
+                    json=dict(
+                        rows=rows,
+                        campaign=campaign,
+                        campaigns=[campaign, previous],
+                        summary=summary,
+                        has_next=False,
+                    )
+                )
         else:
-            if path.startswith('/api/research/workspace/'):
+            if path.startswith("/api/research/workspace/"):
                 requests.append(path)
             route.fulfill(status=404)
 
@@ -44,22 +85,35 @@ def test_default_experiments_shows_only_committed_paper_trades():
         browser = playwright.chromium.launch()
         page = browser.new_page(viewport=dict(width=390, height=844))
         page.clock.install()
-        page.goto(base + '/experiments?view=trades&trade_capture=retained_replay')
-        assert page.url == base + '/experiments'
-        expect(page.get_by_role('link', name='Replay results')).to_have_count(0)
-        expect(page.get_by_text('No T−10 paper trades recorded yet.')).to_be_visible()
-        expect(page.get_by_role('link', name='Open experiment audit')).to_have_attribute(
-            'href', f"/experiments?campaign={campaign['id']}&view=audit")
+        page.goto(base + "/experiments?view=trades&trade_capture=retained_replay")
+        assert page.url == base + "/experiments"
+        expect(page.get_by_role("link", name="Replay results")).to_have_count(0)
+        expect(page.get_by_text("No T−10 paper trades recorded yet.")).to_be_visible()
+        expect(
+            page.get_by_role("link", name="Open experiment audit")
+        ).to_have_attribute(
+            "href", f"/experiments?campaign={campaign['id']}&view=audit"
+        )
         page.clock.fast_forward(11000)
-        rows = page.get_by_role('list', name='Recorded paper trades')
-        for value in ('Stetson at Miami (FL)', 'Stetson +28.5', '+245', '11.43% EV before fees',
-                      '$10.20', 'To win $25.00', 'Won', '$25.00 paper P&L'):
+        rows = page.get_by_role("list", name="Recorded paper trades")
+        for value in (
+            "Stetson at Miami (FL)",
+            "Stetson +28.5",
+            "+245",
+            "11.43% EV before fees",
+            "$10.20",
+            "To win $25.00",
+            "Won",
+            "$25.00 paper P&L",
+        ):
             expect(rows).to_contain_text(value)
-        expect(page.get_by_text('Expected P&L')).to_be_visible()
-        expect(page.get_by_text('$1.17',exact=True)).to_be_visible()
-        assert page.locator('body').evaluate('(body) => body.scrollWidth') == 390
+        expect(page.get_by_text("Expected P&L")).to_be_visible()
+        expect(page.get_by_text("$1.17", exact=True)).to_be_visible()
+        assert page.locator("body").evaluate("(body) => body.scrollWidth") == 390
         page.clock.fast_forward(11000)
-        expect(page.locator('#experiments-status')).to_contain_text('Showing the last saved paper trades.')
-        expect(rows).to_contain_text('Stetson at Miami (FL)')
-        assert requests == ['/api/research/workspace/paper-trades'] * 3
+        expect(page.locator("#experiments-status")).to_contain_text(
+            "Showing the last saved paper trades."
+        )
+        expect(rows).to_contain_text("Stetson at Miami (FL)")
+        assert requests == ["/api/research/workspace/paper-trades"] * 3
         browser.close()

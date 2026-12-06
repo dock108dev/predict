@@ -187,19 +187,29 @@ class DashboardUpcoming(PregameFixture):
             self.assertEqual(outside["display"]["fair_odds"], "+400")
             self.assertIsNone(outside["display"]["net_ev"])
             self.assertNotIn("dashboard_depth", outside)
-            filtered = await tab.request.get(str(server.make_url(
-                "/api/research/dashboard?view=upcoming&horizon_hours=1&filter_odds=1&odds_max=250"
-            )))
+            filtered = await tab.request.get(
+                str(
+                    server.make_url(
+                        "/api/research/dashboard?view=upcoming&horizon_hours=1&filter_odds=1&odds_max=250"
+                    )
+                )
+            )
             self.assertTrue(filtered.ok)
             narrowed = await filtered.json()
             self.assertEqual(narrowed["total"], 1)
-            self.assertEqual(narrowed["rows"][0]["native_source"]["native_market_id"], "ref-gap")
-            self.assertEqual(narrowed["confirmed_venue_books"]["scope"]["horizon_seconds"], 3600)
+            self.assertEqual(
+                narrowed["rows"][0]["native_source"]["native_market_id"], "ref-gap"
+            )
+            self.assertEqual(
+                narrowed["confirmed_venue_books"]["scope"]["horizon_seconds"], 3600
+            )
             self.assertFalse(narrowed["schedule_only"])
             await quiet.get_by_role("button", name=re.compile("View details")).click()
             dialog = tab.get_by_role("dialog")
             await dialog.locator("#dashboard-inspector-details > summary").click()
-            await expect(dialog.locator("#dashboard-odds-comparison").get_by_text("Saved ask")).to_be_visible()
+            await expect(
+                dialog.locator("#dashboard-odds-comparison").get_by_text("Saved ask")
+            ).to_be_visible()
             await dialog.get_by_role("button", name="Close").click()
             games = tab.get_by_role(
                 "region", name="Scheduled games without venue offers"
@@ -727,10 +737,14 @@ class DashboardFollowBooks(PregameFixture):
                 await dialog.locator(INSPECTOR_DETAILS).click()
                 await dialog.get_by_text("Advanced sizing", exact=True).click()
                 await expect(budget).to_be_visible()
-                export_url = origin + "api/research/market-export?" + urlencode(identity)
+                export_url = (
+                    origin + "api/research/market-export?" + urlencode(identity)
+                )
                 opening_export = await tab.request.get(export_url)
                 opening_native = (await opening_export.json())["native_offer"]
-                await expect(dialog.get_by_role("link", name="Export saved evidence")).to_have_count(0)
+                await expect(
+                    dialog.get_by_role("link", name="Export saved evidence")
+                ).to_have_count(0)
                 assert opening_native["row"]["revision"] == initial["revision"]
 
                 await selected_budget(25, 25)
@@ -749,7 +763,9 @@ class DashboardFollowBooks(PregameFixture):
                 assert hundred["size_status"] == "partial_size"
                 await expect(result).to_contain_text("$75.00")
                 assert Fraction(hundred["limit_price"]) == Fraction(".25")
-                await expect(result.get_by_text("Book source time", exact=True)).to_have_count(0)
+                await expect(
+                    result.get_by_text("Book source time", exact=True)
+                ).to_have_count(0)
                 await expect(result).to_contain_text("Book ageConfirmed")
 
                 await budget.focus()
@@ -795,9 +811,9 @@ class DashboardFollowBooks(PregameFixture):
                 await tab.evaluate("setDashboardHidden(true)")
                 repaired = publish([(".5", "26000")])
                 await tab.evaluate("setDashboardHidden(false)")
-                await expect(dialog.locator("#dashboard-odds-comparison")).to_contain_text(
-                    "50%", timeout=7500
-                )
+                await expect(
+                    dialog.locator("#dashboard-odds-comparison")
+                ).to_contain_text("50%", timeout=7500)
                 await expect(result).to_contain_text("$100.00", timeout=7500)
                 await expect(budget).to_have_value("100")
                 assert any(
@@ -864,7 +880,9 @@ class DashboardFollowBooks(PregameFixture):
                 if phone:
                     await expect(button).to_be_focused()
                     assert abs((await button.bounding_box())["y"] - row_top) <= 24
-                    await expect(tab.get_by_role("searchbox", name="Game")).to_have_count(0)
+                    await expect(
+                        tab.get_by_role("searchbox", name="Game")
+                    ).to_have_count(0)
                     await expect(tab.locator("#dashboard-view")).to_have_value(view)
                 else:
                     await tab.get_by_role(
@@ -1054,7 +1072,9 @@ class DashboardCommittedBooks(LatestBoardFixture):
                     )
                     row = table.get_by_role("row").filter(has_text=labels[venue])
                     await expect(
-                        venue_books.locator(f'[data-venue="{venue}"] .dashboard-venue-price-count')
+                        venue_books.locator(
+                            f'[data-venue="{venue}"] .dashboard-venue-price-count'
+                        )
                     ).to_have_text("1 market with a stored price")
                     await expect(
                         row.locator(
@@ -1141,9 +1161,7 @@ class DashboardCommittedBooks(LatestBoardFixture):
                     )
                 ).to_have_count(0)
                 if not selected_venue:
-                    saved = row.get_by_role(
-                        "button", name=re.compile(r"View details$")
-                    )
+                    saved = row.get_by_role("button", name=re.compile(r"View details$"))
                     async with page.expect_response(
                         lambda response: (
                             urlparse(response.url).path == "/api/research/market"
@@ -1215,7 +1233,10 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
                 dict(
                     venue="novig",
                     known_markets=4,
-                    access=dict(collection="source_paused", activity=dict(last_response_at=clock(-30))),
+                    access=dict(
+                        collection="source_paused",
+                        activity=dict(last_response_at=clock(-30)),
+                    ),
                     last_priced_book_received_at=clock(-1800),
                     expiries=[dict(at=clock(5), count=1)],
                 )
@@ -1333,8 +1354,12 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
         expect(count).to_have_text("1 market with a stored price")
         expect(card).to_contain_text("4 markets tracked")
         expect(card).to_contain_text("Paused")
-        expect(card.get_by_text("Last feed response", exact=False)).to_have_attribute("data-as-of", clock(-30))
-        expect(card.get_by_text("Last saved priced book received", exact=False)).to_have_attribute("data-as-of", clock(-1800))
+        expect(card.get_by_text("Last feed response", exact=False)).to_have_attribute(
+            "data-as-of", clock(-30)
+        )
+        expect(
+            card.get_by_text("Last saved priced book received", exact=False)
+        ).to_have_attribute("data-as-of", clock(-1800))
 
         hold_full = True
         with page.expect_request("**/api/research/dashboard?*"):
@@ -1391,21 +1416,55 @@ def test_focused_board_ranks_new_offers_outside_prepared_rows():
 
     def quote(index, ev=None):
         label = f"Offer {index}"
-        return dict(offer(), id=f"{index:064x}", bet_id=label, selection_label=label,
-                    market_id=f"canonical:{index}", pull_id=f"native:{index}", revision=str(index),
-                    native_source={"provider": "kalshi"}, league="NBA", venue="kalshi", kickoff=clock(3600),
-                    book_status="fresh", upcoming=True, upcoming_unranked=ev is None,
-                    execution_valid_until=clock(120), liquidity=dict(status="full_size", modeled_stake_usd="125"),
-                    calculation=dict(status="unavailable" if ev is None else "positive" if ev > 0 else "negative",
-                                     net_ev_percent=None if ev is None else str(ev)))
+        return dict(
+            offer(),
+            id=f"{index:064x}",
+            bet_id=label,
+            selection_label=label,
+            market_id=f"canonical:{index}",
+            pull_id=f"native:{index}",
+            revision=str(index),
+            native_source={"provider": "kalshi"},
+            league="NBA",
+            venue="kalshi",
+            kickoff=clock(3600),
+            book_status="fresh",
+            upcoming=True,
+            upcoming_unranked=ev is None,
+            execution_valid_until=clock(120),
+            liquidity=dict(status="full_size", modeled_stake_usd="125"),
+            calculation=dict(
+                status="unavailable"
+                if ev is None
+                else "positive"
+                if ev > 0
+                else "negative",
+                net_ev_percent=None if ev is None else str(ev),
+            ),
+        )
 
     saved = [quote(i) for i in range(24)]
     newest = [quote(25, -4), quote(26, 8), quote(27, 2)]
-    full = dict(schema="predict-dashboard-prepared-2", snapshot_state="ready", snapshot_built_at=clock(0),
-                snapshot_valid_until=clock(90), served_at=clock(0), read_at=clock(0), rows=saved, total=len(saved),
-                offset=0, focused_updates=True, focused_scopes=True)
-    focused = dict(read_at=clock(1), update_scope={"sport": "NBA"}, tracked_offers=[], positive_offers=[],
-                   ranked_offers=newest)
+    full = dict(
+        schema="predict-dashboard-prepared-2",
+        snapshot_state="ready",
+        snapshot_built_at=clock(0),
+        snapshot_valid_until=clock(90),
+        served_at=clock(0),
+        read_at=clock(0),
+        rows=saved,
+        total=len(saved),
+        offset=0,
+        focused_updates=True,
+        focused_scopes=True,
+    )
+    focused = dict(
+        read_at=clock(1),
+        update_scope={"sport": "NBA"},
+        tracked_offers=[],
+        positive_offers=[],
+        ranked_offers=newest,
+    )
 
     def serve(route):
         url = urlparse(route.request.url)
@@ -1425,7 +1484,9 @@ def test_focused_board_ranks_new_offers_outside_prepared_rows():
         page = browser.new_page(viewport={"width": 1400, "height": 780})
         page.clock.install(time=at - timedelta(seconds=1))
         page.clock.pause_at(at)
-        page.add_init_script("window.EventSource = class {constructor(){window.updateStream=this;} close(){} };")
+        page.add_init_script(
+            "window.EventSource = class {constructor(){window.updateStream=this;} close(){} };"
+        )
         page.route("**/*", serve)
         page.goto("http://predict.fixture/?board_sport=NBA")
         rows = page.locator("#dashboard-rows tr[data-bet]")
@@ -1434,7 +1495,9 @@ def test_focused_board_ranks_new_offers_outside_prepared_rows():
         page.evaluate("updateStream.onmessage({data:JSON.stringify({sports:['NBA']})})")
         page.clock.run_for(100)
         expected = ["+8.00%", "+2.00%", "-4.00%"]
-        ranked = page.locator("#dashboard-rows .dashboard-quoted-ev").filter(has_text=re.compile(r"^[+-]"))
+        ranked = page.locator("#dashboard-rows .dashboard-quoted-ev").filter(
+            has_text=re.compile(r"^[+-]")
+        )
         expect(ranked).to_have_text(expected)
         expect(rows).to_have_count(27)
         assert page.evaluate("window.scrollY") == 420
@@ -1489,25 +1552,34 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/research/dashboard":
             full_reads.append(route.request.url)
-            route.fulfill(json=dict(
-                schema="predict-dashboard-prepared-2",
-                snapshot_state="ready",
-                snapshot_built_at=clock(0),
-                snapshot_valid_until=clock(90),
-                served_at=clock(0),
-                read_at=clock(0),
-                rows=[nba, nhl],
-                total=2,
-                offset=0,
-                focused_updates=True,
-                focused_scopes=True,
-            ))
+            route.fulfill(
+                json=dict(
+                    schema="predict-dashboard-prepared-2",
+                    snapshot_state="ready",
+                    snapshot_built_at=clock(0),
+                    snapshot_valid_until=clock(90),
+                    served_at=clock(0),
+                    read_at=clock(0),
+                    rows=[nba, nhl],
+                    total=2,
+                    offset=0,
+                    focused_updates=True,
+                    focused_scopes=True,
+                )
+            )
         elif url.path == "/api/research/dashboard-live":
-            scope = {key.removeprefix("update_"): values[0]
-                     for key, values in parse_qs(url.query).items() if key.startswith("update_")}
+            scope = {
+                key.removeprefix("update_"): values[0]
+                for key, values in parse_qs(url.query).items()
+                if key.startswith("update_")
+            }
             attempts.append((scope["sport"], scope.get("family")))
             if scope["sport"] == "NBA":
-                if phase == "busy" or phase == "partial" and scope.get("family") == "spread":
+                if (
+                    phase == "busy"
+                    or phase == "partial"
+                    and scope.get("family") == "spread"
+                ):
                     route.fulfill(status=503, headers={"Retry-After": "1"})
                     return
                 if phase == "partial" and "family" not in scope:
@@ -1515,13 +1587,19 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
                     return
             else:
                 hockey_updates += 1
-            route.fulfill(json=dict(
-                update_scope=scope,
-                read_at=clock(len(attempts) / 100),
-                tracked_offers=[quote("NBA", "a", "9"), quote("NHL", "b", str(10 + hockey_updates))]
-                if scope["sport"] == "NBA" else [quote("NHL", "b", str(10 + hockey_updates))],
-                positive_offers=[],
-            ))
+            route.fulfill(
+                json=dict(
+                    update_scope=scope,
+                    read_at=clock(len(attempts) / 100),
+                    tracked_offers=[
+                        quote("NBA", "a", "9"),
+                        quote("NHL", "b", str(10 + hockey_updates)),
+                    ]
+                    if scope["sport"] == "NBA"
+                    else [quote("NHL", "b", str(10 + hockey_updates))],
+                    positive_offers=[],
+                )
+            )
         elif (asset := ASSETS / Path(url.path).name).is_file():
             route.fulfill(path=asset)
         else:
@@ -1529,7 +1607,9 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": width, "height": 844}, has_touch=width == 390)
+        page = browser.new_page(
+            viewport={"width": width, "height": 844}, has_touch=width == 390
+        )
         page.clock.install(time=at - timedelta(seconds=1))
         page.clock.pause_at(at)
         page.add_init_script("""window.EventSource = class {
@@ -1545,7 +1625,10 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
         expect(ranked).to_have_text("2 ranked")
 
         def notice(*sports):
-            page.evaluate("sports => updateStream.onmessage({data:JSON.stringify({sports})})", sports)
+            page.evaluate(
+                "sports => updateStream.onmessage({data:JSON.stringify({sports})})",
+                sports,
+            )
             page.clock.run_for(100)
 
         notice("NBA", "NHL")
@@ -1562,8 +1645,11 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
         assert attempts == [("NBA", None), ("NHL", None), ("NHL", None)]
 
         phase = "partial"
-        with page.expect_response(lambda response: response.status == 503 and
-                                  "update_family=spread" in response.url):
+        with page.expect_response(
+            lambda response: (
+                response.status == 503 and "update_family=spread" in response.url
+            )
+        ):
             page.clock.run_for(1_100)
         assert attempts[-3:] == [("NBA", None), ("NBA", "moneyline"), ("NBA", "spread")]
         expect(basketball.get_by_text("+9.00%", exact=True)).to_be_visible()
@@ -1575,7 +1661,11 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
         expect(basketball.get_by_text("+9.00%", exact=True)).to_be_visible()
         expect(status).to_have_text("")
         expect(ranked).to_have_text("2 ranked")
-        assert attempts[-3:] == [("NBA", "moneyline"), ("NBA", "spread"), ("NBA", "total")]
+        assert attempts[-3:] == [
+            ("NBA", "moneyline"),
+            ("NBA", "spread"),
+            ("NBA", "total"),
+        ]
         assert len(full_reads) == 1
         browser.close()
 
@@ -1859,12 +1949,27 @@ def test_prepared_dashboard_reconciles_missed_withdrawal_on_reconnect(interrupti
 
     at = datetime.now(timezone.utc).replace(microsecond=0)
     kickoff = (at + timedelta(hours=1)).isoformat()
-    row = dict(offer(), id="a" * 64, bet_id="NHL", league="NHL", venue="kalshi",
-               game="Seattle Kraken at Anaheim Ducks", selection_label="Anaheim Ducks",
-               book_status="fresh", kickoff=kickoff, upcoming=True,
-               native_source={"provider": "kalshi"}, calculation=dict(status="positive", net_ev_percent="8"))
-    withdrawn = dict(row, book_status="withdrawn", eligibility_reason="native_market_withdrawn",
-                     calculation=dict(status="unavailable"), display=dict(row["display"], posted_odds=None))
+    row = dict(
+        offer(),
+        id="a" * 64,
+        bet_id="NHL",
+        league="NHL",
+        venue="kalshi",
+        game="Seattle Kraken at Anaheim Ducks",
+        selection_label="Anaheim Ducks",
+        book_status="fresh",
+        kickoff=kickoff,
+        upcoming=True,
+        native_source={"provider": "kalshi"},
+        calculation=dict(status="positive", net_ev_percent="8"),
+    )
+    withdrawn = dict(
+        row,
+        book_status="withdrawn",
+        eligibility_reason="native_market_withdrawn",
+        calculation=dict(status="unavailable"),
+        display=dict(row["display"], posted_odds=None),
+    )
     full_reads, updates = [], []
 
     def serve(route):
@@ -1873,18 +1978,34 @@ def test_prepared_dashboard_reconciles_missed_withdrawal_on_reconnect(interrupti
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/research/dashboard":
             full_reads.append(route.request.url)
-            route.fulfill(json=dict(schema="predict-dashboard-prepared-2", snapshot_state="ready",
-                                    snapshot_built_at=at.isoformat(), snapshot_valid_until=kickoff,
-                                    served_at=at.isoformat(), read_at=at.isoformat(), rows=[row], total=1,
-                                    offset=0, focused_updates=True, focused_scopes=True))
+            route.fulfill(
+                json=dict(
+                    schema="predict-dashboard-prepared-2",
+                    snapshot_state="ready",
+                    snapshot_built_at=at.isoformat(),
+                    snapshot_valid_until=kickoff,
+                    served_at=at.isoformat(),
+                    read_at=at.isoformat(),
+                    rows=[row],
+                    total=1,
+                    offset=0,
+                    focused_updates=True,
+                    focused_scopes=True,
+                )
+            )
         elif url.path == "/api/research/dashboard-live":
             params = parse_qs(url.query)
             sport = params["update_sport"][0]
             updates.append(sport)
             assert params["pins"] == [row["id"]]
-            route.fulfill(json=dict(update_scope=dict(sport=sport),
-                                    read_at=(at + timedelta(milliseconds=len(updates))).isoformat(),
-                                    tracked_offers=[withdrawn], positive_offers=[]))
+            route.fulfill(
+                json=dict(
+                    update_scope=dict(sport=sport),
+                    read_at=(at + timedelta(milliseconds=len(updates))).isoformat(),
+                    tracked_offers=[withdrawn],
+                    positive_offers=[],
+                )
+            )
         elif (asset := ASSETS / Path(url.path).name).is_file():
             route.fulfill(path=asset)
         else:
@@ -1917,7 +2038,10 @@ def test_prepared_dashboard_reconciles_missed_withdrawal_on_reconnect(interrupti
             # The server can coalesce readiness with an unrelated committed notice.
             notice = dict(ready=True, resumed=True, sport="NBA", sports=["NBA"])
         with page.expect_response(lambda response: "update_sport=NHL" in response.url):
-            page.evaluate("notice => updateStreams.at(-1).onmessage({data:JSON.stringify(notice)})", notice)
+            page.evaluate(
+                "notice => updateStreams.at(-1).onmessage({data:JSON.stringify(notice)})",
+                notice,
+            )
             page.clock.run_for(100)
         expect(hockey.get_by_text("Quote withdrawn", exact=True)).to_be_visible()
         expect(hockey.get_by_text("EV unavailable", exact=True)).to_be_visible()
@@ -2607,7 +2731,9 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         trigger.press("Enter")
         inspector = page.get_by_role("dialog")
         expect(
-            inspector.locator("#dashboard-odds-comparison").get_by_text("FanDuel", exact=False)
+            inspector.locator("#dashboard-odds-comparison").get_by_text(
+                "FanDuel", exact=False
+            )
         ).to_be_visible()
         expect(
             inspector.get_by_role("heading", name="Liquidity at $100.00")
@@ -2615,8 +2741,12 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         expect(
             inspector.get_by_text("Full size · +10.50% at $100.00", exact=False)
         ).to_be_visible()
-        expect(inspector.get_by_text("Public book evidence", exact=True)).to_have_count(0)
-        expect(inspector.get_by_text("exact-native-market", exact=True)).to_have_count(0)
+        expect(inspector.get_by_text("Public book evidence", exact=True)).to_have_count(
+            0
+        )
+        expect(inspector.get_by_text("exact-native-market", exact=True)).to_have_count(
+            0
+        )
         inspector.get_by_role("button", name="$25", exact=True).click()
         expect(
             inspector.get_by_role("heading", name="Liquidity at $25.00")
@@ -2624,12 +2754,18 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         expect(
             inspector.get_by_text("Full size · +12.00% at $25.00", exact=False)
         ).to_be_visible()
-        expect(inspector.get_by_text("Calculation evidence", exact=True)).to_have_count(0)
+        expect(inspector.get_by_text("Calculation evidence", exact=True)).to_have_count(
+            0
+        )
         inspector.locator(INSPECTOR_DETAILS).click()
-        expect(inspector.get_by_role("link", name="View market history")).to_have_attribute(
+        expect(
+            inspector.get_by_role("link", name="View market history")
+        ).to_have_attribute(
             "href", re.compile(r"pull=covering-pull.*revision=offer-revision")
         )
-        expect(inspector.get_by_role("link", name="Export this calculation")).to_have_count(0)
+        expect(
+            inspector.get_by_role("link", name="Export this calculation")
+        ).to_have_count(0)
         assert urlparse(page.url).path == "/"
         inspector.get_by_role("button", name="Close", exact=True).click()
         expect(trigger).to_be_focused()
@@ -2703,7 +2839,9 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
             )
         ).to_be_visible()
         expect(
-            inspector.locator("#dashboard-odds-comparison").get_by_text("FanDuel", exact=False)
+            inspector.locator("#dashboard-odds-comparison").get_by_text(
+                "FanDuel", exact=False
+            )
         ).to_be_visible()
         inspector.get_by_role("button", name="Close", exact=True).click()
         expect(other_trigger).to_be_focused()
@@ -2991,12 +3129,20 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
         expect(dialog.get_by_text("Modeled fee", exact=True)).to_be_visible()
         expect(dialog.get_by_text("Modeled EV", exact=False)).to_have_count(0)
         dialog.get_by_text("Originally opened quote", exact=True).click()
-        expect(dialog.locator("#dashboard-inspector-evidence").get_by_text("25% (+300)", exact=True)).to_be_visible()
-        expect(dialog.locator("#dashboard-odds-comparison dd").first).to_have_text(re.compile(r"30%.*\+233"))
-        expect(dialog.get_by_role("link", name="View market history")).to_have_attribute(
-            "href", re.compile(r"offer=.*revision=")
+        expect(
+            dialog.locator("#dashboard-inspector-evidence").get_by_text(
+                "25% (+300)", exact=True
+            )
+        ).to_be_visible()
+        expect(dialog.locator("#dashboard-odds-comparison dd").first).to_have_text(
+            re.compile(r"30%.*\+233")
         )
-        expect(dialog.get_by_role("link", name="Export saved evidence")).to_have_count(0)
+        expect(
+            dialog.get_by_role("link", name="View market history")
+        ).to_have_attribute("href", re.compile(r"offer=.*revision="))
+        expect(dialog.get_by_role("link", name="Export saved evidence")).to_have_count(
+            0
+        )
         dialog.get_by_role("button", name="Close", exact=True).click()
         coverage = page.locator("#dashboard-liquidity-coverage")
         page.locator("#dashboard-support > summary").click()
@@ -3197,7 +3343,9 @@ def test_open_dashboard_amount_retains_through_cache_window_then_rechecks_same_s
         expect(latest).to_contain_text(
             "Current size unavailable during a venue feed interruption."
         )
-        expect(status).to_have_text("Current size unavailable during a venue feed interruption.")
+        expect(status).to_have_text(
+            "Current size unavailable during a venue feed interruption."
+        )
         output.get_by_text("Earlier size estimate", exact=True).click()
         expect(output.get_by_text("Modeled cash", exact=True)).to_be_visible()
         amount.get_by_role("button", name="$100", exact=True).click()
@@ -3732,9 +3880,9 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
         )
         expect(rows.first).to_have_attribute("data-bet", "washington")
         expect(winner).to_contain_text("$252.50")
-        expect(page.locator('[data-venue="polymarket_us"] .dashboard-venue-price-count')).to_have_text(
-            "6 markets with a stored price"
-        )
+        expect(
+            page.locator('[data-venue="polymarket_us"] .dashboard-venue-price-count')
+        ).to_have_text("6 markets with a stored price")
         winner_button.click()
         dialog = page.get_by_role("dialog")
         expect(
@@ -3742,13 +3890,15 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
         ).to_be_visible()
         dialog.locator(INSPECTOR_DETAILS).click()
         expect(dialog.get_by_text("3042967", exact=True)).to_have_count(0)
-        expect(dialog.get_by_role("link", name="View market history")).to_have_attribute("href", re.compile("revision="))
+        expect(
+            dialog.get_by_role("link", name="View market history")
+        ).to_have_attribute("href", re.compile("revision="))
         top = table.evaluate("el => el.getBoundingClientRect().top + scrollY")
 
         page.clock.run_for(10_000)
-        expect(page.locator('[data-venue="polymarket_us"] .dashboard-venue-price-count')).to_have_text(
-            "6 markets with a stored price"
-        )
+        expect(
+            page.locator('[data-venue="polymarket_us"] .dashboard-venue-price-count')
+        ).to_have_text("6 markets with a stored price")
         expect(winner.locator('[data-label="EV"]')).to_contain_text("-0.43%")
         expect(winner).to_contain_text("$252.50")
         expect(rows.first).to_have_attribute("data-bet", "washington")
@@ -3833,7 +3983,9 @@ def test_dashboard_resumes_filtered_game_time_and_narrows_failed_read():
         browser = playwright.chromium.launch()
         page = browser.new_page(viewport={"width": 390, "height": 844})
         page.route("**/*", serve)
-        page.goto("http://predict.fixture/?board_sport=NBA&board_family=moneyline&board_search=Chicago&board_sort=oldest")
+        page.goto(
+            "http://predict.fixture/?board_sport=NBA&board_family=moneyline&board_search=Chicago&board_sort=oldest"
+        )
         expect(page.get_by_role("searchbox")).to_have_count(0)
         expect(page.get_by_role("button", name="Quote age")).to_have_count(0)
         assert "board_search" not in page.url and "board_sort" not in page.url
@@ -4218,7 +4370,9 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
 
 @pytest.mark.parametrize("legacy_frame", [False, True])
 @pytest.mark.parametrize("width", [1113, 390])
-def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(legacy_frame, width):
+def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
+    legacy_frame, width
+):
     from playwright.sync_api import expect, sync_playwright
 
     now = datetime(2026, 12, 4, 23, 30, tzinfo=timezone.utc)
@@ -4251,28 +4405,44 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
         calculation=dict(status="positive", net_ev_percent="7.5"),
         execution_valid_until=(refreshed_at + timedelta(seconds=1)).isoformat(),
     )
-    continuing = [dict(
-        row, id=f"{index:064x}", bet_id=f"continuing-{index}", selection_label=f"Continuing offer {index}",
-        display=dict(posted_odds="+125", fair_odds="+110", net_ev="+8.00%"),
-        posted=dict(value="125", units="american_odds"),
-        calculation=dict(status="positive", net_ev_percent="8"),
-    ) for index in range(1, 21)]
-    expired = dict(refreshed, book_status="unobserved", eligibility_reason="native_book_confirmation_expired",
-                   calculation=dict(status="unavailable"), display=dict(posted_odds=None, net_ev=None, fair_odds=None))
+    continuing = [
+        dict(
+            row,
+            id=f"{index:064x}",
+            bet_id=f"continuing-{index}",
+            selection_label=f"Continuing offer {index}",
+            display=dict(posted_odds="+125", fair_odds="+110", net_ev="+8.00%"),
+            posted=dict(value="125", units="american_odds"),
+            calculation=dict(status="positive", net_ev_percent="8"),
+        )
+        for index in range(1, 21)
+    ]
+    expired = dict(
+        refreshed,
+        book_status="unobserved",
+        eligibility_reason="native_book_confirmation_expired",
+        calculation=dict(status="unavailable"),
+        display=dict(posted_odds=None, net_ev=None, fair_odds=None),
+    )
 
     def serve(route):
         url = urlparse(route.request.url)
         if url.path == "/":
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/workspace/collection":
-            route.fulfill(json=dict(
-                state="Collection delayed", sportsbook_reference={"state": "stale"},
-            ))
+            route.fulfill(
+                json=dict(
+                    state="Collection delayed",
+                    sportsbook_reference={"state": "stale"},
+                )
+            )
         elif url.path == "/api/research/dashboard":
             reads.append(route)
             if len(reads) == 1:
                 route.fulfill(
-                    json=dict(snapshot_state="preparing", reason="prepared_view_preparing"),
+                    json=dict(
+                        snapshot_state="preparing", reason="prepared_view_preparing"
+                    ),
                 )
             else:
                 latest = len(reads) >= 4
@@ -4285,7 +4455,9 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
                         valuation_coverage=dict(priced=11, execution_recheck=8),
                         offset=0,
                         focused_updates=True,
-                        schema="predict-dashboard-1" if legacy_frame and not latest else "predict-dashboard-prepared-2",
+                        schema="predict-dashboard-1"
+                        if legacy_frame and not latest
+                        else "predict-dashboard-prepared-2",
                         snapshot_state="delayed" if len(reads) == 3 else "ready",
                         snapshot_built_at=frame_at.isoformat(),
                         read_at=frame_at.isoformat(),
@@ -4313,7 +4485,9 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": width, "height": 844}, has_touch=width == 390)
+        page = browser.new_page(
+            viewport={"width": width, "height": 844}, has_touch=width == 390
+        )
         page.add_init_script("window.EventSource = undefined")
         page.clock.install(time=browser_time - timedelta(seconds=1))
         page.clock.pause_at(browser_time)
@@ -4325,9 +4499,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
         snapshot_clock = page.locator("#dashboard-saved-as-of")
         board_coverage = page.locator("#dashboard-board-coverage")
         reference_estimate = page.locator("#dashboard-reference-estimate")
-        expect(status).to_have_text(
-            "Preparing the first odds snapshot."
-        )
+        expect(status).to_have_text("Preparing the first odds snapshot.")
         expect(table).to_be_hidden()
         expect(loading).to_be_visible()
         expect(loading).to_have_attribute("aria-hidden", "true")
@@ -4340,7 +4512,9 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
 
         page.clock.run_for(15_000)
         expect(loading).to_be_hidden()
-        expect(snapshot_clock).to_contain_text("Last published board" if legacy_frame else "Board snapshot")
+        expect(snapshot_clock).to_contain_text(
+            "Last published board" if legacy_frame else "Board snapshot"
+        )
         expect(snapshot_clock.locator("time")).to_have_attribute(
             "datetime", built.isoformat()
         )
@@ -4348,7 +4522,9 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
         expect(board_coverage).to_be_hidden()
         page.locator("#dashboard-support > summary").click()
         expect(board_coverage).to_be_visible()
-        expect(board_coverage).to_have_text("At board check · 11 priced offers reviewed · 8 without current venue confirmation")
+        expect(board_coverage).to_have_text(
+            "At board check · 11 priced offers reviewed · 8 without current venue confirmation"
+        )
         positive = table.locator('.dashboard-quoted-ev[data-sign="positive"]')
         expect(positive).to_have_count(0 if legacy_frame else 21)
         if legacy_frame:
@@ -4382,7 +4558,9 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(l
         assert exact_reads == []
         page.clock.run_for(1_000)
         expect(positive).to_have_count(20)
-        expect(table.get_by_text("Venue confirmation expired", exact=True)).to_be_visible()
+        expect(
+            table.get_by_text("Venue confirmation expired", exact=True)
+        ).to_be_visible()
         expect(table.get_by_text("+7.50%", exact=True)).to_have_count(0)
         expect(page.locator("#dashboard-ranked-count")).to_have_text("20 ranked")
         assert len(exact_reads) == 1

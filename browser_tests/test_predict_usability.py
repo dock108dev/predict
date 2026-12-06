@@ -82,7 +82,9 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
                 )
             )
         elif path == "/api/research/workspace/paper-trades":
-            route.fulfill(json=dict(campaign=None, campaigns=[], rows=[], has_next=False))
+            route.fulfill(
+                json=dict(campaign=None, campaigns=[], rows=[], has_next=False)
+            )
         elif path.startswith("/view/current/") and Path(path).name in WORKSPACE_ASSETS:
             route.fulfill(path=ASSETS / Path(path).name)
         else:

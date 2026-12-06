@@ -53,10 +53,14 @@ WORKSPACE_SQL = [
     "tests/test_paper_campaigns_sql.py",
     "tests/test_paper_experiments_sql.py",
 ]
-SELECTABLE_SQL = set(SQL + SGO_SQL + WORKSPACE_SQL) | CURRENT_MARKET_SQL | {
-    DASHBOARD_FOCUS_SQL,
-    "tests/test_database_roles_sql.py",
-}
+SELECTABLE_SQL = (
+    set(SQL + SGO_SQL + WORKSPACE_SQL)
+    | CURRENT_MARKET_SQL
+    | {
+        DASHBOARD_FOCUS_SQL,
+        "tests/test_database_roles_sql.py",
+    }
+)
 BOARD_BROWSER = [
     "browser_tests/test_pregame_current.py",
     "browser_tests/test_pregame_games_arbs.py",

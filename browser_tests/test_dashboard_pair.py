@@ -231,7 +231,11 @@ def test_compare_two_pinned_quotes_in_dashboard_evidence():
         away = second.get_by_role(
             "heading", name="Minnesota · Minnesota at Chicago · Kalshi", exact=True
         ).locator("..")
-        expect(away.get_by_text("Current size unavailable during a venue feed interruption.", exact=True)).to_be_visible()
+        expect(
+            away.get_by_text(
+                "Current size unavailable during a venue feed interruption.", exact=True
+            )
+        ).to_be_visible()
         expect(
             second.get_by_text("Lowest modeled net receipt", exact=True)
         ).to_be_hidden()

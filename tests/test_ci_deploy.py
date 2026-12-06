@@ -301,7 +301,9 @@ def release_host(tmp_path):
 
         config = configuration(read_only_web=web_state_fault != "writable")
         config["volumes"]["prepared"] = {"name": "predict_prepared"}
-        config["services"]["web"]["environment"]["PREDICT_PREPARED_VIEWS"] = "/predict/prepared"
+        config["services"]["web"]["environment"]["PREDICT_PREPARED_VIEWS"] = (
+            "/predict/prepared"
+        )
         config["services"]["web"]["volumes"].append(
             dict(type="volume", source="prepared", target="/predict/prepared")
         )
