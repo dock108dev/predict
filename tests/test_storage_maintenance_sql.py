@@ -130,7 +130,7 @@ deadline.cancel()
                     LocalOwnership(root/'runtime.lock').acquire('competing-collector')
                 output, errors = await asyncio.wait_for(stalled.communicate(), 5)
                 self.assertEqual(stalled.returncode, 1, (output, errors))
-                self.assertIn(b'data_runtime_shutdown_timeout phase=data_runtime_close_StalledBoard', errors)
+                self.assertIn(b'data_runtime_shutdown_timeout phase=data_runtime_board_close', errors)
             finally:
                 if stalled.returncode is None:
                     stalled.kill()

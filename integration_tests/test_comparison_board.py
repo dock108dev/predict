@@ -167,7 +167,7 @@ class ComparisonBoardSQL(unittest.TestCase):
             mount(app, provider)
             with patch('app.dashboard.comparison_board_api.connect', side_effect=lambda: open_retained(connect(self.name))), \
                  patch('app.dashboard.comparison_board_api.calculate_current', side_effect=AssertionError('requests cannot publish missing background results')), \
-                 patch('app.collection.current_account_recovery.observe_and_activate', side_effect=AssertionError('no acquisition')), \
+                 patch('app.collection.sportsgameodds_transport.SportsgameoddsTransport.fetch', side_effect=AssertionError('no acquisition')), \
                  patch('httpx.Client.send', side_effect=AssertionError('no provider traffic')):
                 async with TestClient(TestServer(app)) as client:
                     catalog_reply = await client.get('/api/boards/games')

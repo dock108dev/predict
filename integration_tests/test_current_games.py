@@ -94,7 +94,8 @@ class DurableGames(unittest.TestCase):
             provider=SimpleNamespace(database=SimpleNamespace(selected=[KEY],error=None,failures=0,status=lambda:dict(state='available'),request=lambda *a:None),dispatch=True,closed=False,closing=False)
             app=web.Application();mount(app,provider)
             async with TestClient(TestServer(app)) as client:
-                with patch('app.dashboard.comparison_board_api.connect',side_effect=AssertionError('retired reads cannot use SQL')),patch('app.collection.current_account_recovery.observe_and_activate',side_effect=AssertionError('reads cannot acquire')):
+                with patch('app.dashboard.comparison_board_api.connect', side_effect=AssertionError('retired reads cannot use SQL')), \
+                     patch('app.collection.sportsgameodds_transport.SportsgameoddsTransport.fetch', side_effect=AssertionError('reads cannot acquire')):
                     for path in ('/api/stored/result','/api/stored/games'):
                         response=await client.get(path,params={'game':KEY})
                         captured=await response.read();self.assertEqual(response.status,410);self.assertLess(len(captured),1000)

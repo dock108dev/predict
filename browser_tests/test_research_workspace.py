@@ -328,9 +328,12 @@ def test_data_retains_exact_received_evidence_and_unknown_provenance(
         page.goto(history)
         expect(page.locator("#catalog-rows tr")).to_have_count(2)
         expect(page.locator("#catalog-rows")).to_contain_text("Source-local game")
-        page.get_by_text("More filters", exact=True).click()
-        page.get_by_label("Calculation", exact=True).select_option("negative")
-        page.get_by_role("button", name="Apply filters", exact=True).click()
+        history_filters = page.locator("#catalog-filters")
+        history_filters.get_by_text("More filters", exact=True).click()
+        history_filters.get_by_label("Calculation", exact=True).select_option(
+            "negative"
+        )
+        history_filters.get_by_role("button", name="Apply filters", exact=True).click()
         expect(page.locator("#catalog-status")).to_contain_text(
             "1 game · negative EV filter"
         )
