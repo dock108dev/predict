@@ -185,10 +185,10 @@ is removed by image maintenance.
 Schedule this maintenance only after the owner explicitly authorizes the hosted
 cutover and a disposable PostgreSQL 16 copy at the installed migration level
 passes the [role qualification](postgresql-roles.md). Use the validated installed
-revision and keep its image digests fixed throughout the role-only change. At
-migration 129, keep the Win $25 campaign, original receipts, saved runs, grades,
-accounting and spool on their existing mounts. Keep the existing activation
-files, Stop and source pauses, and select a window outside protected captures.
+revision and keep its image digests fixed throughout the role-only change. Keep
+the Win $25 campaign, original receipts, paper decisions and grades, accounting,
+and spool on their existing mounts. Keep the existing activation files, Stop
+and source pauses, and select a window outside protected captures.
 
 Run from `/srv/predict` as root in Bash. Keep the parent maintenance shell open
 with file descriptor 9 locked while running the command blocks. Save the exact
@@ -224,7 +224,10 @@ printf '%s\n' "${active[@]}" > "$recovery/active-services"
 ```
 
 Proceed after every setup command succeeds. Keep the lock in the parent shell
-if a maintenance block ends early.
+if a maintenance block ends early. Use the existing collector disk reserve as
+the floor when selecting the backup destination. If a local export could fall
+below that floor, stream the same `pg_dump` output over the operator's SSH
+session to a private location with sufficient headroom.
 
 ```bash
 (
@@ -256,8 +259,20 @@ if spool.exists():
             source.backup(copy)
             assert copy.execute('PRAGMA quick_check').fetchall() == [('ok',)]
 PY
-"${bootstrap[@]}" roles-enable
 )
+```
+
+Follow the [off-host restore workflow](odds-archive-operations.md#off-host-restore)
+to load the dump into disposable PostgreSQL 16 and compare its migration ledger
+and protected-record snapshot before changing ownership. The restore uses
+`session_replication_role=replica` for the load so runtime triggers do not
+process restored rows as new writes. Ensure the hosted bootstrap has installed
+`pgstattuple` for guarded physical maintenance, then use the role-capable
+image to apply the split ownership and grants.
+
+```bash
+"${psql_in_db[@]}" -qc 'CREATE EXTENSION IF NOT EXISTS pgstattuple'
+"${bootstrap[@]}" roles-enable
 ```
 
 Use the [provisioning instructions](postgresql-roles.md#authorized-transition)
@@ -294,13 +309,13 @@ Query `session_user`, `current_user` and `rolsuper` using the application's
 actual connection in each running service and in the one-off migration
 container. Verify the designated `predict_*` login, absence of superuser,
 migrator ownership of the application objects and no write privilege for web on
-the protected accounting, source evidence or receipt tables. Compare the saved
-migration ledger and control settings. Use authenticated Dashboard reads and a
-Novig stream reconnect, Data export, and paper campaign read and replay. Verify
-an authorized collection command and collector acknowledgment while preserving
-Stop and source pauses. If no command is authorized, carry that check forward to
-the next permitted command. Check the next normally scheduled collector receipt,
-archive acknowledgment and Win $25 replay through their original IDs and clocks.
+the protected accounting, source evidence, receipt tables, decisions or grades.
+Compare the saved migration ledger and control settings. Use authenticated
+Dashboard and Follow reads, a Novig stream reconnect, a Data history read and
+export, and the Experiments ledger and reopened evidence. Verify an authorized
+collection command and collector acknowledgment while preserving Stop and
+source pauses. Check the next normally scheduled collector receipt, archive
+acknowledgment and Win $25 decision through their original IDs and clocks.
 
 **Recovery in the same maintenance window.** If the split startup or smoke
 checks fail, stop the members of `active` with the split Compose inputs. If

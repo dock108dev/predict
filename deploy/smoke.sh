@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Stage only the Compose manifest and a disabled source policy. The disposable
-# test has its own PostgreSQL volume and no credentials or production state.
+# Use a disposable Compose project, disabled source policy, and generated
+# database credentials. Provider credentials and owner state stay outside it.
 scratch=$(mktemp -d)
 project="predict-smoke-$$"
 web_port=${PREDICT_SMOKE_WEB_PORT:-8784}
@@ -17,7 +17,7 @@ chmod 0777 "$scratch/state" "$scratch/socket"
 chmod 0644 "$scratch/state/predict-current-config.json"
 export PREDICT_ODDS_ARCHIVE_MOUNT="$scratch/archive" PREDICT_ODDS_ARCHIVE_ID=predict-smoke
 printf '%s\n' "$PREDICT_ODDS_ARCHIVE_ID" > "$scratch/archive/.predict-archive-id"
-chmod 0755 "$scratch/archive"
+chmod 0777 "$scratch/archive"
 chmod 0644 "$scratch/archive/.predict-archive-id"
 
 compose() {
@@ -47,13 +47,25 @@ else:
 ' "$2"
 }
 
+assert_retained_ledger() {
+    compose exec -T collector python - <<'PY'
+from pathlib import Path
+from app.collection.sportsgameodds_ledger import ObjectLedger
+
+ledger = ObjectLedger(Path("/predict/.local/predict-odds/sportsgameodds-ledger.sqlite3"))
+state = ledger.status("fixture:existing")
+assert (state["charged"], state["held"], state["interrupted"]) == (2, 3, 0), state
+PY
+}
+
 cleanup() {
-    status=$?
+    local status=$?
     if (( status != 0 )); then compose logs --tail 50 >&2 || true; fi
     compose down --volumes >&2 || true
     docker image rm "$project:web-update" >/dev/null 2>&1 || true
     # UID 10001 owns the worker-created state directories on the Linux runner.
     rm -rf -- "$scratch" 2>/dev/null || sudo rm -rf -- "$scratch"
+    exit "$status"
 }
 trap cleanup EXIT
 
@@ -150,12 +162,163 @@ compose up -d --no-deps --wait --wait-timeout 180 web
 ledger_write_access web allowed
 request -fsS "$web/api/admin/status" |
     jq -e '.data_runtime.global_stopped and (.data_runtime.paused_sources == ["sportsgameodds"])' >/dev/null
-compose exec -T collector python - <<'PY'
-from pathlib import Path
-from app.collection.sportsgameodds_ledger import ObjectLedger
-
-ledger = ObjectLedger(Path("/predict/.local/predict-odds/sportsgameodds-ledger.sqlite3"))
-state = ledger.status("fixture:existing")
-assert (state["charged"], state["held"], state["interrupted"]) == (2, 3, 0), state
-PY
+assert_retained_ledger
 echo 'State mount upgrade, web replacement, collector restart, and rollback preserved the Stop, pause, and ledger.'
+
+# Qualify the split socket against the same volume and preserved controls.
+manifest=compose.yml
+db_psql() {
+    compose exec -T db psql -X -v ON_ERROR_STOP=1 \
+        -h /run/predict-postgres -p 55432 -U prediction_arb -d prediction_arb "$@"
+}
+bootstrap() {
+    compose run --rm --no-deps -T --user 0:0 \
+        -e PREDICT_DB_ROLE=prediction_arb web python -m app.storage "$@"
+}
+migrator() {
+    compose run --rm --no-deps -T \
+        -e PREDICT_DB_ROLE=predict_migrator \
+        -e PREDICT_DB_PASSWORD_FILE=/run/predict-migrator \
+        --volume "$scratch/postgres-migrator:/run/predict-migrator:ro" \
+        web "$@"
+}
+verify_login() {
+    "$@" python -c '
+import os
+from app.storage.store import connect
+
+with connect() as db:
+    expected = os.environ["PREDICT_DB_ROLE"]
+    row = db.execute("SELECT session_user,current_user,rolsuper FROM pg_roles WHERE rolname=current_user").fetchone()
+    assert row == dict(session_user=expected,current_user=expected,rolsuper=False), row
+    print("Verified restricted", expected)
+'
+}
+stage_receipt() {
+    compose exec -T collector python - "$1" <<'PY'
+from datetime import datetime, timezone
+import sys
+from app.storage.odds_archive import observation, record
+from app.storage.store import connect
+
+revision = sys.argv[1]
+now = datetime.now(timezone.utc).isoformat()
+identity = ['fixture-winner', 'away', 'asks']
+receipt = observation('kalshi', 'top', identity, 'role-fixture', now, now, [revision],
+                      [*identity, revision, 'usd_per_contract', '1500', 'contracts', 'available'])
+with connect() as db:
+    record(db, 'kalshi', [receipt])
+PY
+}
+manifest_sql='SELECT version,sha256 FROM public.schema_migration ORDER BY version'
+compose stop web collector archive
+db_container=$(compose ps --quiet db)
+ledger=$(db_psql -Atqc "$manifest_sql")
+compose exec -T db pg_dump -h /run/predict-postgres -p 55432 \
+    -U prediction_arb -d prediction_arb -Fc -Z1 > "$scratch/pre-split.dump"
+db_psql -qc 'CREATE DATABASE prediction_arb_recovery'
+compose exec -T -e 'PGOPTIONS=-c session_replication_role=replica' db pg_restore \
+    -h /run/predict-postgres -p 55432 \
+    -U prediction_arb -d prediction_arb_recovery --exit-on-error < "$scratch/pre-split.dump"
+[[ $(db_psql -d prediction_arb_recovery -Atqc "$manifest_sql") == "$ledger" ]]
+db_psql -qc 'DROP DATABASE prediction_arb_recovery'
+db_psql -qc 'CREATE EXTENSION IF NOT EXISTS pgstattuple'
+bootstrap roles-enable
+
+for role in web collector archive migrator; do
+    openssl rand -hex 32 > "$scratch/postgres-$role"
+done
+compose run --rm --no-deps -T --user 0:0 --volume "$scratch:/role-input:ro" web python - <<'PY'
+from pathlib import Path
+from psycopg import sql
+from app.storage.database_roles import ROLES
+from app.storage.store import connect
+
+with connect() as db:
+    db.execute("SET password_encryption='scram-sha-256'")
+    for role in ROLES:
+        password = Path('/role-input', 'postgres-' + role.split('_', 1)[1]).read_text().strip()
+        db.execute(sql.SQL('ALTER ROLE {} PASSWORD {}').format(sql.Identifier(role), sql.Literal(password)))
+PY
+# This disposable helper changes the four generated fixture files only.
+docker run --rm --user 0:0 --volume "$scratch:$scratch" --entrypoint /bin/sh \
+    "${PREDICT_WEB_IMAGE:-${PREDICT_IMAGE:?Set the tested web image}}" -ec '
+        for role in web collector archive migrator; do
+            file="$1/postgres-$role"
+            chown 10001:10001 "$file"
+            chmod 0400 "$file"
+            test "$(stat -c "%u:%a" "$file")" = 10001:400
+        done
+    ' sh "$scratch"
+
+compose exec -T db sh -ec 'cp "$PGDATA/pg_hba.conf" /tmp/pg_hba.legacy; cp "$PGDATA/pg_ident.conf" /tmp/pg_ident.legacy'
+compose cp deploy/postgres-split-hba.conf db:/var/lib/postgresql/data/pg_hba.conf
+compose cp deploy/postgres-split-ident.conf db:/var/lib/postgresql/data/pg_ident.conf
+compose exec -T db chown postgres:postgres /var/lib/postgresql/data/pg_hba.conf /var/lib/postgresql/data/pg_ident.conf
+[[ $(db_psql -Atqc 'SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL') == 0 ]]
+[[ $(db_psql -Atqc 'SELECT count(*) FROM pg_ident_file_mappings WHERE error IS NOT NULL') == 0 ]]
+db_psql -Atqc 'SELECT pg_reload_conf()'
+export PREDICT_WEB_DB_ROLE=predict_web PREDICT_WEB_DB_SECRET="$scratch/postgres-web"
+export PREDICT_COLLECTOR_DB_ROLE=predict_collector PREDICT_COLLECTOR_DB_SECRET="$scratch/postgres-collector"
+export PREDICT_ARCHIVE_DB_ROLE=predict_archive PREDICT_ARCHIVE_DB_SECRET="$scratch/postgres-archive"
+profile=$(compose config --format json | docker run --rm -i --user 0:0 \
+    --volume "$scratch:$scratch:ro" --entrypoint /predict/.venv/bin/python \
+    "${PREDICT_WEB_IMAGE:-${PREDICT_IMAGE:?Set the tested web image}}" /predict/deploy/managed/managed-config.py database-profile /dev/stdin "$scratch")
+[[ $profile == split ]]
+for role in web collector archive; do
+    compose run --rm --no-deps -T "$role" python -m app.storage verify-role |
+        jq -e --arg role "predict_$role" '.role == $role' >/dev/null
+done
+[[ $(migrator python -m app.storage migration-status) == 0 ]]
+verify_login migrator
+migrator python -m app.storage maintain | jq -e 'has("after_bytes") and has("rewrites")' >/dev/null
+compose up -d --no-deps --force-recreate --wait --wait-timeout 180 web collector archive
+for role in web collector archive; do
+    compose exec -T "$role" python -m app.storage verify-role |
+        jq -e --arg role "predict_$role" '.role == $role' >/dev/null
+    verify_login compose exec -T "$role"
+    compose exec -T "$role" test ! -e /run/predict-migrator
+done
+[[ $(db_psql -Atqc "SELECT count(DISTINCT application_name) FROM pg_stat_activity
+    WHERE usename='predict_collector' AND application_name IN
+    ('predict-paper-dashboard-dispatch','predict-paper-result-grader')") == 2 ]]
+assert_retained_ledger
+compose stop archive
+stage_receipt 0.51
+compose run --rm --no-deps -T archive python -m app.storage.odds_archive_export --flush |
+    jq -e '.staged_bytes == 0 and any(.feeds[]; .feed == "kalshi" and .verified == 1)' >/dev/null
+stage_receipt 0.52
+staged=$(db_psql -Atqc "SELECT encode(id,'hex') FROM public.odds_archive_stage")
+[[ -n $staged ]]
+
+campaign=$(compose exec -T web python - <<'PY'
+from datetime import datetime
+from app.research.paper_campaigns import EASTERN, create_live
+from app.storage.store import connect
+
+day = datetime.now(EASTERN).date().isoformat()
+with connect() as db:
+    print(create_live(db, dict(name='After role cutover', start_date=day, end_date=day))['id'])
+PY
+)
+request -fsS "$web/api/research/workspace/paper-trades?campaign=$campaign" |
+    jq -e --arg campaign "$campaign" '.campaign.id == $campaign' >/dev/null
+request -fsS "$web/api/admin/status" |
+    jq -e '.data_runtime.global_stopped and (.data_runtime.paused_sources == ["sportsgameodds"])' >/dev/null
+
+compose stop web collector archive
+bootstrap roles-rollback
+compose exec -T db sh -ec 'cat /tmp/pg_hba.legacy > "$PGDATA/pg_hba.conf"; cat /tmp/pg_ident.legacy > "$PGDATA/pg_ident.conf"'
+db_psql -Atqc 'SELECT pg_reload_conf()'
+unset PREDICT_WEB_DB_ROLE PREDICT_WEB_DB_SECRET PREDICT_COLLECTOR_DB_ROLE PREDICT_COLLECTOR_DB_SECRET \
+    PREDICT_ARCHIVE_DB_ROLE PREDICT_ARCHIVE_DB_SECRET
+compose up -d --no-deps --force-recreate --wait --wait-timeout 180 web collector archive
+[[ $(compose ps --quiet db) == "$db_container" ]]
+[[ $(db_psql -Atqc "$manifest_sql") == "$ledger" ]]
+[[ $(db_psql -Atqc "SELECT encode(id,'hex') FROM public.odds_archive_stage") == "$staged" ]]
+request -fsS "$web/api/research/workspace/paper-trades?campaign=$campaign" |
+    jq -e --arg campaign "$campaign" '.campaign.id == $campaign' >/dev/null
+request -fsS "$web/api/admin/status" |
+    jq -e '.data_runtime.global_stopped and (.data_runtime.paused_sources == ["sportsgameodds"])' >/dev/null
+assert_retained_ledger
+echo 'Verified split socket logins, recoverable backup, migrator maintenance, and same-volume rollback with the new campaign.'

@@ -1,7 +1,10 @@
 """Restricted SQL actors in a disposable migrated project database."""
-from hashlib import sha256
+from datetime import timedelta
+import json
 from pathlib import Path
 import shutil
+import sys
+from unittest.mock import patch
 
 import psycopg
 from psycopg.errors import InsufficientPrivilege
@@ -10,11 +13,14 @@ import pytest
 from app.collection.runtime_status import RuntimeState
 from app.comparison import fee_mode
 from app.dashboard.admin_database import catalog, inspection
-from app.research import paper_campaigns
-from app.storage import database_roles as roles, odds_archive, odds_archive_export, storage_maintenance, store
+from app.research import experiment, paper_board, paper_campaigns, paper_ledger, paper_live_results
+from app.storage import __main__ as storage_cli
+from app.storage import database_roles as roles, native_trading, odds_archive, odds_archive_export, storage_maintenance, store
 from app.storage.payload_codec import payload_row
 from tests.test_odds_archive_sql import FEED, db, quote, staged, status, usage
 from tests.pregame_fixture import PregameFixture, page
+from tests.test_native_trading_sql import native_book
+from tests.test_paper_first_decision_wave_sql import committed_rows, fixture_campaign, fixture_capture, seed_dashboard_wave
 
 
 def connection(admin, user):
@@ -22,7 +28,7 @@ def connection(admin, user):
                            user=user, autocommit=True, row_factory=payload_row, connect_timeout=5)
 
 
-def test_runtime_role_writes_and_denials(db, monkeypatch):
+def test_runtime_role_writes_and_denials(db, monkeypatch, tmp_path):
     db.execute('CREATE EXTENSION pgstattuple')
     roles.enable(db)
     with monkeypatch.context() as runtime:
@@ -98,8 +104,9 @@ def test_runtime_role_writes_and_denials(db, monkeypatch):
         assert len(staged(collector)) == 1
         batch = odds_archive_export.claim(archive, feed=FEED, force=True)
         raw = odds_archive_export.load_batch(archive, batch)
-        receipt = dict(path=f"v1/{FEED}/{batch['receipt_day']}/{batch['id']}.jsonl.gz",
-                       bytes=len(raw), sha256=sha256(raw).hexdigest())
+        (tmp_path / odds_archive_export.MARKER).write_text('role-fixture')
+        destination = odds_archive_export.DirectoryArchive(tmp_path, 'role-fixture')
+        receipt = destination.write(batch, raw)
         assert odds_archive_export.acknowledge(archive, batch, receipt)
         assert usage(collector) == 0
         assert status(archive)['verified'] == 1
@@ -110,7 +117,8 @@ def test_runtime_role_writes_and_denials(db, monkeypatch):
                    "INSERT INTO paper_first_decision DEFAULT VALUES", "DELETE FROM paper_first_decision",
                    "UPDATE paper_first_decision_epoch SET active_at=now()",
                    "DELETE FROM ev_experiment_accounting", "DELETE FROM ev_experiment_task",
-                   "INSERT INTO ev_experiment_depth DEFAULT VALUES", "DELETE FROM sgo_event_evidence",
+                   "INSERT INTO ev_experiment_depth DEFAULT VALUES", "DELETE FROM ev_experiment_record",
+                   "DELETE FROM sgo_event_evidence", "DELETE FROM native_trading_offer",
                    "DELETE FROM native_trading_snapshot",
                    "INSERT INTO sgo_last_seen DEFAULT VALUES")),
             (collector, ("UPDATE paper_campaign SET payload='{}'", "DELETE FROM odds_archive_batch",
@@ -154,7 +162,7 @@ def test_runtime_role_writes_and_denials(db, monkeypatch):
             retired.execute('SELECT * FROM paper_campaign')
 
 
-def test_pending_upgrade_and_failed_grants_are_atomic(db, tmp_path, monkeypatch):
+def test_pending_upgrade_and_failed_grants_are_atomic(db, tmp_path, monkeypatch, capsys):
     migrations = Path(store.__file__).with_name('migrations')
     release = '124_pregame_projection_recovery.sql'
     pending = 0
@@ -188,9 +196,105 @@ def test_pending_upgrade_and_failed_grants_are_atomic(db, tmp_path, monkeypatch)
                 roles.migrate(migrator)
         assert store.Store(web).pending_migrations() == pending
         assert not web.execute("SELECT to_regclass('public.pregame_cohort_work') IS NOT NULL present").fetchone()['present']
-        roles.migrate(migrator)
+        monkeypatch.setenv('PREDICT_DB_SOCKET', db.info.host)
+        monkeypatch.setenv('PREDICT_DB_ROLE', roles.MIGRATOR)
+        monkeypatch.setattr(sys, 'argv', ['app.storage', '--database', db.info.dbname, 'migrate'])
+        storage_cli.main()
+        assert json.loads(capsys.readouterr().out) == {'migration': 'applied'}
         assert store.Store(web).pending_migrations() == 0
         assert collector.execute('SELECT count(*) count FROM public.pregame_cohort_work').fetchone()['count'] == 0
         with pytest.raises(InsufficientPrivilege):
             web.execute('SELECT count(*) FROM public.pregame_cohort_work')
         assert store.Store(migrator).pending_migrations() == 0
+
+
+def test_restricted_collector_freezes_and_grades_board_decision(db):
+    now = experiment.utc()
+    target = now - timedelta(seconds=1)
+    campaign = fixture_campaign(db, target)
+    db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+    roles.enable(db)
+    with connection(db, roles.COLLECTOR) as collector, connection(db, roles.WEB) as web:
+        game = seed_dashboard_wave(PregameFixture(), collector, now, target, discover=False)
+        evidence = collector.execute('''SELECT facts FROM public.current_event
+            WHERE provider='sportsgameodds' AND native_event_id=%s''', (game['source_event_id'],)).fetchone()['facts']
+        game.update(home=evidence['home'], away=evidence['away'])
+        with patch.object(experiment, 'MAX_ACTIVE_GAMES', 0):
+            assert experiment.discover(collector, [game], at=now)['refused'] == 1
+        assert collector.execute('SELECT count(*) n FROM public.ev_experiment_game').fetchone()['n'] == 0
+        original = web.execute('''SELECT snapshot_id FROM public.native_trading_offer
+            WHERE native_market_id='best-at-ask' ''').fetchone()['snapshot_id']
+        assert paper_board.publish(collector) == 1
+        saved, = committed_rows(web, campaign)
+        ticket, = saved['payload']['tickets']
+        assert (saved['state'], ticket['posted_odds'], ticket['win_profit_usd']) == ('trade', '+300', '25.01')
+        assert (ticket['frozen_quote_id'], ticket['stake_usd']) == (original, '8.34')
+
+        later = experiment.utc()
+        _, book = native_book(collector, later)
+        book.update(market_id='best-at-ask', sequence=11, levels=[dict(price='.35', quantity='5000')])
+        book['_record']['quote']['source']['native_market_id'] = 'best-at-ask'
+        assert native_trading.publish(collector, {'best-at-ask': book}, at=later)['published'] == 1
+        repriced = web.execute('''SELECT snapshot_id FROM public.native_trading_offer
+            WHERE native_market_id='best-at-ask' ''').fetchone()['snapshot_id']
+        assert repriced != ticket['frozen_quote_id']
+        assert paper_board.publish(collector) == 0
+        assert committed_rows(web, campaign)[0]['payload']['tickets'] == [ticket]
+
+        assert experiment.discover(collector, [game], at=later)['discovered'] == 1
+        claim, = experiment.due(collector, at=later, limit=1)
+        fixture_capture(collector, claim, later)
+        final_at = target + timedelta(hours=3, minutes=10)
+        final = dict(game, source='sportsgameodds', event_id=game['source_event_id'], final=True,
+                     result='completed', home_score=110, away_score=80,
+                     receipt_sha256=store.hashed('restricted collector final'), received_at=final_at.isoformat(),
+                     knowledge_at=final_at.isoformat())
+        assert experiment.observe_outcomes(collector, [final], at=final_at)['matched'] == 1
+        assert paper_live_results.publish(collector) == 1
+        assert paper_live_results.publish(collector) == 0
+        grade = paper_ledger.read_paper_trades(web, campaign)['rows'][0]['result']['tickets'][ticket['id']]
+        assert (grade['state'], grade['pnl_usd']) == ('win', '25.01')
+        for query in ('INSERT INTO public.paper_first_decision_grade DEFAULT VALUES',
+                      "UPDATE public.paper_first_decision_grade SET payload='{}'",
+                      'DELETE FROM public.paper_first_decision_grade'):
+            with pytest.raises(InsufficientPrivilege):
+                web.execute(query)
+
+    roles.rollback(db)
+    assert paper_ledger.read_paper_trades(db, campaign)['rows'][0]['result']['tickets'][ticket['id']] == grade
+
+
+def test_restricted_physical_compaction_reclaims_real_pages(db, monkeypatch, capsys):
+    from app.collection.current_storage_policy import sql_usage
+
+    db.execute('CREATE EXTENSION pgstattuple')
+    db.execute('ALTER TABLE public.odds_archive_stage SET (autovacuum_enabled=false,toast.autovacuum_enabled=false)')
+    roles.enable(db)
+    admitted = quote()
+    with connection(db, roles.COLLECTOR) as collector:
+        odds_archive.record(collector, FEED, [admitted])
+        exact = staged(collector)
+    # Same compactable relation and rewrite policy as the hosted command.
+    # Disable only the threshold that otherwise requires a gigabyte fixture.
+    db.execute('''INSERT INTO public.odds_archive_stage(id,feed,receipt_day,received_at,bytes,body)
+        SELECT sha256(convert_to('churn-'||i,'UTF8')),'kalshi','2026-10-01',now(),1,
+               jsonb_build_array((SELECT string_agg(md5(i::text||':'||j),'') FROM generate_series(1,96) j))
+        FROM generate_series(1,2500) i''')
+    db.execute('DELETE FROM public.odds_archive_stage WHERE id<>%s', (exact[0]['id'],))
+    assert staged(db) == exact
+    before = sql_usage(db)
+    monkeypatch.setattr(storage_maintenance, 'PRESSURE_BYTES', 0)
+    monkeypatch.setenv('PREDICT_DB_SOCKET', db.info.host)
+    monkeypatch.setattr(sys, 'argv', ['app.storage', '--database', db.info.dbname, 'maintain'])
+    monkeypatch.setenv('PREDICT_DB_ROLE', roles.COLLECTOR)
+    with pytest.raises(ValueError, match='storage_maintenance_requires_migrator'):
+        storage_cli.main()
+    monkeypatch.setenv('PREDICT_DB_ROLE', roles.MIGRATOR)
+    storage_cli.main()
+    result = json.loads(capsys.readouterr().out)
+    archive_rewrite, = [rewrite for rewrite in result['rewrites'] if rewrite['table'] == 'odds_archive_stage']
+    reclaimed = archive_rewrite['before_bytes'] - archive_rewrite['after_bytes']
+    assert reclaimed >= storage_maintenance.MIN_REUSABLE_BYTES
+    assert before - sql_usage(db) >= storage_maintenance.MIN_REUSABLE_BYTES
+    assert staged(db) == exact
+    assert usage(db) == admitted['bytes']

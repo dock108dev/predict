@@ -6,16 +6,16 @@ socket. Activate the split profile during authorized database maintenance.
 
 | Login | Service access |
 | --- | --- |
-| `prediction_arb` | Cluster bootstrap, login provisioning, backup and operations requiring a database administrator. The split socket admits this login only through the database container’s OS identities. |
+| `prediction_arb` | Cluster bootstrap, login provisioning, backup and recovery. The split socket uses the trusted `postgres` and `root` OS identities. The ordinary application containers run as UID 10001 and cannot authenticate as bootstrap. |
 | `predict_migrator` | Owns the Predict database, application schemas, relations and routines. Applies packaged migrations and grants in one transaction. Runs guarded physical compaction. |
-| `predict_web` | Reads product and retained evidence, including the read-only Database inspector. Inserts control requests, saves research and campaigns, leases selected evidence, applies fee settings and performs the retained replay/grade worker writes. |
-| `predict_collector` | Admits source and accounting evidence, publishes and expires current/cohort observations, writes capture and sporting-result evidence, stages archive material and acknowledges runtime commands. |
+| `predict_web` | Reads product and retained evidence, including saved paper decisions and grades and the Database inspector. Inserts control requests, saves research and campaign settings, leases selected evidence and applies fee settings. |
+| `predict_collector` | Admits source and accounting evidence, publishes and expires current/cohort observations, writes captures and sporting results, stages archive material and acknowledges runtime commands. Binds eligible games, commits live T−10 paper decisions and grades saved tickets. |
 | `predict_archive` | Reads the archive staging and batch metadata. Assigns batch membership and acknowledges verified files by deleting staged rows and updating delivery counters. |
 
 The versioned grant inventory lives in
 [`app/storage/database_roles.py`](../app/storage/database_roles.py).
 Web fee Settings can invalidate working calculations and enqueue recomputation.
-The collector inserts grading input notifications through the result triggers.
+The collector grades committed tickets from retained sporting outcomes.
 The collector cannot edit saved paper campaigns or acknowledge archive delivery.
 The archive cannot edit staged payloads or inspect research. All three runtime
 logins lack schema creation, ownership, DDL and membership in the migrator.
@@ -27,7 +27,9 @@ The database and its protected data remain in the existing Compose volume.
    First install the role-capable revision and apply any pending schema
    migrations through maintenance in the legacy profile. Qualify role behavior
    against a disposable copy at that migration level before changing hosted
-   authentication. Record migration hashes, backup and active service state.
+   authentication. Record migration hashes, a verified backup and active service
+   state. Install `pgstattuple` as bootstrap if the dedicated cluster does not
+   already have it.
 2. As trusted cluster bootstrap on the existing network-isolated socket, run
    `python -m app.storage roles-enable` from the new image before enabling
    peer/SCRAM. This command requires a current schema and changes ownership
@@ -62,9 +64,11 @@ The database and its protected data remain in the existing Compose volume.
 
 6. Apply the split profile to the existing images in the authorized maintenance
    window. Exercise signed-in Dashboard reads and Novig stream reconnect, Data
-   exports, Experiments save and replay, applicable grading, collection control
-   and acknowledgment, and archive status. Use disposable tests for direct denied
-   writes and for any owner state changes outside the authorized hosted smoke.
+   history and exports, and reopening saved evidence and the Experiments ledger.
+   Prove collector decision and grade writes, command acknowledgment and archive
+   verification through the dedicated logins in the disposable rehearsal. Use
+   disposable tests for direct denied writes and for owner state changes outside
+   the hosted smoke.
    Compare migration, quota, hold, Stop and pause records to the protected
    snapshot. The same checks distinguish service health from functional access.
 
@@ -79,13 +83,17 @@ introduced write paths need corresponding grants and disposable PostgreSQL tests
 
 ## Storage maintenance
 
-PostgreSQL 16 limits explicit VACUUM to owners and administrators. The migration
-login receives the specific `pgstattuple(regclass)` privilege when the extension
-is installed. Runtime logins receive no extension permission. The
-collector continues ordinary row retention and the database’s built-in
-autovacuum. Under storage pressure its maintenance status reports
-`vacuum_requires_migration_role`. A qualified operator can run the same
-guarded physical compaction with the migration credential from `/srv/predict`:
+PostgreSQL 16 limits explicit VACUUM to owners and administrators. PostgreSQL’s
+autovacuum continues and the collector performs ordinary row retention. Under
+storage pressure the collector reports `vacuum_requires_migration_role`. The
+migrator runs physical compaction using its relation ownership and the specific
+`pgstattuple(regclass)` grant from role provisioning. Confirm the extension is
+installed before enabling the profile so the compaction command can measure
+reusable space.
+
+Run the guarded maintenance command from `/srv/predict` under the deployment
+lock, clear of protected captures. Include the host’s `archive.env` when the
+archive profile is configured.
 
 ```sh
 docker compose --env-file current-images.env --env-file postgres-roles.env \
@@ -96,9 +104,11 @@ docker compose --env-file current-images.env --env-file postgres-roles.env \
   web python -m app.storage maintain
 ```
 
-Check measured storage headroom and maintenance deferrals during cutover.
-The existing disk and SQL guards can pause writes until sufficient storage is
-reclaimed. Decide who will act on pressure before enabling the split profile.
+Check `before_bytes`, `after_bytes`, `rewrites` and `deferred` in the command
+output. A committed rewrite can reduce the physical size used by the SQL write
+guard. Disk headroom, rewrite allowance and capture lock checks still apply.
+An unchanged size with a deferral calls for checking the reported guard before
+retrying.
 
 ## Rollback
 
