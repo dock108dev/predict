@@ -33,4 +33,13 @@ app/dashboard/opportunity_static/current/pregame.html
 app/dashboard/opportunity_static/current/pregame-arbs.html
 app/dashboard/opportunity_static/current/research-workspace.js
 app/dashboard/opportunity_static/current/research-workspace.html
-app/dashboard/opportunity_static/current/scanner[.-]*
+app/dashboard/opportunity_static/current/scanner-arrivals.js
+app/dashboard/opportunity_static/current/scanner-client.js
+app/dashboard/opportunity_static/current/scanner-controller.js
+app/dashboard/opportunity_static/current/scanner-runtime.json
+app/dashboard/opportunity_static/current/scanner-shell.html
+app/dashboard/opportunity_static/current/scanner-style.css
+app/dashboard/opportunity_static/current/scanner-summaries.js
+app/dashboard/opportunity_static/current/scanner.css
+app/dashboard/opportunity_static/current/scanner.html
+app/dashboard/opportunity_static/current/scanner.js
