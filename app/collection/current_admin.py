@@ -17,6 +17,7 @@ CODES.update('native_discovery_wire_byte_cap native_discovery_decoded_byte_cap p
 CODES.update('recovery_active_transport recovery_context_mismatch recovery_credential_changed recovery_evidence_invalid recovery_evidence_expired recovery_coverage_mismatch recovery_completion_invalid recovery_identity_invalid recovery_already_activated recovery_observation_failed recovery_observation_consumed late_receipt_identity_required response_identity_invalid'.split())
 CODES.update('current_observation_manifest_corrupt current_observation_integrity_failed current_observation_disk_free_floor current_observation_segment_cap current_database_storage_cap'.split())
 CODES.update('source_commit_failed source_worker_exited source_status_commit_failed dashboard_worker_retrying dashboard_worker_failed sgo_account_or_collection_unavailable paper_worker_exited decision_commit_failed grade_commit_failed duplicate_decisions dashboard_read_window_missed dashboard_offer_evidence_unavailable paper_database_unavailable database_permission_denied storage_io_error capture_priority_read_failed worker_exited research_record_capacity research_retention_capacity research_disposition_capacity research_sql_runway'.split())
+CODES.add('vacuum_requires_migration_role')
 
 def code(value):
     value=str(value)
@@ -24,6 +25,9 @@ def code(value):
 
 
 def advice(category, failure):
+    if failure == 'vacuum_requires_migration_role':
+        return ('storage_maintenance', 'Physical database usage is near a write limit.',
+                'Run the guarded physical maintenance command with the migration login.')
     if category in ('authentication','entitlement') or failure in ('aggregate_authentication','aggregate_credentials_unavailable'):
         return 'authentication_entitlement', 'Affected feed cannot acquire prices.', 'Check the dedicated credential and provider entitlement, then recover with a fresh runtime.'
     if category=='offering_unobserved':

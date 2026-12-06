@@ -117,3 +117,14 @@ def sql_usage(db):
 def database_sql_usage(db):
     """Total PostgreSQL footprint for the combined process safety guard."""
     return _validate_usage(db.execute('SELECT pg_database_size(current_database()) n').fetchone()['n'])
+
+
+def sql_allocation_usage(db):
+    """Measure both allocations from the same sample used for the process guard."""
+    row = db.execute(
+        f'SELECT pg_database_size(current_database()) database_bytes, {_BOARD_SIZE} board_bytes',
+        (list(BOARD_TABLES),),
+    ).fetchone()
+    database_bytes = _validate_usage(row['database_bytes'])
+    board_bytes = _validate_usage(row['board_bytes'])
+    return database_bytes, max(0, database_bytes - board_bytes), board_bytes

@@ -314,6 +314,11 @@ def test_settings_reports_dashboard_owners_and_independent_paper_health():
                 direct_novig_enabled=False,
                 direct_polymarket_us_enabled=False,
             ),
+            background_work=dict(
+                storage_maintenance=dict(
+                    state="deferred", reason="vacuum_requires_migration_role"
+                )
+            ),
             worker_health=dict(
                 feeds=[kalshi, novig, pmus],
                 paper=dict(
@@ -358,6 +363,9 @@ def test_settings_reports_dashboard_owners_and_independent_paper_health():
             await page.route("**/*", serve)
             await page.goto("https://predict.fixture/settings")
             await expect(page.locator("#collection-state")).to_contain_text("Available")
+            await expect(page.locator("#collection-problem")).to_have_text(
+                "Physical maintenance requires the migration role"
+            )
             kalshi_row = page.get_by_role("row").filter(
                 has_text="Kalshi · Dashboard collector"
             )

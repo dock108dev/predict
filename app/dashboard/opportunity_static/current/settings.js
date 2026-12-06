@@ -55,8 +55,10 @@ function render() {
  const retryStop=healthy&&!running&&Boolean(s.cleanup_errors?.length);
  facts($('collection-state'),[['State',!healthy?'Data service unavailable':running?'Running':retryStop?'Stop cleanup unconfirmed':s.config?.enabled===false?'Disabled in configuration':'Stopped'],['Background service',healthy?'Available · runs with the browser closed':'Unavailable; stored observations remain inspectable']]);
  const stop=document.querySelector('[data-control="stop"]'),resume=document.querySelector('[data-control="recover"]');stop.hidden=!running&&!retryStop;stop.textContent=retryStop?'Retry Stop':'Stop collection';resume.hidden=running;stop.disabled=busy||!healthy;resume.disabled=busy||!healthy||!!s.recovery?.reason;
+ const storagePressure=s.background_work?.storage_maintenance;
  $('collection-problem').textContent=retryStop?'Retry Stop to confirm cleanup.'
-  : !running&&s.recovery?.reason?`Resume unavailable · ${words(s.recovery.reason)}`:'';
+  : !running&&s.recovery?.reason?`Resume unavailable · ${words(s.recovery.reason)}`
+  : running&&storagePressure?.reason?reasonText(storagePressure.reason):'';
  const evidence=accountingEvidence(s);facts($('credits-state'),accountingFacts(s,clock));
  const hasHold=evidence.sportsgameodds.object_holds.length||evidence.sportsgameodds.interrupted_scans.length||evidence.the_odds_api.recovery_incident||evidence.the_odds_api.reserved_exposure||evidence.the_odds_api.uncertain_held_credits;
  $('hold-details').hidden=$('hold-link').hidden=!hasHold;

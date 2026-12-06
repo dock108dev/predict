@@ -41,10 +41,13 @@ class RuntimeReadGuards(unittest.TestCase):
                 runtime.resource_guard()
         runtime.lock_connection.execute.assert_not_called()
         with patch('app.collection.current_storage_policy.shutil.disk_usage',return_value=SimpleNamespace(free=FREE_DISK_BYTE_FLOOR*2)):
-            runtime.lock_connection.execute.return_value.fetchone.return_value={'n':SQL_BYTE_CAP}
+            runtime.lock_connection.execute.return_value.fetchone.return_value=dict(
+                database_bytes=SQL_BYTE_CAP, board_bytes=123)
             with patch('app.collection.continuous.rss', return_value=0):
                 runtime.resource_guard()
-            runtime.lock_connection.execute.return_value.fetchone.return_value={'n':SQL_BYTE_CAP + BOARD_SQL_BYTE_CAP}
+            self.assertEqual((runtime.sql_bytes, runtime.board_sql_bytes), (SQL_BYTE_CAP-123, 123))
+            runtime.lock_connection.execute.return_value.fetchone.return_value=dict(
+                database_bytes=SQL_BYTE_CAP + BOARD_SQL_BYTE_CAP, board_bytes=BOARD_SQL_BYTE_CAP)
             with self.assertRaisesRegex(ValueError,'data_runtime_sql_storage_guard'):
                 runtime.resource_guard()
 
@@ -772,6 +775,33 @@ def test_storage_interval_requires_measured_deferred_work_near_guard():
     assert not needs_storage_interval(dict(state='busy'))
     assert needs_storage_interval(dict(state='busy'),sql_bytes=SQL_BYTE_CAP-128*MIB)
     assert not needs_storage_interval(dict(state='busy'),sql_bytes=SQL_BYTE_CAP-128*MIB-1)
+
+
+def test_restricted_board_pressure_is_visible_at_existing_threshold():
+    from types import SimpleNamespace
+    from app.collection.current_storage_policy import BOARD_SQL_BYTE_CAP, MIB, SQL_BYTE_CAP
+    from app.collection.data_runtime import DataRuntime
+    from app.storage.database_roles import BOOTSTRAP, COLLECTOR
+
+    runtime = DataRuntime(service=SimpleNamespace(issue=Mock(), workers={}))
+    runtime.sql_bytes = SQL_BYTE_CAP - 128*MIB - 1
+    runtime.board_sql_bytes = BOARD_SQL_BYTE_CAP - 128*MIB - 1
+    runtime.lock_connection = SimpleNamespace(info=SimpleNamespace(user=COLLECTOR))
+    assert not runtime.storage_interval_due(dict(state='busy'))
+    assert runtime.storage_maintenance is None
+    runtime.board_sql_bytes += 1
+    for _ in range(2):
+        assert not runtime.storage_interval_due(dict(state='busy'))
+        assert runtime.storage_maintenance['board_bytes'] == BOARD_SQL_BYTE_CAP - 128*MIB
+        assert runtime.storage_maintenance['reason'] == 'vacuum_requires_migration_role'
+    runtime.service.issue.assert_called_once_with('service', 'resource', 'vacuum_requires_migration_role')
+    assert not runtime.storage_interval_requested
+    runtime.lock_connection = SimpleNamespace(info=SimpleNamespace(user=BOOTSTRAP))
+    assert not runtime.storage_interval_due(dict(state='busy'))
+    assert runtime.storage_maintenance is None
+    runtime.sql_bytes += 1
+    assert runtime.storage_interval_due(dict(state='busy'))
+    assert runtime.storage_interval_requested
 
 
 def test_hosted_ceiling_keeps_early_maintenance_without_restarting_at_old_ceiling():

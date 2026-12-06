@@ -18,6 +18,7 @@ from time import monotonic
 import logging
 
 LOCK = 120046
+MIGRATOR_REQUIRED = 'vacuum_requires_migration_role'
 # Reclaim from the same physical size on every install. A larger hosted cap
 # reserves room for online rewrites instead of postponing maintenance.
 PRESSURE_BYTES = LOCAL_SQL_BYTE_CAP * 3 // 5
@@ -62,6 +63,12 @@ def disk_deferral(table, operation, append_bytes, **facts):
     return value
 
 
+def physical_maintenance_allowed(db):
+    from .database_roles import BOOTSTRAP, MIGRATOR
+
+    return db.info.user in (BOOTSTRAP, MIGRATOR)
+
+
 def maintain(db, *, compact=True, collecting=False, yield_requested=None):
     if db.info.transaction_status != TransactionStatus.IDLE:
         raise ValueError('storage_maintenance_requires_independent_transaction')
@@ -70,13 +77,11 @@ def maintain(db, *, compact=True, collecting=False, yield_requested=None):
     settings = {}
     capture_lock=False
     try:
-        from .database_roles import COLLECTOR
-
-        vacuum_allowed = db.info.user != COLLECTOR
+        vacuum_allowed = physical_maintenance_allowed(db)
         result = dict(before_bytes=sql_usage(db), board_before_bytes=board_sql_usage(db), rewrites=[], deferred=[])
         pressure = result['before_bytes'] >= PRESSURE_BYTES or result['board_before_bytes'] >= BOARD_SQL_BYTE_CAP // 2
         if (compact or collecting) and not vacuum_allowed and pressure:
-            result['deferred'].append(dict(table='storage', reason='vacuum_requires_migration_role'))
+            result['deferred'].append(dict(table='storage', reason=MIGRATOR_REQUIRED))
         def source_waiting():
             if collecting and yield_requested is not None and yield_requested():
                 result.update(state='busy', reason='source_admission_active', after_bytes=sql_usage(db))

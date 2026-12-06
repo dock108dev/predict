@@ -38,9 +38,9 @@ def main():
         elif args.command == 'verify-role':
             result = {'role': database_roles.verify_socket_login(db)}
         elif args.command == 'maintain':
-            from .storage_maintenance import maintain
+            from .storage_maintenance import maintain, physical_maintenance_allowed
 
-            if db.info.user not in (database_roles.BOOTSTRAP, database_roles.MIGRATOR):
+            if not physical_maintenance_allowed(db):
                 raise ValueError('storage_maintenance_requires_migrator')
             s.require_current_schema()
             result = maintain(db)

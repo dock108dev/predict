@@ -72,6 +72,8 @@ class DataRuntime:
         self.storage_interval_requested = False
         self.storage_interval = False
         self.sql_bytes = None
+        self.board_sql_bytes = None
+        self.storage_maintenance = None
         self.startup_maintenance = None
         self.daily_coverage = None
         self.paper_health = {name: dict(state='starting') for name in ('decisions', 'grading')}
@@ -85,7 +87,7 @@ class DataRuntime:
         self.service.background_work = dict(BACKGROUND.snapshot(),retained_memory=self.retained_memory,loop_progress=self.loop_progress.snapshot() if self.loop_progress else None,progress=getattr(self.board,'progress',{}),
             component_admission=dict(getattr(self.board,'admission_status',{})),coverage_progress=getattr(self.board,'last_coverage',None),
             catalog_transfer=getattr(getattr(getattr(self.service,'ingress',None),'catalog_preparer',None),'metrics',None),
-            startup_storage_maintenance=self.startup_maintenance)
+            startup_storage_maintenance=self.startup_maintenance, storage_maintenance=self.storage_maintenance)
         self.service.background_calculations = dict(
             board='pending' if self.board is None else 'unavailable' if getattr(self.board, 'error', None) else 'running',
             board_error=None if self.board is None or not getattr(self.board, 'error', None) else 'background_board_unavailable',
@@ -222,11 +224,11 @@ class DataRuntime:
 
     def resource_guard(self):
         from .continuous import rss
-        from .current_storage_policy import BOARD_SQL_BYTE_CAP, SQL_BYTE_CAP, database_sql_usage, require_disk_space, sql_usage
+        from .current_storage_policy import BOARD_SQL_BYTE_CAP, SQL_BYTE_CAP, require_disk_space, sql_allocation_usage
         require_disk_space(ROOT / '.local/postgres')
-        if database_sql_usage(self.lock_connection) >= SQL_BYTE_CAP + BOARD_SQL_BYTE_CAP:
+        total, self.sql_bytes, self.board_sql_bytes = sql_allocation_usage(self.lock_connection)
+        if total >= SQL_BYTE_CAP + BOARD_SQL_BYTE_CAP:
             raise ValueError('data_runtime_sql_storage_guard')
-        self.sql_bytes = sql_usage(self.lock_connection)
         sampled = rss()
         if self.service is not None:
             self.service.sampled_rss = sampled
@@ -271,14 +273,12 @@ class DataRuntime:
                 # Measured pressure/deferred rewrites initiate an orderly interval.
                 # Close every dispatch owner before startup uses its separate allowance.
                 maintenance=getattr(getattr(self.service,'database',None),'maintenance',None)
-                if self.storage_interval_requested or needs_storage_interval(maintenance, sql_bytes=self.sql_bytes):
-                    self.storage_interval_requested = True
-                    if self.storage_interval_ready():
-                        logging.getLogger(__name__).warning(
-                            'Starting storage maintenance interval at %d database bytes', self.sql_bytes)
-                        self.storage_interval = True
-                        self.begin_shutdown()
-                        break
+                if self.storage_interval_due(maintenance):
+                    logging.getLogger(__name__).warning(
+                        'Starting storage maintenance interval at %d database bytes', self.sql_bytes)
+                    self.storage_interval = True
+                    self.begin_shutdown()
+                    break
                 # A slow account projection can span multiple heartbeat
                 # intervals. Keep one status writer and renew liveness only
                 # after checking ownership and resource guards on this tick.
@@ -299,6 +299,27 @@ class DataRuntime:
             if status_task is not None:
                 status_task.cancel()
                 await asyncio.gather(status_task, return_exceptions=True)
+
+    def storage_interval_due(self, maintenance):
+        from app.storage.storage_maintenance import MIGRATOR_REQUIRED, physical_maintenance_allowed
+        from .current_storage_policy import BOARD_SQL_BYTE_CAP, MIB
+
+        interval = self.storage_interval_requested or needs_storage_interval(maintenance, sql_bytes=self.sql_bytes)
+        board_pressure = self.board_sql_bytes is not None and self.board_sql_bytes >= BOARD_SQL_BYTE_CAP - 128 * MIB
+        if (interval or board_pressure) and not physical_maintenance_allowed(self.lock_connection):
+            if self.storage_maintenance is None:
+                logging.getLogger(__name__).warning(
+                    'Physical maintenance requires the migrator at %s shared bytes and %s board bytes',
+                    self.sql_bytes, self.board_sql_bytes)
+                self.service.issue('service', 'resource', MIGRATOR_REQUIRED)
+            self.storage_maintenance = dict(state='deferred', reason=MIGRATOR_REQUIRED,
+                                            shared_bytes=self.sql_bytes, board_bytes=self.board_sql_bytes)
+            return False
+        self.storage_maintenance = None
+        if not interval:
+            return False
+        self.storage_interval_requested = True
+        return self.storage_interval_ready()
 
     def storage_interval_ready(self):
         daily_idle = not self.daily_coverage or self.daily_coverage.idle.is_set()

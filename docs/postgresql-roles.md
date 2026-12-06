@@ -85,7 +85,10 @@ introduced write paths need corresponding grants and disposable PostgreSQL tests
 
 PostgreSQL 16 limits explicit VACUUM to owners and administrators. PostgreSQL’s
 autovacuum continues and the collector performs ordinary row retention. Under
-storage pressure the collector reports `vacuum_requires_migration_role`. The
+storage pressure the collector reports `vacuum_requires_migration_role`. When
+the split collector approaches a physical storage limit, Settings calls for
+migrator maintenance and the collector keeps its existing source ownership.
+The disk and SQL guards continue to govern each write. The
 migrator runs physical compaction using its relation ownership and the specific
 `pgstattuple(regclass)` grant from role provisioning. Confirm the extension is
 installed before enabling the profile so the compaction command can measure

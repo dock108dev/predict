@@ -298,3 +298,64 @@ def test_restricted_physical_compaction_reclaims_real_pages(db, monkeypatch, cap
     assert before - sql_usage(db) >= storage_maintenance.MIN_REUSABLE_BYTES
     assert staged(db) == exact
     assert usage(db) == admitted['bytes']
+
+
+def test_restricted_pressure_keeps_heartbeat_and_protected_writes(db, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.collection import current_storage_policy as capacity
+    from app.collection.current_policy import DEFAULT
+    from app.collection.data_runtime import DataRuntime
+
+    roles.enable(db)
+    with connection(db, roles.COLLECTOR) as collector:
+        measured = capacity.sql_usage(collector)
+        # Reproduce the production lead to the shared cap on a small database.
+        monkeypatch.setattr(capacity, 'SQL_BYTE_CAP', measured + 100 * capacity.MIB)
+        sgo = SimpleNamespace(request_storage_interval=Mock())
+        service = SimpleNamespace(runtime_id='restricted-pressure-fixture', dispatch=True, config=DEFAULT,
+                                  states={}, workers={'sportsgameodds': sgo}, status=lambda **_: {},
+                                  status_accounting=lambda: {}, issue=Mock())
+        runtime = DataRuntime(service=service, connector=lambda: connection(db, roles.COLLECTOR))
+        runtime.lock_connection = collector
+        runtime.paused_sources = {'polymarket_us'}
+        runtime.state.write(service, paused_sources=runtime.paused_sources)
+
+        async def observe(heartbeat):
+            while True:
+                assert not heartbeat.done() and not runtime.stopping.is_set()
+                current = await asyncio.to_thread(runtime.state.read)
+                pressure = current['status'].get('background_work', {}).get('storage_maintenance')
+                if pressure:
+                    return current
+                await asyncio.sleep(.02)
+
+        async def exercise():
+            heartbeat = asyncio.create_task(runtime.heartbeat())
+            try:
+                before = await asyncio.wait_for(observe(heartbeat), timeout=5)
+                assert before['healthy'] and before['dispatch']
+                assert before['paused_sources'] == ['polymarket_us']
+                assert before['status']['background_work']['storage_maintenance']['reason'] == 'vacuum_requires_migration_role'
+                assert not heartbeat.done() and not runtime.stopping.is_set()
+                assert not runtime.storage_interval_requested and not runtime.storage_interval
+
+                now = experiment.utc()
+                target = now - timedelta(seconds=1)
+                campaign = fixture_campaign(db, target)
+                db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+                seed_dashboard_wave(PregameFixture(), collector, now, target, discover=False)
+                assert collector.execute('SELECT count(*) n FROM public.native_trading_offer').fetchone()['n'] > 0
+                assert paper_board.publish(collector) == 1
+                decision, = committed_rows(collector, campaign)
+                assert decision['state'] == 'trade'
+                sgo.request_storage_interval.assert_not_called()
+                service.issue.assert_called_once_with('service', 'resource', 'vacuum_requires_migration_role')
+            finally:
+                runtime.stopping.set()
+                await heartbeat
+            assert not runtime.failed
+
+        asyncio.run(exercise())
