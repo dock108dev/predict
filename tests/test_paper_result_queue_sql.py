@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from psycopg.types.json import Jsonb
 
-from app.research import experiment, paper_result_worker, paper_results, records, workspace
+from app.research import experiment, paper_campaigns, paper_result_worker, paper_results, records, workspace
 from app.storage import mens_d1_coverage, paper_result_queue as queue
 from app.storage.store import encoded, hashed, stamp
 from tests.latest_board_fixture import SOCKET
@@ -322,7 +322,7 @@ class PaperResultQueueSQL(ResearchWorkspaceFixture):
             self.discover(db)
             run = self.save(db)
             before = queue.read(db, run)
-        with (patch.object(paper_result_worker.paper_campaigns, "tick", side_effect=AssertionError("replayed")),
+        with (patch.object(paper_campaigns, "tick", side_effect=AssertionError("replayed")),
               patch.object(queue, "repair", side_effect=AssertionError("repaired old work")),
               patch.object(queue, "dispatch", side_effect=AssertionError("dispatched old work")),
               patch.object(queue, "process_one", side_effect=AssertionError("graded old work"))):
