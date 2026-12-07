@@ -265,6 +265,9 @@ def _save(db, row, state, reason, at, tickets=(), offers=()):
         payload['board'] = dict(offers=len(offers), usable=len(usable))
         if example := next(iter(usable or offers), None):
             payload['board'].update(offer_id=example['quote']['id'], revision=example['snapshot_id'])
+        if state == 'evidence_failure' and (observed := _latest_observation(offers)):
+            payload['board'].update(offer_id=observed['offer_id'], revision=observed['revision'], observed=observed)
+            reason = 'dashboard_offer_seen_unqualified'
     return db.execute('''WITH decision AS MATERIALIZED (SELECT clock_timestamp() AS at)
       INSERT INTO public.paper_first_decision(campaign_id,game_id,schedule_id,target_at,deadline_at,
         board_read_at,decided_at,state,reason,quote_expires_at,payload)
@@ -273,6 +276,20 @@ def _save(db, row, state, reason, at, tickets=(), offers=()):
       WHERE (%(state)s='deadline_miss' OR decision.at<=%(deadline_at)s+%(finish)s)
       ON CONFLICT DO NOTHING''', dict(row, observed=at, state=state, reason=reason, expires=expires,
                                       payload=Jsonb(payload), finish=DECISION_GRACE)).rowcount
+
+
+def _latest_observation(offers):
+    observed = []
+    for offer in offers:
+        quote, book = offer['quote'], offer['book']
+        price, received = quote['display'].get('posted_odds'), book.get('received_at')
+        if price and received and quote['book_status'] != 'withdrawn':
+            observed.append(dict(offer_id=quote['id'], revision=offer['snapshot_id'],
+                                 venue=quote['venue'], family=quote['family'], selection_label=quote['selection_label'],
+                                 line=quote['line'], posted_odds=price, received_at=received,
+                                 confirmation_until=quote.get('execution_valid_until'),
+                                 reason=quote.get('eligibility_reason') or quote['liquidity'].get('reason')))
+    return max(observed, key=lambda item: stamp(item['received_at']), default=None)
 
 
 def publish(db):

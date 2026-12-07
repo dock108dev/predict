@@ -52,6 +52,11 @@ sportsbook reference or current book. **EV unavailable** shows current books
 without a sized EV. Main-line roles without native authority are reported as
 unclassified.
 
+When venue confirmation ends, Dashboard labels the latest published quote with
+its original observation time. The T−10 worker records the latest matched price
+and timestamp in the experiment audit if it cannot confirm a fill. The trade
+ledger includes only picks that qualified at the read.
+
 `app/collection/native_trading.py` owns discovery and book refresh. It uses the
 existing native catalog parsers and exact sizing model. Discovery traverses the
 configured six-league 24-hour window separately from book refresh, alternating

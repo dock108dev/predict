@@ -4420,6 +4420,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         posted=dict(value="115", units="american_odds"),
         calculation=dict(status="positive", net_ev_percent="7.5"),
         execution_valid_until=(refreshed_at + timedelta(seconds=1)).isoformat(),
+        times=dict(received_at=refreshed_at.isoformat()),
     )
     continuing = [
         dict(
@@ -4577,6 +4578,10 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         expect(
             table.get_by_text("Venue confirmation expired", exact=True)
         ).to_be_visible()
+        expect(table.get_by_text("+115", exact=True)).to_be_visible()
+        last_seen = table.get_by_text(re.compile(r"^Last seen ")).first
+        expect(last_seen).to_be_visible()
+        expect(last_seen).to_have_attribute("data-age-at", refreshed_at.isoformat())
         expect(table.get_by_text("+7.50%", exact=True)).to_have_count(0)
         expect(page.locator("#dashboard-ranked-count")).to_have_text("20 ranked")
         assert len(exact_reads) == 1

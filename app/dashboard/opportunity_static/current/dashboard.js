@@ -595,6 +595,10 @@ function recentButton(key) {
 
 function quoteAge(row) {
   if (row.price_is_saved && row.saved_price_at) return ageNode(row.saved_price_at, 'Last seen ', dashboardClock.now());
+  if (row.display.posted_odds && (row.eligibility_reason === 'native_book_confirmation_expired' || executionExpired(row))) {
+    return ageNode(row.times?.received_at || row.times?.confirmed_at || row.times?.source_at,
+      'Last seen ', dashboardClock.now());
+  }
   if (row.times?.confirmed_at) {
     const now = dashboardClock.now();
     const confirmation = ageNode(row.times.confirmed_at, 'Confirmed ', now);

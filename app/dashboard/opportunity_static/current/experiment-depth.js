@@ -1,5 +1,5 @@
 import {count, label, link, node, pairs, pct, readJSON, table, time, usd} from './workspace-ui.js';
-import {venue} from './workspace-format.js';
+import {selection, venue} from './workspace-format.js';
 import {decisionCutoff, validCutoff} from './research-campaigns.js';
 import {bookPrice, tradePrice} from './research-run.js';
 
@@ -174,6 +174,7 @@ const firstReasons={ev_below_floor:'Below the EV floor',qualified_paper_trade:'Q
   dashboard_read_window_missed:'No Dashboard read during the T−10 window',
   no_nonconflicting_dashboard_trade:'No eligible nonconflicting trade on the Dashboard',
   dashboard_offers_unavailable:'No current matched Dashboard offers at the read',
+  dashboard_offer_seen_unqualified:'Last observed quote did not qualify for a paper fill',
   insufficient_displayed_size:'Insufficient displayed size',quote_expired:'Quote expired before the decision',
   no_usable_official_offer:'No verified official offer',
   official_evidence_not_available_by_deadline:'Official evidence missed the decision deadline',
@@ -197,6 +198,13 @@ function firstDecisionRows(rows) {
       if (!ticket.venue) continue;
       const selection=[ticket.label,ticket.line,ticket.posted_odds].filter(value=>value!=null).join(' ');
       detail.append(node('p',`${coverageVenue(ticket.venue)} · ${selection} · ${pct(ticket.ev)} EV · ${money(ticket.stake_usd)} paper stake`));
+    }
+    const observed=row.payload?.board?.observed;
+    if (observed) {
+      detail.append(node('p',`${coverageVenue(observed.venue)} · ${selection(observed)} · ${observed.posted_odds} · Last seen ${exactClock(observed.received_at)}`));
+      if (observed.confirmation_until && Date.parse(observed.confirmation_until)<=Date.parse(row.board_read_at)) {
+        detail.append(node('small',`Venue confirmation ended ${exactClock(observed.confirmation_until)}`));
+      }
     }
     const audit=node('details');
     audit.append(node('summary',`Decided ${exactClock(row.decided_at)}`),pairs({

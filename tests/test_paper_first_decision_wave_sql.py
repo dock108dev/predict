@@ -255,6 +255,29 @@ class WaveFixture(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class FirstDecisionWaveSQL(WaveFixture):
+    async def test_expired_venue_confirmation_preserves_the_observed_quote_at_t_minus_ten(self):
+        now = experiment.utc()
+        target = now - timedelta(seconds=1)
+        received = now - timedelta(seconds=25)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            seed_dashboard_wave(self, db, received, target)
+
+            self.assertEqual(paper_board.publish(db), 1)
+            row, = committed_rows(db, campaign)
+            self.assertEqual((row['state'], row['reason']), ('evidence_failure', 'dashboard_offer_seen_unqualified'))
+            self.assertEqual(row['payload']['tickets'], [])
+            board = row['payload']['board']
+            self.assertEqual((board['offers'], board['usable']), (5, 0))
+            quote = board['observed']
+            self.assertEqual((quote['venue'], quote['reason']), ('novig', 'native_book_confirmation_expired'))
+            self.assertEqual(stamp(quote['received_at']), received)
+            self.assertLess(stamp(quote['confirmation_until']), row['board_read_at'])
+            self.assertTrue(quote['posted_odds'])
+            self.assertEqual(paper_ledger.read_paper_trades(db, campaign)['summary']['trades'], 0)
+            self.assertEqual(paper_board.publish(db), 0)
+
     async def test_dashboard_ticket_is_sized_to_win_25_without_first_seen_or_checkpoint(self):
         now = experiment.utc()
         target = now - timedelta(seconds=1)

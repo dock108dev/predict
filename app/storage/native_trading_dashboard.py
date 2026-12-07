@@ -932,15 +932,15 @@ def current_offers(
 ):
     """Read current offers on the Dashboard's published basis without paging.
 
-    A paper read adds the exact sizing inputs. Paper policy applies its own
-    stake, odds and EV constraints to these same admitted images.
+    A paper read adds the exact sizing inputs and retains observed offers for
+    the decision record. The executable flag identifies candidates for sizing.
     """
     if (games is not None and not games) or (ids is not None and not ids):
         return []
     pins = list(ids or ()) if exact else []
     rows, tracked, mode, *_ = _current_market_heads(
         db, at=at, timings={}, event=event, games=games, ids=ids, pins=pins,
-        executable_only=executable_only or paper, main_only=main_only,
+        executable_only=executable_only, main_only=main_only,
         parameters=dict(at=at, until=min(until or at + HORIZON, at + HORIZON),
                         show_all=False, show_upcoming=True, qualified=True, fresh_only=False,
                         sport=sport, family=family, venue=None, sort_age=False, pins=pins),
