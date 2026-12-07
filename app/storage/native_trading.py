@@ -249,6 +249,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
     from app.collection.sgo_capabilities import CURRENT_BOOKS
     from app.collection.odds_http import BudgetStop
     from .store import ROOT
+    from . import paper_t10_trail
 
     setup_started = monotonic()
     with db.transaction():
@@ -324,6 +325,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         count = 0
         refs, priced_expiries = {}, {}
         notices, confirmations = {}, {}
+        trail_offers = {}
         deferred_reason = None
         prior_sql = """SELECT o.*, snap.book_evidence->>'admitted_at' evidence_admitted_at,
                 snap.dashboard_last_known, snap.fee_mode,
@@ -588,6 +590,19 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             count += 1
             remember(cid, reference_until, receipt)
             notices[receipt["venue"], event_league(record), value["family"]] = snapshot
+            if game_link["status"] == "matched":
+                start = game_link["sgo_start"]
+                received = receipt["received_at"]
+                price = value["display"].get("posted_odds")
+                priority = bool(price), bool(ref), received, cid
+                key = eid, start
+                if key not in trail_offers or priority > trail_offers[key][0]:
+                    started, status = paper_t10_trail.receipt_facts(receipt)
+                    trail_offers[key] = priority, dict(
+                        event_id=eid, starts_at=start, venue=receipt["venue"],
+                        market_id=source["native_market_id"], started_at=started,
+                        response_at=received, http_status=status, valid_until=receipt["valid_until"],
+                        match_status="matched", revision=snapshot, posted_odds=price)
             if (not reference_only and evidence["eligible"] and
                     (not prior or stamp(receipt["received_at"]) > stamp(prior["book"]["received_at"]))):
                 venue = receipt["venue"]
@@ -599,6 +614,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 if ask and ask == preceding.get("native_price_probability"):
                     confirmation["last_unchanged_price_at"] = max(
                         confirmation.get("last_unchanged_price_at", received), received)
+        paper_t10_trail.record_offer(db, [image for _, image in trail_offers.values()], at=at)
         if notices:
             # One committed invalidation per filter scope is enough to re-read the board.
             payloads = [encoded(dict(venue=venue, sport=sport, family=family, revision=snapshot)).decode()

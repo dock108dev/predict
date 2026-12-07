@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import Counter, defaultdict
+from contextlib import aclosing
 from datetime import timedelta
 from itertools import count, islice
 from time import monotonic
@@ -11,7 +12,8 @@ from app.comparison.native_observation import (
 )
 from app.comparison.source_clock import native_dashboard_refresh_lead
 from app.diagnostics import failure
-from app.research.experiment import utc
+from app.research.experiment import LATE_SECONDS, utc
+from app.research.paper_board import READ_WINDOW
 from app.storage.store import connect, stamp
 
 from .current_policy import DEFAULT, aggregate_scope, native_markets, source_paused
@@ -19,7 +21,7 @@ from .dashboard_kalshi import Catalog
 from .dashboard_pmus import read as pmus
 from .native_trading_novig import discover as novig_discover, bindings as novig_bindings
 from .native_trading_pmus_stream import distant_identity_scope as pmus_distant_scope, subscriptions as pmus_subscriptions
-from .novig_experiment_depth import book_depth
+from .novig_experiment_depth import BOOK_FRESH_SECONDS, REQUEST_SPACING_SECONDS, book_depth
 
 DISCOVERY_SECONDS = 45
 READ_SECONDS = 6
@@ -31,6 +33,11 @@ IDENTITY_RETRY_WAIT = timedelta(seconds=15)
 COLD_BOOK_INTERVAL = timedelta(seconds=30)
 TURN_PAUSE_SECONDS = 2
 SGO_MONITOR_ADMISSION_PENDING = 'sgo_monitor_admission_pending'
+
+
+def _novig_t10(starts, at):
+    target = starts - timedelta(seconds=LATE_SECONDS)
+    return target - timedelta(seconds=BOOK_FRESH_SECONDS) <= at < target + READ_WINDOW
 
 
 def _choose_books(due, limit):
@@ -67,6 +74,7 @@ class NativeTrading:
         self.discovered = {}
         self.references = {}
         self.priced_expiries = {}
+        self.novig_t10_turn = False
         self.last_pruned = None
         self.prophetx = None
         self.stream = None
@@ -469,6 +477,8 @@ class NativeTrading:
 
     def _book_plan(self, venue_filter):
         at = self.now()
+        if venue_filter == 'novig':
+            self.novig_t10_turn = False
         by_venue = defaultdict(dict)
         for cid, binding in self.bindings.items():
             if binding["venue"] != venue_filter:
@@ -505,26 +515,35 @@ class NativeTrading:
         for venue, groups in by_venue.items():
             ranked = [rank(item) for item in groups.items()]
             limit = BOOKS_PER_TURN[venue]
-            share = max(1, limit // 4)
             oldest = at - COLD_BOOK_INTERVAL
             deadline = at + native_dashboard_refresh_lead(venue)
             last_attempt = at - timedelta(seconds=TURN_PAUSE_SECONDS)
+            t10 = []
             renewal = []
             for row in ranked:
-                _, starts, key, _, near, sides = row
+                due_at, starts, key, hot, near, sides = row
                 expiries = (self.priced_expiries.get(cid) for cid in sides)
                 expiry = max((value for value in expiries if value), default=None)
-                if (
+                can_renew = (
                     at < starts
                     and expiry
                     and oldest < expiry <= deadline
                     and self.attempted.get(key, oldest) <= last_attempt
-                ):
+                )
+                if venue == 'novig' and hot and _novig_t10(starts, at):
+                    self.novig_t10_turn = True
+                    if can_renew or (due_at <= at and (expiry is None or expiry <= deadline)):
+                        live = expiry is not None and at < expiry
+                        t10.append((not live, expiry if live else at, due_at, row))
+                elif can_renew:
                     renewal.append((expiry <= at, not near, expiry, row))
+            urgent = [row for *_, row in sorted(t10)[:limit]]
+            limit -= len(urgent)
+            share = min(limit, max(1, BOOKS_PER_TURN[venue] // 4))
             # Keep a share of the existing turn for previously priced books
             # nearing expiry, even if the sportsbook reference is missing.
             renewals = [row for _, _, _, row in sorted(renewal)[:share]]
-            renewing = {row[2] for row in renewals}
+            renewing = {row[2] for row in urgent + renewals}
             due = sorted(row for row in ranked if row[0] <= at < row[1] and row[2] not in renewing)
             hot = [row for row in due if row[3]]
             near = [row for row in due if row[4] and not row[3]]
@@ -535,7 +554,7 @@ class NativeTrading:
             hot_count = min(len(hot), limit - near_reserve - distant_reserve)
             near_count = min(len(near), limit - hot_count - distant_reserve)
             selected = (
-                renewals + _choose_books(hot, hot_count) + _choose_books(near, near_count)
+                urgent + renewals + _choose_books(hot, hot_count) + _choose_books(near, near_count)
                 + _choose_books(distant, limit - hot_count - near_count)
             )
             for _, _, key, _, _, bindings in selected:
@@ -712,12 +731,19 @@ class NativeTrading:
         queued = False
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(publish_batches())
-            async for urgent, batch, timing in self._novig_batches(novig, plan, cutoff):
-                await batches.put((0 if urgent else 1, next(orders), iter(batch.items()),
-                                   len(batch), timing, monotonic()))
-                queued = True
+            async with aclosing(self._novig_batches(novig, plan, cutoff)) as received:
+                async for urgent, batch, timing in received:
+                    await batches.put((0 if urgent else 1, next(orders), iter(batch.items()),
+                                       len(batch), timing, monotonic()))
+                    queued = True
             await batches.put((2, next(orders), None, 0, None, None))
         return queued
+
+    def _record_novig_attempts(self, attempts):
+        from app.storage.paper_t10_trail import record_attempts
+
+        with self.connector() as db:
+            record_attempts(db, attempts)
 
     async def _novig_batches(self, novig, plan, cutoff):
         def revoke(proof, reason, bindings):
@@ -736,113 +762,179 @@ class NativeTrading:
                 for cid, binding in bindings.items()
             }
 
-        grouped = defaultdict(set)
-        for b in plan.values():
-            if b["venue"] == "novig":
-                grouped[b["event_id"]].add(b["market_id"])
-        attempts = dict(planned=sum(map(len, grouped.values())), dispatched=0, ended_before_dispatch={})
+        selected_at = self.now()
+        selected = defaultdict(dict)
+        for cid, binding in plan.items():
+            if binding['venue'] == 'novig':
+                selected[binding['event_id'], binding['market_id']][cid] = binding
+        outcomes = {}
+        for (eid, mid), sides in selected.items():
+            start = next(iter(sides.values())).get('_record', {}).get('event', {}).get('scheduled_start')
+            outcomes[eid, mid] = dict(native_event_id=eid, market_id=mid,
+                starts_at=stamp(start) if start else None, selected_at=selected_at,
+                started_at=None, response_at=None, http_status=None, valid_until=None, reason=None)
+
+        attempts = dict(planned=len(selected), dispatched=0, ended_before_dispatch={})
         self.progress["novig_book_turn"] = attempts
-        ended = attempts["ended_before_dispatch"]
+        trail_writes = []
+        turn_ended = False
 
-        def unsent(reason, count=1):
-            ended[reason] = ended.get(reason, 0) + count
+        def in_trail(outcome):
+            return outcome['starts_at'] is not None and _novig_t10(outcome['starts_at'], selected_at)
 
-        for eid, wanted in grouped.items():
-            if not self.enabled("novig") or self.now() >= cutoff:
-                break
-            (event, proof, reason), inventory = await asyncio.gather(
-                novig.read_event_metadata(eid, cutoff, lifecycle=True),
-                novig.read_event(eid, cutoff, moneyline=True),
-            )
-            if (
-                reason == "native_market_withdrawn"
-                or event
-                and event["status"] != "OPEN_PREGAME"
-            ):
-                withdrawn = revoke(
-                    proof,
-                    reason or "native_market_halted",
-                    {
-                        cid: b
-                        for cid, b in self.bindings.items()
-                        if b["venue"] == "novig" and b["event_id"] == eid
-                    },
-                )
-                if withdrawn:
-                    yield True, withdrawn, None
-                unsent("event_closed_or_withdrawn", len(wanted))
-                continue
-            refreshed = {}
-            if not reason:
+        async def record_attempts(rows):
+            if rows:
+                from .bulk_checkpoint import owned_thread
+
                 try:
-                    refreshed = novig_bindings(event, inventory.markets, proof, at=self.now(), dashboard=True)
-                except (ArithmeticError, KeyError, TypeError, ValueError):
-                    # A partial catalog need not establish both participant
-                    # roles. The exact accepted identities remain usable.
-                    pass
-            for cid, binding in refreshed.items():
-                if cid in self.bindings or len(self.bindings) < MAX_BINDINGS:
-                    self.bindings[cid] = binding
-            pending = dict(refreshed)
-            for mid in sorted(wanted):
-                if not self.enabled("novig") or self.now() >= cutoff:
-                    break
-                sides = {cid: b for cid, b in refreshed.items() if b["market_id"] == mid}
-                if not sides:
-                    from app.comparison.native_observation import WITHDRAWALS
+                    await owned_thread(self._record_novig_attempts, rows)
+                except Exception as exc:
+                    failure(__name__, 'novig_t10_trail', exc)
+                    self.progress['novig_t10_trail_error'] = type(exc).__name__
+                else:
+                    self.progress.pop('novig_t10_trail_error', None)
 
-                    known = {cid: b for cid, b in plan.items() if b["event_id"] == eid
-                             and b["market_id"] == mid}
-                    if not reason and not inventory.reason:
-                        _, witness, unavailable = await novig.read_market_metadata(eid, mid, cutoff)
-                    else:
-                        witness, unavailable = None, None
-                    if unavailable in WITHDRAWALS and witness:
-                        withdrawn = revoke(
-                            witness, unavailable, known,
-                        )
-                        if withdrawn:
-                            yield True, withdrawn, None
-                        unsent("market_withdrawn")
-                        continue
-                    # Exact book data can still qualify against the prior
-                    # accepted identity when a catalog page is omitted or fails.
-                    sides = known
-                if not sides:
-                    unsent("missing_binding")
+        async def read_detail(eid, mid, sides):
+            outcome = outcomes[eid, mid]
+
+            def dispatched(at):
+                if turn_ended or not self.enabled('novig'):
+                    return False
+                self.attempted['novig', eid, mid] = at
+                attempts['dispatched'] += 1
+                outcome['started_at'] = at
+                if in_trail(outcome):
+                    # Submit the start while the HTTP request is in flight.
+                    # The single bounded final write joins these first.
+                    trail_writes.append(asyncio.create_task(record_attempts([dict(outcome)])))
+
+            detail = await novig.read_book(mid, cutoff, on_dispatch=dispatched)
+            validation_started = monotonic()
+            if detail.receipt:
+                self._note_feed_responses('novig', (detail.receipt,))
+                status = detail.receipt.get('status')
+                outcome.update(http_status=status,
+                               response_at=detail.receipt.get('received_at') if status is not None else None)
+
+            ready = {}
+            for cid, base in sides.items():
+                book = book_depth(base['_binding'], detail, self.now(), catalog=base, dashboard=True)
+                if not book.get('reason'):
+                    ready[cid] = dict(book, _record=base['_record'])
+                elif outcome['reason'] is None:
+                    outcome['reason'] = book['reason']
+            if ready:
+                outcome['valid_until'] = max(stamp(book['valid_until']) for book in ready.values())
+                outcome['reason'] = None
+            if outcome['started_at'] is None:
+                # A shared request can return a usable receipt without this
+                # turn initiating another HTTP request for the same market.
+                requested = (detail.receipt or {}).get('requested_at')
+                outcome['reason'] = 'coalesced_request' if requested else detail.reason or 'no_request_started'
+                if requested:
+                    key = 'novig', eid, mid
+                    requested = stamp(requested)
+                    self.attempted[key] = max(requested, self.attempted.get(key, requested))
+            if ready:
+                return True, ready, dict(event_id=eid, market_id=mid, offer_ids=sorted(ready),
+                    receipt_sha256=detail.receipt['sha256'], receipt_at=detail.receipt['received_at'],
+                    validation_ms=round((monotonic() - validation_started) * 1000, 3))
+            return None
+
+        pending_events = defaultdict(list)
+        tracked = [outcome for outcome in outcomes.values() if in_trail(outcome)]
+        if tracked:
+            trail_writes.append(asyncio.create_task(record_attempts([dict(outcome) for outcome in tracked])))
+        completed = False
+        try:
+            for (eid, mid), sides in selected.items():
+                at = self.now()
+                if not self.enabled('novig') or at >= cutoff:
+                    break
+                outcome = outcomes[eid, mid]
+                if not (in_trail(outcome) and any((until := self.references.get(cid)) and until > at
+                                                  for cid in sides)):
+                    pending_events[eid].append(mid)
                     continue
-                key = "novig", eid, mid
-                previous_count = attempts["dispatched"]
-                def dispatched(at):
-                    self.attempted[key] = at
-                    attempts["dispatched"] += 1
-                detail = await novig.read_book(mid, cutoff, on_dispatch=dispatched)
-                if attempts["dispatched"] == previous_count:
-                    unsent(detail.reason or "no_request_started")
-                validation_started = monotonic()
-                if detail.receipt:
-                    self._note_feed_responses("novig", (detail.receipt,))
-                ready = {}
-                for cid, base in sides.items():
-                    book = book_depth(
-                        base["_binding"], detail, self.now(), catalog=base, dashboard=True
-                    )
-                    if not book.get("reason"):
-                        ready[cid] = dict(book, _record=base["_record"])
-                        pending.pop(cid, None)
-                if ready:
-                    yield True, ready, dict(
-                        event_id=eid, market_id=mid, offer_ids=sorted(ready),
-                        receipt_sha256=detail.receipt["sha256"],
-                        receipt_at=detail.receipt["received_at"],
-                        validation_ms=round((monotonic() - validation_started) * 1000, 3),
-                    )
-            if pending:
-                yield False, pending, None
-        attempts["not_dispatched"] = attempts["planned"] - attempts["dispatched"]
-        remaining = attempts["not_dispatched"] - sum(ended.values())
-        if remaining:
-            unsent("source_disabled" if not self.enabled("novig") else "turn_cutoff", remaining)
+                # These clocks belong to the previously accepted market and
+                # phase metadata. Refresh them normally as they approach expiry.
+                usable_through = at + timedelta(seconds=REQUEST_SPACING_SECONDS)
+                if not all(all(b.get(field) and stamp(b[field]) > usable_through
+                               for field in ('identity_valid_until', 'phase_valid_until')) for b in sides.values()):
+                    pending_events[eid].append(mid)
+                    continue
+                result = await read_detail(eid, mid, sides)
+                if result is not None:
+                    yield result
+
+            for eid, wanted in pending_events.items():
+                if not self.enabled('novig') or self.now() >= cutoff:
+                    break
+                (event, proof, reason), inventory = await asyncio.gather(
+                    novig.read_event_metadata(eid, cutoff, lifecycle=True),
+                    novig.read_event(eid, cutoff, moneyline=True),
+                )
+                if reason == 'native_market_withdrawn' or (event and event['status'] != 'OPEN_PREGAME'):
+                    for mid in wanted:
+                        outcomes[eid, mid]['reason'] = 'event_closed_or_withdrawn'
+                    withdrawn = revoke(proof, reason or 'native_market_halted', {
+                        cid: b for cid, b in self.bindings.items()
+                        if b['venue'] == 'novig' and b['event_id'] == eid
+                    })
+                    if withdrawn:
+                        yield True, withdrawn, None
+                    continue
+                refreshed = {}
+                if not reason:
+                    try:
+                        refreshed = novig_bindings(event, inventory.markets, proof, at=self.now(), dashboard=True)
+                    except (ArithmeticError, KeyError, TypeError, ValueError):
+                        # A partial catalog need not establish both participant
+                        # roles. The exact accepted identities remain usable.
+                        pass
+                for cid, binding in refreshed.items():
+                    if cid in self.bindings or len(self.bindings) < MAX_BINDINGS:
+                        self.bindings[cid] = binding
+                pending = dict(refreshed)
+                for mid in wanted:
+                    if not self.enabled('novig') or self.now() >= cutoff:
+                        break
+                    sides = {cid: b for cid, b in refreshed.items() if b['market_id'] == mid}
+                    if not sides:
+                        from app.comparison.native_observation import WITHDRAWALS
+
+                        sides = selected[eid, mid]
+                        if not reason and not inventory.reason:
+                            _, witness, unavailable = await novig.read_market_metadata(eid, mid, cutoff)
+                            if unavailable in WITHDRAWALS and witness:
+                                outcomes[eid, mid]['reason'] = 'market_withdrawn'
+                                yield True, revoke(witness, unavailable, sides), None
+                                continue
+                    result = await read_detail(eid, mid, sides)
+                    if result is not None:
+                        for cid in result[1]:
+                            pending.pop(cid, None)
+                        yield result
+                if pending:
+                    yield False, pending, None
+            completed = True
+        finally:
+            # A detached shared HTTP task cannot dispatch after this turn has ended.
+            turn_ended = True
+            ended = attempts['ended_before_dispatch']
+            for outcome in outcomes.values():
+                if outcome['started_at'] is not None:
+                    continue
+                if not outcome['reason']:
+                    if not self.enabled('novig'):
+                        outcome['reason'] = 'source_disabled'
+                    else:
+                        outcome['reason'] = 'turn_cutoff' if completed else 'turn_interrupted'
+                reason = outcome['reason']
+                ended[reason] = ended.get(reason, 0) + 1
+            attempts['not_dispatched'] = attempts['planned'] - attempts['dispatched']
+            await asyncio.gather(*trail_writes)
+            await record_attempts(tracked)
 
     async def books(self, novig, native, venue, stream=None):
         activity = self.progress["feed_activity"].setdefault(venue, {})
@@ -881,7 +973,12 @@ class NativeTrading:
             if results and await self.save(results) and stream is not None:
                 stream.acknowledge(results)
             worker["last_completed_at"] = self.now().isoformat()
-            await asyncio.sleep(TURN_PAUSE_SECONDS)
+            pause = TURN_PAUSE_SECONDS
+            if venue == 'novig' and self.novig_t10_turn:
+                # Renew against the turn's start clock while the T−10 target
+                # is imminent. Slow metadata and writes count toward its pause.
+                pause = max(0, pause - (self.now() - checked).total_seconds())
+            await asyncio.sleep(pause)
 
     async def supervise(self, name, work, *args):
         from psycopg.errors import InsufficientPrivilege

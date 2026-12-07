@@ -5,6 +5,7 @@ import {opposingLegs} from './dashboard-pairs.js';
 import {calculationReason, lastKnownSportsbookEV} from './dashboard-price-evidence.js';
 import {targetProfitSummary} from './dashboard-win-target.js';
 import {clock} from './desk-preferences.js';
+import {t10TrailLink} from './paper-t10-link.js';
 import {adjustViewport, captureQuotePosition, rememberQuotePosition, showPhoneResults, takeQuotePosition,
   visibleDashboardRow, visibleRowPosition} from './dashboard-position.js';
 import {quoteFeeAssumption} from './pregame-evidence.js';
@@ -1139,6 +1140,7 @@ async function inspect(row, lastStatus, origin) {
   updateInspectorStatus();
   byId('dashboard-inspector-title').textContent = `${bet(row)} · ${bookName(row.venue)}`;
   inspectorMeta.textContent = `${row.game} · ${dateTime(row.kickoff)}`;
+  if (row.source_event_id) inspectorMeta.append(' · ', t10TrailLink({event_id: row.source_event_id}));
   showOddsComparison(row, {saved: Boolean(savedLiveRow(row) || row.savedSnapshot || row.price_is_saved || row.last_seen || executionExpired(row)),
     fairSaved: Boolean(savedLiveRow(row) || row.savedSnapshot || row.fair_is_saved || row.last_seen)});
   const progress = node('p', 'Loading quote details…');
@@ -1271,8 +1273,11 @@ function renderSchedule(games = [], slate = false) {
   byId('dashboard-schedule-title').textContent = slate ? field('horizon_hours').selectedOptions[0].textContent
     : 'Scheduled games without venue offers';
   scheduleOnly.hidden = !upcoming.length;
-  scheduleGames.replaceChildren(...upcoming.map(game =>
-    node('li', `${game.title} · ${game.league} · ${dateTime(game.kickoff)}`)));
+  scheduleGames.replaceChildren(...upcoming.map(game => {
+    const item = node('li', `${game.title} · ${game.league} · ${dateTime(game.kickoff)}`);
+    if (game.event_id) item.append(' · ', t10TrailLink({event_id: game.event_id}));
+    return item;
+  }));
 }
 
 function evRank(row) {

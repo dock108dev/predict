@@ -170,6 +170,24 @@ def test_delayed_receipt_is_paid_but_never_backdated_into_checkpoint(tmp_path):
     asyncio.run(scenario())
 
 
+def test_delayed_early_receipt_reaches_working_writer_and_misses_research_deadline(tmp_path):
+    async def scenario():
+        worker, task, _, dispatched = setup(tmp_path, latency=61)
+        task['checkpoint'] = 'early'
+        worker._publish = AsyncMock(return_value={'ingress_returned_at': task['deadline_at']})
+        scheduler = acquisition.ExperimentAcquisition(worker.service)
+        with (storage_patches(), patch.object(scheduler, '_failed_turn', new_callable=AsyncMock) as fail):
+            acquired = await acquisition.acquire(worker, task)
+            await scheduler._complete_turn(worker, task, acquired)
+
+        worker._publish.assert_awaited_once_with(acquired['page'], include_alternates=True)
+        fail.assert_awaited_once()
+        assert str(fail.await_args.args[2]) == 'experiment_response_after_deadline'
+        assert len(dispatched) == 1 and worker.ledger.status(worker.window_id)['charged'] == 1
+
+    asyncio.run(scenario())
+
+
 def test_failed_pull_cleanup_preserves_paid_checkpoint_failure(tmp_path):
     async def scenario():
         worker, task, _, dispatched = setup(tmp_path, latency=61)

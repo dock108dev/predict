@@ -687,6 +687,11 @@ class DatabaseIngressSink:
                         if revoked is not None and revoked.is_set():raise asyncio.CancelledError()
                     if sgo_links is not None:
                         phase('commit_observation')
+                        from app.storage.paper_t10_trail import record_sportsbook
+
+                        occurrences = [(frame['event_id'], frame['facts']['starts_at'])
+                                       for frame in row['sgo_event_frames']]
+                        record_sportsbook(db, occurrences, received_at=row['received_at'], at=utc())
                 if sgo_links is not None:
                     sql_committed_at = utc()
                     sql_committed = phase('sql_committed')

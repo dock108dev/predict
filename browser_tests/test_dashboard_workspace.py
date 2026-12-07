@@ -206,6 +206,9 @@ class DashboardUpcoming(PregameFixture):
             self.assertFalse(narrowed["schedule_only"])
             await quiet.get_by_role("button", name=re.compile("View details")).click()
             dialog = tab.get_by_role("dialog")
+            await expect(dialog.get_by_role("link", name="T−10 trail")).to_have_attribute(
+                "href", "/admin?" + urlencode(dict(section="t-10", event_id=schedule["data"][0]["eventID"]))
+            )
             await dialog.locator("#dashboard-inspector-details > summary").click()
             await expect(
                 dialog.locator("#dashboard-odds-comparison").get_by_text("Saved ask")
@@ -216,6 +219,9 @@ class DashboardUpcoming(PregameFixture):
             )
             await expect(games.get_by_role("listitem")).to_have_count(1)
             await expect(games).to_contain_text("Schedule Only at Orlando Magic")
+            await expect(games.get_by_role("link", name="T−10 trail")).to_have_attribute(
+                "href", "/admin?section=t-10&event_id=Schedule-Only"
+            )
             await tab.clock.fast_forward(15_000)
             await expect(thin.locator('td[data-label="Fair odds"]')).to_contain_text(
                 "+300"

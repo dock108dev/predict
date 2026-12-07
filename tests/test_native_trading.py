@@ -741,6 +741,7 @@ def test_novig_detail_publishes_before_later_reads_and_catalog_backlog(
         service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
         owner = SimpleNamespace(service=service, _near_checkpoint=lambda: protected[0])
         worker = NativeTrading(owner, now=lambda: now[0])
+        monkeypatch.setattr(worker, '_record_novig_attempts', lambda _rows: None)
         catalog_proof = dict(novig_receipt(limit=catalog_seconds), status=200, sha256="1" * 64)
         event_proof = dict(novig_receipt(limit=15), status=200, sha256="2" * 64)
         fixtures = [binding(number, f"-{number}.5") for number in range(10, 26)]
@@ -835,6 +836,115 @@ def test_novig_detail_publishes_before_later_reads_and_catalog_backlog(
         counts = worker.progress['novig_book_turn']
         expected = 'market_withdrawn' if disposition == 'withdrawn' else 'after_cutoff'
         assert counts == dict(planned=2, dispatched=1, not_dispatched=1, ended_before_dispatch={expected: 1})
+
+    asyncio.run(exercise())
+
+
+def test_novig_three_market_cutoff_retains_unsent_books_for_the_next_turn(monkeypatch):
+    from app.collection.native_trading import BOOKS_PER_TURN, NativeTrading, TURN_PAUSE_SECONDS
+    from app.collection.novig_experiment_depth import PublicBookDepth, PublicEventDepth
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        now = CUTOFF
+        worker = NativeTrading(None, now=lambda: now)
+        worker.enabled = lambda _venue=None: True
+        markets = [binding(number, f'-{number}.5') for number in range(10, 13)]
+        proof = dict(novig_receipt(), status=200, sha256='1' * 64)
+        raw = {spec['market_id']: dict(novig_market(spec), receipt=proof) for spec in markets}
+        eid = markets[0]['event_id']
+        event = dict(eventId=eid, league='NCAAB', status='OPEN_PREGAME',
+                     startsTs=next(iter(raw.values()))['startsTs'])
+        worker.bindings = novig_bindings(event, raw, proof, at=now, dashboard=True)
+        first_market, *unsent = raw
+        requests, trail = [], []
+
+        def record_attempts(rows):
+            trail.append(rows)
+            if any(row['started_at'] is not None for row in rows):
+                loop.call_soon_threadsafe(started.set)
+
+        async def read_event_metadata(*_, **kwargs):
+            assert kwargs['lifecycle']
+            return event, proof, None
+
+        async def read_event(*_, **kwargs):
+            assert kwargs['moneyline']
+            return PublicEventDepth(raw, (proof,))
+
+        async def read_book(mid, cutoff, *, on_dispatch):
+            nonlocal now
+            assert on_dispatch(now) is not False
+            requests.append(mid)
+            if mid == first_market:
+                # The start must reach the recorder while the request is open.
+                await asyncio.wait_for(started.wait(), 1)
+                now = cutoff
+            return PublicBookDepth(None, None, 'after_cutoff')
+
+        monkeypatch.setattr(worker, '_record_novig_attempts', record_attempts)
+        novig = SimpleNamespace(read_event_metadata=read_event_metadata, read_event=read_event,
+                                read_book=read_book)
+        plan, _ = worker._book_plan('novig')
+        assert len({row['market_id'] for row in plan.values()}) == BOOKS_PER_TURN['novig']
+        _ = [batch async for batch in worker._novig_batches(novig, plan, CUTOFF + timedelta(seconds=1))]
+        assert requests == [first_market]
+        assert any(row['market_id'] == first_market and row['started_at'] == CUTOFF
+                   for rows in trail[:-1] for row in rows)
+        assert {row['market_id']: (row['started_at'], row['reason']) for row in trail[-1]} == {
+            first_market: (CUTOFF, 'after_cutoff'), **{mid: (None, 'turn_cutoff') for mid in unsent},
+        }
+
+        now = CUTOFF + timedelta(seconds=TURN_PAUSE_SECONDS)
+        plan, _ = worker._book_plan('novig')
+        assert {row['market_id'] for row in plan.values()} == set(unsent)
+        _ = [batch async for batch in worker._novig_batches(novig, plan, now + timedelta(seconds=1))]
+        assert requests == [first_market, *unsent]
+
+    asyncio.run(exercise())
+
+
+def test_novig_renews_exact_t10_book_ahead_of_catalog_work(monkeypatch):
+    from app.collection.native_trading import NativeTrading
+    from app.collection.novig_experiment_depth import PublicBookDepth
+
+    async def exercise():
+        now = CUTOFF + timedelta(seconds=2)
+        worker = NativeTrading(None, now=lambda: now)
+        worker.enabled = lambda _venue=None: True
+        spec = binding(99)
+        catalog = dict(novig_receipt(), status=200, sha256='1' * 64)
+        raw = dict(novig_market(spec, dict(price='0.75', qty=2000)), receipt=catalog)
+        eid, mid = spec['event_id'], spec['market_id']
+        event = dict(eventId=eid, league='NCAAB', status='OPEN_PREGAME', startsTs=raw['startsTs'])
+        worker.bindings = novig_bindings(event, {mid: raw}, catalog, at=CUTOFF, dashboard=True)
+        expiry = CUTOFF + timedelta(seconds=5)
+        for cid in worker.bindings:
+            worker.references[cid] = CUTOFF + timedelta(minutes=10)
+            worker.priced_expiries[cid] = expiry
+        worker.attempted['novig', eid, mid] = CUTOFF
+        plan, _ = worker._book_plan('novig')
+        assert worker.novig_t10_turn and plan == worker.bindings
+
+        recorded = []
+        monkeypatch.setattr(worker, '_record_novig_attempts', recorded.extend)
+
+        async def read_book(market, _cutoff, *, on_dispatch):
+            assert market == mid and now < expiry
+            on_dispatch(now)
+            depth = dict(marketId=mid, seq=2, orders={spec['opposite_outcome_id']: [
+                dict(price='0.75', qty=12000, orderId=uid(999))]})
+            return PublicBookDepth(depth, dict(novig_receipt(now, limit=5), status=200, sha256='2' * 64))
+
+        novig = SimpleNamespace(read_book=read_book)
+        result = [batch async for batch in worker._novig_batches(novig, plan, now + timedelta(seconds=6))]
+        assert len(result) == 1 and result[0][0]
+        assert recorded[-1]['http_status'] == 200
+        assert recorded[-1]['started_at'] == now
+        assert recorded[-1]['response_at'] == now.isoformat()
+        assert recorded[-1]['valid_until'] == now + timedelta(seconds=5)
+        assert not worker._book_plan('novig')[0]
 
     asyncio.run(exercise())
 

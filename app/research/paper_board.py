@@ -6,6 +6,7 @@ from fractions import Fraction as F
 
 from psycopg.types.json import Jsonb
 
+from app.storage import paper_t10_trail
 from app.collection.odds_http import BudgetStop
 from app.comparison.event_links import provider_key
 from app.comparison.execution_contract import expected
@@ -90,7 +91,9 @@ def _due(db, at, *, audit=False):
             count(*) FILTER (WHERE state='trade') AS traded,
             count(*) FILTER (WHERE state='pass') AS passed,
             count(*) FILTER (WHERE state='evidence_failure') AS evidence_failures,
-            count(*) FILTER (WHERE reason='dashboard_offer_seen_unqualified') AS observed_unqualified,
+            count(*) FILTER (WHERE reason='dashboard_offer_seen_unqualified'
+                OR (reason='dashboard_offers_unavailable' AND payload#>'{board,observed}' IS NOT NULL))
+                AS observed_unqualified,
             count(*) FILTER (WHERE reason='dashboard_sizing_failed') AS sizing_failed
         FROM public.paper_first_decision decision
         WHERE (decision.campaign_id,decision.game_id,decision.target_at)=(c.id,d.game_id,d.target_at)
@@ -271,41 +274,54 @@ def _ticket(row, offer, at):
                 quote_expires_at=until.isoformat())
 
 
-def _save(db, row, state, reason, at, tickets=(), offers=(), *, sizing_errors=0):
+def _save(db, row, state, reason, at, tickets=(), offers=(), *, sizing_errors=0, observation=None):
     expires = min((stamp(ticket['quote_expires_at']) for ticket in tickets), default=None)
     payload = dict(title=row['title'], league=row['league'], tickets=list(tickets),
                    source='dashboard', fees_included=False)
     if at is not None:
         usable = [offer for offer in offers if offer['executable'] and offer['reference']]
-        payload['board'] = dict(offers=len(offers), usable=len(usable))
+        payload['board'] = dict(offers=max(len(offers), bool(observation)), usable=len(usable))
         if sizing_errors:
             payload['board']['sizing_errors'] = sizing_errors
         if example := next(iter(usable or offers), None):
             payload['board'].update(offer_id=example['quote']['id'], revision=example['snapshot_id'])
-        if state == 'evidence_failure' and (observed := _latest_observation(offers)):
-            payload['board'].update(offer_id=observed['offer_id'], revision=observed['revision'], observed=observed)
-            if reason == 'dashboard_offers_unavailable':
-                reason = 'dashboard_offer_seen_unqualified'
-    return db.execute('''WITH decision AS MATERIALIZED (SELECT clock_timestamp() AS at)
+        if observation is None:
+            chosen = [offer for offer in usable if tickets and offer['snapshot_id'] == tickets[0]['frozen_quote_id']]
+            observation = _latest_observation(chosen or usable or offers, at)
+        if state == 'evidence_failure' and observation:
+            payload['board'].update(offer_id=observation['offer_id'], revision=observation['revision'],
+                                    observed=observation)
+    saved = db.execute('''WITH decision AS MATERIALIZED (SELECT clock_timestamp() AS at)
       INSERT INTO public.paper_first_decision(campaign_id,game_id,schedule_id,target_at,deadline_at,
         board_read_at,decided_at,state,reason,quote_expires_at,payload)
       SELECT %(campaign_id)s,%(game_id)s,%(schedule_id)s,%(target_at)s,%(deadline_at)s,
         %(observed)s,decision.at,%(state)s,%(reason)s,%(expires)s,%(payload)s FROM decision
       WHERE (%(state)s='deadline_miss' OR decision.at<=%(deadline_at)s+%(finish)s)
-      ON CONFLICT DO NOTHING''', dict(row, observed=at, state=state, reason=reason, expires=expires,
-                                      payload=Jsonb(payload), finish=DECISION_GRACE)).rowcount
+      ON CONFLICT DO NOTHING RETURNING decided_at''', dict(
+        row, observed=at, state=state, reason=reason, expires=expires,
+        payload=Jsonb(payload), finish=DECISION_GRACE)).fetchone()
+    if saved:
+        paper_t10_trail.record_decision(db, row, decided_at=saved['decided_at'], at=at,
+                                       state=state, reason=reason, observation=observation)
+    return int(saved is not None)
 
 
-def _latest_observation(offers):
+def _latest_observation(offers, at):
     observed = []
     for offer in offers:
         quote, book = offer['quote'], offer['book']
         price, received = quote['display'].get('posted_odds'), book.get('received_at')
         if price and received and quote['book_status'] != 'withdrawn':
+            valid = book.get('valid_until') or quote.get('execution_valid_until')
+            execution_until = dashboard_execution_until(book)
+            started, status = paper_t10_trail.receipt_facts(book)
             observed.append(dict(offer_id=quote['id'], revision=offer['snapshot_id'],
                                  venue=quote['venue'], family=quote['family'], selection_label=quote['selection_label'],
                                  line=quote['line'], posted_odds=price, received_at=received,
-                                 confirmation_until=quote.get('execution_valid_until'),
+                                 market_id=book.get('market_id'), offer_published_at=offer['published_at'].isoformat(),
+                                 request_started_at=started, http_status=status, valid_until=valid,
+                                 confirmation_until=valid,
+                                 confirmation_state='expired' if execution_until and execution_until <= at else 'current',
                                  reason=quote.get('eligibility_reason') or quote['liquidity'].get('reason')))
     return max(observed, key=lambda item: stamp(item['received_at']), default=None)
 
@@ -335,7 +351,10 @@ def publish(db):
             sampled = defaultdict(list)
             for offer in quotes:
                 sampled[offer['event_id'], offer['starts_at']].append(offer)
-            experiment._storage_runway(db, len(rows) * 4096)
+            unavailable = [key for key in floors if not any(
+                offer['executable'] and offer['reference'] for offer in sampled[key])]
+            observations = paper_t10_trail.committed_observations(db, unavailable, at=at)
+            experiment._storage_runway(db, len(rows) * 5120)
             count = 0
             identities = {}
             for row in rows:
@@ -375,7 +394,8 @@ def publish(db):
                 elif any(offer['executable'] and offer['reference'] for offer in offers):
                     count += _save(db,row,'pass','no_nonconflicting_dashboard_trade',at,offers=offers)
                 else:
-                    count += _save(db,row,'evidence_failure','dashboard_offers_unavailable',at,offers=offers)
+                    count += _save(db,row,'evidence_failure','dashboard_offers_unavailable',at,
+                                   offers=offers, observation=observations.get(key))
             return count
     finally:
         db.execute('SELECT pg_advisory_unlock(%s)', (DISPATCH_LOCK,))

@@ -1,6 +1,7 @@
 import {byId,count,link,node,pairs,pct,readJSON,usd} from './workspace-ui.js';
 import {firstDecisions} from './experiment-depth.js';
 import {odds,selection,venue} from './workspace-format.js';
+import {t10TrailLink} from './paper-t10-link.js';
 
 const endpoint='/api/research/workspace';
 const root=byId('experiment-view');
@@ -23,16 +24,19 @@ function setStatus(message='') {
   status.hidden=!message;
 }
 
-function paperTradeRow(row) {
+function paperTradeRow(row,campaignId) {
   const item=node('li',undefined,'experiment-paper-row');
   const game=node('div');
   const meta=[row.league,`T−10 ${easternClock.format(new Date(row.target_at))}`];
   const score=row.result?.score;
   if (score?.away!=null && score?.home!=null) meta.push(`Final ${score.away}–${score.home} (away–home)`);
   game.append(node('h3',row.title || 'Tracked game'),node('p',meta.filter(Boolean).join(' · ')));
-  if (row.pull_id) game.append(link('View capture','/data?'+new URLSearchParams({
+  const evidence=node('p',undefined,'workspace-links');
+  if (row.game_id) evidence.append(t10TrailLink({...row,campaign_id:campaignId}));
+  if (row.pull_id) evidence.append(link('View capture','/data?'+new URLSearchParams({
     evidence:'pulls',pull:row.pull_id,tracked_game:row.game_id,
   })));
+  if (evidence.childElementCount) game.append(evidence);
   const tickets=node('ul',undefined,'experiment-paper-tickets');
   for (const ticket of row.tickets || []) {
     const entry=node('li');
@@ -96,7 +100,7 @@ function paintPaperTrades({campaign,campaigns,rows,summary,has_next:hasNext},pag
   if (rows.length) {
     const trades=node('ul',undefined,'experiment-paper-list');
     trades.setAttribute('aria-label','Recorded paper trades');
-    trades.append(...rows.map(paperTradeRow));
+    trades.append(...rows.map(row=>paperTradeRow(row,campaign.id)));
     root.append(trades);
   } else {
     const empty=node('div',undefined,'experiment-paper-empty');

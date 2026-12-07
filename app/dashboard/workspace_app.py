@@ -8,6 +8,7 @@ from . import (
     activity_mode_api,
     admin_database,
     current_pregame_api,
+    paper_t10_api,
     raw_price_api,
     replay_api,
     research_api,
@@ -33,7 +34,7 @@ WORKSPACE_ASSETS = frozenset("""
     data-evidence.js data-market.js data-sessions.js data-upcoming.js data-workbench.js data.js decision-workspace.css
     desk-preferences.js experiment-depth.js experiment-populations.js experiment-workspace.css
     experiment-workspace.js experiment.js ibm-plex-sans.woff2 manrope.ttf
-    mens-d1-coverage.js predict-icon.png pregame-evidence.js
+    mens-d1-coverage.js paper-t10-admin.js paper-t10-link.js predict-icon.png pregame-evidence.js
     pregame-labels.js pregame-liquidity.js pregame-prices.js pregame.css
     research-campaigns.js research-issues.js research-quality.js research-tools.js
     research-run.js research-workspace.css research.css
@@ -56,6 +57,7 @@ def create_app(provider, owner=None, *, prepared=None, retained_output=None):
     current_pregame_api.mount(app, health_only=True)
     activity_mode_api.mount(app, read_only=True)
     admin_database.mount(app)
+    paper_t10_api.mount(app)
     if prepared is None and getattr(provider, 'remote_runtime', False):
         prepared = PreparedViews()
     research_api.mount(app, prepared=prepared)

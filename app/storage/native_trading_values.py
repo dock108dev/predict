@@ -59,7 +59,8 @@ def _saved_dashboard_values(row, reference_as_of=None, *, book_reason=None):
     book_until = row.get("eligible_until")
     if (not book_reason and display.get("posted_odds") and price_at and known_at and book_until
             and stamp(price_at) <= stamp(known_at) < stamp(book_until)):
-        values["saved_price"] = dict(key, posted=row["posted"], odds=display["posted_odds"], as_of=price_at)
+        values["saved_price"] = dict(key, posted=row["posted"], odds=display["posted_odds"],
+                                     as_of=price_at, valid_until=book_until)
     if display.get("fair_odds"):
         values["saved_reference"] = dict(key, odds=display["fair_odds"],
                                          as_of=row.get("reference_as_of") or reference_as_of)

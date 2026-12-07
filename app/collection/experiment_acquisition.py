@@ -422,7 +422,7 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
         received_at = stamp(event['received_at'])
         if received_at > known_at:
             raise CheckpointUnavailable('experiment_future_receipt', details=details, dispatched=True)
-        if known_at > stamp(task['deadline_at']):
+        if task['checkpoint'] != 'early' and known_at > stamp(task['deadline_at']):
             raise CheckpointUnavailable('experiment_response_after_deadline', details=details, dispatched=True)
         worker.metrics['experiment_acquisition'] = details
         return dict(page=page, request_scope=params, dispatch_at=dispatched_at,
@@ -637,8 +637,13 @@ class ExperimentAcquisition:
                              last_completed_at=worker.now().isoformat())
 
     async def _complete_turn(self, worker, task, acquired):
+        if task['checkpoint'] == 'early':
+            await self._publish_early_working_page(worker, acquired['page'])
         try:
-            if worker.now() > stamp(task['deadline_at']):
+            deadline = stamp(task['deadline_at'])
+            if task['checkpoint'] == 'early' and acquired['known_at'] > deadline:
+                raise CheckpointUnavailable('experiment_response_after_deadline', dispatched=True)
+            if worker.now() > deadline:
                 raise CheckpointUnavailable('experiment_checkpoint_window_missed', dispatched=True)
             saved = await owned_thread(self._finish, worker, task, acquired)
         except Exception as exc:
@@ -650,8 +655,6 @@ class ExperimentAcquisition:
             else:
                 self.progress = dict(self.progress, state='ready', last_saved=saved,
                                      last_completed_at=worker.now().isoformat())
-        if task['checkpoint'] == 'early':
-            await self._publish_early_working_page(worker, acquired['page'])
 
     async def _publish_early_working_page(self, worker, page):
         event = page.events[0]
@@ -665,8 +668,8 @@ class ExperimentAcquisition:
                        ('started', 'live', 'ended', 'completed', 'finalized', 'cancelled'))):
             admission.update(state='skipped', reason='receipt_outside_pregame')
         else:
-            # Reuse the parsed, settled receipt after the separate research
-            # transaction. Current ingress owns the receipt and source clocks.
+            # The ordinary writer can use this paid page as soon as it is parsed.
+            # Its receipt and source clocks also order late or duplicate deliveries.
             try:
                 timings = await worker._publish(page, include_alternates=True)
             except asyncio.CancelledError:

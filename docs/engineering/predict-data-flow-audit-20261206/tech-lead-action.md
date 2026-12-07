@@ -16,22 +16,22 @@ For the Eastern day, `paper_first_decision` has 60 rows: 6 `qualified_dashboard_
 
 The three games:
 
-| Game | Event | T−10 read (ET) | Record |
-|---|---|---|---|
-| NC State–Tennessee | `cjIE4qtb0qNmPZ1MH5l2` | 6:50:00.732 p.m. | offers 0 |
-| Tulsa–Missouri State | `bckHNwV7IhMJu2AfWwsN` | 6:50:00.731 p.m. | offers 0 |
-| Vanderbilt–Cal | `JtG3XE3XSSa6arGK1bQz` | 7:50:01.107 p.m. | offers 0 |
+| Game | Event | T−10 board read (ET) | Decision commit (ET) | Record |
+|---|---|---|---|---|
+| NC State–Tennessee | `cjIE4qtb0qNmPZ1MH5l2` | 6:50:00.360 p.m. | 6:50:00.732 p.m. | offers 0 |
+| Tulsa–Missouri State | `bckHNwV7IhMJu2AfWwsN` | 6:50:00.360 p.m. | 6:50:00.731 p.m. | offers 0 |
+| Vanderbilt–Cal | `JtG3XE3XSSa6arGK1bQz` | 7:50:00.574 p.m. | 7:50:01.107 p.m. | offers 0 |
 
 **2. Vanderbilt’s match was already committed. The size had expired.**
 
-`native_trading_offer` still has the Vanderbilt head because kickoff was 8:00 p.m. and offers are deleted two hours after start (`PAST_OFFER_AGE`).
+The 9:38 p.m. audit ran before Vanderbilt's 10 p.m. head-retention cutoff. The 10:15 p.m. read-only recheck reproduced the decision counts, named failures, late refusals and sportsbook pulls. By then the current head and snapshots had aged out. The original production SQL outputs retained in `.local/paper-t10-misses-20261206/` and the [contemporaneous receipt summary](observations.json) preserve the match publication and book expiry.
 
 - Sportsbook working pull `working_surface_only` at 7:41:54.679 p.m. `sgo_last_seen` received 7:41:56.439 p.m. The pull’s `details` have no `timings`.
 - Matched Novig spread published 7:43:01.009 p.m. Book received 7:43:00.334 p.m. `valid_until` 7:43:05 p.m. Posted +270, reference present, `net_ev` set. Offer `a76febf3c0986eb9c9a7f56054e0caac734ac3c0f2958a95544e14cecbb29831`, market `01a247e3-e92c-7e70-a464-935b1a26692d`.
 - Prior matched book received 7:39:41.344 p.m., valid until 7:39:46 p.m.
 - Next retained book received 7:56:58.828 p.m., valid until 7:57:03 p.m.
 
-At the 7:50:01 read, confirmation had been dead for 6 minutes 56 seconds. The code treats a Novig book as executable for 5 seconds (`BOOK_FRESH_SECONDS`). A hot exact market is supposed to become eligible about 3 seconds after a request that actually started. The attempt map is process memory. Production cannot say whether those 14 minutes were a market not selected, a request never started, or a response never committed.
+At the 7:50:00.574 board read, confirmation had expired 6 minutes 55.574 seconds earlier. The code treats a Novig book as executable for 5 seconds (`BOOK_FRESH_SECONDS`). A hot exact market is supposed to become eligible about 3 seconds after a request that actually started. The attempt map is process memory. Production cannot say whether those 14 minutes were a market not selected, a request never started, or a response never committed.
 
 **3. NC State and Tulsa can no longer show the match.**
 
@@ -110,8 +110,8 @@ The product failure is on the path we control. An accepted sportsbook price and 
 Confirmed on production, read-only, December 6, 2026 Eastern:
 
 - 60 T−10 decisions that day: 6 trades, 32 passes, 22 dashboard_offers_unavailable. All 22 stored offers 0 and no observed price.
-- Vanderbilt–Cal (JtG3XE3XSSa6arGK1bQz), read 7:50:01 p.m., stored offers 0. A matched Novig spread was already published at 7:43:01 p.m., +270, reference present, size valid only until 7:43:05. The next retained book was 7:56:58. Novig executable freshness in code is 5 seconds (BOOK_FRESH_SECONDS). The attempt clock lives in collector memory, so the 14-minute hole has no request-started record.
-- Tulsa–Missouri State (bckHNwV7IhMJu2AfWwsN) and NC State–Tennessee (cjIE4qtb0qNmPZ1MH5l2) were read at 6:50:00 p.m. with offers 0. Each has an ordinary working_surface_only pull before the read (6:36:45 and 6:37:49) with no timings, and the next retained sportsbook page after the read. Their working offers are gone: offers delete two hours after kickoff. Do not reconstruct where Tulsa waited. The next batch has to record it.
+- Vanderbilt–Cal (JtG3XE3XSSa6arGK1bQz) read the board at 7:50:00.574 p.m. and committed at 7:50:01.107 with offers 0. A matched Novig spread was already published at 7:43:01 p.m., +270, reference present, size valid only until 7:43:05. The next retained book was 7:56:58. Novig executable freshness in code is 5 seconds (BOOK_FRESH_SECONDS). The attempt clock lived in collector memory, so the 14-minute hole has no request-started record.
+- Tulsa–Missouri State (bckHNwV7IhMJu2AfWwsN) and NC State–Tennessee (cjIE4qtb0qNmPZ1MH5l2) read the board at 6:50:00.360 p.m. with offers 0. Each has an ordinary working_surface_only pull before the read (6:36:45 and 6:37:49) with no timings, and the next retained sportsbook page after the read. Their working offers aged out two hours after kickoff. The next batch must show where each game waited.
 - All three also refused an early research capture for research_retention_capacity and a late capture before dispatch. That explains a missing research body. It does not explain Vanderbilt’s committed head.
 
 Unpublished edits are already on main at bb09f2de. Review them before writing more.

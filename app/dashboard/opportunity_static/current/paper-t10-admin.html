@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Predict · T−10 trail</title>
+  <link rel="icon" href="/view/current/predict-icon.png">
+  <link rel="stylesheet" href="/view/current/pregame.css">
+  <link rel="stylesheet" href="/view/current/research.css">
+  <link rel="stylesheet" href="/view/current/research-workspace.css">
+  <link rel="stylesheet" href="/view/current/workbench-shell.css">
+  <script type="module" src="/view/current/workspace-nav.js"></script>
+  <script type="module" src="/view/current/paper-t10-admin.js"></script>
+</head>
+<body class="research-page workbench-page">
+  <a class="skip" href="#main-content">Skip to T−10 trail</a>
+  <header class="masthead"><nav aria-label="Main" data-workspace-nav></nav></header>
+  <main id="main-content" class="board-wrap">
+    <header class="board-heading"><h1>T−10 trail</h1><a href="/settings#diagnostics">Admin diagnostics</a></header>
+    <form class="catalog-filters" action="/admin">
+      <input type="hidden" name="section" value="t-10">
+      <label>SportsGameOdds event ID <input id="trail-event" name="event_id" maxlength="256" required></label>
+      <button type="submit">Find game</button>
+      <a href="/admin?section=t-10">Recent games</a>
+    </form>
+    <p id="trail-status" role="status">Reading T−10 records…</p>
+    <div id="trail-results" class="workspace-panel"></div>
+  </main>
+</body>
+</html>

@@ -1,5 +1,6 @@
 import {count, label, link, node, pairs, pct, readJSON, table, time, usd} from './workspace-ui.js';
 import {selection, venue} from './workspace-format.js';
+import {t10TrailLink} from './paper-t10-link.js';
 import {decisionCutoff, validCutoff} from './research-campaigns.js';
 import {bookPrice, tradePrice} from './research-run.js';
 
@@ -184,7 +185,7 @@ const firstClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',mo
   hour:'numeric',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
 const exactClock=value=>value ? firstClock.format(new Date(value)) : 'Unrecorded';
 
-function firstDecisionRows(rows) {
+function firstDecisionRows(rows, campaign) {
   const list=node('ul',undefined,'experiment-first-decision-rows');
   for (const row of rows) {
     const item=node('li');
@@ -203,10 +204,13 @@ function firstDecisionRows(rows) {
     const observed=row.payload?.board?.observed;
     if (observed) {
       detail.append(node('p',`${coverageVenue(observed.venue)} · ${selection(observed)} · ${observed.posted_odds} · Last seen ${exactClock(observed.received_at)}`));
-      if (observed.confirmation_until && Date.parse(observed.confirmation_until)<=Date.parse(row.board_read_at)) {
-        detail.append(node('small',`Venue confirmation ended ${exactClock(observed.confirmation_until)}`));
+      const validUntil=observed.valid_until || observed.confirmation_until;
+      if (validUntil && Date.parse(validUntil)<=Date.parse(row.board_read_at)) {
+        detail.append(node('small',`Venue confirmation ended ${exactClock(validUntil)}`));
       }
     }
+    const campaignId = row.campaign_id || campaign;
+    if (campaignId && row.game_id) detail.append(t10TrailLink({...row, campaign_id: campaignId}));
     const audit=node('details');
     audit.append(node('summary',`Decided ${exactClock(row.decided_at)}`),pairs({
       'T−10 checkpoint':exactClock(row.target_at),'Source deadline':exactClock(row.deadline_at),
@@ -221,14 +225,14 @@ function firstDecisionRows(rows) {
   return list;
 }
 
-function firstDecisionGroups(rows) {
+function firstDecisionGroups(rows, campaign) {
   const groups=new Map();
   for (const row of rows) {
     if (!groups.has(row.target_at)) groups.set(row.target_at,[]);
     groups.get(row.target_at).push(row);
   }
   return [...groups].flatMap(([target,games])=>[
-    node('p','T−10 '+exactClock(target),'workspace-caption'),firstDecisionRows(games),
+    node('p','T−10 '+exactClock(target),'workspace-caption'),firstDecisionRows(games,campaign),
   ]);
 }
 
@@ -296,11 +300,11 @@ export function firstDecisions(endpoint,campaign,date) {
       known=new Set(identities);
       const decided=current.filter(row=>row.state==='trade' || row.state==='pass');
       const failed=current.filter(row=>row.state!=='trade' && row.state!=='pass');
-      outcomes.replaceChildren(...firstDecisionGroups(decided));
+      outcomes.replaceChildren(...firstDecisionGroups(decided,campaign));
       skipped.hidden=!failed.length;
-      skipped.replaceChildren(skippedTitle,...firstDecisionGroups(failed));
+      skipped.replaceChildren(skippedTitle,...firstDecisionGroups(failed,campaign));
       earlier.hidden=!previous.length;
-      earlier.replaceChildren(earlierTitle,...(previous.length ? [firstDecisionRows(previous)] : []));
+      earlier.replaceChildren(earlierTitle,...(previous.length ? [firstDecisionRows(previous,campaign)] : []));
     } catch {
       if (closed || request!==active) return;
       const message=rendered===null ? 'First paper decisions are temporarily unavailable.' : 'Showing the last first paper decisions. Refresh is temporarily unavailable.';

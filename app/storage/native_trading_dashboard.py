@@ -211,6 +211,8 @@ def _current_reference(row):
 
 
 def _dashboard_row(row, found):
+    if event_id := found.get('source_event_id'):
+        row['source_event_id'] = event_id
     if until := found.get('execution_valid_until'):
         row['execution_valid_until'] = until.astimezone(timezone.utc).isoformat()
     if found.get("show_upcoming") or found.get("show_witnesses"):
@@ -641,7 +643,7 @@ def _dashboard_displayed(db, ids, *, show_witnesses, include_reference=False, in
             ])) available_dashboard_witnesses
             """ if show_witnesses else ""
     snapshots = db.execute(
-        f"""SELECT s.id,s.payload->'row' view,
+        f"""SELECT s.id,s.payload->'row' view,s.payload#>>'{{game_link,sgo_event_id}}' source_event_id,
             {_reference_check("(s.payload->'reference')")} reference_checked_at {witnesses}
             {",s.payload->'reference' reference" if include_reference else ""}
             {",s.payload->'book' book, s.payload->'record' record" if include_inputs else ""}
@@ -682,6 +684,7 @@ def _dashboard_live_packet(tracked, positive, displayed, last_calculations, refe
         ev = row["net_ev"]
         arrivals.append(dict(
             {key: offer[key] for key in keys},
+            **({'source_event_id': saved['source_event_id']} if saved.get('source_event_id') else {}),
             **({'execution_valid_until': until.astimezone(timezone.utc).isoformat()}
                if (until := row.get('execution_valid_until')) else {}),
             ranked_bet_id=hashed(_dashboard_bet_key(row)),

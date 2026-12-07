@@ -121,54 +121,121 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertEqual(len(requests),1)
         self.assertEqual(worker.ledger.status(worker.window_id)['charged'],1)
 
-    async def test_paid_early_receipt_updates_working_rows_after_research_refusal(self):
+    async def test_paid_early_receipt_reaches_both_working_readers_when_research_is_full(self):
+        from app.collection import current_database
+        from app.collection.current_policy import DEFAULT
+        from app.collection.current_service import CurrentService
+        from app.collection.local_ownership import LocalOwnership
+        from app.collection.runtime_status import RuntimeState
+        from app.collection.sportsgameodds_worker import SportsGameOddsWorker
+        from app.dashboard.current_state import CurrentStore
+        from app.research import paper_board, records
+        from app.storage import native_trading
+        from app.storage.store import stamp
+        from tests.test_native_trading_sql import native_book
+        from tests.test_paper_first_decision_wave_sql import fixture_campaign
+
         data = source_data(datetime.now(timezone.utc) + timedelta(hours=1))
-        original = self.frame(data)
-        service, worker, requests = self.worker(data)
-        scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect)
+        source_event, = data['data']
+        event_id = source_event['eventID']
+        start = stamp(source_event['status']['startsAt'])
+        account_service, account, requests = self.worker(data)
+        service = CurrentService(dict(DEFAULT, **account_service.config), directory=self.directory / 'current',
+            ownership=LocalOwnership(self.directory / 'owner'), database_mode=True)
+        service.dispatch = True
+        service.store = CurrentStore(service)
+        service.sink = current_database.DatabaseIngressSink(service.store, service.config)
+        self.addAsyncCleanup(service.store.close)
+        RuntimeState(self.connect).write(service)
+        worker = SportsGameOddsWorker(service, transport=account.transport,
+                                     ledger_path=self.directory / 'ledger.sqlite3')
+        worker.ledger, worker.window_id = account.ledger, account.window_id
+        worker.collector, worker.key = account.collector, account.key
+        worker.expected_reset_day = None
+        service.workers['sportsgameodds'] = worker
 
-        with (patch.object(acquisition, 'connect', self.connect),
-              patch.object(experiment, 'capture', side_effect=ValueError('research_retention_capacity'))):
-            self.assertTrue(await scheduler.tick())
-
-        self.assertEqual(len(requests), 1)
-        status = worker.ledger.status(worker.window_id)
-        self.assertEqual((status['charged'], status['held']), (1, 0))
-        self.assertEqual(scheduler.progress['last_failure']['reason'], 'research_retention_capacity')
-        admission = worker.metrics['early_checkpoint_working_admission']
-        self.assertEqual(admission['state'], 'committed')
-        self.assertGreater(admission['received_at'], original.events[0]['received_at'])
+        # Start with an exact native offer and just one trusted sportsbook.
+        # Only the paid page can furnish the remaining sportsbook evidence.
+        initial = deepcopy(data)
+        for odd in initial['data'][0]['odds'].values():
+            odd['byBookmaker'] = {'fanduel': odd['byBookmaker']['fanduel']}
+        original = parse_page(json.dumps(initial).encode(), worker.now().isoformat())
+        self.enterContext(patch.object(acquisition, 'connect', self.connect))
+        self.enterContext(patch.object(current_database, 'connect', self.connect))
         with self.connect() as db:
-            frame = db.execute('SELECT facts FROM public.current_sgo_event_frame').fetchone()['facts']
-            self.assertEqual(frame['received_at'], admission['received_at'])
-            self.assertIsNone(db.execute('SELECT early_id FROM public.ev_experiment_game').fetchone()['early_id'])
+            db.execute('TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot')
+        await worker._publish(original, include_alternates=True)
+        with self.connect() as db:
+            _, book = native_book(db, worker.now())
+            self.assertEqual(native_trading.publish(db, {'native': book}, at=worker.now())['published'], 1)
+            baseline = db.execute('SELECT id,snapshot_id,net_ev FROM public.native_trading_offer').fetchone()
+        self.assertIsNone(baseline['net_ev'])
 
-    async def test_early_claim_checks_paired_storage_before_paid_dispatch(self):
-        from app.research import records
-
-        data = source_data(datetime.now(timezone.utc) + timedelta(hours=1))
-        parsed = self.frame(data)
-        service, worker, requests = self.worker(data)
         scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect)
         scheduler._prepare(worker.now())
         scheduler.last_discovery = worker.now()
         with self.connect() as db:
+            target = start - timedelta(minutes=10)
+            campaign = fixture_campaign(db, target)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
             usage = records.retention_usage(db)
+        # The manifest fits. The real research admission refuses the checkpoint
+        # when its independently reserved late packet cannot fit.
         cap = usage['total'] + usage['reserved'] + experiment.MIN_CHECKPOINT_RUNWAY
+        with (patch.object(records, 'TOTAL_BYTE_CAP', cap),
+              patch.object(worker, '_publish', wraps=worker._publish) as working):
+            self.assertTrue(await scheduler.tick())
 
-        with (patch.object(acquisition, 'connect', self.connect),
-              patch.object(records, 'TOTAL_BYTE_CAP', cap)):
-            self.assertFalse(await scheduler.tick())
-
-        self.assertEqual(requests, [])
-        self.assertEqual(worker.ledger.status(worker.window_id)['held'], 0)
-        self.assertNotIn('early_checkpoint_working_admission', worker.metrics)
+        working.assert_awaited_once()
+        paid_page, = working.await_args.args
+        self.assertEqual(len(requests), 1)
+        status = worker.ledger.status(worker.window_id)
+        self.assertEqual((status['charged'], status['held']), (1, 0))
+        self.assertEqual(scheduler.progress['last_failure']['reason'], 'research_retention_capacity')
+        self.assertEqual(worker.metrics['early_checkpoint_working_admission']['state'], 'committed')
+        self.assertGreater(paid_page.received_at, original.events[0]['received_at'])
+        self.assertEqual(service.sink.metrics['recent_sgo_preparations'][-1]['dashboard_published_offers'], 1)
         with self.connect() as db:
-            task = db.execute("""SELECT t.state, t.last_reason FROM public.ev_experiment_task t
+            task = db.execute("""SELECT t.state,t.last_reason,g.early_id FROM public.ev_experiment_task t
                 JOIN public.ev_experiment_game g ON g.id=t.game_id
                 WHERE t.checkpoint='early' AND g.source_event_id=%s""",
-                (parsed.events[0]['event_id'],)).fetchone()
-        self.assertEqual(task, dict(state='refused', last_reason='research_retention_capacity_before_dispatch'))
+                (event_id,)).fetchone()
+            self.assertEqual(task, dict(state='refused', last_reason='research_retention_capacity', early_id=None))
+            head = db.execute('''SELECT o.snapshot_id,s.payload FROM public.native_trading_offer o
+                JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id''').fetchone()
+            self.assertNotEqual(head['snapshot_id'], baseline['snapshot_id'])
+            self.assertEqual(head['payload']['sgo_delivery']['receipt_sha256'], paid_page.receipt_sha256)
+            now = worker.now()
+            dashboard = native_trading.dashboard(db, at=now, until=start + timedelta(minutes=1),
+                live_projection=True, focused=True, view='upcoming', pins=[baseline['id']])
+            visible, = dashboard['tracked_offers']
+            seen, = paper_board.current_offers(db, at=now, games={(event_id, start)}, paper=True)
+            self.assertEqual((visible['revision'], seen['snapshot_id']), (head['snapshot_id'],) * 2)
+            self.assertIsNotNone(seen['reference'])
+            self.assertTrue(seen['executable'])
+            trail = db.execute('SELECT * FROM public.paper_t10_trail WHERE campaign_id=%s', (campaign,)).fetchone()
+            self.assertEqual(trail['sportsbook_received_at'], stamp(paid_page.received_at))
+            self.assertEqual(trail['working_disposition'], 'working_admitted')
+            self.assertEqual(trail['offer_revision'], head['snapshot_id'])
+            self.assertIsNotNone(trail['offer_committed_at'])
+
+        withdrawn_at = worker.now()
+        for odd in source_event['odds'].values():
+            for price in odd['byBookmaker'].values():
+                price.update(available=False, lastUpdatedAt=withdrawn_at.isoformat())
+        withdrawal = parse_page(json.dumps(data).encode(), withdrawn_at.isoformat())
+        await worker._publish(withdrawal, include_alternates=True)
+        with self.connect() as db:
+            withdrawn = db.execute('SELECT snapshot_id,net_ev FROM public.native_trading_offer').fetchone()
+            self.assertNotEqual(withdrawn['snapshot_id'], head['snapshot_id'])
+            self.assertIsNone(withdrawn['net_ev'])
+        await worker._publish(paid_page, include_alternates=True)
+        self.assertEqual(service.sink.metrics['recent_sgo_preparations'][-1]['dashboard_published_offers'], 0)
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT snapshot_id,net_ev FROM public.native_trading_offer').fetchone(),
+                             withdrawn)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(worker.ledger.status(worker.window_id)['charged'], 1)
 
     def late_pair(self):
         at = datetime.now(timezone.utc)

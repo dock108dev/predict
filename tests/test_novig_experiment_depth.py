@@ -357,3 +357,29 @@ def test_cutoff_cancels_inflight_and_never_sends_after_deadline():
 
     asyncio.run(read())
     assert len(calls) == 1
+
+
+def test_book_dispatch_gate_keeps_spacing_and_rechecks_source_authority():
+    attempts = []
+
+    def server(request):
+        market_id = request.url.path.split('/')[-2]
+        attempts.append(market_id)
+        return httpx.Response(200, json={'marketId': market_id, 'seq': 1, 'orders': {}})
+
+    async def read():
+        async with novig.NovigExperimentDepth(transport=httpx.MockTransport(server)) as worker:
+            cutoff = datetime.now(timezone.utc) + timedelta(seconds=3)
+            starts = []
+
+            def dispatched(_):
+                starts.append(novig.time.monotonic())
+
+            assert (await worker.read_book(uid(1), cutoff, on_dispatch=dispatched)).reason is None
+            stopped = await worker.read_book(uid(2), cutoff, on_dispatch=lambda _: False)
+            assert stopped.reason == 'source_disabled'
+            assert (await worker.read_book(uid(2), cutoff, on_dispatch=dispatched)).reason is None
+            assert starts[1] - starts[0] >= novig.REQUEST_SPACING_SECONDS
+
+    asyncio.run(read())
+    assert attempts == [uid(1), uid(2)]

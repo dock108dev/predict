@@ -25,7 +25,7 @@ from app.comparison import fee_mode
 from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSION
 from app.research import experiment, paper, paper_board, paper_campaigns, paper_ledger, paper_live_results, paper_result_worker, workspace
-from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_report_archive
+from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_report_archive, paper_t10_trail
 from app.storage.store import encoded, hashed, stamp
 from tests.latest_board_fixture import SOCKET, LatestBoardFixture
 from tests.pregame_fixture import PregameFixture, page
@@ -306,7 +306,7 @@ class FirstDecisionWaveSQL(WaveFixture):
 
             self.assertEqual(paper_board.publish(db), 1)
             row, = committed_rows(db, campaign)
-            self.assertEqual((row['state'], row['reason']), ('evidence_failure', 'dashboard_offer_seen_unqualified'))
+            self.assertEqual((row['state'], row['reason']), ('evidence_failure', 'dashboard_offers_unavailable'))
             self.assertEqual(row['payload']['tickets'], [])
             board = row['payload']['board']
             self.assertEqual((board['offers'], board['usable']), (5, 0))
@@ -315,8 +315,88 @@ class FirstDecisionWaveSQL(WaveFixture):
             self.assertEqual(stamp(quote['received_at']), received)
             self.assertLess(stamp(quote['confirmation_until']), row['board_read_at'])
             self.assertTrue(quote['posted_odds'])
+            trail = db.execute('SELECT * FROM public.paper_t10_trail WHERE campaign_id=%s', (campaign,)).fetchone()
+            self.assertEqual(trail['posted_odds'], quote['posted_odds'])
+            self.assertEqual(trail['valid_until'], stamp(quote['valid_until']))
+            self.assertEqual(trail['missing_stage'], 'venue_confirmation')
             self.assertEqual(paper_ledger.read_paper_trades(db, campaign)['summary']['trades'], 0)
             self.assertEqual(paper_board.publish(db), 0)
+
+    async def test_vanderbilt_window_keeps_plus_270_from_the_expired_head(self):
+        # Reproduce the published price and :43:05 → :50:00.574 expiry gap
+        # on the disposable database's clock.
+        target = experiment.utc() - timedelta(seconds=1)
+        received = target - timedelta(minutes=6, seconds=59, milliseconds=666)
+        expires = target - timedelta(minutes=6, seconds=55)
+        page_fixture = page()
+        event, = page_fixture['data']
+        event['status']['startsAt'] = experiment.clock(target + timedelta(minutes=10))
+        for odd in event['odds'].values():
+            for book in odd['byBookmaker'].values():
+                book['lastUpdatedAt'] = experiment.clock(received)
+        game = dict(fixture_game(event['eventID'], target), league='NBA')
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            experiment.discover(db, [game], at=received - timedelta(minutes=1))
+            with patch('tests.pregame_fixture.AT', experiment.clock(received - timedelta(seconds=2))):
+                PregameFixture.ingest(self, db, page_fixture)
+            _, book = native_book(db, received)
+            requested = received - timedelta(milliseconds=100)
+            book.update(levels=[dict(price='10/37', quantity='10000')], valid_until=expires.isoformat(),
+                        receipts=[dict(requested_at=requested.isoformat(), received_at=received.isoformat(),
+                                       status=200)])
+            result = native_trading.publish(db, {'vanderbilt': book}, at=received + timedelta(milliseconds=675))
+            self.assertEqual(result['published'], 1)
+
+            # The decision writer must preserve the committed head even if
+            # the normal paper projection returns no observed rows.
+            with patch.object(paper_board, 'current_offers', return_value=[]):
+                self.assertEqual(paper_board.publish(db), 1)
+            row, = committed_rows(db, campaign)
+            self.assertEqual(row['reason'], 'dashboard_offers_unavailable')
+            board = row['payload']['board']
+            self.assertEqual((board['offers'], board['usable']), (1, 0))
+            self.assertEqual(board['observed']['posted_odds'], '+270')
+            self.assertEqual(stamp(board['observed']['valid_until']), expires)
+            trail = db.execute('SELECT * FROM public.paper_t10_trail WHERE campaign_id=%s', (campaign,)).fetchone()
+            self.assertEqual((trail['posted_odds'], trail['valid_until'], trail['confirmation_state']),
+                             ('+270', expires, 'expired'))
+            self.assertEqual((trail['request_started_at'], trail['response_at'], trail['http_status']),
+                             (requested, received, 200))
+            self.assertEqual(trail['decision_read_at'], row['board_read_at'])
+
+    async def test_book_start_response_and_cutoff_for_the_same_occurrence_are_retained(self):
+        target = experiment.utc() - timedelta(seconds=1)
+        selected = target - timedelta(seconds=4)
+        game = dict(fixture_game('same-game', target))
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            experiment.discover(db, [game], at=selected)
+            common = dict(source_event_id=game['source_event_id'], starts_at=game['starts_at'],
+                          native_event_id='venue-game', selected_at=selected)
+            paper_t10_trail.record_sportsbook(db, [(game['source_event_id'], game['starts_at'])],
+                                             received_at=selected, at=selected)
+            started = dict(common, market_id='market-started', started_at=selected)
+            paper_t10_trail.record_attempts(db, [dict(started, response_at=selected, http_status=200,
+                                                    valid_until=selected + timedelta(seconds=5)),
+                dict(common, market_id='market-cutoff', reason='ended_before_dispatch')])
+            # A slower started-only delivery for the same attempt must keep the response.
+            paper_t10_trail.record_attempts(db, [started])
+            self.assertEqual(paper_board.publish(db), 1)
+            row = db.execute('SELECT * FROM public.paper_t10_trail WHERE campaign_id=%s', (campaign,)).fetchone()
+            outcomes = {fact[0]: fact for fact in row['book_attempts']}
+            self.assertEqual(outcomes['market-started'][4], 200)
+            self.assertEqual(outcomes['market-cutoff'][6], 'ended_before_dispatch')
+            self.assertEqual(row['working_disposition'], 'working_admitted')
+            self.assertEqual(row['missing_stage'], 'exact_match')
+            paper_t10_trail.record_attempts(db, [
+                dict(common, market_id='late-cutoff-report', reason='turn_cutoff')])
+            after = db.execute('SELECT * FROM public.paper_t10_trail WHERE campaign_id=%s', (campaign,)).fetchone()
+            self.assertIn('late-cutoff-report', {fact[0] for fact in after['book_attempts']})
+            self.assertEqual(after['decision_read_at'], row['decision_read_at'])
+            self.assertEqual(after['missing_stage'], row['missing_stage'])
 
     async def test_dashboard_ticket_is_sized_to_win_25_without_first_seen_or_checkpoint(self):
         now = experiment.utc()

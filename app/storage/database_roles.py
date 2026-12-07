@@ -122,6 +122,8 @@ def _grant_policy(db):
     if db.execute("SELECT to_regclass('public.paper_first_decision') IS NOT NULL AS present").fetchone()['present']:
         db.execute('REVOKE INSERT ON public.paper_first_decision FROM predict_web')
         grant(db, 'INSERT', 'public', ('paper_first_decision',), COLLECTOR)
+    if db.execute("SELECT to_regclass('public.paper_t10_trail') IS NOT NULL AS present").fetchone()['present']:
+        grant(db, 'INSERT, UPDATE', 'public', ('paper_t10_trail',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.paper_first_decision_grade') IS NOT NULL AS present").fetchone()['present']:
         db.execute('REVOKE INSERT, UPDATE ON public.paper_first_decision_grade FROM predict_web')
         grant(db, 'INSERT, UPDATE', 'public', ('paper_first_decision_grade',), COLLECTOR)

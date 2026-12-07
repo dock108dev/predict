@@ -8,7 +8,7 @@ import signal
 from threading import Event, Thread
 
 from psycopg import OperationalError
-from psycopg.errors import InsufficientPrivilege
+from psycopg.errors import InsufficientPrivilege, SerializationFailure
 
 from app.collection.odds_http import BudgetStop
 from app.collection.current_policy import DEFAULT
@@ -57,7 +57,15 @@ def run_dashboard_decisions(stop, *, connector=connect, report=_ignore):
             db.execute("SET application_name = 'predict-paper-dashboard-dispatch'")
             while not stop.is_set():
                 status['last_attempt_at'] = experiment.utc().isoformat()
-                committed = paper_board.publish(db)
+                try:
+                    committed = paper_board.publish(db)
+                except SerializationFailure:
+                    # A working commit can update this occurrence during our
+                    # repeatable read. Sample its new head on the next tick.
+                    status.update(state='retrying', reason='working_offer_changed_during_read')
+                    report('decisions', status)
+                    stop.wait(FIRST_POLL_SECONDS)
+                    continue
                 status.update(state='running', reason=None, last_checked_at=experiment.utc().isoformat())
                 if committed:
                     status['last_committed_at'] = status['last_checked_at']
