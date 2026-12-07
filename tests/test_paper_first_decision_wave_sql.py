@@ -255,6 +255,46 @@ class WaveFixture(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class FirstDecisionWaveSQL(WaveFixture):
+    async def test_paper_sizing_error_is_an_auditable_failure_instead_of_a_pass(self):
+        now = experiment.utc()
+        target = now - timedelta(seconds=1)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            seed_dashboard_wave(self, db, now, target)
+            with patch.object(paper_board, '_ticket', side_effect=ValueError('fixture sizing failed')):
+                self.assertEqual(paper_board.publish(db), 1)
+            row, = committed_rows(db, campaign)
+            self.assertEqual((row['state'], row['reason']), ('evidence_failure', 'dashboard_sizing_failed'))
+            self.assertGreater(row['payload']['board']['sizing_errors'], 0)
+            self.assertTrue(row['payload']['board']['observed']['received_at'])
+            audit = paper_board.dispatch_progress(db, experiment.utc())
+            self.assertEqual((audit['evidence_failures'], audit['sizing_failed'], audit['passed']), (1, 1, 0))
+            self.assertEqual(paper_board.publish(db), 0)
+
+    async def test_malformed_price_preserves_other_paper_tickets_in_the_batch(self):
+        now = experiment.utc()
+        target = now - timedelta(seconds=1)
+        read_offers = paper_board.current_offers
+
+        def read_with_bad_spread(*args, **kwargs):
+            offers = read_offers(*args, **kwargs)
+            for offer in offers:
+                if offer['quote']['family'] == 'spread' and offer['executable']:
+                    offer['quote']['posted']['native_price_probability'] = 'invalid fixture price'
+            return offers
+
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            seed_dashboard_wave(self, db, now, target, with_total=True)
+            with patch.object(paper_board, 'current_offers', side_effect=read_with_bad_spread):
+                self.assertEqual(paper_board.publish(db), 1)
+            row, = committed_rows(db, campaign)
+            self.assertEqual(row['state'], 'trade')
+            self.assertEqual([ticket['family'] for ticket in row['payload']['tickets']], ['total'])
+            self.assertGreater(row['payload']['board']['sizing_errors'], 0)
+
     async def test_expired_venue_confirmation_preserves_the_observed_quote_at_t_minus_ten(self):
         now = experiment.utc()
         target = now - timedelta(seconds=1)

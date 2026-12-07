@@ -116,8 +116,9 @@ async def test_interrupted_response_keeps_trace_and_next_scan_proceeds(tmp_path,
     response = PageResponse(200, b'broken provider response', NOW.isoformat(), None,
                             provider_request_id='provider-request-1')
     collector, ledger, usage, transport = setup(tmp_path, response)
-    with pytest.raises(TransportFailure, match='could not be parsed'):
+    with pytest.raises(TransportFailure, match='could not be parsed') as error:
         await collector.fetch(params, 'private', now=NOW)
+    assert error.value.stage == 'json'
     reopened = ObjectLedger(ledger.path)
     assert not reopened.holds('w')
     interrupted, = reopened.interruptions('w')

@@ -543,6 +543,11 @@ def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
             late = row["checkpoint"] == "late"
             own_reservation = row["late_reserved_bytes"] if late else 0
             required = late_checkpoint_bytes(row["event"]["league"]) if late else MIN_CHECKPOINT_RUNWAY
+            if (row['checkpoint'] == 'early' and
+                    at < stamp(row['event']['starts_at']) - timedelta(seconds=LATE_SECONDS)):
+                # An early capture before T−10 must also reserve the paired
+                # packet in the same transaction. Check its known floor first.
+                required += late_checkpoint_bytes(row['event']['league'])
             additional = max(0, required - own_reservation)
             if usage["total"] + usage["reserved"] + additional > records.TOTAL_BYTE_CAP:
                 db.execute("UPDATE public.ev_experiment_task SET state='refused',refusals=refusals+1,first_refused_at=COALESCE(first_refused_at,%s),last_refused_at=%s,last_reason='research_retention_capacity_before_dispatch' WHERE game_id=%s AND checkpoint=%s", (at,at,row["game_id"],row["checkpoint"]))

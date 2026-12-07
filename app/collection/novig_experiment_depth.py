@@ -106,11 +106,12 @@ class NovigExperimentDepth:
         await asyncio.gather(*tasks, return_exceptions=True)
         await self.client.aclose()
 
-    async def _read(self, path, params, cutoff, *, read_not_found=False):
+    async def _read(self, path, params, cutoff, *, read_not_found=False, on_dispatch=None):
         key=path,tuple(sorted(params.items())),read_not_found
         task=self._inflight.get(key)
         if task is None:
-            task=asyncio.create_task(self._read_owned(path,params,cutoff,read_not_found=read_not_found))
+            task=asyncio.create_task(self._read_owned(path,params,cutoff,read_not_found=read_not_found,
+                                                       on_dispatch=on_dispatch))
             self._inflight[key]=task
             def finished(done):
                 if self._inflight.get(key) is done:
@@ -121,7 +122,7 @@ class NovigExperimentDepth:
             return None,None,'after_cutoff'
         return value,receipt,reason
 
-    async def _read_owned(self, path, params, cutoff, *, read_not_found=False):
+    async def _read_owned(self, path, params, cutoff, *, read_not_found=False, on_dispatch=None):
         remaining = (cutoff - self.clock()).total_seconds()
         if remaining <= 0:
             return None, None, 'after_cutoff'
@@ -143,6 +144,8 @@ class NovigExperimentDepth:
                         self._next_start = time.monotonic() + REQUEST_SPACING_SECONDS
                     receipt = dict(source='novig_public_v3', path=path, params=params,
                                    requested_at=requested.isoformat())
+                    if on_dispatch is not None:
+                        on_dispatch(requested)
                     async with self.client.stream('GET', HOST + path, params=params) as response:
                         receipt.update(status=response.status_code, **{
                             name: response.headers[name] for name in HTTP_EVIDENCE if name in response.headers
@@ -316,11 +319,11 @@ class NovigExperimentDepth:
             params = dict(params, after=cursor)
         return PublicEventDepth(markets, tuple(receipts), 'catalog_truncated')
 
-    async def read_book(self, market_id, cutoff):
+    async def read_book(self, market_id, cutoff, *, on_dispatch=None):
         if not _uuid(market_id):
             return PublicBookDepth(None, None, 'unmatched')
         path = f'{MARKETS_PATH}/{market_id}/book'
-        book, receipt, reason = await self._read(path, {'depth': BOOK_LEVELS}, stamp(cutoff))
+        book, receipt, reason = await self._read(path, {'depth': BOOK_LEVELS}, stamp(cutoff), on_dispatch=on_dispatch)
         if reason:
             return PublicBookDepth(None, receipt, reason)
         if (not isinstance(book, dict) or book.get('marketId') != market_id

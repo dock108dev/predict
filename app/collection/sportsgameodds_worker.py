@@ -939,6 +939,13 @@ class SportsGameOddsWorker:
                          live=e['phase']=='live', started=e['phase']=='started') for e in self.events.values()
                 if self.event_in_scope(e, at)]
 
+    def _note_refresh_parse_failure(self, error, *, scope):
+        failures = self.metrics.setdefault('refresh_parse_failures', {})
+        by_stage = failures.setdefault(scope, {})
+        by_stage[error.stage] = by_stage.get(error.stage, 0) + 1
+        self.metrics['last_refresh_parse_failure'] = dict(scope=scope, stage=error.stage,
+                                                          observed_at=self.now().isoformat())
+
     async def refresh(self, due, policy, *, between_discovery_pages=False):
         def needs_alternates(event, at):
             return event.active or event.starts_at - at <= ALTERNATE_REFRESH_WINDOW
@@ -962,12 +969,14 @@ class SportsGameOddsWorker:
                 except InvalidProviderPage as exc:
                     if not include_alternates:
                         raise
+                    self._note_refresh_parse_failure(exc, scope='alternates')
                     failure(__name__, 'sgo_alternate_refresh_parse', exc.__cause__ or exc)
                     self.metrics['alternate_parse_fallbacks'] = self.metrics.get('alternate_parse_fallbacks', 0) + 1
                     await self._fetch(self.params(event_ids=event_ids))
             except PregameWindowClosed:
                 continue
             except InvalidProviderPage as exc:
+                self._note_refresh_parse_failure(exc, scope='main')
                 failure(__name__, 'sgo_refresh_parse', exc.__cause__ or exc)
                 # Leave the previous prices and source clocks as recorded. Only
                 # defer the next attempt so this event cannot starve the slate.

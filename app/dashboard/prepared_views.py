@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 from time import monotonic
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ from .local_security import HEADERS
 VIEW_TTL = {'dashboard': 150, 'experiments': 35, 'market-history': 180}
 HISTORY = 3
 MAX_FRAME_BYTES = 4 * 1024 * 1024
+MAX_INDEX_BYTES = 4096
 FORMAT = 1
 VERSION = re.compile(r'[0-9a-f]{32}')
 
@@ -48,6 +50,22 @@ def _encoded(value):
     return json.dumps(value, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode()
 
 
+def _read_json(path, limit):
+    # Open without following symlinks. Nonblocking open also keeps a replaced
+    # FIFO from blocking the reader before the regular-file check runs.
+    with open(path, 'rb', opener=_read_flags) as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError('Prepared views require regular files')
+        body = stream.read(limit + 1)
+    if len(body) > limit:
+        raise ValueError('Prepared view exceeds its read capacity')
+    return json.loads(body)
+
+
+def _read_flags(path, flags):
+    return _private_open(path, flags | os.O_NONBLOCK)
+
+
 class PreparedViews:
     def __init__(self, root=None):
         self.root = Path(root) if root is not None else prepared_root()
@@ -69,7 +87,7 @@ class PreparedViews:
 
     def _index(self, name):
         try:
-            value = json.loads(self._index_path(name).read_bytes())
+            value = _read_json(self._index_path(name), MAX_INDEX_BYTES)
             if (value['format'] == FORMAT and value['status'] in ('ready', 'failed')
                     and isinstance(value['versions'], list) and len(value['versions']) <= HISTORY
                     and all(VERSION.fullmatch(v) for v in value['versions'])):
@@ -80,6 +98,8 @@ class PreparedViews:
         return {'format': FORMAT, 'versions': [], 'status': 'preparing'}
 
     def _frame_path(self, name, version):
+        if name not in VIEW_TTL or not VERSION.fullmatch(version):
+            raise ValueError('Invalid prepared view identity')
         return self.root / f'{name}-{version}.json'
 
     def publish(self, name, packet, *, failed=False, at=None):
@@ -116,7 +136,9 @@ class PreparedViews:
         return size
 
     def frame(self, name, version=None, *, at=None):
-        at = at or utc()
+        return self._frame(name, version, at or utc(), retry=True)
+
+    def _frame(self, name, version, at, *, retry):
         index = self._index(name)
         versions = index['versions']
         if version is not None and version not in versions:
@@ -131,17 +153,13 @@ class PreparedViews:
             del frames[old]
         if selected not in frames:
             try:
-                with self._frame_path(name, selected).open('rb') as stream:
-                    body = stream.read(MAX_FRAME_BYTES + 1)
-                if len(body) > MAX_FRAME_BYTES:
-                    raise ValueError('Prepared view exceeds its read capacity')
-                packet = json.loads(body)
+                packet = _read_json(self._frame_path(name, selected), MAX_FRAME_BYTES)
                 if packet['snapshot_version'] != selected:
                     raise ValueError('Prepared view identity changed')
                 frames[selected] = packet
             except (OSError, ValueError, KeyError, TypeError):
-                if version is None and self._index(name)['versions'][:1] != versions[:1]:
-                    return self.frame(name, at=at)
+                if retry and version is None and self._index(name)['versions'][:1] != versions[:1]:
+                    return self._frame(name, version, at, retry=False)
                 state = 'unavailable' if version is None else 'expired'
                 return {'snapshot_state': state, 'reason': 'prepared_view_' + state}
 

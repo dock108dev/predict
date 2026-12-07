@@ -63,12 +63,20 @@ class ExperimentAcquisitionSQL(PregameFixture):
         async def usage():
             return dict(used=ledger.status('account:window')['charged'],limit=100000,reset_at=reset,
                         requests_per_minute=50,at=datetime.now(timezone.utc))
+        async def publish_working(parsed, *, include_alternates):
+            assert include_alternates
+            rows = prepare_page(parsed)
+            with self.connect() as db, db.transaction():
+                upsert_rows(db, rows)
+                upsert_frames(db, prepare_frames(parsed, rows))
+            return dict(ingress_returned_at=datetime.now(timezone.utc).isoformat())
         service = SimpleNamespace(config=dict(enabled=True,aggregate_enabled=True,
             aggregate_provider='sportsgameodds',sports=['NBA']))
         worker=SimpleNamespace(service=service,controls=lambda:dict(stopped=False,source_paused=False),
             now=lambda:datetime.now(timezone.utc),ledger=ledger,window_id='account:window',
             collector=SimpleNamespace(account_usage=usage),transport=SimpleNamespace(fetch=fetch),
             request_lock=asyncio.Lock(),key='fixture-secret',metrics={},
+            _publish=publish_working,
             original_response_root=self.directory/'originals',experiment_late_waiting=False,
             experiment_reserved_objects=0,experiment_reserved_requests=0,page_in_progress=False)
         service.workers={'sportsgameodds':worker}
@@ -112,6 +120,55 @@ class ExperimentAcquisitionSQL(PregameFixture):
             self.assertEqual(db.execute('SELECT early_id FROM ev_experiment_game').fetchone()['early_id'],frozen)
         self.assertEqual(len(requests),1)
         self.assertEqual(worker.ledger.status(worker.window_id)['charged'],1)
+
+    async def test_paid_early_receipt_updates_working_rows_after_research_refusal(self):
+        data = source_data(datetime.now(timezone.utc) + timedelta(hours=1))
+        original = self.frame(data)
+        service, worker, requests = self.worker(data)
+        scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect)
+
+        with (patch.object(acquisition, 'connect', self.connect),
+              patch.object(experiment, 'capture', side_effect=ValueError('research_retention_capacity'))):
+            self.assertTrue(await scheduler.tick())
+
+        self.assertEqual(len(requests), 1)
+        status = worker.ledger.status(worker.window_id)
+        self.assertEqual((status['charged'], status['held']), (1, 0))
+        self.assertEqual(scheduler.progress['last_failure']['reason'], 'research_retention_capacity')
+        admission = worker.metrics['early_checkpoint_working_admission']
+        self.assertEqual(admission['state'], 'committed')
+        self.assertGreater(admission['received_at'], original.events[0]['received_at'])
+        with self.connect() as db:
+            frame = db.execute('SELECT facts FROM public.current_sgo_event_frame').fetchone()['facts']
+            self.assertEqual(frame['received_at'], admission['received_at'])
+            self.assertIsNone(db.execute('SELECT early_id FROM public.ev_experiment_game').fetchone()['early_id'])
+
+    async def test_early_claim_checks_paired_storage_before_paid_dispatch(self):
+        from app.research import records
+
+        data = source_data(datetime.now(timezone.utc) + timedelta(hours=1))
+        parsed = self.frame(data)
+        service, worker, requests = self.worker(data)
+        scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect)
+        scheduler._prepare(worker.now())
+        scheduler.last_discovery = worker.now()
+        with self.connect() as db:
+            usage = records.retention_usage(db)
+        cap = usage['total'] + usage['reserved'] + experiment.MIN_CHECKPOINT_RUNWAY
+
+        with (patch.object(acquisition, 'connect', self.connect),
+              patch.object(records, 'TOTAL_BYTE_CAP', cap)):
+            self.assertFalse(await scheduler.tick())
+
+        self.assertEqual(requests, [])
+        self.assertEqual(worker.ledger.status(worker.window_id)['held'], 0)
+        self.assertNotIn('early_checkpoint_working_admission', worker.metrics)
+        with self.connect() as db:
+            task = db.execute("""SELECT t.state, t.last_reason FROM public.ev_experiment_task t
+                JOIN public.ev_experiment_game g ON g.id=t.game_id
+                WHERE t.checkpoint='early' AND g.source_event_id=%s""",
+                (parsed.events[0]['event_id'],)).fetchone()
+        self.assertEqual(task, dict(state='refused', last_reason='research_retention_capacity_before_dispatch'))
 
     def late_pair(self):
         at = datetime.now(timezone.utc)

@@ -180,12 +180,19 @@ def prepare(service, experiment_depth, workers, audit, *, at=None):
     feeds = [source_feed(name, worker, service, at) for name, worker in sources.items()]
     if aggregate_provider(config) == 'sportsgameodds' and 'sportsgameodds' not in sources:
         feeds.append(source_feed('sportsgameodds', None, service, at))
+    diagnostics = {}
+    sgo = getattr(sources.get('sportsgameodds'), 'metrics', {})
+    for key in ('early_checkpoint_working_admission', 'refresh_parse_failures', 'last_refresh_parse_failure'):
+        if key in sgo:
+            diagnostics[key] = deepcopy(sgo[key])
     if experiment_depth is not None:
         progress = getattr(experiment_depth, 'dashboard_progress', {})
         if (task := getattr(experiment_depth, 'task', None)) is not None and task.done():
             progress = dict(progress, state='failed', reason='dashboard_owner_exited')
         feeds += dashboard_feeds(progress, at)
-    return dict(feeds=feeds, paper=paper_progress(workers, audit, at))
+        if turn := progress.get('novig_book_turn'):
+            diagnostics['novig_book_turn'] = deepcopy(turn)
+    return dict(feeds=feeds, paper=paper_progress(workers, audit, at), diagnostics=diagnostics)
 
 
 def apply_controls(work, runtime):

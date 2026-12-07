@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.dashboard.prepared_views import PreparedViews
+from app.dashboard.prepared_views import MAX_INDEX_BYTES, PreparedViews
 
 
 NOW = datetime(2026, 12, 5, 1, 30, tzinfo=timezone.utc)
@@ -62,3 +62,22 @@ def test_only_one_producer_owns_a_store(tmp_path):
         second.publish('experiments', {'campaigns': []})
     packet = first.frame('experiments')
     assert first.response('experiments', packet['snapshot_version']).status == 304
+
+
+def test_prepared_reader_rejects_oversized_index_and_linked_frame(tmp_path):
+    producer = PreparedViews(tmp_path)
+    name = 'market-history'
+    producer.publish(name, {'rows': ['fixture']}, at=NOW)
+    version = producer.frame(name, at=NOW)['snapshot_version']
+    frame = tmp_path / f'{name}-{version}.json'
+    separate = frame.rename(tmp_path / 'separate.json')
+    frame.symlink_to(separate)
+    reader = PreparedViews(tmp_path)
+
+    assert reader.frame(name, at=NOW)['snapshot_state'] == 'unavailable'
+    assert reader.frame(name, version, at=NOW)['snapshot_state'] == 'expired'
+
+    index = tmp_path / f'{name}.json'
+    with index.open('ab') as stream:
+        stream.write(b' ' * MAX_INDEX_BYTES)
+    assert reader.frame(name, at=NOW)['snapshot_state'] == 'preparing'

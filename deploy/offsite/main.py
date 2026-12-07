@@ -70,6 +70,8 @@ def upload(root, only, max_odds_files):
                     report.update(state='blocked', reason='database_retention_blocked')
                 elif report.get('database', {}).get('retirement_pending_reason'):
                     report.update(state='deferred', reason='database_replacements_pending')
+                elif report.get('database', {}).get('deferred'):
+                    report.update(state='deferred', reason='database_backup_deferred')
                 else:
                     report['state'] = 'completed'
         report['finished_at'] = datetime.now(timezone.utc).isoformat()

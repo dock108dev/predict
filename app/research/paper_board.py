@@ -86,7 +86,12 @@ def _due(db, at, *, audit=False):
     decision_join = '''LEFT JOIN LATERAL (
         SELECT count(*) AS committed, min(decided_at) AS decided_at,
             bool_or(state IN ('trade','pass')) AS selected,
-            bool_or(state='deadline_miss') AS missed
+            bool_or(state='deadline_miss') AS missed,
+            count(*) FILTER (WHERE state='trade') AS traded,
+            count(*) FILTER (WHERE state='pass') AS passed,
+            count(*) FILTER (WHERE state='evidence_failure') AS evidence_failures,
+            count(*) FILTER (WHERE reason='dashboard_offer_seen_unqualified') AS observed_unqualified,
+            count(*) FILTER (WHERE reason='dashboard_sizing_failed') AS sizing_failed
         FROM public.paper_first_decision decision
         WHERE (decision.campaign_id,decision.game_id,decision.target_at)=(c.id,d.game_id,d.target_at)
     ) saved ON true''' if audit else ''
@@ -150,6 +155,10 @@ def dispatch_progress(db, at):
                 duplicates=sum(max(0, row['committed'] - 1) for row in rows),
                 missed=sum(bool(row['missed']) for row in rows),
                 selected=sum(bool(row['selected']) for row in rows),
+                traded=sum(row['traded'] for row in rows), passed=sum(row['passed'] for row in rows),
+                evidence_failures=sum(row['evidence_failures'] for row in rows),
+                observed_unqualified=sum(row['observed_unqualified'] for row in rows),
+                sizing_failed=sum(row['sizing_failed'] for row in rows),
                 last_decision_at=last_commit.isoformat() if last_commit else None,
                 window_seconds=int(STATUS_WINDOW.total_seconds()))
 
@@ -207,6 +216,7 @@ def _occupied(db, ids):
 
 def _shortlist(rows, campaigns):
     shortlisted = defaultdict(list)
+    malformed = defaultdict(int)
     for offer in rows:
         quote, ref = offer['quote'], offer['reference']
         if not offer['executable'] or not ref or not ref.get('probability'):
@@ -214,10 +224,15 @@ def _shortlist(rows, campaigns):
         if not quote['posted'].get('native_price_probability'):
             continue
         key = offer['game_link']['sgo_event_id'], stamp(offer['game_link']['sgo_start'])
-        price = F(quote['posted']['native_price_probability'])
-        if F(1, 4) <= price <= F(3, 4) and F(ref['probability']) / price - 1 >= campaigns[key]:
+        try:
+            price = F(quote['posted']['native_price_probability'])
+            probability = F(ref['probability'])
+        except (ArithmeticError, TypeError, ValueError):
+            malformed[key] += 1
+            continue
+        if F(1, 4) <= price <= F(3, 4) and probability / price - 1 >= campaigns[key]:
             shortlisted[key].append(offer)
-    return shortlisted
+    return shortlisted, malformed
 
 
 def _ticket(row, offer, at):
@@ -256,18 +271,21 @@ def _ticket(row, offer, at):
                 quote_expires_at=until.isoformat())
 
 
-def _save(db, row, state, reason, at, tickets=(), offers=()):
+def _save(db, row, state, reason, at, tickets=(), offers=(), *, sizing_errors=0):
     expires = min((stamp(ticket['quote_expires_at']) for ticket in tickets), default=None)
     payload = dict(title=row['title'], league=row['league'], tickets=list(tickets),
                    source='dashboard', fees_included=False)
     if at is not None:
         usable = [offer for offer in offers if offer['executable'] and offer['reference']]
         payload['board'] = dict(offers=len(offers), usable=len(usable))
+        if sizing_errors:
+            payload['board']['sizing_errors'] = sizing_errors
         if example := next(iter(usable or offers), None):
             payload['board'].update(offer_id=example['quote']['id'], revision=example['snapshot_id'])
         if state == 'evidence_failure' and (observed := _latest_observation(offers)):
             payload['board'].update(offer_id=observed['offer_id'], revision=observed['revision'], observed=observed)
-            reason = 'dashboard_offer_seen_unqualified'
+            if reason == 'dashboard_offers_unavailable':
+                reason = 'dashboard_offer_seen_unqualified'
     return db.execute('''WITH decision AS MATERIALIZED (SELECT clock_timestamp() AS at)
       INSERT INTO public.paper_first_decision(campaign_id,game_id,schedule_id,target_at,deadline_at,
         board_read_at,decided_at,state,reason,quote_expires_at,payload)
@@ -312,7 +330,7 @@ def publish(db):
                 minimum = F(row['config']['minimum_ev'])
                 floors[key] = min(floors.get(key, minimum), minimum)
             quotes = current_offers(db, games=floors, at=at, paper=True)
-            shortlist = _shortlist(quotes, floors)
+            shortlist, malformed = _shortlist(quotes, floors)
             blocked = _occupied(db, {row['game_id'] for row in live if row['game_id']})
             sampled = defaultdict(list)
             for offer in quotes:
@@ -333,10 +351,12 @@ def publish(db):
                 game = row['game_id']
                 offers = sampled[key]
                 candidates = []
+                sizing_errors = malformed[key]
                 for offer in shortlist.get(key, ()):
                     try:
                         ticket = _ticket(row, offer, at)
                     except (KeyError, ValueError, ArithmeticError, TypeError):
+                        sizing_errors += 1
                         continue
                     if ticket and _slot(ticket['family']) not in blocked[game]:
                         candidates.append(ticket)
@@ -344,10 +364,14 @@ def publish(db):
                 if selected:
                     for ticket in selected:
                         del ticket['portfolio_selection']
-                    added = _save(db,row,'trade','qualified_dashboard_trade',at,selected,offers)
+                    added = _save(db,row,'trade','qualified_dashboard_trade',at,selected,offers,
+                                  sizing_errors=sizing_errors)
                     if added:
                         blocked[game].update(_slot(ticket['family']) for ticket in selected)
                     count += added
+                elif sizing_errors:
+                    count += _save(db,row,'evidence_failure','dashboard_sizing_failed',at,offers=offers,
+                                   sizing_errors=sizing_errors)
                 elif any(offer['executable'] and offer['reference'] for offer in offers):
                     count += _save(db,row,'pass','no_nonconflicting_dashboard_trade',at,offers=offers)
                 else:

@@ -502,6 +502,13 @@ live odds archive are different records. Preserve the Mac archive alongside
 the automated encrypted R2 backups and verified archive shards.
 [Off-host operations](odds-archive-operations.md)
 
+The off-site report can record a deferred database backup alongside successfully
+uploaded odds shards. Read `database.deferred` for the cause and the verified
+backup date for recovery-point age. Insufficient dump headroom requires freeing
+verified redundant space or providing a staging volume above the measured dump
+requirement. Confirm a new encrypted object and perform a disposable restore
+before retiring retained recovery copies.
+
 ## Current-row cutover
 
 The current-row release applies forward migrations for per-offer calculations

@@ -25,6 +25,25 @@ class RejectedCursor(RuntimeError):
 class InvalidProviderPage(TransportFailure):
     """A successful HTTP response could not be parsed as an odds page."""
 
+    def __init__(self, message, *, stage='unknown'):
+        super().__init__(message)
+        self.stage = stage
+
+
+PARSE_FAILURE_STAGES = {
+    'page size': 'page_bounds', 'event limit': 'page_bounds',
+    'invalid page JSON': 'json', 'duplicate JSON key': 'json', 'invalid JSON number': 'json',
+    'provider response incomplete': 'response_envelope',
+    'event shape': 'event', 'duplicate event': 'event', 'event outside requested scope': 'event',
+    'event shape or odds limit': 'event', 'team identity': 'event', 'event phase unknown': 'event',
+    'event aliases': 'event',
+    'odd shape': 'market', 'odd identity mismatch': 'market',
+    'book shape or limit': 'bookmaker', 'book availability': 'bookmaker',
+    'alternate-line limit': 'alternate_bounds', 'alternate availability': 'alternate_shape',
+    'invalid identity': 'field_identity', 'invalid number': 'field_number',
+    'invalid source time': 'field_timestamp', 'timezone required': 'field_timestamp',
+}
+
 
 class DiscoveryScopeMismatch(InvalidProviderPage):
     """A billable page contained events outside the discovery query."""
@@ -276,7 +295,8 @@ class GuardedPageCollector:
         try:
             page = parse_page(response.body, response.received_at, venues=venues)
         except ValueError as exc:
-            raise InvalidProviderPage('provider page could not be parsed') from exc
+            stage = PARSE_FAILURE_STAGES.get(str(exc), 'unknown')
+            raise InvalidProviderPage('provider page could not be parsed', stage=stage) from exc
         timings['parse_seconds'] = monotonic()-tick
         tick = monotonic()
         charged = response_object_charge(len(page.events))

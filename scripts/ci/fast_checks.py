@@ -76,6 +76,8 @@ OFFER_EXPORT = "tests/test_research_offer_export_api.py"
 ASSET_ALLOWLIST = "tests/test_ev09_asset_delivery.py::Assets::test_workspace_asset_route_serves_only_registered_files"
 DEPTH_SPOOL = "tests/test_experiment_depth_stage.py"
 NOVIG_BINDING = {
+    "tests/test_native_trading.py::test_novig_detail_publishes_before_later_reads_and_catalog_backlog",
+    "tests/test_novig_experiment_depth.py",
     "tests/test_native_trading.py::test_novig_native_discovery_binds_both_roles_and_enumerates_unrepresented_lines",
     "tests/test_native_trading.py::test_five_minute_difference_needs_both_roles_and_exact_event_link_and_keeps_paper_clock",
 }

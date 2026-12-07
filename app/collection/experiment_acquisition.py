@@ -644,8 +644,42 @@ class ExperimentAcquisition:
         except Exception as exc:
             await self._failed_turn(worker, task, exc, acquired)
         else:
-            self.progress = dict(self.progress, state='ready', last_saved=saved,
-                                 last_completed_at=worker.now().isoformat())
+            if saved['state'] in ('refused', 'missed'):
+                self.progress = dict(self.progress, state='degraded', last_failure=saved,
+                                     last_completed_at=worker.now().isoformat())
+            else:
+                self.progress = dict(self.progress, state='ready', last_saved=saved,
+                                     last_completed_at=worker.now().isoformat())
+        if task['checkpoint'] == 'early':
+            await self._publish_early_working_page(worker, acquired['page'])
+
+    async def _publish_early_working_page(self, worker, page):
+        event = page.events[0]
+        status = event['status']
+        controls = worker.controls()
+        admission = dict(received_at=page.received_at)
+        if controls['stopped'] or controls['source_paused']:
+            admission.update(state='skipped', reason='source_stopped_or_paused')
+        elif (event['phase'] != 'pregame' or stamp(event['starts_at']) <= worker.now()
+                or any(status.get(key) is True for key in
+                       ('started', 'live', 'ended', 'completed', 'finalized', 'cancelled'))):
+            admission.update(state='skipped', reason='receipt_outside_pregame')
+        else:
+            # Reuse the parsed, settled receipt after the separate research
+            # transaction. Current ingress owns the receipt and source clocks.
+            try:
+                timings = await worker._publish(page, include_alternates=True)
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+                admission.update(state='skipped', reason='working_ingress_revoked')
+            except Exception as exc:
+                report_failure(__name__, 'checkpoint_working_admission', exc)
+                admission.update(state='failed', reason='working_ingress_failed', failure=failure_details(exc))
+            else:
+                admission.update(state='committed' if timings.get('ingress_returned_at') else 'no_rows',
+                                 **timings)
+        worker.metrics['early_checkpoint_working_admission'] = admission
 
     async def _capture_batch(self, worker, tasks):
         members = []

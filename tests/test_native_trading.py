@@ -777,7 +777,7 @@ def test_novig_detail_publishes_before_later_reads_and_catalog_backlog(
                               path=f"{MARKETS_PATH}/{mid}")
             return None, withdrawal, "native_market_withdrawn"
 
-        async def read_book(mid, cutoff):
+        async def read_book(mid, cutoff, *, on_dispatch):
             calls.append(("detail", mid))
             assert cutoff == CUTOFF + timedelta(seconds=6)
             if mid == second["market_id"]:
@@ -786,6 +786,7 @@ def test_novig_detail_publishes_before_later_reads_and_catalog_backlog(
                 await first_written.wait()
                 now[0] = CUTOFF + timedelta(seconds=5, milliseconds=100)
                 return PublicBookDepth(None, None, "after_cutoff")
+            on_dispatch(now[0])
             now[0] = CUTOFF + timedelta(milliseconds=500)
             protected[0] = disposition == "protected"
             depth_proof = dict(novig_receipt(now[0], limit=5), status=200, sha256="3" * 64,
@@ -829,6 +830,11 @@ def test_novig_detail_publishes_before_later_reads_and_catalog_backlog(
             assert {row["reason"] for row in second_sides} == {None}
         assert all(len(row["receipts"]) == 1 for row in remaining.values())
         assert timing["offer_ids"] == sorted(priority)
+        assert ('novig', first['event_id'], first['market_id']) in worker.attempted
+        assert ('novig', second['event_id'], second['market_id']) not in worker.attempted
+        counts = worker.progress['novig_book_turn']
+        expected = 'market_withdrawn' if disposition == 'withdrawn' else 'after_cutoff'
+        assert counts == dict(planned=2, dispatched=1, not_dispatched=1, ended_before_dispatch={expected: 1})
 
     asyncio.run(exercise())
 

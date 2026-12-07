@@ -1,0 +1,737 @@
+{
+  "scope": "Dec 6 2026 Eastern; partial operating day. SQL sample at 02:05:46 UTC Dec 7; source study, operator and filesystem reads separately timed.",
+  "deployment": [
+    "/predict-web-1 bb09f2deef410fa8a0accece82b030aac3c36b72 healthy",
+    "/predict-collector-1 e242a8880cbd0891808b0a7f00143de9014ca9bb healthy",
+    "/predict-archive-1 e242a8880cbd0891808b0a7f00143de9014ca9bb healthy"
+  ],
+  "early": {
+    "ledger_digest_join": {
+      "receipts": 46,
+      "ledger_rows": 46,
+      "distinct_matched": 46,
+      "objects": 46,
+      "states": {
+        "resolved": 46
+      },
+      "http": {
+        "200": 46
+      }
+    },
+    "distinct_games": 46,
+    "parse_field_census": {
+      "6": 41,
+      "2": 5
+    },
+    "non_null_working_admission_clocks": 0,
+    "saved_market_pull_receipts": 0,
+    "saved_market_pull_bodies": 0
+  },
+  "named_cases": [
+    {
+      "decision": {
+        "game": "Tulsa Golden Hurricane at Missouri State",
+        "kind": "named",
+        "read": "2026-12-06T23:50:00.36021+00:00",
+        "board": {
+          "offers": 0,
+          "usable": 0
+        },
+        "target": "2026-12-06T23:50:00+00:00",
+        "decided": "2026-12-06T23:50:00.731243+00:00",
+        "event_id": "bckHNwV7IhMJu2AfWwsN",
+        "research": "refused",
+        "paper_reason": "dashboard_offers_unavailable",
+        "research_reason": "research_retention_capacity_before_dispatch"
+      },
+      "early_receipt": {
+        "raw": "not_retained",
+        "kind": "early_failure",
+        "pull": "88aba4a8-9776-4d0f-9e9a-72d5b9e3a96f",
+        "event": "bckHNwV7IhMJu2AfWwsN",
+        "title": "Tulsa Golden Hurricane at Missouri State",
+        "digest": "a035fcaa4733160acfc25e69e2e2a2b4e22f185ffe2149b1f15c3ca56831addd",
+        "reason": "research_retention_capacity",
+        "objects": "1",
+        "receipt": "2026-12-06T23:20:26.620817+00:00",
+        "dispatch": "2026-12-06T23:20:26.285018+00:00",
+        "returned": "1",
+        "raw_bytes": "82684",
+        "supported": "6",
+        "raw_reason": "receipt_count_cap",
+        "delivery_clock": null,
+        "projection_ready": "2026-12-06T23:20:28.431481+00:00",
+        "retained_pull_body": false,
+        "retained_pull_receipt": false
+      },
+      "admitted_page_study": [
+        {
+          "event": "bckHNwV7IhMJu2AfWwsN",
+          "at": "2026-12-06T23:36:47.728960+00:00",
+          "quotes": 758,
+          "price_hash": "bc865cdace959399765e9b895f30075a889873b5849fbe2383652e294ef88be7",
+          "clock_hash": "fcb6be4dfadd8a08928d2e6a1fd83edcb9ce82893f4c271e5f64adc6fb682793"
+        },
+        {
+          "event": "bckHNwV7IhMJu2AfWwsN",
+          "at": "2026-12-06T23:52:44.415734+00:00",
+          "quotes": 765,
+          "price_hash": "95432d9c0ab2cd8b0616405e7f6f0a1af16507363dae8db00b201cbe0e7b2631",
+          "clock_hash": "1059287f29d7b89fe301b8efe196558cd7bfc575843307972d491aef46409bfc"
+        }
+      ],
+      "last_retained_book_before_read": null,
+      "first_retained_after_read": {
+        "odds": "+525",
+        "source": "novig_public_v3",
+        "receipt": "2026-12-06T23:54:02.951981+00:00",
+        "published": "2026-12-06T23:54:03.361476+00:00",
+        "reference": null,
+        "match_receipt": "2026-12-06T23:52:44.415734+00:00"
+      }
+    },
+    {
+      "decision": {
+        "game": "North Carolina State Wolfpack at Tennessee Volunteers",
+        "kind": "named",
+        "read": "2026-12-06T23:50:00.36021+00:00",
+        "board": {
+          "offers": 0,
+          "usable": 0
+        },
+        "target": "2026-12-06T23:50:00+00:00",
+        "decided": "2026-12-06T23:50:00.731766+00:00",
+        "event_id": "cjIE4qtb0qNmPZ1MH5l2",
+        "research": "refused",
+        "paper_reason": "dashboard_offers_unavailable",
+        "research_reason": "research_retention_capacity_before_dispatch"
+      },
+      "early_receipt": {
+        "raw": "not_retained",
+        "kind": "early_failure",
+        "pull": "335d4b19-60ff-4108-b3fe-c0509b4e34b9",
+        "event": "cjIE4qtb0qNmPZ1MH5l2",
+        "title": "North Carolina State Wolfpack at Tennessee Volunteers",
+        "digest": "8781bd584f3172ab363cd661e9c0a858fbb77fddcec0d4c9cb4b8eef72973c8d",
+        "reason": "research_retention_capacity",
+        "objects": "1",
+        "receipt": "2026-12-06T23:20:36.384669+00:00",
+        "dispatch": "2026-12-06T23:20:36.088772+00:00",
+        "returned": "1",
+        "raw_bytes": "85737",
+        "supported": "6",
+        "raw_reason": "receipt_count_cap",
+        "delivery_clock": null,
+        "projection_ready": "2026-12-06T23:20:38.982432+00:00",
+        "retained_pull_body": false,
+        "retained_pull_receipt": false
+      },
+      "admitted_page_study": [
+        {
+          "event": "cjIE4qtb0qNmPZ1MH5l2",
+          "at": "2026-12-06T23:37:52.210268+00:00",
+          "quotes": 774,
+          "price_hash": "b74cf48e82abe25bb192fc6bf5fa4970e655a80fda824d588839c9be912cb6dc",
+          "clock_hash": "0a640cf2aa6ec8d3714c2194bc643711c366332e78f9e6abd3420500a22cd17f"
+        },
+        {
+          "event": "cjIE4qtb0qNmPZ1MH5l2",
+          "at": "2026-12-06T23:53:47.370915+00:00",
+          "quotes": 774,
+          "price_hash": "209bb5e1659e99bc9c84f79927c7e96279950ba3d7638fe404cb2699fa27dc53",
+          "clock_hash": "dd99762f8b9297b7d10d7a3cdc18a273fbd99c09972d1fa3836deb491b12a062"
+        }
+      ],
+      "last_retained_book_before_read": {
+        "valid": "2026-12-06T23:49:55+00:00",
+        "source": "novig_public_v3",
+        "receipt": "2026-12-06T23:49:50.762085+00:00",
+        "reference": null
+      },
+      "first_retained_after_read": {
+        "odds": "+223",
+        "source": "novig_public_v3",
+        "receipt": "2026-12-06T23:50:15.013485+00:00",
+        "published": "2026-12-06T23:50:16.27449+00:00",
+        "reference": null,
+        "match_receipt": "2026-12-06T23:37:52.210268+00:00"
+      }
+    },
+    {
+      "decision": {
+        "game": "Vanderbilt Commodores at California Golden Bears",
+        "kind": "named",
+        "read": "2026-12-07T00:50:00.574339+00:00",
+        "board": {
+          "offers": 0,
+          "usable": 0
+        },
+        "target": "2026-12-07T00:50:00+00:00",
+        "decided": "2026-12-07T00:50:01.106517+00:00",
+        "event_id": "JtG3XE3XSSa6arGK1bQz",
+        "research": "refused",
+        "paper_reason": "dashboard_offers_unavailable",
+        "research_reason": "research_retention_capacity_before_dispatch"
+      },
+      "early_receipt": {
+        "raw": "not_retained",
+        "kind": "early_failure",
+        "pull": "b019fc77-8920-4eec-8214-7f27ebf323be",
+        "event": "JtG3XE3XSSa6arGK1bQz",
+        "title": "Vanderbilt Commodores at California Golden Bears",
+        "digest": "453ee886315318648b8e38e6f1a8191f1d1805f119bf40875894b2f9c35cf209",
+        "reason": "research_retention_capacity",
+        "objects": "1",
+        "receipt": "2026-12-06T23:20:45.318903+00:00",
+        "dispatch": "2026-12-06T23:20:45.128206+00:00",
+        "returned": "1",
+        "raw_bytes": "80944",
+        "supported": "6",
+        "raw_reason": "receipt_count_cap",
+        "delivery_clock": null,
+        "projection_ready": "2026-12-06T23:20:47.299669+00:00",
+        "retained_pull_body": false,
+        "retained_pull_receipt": false
+      },
+      "admitted_page_study": [
+        {
+          "event": "JtG3XE3XSSa6arGK1bQz",
+          "at": "2026-12-07T00:41:56.438861+00:00",
+          "quotes": 741,
+          "price_hash": "50b355f0fecfba985468132f2de27f56e5f3aac7426b610157d606b814ec3a11",
+          "clock_hash": "54a510065297aa683bcf92efc8deb10cc57b48eb53db9df9312bc98a75ab7c39"
+        }
+      ],
+      "last_retained_book_before_read": {
+        "valid": "2026-12-07T00:43:05+00:00",
+        "source": "novig_public_v3",
+        "receipt": "2026-12-07T00:43:00.334024+00:00",
+        "reference": null
+      },
+      "first_retained_after_read": {
+        "odds": "+1150",
+        "source": "novig_public_v3",
+        "receipt": "2026-12-07T00:56:58.827523+00:00",
+        "published": "2026-12-07T00:56:59.887085+00:00",
+        "reference": "reference_exact_pair_unavailable",
+        "match_receipt": "2026-12-07T00:41:56.438861+00:00"
+      }
+    }
+  ],
+  "tulsa_pre_read_surviving_price_revisions": [
+    {
+      "kind": "tulsa_pre",
+      "line": "-11",
+      "side": "away",
+      "time": "2026-12-06T23:36:47.72896+00:00",
+      "price": "-110",
+      "venue": "caesars",
+      "market": "spread",
+      "receipt": "5a21e14e29e71b123278a19fcd7d4ce1ddfd1ae8546d5dddf0820a22320f8fa7",
+      "revision": "ea0b1e2d6b04b2a93f147d24d72c22b4b269f1edef7244c5ba563683869f1e5c"
+    },
+    {
+      "kind": "tulsa_pre",
+      "line": "11",
+      "side": "home",
+      "time": "2026-12-06T23:36:47.72896+00:00",
+      "price": "-110",
+      "venue": "caesars",
+      "market": "spread",
+      "receipt": "5a21e14e29e71b123278a19fcd7d4ce1ddfd1ae8546d5dddf0820a22320f8fa7",
+      "revision": "4d5cead9ca93a36eb3747ce2421f7e0b07c94f3632240af709c8dac827dfa745"
+    }
+  ],
+  "ordinary_named_page_clocks": [
+    {
+      "time": "2026-12-06T23:52:44.415734+00:00",
+      "stage": "retained_sgo_page_clock",
+      "admitted_at": "2026-12-06T23:52:49.130085+00:00",
+      "first_write": "2026-12-06T23:53:09.916026+00:00"
+    },
+    {
+      "time": "2026-12-06T23:37:52.210268+00:00",
+      "stage": "retained_sgo_page_clock",
+      "admitted_at": "2026-12-06T23:37:56.140921+00:00",
+      "first_write": "2026-12-06T23:38:06.891445+00:00"
+    },
+    {
+      "time": "2026-12-06T23:36:47.72896+00:00",
+      "stage": "retained_sgo_page_clock",
+      "admitted_at": "2026-12-06T23:36:52.770926+00:00",
+      "first_write": "2026-12-06T23:37:07.997658+00:00"
+    },
+    {
+      "time": "2026-12-07T00:41:56.438861+00:00",
+      "stage": "retained_sgo_page_clock",
+      "admitted_at": "2026-12-07T00:42:02.75225+00:00",
+      "first_write": "2026-12-07T00:42:26.124252+00:00"
+    }
+  ],
+  "decision_cohort": [
+    {
+      "kind": "cohort",
+      "games": 1,
+      "last_target": "2026-12-06T18:50:00+00:00",
+      "paper_state": "evidence_failure",
+      "paper_reason": "dashboard_offers_unavailable",
+      "capture_state": "captured",
+      "capture_reason": null,
+      "max_read_lag_s": 0.91172,
+      "max_decision_lag_s": 1.760134
+    },
+    {
+      "kind": "cohort",
+      "games": 21,
+      "last_target": "2026-12-07T00:50:00+00:00",
+      "paper_state": "evidence_failure",
+      "paper_reason": "dashboard_offers_unavailable",
+      "capture_state": "refused",
+      "capture_reason": "research_retention_capacity_before_dispatch",
+      "max_read_lag_s": 0.962524,
+      "max_decision_lag_s": 2.974461
+    },
+    {
+      "kind": "cohort",
+      "games": 9,
+      "last_target": "2026-12-06T20:55:00+00:00",
+      "paper_state": "pass",
+      "paper_reason": "no_nonconflicting_dashboard_trade",
+      "capture_state": "captured",
+      "capture_reason": null,
+      "max_read_lag_s": 0.962524,
+      "max_decision_lag_s": 2.928763
+    },
+    {
+      "kind": "cohort",
+      "games": 23,
+      "last_target": "2026-12-07T01:50:00+00:00",
+      "paper_state": "pass",
+      "paper_reason": "no_nonconflicting_dashboard_trade",
+      "capture_state": "refused",
+      "capture_reason": "research_retention_capacity_before_dispatch",
+      "max_read_lag_s": 0.918507,
+      "max_decision_lag_s": 4.326556
+    },
+    {
+      "kind": "cohort",
+      "games": 1,
+      "last_target": "2026-12-06T20:20:00+00:00",
+      "paper_state": "trade",
+      "paper_reason": "qualified_dashboard_trade",
+      "capture_state": "captured",
+      "capture_reason": null,
+      "max_read_lag_s": 0.809617,
+      "max_decision_lag_s": 1.859774
+    },
+    {
+      "kind": "cohort",
+      "games": 5,
+      "last_target": "2026-12-06T20:50:00+00:00",
+      "paper_state": "trade",
+      "paper_reason": "qualified_dashboard_trade",
+      "capture_state": "refused",
+      "capture_reason": "research_retention_capacity_before_dispatch",
+      "max_read_lag_s": 0.962524,
+      "max_decision_lag_s": 2.96426
+    }
+  ],
+  "working_trade_example": {
+    "cap": "refused",
+    "kind": "trade_control",
+    "line": "7/2",
+    "odds": "+257",
+    "read": "2026-12-06T20:50:00.858992+00:00",
+    "board": {
+      "offers": 48,
+      "usable": 48,
+      "offer_id": "05a1a998ab5722915649ab4a6920251955544e5183f05300e0fb671e6a99c0c3",
+      "revision": "d2259764165b125feb0222001607ab0e18c73c8a084d751d34dc49337f878e0a"
+    },
+    "title": "Longwood Lancers at James Madison Dukes",
+    "target": "2026-12-06T20:50:00+00:00",
+    "decided": "2026-12-06T20:50:02.923804+00:00",
+    "evidence": {
+      "book_revision": null,
+      "native_quantity": "34.73",
+      "reference_as_of": "2026-12-06T19:09:29+00:00",
+      "book_received_at": "2026-12-06T20:48:34.454754+00:00",
+      "posted_probability": "0.28",
+      "posted_purchase_depth_usd": "33.6"
+    },
+    "n_tickets": 1,
+    "selection": "Longwood",
+    "cap_reason": "research_retention_capacity_before_dispatch",
+    "snapshot_still_present": false
+  },
+  "parse_rejections": {
+    "ordinal_method": "one matching exact event and alternate response per failed pull within 20s of pull start, then check same-event main-only responses within 120s; these are scope/time joins",
+    "events": {
+      "MiNOzHmPxYwFgUa6ARMQ": 10,
+      "PkUTRW2fK3P6lP9XJ7EI": 8,
+      "slhVhLzBnCVTTIp2tkNb": 7,
+      "5ZzSEOOkHlZBK29jiqKK": 9
+    },
+    "unique_alternate_matches": 34,
+    "http_200_interrupted_unknown_charge": 34,
+    "same_event_main_responses_within_120s": 0
+  },
+  "planner_reproduction": {
+    "planned_markets": [
+      "m0",
+      "m1",
+      "m2"
+    ],
+    "marked_attempted_markets": [
+      "m0",
+      "m1",
+      "m2"
+    ],
+    "adapter_calls": [
+      [
+        "event",
+        "e0"
+      ],
+      [
+        "catalog",
+        "e0"
+      ]
+    ],
+    "book_calls": 0,
+    "output_batches": 0,
+    "next_turn_seconds": 8,
+    "next_turn_planned": [],
+    "cold_interval_seconds": 30,
+    "after_cooldown_planned": [
+      "m0",
+      "m1",
+      "m2"
+    ]
+  },
+  "originals": [
+    {
+      "first": "2026-11-23T15:50:04.981455+00:00",
+      "gaps": [
+        [
+          "receipt_count_cap",
+          12164,
+          "2026-11-25T08:23:29.445787+00:00",
+          "2026-12-07T02:02:24.280231+00:00"
+        ]
+      ],
+      "kind": "original",
+      "last": "2026-12-01T18:33:59.708841+00:00",
+      "pool": "ordinary",
+      "receipts": 16384,
+      "unique_bodies": 15252
+    },
+    {
+      "first": "2026-12-03T22:50:02.288986+00:00",
+      "gaps": [],
+      "kind": "original",
+      "last": "2026-12-06T20:55:04.791970+00:00",
+      "pool": "protected-tminus10",
+      "receipts": 42,
+      "unique_bodies": 42
+    }
+  ],
+  "original_body_inventory": [
+    {
+      "pool": "ordinary",
+      "gzip_bytes": 98332749,
+      "files": 15252,
+      "early_hash_matches": 0,
+      "parser_hash_matches": 0
+    },
+    {
+      "pool": "protected-tminus10",
+      "gzip_bytes": 1375300,
+      "files": 42,
+      "early_hash_matches": 0,
+      "parser_hash_matches": 0
+    }
+  ],
+  "filesystem": [
+    {
+      "at": "2026-12-07T02:05:46.916908+00:00",
+      "free": 3429355520,
+      "kind": "physical",
+      "total": 39956590592,
+      "used": 34867355648
+    },
+    {
+      "allocated_bytes": 18309689344,
+      "kind": "directory",
+      "path": "backups"
+    },
+    {
+      "allocated_bytes": 2569441280,
+      "kind": "directory",
+      "path": "odds-archive"
+    },
+    {
+      "allocated_bytes": 2100813824,
+      "kind": "directory",
+      "path": "state"
+    },
+    {
+      "allocated_bytes": 6430720,
+      "kind": "directory",
+      "path": "r2"
+    },
+    {
+      "apparent_bytes": 13869388497,
+      "earliest": "2026-12-02T17:37:53.081340+00:00",
+      "files": 7,
+      "kind": "pre_migration",
+      "latest": "2026-12-06T04:17:07.388653+00:00"
+    }
+  ],
+  "archive_feeds": [
+    {
+      "feed": "kalshi",
+      "kind": "archive",
+      "reason": "staging_or_disk_capacity",
+      "staged": 538,
+      "skipped": 127,
+      "verified": 537,
+      "latest_gap": "2026-12-06T20:08:11.91021+00:00",
+      "earliest_gap": "2026-12-02T23:29:44.79494+00:00",
+      "latest_verified": "2026-12-07T01:58:44.396635+00:00"
+    },
+    {
+      "feed": "polymarket_us",
+      "kind": "archive",
+      "reason": "staging_or_disk_capacity",
+      "staged": 821,
+      "skipped": 146,
+      "verified": 821,
+      "latest_gap": "2026-12-06T20:08:11.91021+00:00",
+      "earliest_gap": "2026-12-02T23:29:44.79494+00:00",
+      "latest_verified": "2026-12-07T01:58:44.415268+00:00"
+    },
+    {
+      "feed": "sportsgameodds",
+      "kind": "archive",
+      "reason": "staging_or_disk_capacity",
+      "staged": 12396278,
+      "skipped": 1156354,
+      "verified": 12396273,
+      "latest_gap": "2026-12-07T00:58:38.193479+00:00",
+      "earliest_gap": "2026-11-29T00:36:16.613174+00:00",
+      "latest_verified": "2026-12-07T02:02:16.351134+00:00"
+    }
+  ],
+  "pg_now": {
+    "at": "2026-12-07T02:05:46.915404+00:00",
+    "kind": "sample",
+    "schema": "142_retire_paper_report_writes.sql",
+    "board_bytes": 245227520,
+    "database_bytes": 4034526231,
+    "archive_staged_bytes": 6180
+  },
+  "archive_closed_utc_day": {
+    "kind": "shards",
+    "day": "2026-12-06",
+    "compressed": 95313076,
+    "counts": {
+      "collection_calculation": 9958,
+      "definition": 84399,
+      "quote_clock": 54294,
+      "execution_quote": 12577,
+      "matching": 32420,
+      "top": 58620,
+      "event": 1160,
+      "collection_snapshot": 410,
+      "page_receipt": 489,
+      "source_status": 32,
+      "runtime_status": 36
+    },
+    "jsonl_bytes": {
+      "collection_calculation": 799225587,
+      "definition": 148880484,
+      "quote_clock": 21880482,
+      "execution_quote": 6179908,
+      "matching": 17604060,
+      "top": 30291699,
+      "event": 1430757,
+      "collection_snapshot": 99346335,
+      "page_receipt": 165506,
+      "source_status": 8343,
+      "runtime_status": 11958
+    }
+  },
+  "backup": {
+    "journal_since": "2026-12-06T00:00:00Z",
+    "completed_with_daily_disk_deferral": 32,
+    "sample": {
+      "at": "2026-12-07T01:38:14.588751+00:00",
+      "state": "completed",
+      "reason": null,
+      "database_deferred": [
+        "migrations: insufficient disk headroom",
+        "daily: insufficient disk headroom"
+      ],
+      "last_verified": "2026-12-05T19:35:12.339824+00:00"
+    },
+    "locally_recorded_active_recovery_points": [
+      {
+        "kind": "daily",
+        "verified_at": "2026-12-05T00:46:19.993587+00:00",
+        "day": "2026-12-05"
+      },
+      {
+        "kind": "migrations",
+        "verified_at": "2026-12-05T04:41:34.557454+00:00",
+        "day": null
+      },
+      {
+        "kind": "migrations",
+        "verified_at": "2026-12-05T19:35:12.339824+00:00",
+        "day": null
+      }
+    ],
+    "completed_spools_waiting": 0
+  },
+  "research": {
+    "byte_cap": 2449473536,
+    "retained_bytes": 2446270869,
+    "allocated_bytes": 2448587157,
+    "experiment_payload_bytes": 928995176,
+    "metadata_allocation_bytes": 4501504,
+    "metadata_retained_bytes": 4284416,
+    "metadata_reserved_bytes": 217088,
+    "experiment_reserved_bytes": 2314240,
+    "late_reserved_bytes": 2097152,
+    "remaining_bytes": 886379,
+    "mean_complete_game_payload_bytes": 1409331,
+    "estimated_remaining_games": 0,
+    "runway_scope": "measured completed-game incremental payloads; shared-input order and future scope can differ; not operating-day guarantee",
+    "max_games": 512,
+    "no_automatic_eviction": true
+  },
+  "research_observed_at": "2026-12-07T02:09:01.761300+00:00",
+  "current_offers": {
+    "read_utc": "2026-12-07T02:10:47.114389+00:00",
+    "surface": "current board",
+    "venues": {
+      "kalshi": {
+        "offers": 988,
+        "exact_matches": 28,
+        "fresh_books": 0,
+        "usable_references": 6,
+        "fresh_books_with_usable_reference": 0,
+        "assessable": 0,
+        "ev_eligible": 0
+      },
+      "novig": {
+        "offers": 1152,
+        "exact_matches": 38,
+        "fresh_books": 7,
+        "usable_references": 4,
+        "fresh_books_with_usable_reference": 2,
+        "assessable": 5,
+        "ev_eligible": 1
+      },
+      "polymarket_us": {
+        "offers": 754,
+        "exact_matches": 30,
+        "fresh_books": 2,
+        "usable_references": 6,
+        "fresh_books_with_usable_reference": 2,
+        "assessable": 2,
+        "ev_eligible": 0
+      }
+    }
+  },
+  "d1_capture": {
+    "as_of": "2026-12-06T21:11:22.165182-05:00",
+    "current_denominator": 24,
+    "current_frozen": 4,
+    "current_misses": 0,
+    "current_refusals": 14,
+    "current_states": {
+      "captured": 4,
+      "no_task": 6,
+      "refused": 14
+    },
+    "current_upcoming": 0,
+    "known_before_target": 23,
+    "population_basis": "reconciled_occurrences",
+    "saved_at": null,
+    "saved_denominator": null,
+    "saved_frozen": 0,
+    "saved_reconstructed": 0,
+    "saved_states": {},
+    "zero_offer_games": 0,
+    "zero_qualifier_games": 0
+  },
+  "d1_exhaustive": false,
+  "browser": [
+    {
+      "kind": "dashboard",
+      "read_at": "2026-12-07T02:06:51.762405+00:00",
+      "http": 200,
+      "api": 200,
+      "title": "Dashboard",
+      "rows": 50,
+      "examples": [
+        "Avalanche at Islanders\nNHL · Dec 7, 1:00 PM EST\nIslanders\nmoneylineFollow\nPolymarket US\n43¢\n(+133)\n+136\n-1.29%\n$4,224.88\nConfirmed 7s old",
+        "Colorado at New York I\nNHL · Dec 7, 1:00 PM EST\nNew York I\nmoneylineFollow\nKalshi\n43¢\n(+133)\n+136\nEV unavailable\nVenue confirmation expired\nLast seen 28s old"
+      ]
+    },
+    {
+      "kind": "settings",
+      "read_at": "2026-12-07T02:06:54.882747+00:00",
+      "http": 200,
+      "api": 200,
+      "title": "Settings",
+      "retention": "Unreserved capacity is below the measured mean for a retained checkpoint pair."
+    },
+    {
+      "kind": "experiments",
+      "read_at": "2026-12-07T02:06:56.588962+00:00",
+      "http": 200,
+      "api": 200,
+      "title": "Experiments",
+      "returned": 71
+    }
+  ],
+  "sgo_delivery_clock_last_hour": [
+    {
+      "kind": "sgo_page_clocks_60m",
+      "latest": "2026-12-07T01:57:11.094195+00:00",
+      "league": "NBA",
+      "admitted": 4,
+      "receipts": 4,
+      "first_publication_recorded": 4,
+      "max_receipt_to_admission_s": 9.683908
+    },
+    {
+      "kind": "sgo_page_clocks_60m",
+      "latest": "2026-12-07T02:02:24.280231+00:00",
+      "league": "NCAAB",
+      "admitted": 4,
+      "receipts": 4,
+      "first_publication_recorded": 4,
+      "max_receipt_to_admission_s": 0.778531
+    },
+    {
+      "kind": "sgo_page_clocks_60m",
+      "latest": "2026-12-07T01:53:01.257019+00:00",
+      "league": "NHL",
+      "admitted": 4,
+      "receipts": 4,
+      "first_publication_recorded": 4,
+      "max_receipt_to_admission_s": 5.782783
+    }
+  ],
+  "sgo_meter_last_hour": [
+    {
+      "avg_reserve_to_response": 0.64,
+      "http_status": 200,
+      "kind": "last_hour_sgo",
+      "n": 20
+    }
+  ]
+}

@@ -140,6 +140,23 @@ def test_late_storage_runway_refusal_precedes_any_paid_request(tmp_path):
     asyncio.run(scenario())
 
 
+def test_checkpoint_ingress_revocation_leaves_scheduler_running(tmp_path):
+    async def scenario():
+        worker, task, _, _ = setup(tmp_path)
+        event = dict(task['event'], status={})
+        page = SimpleNamespace(events=[event], received_at=worker.now().isoformat())
+        scheduler = acquisition.ExperimentAcquisition(worker.service)
+        worker._publish = AsyncMock(side_effect=asyncio.CancelledError)
+
+        await scheduler._publish_early_working_page(worker, page)
+
+        admission = worker.metrics['early_checkpoint_working_admission']
+        assert (admission['state'], admission['reason']) == ('skipped', 'working_ingress_revoked')
+        worker._publish.assert_awaited_once_with(page, include_alternates=True)
+
+    asyncio.run(scenario())
+
+
 def test_delayed_receipt_is_paid_but_never_backdated_into_checkpoint(tmp_path):
     async def scenario():
         worker, task, _, dispatched = setup(tmp_path, latency=61)

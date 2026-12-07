@@ -391,7 +391,7 @@ def test_unreadable_alternates_try_main_lines_and_keep_scanning(base_readable):
             alternates = params.get('includeAltLines', False)
             calls.append((identifier, alternates))
             if identifier == 'e1' and (alternates or not base_readable):
-                raise InvalidProviderPage('fixture unreadable page')
+                raise InvalidProviderPage('fixture unreadable page', stage='alternate_shape' if alternates else 'market')
             return Page((dict(worker.events[identifier], received_at=NOW.isoformat()),), (), None, 'a'*64)
 
         worker.collector = SimpleNamespace(fetch=fetch)
@@ -402,6 +402,9 @@ def test_unreadable_alternates_try_main_lines_and_keep_scanning(base_readable):
         assert calls == [('e1', True), ('e1', False), ('e2', True)]
         assert worker.events['e2']['received_at'] == NOW.isoformat()
         assert worker.metrics['alternate_parse_fallbacks'] == 1
+        assert worker.metrics['refresh_parse_failures']['alternates'] == {'alternate_shape': 1}
+        if not base_readable:
+            assert worker.metrics['refresh_parse_failures']['main'] == {'market': 1}
         if base_readable:
             assert worker.events['e1']['received_at'] == NOW.isoformat()
         else:

@@ -174,6 +174,7 @@ const firstReasons={ev_below_floor:'Below the EV floor',qualified_paper_trade:'Q
   dashboard_read_window_missed:'No Dashboard read during the T−10 window',
   no_nonconflicting_dashboard_trade:'No eligible nonconflicting trade on the Dashboard',
   dashboard_offers_unavailable:'No current matched Dashboard offers at the read',
+  dashboard_sizing_failed:'Paper sizing failed for a qualifying Dashboard offer',
   dashboard_offer_seen_unqualified:'Last observed quote did not qualify for a paper fill',
   insufficient_displayed_size:'Insufficient displayed size',quote_expired:'Quote expired before the decision',
   no_usable_official_offer:'No verified official offer',
@@ -229,13 +230,6 @@ function firstDecisionGroups(rows) {
   return [...groups].flatMap(([target,games])=>[
     node('p','T−10 '+exactClock(target),'workspace-caption'),firstDecisionRows(games),
   ]);
-}
-
-export function recentFirstDecisions(rows, endpoint) {
-  const details=node('details');
-  details.append(node('summary','Recent first decisions'),...firstDecisionGroups(rows),
-    link('Open first-decision audit JSON',endpoint));
-  return details;
 }
 
 export function verifiedDecisionWave(rows) {

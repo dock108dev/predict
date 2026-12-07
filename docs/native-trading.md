@@ -117,6 +117,16 @@ availability or line changes. [SportsGameOdds events](https://sportsgameodds.com
 New SGO admissions trigger revaluation of retained books in the affected
 league. Deferred revaluations retry using the current admission clock. The reader
 also checks known reference withdrawals and schedule or phase changes.
+
+Settings' operating evidence includes the latest early checkpoint receipt's
+working admission, SportsGameOdds refresh parse failures by stage and scope, and
+the latest Novig book turn's planned, dispatched and unsent counts. A Novig book
+starts its cooldown at HTTP dispatch. Catalog and pacing time can leave a market
+unsent and eligible in the next permitted turn. Provider backoff still applies.
+These source diagnostics describe the current worker process. The paper audit
+counts outcomes for the recent decision window and retains each decision's
+original disposition, including sizing failure for a qualifying board offer.
+
 Whole-line pushes, NFL ties and unverified settlement terms do not
 receive invented probabilities. Quantity and observed price can still be shown
 when fees or settlement prevent EV. The saved fee-mode setting is captured with

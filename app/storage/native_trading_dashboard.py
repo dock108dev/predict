@@ -627,16 +627,18 @@ def _wire_ratio_bound(field, op, name):
 def _dashboard_displayed(db, ids, *, show_witnesses, include_reference=False, include_inputs=False, exact=False):
     if not ids:
         return {}
+    # The array supports one indexed probe for the three saved links. An IN
+    # list of outer-row expressions can become a per-offer scan of snapshots.
     witnesses = """ ,s.payload->'dashboard_last_known' dashboard_last_known,
             s.payload#>>'{book,reason}' snapshot_book_reason,
             CASE WHEN s.payload#>>'{row,reference_as_of}' IS NULL
                 AND s.payload#>>'{row,display,fair_odds}' IS NOT NULL
                 THEN s.payload->'reference' END legacy_reference,
-            ARRAY(SELECT original.id FROM public.native_trading_snapshot original WHERE original.id IN (
+            ARRAY(SELECT original.id FROM public.native_trading_snapshot original WHERE original.id = ANY(ARRAY[
                 s.payload#>>'{dashboard_last_known,last_calculation,revision}',
                 s.payload#>>'{dashboard_last_known,saved_price,revision}',
                 s.payload#>>'{dashboard_last_known,saved_reference,revision}'
-            )) available_dashboard_witnesses
+            ])) available_dashboard_witnesses
             """ if show_witnesses else ""
     snapshots = db.execute(
         f"""SELECT s.id,s.payload->'row' view,

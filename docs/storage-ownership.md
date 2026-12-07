@@ -31,7 +31,7 @@ retains its own provider provenance.
 | Owner appearance | The separate private preferences SQLite file owns the applied palette, colors and appearance. Browser state is a cache; an uncommitted first save is not an applied preference. | [Appearance persistence and recovery](ui-design.md#composition-and-responsive-behavior), private `/api/appearance`. |
 | Operations and policy evidence | `data_runtime` and `data_runtime_command` own Stop, pauses, heartbeat, and control acknowledgments. `current_row_state` holds reset epoch, committed source status, and refresh ordering. `delivery_clock` holds delivery telemetry. `public_fee_schedule` holds reviewed fee evidence and `schema_migration` records the upgrade history. | Admin, runtime authority, delivery diagnostics, and calculation. |
 | First paper decisions | `paper_first_decision` owns one immutable first outcome per campaign, game, schedule and T−10 target. The dispatcher starts from the current published game and kickoff and preserves each selected offer revision and posted-ask sizing inputs. The grading link uses the retained game identity and result. | The live First paper decisions panel and its evidence exports. |
-| Paper replay and grades | Campaign daily replay saves frozen run snapshots. Sporting results and the grading queue preserve versioned results on their own cadence. | Experiments trade and day ledgers, History & evidence, and exports. |
+| Paper grades and saved reports | The live paper grader joins retained sporting results to frozen Dashboard tickets. Historical reports retain their saved inputs and results for inspection. Historical replay belongs to offline tools. | Experiments trade ledger and saved exports. |
 | Odds history | The opt-in collector stages admitted pregame material changes and their source witnesses in `odds_archive_*`. An independent worker verifies immutable off-host shards before acknowledging their staged membership. In-game quotes are working data, with exact evidence retained for saved or pinned inspections. | [Archive verification and replay](odds-archive-operations.md). |
 
 ## Remaining working relations
@@ -63,6 +63,14 @@ snapshot expiry and protected evidence retention have their existing owners.
 Live book refreshes and current board reads continue during T−10. Bulk
 venue discovery still yields to the capture window, and both paths retain
 their existing venue transport budgets.
+
+An early SportsGameOdds checkpoint claim checks capacity for the required
+paired T−10 reservation before dispatch. If a valid paid pregame page arrives,
+the checkpoint worker passes that same receipt to ordinary working ingress
+after the research save attempt. A research refusal and a working admission
+have separate dispositions. Working ingress applies the existing source pause,
+Stop, scope, receipt-ordering and storage rules. The handoff makes no second
+provider request and does not create a research capture.
 
 Dashboard initial load, refresh and notification-driven updates read the
 same working offers as Follow and Data Upcoming. Notifications signal a

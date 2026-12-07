@@ -344,7 +344,8 @@ def test_novig_reads_next_event_while_previous_event_write_waits(monkeypatch):
             async def read_event(self, event, cutoff, *, moneyline):
                 return SimpleNamespace(markets={}, reason=None)
 
-            async def read_book(self, market, cutoff):
+            async def read_book(self, market, cutoff, *, on_dispatch):
+                on_dispatch(at)
                 return PublicBookDepth(None, None, "timeout")
 
         trader.save = save
@@ -439,13 +440,21 @@ def test_book_turn_renews_a_priced_book_before_expiry_without_a_reference(venue,
     trader.attempted[venue, priced, priced] = received
     trader.priced_expiries[priced] = expiry
 
-    assert priced not in trader._book_plan(venue)[0]
+    first_turn, _ = trader._book_plan(venue)
+    assert priced not in first_turn
+    if venue == 'novig':
+        requested = {(venue, row['event_id'], row['market_id']): now for row in first_turn.values()}
+        assert requested.keys().isdisjoint(trader.attempted)
+        trader.attempted.update(requested)
     # One second before the actual provider deadline, the priced market takes
     # a renewal slot. Unobserved markets still share the rest of the turn.
     now = expiry - timedelta(seconds=1)
     plan, _ = trader._book_plan(venue)
     assert priced in plan
     assert len(plan) < capacity  # The first turn already covered cold markets.
+    if venue == 'novig':
+        assert priced in trader._book_plan(venue)[0]
+        trader.attempted[venue, priced, priced] = now
     assert priced not in trader._book_plan(venue)[0]
 
 

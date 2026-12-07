@@ -72,3 +72,20 @@ def test_retention_blocked_remains_visible_even_when_odds_succeed(tmp_path, job,
     assert result['database']['last_verified_backup_at'] == '2026-12-03T02:00:00+00:00'
     assert result['odds']['uploaded'] == 2
     assert json.loads((state / 'last-run.json').read_text()) == result
+
+
+def test_insufficient_dump_space_does_not_report_a_completed_backup(tmp_path, job, monkeypatch):
+    state = tmp_path / 'r2'
+    state.mkdir()
+    monkeypatch.setattr(job, 'protected_capture_pending', lambda: False)
+    monkeypatch.setattr(job, 'R2Storage', lambda _: object())
+    monkeypatch.setattr(job, 'upload_database', lambda *args, **kwargs: {
+        'deferred': ['daily: insufficient disk headroom'],
+    })
+    monkeypatch.setattr(job, 'upload_odds', lambda *args, **kwargs: {'uploaded': 2})
+
+    result = job.upload(tmp_path, 'all', 3)
+
+    assert (result['state'], result['reason']) == ('deferred', 'database_backup_deferred')
+    assert result['odds']['uploaded'] == 2
+    assert json.loads((state / 'last-run.json').read_text()) == result

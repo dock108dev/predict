@@ -539,7 +539,8 @@ class NativeTrading:
                 + _choose_books(distant, limit - hot_count - near_count)
             )
             for _, _, key, _, _, bindings in selected:
-                self.attempted[key] = at
+                if venue != "novig":
+                    self.attempted[key] = at
                 result.update(bindings)
             if venue == "polymarket_us":
                 stream_pmus = pmus_subscriptions({cid: b for sides in groups.values() for cid, b in sides.items()},
@@ -739,6 +740,13 @@ class NativeTrading:
         for b in plan.values():
             if b["venue"] == "novig":
                 grouped[b["event_id"]].add(b["market_id"])
+        attempts = dict(planned=sum(map(len, grouped.values())), dispatched=0, ended_before_dispatch={})
+        self.progress["novig_book_turn"] = attempts
+        ended = attempts["ended_before_dispatch"]
+
+        def unsent(reason, count=1):
+            ended[reason] = ended.get(reason, 0) + count
+
         for eid, wanted in grouped.items():
             if not self.enabled("novig") or self.now() >= cutoff:
                 break
@@ -762,6 +770,7 @@ class NativeTrading:
                 )
                 if withdrawn:
                     yield True, withdrawn, None
+                unsent("event_closed_or_withdrawn", len(wanted))
                 continue
             refreshed = {}
             if not reason:
@@ -794,13 +803,22 @@ class NativeTrading:
                         )
                         if withdrawn:
                             yield True, withdrawn, None
+                        unsent("market_withdrawn")
                         continue
                     # Exact book data can still qualify against the prior
                     # accepted identity when a catalog page is omitted or fails.
                     sides = known
                 if not sides:
+                    unsent("missing_binding")
                     continue
-                detail = await novig.read_book(mid, cutoff)
+                key = "novig", eid, mid
+                previous_count = attempts["dispatched"]
+                def dispatched(at):
+                    self.attempted[key] = at
+                    attempts["dispatched"] += 1
+                detail = await novig.read_book(mid, cutoff, on_dispatch=dispatched)
+                if attempts["dispatched"] == previous_count:
+                    unsent(detail.reason or "no_request_started")
                 validation_started = monotonic()
                 if detail.receipt:
                     self._note_feed_responses("novig", (detail.receipt,))
@@ -821,6 +839,10 @@ class NativeTrading:
                     )
             if pending:
                 yield False, pending, None
+        attempts["not_dispatched"] = attempts["planned"] - attempts["dispatched"]
+        remaining = attempts["not_dispatched"] - sum(ended.values())
+        if remaining:
+            unsent("source_disabled" if not self.enabled("novig") else "turn_cutoff", remaining)
 
     async def books(self, novig, native, venue, stream=None):
         activity = self.progress["feed_activity"].setdefault(venue, {})

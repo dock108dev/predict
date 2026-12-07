@@ -347,10 +347,13 @@ def test_cutoff_cancels_inflight_and_never_sends_after_deadline():
     async def read():
         async with novig.NovigExperimentDepth(transport=httpx.MockTransport(server)) as worker:
             cutoff = datetime.now(timezone.utc) + timedelta(milliseconds=50)
-            result = await worker.read_event(uid(1), cutoff)
+            dispatched = []
+            result = await worker.read_book(uid(1), cutoff, on_dispatch=lambda _: dispatched.append(uid(1)))
             assert result.reason == 'after_cutoff'
-            assert result.receipts == ()
-            assert (await worker.read_book(uid(2), cutoff)).reason == 'after_cutoff'
+            assert result.receipt is None
+            assert (await worker.read_book(uid(2), cutoff,
+                    on_dispatch=lambda _: dispatched.append(uid(2)))).reason == 'after_cutoff'
+            assert dispatched == [uid(1)]
 
     asyncio.run(read())
     assert len(calls) == 1
