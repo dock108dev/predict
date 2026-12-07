@@ -107,6 +107,31 @@ def test_current_checked_revision_hands_only_pinned_manifest_to_server(release):
     assert release.requests[0].startswith("predict-images-fast-v1\n")
 
 
+@pytest.mark.parametrize(
+    ("host_message", "expected"),
+    [
+        (
+            "Schema maintenance required; current services unchanged. "
+            "Use the full maintenance release for backup and migration.",
+            "schema_maintenance=true",
+        ),
+        (
+            "Fast release could not verify the existing schema; current services unchanged.",
+            "server-release failed with exit 1",
+        ),
+    ],
+)
+def test_fast_release_reports_confirmed_pending_schema(release, monkeypatch, host_message, expected):
+    def run(command, *, stderr, **_):
+        assert command == ["ssh"]
+        stderr.write((host_message + "\n").encode())
+        return SimpleNamespace(returncode=1, stdout="")
+
+    monkeypatch.setattr("subprocess.run", run)
+    with pytest.raises(RuntimeError, match=expected):
+        module["Release"].run(release, ["ssh"], name="server-release")
+
+
 def test_schema_maintenance_sends_checked_full_protocol_past_fast_budget(release):
     release.schema_maintenance = True
     release.started = int(time.time()) - 120

@@ -141,10 +141,11 @@ class PreparedViews:
     def _frame(self, name, version, at, *, retry):
         index = self._index(name)
         versions = index['versions']
-        if version is not None and version not in versions:
-            return {'snapshot_state': 'expired', 'reason': 'prepared_view_expired'}
-        selected = version or next(iter(versions), None)
+        # The request token selects an entry. Only validated index entries name files.
+        selected = next((stored for stored in versions if version is None or stored == version), None)
         if selected is None:
+            if version is not None:
+                return {'snapshot_state': 'expired', 'reason': 'prepared_view_expired'}
             state = 'unavailable' if index['status'] == 'failed' else 'preparing'
             return {'snapshot_state': state, 'reason': 'prepared_view_' + state}
 

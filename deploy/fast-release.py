@@ -16,6 +16,10 @@ REPOSITORY = "ghcr.io/dock108dev/predict"
 ROLES = ("web", "collector", "archive")
 BUDGET_SECONDS = 110  # Leave job time for evidence upload and cache housekeeping.
 DIGEST = re.compile(re.escape(REPOSITORY) + r"@sha256:[a-f0-9]{64}")
+SCHEMA_MAINTENANCE_REQUIRED = (
+    "Schema maintenance required; current services unchanged. "
+    "Use the full maintenance release for backup and migration."
+)
 
 
 def remaining(started, *, now=None):
@@ -75,7 +79,17 @@ class Release:
             with log.open("a") as output:
                 output.write(process.stdout)
         if check and process.returncode:
-            print(log.read_text(errors="replace")[-12000:])
+            details = log.read_text(errors="replace")[-12000:]
+            print(details)
+            if (
+                name == "server-release"
+                and not self.schema_maintenance
+                and SCHEMA_MAINTENANCE_REQUIRED in details.splitlines()
+            ):
+                raise RuntimeError(
+                    SCHEMA_MAINTENANCE_REQUIRED
+                    + " Run `gh workflow run ci.yml --ref main -f schema_maintenance=true`."
+                )
             raise RuntimeError(name + " failed with exit " + str(process.returncode))
         return process
 

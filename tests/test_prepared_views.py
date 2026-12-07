@@ -64,6 +64,26 @@ def test_only_one_producer_owns_a_store(tmp_path):
     assert first.response('experiments', packet['snapshot_version']).status == 304
 
 
+def test_requested_frame_path_uses_version_from_index(tmp_path, monkeypatch):
+    class RequestVersion(str):
+        pass
+
+    name = 'market-history'
+    producer = PreparedViews(tmp_path)
+    producer.publish(name, {'rows': ['first']}, at=NOW)
+    token = RequestVersion(producer.frame(name, at=NOW)['snapshot_version'])
+    producer.publish(name, {'rows': ['latest']}, at=NOW)
+    reader = PreparedViews(tmp_path)
+    frame_path = reader._frame_path
+
+    def checked_frame_path(name, version):
+        assert version == token and version is not token
+        return frame_path(name, version)
+
+    monkeypatch.setattr(reader, '_frame_path', checked_frame_path)
+    assert reader.frame(name, token, at=NOW)['rows'] == ['first']
+
+
 def test_prepared_reader_rejects_oversized_index_and_linked_frame(tmp_path):
     producer = PreparedViews(tmp_path)
     name = 'market-history'
