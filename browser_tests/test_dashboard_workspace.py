@@ -1512,7 +1512,8 @@ def test_focused_board_ranks_new_offers_outside_prepared_rows():
 
 
 @pytest.mark.parametrize("width", [1113, 390])
-def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(width):
+@pytest.mark.parametrize("full_failure", [False, True])
+def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(width, full_failure):
     from playwright.sync_api import expect, sync_playwright
 
     at = datetime.now(timezone.utc).replace(microsecond=0)
@@ -1552,12 +1553,18 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/research/dashboard":
             full_reads.append(route.request.url)
+            if full_failure and len(full_reads) > 1:
+                route.fulfill(status=503)
+                return
+            prepared = {} if full_failure else dict(
+                schema="predict-dashboard-prepared-2",
+                snapshot_state="ready",
+                snapshot_built_at=clock(0),
+                snapshot_valid_until=clock(90),
+            )
             route.fulfill(
                 json=dict(
-                    schema="predict-dashboard-prepared-2",
-                    snapshot_state="ready",
-                    snapshot_built_at=clock(0),
-                    snapshot_valid_until=clock(90),
+                    **prepared,
                     served_at=clock(0),
                     read_at=clock(0),
                     rows=[nba, nhl],
@@ -1623,6 +1630,10 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
         ranked = page.locator("#dashboard-ranked-count")
         status = page.locator("#dashboard-status")
         expect(ranked).to_have_text("2 ranked")
+        if full_failure:
+            page.evaluate("""for (const option of [...document.querySelector('#dashboard-sport').options]) {
+              if (option.value && !['NBA', 'NHL'].includes(option.value)) option.remove();
+            }""")
 
         def notice(*sports):
             page.evaluate(
@@ -1631,9 +1642,14 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
             )
             page.clock.run_for(100)
 
-        notice("NBA", "NHL")
+        if full_failure:
+            page.get_by_role("button", name="Refresh Dashboard").click()
+        else:
+            notice("NBA", "NHL")
         expect(status).to_have_text("Live updates delayed for NBA.")
-        expect(page.locator("#dashboard-saved-as-of")).to_contain_text("Board snapshot")
+        expect(page.locator("#dashboard-saved-as-of")).to_contain_text(
+            "Board read" if full_failure else "Board snapshot"
+        )
         expect(basketball.get_by_text("+8.00%", exact=True)).to_be_visible()
         expect(basketball.get_by_text("$125.00 supported", exact=True)).to_be_visible()
         expect(hockey.get_by_text("+11.00%", exact=True)).to_be_visible()
@@ -1666,7 +1682,7 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
             ("NBA", "spread"),
             ("NBA", "total"),
         ]
-        assert len(full_reads) == 1
+        assert len(full_reads) == (2 if full_failure else 1)
         browser.close()
 
 

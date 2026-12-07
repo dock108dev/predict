@@ -283,9 +283,14 @@ every drill.
 
 The archive reports a separate unhealthy condition after 30 minutes of staged
 lag or when the destination marker is inaccessible. Staging allows up to 64 MiB
-of logical records. New staged bytes cannot exceed one third of measured SQL headroom beyond
-a 192 MiB reserve. It retains unacknowledged batches, records dropped counts
-and receipt bounds when full, and lets live source admission continue. Normal
+of logical records. New staged bytes cannot exceed one third of SQL headroom after
+a 192 MiB reserve in both the shared allocation and the combined database limit.
+Board relations count toward the combined limit and use their own allocation.
+The gap reason identifies which allowance ran out using `archive_staging_limit`,
+`archive_shared_sql_headroom`, or `archive_combined_sql_headroom`. Older
+`staging_or_disk_capacity` records do not identify the binding allowance. The
+archive retains unacknowledged batches, records dropped counts and receipt bounds
+when full, and lets live source admission continue. Normal
 export starts when a group's oldest receipt reaches 15 minutes or its size
 reaches the shard budget. Each file is scoped to the UTC receipt day and feed.
 Late receipts for an exported day produce another immutable shard that replay

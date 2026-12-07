@@ -95,13 +95,38 @@ def test_capacity_gap_keeps_admission_and_allows_exact_witness_recovery(db):
     assert db.execute("SELECT epoch FROM current_row_state WHERE kind='epoch'").fetchone()['epoch'] == 'archive-fixture'
     assert [row['id'].hex() for row in staged(db)] == [first['id']]
     refused = status(db)
-    assert refused['gap_reason'] == 'staging_or_disk_capacity'
+    assert refused['gap_reason'] == 'archive_staging_limit'
     assert refused['skipped'] == 1
     assert refused['first_gap_at'] <= refused['last_gap_at']
 
     record(db, FEED, [second])
     assert [row['id'].hex() for row in staged(db)] == [first['id'], second['id']]
     assert status(db)['first_gap_at'] == refused['first_gap_at']
+
+
+@pytest.mark.parametrize('bound', ['board', 'shared', 'combined'])
+def test_archive_runway_respects_board_allocation(db, monkeypatch, bound):
+    from app.collection import current_storage_policy as policy
+    from app.storage.odds_archive import SQL_RUNWAY
+
+    item = quote()
+    total, shared, board = policy.sql_allocation_usage(db)
+    shared_cap = shared + SQL_RUNWAY + 3 * item['bytes']
+    assert total > shared_cap - SQL_RUNWAY, 'Board footprint must cross the old shared cutoff'
+    if bound == 'shared':
+        shared_cap -= 3 * item['bytes']
+    elif bound == 'combined':
+        monkeypatch.setattr(policy, 'BOARD_SQL_BYTE_CAP', board - 3 * item['bytes'])
+    monkeypatch.setattr(policy, 'SQL_BYTE_CAP', shared_cap)
+
+    record(db, FEED, [item])
+    if bound == 'board':
+        assert [row['id'].hex() for row in staged(db)] == [item['id']]
+        assert status(db)['skipped'] == 0
+    else:
+        assert staged(db) == []
+        assert status(db)['skipped'] == 1
+        assert status(db)['gap_reason'] == f'archive_{bound}_sql_headroom'
 
 
 def test_archive_gap_restores_the_callers_lock_timeout(db):

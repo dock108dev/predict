@@ -292,15 +292,20 @@ INPUT = '''SELECT ord, decode(id,'hex') id, decode(identity,'hex') identity,
 
 def _append(db, feed, rows, limit):
     """Current-row lock owns admission order. The usage row serializes only ack."""
-    from app.collection.current_storage_policy import SQL_BYTE_CAP
+    from app.collection.current_storage_policy import BOARD_SQL_BYTE_CAP, SQL_BYTE_CAP, sql_allocation_usage
 
     # Duplicates in a batch must preserve successive moves. Partition them in
     # the caller, where receipt order is the exact source writer's order.
     with db.transaction():
-        allowance = db.execute('''SELECT GREATEST(0,LEAST(%s-staged_bytes,
-            (%s-pg_database_size(current_database()))/3)) AS bytes
-            FROM odds_archive_usage WHERE singleton FOR UPDATE''',
-            (limit, SQL_BYTE_CAP - SQL_RUNWAY)).fetchone()['bytes']
+        staged_bytes = db.execute('SELECT staged_bytes FROM odds_archive_usage WHERE singleton FOR UPDATE').fetchone()['staged_bytes']
+        total_bytes, shared_bytes, _ = sql_allocation_usage(db)
+        allowances = {
+            'archive_staging_limit': limit - staged_bytes,
+            'archive_shared_sql_headroom': (SQL_BYTE_CAP - SQL_RUNWAY - shared_bytes) // 3,
+            'archive_combined_sql_headroom': (SQL_BYTE_CAP + BOARD_SQL_BYTE_CAP - SQL_RUNWAY - total_bytes) // 3,
+        }
+        bound = min(allowances, key=allowances.get)
+        allowance = max(0, allowances[bound])
         result = db.execute(f'''WITH offered AS ({INPUT}), changes AS (
             SELECT i.* FROM offered i LEFT JOIN odds_archive_head h USING(identity)
             WHERE i.material IS DISTINCT FROM h.material
@@ -329,7 +334,7 @@ def _append(db, feed, rows, limit):
                 staged=odds_archive_feed_status.staged+excluded.staged,last_staged_at=excluded.last_staged_at''',
                 (feed,result['staged']))
         if result['skipped']:
-            gap(db,feed,result['skipped'],'staging_or_disk_capacity',
+            gap(db,feed,result['skipped'],bound,
                 earliest=result['earliest'],latest=result['latest'])
 
 

@@ -1911,7 +1911,10 @@ function focusedPins(reconciliation) {
 }
 
 function adoptFocused(packet, pins, started, reconciliation) {
-  if (!packet.update_scope) boardReadFailed = false;
+  if (!packet.update_scope) {
+    boardReadFailed = false;
+    recovery.hidden = true;
+  }
   adoptVenueBookSummary(packet);
   const merged = mergeCommittedOffers(snapshot, packet, {
     pins, snapshotPins, reconciliation, displayedRows, now: dashboardClock.now(), resolvePinned,
@@ -1929,6 +1932,15 @@ function queueFocusedSports(sports) {
   const sport = field('sport').value;
   const allowed = sport ? [sport] : [...field('sport').options].map(option => option.value).filter(Boolean);
   for (const value of sports || allowed) if (allowed.includes(value)) pendingSports.add(value);
+}
+
+function recoverBoardScopes() {
+  if (!snapshot?.focused_scopes || !supportsFocusedUpdates()) return;
+  queueFocusedSports();
+  for (const sport of pendingSports) {
+    if (!failedSports.has(sport)) failedSports.set(sport, {at: 0, delay: 0});
+  }
+  scheduleScopedRetry();
 }
 
 function splitFocusedScope(scope, filters) {
@@ -2027,8 +2039,11 @@ async function refreshFocused(retry = false) {
           const complete = await readFocusedScope({sport}, scope, pins, controller, adopt);
           if (!ownsRead()) return;
           // A split sport stays unverified until every child was accepted.
-          if (complete && failedSports.delete(sport)) render(snapshot);
-          else if (!complete && failedSports.has(sport)) retryFocusedSport(sport);
+          if (complete && failedSports.delete(sport)) {
+            boardReadFailed = false;
+            recovery.hidden = true;
+            render(snapshot);
+          } else if (!complete && failedSports.has(sport)) retryFocusedSport(sport);
         } catch (error) {
           if (!ownsRead()) return;
           retryFocusedSport(sport, error);
@@ -2241,6 +2256,7 @@ async function refresh(resetOrder = false, manual = false) {
         : packet.snapshot_state === 'preparing' ? 'Preparing the first odds snapshot.'
         : 'Odds snapshot is temporarily unavailable.';
       showBoardStatus(message, snapshot ? 'saved' : packet.snapshot_state);
+      if (snapshot) recoverBoardScopes();
       return;
     }
     snapshotWaiting = false;
@@ -2283,6 +2299,7 @@ async function refresh(resetOrder = false, manual = false) {
       displayedRows = [];
     }
     boardReadFailed = false;
+    failedSports.clear();
     recovery.hidden = true;
     adoptVenueBookSummary(packet);
     snapshot = packet;
@@ -2317,6 +2334,7 @@ async function refresh(resetOrder = false, manual = false) {
     showBoardStatus(failure + nextStep, preserve ? 'saved' : 'unavailable');
     recovery.hidden = !broad;
     restoreDashboardWindow(Boolean(returnQuotePosition));
+    if (preserve) recoverBoardScopes();
   } finally {
     if (read === controller && !closed) {
       read = undefined;
