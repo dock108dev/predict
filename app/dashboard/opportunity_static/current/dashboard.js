@@ -374,6 +374,11 @@ function visibleQuote(row, now) {
       times: saved.times, savedLiquidity: saved.liquidity};
   }
   row = retainedCalculation(row);
+  if (executionExpired(row, now)) {
+    const reason = 'native_book_confirmation_expired';
+    row = {...row, eligibility_reason: reason, dashboard_depth: undefined,
+      liquidity: unknownLiquidity(row.liquidity, reason)};
+  }
   if (upcomingView() && row.upcoming) {
     if (!(Date.parse(row.kickoff) > now)) return null;
     if (!row.upcoming_unranked && marketDeadline(row) > now) return row;
@@ -1847,7 +1852,7 @@ function scheduleDisplay() {
     ...(confirmedVenueBooks?.venues || []).map(venue => Date.parse(venue.next_expiry_at))];
   const executions = quotes.filter(liveEV).map(row => [executionDeadline(row), row.league]);
   const displayOnly = [Date.parse(snapshot.snapshot_valid_until), ...quotes.map(row => Date.parse(row.last_seen?.expires_at)),
-    ...executions.map(([at]) => at)];
+    ...quotes.filter(row => row.display?.posted_odds).map(executionDeadline)];
   const deadline = Math.min(...[...lifecycle, ...displayOnly].filter(at => at > now));
   if (!Number.isFinite(deadline)) return;
   displayTimer = setTimeout(() => {

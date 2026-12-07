@@ -4396,6 +4396,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
     built = now - timedelta(seconds=7)
     reads = []
     exact_reads = []
+    pending_updates = []
     row = dict(
         offer(),
         id="a" * 64,
@@ -4488,13 +4489,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
                 )
         elif url.path == "/api/research/dashboard-live":
             exact_reads.append(parse_qs(url.query))
-            route.fulfill(
-                json=dict(
-                    read_at=(refreshed_at + timedelta(seconds=1)).isoformat(),
-                    tracked_offers=[expired, *continuing],
-                    positive_offers=[],
-                )
-            )
+            pending_updates.append(route)
         elif (asset := ASSETS / Path(url.path).name).is_file():
             route.fulfill(path=asset)
         else:
@@ -4573,7 +4568,8 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
             "pins" not in parse_qs(urlparse(route.request.url).query) for route in reads
         )
         assert exact_reads == []
-        page.clock.run_for(1_000)
+        with page.expect_request("**/api/research/dashboard-live?*"):
+            page.clock.run_for(1_000)
         expect(positive).to_have_count(20)
         expect(
             table.get_by_text("Venue confirmation expired", exact=True)
@@ -4582,8 +4578,14 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         last_seen = table.get_by_text(re.compile(r"^Last seen ")).first
         expect(last_seen).to_be_visible()
         expect(last_seen).to_have_attribute("data-age-at", refreshed_at.isoformat())
+        expect(table.get_by_text("+115", exact=True).locator("xpath=ancestor::tr[1]")).not_to_contain_text("$125.00 supported")
         expect(table.get_by_text("+7.50%", exact=True)).to_have_count(0)
         expect(page.locator("#dashboard-ranked-count")).to_have_text("20 ranked")
+        pending_updates.pop().fulfill(json=dict(
+            read_at=(refreshed_at + timedelta(seconds=1)).isoformat(),
+            tracked_offers=[expired, *continuing], positive_offers=[],
+        ))
+        expect(last_seen).to_have_attribute("data-age-at", refreshed_at.isoformat())
         assert len(exact_reads) == 1
         assert page.evaluate("window.scrollY") == 420
         assert len(reads) == 4
