@@ -282,6 +282,7 @@ def test_settings_reports_dashboard_owners_and_independent_paper_health():
         mode = ModeFixture(owner=True)
         at = "2026-12-06T15:30:00+00:00"
         requests = []
+        unavailable = False
         kalshi = dict(
             provider="kalshi",
             owner="dashboard_collector",
@@ -346,7 +347,10 @@ def test_settings_reports_dashboard_owners_and_independent_paper_health():
             if path == "/settings":
                 await route.fulfill(path=ASSETS / "settings.html")
             elif path == "/api/admin/status":
-                await route.fulfill(json=status)
+                if unavailable:
+                    await route.fulfill(status=503, json={"error": "Unavailable"})
+                else:
+                    await route.fulfill(json=status)
             elif path == "/api/admin/current":
                 requests.append(route.request.post_data_json)
                 status["data_runtime"]["paused_sources"] = ["kalshi"]
@@ -362,7 +366,7 @@ def test_settings_reports_dashboard_owners_and_independent_paper_health():
             page = await browser.new_page()
             await page.route("**/*", serve)
             await page.goto("https://predict.fixture/settings")
-            await expect(page.locator("#collection-state")).to_contain_text("Available")
+            await expect(page.locator("#collection-state")).to_have_text("Running")
             await expect(page.locator("#collection-problem")).to_have_text(
                 "Physical maintenance requires the migration role"
             )
@@ -388,6 +392,21 @@ def test_settings_reports_dashboard_owners_and_independent_paper_health():
                 kalshi_row.get_by_role("button", name="Paused")
             ).to_be_disabled()
             assert requests == [{"action": "pause", "source": "kalshi"}]
+            unavailable = True
+            await page.get_by_role("button", name="Refresh status").click()
+            await expect(page.locator("#settings-status")).to_contain_text(
+                "Showing collection status from"
+            )
+            await expect(page.locator("#collection-state")).to_have_text("Running")
+            stop = page.get_by_role("button", name="Stop collection")
+            await expect(stop).to_be_disabled()
+            await expect(page.locator("#settings-checked")).to_contain_text(
+                "Status read"
+            )
+            unavailable = False
+            await page.get_by_role("button", name="Refresh status").click()
+            await expect(page.locator("#settings-status")).to_be_empty()
+            await expect(stop).to_be_enabled()
             await browser.close()
 
     asyncio.run(journey())

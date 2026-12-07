@@ -212,7 +212,7 @@ function showAppliedFilters(effective = requestedThresholds) {
     const amount = number(effective.min_depth_usd) ?? Number(liveDefaults.min_depth_usd);
     active.push(`${cash.format(amount).replace(/\.00$/, '')} minimum size to rank`);
   } else if (savedView()) {
-    active.push('Main and alternate lines', 'Saved prices and EV');
+    active.push('Main and alternate lines');
   }
   applied.textContent = active.join(' · ');
   applied.hidden = !active.length;
@@ -2250,7 +2250,7 @@ async function refresh(resetOrder = false, manual = false) {
   const currentRequest = () => read === controller && !closed &&
     !(matchingSnapshot && snapshot.focused_updates && epoch !== connectionEpoch);
   if (!snapshot && (!boardReadFailed || resetOrder)) {
-    showBoardStatus(broad ? 'Reading latest saved snapshot…' : 'Reading odds snapshot…', 'loading');
+    showBoardStatus(broad ? 'Loading saved markets…' : 'Loading markets…', 'loading');
   }
   try {
     let requestStarted = performance.now();
@@ -2267,8 +2267,8 @@ async function refresh(resetOrder = false, manual = false) {
       boardReadFailed = Boolean(snapshot);
       if (snapshot) render(snapshot);
       const message = snapshot ? 'Board refresh delayed. Showing last published offers.'
-        : packet.snapshot_state === 'preparing' ? 'Preparing the first odds snapshot.'
-        : 'Odds snapshot is temporarily unavailable.';
+        : packet.snapshot_state === 'preparing' ? 'Preparing the market list…'
+        : 'Market list temporarily unavailable.';
       showBoardStatus(message, snapshot ? 'saved' : packet.snapshot_state);
       if (snapshot) recoverBoardScopes();
       return;

@@ -1,5 +1,36 @@
 # Phase 2 completion and deferred backlog
 
+## December 7 interface audit
+
+The reusable audit prompt is in `docs/development.md` under **Predict
+interface audit prompt**. The run started from local `main` at `c5e1ce01`
+with the Dashboard copy and diagnostics changes already in the working tree.
+The walkthrough covered Dashboard, Data including Market history and Game
+scores, Experiments including creation and audit, Settings, and the T−10
+trail. The app showed that selecting Dark only affected Settings. An
+Experiment audit read failure had no retry. Settings retained the last
+collection facts after a failed refresh without dating them. Default Data
+filters placed odds bounds above every result, and a filtered empty result
+described missing prices as missing games.
+
+The local changes use the shared theme and navigation across those screens,
+put odds bounds under More filters, and distinguish filtered-out prices
+from the game schedule. Experiment audit and T−10 trail now offer a retry.
+Settings dates the retained status and disables collection controls after a
+failed read. The workspace guide now describes the current paper-trade
+ledger and first-decision audit.
+
+Both managed local ports returned HTTP 200 for the T−10 trail after applying
+existing migration 143. The pre-migration custom dump is 464,978,240 bytes
+and its table of contents was verified in
+`.local/predict-ui-audit-schema-143.l8sfrV/`. Chromium exercised eight local
+routes at 390 and 1280 px, including display preferences, Data filters, and
+trail retry. The local store had no upcoming offers or paper campaigns.
+Disposable PostgreSQL and browser cases covered populated Dashboard and
+Follow, saved Data evidence, completed paper decisions, and acknowledged
+collection controls. All 35 selected browser cases and 11 asset tests
+passed. This is local working-tree evidence.
+
 ## Predict current market publication and live paper
 
 The December 6 assignment shares one committed current-market read across

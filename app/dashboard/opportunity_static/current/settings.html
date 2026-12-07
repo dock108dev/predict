@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Settings</title><link rel="icon" href="data:,">
-<link rel="stylesheet" href="/view/current/pregame.css"><link rel="stylesheet" href="/view/current/research.css"><link rel="stylesheet" href="/view/current/workbench-shell.css"><link rel="stylesheet" href="/view/current/settings.css">
+<title>Settings</title><link rel="icon" href="/view/current/predict-icon.png">
+<link rel="stylesheet" href="/view/current/pregame.css"><link rel="stylesheet" href="/view/current/research.css"><link rel="stylesheet" href="/view/current/workbench-shell.css"><link rel="stylesheet" href="/view/current/decision-workspace.css"><link rel="stylesheet" href="/view/current/settings.css">
 <script type="module" src="/view/current/workspace-nav.js"></script><script type="module" src="/view/current/settings.js"></script></head>
-<body class="research-page workbench-page"><a class="skip" href="#collection">Skip to collection controls</a>
-<header class="masthead"><nav aria-label="Main" data-workspace-nav><a href="/">Dashboard</a><a href="/data">Data</a><a href="/experiments">Experiments</a></nav></header>
-<main class="board-wrap"><header class="board-heading"><h1>Settings</h1><button id="settings-refresh" type="button">Refresh status</button></header><p id="settings-status" role="status">Reading operating status…</p>
-<section id="collection"><h2>Collection</h2><div id="collection-state"></div><p><button data-control="stop" disabled>Stop collection</button> <button data-control="recover" disabled hidden>Resume collection</button></p><p id="control-result" role="status"></p>
+<body class="research-page workbench-page decision-workspace"><a class="skip" href="#collection">Skip to collection controls</a>
+<header class="masthead"><span class="decision-brand">Predict</span><nav aria-label="Main" data-workspace-nav><a href="/">Dashboard</a><a href="/data">Data</a><a href="/experiments">Experiments</a></nav></header>
+<main class="board-wrap"><header class="board-heading"><h1>Settings</h1><button id="settings-refresh" type="button">Refresh status</button></header><p id="settings-status" role="status">Checking collection status…</p>
+<section id="collection"><h2>Collection</h2><p id="collection-state"></p><p><button data-control="stop" disabled hidden>Stop collection</button> <button data-control="recover" disabled hidden>Resume collection</button></p><p id="control-result" role="status"></p>
 <p id="collection-problem" role="status"></p><p id="retention-readiness" role="status"></p><p id="mens-d1-problem" role="status"></p></section>
 <section id="calculations"><h2>Calculations</h2><label><input id="include-fees" type="checkbox" disabled> Include fees</label><p id="fee-mode-status" role="status">Reading fee setting…</p></section>
 <section id="credits"><h2>Credits &amp; holds</h2><div id="credits-state"></div><div id="mens-d1-credits"></div><p id="hold-link" hidden><a href="#hold-details">Inspect unresolved request evidence</a></p></section>

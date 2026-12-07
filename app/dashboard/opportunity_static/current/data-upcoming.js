@@ -10,6 +10,8 @@ const form = document.getElementById('data-upcoming-filters');
 const status = document.getElementById('data-upcoming-status');
 const results = document.getElementById('data-upcoming-results');
 const refresh = document.getElementById('data-upcoming-refresh');
+const clear = document.getElementById('data-upcoming-clear');
+const reloadLabel = refresh.textContent;
 let upcoming, returnToGame;
 
 export function isUpcomingData(query) {
@@ -203,7 +205,14 @@ export function showUpcoming(query, navigate) {
   const event = query.get('upcoming_game');
   form.hidden = Boolean(event);
   for (const name of fields) form.elements.namedItem(name).value = query.get(name) || '';
-  if (query.get('date') || query.get('family')) form.querySelector('details').open = true;
+  if (['date', 'family', 'odds_min', 'odds_max'].some(name => query.get(name))) {
+    form.querySelector('details').open = true;
+  }
+  const applied = fields.some(name => query.get(name));
+  form.oninput = () => {
+    clear.hidden = !applied && !fields.some(name => form.elements.namedItem(name).value.trim());
+  };
+  form.oninput();
   form.onsubmit = action => {
     action.preventDefault();
     const next = new URLSearchParams();
@@ -213,13 +222,16 @@ export function showUpcoming(query, navigate) {
     }
     navigate(next);
   };
-  document.getElementById('data-upcoming-clear').onclick = () => navigate(new URLSearchParams());
+  clear.onclick = () => {
+    navigate(new URLSearchParams());
+    form.elements.namedItem('search').focus({preventScroll: true});
+  };
   const request = new URLSearchParams();
   if (event) request.set('event', event);
   else for (const name of [...fields, 'offset']) if (query.get(name)) request.set(name, query.get(name));
   const state = {query, request, event, navigate};
   upcoming = state;
-  refresh.textContent = 'Refresh prices';
+  refresh.textContent = reloadLabel;
   refresh.onclick = () => readUpcoming(state);
   const reading = readUpcoming(state);
   connectUpdates(state);
@@ -268,7 +280,7 @@ function setStatus(message) {
 }
 
 function renderUpcoming(state, packet) {
-  const {event, query, navigate, request} = state;
+  const {event, query, navigate} = state;
   const key = JSON.stringify([packet.rows, packet.total, packet.offset, packet.next_offset]);
   if (state.rendered === key) return state.message;
   const active = document.activeElement?.dataset.upcomingControl;
@@ -293,8 +305,8 @@ function renderUpcoming(state, packet) {
       returnToGame = null;
     }
   } else {
-    message = packet.total ? 'No games on this page.' : request.size
-      ? 'No upcoming games match. Adjust the filters or clear them.'
+    message = packet.total ? 'No games on this page.' : fields.some(name => query.get(name))
+      ? 'No current main lines match these filters.'
       : 'No current main lines for games in the next 24 hours.';
     if (packet.offset) pageButtons(packet, query, navigate);
   }
@@ -316,7 +328,7 @@ async function readUpcoming(state) {
   state.queued = false;
   results.setAttribute('aria-busy','true');
   if (!state.packet) {
-    setStatus(state.event ? 'Reading current prices for this game…' : 'Reading current main lines…');
+    setStatus(state.event ? 'Loading prices for this game…' : 'Loading main lines…');
     showLoading(state.event);
   }
   try {
@@ -331,7 +343,7 @@ async function readUpcoming(state) {
     state.message = renderUpcoming(state, packet);
     state.packet = packet;
     setStatus(state.message);
-    refresh.textContent = 'Refresh prices';
+    refresh.textContent = reloadLabel;
   } catch (error) {
     if (controller.signal.aborted) return;
     if (!state.packet) results.replaceChildren();

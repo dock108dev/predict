@@ -170,11 +170,16 @@ class DataGameSnapshot(PregameFixture):
                 )
 
                 form = page.locator("#data-upcoming-filters")
+                clear = form.get_by_role("button", name="Clear filters")
+                await expect(clear).to_be_hidden()
+                await expect(form.get_by_label("Min odds")).to_be_hidden()
                 await form.get_by_label("Game", exact=True).fill(
                     "Milwaukee Bucks @ Orlando Magic"
                 )
+                await expect(clear).to_be_visible()
                 await form.get_by_label("Sport").select_option("NBA")
                 await form.get_by_label("Game time").select_option("1")
+                await form.get_by_text("More filters", exact=True).click()
                 await form.get_by_label("Min odds").fill("+300")
                 await form.get_by_label("Max odds").fill("+300")
                 await form.get_by_role("button", name="Apply").click()
@@ -191,6 +196,10 @@ class DataGameSnapshot(PregameFixture):
                 await expect(rows.first.get_by_role("link")).to_be_focused()
                 await expect(form.get_by_label("Max odds")).to_have_value("+300")
                 if width == 1180:
+                    await clear.click()
+                    await expect(rows).to_have_count(2)
+                    await expect(form.get_by_label("Game", exact=True)).to_be_focused()
+                    await expect(clear).to_be_hidden()
                     await page.close()
 
             # Read A from the current board before a one-transaction B and withdrawal.
@@ -249,7 +258,7 @@ class DataGameSnapshot(PregameFixture):
             await expect(sportsbook.locator("..")).to_have_attribute("open", "")
             assert abs(await page.evaluate("scrollY") - scroll) <= 1
 
-            refresh = page.get_by_role("button", name="Refresh prices")
+            refresh = page.get_by_role("button", name="Reload prices")
             match = "**/api/research/data-upcoming?event=event"
             await page.route(match, lambda route: route.fulfill(json=a), times=1)
             await refresh.click()

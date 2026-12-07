@@ -9,12 +9,13 @@
   <link rel="stylesheet" href="/view/current/research.css">
   <link rel="stylesheet" href="/view/current/research-workspace.css">
   <link rel="stylesheet" href="/view/current/workbench-shell.css">
+  <link rel="stylesheet" href="/view/current/decision-workspace.css">
   <script type="module" src="/view/current/workspace-nav.js"></script>
   <script type="module" src="/view/current/paper-t10-admin.js"></script>
 </head>
-<body class="research-page workbench-page">
+<body class="research-page workbench-page decision-workspace">
   <a class="skip" href="#main-content">Skip to T−10 trail</a>
-  <header class="masthead"><nav aria-label="Main" data-workspace-nav></nav></header>
+  <header class="masthead"><span class="decision-brand">Predict</span><nav aria-label="Main" data-workspace-nav></nav></header>
   <main id="main-content" class="board-wrap">
     <header class="board-heading"><h1>T−10 trail</h1><a href="/settings#diagnostics">Admin diagnostics</a></header>
     <form class="catalog-filters" action="/admin">
@@ -23,7 +24,8 @@
       <button type="submit">Find game</button>
       <a href="/admin?section=t-10">Recent games</a>
     </form>
-    <p id="trail-status" role="status">Reading T−10 records…</p>
+    <p id="trail-status" role="status">Loading T−10 records…</p>
+    <button id="trail-retry" type="button" hidden>Retry trail</button>
     <div id="trail-results" class="workspace-panel"></div>
   </main>
 </body>

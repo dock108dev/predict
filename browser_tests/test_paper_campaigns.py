@@ -40,7 +40,7 @@ def test_default_experiments_shows_only_committed_paper_trades():
             )
         ],
     )
-    responses = iter([[], [game], None])
+    responses = iter([[], [game], None, None, [game]])
     requests = []
 
     def serve(route):
@@ -76,6 +76,12 @@ def test_default_experiments_shows_only_committed_paper_trades():
                         has_next=False,
                     )
                 )
+        elif (
+            path
+            == f"/api/research/workspace/campaigns/{campaign['id']}/first-decisions"
+        ):
+            requests.append(path)
+            route.fulfill(json=dict(campaign_id=campaign["id"], decisions=[]))
         else:
             if path.startswith("/api/research/workspace/"):
                 requests.append(path)
@@ -116,4 +122,16 @@ def test_default_experiments_shows_only_committed_paper_trades():
         )
         expect(rows).to_contain_text("Stetson at Miami (FL)")
         assert requests == ["/api/research/workspace/paper-trades"] * 3
+        page.get_by_role("link", name="Open experiment audit").click()
+        expect(
+            page.get_by_role("heading", name="Experiment audit", level=1)
+        ).to_be_visible()
+        expect(page.locator("#experiments-status")).to_have_text(
+            "The experiment could not be loaded."
+        )
+        page.get_by_role("button", name="Retry experiment").click()
+        expect(
+            page.get_by_role("region", name="First paper decisions")
+        ).to_contain_text("No first paper decisions recorded")
+        expect(page.get_by_role("button", name="Retry experiment")).to_be_hidden()
         browser.close()

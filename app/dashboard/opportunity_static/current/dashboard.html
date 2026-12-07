@@ -29,7 +29,7 @@
         <h1 id="dashboard-opportunities">Upcoming markets</h1>
         <div class="dashboard-heading-meta">
           <p id="dashboard-saved-as-of" class="dashboard-snapshot-clock" hidden><span></span> <time></time></p>
-          <a id="dashboard-reference-issue" href="#dashboard-support">Reference issue</a>
+          <a id="dashboard-reference-issue" href="#dashboard-support" hidden></a>
         </div>
       </div>
       <button id="dashboard-reload" type="button" aria-label="Refresh Dashboard">Refresh</button>
@@ -61,9 +61,9 @@
         <p id="dashboard-applied" class="dashboard-applied"></p>
         <p id="dashboard-ranked-count" class="dashboard-ranked-count" hidden></p>
         <small id="dashboard-fee-note" hidden>EV excludes fees</small>
-        <p id="dashboard-reference-estimate" hidden>Ranked EV may use older sportsbook prices while reference collection is delayed.</p>
+        <p id="dashboard-reference-estimate" hidden>Ranked EV may use older sportsbook odds.</p>
       </div>
-      <p id="dashboard-status" role="status" aria-live="polite">Reading odds snapshot…</p>
+      <p id="dashboard-status" role="status">Loading markets…</p>
       <div id="dashboard-recovery" class="dashboard-recovery" hidden>
         <button id="dashboard-retry" type="button">Retry this view</button>
         <button id="dashboard-narrow" type="button">Show fresh prices</button>

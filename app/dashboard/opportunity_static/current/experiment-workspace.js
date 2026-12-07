@@ -6,6 +6,9 @@ import {t10TrailLink} from './paper-t10-link.js';
 const endpoint='/api/research/workspace';
 const root=byId('experiment-view');
 const status=byId('experiments-status');
+const heading=byId('experiment-heading');
+const create=byId('create-experiment');
+const tradeReadTimeout=6500;
 const easternClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',
   day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
 const easternDay=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
@@ -22,6 +25,13 @@ function url(values={}) {
 function setStatus(message='') {
   status.textContent=message;
   status.hidden=!message;
+}
+
+function showReadRetry(label) {
+  const retry=node('button',label);
+  retry.type='button';
+  retry.onclick=()=>render();
+  root.replaceChildren(retry);
 }
 
 function paperTradeRow(row,campaignId) {
@@ -67,7 +77,7 @@ function paperTradeRow(row,campaignId) {
 function paintPaperTrades({campaign,campaigns,rows,summary,has_next:hasNext},page) {
   root.replaceChildren();
   if (!campaign) {
-    root.append(node('h2','No live experiments'),node('p','Create an experiment to record T−10 paper trades.'));
+    root.append(node('h2','No experiments yet'),node('p','Experiments record paper trades ten minutes before a game starts.'));
     return;
   }
   const header=node('div',undefined,'experiment-paper-heading');
@@ -144,7 +154,7 @@ async function renderPaperTrades(query,version) {
     request=new AbortController();
     try {
       const value=await readJSON(endpoint+'/paper-trades?'+params,
-        {signal:AbortSignal.any([request.signal,AbortSignal.timeout(6500)])});
+        {signal:AbortSignal.any([request.signal,AbortSignal.timeout(tradeReadTimeout)])});
       if (version!==requestVersion) return;
       const key=JSON.stringify(value);
       if (last!==key && (!last || !root.contains(document.activeElement))) {
@@ -156,12 +166,7 @@ async function renderPaperTrades(query,version) {
       if (version!==requestVersion) return;
       setStatus(last ? 'Refresh unavailable. Showing the last saved paper trades.' :
         error.name==='TimeoutError' ? 'Paper trades took too long to load.' : error.message);
-      if (!last) {
-        const retry=node('button','Retry paper trades');
-        retry.type='button';
-        retry.onclick=()=>render();
-        root.replaceChildren(retry);
-      }
+      if (!last) showReadRetry('Retry paper trades');
     } finally {
       request=null;
       if (version===requestVersion) {
@@ -176,7 +181,7 @@ async function renderPaperTrades(query,version) {
 }
 
 function openForm(campaign) {
-  const name=campaign ? 'Revise experiment' : 'Create experiment';
+  heading.textContent=campaign ? 'Revise experiment' : 'Create experiment';
   const form=node('form',undefined,'campaign-form');
   const fields=node('div',undefined,'campaign-fields');
   const today=easternDay.format(new Date());
@@ -212,11 +217,12 @@ function openForm(campaign) {
       save.disabled=false;
     }
   };
-  root.replaceChildren(node('h2',name),node('p','Win $25 · 4% minimum EV · One side and one total per game.'),
+  root.replaceChildren(node('p','Win $25 · 4% minimum EV · One side and one total per game.'),
     form,link('Back to paper trades',url(campaign ? {campaign:campaign.id} : {})));
 }
 
 async function showAudit(campaign) {
+  heading.textContent='Experiment audit';
   const id=campaign.id;
   const path=endpoint+'/campaigns/'+id;
   root.replaceChildren(node('h2',campaign.name),link('T−10 paper trades',url({campaign:id})));
@@ -261,17 +267,22 @@ async function render() {
   const query=new URLSearchParams(location.search);
   const view=query.get('view');
   const id=query.get('campaign');
-  byId('experiments-main').querySelector('h1').textContent=view==='audit' ? 'Experiment audit' : 'Experiments';
+  heading.textContent=view==='audit' ? 'Experiment audit' : view==='revise' ? 'Revise experiment' : 'Experiments';
+  create.hidden=['audit','revise','create','schedule'].includes(view);
   if (view==='create' || view==='schedule') {
     openForm();
   } else if (view==='audit' || view==='revise') {
     root.replaceChildren();
-    setStatus('Reading experiment…');
+    setStatus('Loading experiment…');
+    const request=new AbortController();
+    stopLanding=()=>request.abort();
     try {
-      const value=await readJSON(endpoint+'/paper-trades?'+new URLSearchParams(id ? {campaign:id} : {}));
+      const signal=AbortSignal.any([request.signal,AbortSignal.timeout(tradeReadTimeout)]);
+      const value=await readJSON(endpoint+'/paper-trades?'+new URLSearchParams(id ? {campaign:id} : {}),{signal});
       if (version!==requestVersion) return;
       setStatus();
       if (!value.campaign) {
+        create.hidden=false;
         paintPaperTrades(value,1);
       } else if (view==='revise' && value.campaign.active) {
         openForm(value.campaign);
@@ -279,7 +290,10 @@ async function render() {
         await showAudit(value.campaign);
       }
     } catch(error) {
-      if (version===requestVersion) setStatus(error.message);
+      if (version===requestVersion) {
+        setStatus(error.name==='TimeoutError' ? 'The experiment took too long to load.' : 'The experiment could not be loaded.');
+        showReadRetry('Retry experiment');
+      }
     }
   } else {
     const legacy=[...query.keys()].some(key=>!paperTradeFields.includes(key));

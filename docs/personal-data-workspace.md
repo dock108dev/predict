@@ -10,7 +10,7 @@ the applied size, price and evidence requirements lead in EV order, including
 negative EV. Remaining markets show their current venue price and any current
 exact fair odds when available. An expired captured price is marked **Saved price**,
 and unranked rows show **EV unavailable**. A separate list includes known
-scheduled games without venue offers. Sport and Game filters also apply to this list.
+scheduled games without venue offers. Sport and Game time filters also apply to this list.
 
 Choose **Ranked EV** for offers that qualify under the live thresholds and
 recently ended ranked quotes labeled **Last seen**. Expand a bet to compare
@@ -29,6 +29,10 @@ that price, including a shortage when the target exceeds supported size.
 
 ## Data
 
+- **Upcoming games** groups current main lines by game. Search by team or
+  narrow by sport and start time. **More filters** contains the game date,
+  market, and American odds range. Open a game for alternate lines and exact
+  evidence.
 - **Market history** shows saved game and market rows. Filter by date, sport,
   game, source, venue or market. Open a quote for its normalized record and
   follow **Odds pulls** or **Captures** for the supporting collection evidence.
@@ -45,37 +49,16 @@ records remain visible. An original download requires the verified exact bytes.
 
 ## Experiments
 
-Experiments opens **All trades** for the selected campaign. Open a trade in the
-ledger to inspect it while keeping your filters and place. **By day** shows
-campaign P/L and lets you open a date. The active-rule summary sits near Edit.
-Expected paper profit uses the frozen entry EV for each selected trade.
-Expected ROI divides that
-profit by all selected stake. The realized ROI denominator uses graded stake.
-P/L vs expected compares realized profit with the entry expectation for those
-same graded trades.
+Experiments opens **T−10 paper trades** for the selected campaign. The ledger
+shows recorded tickets, their entry odds and stakes, and results as grades
+arrive. Paper P&L and expected P&L use the same set of priced, graded trades.
+Each game can link to its **T−10 trail** and saved capture.
 
-Open **Games and coverage** to filter for missing finals, missed captures or
-zero qualifying trades. **History & evidence** holds snapshots, exports and
-raw evidence. A current result can change as grades arrive. Saved snapshots
-open with their own IDs and clocks.
-
-New experiments can use the reconciled Men's Division I slate or tracked
-T−10 captures from all six supported leagues (NFL, NCAAF, NBA, NCAAB, MLB and
-NHL). Choose dates, eligible markets, minimum EV, fixed-profit or Kelly sizing,
-and Best or All venue portfolios. The spreads and totals filter includes main
-lines and can admit verified alternate lines below an exclusive American odds
-cutoff. The cutoff applies only to alternates. The Games view can show started
-games without a usable final. The fixed capture, reference and fee policies are
-displayed with the editable choices. Results stay paper only. Exact legacy run
-links still open saved evidence.
-[Paper experiment rules](paper-experiments.md)
-
-**Win $25 · Official Liquidity · Dec 3, 7:50 PM ET** is the active campaign.
-**First paper decisions** shows the first outcome from each eligible protected
-checkpoint as the collector commits it. The panel can show overlapping targets
-together and links their evidence. **All trades**, **By day**, and **History &
-evidence** show the independent daily replay, grading, and saved exports.
-An outcome recovered by a later replay keeps its original first-decision status.
+**Open experiment audit** shows first decisions, including games skipped for
+missing evidence or a missed deadline. The same view is where an active
+experiment can be revised or ended. An ended campaign’s trades remain
+available from the experiment selector. **Create experiment** takes a name
+and date range and displays the campaign rules before starting.
 [Official liquidity rules](paper-experiments.md#win-25-official-liquidity)
 
 ## Collection controls
@@ -84,7 +67,9 @@ Open the collection status in the top bar to see the last odds receipt, next
 scheduled pull, a current problem if one exists, and the link to controls.
 Stop, Resume and source Pause use committed authority and accounting guards.
 The Settings view keeps the acknowledged control state until a fresh operating
-status read replaces it. Schedule and storage readings can finish independently.
+status read replaces it. If that read fails, Settings dates the displayed
+collection status and disables its controls. Schedule and storage readings can
+finish independently.
 Current collection problems, actionable credits and holds, and fee treatment
 are on the controls page. Diagnostics holds job history, storage, reference
 inventory and operating records. The collection schedule continues with the

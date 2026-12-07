@@ -12,10 +12,10 @@ Predict opens on **Dashboard**, where each exact bet shows its best eligible
 price and other venue quotes are expandable. Open a quote to see its captured
 prices and calculation inputs while keeping your place on the board.
 
-**Data** opens **Market history** and **Game scores**, with links to the pulls
-and captures that support a record. **Experiments** opens the selected campaign’s
-**All trades** ledger. Go to **By day** for campaign P/L or **Games and coverage**
-to investigate missing results and captures.
+**Data** opens **Upcoming games**, with **Market history** and **Game scores**
+for saved records and their evidence. **Experiments** opens the selected
+campaign’s T−10 paper trades and results. Open the experiment audit to see
+first decisions and skipped games.
 
 Open **Collection controls** from the status area for Stop, Resume, source
 pauses, credit usage and retention. The status area shows the latest accepted

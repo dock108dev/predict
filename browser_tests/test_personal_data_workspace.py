@@ -227,6 +227,12 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
         assert page.evaluate(
             "document.documentElement.scrollWidth === window.innerWidth"
         )
+        appearance = page.get_by_label("Appearance")
+        appearance.select_option("dark")
+        expect(page.locator("body")).to_have_css("color-scheme", "dark")
+        page.get_by_role("link", name="Data", exact=True).click()
+        expect(page.locator("body")).to_have_css("color-scheme", "dark")
+        expect(page.locator("body")).to_have_css("background-color", "rgb(18, 25, 36)")
         browser.close()
 
 

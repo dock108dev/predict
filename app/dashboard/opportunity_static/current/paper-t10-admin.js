@@ -5,6 +5,7 @@ import {t10TrailLink} from './paper-t10-link.js';
 const query = new URLSearchParams(location.search);
 query.delete('section');
 const status = byId('trail-status');
+const retry = byId('trail-retry');
 const exactClock = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric',
   hour: 'numeric', minute: '2-digit', second: '2-digit',
@@ -93,14 +94,22 @@ function trail(row, open) {
   return entry;
 }
 
-try {
-  byId('trail-event').value = query.get('event_id') || '';
-  const {rows, truncated} = await readJSON('/api/admin/t-10?' + query, {
-    signal: AbortSignal.timeout(7000),
-  });
-  status.textContent = !rows.length ? 'No T−10 trail has been recorded for this selection.' :
-    truncated ? `Showing the most recent ${rows.length} T−10 records.` : '';
-  byId('trail-results').replaceChildren(...rows.map(row => trail(row, rows.length === 1)));
-} catch (error) {
-  status.textContent = error.message;
+async function loadTrail() {
+  retry.hidden = true;
+  status.textContent = 'Loading T−10 records…';
+  try {
+    const {rows, truncated} = await readJSON('/api/admin/t-10?' + query, {
+      signal: AbortSignal.timeout(7000),
+    });
+    status.textContent = !rows.length ? 'No T−10 trail has been recorded for this selection.' :
+      truncated ? `Showing the most recent ${rows.length} T−10 records.` : '';
+    byId('trail-results').replaceChildren(...rows.map(row => trail(row, rows.length === 1)));
+  } catch (error) {
+    status.textContent = error.name === 'TimeoutError' ? 'The T−10 trail took too long to load.' : error.message;
+    retry.hidden = false;
+  }
 }
+
+byId('trail-event').value = query.get('event_id') || '';
+retry.onclick = loadTrail;
+void loadTrail();

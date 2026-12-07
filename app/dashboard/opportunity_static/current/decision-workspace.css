@@ -1,34 +1,32 @@
 :root:has(body.decision-workspace) {
-  color-scheme: light;
-  background: #fff;
+  background: #18314b;
 }
 
 :root .research-page.workbench-page.decision-workspace {
-  --decision-navy: #18314b;
-  --decision-ink: #171717;
-  --decision-muted: #4e5862;
-  --decision-line: #dbe2e9;
-  --decision-wash: #eef4f9;
-  --decision-positive: #166443;
-  --decision-negative: #9b342e;
-  --decision-warning: #774c17;
+  --decision-navy: light-dark(#18314b, #b9d5f0);
+  --decision-ink: light-dark(#171717, #f1f5fb);
+  --decision-muted: light-dark(#4e5862, #c4cfdd);
+  --decision-line: light-dark(#dbe2e9, #414e60);
+  --decision-wash: light-dark(#eef4f9, #2b3a55);
+  --decision-positive: light-dark(#166443, #9fe0c0);
+  --decision-negative: light-dark(#9b342e, #ffb3bd);
+  --decision-warning: light-dark(#774c17, #ebc58a);
   --workbench-gutter: 24px;
   --decision-nav-gap: 16px;
   --workbench-warning: var(--decision-warning);
-  --p-bg: #fff;
-  --p-surface: #fff;
-  --p-alternate: #f5f7f9;
+  --p-bg: light-dark(#fff, #121924);
+  --p-surface: light-dark(#fff, #1b2432);
+  --p-alternate: light-dark(#f5f7f9, #212d3e);
   --p-active: var(--decision-wash);
   --p-hover: var(--decision-wash);
   --p-ink: var(--decision-ink);
   --p-muted: var(--decision-muted);
   --p-line: var(--decision-line);
   --p-accent: var(--decision-navy);
-  --p-focus: #355c84;
-  --p-controlLine: #8795a4;
+  --p-focus: light-dark(#355c84, #b9d5f0);
+  --p-controlLine: light-dark(#8795a4, #8a9aaf);
   --research-positive: var(--decision-positive);
   --research-negative: var(--decision-negative);
-  color-scheme: light;
   background: var(--p-bg);
   color: var(--ink);
   font: 1rem/1.4 Arial, Helvetica, sans-serif;
@@ -39,6 +37,11 @@
   font: 700 clamp(1.6rem, 3.8vw, 2rem)/1.15 Arial, Helvetica, sans-serif;
 }
 
+.decision-workspace :is(input,textarea)::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
 .workbench-page.decision-workspace .masthead {
   position: relative;
   flex-wrap: wrap;
@@ -47,7 +50,7 @@
   min-height: 48px;
   padding: 0 var(--workbench-gutter);
   border: 0;
-  background: var(--decision-navy);
+  background: #18314b;
   color: #fff;
 }
 

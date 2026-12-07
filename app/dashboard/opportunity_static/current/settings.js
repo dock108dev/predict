@@ -25,7 +25,7 @@ const reasonText=value=>workerReasons[value]||words(value);
 const clock=value=>{if(!value)return 'Not reported';const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString(undefined,{timeZone:timezone()}):'Not reported';};
 const bytes=value=>value===null||value===undefined?'Unavailable':(Number(value)/1048576).toFixed(1)+' MiB';
 let current=null,busy=false,refreshing=false,feeMode=null,feePending=false,feeRequested=false,feeNotice=null;
-let adminRead=null;
+let adminRead=null, adminCheckedAt=null;
 async function request(path,options={}) {const response=await fetch(path,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(10000),...options});let value;try{value=await response.json();}catch{throw Error('Operating status is unavailable.');}if(!response.ok)throw Error(value.reason||value.error||'Operating control failed.');return value;}
 function facts(root,values){const grid=node('dl');grid.className='research-detail-grid';for(const [label,value]of values){grid.append(node('dt',label),node('dd',known(value)));}root.replaceChildren(grid);}
 function renderFeeMode(value){
@@ -53,11 +53,12 @@ function renderPaper(paper) {
 function render() {
  renderFeeMode(feeMode);const s=current;if(!s)return;const healthy=s.data_runtime?.healthy!==false,running=healthy&&s.dispatch_enabled;
  const retryStop=healthy&&!running&&Boolean(s.cleanup_errors?.length);
- facts($('collection-state'),[['State',!healthy?'Data service unavailable':running?'Running':retryStop?'Stop cleanup unconfirmed':s.config?.enabled===false?'Disabled in configuration':'Stopped'],['Background service',healthy?'Available · runs with the browser closed':'Unavailable; stored observations remain inspectable']]);
+ $('collection-state').textContent=!healthy?'Collection service unavailable':running?'Running'
+  :retryStop?'Stop cleanup unconfirmed':s.config?.enabled===false?'Disabled in configuration':'Stopped';
  const stop=document.querySelector('[data-control="stop"]'),resume=document.querySelector('[data-control="recover"]');stop.hidden=!running&&!retryStop;stop.textContent=retryStop?'Retry Stop':'Stop collection';resume.hidden=running;stop.disabled=busy||!healthy;resume.disabled=busy||!healthy||!!s.recovery?.reason;
  const storagePressure=s.background_work?.storage_maintenance;
  $('collection-problem').textContent=retryStop?'Retry Stop to confirm cleanup.'
-  : !running&&s.recovery?.reason?`Resume unavailable · ${words(s.recovery.reason)}`
+  : healthy&&!running&&s.recovery?.reason?`Resume unavailable · ${reasonText(s.recovery.reason)}`
   : running&&storagePressure?.reason?reasonText(storagePressure.reason):'';
  const evidence=accountingEvidence(s);facts($('credits-state'),accountingFacts(s,clock));
  const hasHold=evidence.sportsgameodds.object_holds.length||evidence.sportsgameodds.interrupted_scans.length||evidence.the_odds_api.recovery_incident||evidence.the_odds_api.reserved_exposure||evidence.the_odds_api.uncertain_held_credits;
@@ -220,21 +221,29 @@ async function refreshDailyCoverage(){
   $('mens-d1-problem').textContent='Men’s D1 job status unavailable.';
  }
 }
+function adoptAdminStatus(value){
+ current=value;
+ adminCheckedAt=new Date().toISOString();
+ $('settings-status').textContent='';
+ $('settings-checked').textContent='Status read '+clock(adminCheckedAt);
+}
 async function refreshAdminStatus(){
  if(adminRead)return;
  const read=Symbol();adminRead=read;
- if(!current)$('settings-status').textContent='Reading operating status…';
+ if(!adminCheckedAt)$('settings-status').textContent='Checking collection status…';
  try{
   const value=await request('/api/admin/status');
   if(adminRead!==read)return;
-  current=value;render();
-  $('settings-status').textContent='';
-  $('settings-checked').textContent='Status read '+clock(new Date().toISOString());
+  adoptAdminStatus(value);
+  render();
  }catch{
   if(adminRead!==read)return;
-  current=null;for(const button of document.querySelectorAll('[data-control]'))button.disabled=true;
-  $('settings-status').textContent='Operating status unavailable. Controls require a current response.';
-  $('settings-checked').textContent='';
+  current=null;
+  for (const button of document.querySelectorAll('[data-control]')) button.disabled=true;
+  const lastStatus=adminCheckedAt
+   ? `Showing collection status from ${clock(adminCheckedAt)}.`
+   : 'Collection status unavailable.';
+  $('settings-status').textContent=lastStatus+' Refresh status to use collection controls.';
  }finally{if(adminRead===read)adminRead=null;}
 }
 async function refresh(){
@@ -269,8 +278,8 @@ document.addEventListener('click',async event=>{
  if(action==='recover')Object.assign(body,{runtime_id:current.runtime_id,candidate_digest:current.candidate_digest});
  busy=true;adminRead=null;render();
  try{
-  current=await request('/api/admin/current',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  $('settings-status').textContent='';$('settings-checked').textContent='';
+  const value=await request('/api/admin/current',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  adoptAdminStatus(value);
   $('control-result').textContent=action==='stop'?'Collection stopped. Stored data remains available.':action==='pause'?'Source pause acknowledged and preserved across restarts.':'Collection resumed under its existing guards.';
  }catch(error){$('control-result').textContent=error.message;}
  finally{busy=false;render();}

@@ -58,6 +58,59 @@ prices, fee terms and before-fee payouts. Missing archives remain unavailable.
 Synthetic replay fixtures belong to development tests.
 [Workspace guide](personal-data-workspace.md) · [Calculation basis](benchmark-ev.md)
 
+## Interface review
+
+For an app-wide pass, run the [Predict interface audit prompt](#predict-interface-audit-prompt).
+
+- Start with the decision each screen supports. On Dashboard, make the bet,
+  venue, ask, fair odds, EV, usable size and quote age easy to scan. Use plain
+  action labels and remove copy that repeats a heading or control.
+- Give stale or saved prices, unavailable calculations, fee assumptions,
+  collection problems, and empty results clear text. Keep recovery actions and
+  quote or receipt times reachable where they explain a price or its absence.
+  Tie badges, color, and animation to a real state or interaction.
+- Reuse the workspace's typography, colors, controls, and spacing. Use
+  headings and dividers for structure. Give distinct tasks and evidence their
+  own panels when that makes them easier to find.
+- Check the normal flow at phone and desktop widths. Exercise any loading,
+  empty, saved, or error state the change touches and confirm that the primary
+  action and supporting evidence remain reachable.
+
+Adapted from [LLM UI Smells](https://gist.github.com/birep/bb865b2799d3f86d55fde62d7911afbb).
+
+## Predict interface audit prompt
+
+Audit the running Predict app, implement the supported findings, and
+verify the changes locally on `main` in the existing checkout. Apply the
+principles in [LLM UI Smells](https://gist.github.com/birep/bb865b2799d3f86d55fde62d7911afbb)
+to decisions the owner makes in the app.
+
+1. Read the applicable `AGENTS.md`, repository skills available to the
+   session, the [workspace guide](personal-data-workspace.md), and the
+   [focused checks](#focused-checks). Check the current tracker
+   (`docs/engineering/phase2-20261122/queue.md`), Git diff, served revision,
+   and available data before drawing conclusions.
+2. Use the app at phone and desktop widths. On Dashboard, scan for a price
+   and open its evidence and Follow. In Data, find a game, change filters,
+   and reopen market history or a score. In Experiments, open a paper trade
+   and its audit or T−10 trail. In Settings, inspect collection status,
+   controls, and display preferences. Fill gaps in local data with the repo's
+   disposable fixtures and identify fixture observations in the handoff.
+3. For each issue, record the screen, state, observed behavior, and what it
+   costs the user. Check whether labels, containers, color, animation, and
+   icons communicate information or support an action. Look for repeated
+   headings, internal jargon, and status cues unsupported by evidence.
+   Prioritize misleading states, blocked actions, and buried primary results.
+   Keep price, time, source, size, fees, and collection limits legible.
+4. Implement the evidenced fixes with existing components and tokens. Keep
+   collection controls, saved evidence, and user data intact. Update the guide
+   when it describes a different journey from the one the app supports.
+5. Reopen the changed journeys and verify affected populated, empty, loading,
+   delayed, and failure states. Run the relevant existing browser and
+   repository checks. Finish supported fixes before the handoff. Report the
+   concrete before and after, the checks and results, and any limits of the
+   local evidence.
+
 ## Focused checks
 
 Start with `.venv/bin/python scripts/ci/affected.py --plan` to see the complete

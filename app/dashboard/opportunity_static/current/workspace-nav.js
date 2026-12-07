@@ -63,6 +63,15 @@ const referenceReasons = {
   source_unavailable:'The reference worker is unavailable.',
 };
 
+const referenceIssueLabels = {
+  blocked: 'Sportsbook updates blocked',
+  stale: 'Sportsbook odds are stale',
+  paused: 'Sportsbook updates paused',
+  retired: 'Sportsbook source retired',
+  stopped: 'Sportsbook updates stopped',
+  unavailable: 'Sportsbook updates unavailable',
+};
+
 function referenceSummary(reference, note, includeReceipt) {
   if (reference.state === 'retired') return 'The Odds API is retired. Retained prices and accounting remain available.';
   const state = {blocked:'blocked', ready:'ready', stale:'stale', paused:'paused',
@@ -125,6 +134,7 @@ function mountCollectionStatus(nav) {
   const problem = document.createElement('p');
   problem.hidden = true;
   const banner = document.querySelector('[data-reference-collection]');
+  const referenceIssue = document.getElementById('dashboard-reference-issue');
   const referenceDetail = document.createElement('p');
   referenceDetail.hidden = true;
   const controls = document.createElement('a');
@@ -137,14 +147,19 @@ function mountCollectionStatus(nav) {
   let reading = false, latestReference;
   function updateReference(note) {
     if (!latestReference) return;
-    const issue = ['blocked','stale','paused','retired','stopped','unavailable'].includes(latestReference.state);
+    const issueLabel = Object.hasOwn(referenceIssueLabels, latestReference.state)
+      ? referenceIssueLabels[latestReference.state] : '';
     const message = referenceSummary(latestReference, note, true);
     if (banner) {
-      banner.hidden = !issue;
+      banner.hidden = !issueLabel;
       banner.dataset.state = latestReference.state;
       if (banner.textContent !== message) banner.textContent = message;
     }
-    referenceDetail.hidden = Boolean(banner && issue) || !message;
+    if (referenceIssue) {
+      referenceIssue.hidden = !issueLabel;
+      if (referenceIssue.textContent !== issueLabel) referenceIssue.textContent = issueLabel;
+    }
+    referenceDetail.hidden = Boolean(banner && issueLabel) || !message;
     referenceDetail.textContent = referenceDetail.hidden ? '' : referenceSummary(latestReference, note, !banner);
   }
   async function update() {
