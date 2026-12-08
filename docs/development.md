@@ -191,7 +191,8 @@ decision application disabled for that loader check.
 
 Default pytest discovery starts in `tests/`, `browser_tests/` and
 `integration_tests/`. Saved diagnostics under `test-results/` are outside the
-default search. Normal collection also excludes five historical modules whose
+default search. Database integration cases run through `scripts/ci/postgres.py`
+and skip when invoked without its disposable cluster. Normal collection also excludes five historical modules whose
 fixtures live under the ignored `evidence/` directory. Pass a module by
 filename to opt in, for example `.venv/bin/python -m pytest -q tests/test_public_page.py`.
 Restore the corresponding retained evidence to its original paths first.
