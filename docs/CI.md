@@ -16,15 +16,16 @@ continues to own affected runtime and release checks.
 [CI](../.github/workflows/ci.yml) runs on pushes to `main` and manual dispatch.
 A required candidate job selects tests and runs the affected Playwright,
 PostgreSQL and portable checks against the exact candidate revision. The
-personal release job performs source validation, cached image verification and deployment
-within its existing two-minute runner budget. GitHub queue time and candidate
-validation are recorded separately. Failure in either job blocks deployment.
+personal release job has 110 seconds to prepare the release, including setup,
+source validation, image verification and publication. GitHub queue time,
+candidate validation and host rollout are measured separately. Failure in either
+job prevents a successful deployment receipt.
 
 After locked tool installation, focused validation runs alongside private-proxy
 checks and image preparation/publication. Every selected check, the proxy check
 and all image identities must pass before SSH handoff. Publishing a candidate
-image does not authorize its deployment. This overlaps independent work while
-preserving the server rollout allowance and the two-minute job limit.
+image does not authorize its deployment. After handoff, the job waits for the
+host's health checks and any rollback under the host's existing Compose wait limits.
 
 The candidate job runs browser, SQL and portable checks concurrently. Larger
 SQL selections use two isolated clusters with separate reports. The release
@@ -98,8 +99,8 @@ workflow or separate full-suite success is required for ordinary private use.
 
 [Full validation](../.github/workflows/full-validation.yml) preserves broader
 regression, browser, package/security and four-shard PostgreSQL checks for an
-explicit investigation. It is manual-only and outside the two-minute normal
-release path. Its optional `compose_rehearsal` input boots disposable storage and
+explicit investigation. It is manual-only. Its optional `compose_rehearsal`
+input boots disposable storage and
 all role images, then rehearses web replacement without provider credentials.
 The older focused [assurance workflow](../.github/workflows/assurance.yml)
 is also manual-only. Neither adds a hidden nightly or weekly full-test gate.
@@ -145,9 +146,11 @@ selected contracts. A full-validation result describes the separately executed
 suite. Keep both distinct from actual source acquisition, research coverage,
 probability quality and trading results.
 
-Measure the complete job, including setup and release, against the two-minute
-budget. Cold downloads, runner queue and exceptional migration work must remain
-visible. Preserve backups and data guards while optimizing measured bottlenecks.
+Record preparation, including setup and cold downloads, against its 110-second
+budget. Record host rollout, GitHub queue and migration time separately.
+The release artifact includes the server log when SSH returns it. After a
+disconnect, check `/srv/predict/last-release.log` and the active image digests
+before retrying.
 
 On December 3, 2026, GitHub reported zero effective rules for `main` and no
 classic branch protection. The candidate and release dependency above is the

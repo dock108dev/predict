@@ -23,6 +23,7 @@ EVALUATION_RECORD_BYTE_CAP = 4 * 1024 * 1024
 # Keep the retired cohort's observation sublimit. Current checkpoint and market
 # witnesses share the wider allocation under the existing SQL and disk guards.
 OBSERVATION_BYTE_CAP = 96 * 1024 * 1024
+CONDITIONAL_CALCULATION = "historical_conditional_calculation"
 # Includes 292 MiB for the refreshed December 8 slate and schedule growth.
 # The database and filesystem admission checks still govern writes.
 TOTAL_BYTE_CAP = 2632 * 1024 * 1024
@@ -70,7 +71,13 @@ def retention_usage(db, *, protect_late=False, at=None):
     """One allocation owner for historical research and checkpoint evidence."""
     row = dict(db.execute("""SELECT count(*) records,COALESCE(sum(payload_bytes),0) total,
         COALESCE(sum(payload_bytes) FILTER(WHERE kind='observation'),0) observations,
-        max(recorded_at) latest_recorded_at FROM public.research_record""").fetchone())
+        COALESCE(sum(payload_bytes) FILTER(WHERE kind='observation' AND cohort_id IS NULL
+            AND payload->>'designation'=%s),0) conditional_calculation_bytes,
+        max(recorded_at) latest_recorded_at FROM public.research_record""",
+        (CONDITIONAL_CALCULATION,)).fetchone())
+    # Retiring an inapplicable calculation uses the bounded observation allowance.
+    # A future checkpoint reservation cannot prevent preserving its prior value.
+    row["total"] -= row["conditional_calculation_bytes"]
     slots = db.execute("SELECT count(*) n FROM public.research_retention_disposition").fetchone()["n"]
     row["reserved"] = slots * DISPOSITION_SLOT_BYTES + ACCOUNTING_BYTES
     row.update(experiment_records=0, experiment_bytes=0, experiment_reserved_bytes=0,
@@ -210,8 +217,10 @@ def _record(db, kind, payload, *, cohort_id=None, case_key=None, slot=None):
         raise ValueError("research_record_capacity")
     if db.execute("SELECT 1 FROM public.research_record WHERE id=%s", (identity,)).fetchone():
         return dict(body, id=identity)
-    used = retention_usage(db, protect_late=True)
-    if used["total"] + used["reserved"] + size > TOTAL_BYTE_CAP or (
+    conditional = (kind == "observation" and cohort_id is None
+                   and payload.get("designation") == CONDITIONAL_CALCULATION)
+    used = retention_usage(db, protect_late=not conditional)
+    if (not conditional and used["total"] + used["reserved"] + size > TOTAL_BYTE_CAP) or (
         kind == "observation" and used["observations"] + size > OBSERVATION_BYTE_CAP
     ):
         raise ValueError("research_retention_capacity")
@@ -930,6 +939,7 @@ def status(db):
         row["latest_recorded_at"] = row["latest_recorded_at"].isoformat()
     allocation = used["reserved"]
     return dict(row, byte_cap=TOTAL_BYTE_CAP, observation_byte_cap=OBSERVATION_BYTE_CAP,
+                conditional_calculation_bytes=used["conditional_calculation_bytes"],
                 record_byte_caps=dict(ordinary=RECORD_BYTE_CAP, evaluation=EVALUATION_RECORD_BYTE_CAP),
                 disposition_allocation_bytes=allocation, total_allocation_bytes=row["retained_bytes"]+allocation,
                 retention_dispositions=retention_disposition_summary(db), retention_accounting=retention_accounting(db),
@@ -946,7 +956,7 @@ def preserve_conditional(db, payload, *, record=None, fee_input=None,
     with db.transaction():
         _writer_lock(db)
         return _record(db, "observation", dict(
-            designation="historical_conditional_calculation",
+            designation=CONDITIONAL_CALCULATION,
             reason=reason,
             original_calculation=payload, source_record=record, fee_input=fee_input,
         ), case_key=payload["id"])

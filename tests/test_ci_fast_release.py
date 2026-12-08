@@ -152,20 +152,20 @@ def test_schema_maintenance_sends_checked_full_protocol_past_fast_budget(release
     ]
 
 
-def test_schema_maintenance_uses_runner_deadline_for_ssh(release, monkeypatch):
+def test_only_fast_preparation_uses_the_preparation_deadline(release, monkeypatch):
     deadlines = []
 
     def run(command, *, timeout, **_):
-        assert command == ["ssh"]
         deadlines.append(timeout)
         return SimpleNamespace(returncode=0, stdout="")
 
     monkeypatch.setattr("subprocess.run", run)
+    module["Release"].run(release, ["docker"], name="web-build")
     module["Release"].run(release, ["ssh"], name="server-release")
     release.schema_maintenance = True
     module["Release"].run(release, ["ssh"], name="server-release")
-    assert 0 < deadlines[0] <= module["BUDGET_SECONDS"]
-    assert deadlines[1] is None
+    assert 0 < deadlines[0] <= module["PREPARATION_BUDGET_SECONDS"]
+    assert deadlines[1:] == [None, None]
 
 
 def test_publish_only_and_maintenance_are_rejected_before_runner_work(release):

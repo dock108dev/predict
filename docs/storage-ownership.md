@@ -72,6 +72,13 @@ have separate dispositions. Working ingress applies the existing source pause,
 Stop, scope, receipt-ordering and storage rules. The handoff makes no second
 provider request and does not create a research capture.
 
+When a fee or settlement review invalidates a current calculation, the
+collector keeps the original in conditional history before publishing the
+refusal. These records count against the observation allowance and the
+physical SQL and disk limits. Checkpoint reservations apply to the shared
+research allocation, and conditional history is accounted for in
+`conditional_calculation_bytes`.
+
 Dashboard initial load, refresh and notification-driven updates read the
 same working offers as Follow and Data Upcoming. Notifications signal a
 committed change. Each read applies its own grouping and filters over the

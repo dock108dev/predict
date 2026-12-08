@@ -430,7 +430,11 @@ docker() {
             ;;
     esac
 }
-release
+if [[ $interrupted_dump == 1 ]]; then
+    release
+else
+    run_release
+fi
 """,
                 "fixture",
                 str(RELEASE),
@@ -697,6 +701,33 @@ def test_archive_health_failure_is_a_failed_release_even_after_rollback(release_
     assert all("--wait --wait-timeout 180" in line for line in rollouts)
     assert installed.read_text() == image_env(previous)
     assert not any(line.startswith("systemctl") for line in commands)
+
+
+def test_host_release_keeps_its_log_and_finishes_after_disconnect(tmp_path):
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            """
+source "$1"
+release() {
+    kill -HUP 0
+    echo 'Previous images restored after failed health check.'
+    return 1
+}
+run_release
+""",
+            "fixture",
+            str(RELEASE),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        start_new_session=True,
+        timeout=10,
+    )
+    assert result.returncode != 0
+    assert "Previous images restored" in (tmp_path / "last-release.log").read_text()
 
 
 def test_reused_unhealthy_service_cannot_produce_success(release_host):

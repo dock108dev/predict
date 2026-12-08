@@ -91,7 +91,6 @@ jobs:
     needs: candidate
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.schema_maintenance && 360 || 2 }}
     environment: hetzner
     permissions:
       contents: read

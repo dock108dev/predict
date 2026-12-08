@@ -86,9 +86,10 @@ Push to `main` to run **CI**. The candidate job selects and verifies the
 affected portable, PostgreSQL, and Chromium cases. The release job checks
 the exact candidate evidence, exercises the private proxy, builds or reuses
 role images, publishes pinned digests, and deploys through restricted SSH.
-The ordinary release job has two minutes. Candidate validation and GitHub
-queue time are measured separately. Failed checks stop the release, and main is
-rechecked before build and server handoff. Full validation is manual.
+The ordinary release has 110 seconds to prepare the handoff. Candidate
+validation, GitHub queue time and host rollout are measured separately.
+Failed checks stop the release, and main is rechecked before build and server
+handoff. Full validation is manual.
 [CI contract](CI.md)
 
 For manual rescue, select **Run workflow** on **CI**, choosing `main`, or use
@@ -99,14 +100,18 @@ The run summary records exact SHA, selected validation, cache/build, smoke,
 publication and deployment times. An intentional stale/disabled skip is explicit.
 
 Normal releases use the fast image-manifest protocol and refuse unapplied schema
-migrations before stopping or reconfiguring services. A full database backup can
-exceed the normal two-minute budget. For an authorized schema release, choose
+migrations before stopping or reconfiguring services. For an authorized schema release, choose
 **Run workflow** on **CI**, select `main`, and enable `schema_maintenance`, or run
 `gh workflow run ci.yml --ref main -f schema_maintenance=true`. Leave
 `publish_only` off. The same focused checks and current-main checks run before
-the guarded release. The maintenance run uses GitHub's standard job allowance
-while the host retains its pre-migration backup, applies the migration, and
-verifies service health. Subsequent pushes use the normal fast path.
+the guarded release. The host retains its pre-migration backup, applies the
+migration, and verifies service health. Subsequent pushes use the normal fast path.
+
+Once SSH hands off a complete manifest, the host writes
+`/srv/predict/last-release.log` and retains the deploy lock through health
+verification and any rollback, including if SSH disconnects. Inspect that log
+and compare running images with `current-images.env` before retrying a
+disconnected deployment.
 
 The deploy job requires `HETZNER_DEPLOY_ENABLED=true` and a branch allowed by
 the `hetzner` GitHub environment. Set `HETZNER_HOST` and the pinned `HETZNER_KNOWN_HOSTS`

@@ -380,11 +380,19 @@ resume_previous() {
     [[ -z $archive_was_running ]] || compose start archive
 }
 
+run_release() (
+    # A disconnected runner must not interrupt health verification or rollback.
+    # Keep the host log outside the SSH pipe until the operation finishes.
+    trap '' HUP
+    trap 'cat ./last-release.log >&2 || true' EXIT
+    (release) >./last-release.log 2>&1
+)
+
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
     cd /srv/predict
     unset DOCKER_HOST DOCKER_CONTEXT COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES
     exec 9>deploy.lock
     flock -x 9
-    release
+    run_release
 fi

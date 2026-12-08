@@ -14,7 +14,7 @@ import time
 
 REPOSITORY = "ghcr.io/dock108dev/predict"
 ROLES = ("web", "collector", "archive")
-BUDGET_SECONDS = 110  # Leave job time for evidence upload and cache housekeeping.
+PREPARATION_BUDGET_SECONDS = 110
 DIGEST = re.compile(re.escape(REPOSITORY) + r"@sha256:[a-f0-9]{64}")
 SCHEMA_MAINTENANCE_REQUIRED = (
     "Schema maintenance required; current services unchanged. "
@@ -23,13 +23,15 @@ SCHEMA_MAINTENANCE_REQUIRED = (
 
 
 def remaining(started, *, now=None):
-    return BUDGET_SECONDS - ((time.time() if now is None else now) - started)
+    return PREPARATION_BUDGET_SECONDS - (
+        (time.time() if now is None else now) - started
+    )
 
 
 def require_time(started, minimum, stage):
     if remaining(started) < minimum:
         raise RuntimeError(
-            "Two-minute budget has insufficient time for "
+            "Release preparation budget has insufficient time for "
             + stage
             + "; existing server was not changed"
         )
@@ -71,7 +73,7 @@ class Release:
                 env=env,
                 cwd=cwd,
                 timeout=None
-                if self.schema_maintenance
+                if self.schema_maintenance or name == "server-release"
                 else max(1, remaining(self.started)),
                 text=True,
             )
@@ -271,8 +273,6 @@ class Release:
                 status="SKIPPED", reason="Main advanced before server handoff"
             )
             return
-        if not self.schema_maintenance:
-            require_time(self.started, 55, "server handoff")
         host = os.environ["SSH_HOST"]
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]+", host):
             raise ValueError("Invalid deployment host")
@@ -298,6 +298,9 @@ class Release:
             + "\n"
             + manifest
         )
+        if not self.schema_maintenance:
+            require_time(self.started, 0, "server handoff")
+        self.result["preparation_seconds"] = round(time.time() - self.started, 3)
         self.phase(
             "deploy",
             lambda: self.run(
@@ -326,11 +329,16 @@ class Release:
     def report(self):
         self.result.update(
             elapsed_seconds=round(time.time() - self.started, 3),
-            budget_seconds=None if self.schema_maintenance else BUDGET_SECONDS,
+            preparation_budget_seconds=(
+                None if self.schema_maintenance else PREPARATION_BUDGET_SECONDS
+            ),
             observed_at=datetime.now(timezone.utc).isoformat(),
         )
         output = Path("test-results/release")
         output.mkdir(parents=True, exist_ok=True)
+        server_log = self.directory / "server-release.log"
+        if server_log.exists():
+            shutil.copyfile(server_log, output / server_log.name)
         (output / "metrics.json").write_text(json.dumps(self.result, indent=2) + "\n")
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
@@ -342,6 +350,11 @@ class Release:
                     + str(self.result["elapsed_seconds"])
                     + " seconds. Queue time is separate.\n\n"
                 )
+                if "preparation_seconds" in self.result:
+                    summary.write(
+                        f"Preparation and checks took {self.result['preparation_seconds']} seconds "
+                        "before server handoff.\n\n"
+                    )
                 summary.write("| Stage | Seconds |\n| --- | ---: |\n")
                 for name, value in self.phases.items():
                     summary.write("| " + name + " | " + str(value) + " |\n")

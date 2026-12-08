@@ -216,18 +216,34 @@ class ResearchCatalogSQL(PregameFixture):
             self.assertEqual(detail['historical_conditional_calculation'], legacy)
             self.assertEqual(reads.read(dict(filters, calculation_status='positive'))['total'], 0)
             self.assertEqual(reads.read(dict(filters, calculation_status='negative'))['total'], 0)
-            from app.research.records import preserve_conditional
+            from app.collection.current_policy import price_routes
+            from app.research import records
             with self.connect() as db:
-                prior = preserve_conditional(db, legacy, record={'retained_source': True}, fee_input={'conditional': True})
-                db.execute('''UPDATE public.current_pregame_calculation SET reason=%s,
-                    payload=NULL,net_ev=NULL,opportunity_score=NULL WHERE contract_id=%s''',
-                    ('provider_venue_fee_applicability_unestablished', poly))
+                db.execute("""INSERT INTO current_pregame_work(provider,native_event_id)
+                    SELECT provider,native_event_id FROM current_event
+                    WHERE provider='sportsgameodds' ON CONFLICT DO NOTHING""")
+                usage = records.retention_usage(db, protect_late=True)
+                routes = price_routes({'direct_polymarket_us_enabled': False})
+                with (patch.object(records, 'TOTAL_BYTE_CAP', usage['total'] + usage['reserved']),
+                      patch('app.storage.current_pregame.configured_routes', return_value=routes)):
+                    result = self.process(db)
+                    self.assertTrue(result)
+                    self.assertTrue(all('error' not in job for job in result), result)
+                    with self.assertRaisesRegex(ValueError, 'research_retention_capacity'):
+                        records._record(db, 'observation', {'designation': 'prospective'})
+                history = records.conditional_history(db, poly)
+                self.assertEqual(len(history), 1)
+                usage = records.retention_usage(db)
+                self.assertGreater(usage['conditional_calculation_bytes'], 0)
+                with patch.object(records, 'OBSERVATION_BYTE_CAP', usage['observations']):
+                    with self.assertRaisesRegex(ValueError, 'research_retention_capacity'):
+                        records.preserve_conditional(db, legacy, reason='another_retirement')
             rebuilt = reads.read(filters)
             selected = next(row for row in rebuilt['rows'] if row['identity']['contract_id'] == poly)
             detail = reads.detail(dict(token=rebuilt['token'], id=selected['id'], revision=selected['revision']))
             self.assertIsNone(detail['calculation_payload'])
             self.assertEqual(detail['historical_conditional_calculation'], legacy)
-            self.assertEqual(detail['historical_conditional_history'][0]['id'], prior['id'])
+            self.assertEqual(detail['historical_conditional_history'][0]['id'], history[0]['id'])
         finally:
             reads.close()
 
