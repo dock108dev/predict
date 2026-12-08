@@ -45,6 +45,7 @@ class PregameOwner:
         self.task = asyncio.create_task(
             self.run(), name="predict-current-pregame-recovery"
         )
+        self.service.sink.sgo_calculation_wake = self.wake.set
 
     def seed(self):
         from app.comparison.current_pregame import VERSION
@@ -163,6 +164,7 @@ class PregameOwner:
 
     async def close(self):
         self.closed = True
+        self.service.sink.sgo_calculation_wake = None
         self.wake.set()
         if self.experiment_depth:
             await self.experiment_depth.close()

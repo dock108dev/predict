@@ -813,8 +813,7 @@ def test_offer_and_reference_evidence_share_one_bounded_ingress(tmp_path,study_f
         reference = {'id':'reference'}
         frames = [{'event_id':'e1'}]
         with patch('app.collection.sportsgameodds_worker.current_rows', return_value=([record], [])), \
-             patch('app.storage.sportsgameodds_reference.prepare_page', return_value=[reference]), \
-             patch('app.storage.sportsgameodds_reference.prepare_frames', return_value=frames), \
+             patch('app.storage.sportsgameodds_reference.prepare_page_and_frames', return_value=([reference], frames)), \
              patch('app.collection.sportsgameodds_study.observe',side_effect=OSError('fixture study failure')):
             await worker._publish(page, include_alternates=study_fails)
             admission_at = worker.now()

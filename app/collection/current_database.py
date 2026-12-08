@@ -157,6 +157,7 @@ class DatabaseIngressSink:
         self.normalizer_lock=Lock()
         self.sgo_monitor_admission_idle = Event()
         self.sgo_monitor_admission_idle.set()
+        self.sgo_calculation_wake = None
         self.process_normalization=process_normalization
         self._catalog_index_owner=None
         self._catalog_indexes=None
@@ -273,6 +274,8 @@ class DatabaseIngressSink:
         if revoked.is_set():raise asyncio.CancelledError()
         adoption_started = monotonic() if sample is not None else None
         result = self.finish(prepared, states)
+        if monitor_receipt and not row.get('collection_run') and self.sgo_calculation_wake is not None:
+            self.sgo_calculation_wake()
         if sample is not None:
             sample.update(reducer_adoption_seconds=monotonic()-adoption_started, ingress_completed_at=utc())
         return result
@@ -298,7 +301,7 @@ class DatabaseIngressSink:
 
     def _prepare(self,row,states,revoked=None,*,precomputed=None):
         from app.storage.current_rows import CurrentRowStore, LOCK
-        from app.dashboard.current_contract import packed
+        from app.dashboard.current_contract import packed_size
         from copy import deepcopy
         now=utc()
         from time import monotonic
@@ -318,7 +321,7 @@ class DatabaseIngressSink:
                 raise ValueError('current_ingress_raw_payload_unsupported: use admitted current records')
             observation_bytes = None
             if row['type']!='coverage_inventory':
-                observation_bytes = len(packed(row))
+                observation_bytes = packed_size(row)
                 if observation_bytes>self.config['ingress_bytes']:raise ValueError('Current ingress observation capacity')
             if row['type'] in ('novig_native_records','sgo_status','oddslink_prophetx_records'):
                 candidate=self.reducer
@@ -560,6 +563,7 @@ class DatabaseIngressSink:
                         phase('sgo_reference')
                         upsert_rows(db, row['sgo_reference_rows'], dashboard_changes=quote_changes,
                                     last_seen_changes=last_seen_changes)
+                        phase('sgo_offer_links')
                         sgo_links = current_offer_quote_links(db, sgo_links)
                         records = [record for record in records if contract_id(record) in sgo_links]
                         phase('sgo_frames')
@@ -686,12 +690,13 @@ class DatabaseIngressSink:
                             last_seen_projection = dict(state='projection_failed', saved=0)
                         if revoked is not None and revoked.is_set():raise asyncio.CancelledError()
                     if sgo_links is not None:
-                        phase('commit_observation')
+                        phase('paper_trail_write')
                         from app.storage.paper_t10_trail import record_sportsbook
 
                         occurrences = [(frame['event_id'], frame['facts']['starts_at'])
                                        for frame in row['sgo_event_frames']]
                         record_sportsbook(db, occurrences, received_at=row['received_at'], at=utc())
+                        phase('commit_observation')
                 if sgo_links is not None:
                     sql_committed_at = utc()
                     sql_committed = phase('sql_committed')
@@ -770,6 +775,12 @@ class DatabaseIngressSink:
         from app.storage.pregame_cohorts import attempt_projection
 
         try:
+            if (sgo_links is not None and row.get('collection_mode') == 'monitor'
+                    and cohort_key is None and self.sgo_calculation_wake is not None):
+                # Admission triggers already queued the newest committed game
+                # revision. The normal owner drains it with acquisition priority.
+                phase('current_calculation_deferred')
+                return
             sources = [record['quote']['source'] if 'quote' in record else record.get('source')
                        for record in records]
             keys = {source['provider']+':'+source['native_event_id'] for source in sources if source}

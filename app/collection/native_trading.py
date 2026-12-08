@@ -71,6 +71,7 @@ class NativeTrading:
         self.catalog = Catalog()
         self.bindings = {}
         self.attempted = {}
+        self.planned_books = {}
         self.discovered = {}
         self.references = {}
         self.priced_expiries = {}
@@ -114,6 +115,7 @@ class NativeTrading:
         from .runtime_status import AUTHORITY_LOCK
 
         monitor_idle = self.monitor_admission_idle()
+        connection_started = monotonic()
         if timing is not None:
             timing["writer_started_at"] = self.now().isoformat()
         with self.connector() as db:
@@ -121,6 +123,8 @@ class NativeTrading:
             # preceding native commit and the latest runtime authority.
             # The dedicated connection releases both locks when it closes.
             lock_started = monotonic()
+            if timing is not None:
+                timing["connection_ms"] = round((lock_started - connection_started) * 1000, 3)
             def deferred(reason):
                 if timing is not None:
                     timing["lock_and_guard_ms"] = round((monotonic() - lock_started) * 1000, 3)
@@ -177,7 +181,9 @@ class NativeTrading:
                 at = self.now()
                 write_started = monotonic()
                 prune = self.last_pruned is None or at - self.last_pruned >= timedelta(minutes=1)
-                result = publish(db, accepted, at=at, prune=prune)
+                result = (publish(db, accepted, at=at, prune=prune, timing=timing)
+                          if timing is not None else publish(db, accepted, at=at, prune=prune))
+                commit_started = monotonic()
                 if timing is not None:
                     timing["commit_started_at"] = self.now().isoformat()
             if timing is not None:
@@ -186,6 +192,7 @@ class NativeTrading:
                     commit_observed_by=self.now().isoformat(),
                     lock_and_guard_ms=round((write_started - lock_started) * 1000, 3),
                     publication_and_commit_ms=round((monotonic() - write_started) * 1000, 3),
+                    commit_ms=round((monotonic() - commit_started) * 1000, 3),
                     published_rows=result.get("published", 0),
                 )
             if prune:
@@ -202,6 +209,10 @@ class NativeTrading:
         monitor_idle = self.monitor_admission_idle()
         for start in range(0, len(values) or 1, WRITE_BATCH):
             batch = dict(values[start : start + WRITE_BATCH])
+            submitted = self.now().isoformat()
+            batch_started = monotonic()
+            monitor_wait = 0.0
+            sample = {} if timing is not None or any(book.get("_record") for book in batch.values()) else None
             while True:
                 if not self.enabled():
                     if timing is not None:
@@ -209,18 +220,34 @@ class NativeTrading:
                     return False
                 if monitor_idle is not None and not monitor_idle.is_set():
                     if wait_for_sgo_turn:
+                        waiting = monotonic()
                         await owned_thread(monitor_idle.wait, .25)
+                        monitor_wait += monotonic() - waiting
                         continue
                     result = dict(state="deferred", reason=SGO_MONITOR_ADMISSION_PENDING)
                 else:
-                    result = await owned_thread(
-                        self.write, batch, **({"timing": timing} if timing is not None else {})
-                    )
+                    result = await owned_thread(self.write, batch, **({"timing": sample} if sample is not None else {}))
                 reason = result.get('reason')
                 if not wait_for_sgo_turn:
                     break
                 if reason != SGO_MONITOR_ADMISSION_PENDING:
                     break
+            if sample is not None:
+                sample.update(submitted_at=submitted, monitor_wait_ms=round(monitor_wait * 1000, 3),
+                              save_batch_ms=round((monotonic() - batch_started) * 1000, 3))
+                for witness in sample.get("notice_witnesses", ()):
+                    plan = self.planned_books.get(witness["venue"], {}).get(
+                        (witness["event_id"], witness["market_id"]))
+                    requested = witness["requested_at"]
+                    if plan and requested and stamp(requested) >= plan[0]:
+                        witness["planned_at"] = plan[0].isoformat()
+                        if plan[1] is not None:
+                            witness["scheduled_due_at"] = plan[1].isoformat()
+                for venue in {book["venue"] for book in batch.values()}:
+                    activity = self.progress["feed_activity"].setdefault(venue, {})
+                    activity["recent_publications"] = [*activity.get("recent_publications", ())[-7:], sample]
+                if timing is not None:
+                    timing.update(sample)
             self.references.update(result.pop("references", {}))
             self.priced_expiries.update(result.pop("priced_expiries", {}))
             for venue, clocks in result.pop("feed_publications", {}).items():
@@ -477,6 +504,7 @@ class NativeTrading:
 
     def _book_plan(self, venue_filter):
         at = self.now()
+        self.planned_books[venue_filter] = planned = {}
         if venue_filter == 'novig':
             self.novig_t10_turn = False
         by_venue = defaultdict(dict)
@@ -557,7 +585,11 @@ class NativeTrading:
                 urgent + renewals + _choose_books(hot, hot_count) + _choose_books(near, near_count)
                 + _choose_books(distant, limit - hot_count - near_count)
             )
-            for _, _, key, _, _, bindings in selected:
+            for due_at, _, key, _, _, bindings in selected:
+                # A first observation or a renewal picked by expiry has no
+                # elapsed interval from an ordinary scheduled due time.
+                ordinary_due = due_at if key in self.attempted and key not in renewing else None
+                planned[key[1:]] = (at, ordinary_due)
                 if venue != "novig":
                     self.attempted[key] = at
                 result.update(bindings)

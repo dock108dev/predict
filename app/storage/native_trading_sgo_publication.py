@@ -88,7 +88,11 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
             AND (source.family IS NULL OR (source.family=o.family AND source.line=o.line))
         GROUP BY o.id
     )
-    SELECT o.id,o.book,o.record,a.inputs FROM affected a
+    SELECT o.id,a.inputs,o.book->>'venue' AS book_venue,
+        o.book->>'valid_until' AS valid_until,
+        o.book->>'lifecycle_valid_until' AS lifecycle_valid_until,
+        o.book#>>'{{receipts,0,source}}' AS receipt_source
+    FROM affected a
     JOIN public.native_trading_offer o ON o.id=a.id ORDER BY o.id""",
         (Jsonb(changes), events, at, paused_venues, events, at, paused_venues)).fetchall()
     if not rows:
@@ -96,20 +100,24 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
     # A new sportsbook line cannot renew native depth or terms. It is still
     # accepted as source authority, immediately invalidating the old exact
     # reference in readers. The next executable native image uses this line.
-    eligible = []
+    eligible = {}
     for row in rows:
-        book = row["book"]
+        book = dict(venue=row["book_venue"], valid_until=row["valid_until"],
+                    receipts=[dict(source=row["receipt_source"])])
         depth_until = dashboard_execution_until(book)
-        terms_until = book.get("lifecycle_valid_until")
+        terms_until = row["lifecycle_valid_until"]
         if (depth_until and depth_until <= at) or (terms_until and stamp(terms_until) <= at):
             continue
-        eligible.append(row)
+        eligible[row["id"]] = row["inputs"]
     expired = len(rows) - len(eligible)
     if not eligible:
         return dict(affected=len(rows), published=0, expired=expired)
-    observations = {row["id"]: dict(row["book"], _record=row["record"]) for row in eligible}
-    delivery = {row["id"]: dict(received_at=stamp(received_at).isoformat(),
-                              receipt_sha256=receipt_sha256, inputs=row["inputs"]) for row in eligible}
+    observed = stamp(received_at).isoformat()
+    delivery = {cid: dict(received_at=observed, receipt_sha256=receipt_sha256, inputs=inputs)
+                for cid, inputs in eligible.items()}
+    observations = {row["id"]: dict(row["book"], _record=row["record"]) for row in db.execute(
+        "SELECT id,book,record FROM public.native_trading_offer WHERE id=ANY(%s) ORDER BY id",
+        (list(delivery),))}
     reason = None
     try:
         # The surrounding transaction owns accepted SGO facts. The savepoint
@@ -133,5 +141,5 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
             WHERE o.id=ANY(%s) AND (o.net_ev IS NOT NULL
               OR o.game_link->>'reference_publication_reason' IS DISTINCT FROM %s)""",
             (reason, list(observations), reason))
-        return dict(affected=len(rows), published=0, expired=expired, unavailable=len(eligible), reason=reason)
+        return dict(affected=len(rows), published=0, expired=expired, unavailable=len(delivery), reason=reason)
     return dict(affected=len(rows), published=result["published"], expired=expired)

@@ -89,7 +89,7 @@ class PageTransport:
         self.started = asyncio.Event()
 
     async def fetch(self, params, key):
-        assert key == 'monitor-fixture' and params['leagueID'] == LEAGUE
+        assert key == 'monitor-fixture' and (params.get('leagueID') == LEAGUE or params.get('eventIDs'))
         body = self.bodies.popleft()
         started = clock()
         self.started.set()
@@ -295,6 +295,51 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         with self.connect() as db:
             self.assertEqual(db.execute('SELECT receipt_sha256 FROM market_pull_receipt WHERE attempt_id=%s',
                                        (index_trace['attempt_id'],)).fetchone()['receipt_sha256'], index_trace['receipt_sha256'])
+
+    async def test_exact_refresh_returns_with_recoverable_latest_calculation(self):
+        from app.collection.sportsgameodds_adapter import parse_page
+        from app.storage.current_pregame import process
+
+        worker, transport, _ = await self.monitor_fixture()
+        event = authored_events(clock())[0]
+        event_id = event['eventID']
+        body = json.dumps(dict(data=[event], success=True)).encode()
+        worker.events[event_id] = parse_page(body, clock().isoformat()).events[0]
+        params = worker.params(event_ids=[event_id])
+        wake = asyncio.Event()
+        self.service.sink.sgo_calculation_wake = wake.set
+
+        receipts = {}
+        with patch('app.storage.current_pregame.process', wraps=process) as inline:
+            for price in ('+120', '+135'):
+                wake.clear()
+                event['odds'][HOME_SPREAD]['byBookmaker']['fanduel'].update(
+                    odds=price, lastUpdatedAt=clock().isoformat())
+                transport.bodies.append(json.dumps(dict(data=[event], success=True)).encode())
+                receipt = await worker._fetch(params)
+                receipts[receipt.attempt_id] = receipt.receipt_sha256
+                self.assertTrue(wake.is_set())
+            inline.assert_not_called()
+
+        # A fresh connection has everything it needs after the collector
+        # exits. The queued work resolves the latest admitted page.
+        with self.connect() as db:
+            queued = db.execute('SELECT revision FROM current_pregame_work WHERE native_event_id=%s',
+                                (event_id,)).fetchone()
+            self.assertGreaterEqual(queued['revision'], 2)
+            self.assertEqual([row['key'] for row in process(db, keys=['sportsgameodds:'+event_id])],
+                             ['sportsgameodds:'+event_id])
+            self.assertIsNone(db.execute('SELECT revision FROM current_pregame_work WHERE native_event_id=%s',
+                                         (event_id,)).fetchone())
+            self.assertEqual(db.execute("""SELECT facts->>'price_american' AS odds
+                FROM current_sgo_reference WHERE event_id=%s AND bookmaker_id='fanduel'
+                  AND facts->>'odd_id'=%s AND facts->>'receipt_sha256'=%s""",
+                (event_id, HOME_SPREAD, receipt.receipt_sha256)).fetchone()['odds'], '+135')
+            stored = db.execute('SELECT attempt_id,receipt_sha256 FROM market_pull_receipt WHERE attempt_id=ANY(%s)',
+                                (list(receipts),))
+            self.assertEqual({row['attempt_id']: row['receipt_sha256'] for row in stored}, receipts)
+        ledger = worker.ledger.status(worker.window_id)
+        self.assertEqual((ledger['charged'], ledger['held']), (2, 0))
 
     async def test_precommit_failure_and_stop_preserve_paid_accounting_without_publication(self):
         from threading import Event

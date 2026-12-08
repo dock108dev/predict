@@ -84,6 +84,11 @@ def packed(value):
     return bytes(memoryview(output)[:size])
 
 
+def packed_size(value):
+    """Count canonical UTF-8 bytes without staging a body that nobody reads."""
+    return sum(len(chunk.encode()) for chunk in canonical_chunks(value))
+
+
 def identity(kind, value):
     return kind + ':' + hashlib.sha256(packed(value)).hexdigest()[:32]
 

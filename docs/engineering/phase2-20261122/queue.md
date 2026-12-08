@@ -363,6 +363,60 @@ The normal backup timer continues to supply daily backup evidence.
 The next naturally required schema release remains the live observation
 for migration-dump retention.
 
+### Ordinary odds publication latency
+
+Prompt 3 targets about one second from ordinary receipt to committed board
+availability. Start from installed capture release `040ea854` and confirm the
+actual code and runtime under test. Keep the December 8 scheduled checks for
+the paper reader and protected research capture tied to their installed
+revision.
+
+The December 7 Nets–Bulls refresh took 13.555 seconds from receipt to observed
+commit. Page preparation, reference upsert and linking, and current-row writes
+were the largest measured pre-commit stages. A separate 9.671-second
+post-commit calculation held the ingress call after the quote was readable.
+The authored shape-matched baseline committed in 0.909 seconds locally.
+Establish a representative baseline for the hosted slowdown before selecting
+a change. Measure exact native venue delivery through commit alongside the
+sportsbook path, and compare current-receipt latency and delay to the next
+receipt separately.
+
+Use `.local/t10-evening-20261207.P0ZVlg/hourly-trace/report.md` and the
+`nets-shape.json`, `test_nets_shape.py`, and `exact-offer-witnesses.json` files
+in `.local/predict-lead-audit-20261207.6aYxRf/`. Verify identical committed
+offer facts across Dashboard, Follow, and Data with ordinary concurrent
+collection, and preserve receipt ordering, finite confirmations, capture
+reservations, and paper decision evidence.
+
+The three hosted roles began on `040ea854`, healthy on schema 143.
+The local code baseline was `91975892`, which changed only this tracker
+relative to the installed version. The replay added occupied reference,
+history, line-presence, offer and snapshot relations and a competing native
+writer. The authored changed page committed in 1.108 seconds before changes.
+Reference admission and linking took 415 ms versus 159 ms on the sparse
+initial page. This recreated the extra reference work and the 296/57/239
+affected/published/expired split. The hosted-scale latency itself is still
+unexplained by this fixture.
+
+The final scaled replay committed the reprice in 0.994 seconds and three
+later confirmations in 0.700–0.712 seconds. Preparation fell from 179 to
+84 ms and reference admission plus link resolution from 415 to 388 ms.
+The final replay wrote about 40.0 MB of WAL through the changed page plus
+its competing native turn, close to the baseline. A separate 24-image
+native replay used one prior-head query instead of 24 and reduced median
+writer time from 67 to 62 ms. Exact-ID sportsbook refreshes hand off
+post-commit calculation to the durable pregame work owner. This frees the
+awaited ingress turn while keeping each offered price and its dependent
+board update in the original transaction. Tagged cohort staging keeps its
+own receipt and recovery path.
+
+Retain release and exact live evidence under
+`.local/ordinary-odds-publication-20261208/`. Keep the 5:50 PM capture
+and 6:50 PM paper checks on December 8. For each observation, record the web,
+collector, archive and schema identities before and after that check.
+Classify any mixed-revision sample by the exact role that produced it.
+Do not compare a pre-release receipt against candidate timings.
+
 ## December 7 interface audit
 
 The reusable audit prompt is in `docs/development.md` under **Predict

@@ -325,6 +325,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         count = 0
         refs, priced_expiries = {}, {}
         notices, confirmations = {}, {}
+        witnesses = {} if timing is not None else None
+        matching_seconds = writes_seconds = 0.0
         trail_offers = {}
         deferred_reason = None
         prior_sql = """SELECT o.*, snap.book_evidence->>'admitted_at' evidence_admitted_at,
@@ -347,9 +349,15 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 saved(market_id text,pull_id text,bet_id text,kickoff text,times jsonb,display jsonb,
                       posted jsonb,eligible_until text,reference_as_of text,liquidity jsonb) ON true
             WHERE o.id=ANY(%s) ORDER BY o.id FOR UPDATE OF o"""
-        # An exact revaluation turn reads immutable admitted book images.
-        # Load their prior presentation witnesses in one SQL round trip.
-        priors = {row["id"]: row for row in db.execute(prior_sql, (list(observations),))} if reference_only else {}
+        batch = [(contract_id(book["_record"]), book) for book in observations.values()
+                 if book.get("_record") and book.get("contract")]
+        ids = [cid for cid, _ in batch]
+        # Distinct selections can share the prior read. Repeated identities
+        # in an ordinary batch still see the earlier write to that same head.
+        bulk_priors = reference_only or len(ids) == len(set(ids))
+        prior_ids = list(observations) if reference_only else ids
+        priors = ({row["id"]: row for row in db.execute(prior_sql, (prior_ids,))}
+                  if bulk_priors and prior_ids else {})
 
         def remember(cid, reference_until, book):
             refs[cid] = reference_until
@@ -359,12 +367,9 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 stamp(book["valid_until"]) if not book.get("reason") and book.get("levels") else None
             )
 
-        for incoming in observations.values():
-            record = incoming.get("_record")
-            if not record or not incoming.get("contract"):
-                continue
-            cid = contract_id(record)
-            prior = priors.get(cid) if reference_only else db.execute(prior_sql, ([cid],)).fetchone()
+        for cid, incoming in batch:
+            record = incoming["_record"]
+            prior = priors.get(cid) if bulk_priors else db.execute(prior_sql, ([cid],)).fetchone()
             receipt = {
                 key: value for key, value in incoming.items() if not key.startswith("_")
             }
@@ -423,6 +428,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     continue
                 receipt = dict(receipt, reason=evidence["reason"], levels=[], complete=False)
             prior_link = prior["game_link"] if prior else None
+            matching_started = monotonic() if timing is not None else None
             if reference_only:
                 # Both inputs are identical for multiple offers on the same
                 # native occurrence. Keep the full ambiguity check once.
@@ -443,6 +449,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 cached[eid] = reference_inputs(eid, rows, at), rows
             indexed, rows = cached[eid]
             ref, reference_until, reason = reference(record, game_link, indexed, at=at)
+            if matching_started is not None:
+                matching_seconds += monotonic() - matching_started
             payload = projection(
                 record,
                 receipt,
@@ -538,6 +546,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             if size > available:
                 deferred_reason = "native_snapshot_capacity"
                 break
+            writes_started = monotonic() if timing is not None else None
             if game_link["status"] == "matched" and eid not in registered:
                 db.execute(
                     """INSERT INTO public.native_trading_sgo_game(sgo_event_id,canonical_game_id)
@@ -589,7 +598,16 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             )
             count += 1
             remember(cid, reference_until, receipt)
-            notices[receipt["venue"], event_league(record), value["family"]] = snapshot
+            scope = receipt["venue"], event_league(record), value["family"]
+            notices[scope] = snapshot
+            if writes_started is not None:
+                writes_seconds += monotonic() - writes_started
+                requested_at, _ = paper_t10_trail.receipt_facts(receipt)
+                witnesses[scope] = dict(offer_id=cid, revision=snapshot, venue=receipt["venue"],
+                    event_id=receipt.get("event_id"), market_id=receipt.get("market_id"),
+                    received_at=receipt["received_at"], source_at=receipt.get("source_at"),
+                    requested_at=requested_at, book_valid_until=receipt["valid_until"],
+                    terms_valid_until=receipt.get("lifecycle_valid_until"))
             if game_link["status"] == "matched":
                 start = game_link["sgo_start"]
                 received = receipt["received_at"]
@@ -625,7 +643,11 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             )
         if timing is not None:
             timing.update(offer_projection_ms=round((monotonic() - projection_started) * 1000, 3),
-                          exact_matches_checked=len(links), reference_events_read=len(cached))
+                          exact_matches_checked=len(links), reference_events_read=len(cached),
+                          matching_and_reference_ms=round(matching_seconds * 1000, 3),
+                          snapshot_and_head_writes_ms=round(writes_seconds * 1000, 3),
+                          notice_witnesses=[w for scope, w in witnesses.items()
+                                            if notices.get(scope) == w["revision"]])
         feed_publications = {venue: dict(confirmations.get(venue, {}), last_publication_at=at.isoformat())
                              for venue, _, _ in notices}
         if deferred_reason:

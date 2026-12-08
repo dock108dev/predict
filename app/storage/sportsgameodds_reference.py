@@ -47,7 +47,7 @@ def offer_quote_link(record, references):
     return identity, witness['revision']
 
 
-def archive_revisions(db, kind, rows):
+def archive_revisions(db, kind, rows, *, stored_quotes=False):
     """Best-effort prior witnesses, bounded independently of current facts.
 
     The caller holds LOCK and supplies only replaced revisions. Rotate the
@@ -78,8 +78,11 @@ def archive_revisions(db, kind, rows):
         if requested + size > runway:
             skipped_runway += 1
             continue
-        candidates.append(dict(identity=identity, revision=revision, event_id=row['event_id'],
-                               payload_bytes=size, facts=facts))
+        candidate = dict(identity=identity, revision=revision, event_id=row['event_id'],
+                         payload_bytes=size)
+        if not stored_quotes:
+            candidate['facts'] = facts
+        candidates.append(candidate)
         requested += size
     # Rotate only the oldest unpinned audit witnesses. Their independent table
     # is not a source of current, customer, or pinned-original authority.
@@ -105,10 +108,16 @@ def archive_revisions(db, kind, rows):
     if needed:
         skipped_capacity += len(candidates)
     elif candidates:
-        saved = db.execute('''INSERT INTO current_sgo_history
+        # The displaced quote is still present at its exact immutable key.
+        # Copy it on the server without uploading its JSON body back to SQL.
+        body = 'q.facts' if stored_quotes else 'prior.facts'
+        quote = ('JOIN sgo_quote_revision q ON (q.id,q.revision)=(prior.identity,prior.revision)'
+                 if stored_quotes else '')
+        saved = db.execute(f'''INSERT INTO current_sgo_history
             (kind,identity,revision,event_id,payload_bytes,facts)
-            SELECT %s,identity,revision,event_id,payload_bytes,facts
+            SELECT %s,prior.identity,prior.revision,prior.event_id,prior.payload_bytes,{body}
             FROM jsonb_to_recordset(%s) AS prior(identity text,revision text,event_id text,payload_bytes integer,facts jsonb)
+            {quote}
             WHERE true
             ON CONFLICT DO NOTHING''', (kind, Jsonb(candidates))).rowcount
     db.execute('''UPDATE sgo_event_evidence SET recorded=recorded+%s,
@@ -148,6 +157,8 @@ def prepare_page(page):
     if not isinstance(page.receipt_sha256, str) or not re.fullmatch('[0-9a-f]{64}', page.receipt_sha256):
         raise ValueError('sgo reference receipt identity')
     events = {event['event_id']: event for event in page.events}
+    from app.comparison.acquisition import provenance
+    acquisition = provenance(page)
     if len(page.quotes) > MAX_ROWS or len(events) != len(page.events):
         raise ValueError('sgo reference page capacity or identity')
     rows, ids = [], set()
@@ -170,8 +181,7 @@ def prepare_page(page):
         for field in ('consensus', 'bookmaker_market_link', 'alternate', 'partition'):
             if field in quote:
                 facts[field] = quote[field]
-        from app.comparison.acquisition import provenance
-        if acquisition := provenance(page):
+        if acquisition:
             facts['acquisition'] = acquisition
         revision = hashed({k: v for k, v in facts.items() if k not in ('received_at', 'receipt_sha256')})
         rows.append(dict(id=row_id, event_id=quote['event_id'], bookmaker_id=quote['venue'],
@@ -186,7 +196,10 @@ def prepare_page(page):
 
 def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
     """Order exact observations in the caller's transaction, without inferring absence."""
-    if not isinstance(rows, list) or len(rows) > MAX_ROWS or len(encoded(rows)) > MAX_BYTES:
+    if not isinstance(rows, list) or len(rows) > MAX_ROWS:
+        raise ValueError('sgo reference page capacity')
+    body = encoded(rows)
+    if len(body) > MAX_BYTES:
         raise ValueError('sgo reference page capacity')
     if not rows:
         return 0
@@ -235,7 +248,8 @@ def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
         if total + growth > MAX_CURRENT_ROWS:
             raise ValueError('sgo reference storage capacity')
     changes = dashboard_changes if dashboard_changes is not None else []
-    count = advance_quotes(db, rows, previous, dashboard_changes=changes, last_seen_changes=last_seen_changes)
+    count = advance_quotes(db, rows, previous, Jsonb(rows, dumps=lambda _: body),
+                           dashboard_changes=changes, last_seen_changes=last_seen_changes)
     if dashboard_changes is None and changes:
         from .native_trading_sgo_publication import publish_page
 
@@ -307,7 +321,7 @@ def confirm_exact_dashboard_checks(db, rows, previous, selected_ids):
         RETURNING q.id,q.revision''', (Jsonb(checks),)).fetchall()
 
 
-def advance_quotes(db, rows, previous, *, dashboard_changes, last_seen_changes=None):
+def advance_quotes(db, rows, previous, input_json, *, dashboard_changes, last_seen_changes=None):
     """Advance the existing reference winner without rewriting its source body."""
     from app.collection.sportsgameodds_current_rows import CURRENT_VENUES
 
@@ -350,7 +364,7 @@ def advance_quotes(db, rows, previous, *, dashboard_changes, last_seen_changes=N
                       IS NOT DISTINCT FROM
                       (q.facts->'price_american',q.facts->'available',q.facts->'provider_available'))
             )) OR q.revision=i.revision)))''',
-        (Jsonb(rows),)).fetchall()
+        (input_json,)).fetchall()
     selected_ids = {r['id'] for r in eligible}
     confirmed = {row['id']: row['revision']
                  for row in confirm_exact_dashboard_checks(db, rows, previous, selected_ids)}
@@ -390,7 +404,8 @@ def advance_quotes(db, rows, previous, *, dashboard_changes, last_seen_changes=N
                     dashboard_changes.append((prior_scope, facts))
     if not selected_ids:
         return len(confirmed)
-    selected = [row for row in rows if row['id'] in selected_ids]
+    all_selected = len(selected_ids) == len(rows)
+    selected = rows if all_selected else [row for row in rows if row['id'] in selected_ids]
     replaced = [previous[row['id']] for row in selected
                 if row['id'] in previous and previous[row['id']]['revision'] != row['revision']]
     if replaced:
@@ -423,8 +438,8 @@ def advance_quotes(db, rows, previous, *, dashboard_changes, last_seen_changes=N
                 OR excluded.expires_at<q.expires_at-interval '1 day'
                 THEN excluded.expires_at ELSE q.expires_at END,
             facts=CASE WHEN q.is_current THEN q.facts ELSE excluded.facts END''',
-        (Jsonb(price_source_orders), Jsonb(selected), sorted(CURRENT_VENUES)))
-    archive_revisions(db, 'reference', replaced)
+        (Jsonb(price_source_orders), input_json if all_selected else Jsonb(selected), sorted(CURRENT_VENUES)))
+    archive_revisions(db, 'reference', replaced, stored_quotes=True)
     if odds_archive.enabled():
         with odds_archive.capture(db) as archive:
             archive.extend(('sportsgameodds', odds_archive.sgo_quote, (row,previous.get(row['id'])), {})
@@ -840,6 +855,16 @@ def prepare_frames(page, rows):
     expected_rows = prepare_page(page)
     if {(r['id'], r['revision']) for r in rows} != {(r['id'], r['revision']) for r in expected_rows} or len(rows) != len(expected_rows):
         raise ValueError('sgo frame observations incomplete')
+    return _prepare_frames(page, rows)
+
+
+def prepare_page_and_frames(page):
+    """Build the complete quote set and its frame from one adapter pass."""
+    rows = prepare_page(page)
+    return rows, _prepare_frames(page, rows)
+
+
+def _prepare_frames(page, rows):
     events = {event['event_id']: event for event in page.events}
     if len(events) != len(page.events) or len(events) > 100:
         raise ValueError('sgo frame event scope')

@@ -47,7 +47,7 @@ def test_batch_archives_only_replaced_returned_revisions():
 
     with patch('app.storage.sportsgameodds_reference.archive_revisions') as archive:
         assert upsert_rows(db, rows, dashboard_changes=[]) == len(accepted)
-        archive.assert_called_once_with(db, 'reference', previous[:1])
+        archive.assert_called_once_with(db, 'reference', previous[:1], stored_quotes=True)
     statement, params = db.execute.call_args.args
     assert 'jsonb_to_recordset' in statement and params[1].obj == [row for row in rows if row in accepted]
 
