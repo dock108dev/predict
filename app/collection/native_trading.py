@@ -446,34 +446,33 @@ class NativeTrading:
                     discover_window=(start, end),
                 )
 
-            async def read_venue(venue):
+            async def discover_venue(venue):
+                activity = self.progress["feed_activity"].setdefault(venue, {})
                 try:
-                    return venue, await find(venue)
+                    found = await find(venue)
                 except Exception as exc:
-                    return venue, exc
+                    failure(__name__, "native_discovery_" + venue, exc)
+                    activity["discovery_error"] = type(exc).__name__
+                    return
+                activity.pop("discovery_error", None)
+                found = {
+                    cid: b
+                    for cid, b in found.items()
+                    if b["contract"]["family"] in families
+                }
+                for cid, binding in found.items():
+                    if cid in self.bindings or len(self.bindings) < MAX_BINDINGS:
+                        self.bindings[cid] = binding
+                if found:
+                    activity.update(discovery_catalog_ready_at=self.now().isoformat(),
+                                    discovery_catalog_scope=[league, block])
+                    await self.save(self._novig_discovery_order(found) if venue == "novig" else found)
 
-            async with asyncio.TaskGroup() as readers:
-                pending = [readers.create_task(read_venue(venue)) for venue in BOOKS_PER_TURN]
-                # A Novig catalog can already contain priced depth. Publish
-                # completed receipts before a different venue reaches cutoff.
-                for completed in asyncio.as_completed(pending):
-                    venue, found = await completed
-                    activity = self.progress["feed_activity"].setdefault(venue, {})
-                    if isinstance(found, Exception):
-                        failure(__name__, "native_discovery_" + venue, found)
-                        activity["discovery_error"] = type(found).__name__
-                        continue
-                    activity.pop("discovery_error", None)
-                    found = {
-                        cid: b
-                        for cid, b in found.items()
-                        if b["contract"]["family"] in families
-                    }
-                    for cid, binding in found.items():
-                        if cid in self.bindings or len(self.bindings) < MAX_BINDINGS:
-                            self.bindings[cid] = binding
-                    if found:
-                        await self.save(self._novig_discovery_order(found) if venue == "novig" else found)
+            # Each venue submits its next bounded batch through the same
+            # writer lock without waiting for another venue's entire catalog.
+            async with asyncio.TaskGroup() as discoveries:
+                for venue in BOOKS_PER_TURN:
+                    discoveries.create_task(discover_venue(venue))
             self.bindings = {
                 cid: b
                 for cid, b in self.bindings.items()

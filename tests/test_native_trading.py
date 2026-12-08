@@ -238,17 +238,20 @@ def test_ready_stream_publishes_while_unrelated_rest_book_is_pending(monkeypatch
     asyncio.run(exercise())
 
 
-def test_novig_discovery_publishes_before_a_slower_venue_catalog(monkeypatch):
+@pytest.mark.parametrize("slow_stage", ["read", "write"])
+def test_novig_discovery_publishes_during_a_slower_venue_catalog(monkeypatch, slow_stage):
     from app.collection import native_trading as collector
 
     async def exercise():
         now = [AT]
         committed, kalshi_committed = asyncio.Event(), asyncio.Event()
+        kalshi_writing = asyncio.Event()
         kickoff = (AT + timedelta(hours=1)).isoformat()
         expiry = AT + timedelta(seconds=5)
         event = dict(scheduled_start=kickoff)
         offer = dict(venue="novig", event_id="first", market_id="main", _record=dict(event=event),
                      contract=dict(family="moneyline"), valid_until=expiry.isoformat())
+        novig_offers = {f"game-{number}": dict(offer, event_id=f"game-{number}") for number in range(19)}
         slower = dict(offer, venue="kalshi")
         service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set(),
                                   config=dict(sports=["NBA"], families=["moneyline"]))
@@ -256,22 +259,29 @@ def test_novig_discovery_publishes_before_a_slower_venue_catalog(monkeypatch):
                                          now=lambda: now[0])
 
         async def novig_discover(*args, **kwargs):
-            return {"novig": offer}, []
+            if slow_stage == "write":
+                await kalshi_writing.wait()
+            return novig_offers, []
 
         async def kalshi_discover(*args, **kwargs):
-            await committed.wait()
-            now[0] = expiry + timedelta(seconds=1)
+            if slow_stage == "read":
+                await committed.wait()
+                now[0] = expiry + timedelta(seconds=1)
             return {"kalshi": slower}
 
         async def empty_discovery(*args, **kwargs):
             return {}
 
         async def save(observations):
-            if observations == {"novig": offer}:
+            if observations == novig_offers:
                 assert now[0] < expiry
                 committed.set()
             else:
                 assert observations == {"kalshi": slower}
+                if slow_stage == "write":
+                    kalshi_writing.set()
+                    await committed.wait()
+                    now[0] = expiry + timedelta(seconds=1)
                 kalshi_committed.set()
             return True
 
@@ -283,7 +293,7 @@ def test_novig_discovery_publishes_before_a_slower_venue_catalog(monkeypatch):
         task = asyncio.create_task(trader.discovery(None, SimpleNamespace(requests={})))
         try:
             await asyncio.wait_for(kalshi_committed.wait(), timeout=2)
-            assert trader.bindings == {"novig": offer, "kalshi": slower}
+            assert trader.bindings == {**novig_offers, "kalshi": slower}
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
