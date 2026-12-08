@@ -194,15 +194,13 @@ def prepare_page(page):
     return rows
 
 
-def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
-    """Order exact observations in the caller's transaction, without inferring absence."""
+def validate_rows(rows):
+    """Validate exact reference facts and encode once before writer admission."""
     if not isinstance(rows, list) or len(rows) > MAX_ROWS:
         raise ValueError('sgo reference page capacity')
     body = encoded(rows)
     if len(body) > MAX_BYTES:
         raise ValueError('sgo reference page capacity')
-    if not rows:
-        return 0
     identities = set()
     for row in rows:
         if not isinstance(row, dict) or set(row) != {'id', 'event_id', 'bookmaker_id', 'source_order', 'received_order', 'expires_at', 'revision', 'facts'}:
@@ -228,6 +226,19 @@ def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
         expected_expiry = sgo_working_expiry(facts['starts_at'], facts['received_at'])
         if stamp(row['expires_at']) != expected_expiry:
             raise ValueError('sgo reference retention')
+    return body
+
+
+def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
+    """Order exact observations in the caller's transaction, without inferring absence."""
+    return upsert_validated_rows(db, rows, validate_rows(rows), dashboard_changes=dashboard_changes,
+                                 last_seen_changes=last_seen_changes)
+
+
+def upsert_validated_rows(db, rows, body, *, dashboard_changes=None, last_seen_changes=None):
+    """Admit the same rows and wire body produced by validate_rows."""
+    if not rows:
+        return 0
     if dashboard_changes is None:
         from .native_trading import PUBLICATION_LOCK
 
@@ -236,10 +247,10 @@ def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
     # Visibility can suppress a superseded/omitted line while its canonical
     # revision remains current. Reappearance must replace that physical head,
     # not insert a second current revision for the same identity.
-    previous = {r['id']: r for r in db.execute(
-        'SELECT id,event_id,revision,facts,COALESCE(checked_order,received_order) check_order,'
-        'COALESCE(price_source_order,source_order) price_source_order '
-        'FROM sgo_quote_revision WHERE is_current AND id=ANY(%s)', (list(identities),)).fetchall()}
+    input_json = Jsonb(rows, dumps=lambda _: body)
+    candidates = quote_candidates(db, input_json)
+    previous = {candidate['id']: candidate for candidate in candidates if candidate['id'] is not None}
+    selected_ids = {candidate['incoming_id'] for candidate in candidates if candidate['eligible']}
     growth = len(rows) - len(previous)
     # The writer lock protects membership. Replacing known identities cannot
     # increase the bounded population; only growth needs a global count.
@@ -248,7 +259,7 @@ def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
         if total + growth > MAX_CURRENT_ROWS:
             raise ValueError('sgo reference storage capacity')
     changes = dashboard_changes if dashboard_changes is not None else []
-    count = advance_quotes(db, rows, previous, Jsonb(rows, dumps=lambda _: body),
+    count = advance_quotes(db, rows, previous, selected_ids, input_json,
                            dashboard_changes=changes, last_seen_changes=last_seen_changes)
     if dashboard_changes is None and changes:
         from .native_trading_sgo_publication import publish_page
@@ -321,17 +332,14 @@ def confirm_exact_dashboard_checks(db, rows, previous, selected_ids):
         RETURNING q.id,q.revision''', (Jsonb(checks),)).fetchall()
 
 
-def advance_quotes(db, rows, previous, input_json, *, dashboard_changes, last_seen_changes=None):
-    """Advance the existing reference winner without rewriting its source body."""
-    from app.collection.sportsgameodds_current_rows import CURRENT_VENUES
-
-    retain_repeated_closure_receipts(db, rows)
+def quote_candidates(db, input_json):
+    """Fetch prior facts and evaluate the price/receipt order in one indexed join."""
     # The side's provider clock qualifies its price. A receipt supplies
     # acquisition membership and can establish a same-clock explicit closure.
-    eligible = db.execute(f'''SELECT i.id,i.revision
-        FROM {QUOTE_INPUT}
-        LEFT JOIN sgo_quote_revision q ON q.id=i.id AND q.is_current
-        WHERE (i.source_order IS NULL OR i.source_order<=i.received_order)
+    return db.execute(f'''SELECT i.id AS incoming_id,q.id,q.event_id,q.revision,q.facts,
+        COALESCE(q.checked_order,q.received_order) AS check_order,
+        COALESCE(q.price_source_order,q.source_order) AS price_source_order,
+        ( (i.source_order IS NULL OR i.source_order<=i.received_order)
           AND i.facts->>'unavailable_reason' IS DISTINCT FROM 'conflicting observations at exact line'
           AND (q.facts->'available' IS DISTINCT FROM 'true'::jsonb
             OR i.facts->'available'='true'::jsonb OR i.facts->'provider_available'='false'::jsonb
@@ -363,9 +371,17 @@ def advance_quotes(db, rows, previous, input_json, *, dashboard_changes, last_se
                   AND (i.facts->'price_american',i.facts->'available',i.facts->'provider_available')
                       IS NOT DISTINCT FROM
                       (q.facts->'price_american',q.facts->'available',q.facts->'provider_available'))
-            )) OR q.revision=i.revision)))''',
+            )) OR q.revision=i.revision)))) AS eligible
+        FROM {QUOTE_INPUT}
+        LEFT JOIN sgo_quote_revision q ON q.id=i.id AND q.is_current''',
         (input_json,)).fetchall()
-    selected_ids = {r['id'] for r in eligible}
+
+
+def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_changes, last_seen_changes=None):
+    """Advance the existing reference winner without rewriting its source body."""
+    from app.collection.sportsgameodds_current_rows import CURRENT_VENUES
+
+    retain_repeated_closure_receipts(db, rows)
     confirmed = {row['id']: row['revision']
                  for row in confirm_exact_dashboard_checks(db, rows, previous, selected_ids)}
     from .native_trading_sgo_publication import change as dashboard_change

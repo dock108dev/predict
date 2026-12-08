@@ -1340,6 +1340,10 @@ class NativeTradingSQL(PregameFixture):
                 [(dict(items=[spread]), receipt(MARKETS_PATH, AT))], linked_outcomes, sgo_frame=frame)
             self.assertLess(stamp(witness['expires_at']), at)
             sgo_native_catalog.write(db, source_id, witness)
+            # An earlier schedule-only current row has no typed link even
+            # though the accepted frame and official catalog now have it.
+            db.execute("""UPDATE current_event SET facts=facts-'shared_provider_ids'
+                WHERE provider='sportsgameodds' AND native_event_id=%s""", (source_id,))
             source, book = native_book(db, at)
             subjects = witness['subject_roles']
             self.assertEqual(set(subjects), {'home', 'away'})
@@ -1361,6 +1365,26 @@ class NativeTradingSQL(PregameFixture):
             self.assertEqual(original['game_link']['sgo_event_id'], source_id)
             self.assertGreater(original['net_ev'], 0)
             self.assertEqual(original['reference_valid_until'], stamp(source['scheduled_start']))
+            self.assertFalse(db.execute("""SELECT facts ? 'shared_provider_ids' has_link FROM current_event
+                WHERE provider='sportsgameodds' AND native_event_id=%s""", (source_id,)).fetchone()['has_link'])
+
+            # A source correction or contradictory role never borrows the
+            # old typed link. A present typed ID retains its explicit authority.
+            with db.transaction(force_rollback=True):
+                db.execute("""UPDATE current_event SET facts=jsonb_set(facts,'{shared_provider_ids}',%s)
+                    WHERE provider='sportsgameodds' AND native_event_id=%s""",
+                    (Jsonb({'novig_event': 'another-typed-event'}), source_id))
+                (conflict,) = native_trading.anchors(db, at, novig_events={EVENT},
+                                                   novig_starts=(source['scheduled_start'],))
+                self.assertEqual(link(event, [conflict], prior=original['game_link'])['reason'],
+                                 'occurrence_identity_conflict')
+            for label in ('Another team', None):
+                with db.transaction(force_rollback=True):
+                    db.execute("""UPDATE sgo_event_evidence SET facts=jsonb_set(facts,'{event_context,teams,home}',%s)
+                        WHERE kind='frame' AND event_id=%s""", (Jsonb({'name': label} if label else None), source_id))
+                    (conflict,) = native_trading.anchors(db, at, novig_events={EVENT},
+                                                       novig_starts=(source['scheduled_start'],))
+                    self.assertEqual(link(event, [conflict])['reason'], 'occurrence_unmatched')
             fresh = deepcopy(data)
             for odd in fresh['data'][0]['odds'].values():
                 for price in odd['byBookmaker'].values():

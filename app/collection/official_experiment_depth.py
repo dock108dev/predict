@@ -31,7 +31,7 @@ def plan(db, task, at, *, novig_event=None):
     novig_events = {r['book']['event_id'] for r in rows if r['book']['venue'] == 'novig'}
     if novig_event:
         novig_events.add(novig_event)
-    anchors = native_trading.anchors(db, at, novig_events=novig_events)
+    anchors = native_trading.anchors(db, at, novig_events=novig_events, novig_starts=(starts,))
     return list(rows), anchors, quotes
 
 

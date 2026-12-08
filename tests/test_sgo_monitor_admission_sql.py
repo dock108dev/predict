@@ -411,6 +411,74 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         self.assertEqual(len(observations), 22)
         return observations
 
+    async def test_busy_current_rows_yield_publication_and_preserve_protected_storage_priority(self):
+        from app.collection import current_database
+        from app.research.records import LOCK as STORAGE_LOCK
+        from app.storage.current_rows import LOCK as CURRENT_LOCK
+
+        worker, transport, monitor = await self.monitor_fixture()
+        status = await monitor.status()
+        job = await monitor.new_job('monitor', status)
+        params = worker.params(league=LEAGUE, starts_after=job['run']['scope_start_at'])
+        params['startsBefore'] = job['run']['scope_end_at']
+        events = authored_events(clock())
+        transport.bodies.append(json.dumps(dict(success=True, data=events)).encode())
+        await monitor.dispatch(job, params, status)
+
+        trader = NativeTrading(self, connector=self.connect_with_runtime_limits, now=clock)
+        native = dict(list(self.seed_native(clock()).items())[:1])
+        changed = deepcopy(events)
+        quote = changed[0]['odds'][HOME_SPREAD]['byBookmaker']['fanduel']
+        quote.update(odds='+120', lastUpdatedAt=clock().isoformat())
+        body = json.dumps(dict(success=True, data=changed)).encode()
+        transport.bodies.append(body)
+        digest = sha256(body).hexdigest()
+        loop = asyncio.get_running_loop()
+        waiting = asyncio.Event()
+        wait_for_current_rows = current_database.wait_for_current_rows
+
+        def observe_wait():
+            loop.call_soon_threadsafe(waiting.set)
+            wait_for_current_rows()
+
+        sink = self.service.sink
+        async with asyncio.timeout(10):
+            with self.connect() as current, patch.object(current_database, 'wait_for_current_rows', observe_wait):
+                prepare = sink.prepare
+                held = False
+
+                def hold_at_ingress(row, *args, **kwargs):
+                    nonlocal held
+                    if row.get('receipt_sha256') == digest and not held:
+                        current.execute('SELECT pg_advisory_lock(%s)', (CURRENT_LOCK,))
+                        held = True
+                    return prepare(row, *args, **kwargs)
+
+                with patch.object(sink, 'prepare', hold_at_ingress):
+                    pending = asyncio.create_task(monitor.dispatch(job, params, status))
+                    self.addCleanup(pending.cancel)
+                    observed = asyncio.create_task(waiting.wait())
+                    self.addCleanup(observed.cancel)
+                    await asyncio.wait((observed, pending), return_when=asyncio.FIRST_COMPLETED)
+                    if pending.done():
+                        self.fail(f'SGO dispatch returned before yielding: {pending.result()}')
+                    self.assertTrue(sink.sgo_monitor_admission_idle.is_set())
+                    with self.connect() as protected, protected.transaction():
+                        protected.execute('SELECT pg_advisory_xact_lock(%s)', (STORAGE_LOCK,))
+                        self.assertTrue(await trader.save(native))
+                        current.execute('SELECT pg_advisory_unlock(%s)', (CURRENT_LOCK,))
+                        while sink.metrics.get('retry_reason') != 'LockNotAvailable':
+                            await asyncio.sleep(.01)
+                        self.assertFalse(pending.done())
+                        self.assertIsNone(protected.execute('''SELECT 1 FROM current_sgo_event_frame
+                            WHERE facts->>'receipt_sha256'=%s''', (digest,)).fetchone())
+                    result = await pending
+        self.assertEqual(result.receipt_sha256, digest)
+        sample = sink.metrics['recent_sgo_preparations'][-1]
+        self.assertEqual(sample['receipt_sha256'], digest)
+        self.assertGreaterEqual(sample['transaction_retries'], 2)
+        self.assertEqual(worker.ledger.status(worker.window_id)['held'], 0)
+
     async def native_turns(self, trader, observations, visits, done):
         loop = asyncio.get_running_loop()
         origin = loop.time()

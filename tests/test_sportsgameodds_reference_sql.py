@@ -38,16 +38,19 @@ def test_batch_archives_only_replaced_returned_revisions():
         dict(by_book['changed'], revision='old'), by_book['expiry_only'], by_book['unchanged'],
     )]
     accepted = [by_book[name] for name in ('changed', 'expiry_only', 'new')]
-    lock, retained, count, eligible, clear, write = [Mock() for _ in range(6)]
-    retained.fetchall.return_value = previous
+    lock, candidates, count, clear, write = [Mock() for _ in range(5)]
+    prior_by_id = {row['id']: row for row in previous}
+    candidates.fetchall.return_value = [dict(prior_by_id.get(row['id'], {'id': None}),
+        incoming_id=row['id'], eligible=row in accepted) for row in rows]
     count.fetchone.return_value = {'n': len(previous)}
-    eligible.fetchall.return_value = [{k: row[k] for k in ('id', 'revision')} for row in accepted]
     db = Mock()
-    db.execute.side_effect = [lock, retained, count, eligible, clear, write]
+    db.execute.side_effect = [lock, candidates, count, clear, write]
 
     with patch('app.storage.sportsgameodds_reference.archive_revisions') as archive:
         assert upsert_rows(db, rows, dashboard_changes=[]) == len(accepted)
-        archive.assert_called_once_with(db, 'reference', previous[:1], stored_quotes=True)
+        archive.assert_called_once_with(db, 'reference', [next(
+            candidate for candidate in candidates.fetchall.return_value if candidate['id'] == previous[0]['id'])],
+            stored_quotes=True)
     statement, params = db.execute.call_args.args
     assert 'jsonb_to_recordset' in statement and params[1].obj == [row for row in rows if row in accepted]
 

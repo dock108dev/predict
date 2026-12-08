@@ -45,13 +45,14 @@ def observation(feed, kind, identity, event, source_at, received_at, evidence, d
                 *, material=None, expires_at=None):
     scope = digest([feed, event, identity])
     body = [VERSION, kind, scope, event, source_at, received_at, evidence, data]
+    encoded_body = encoded(body)
     received = stamp(received_at)
-    return dict(id=digest(body), identity=digest([kind,scope]),
+    return dict(id=sha256(encoded_body).hexdigest(), identity=digest([kind,scope]),
                 material=digest(data if material is None else material),
                 day=received.astimezone(timezone.utc).date().isoformat(),
                 received_at=received_at,
                 expires_at=expires_at or (received + timedelta(days=2)).isoformat(),
-                bytes=len(encoded(body)), body=body)
+                bytes=len(encoded_body), body=body)
 
 
 def facts_without_transport(facts):

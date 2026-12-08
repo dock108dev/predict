@@ -6,6 +6,16 @@
       "canonical": "NCAAB:M:D1:NCAA380",
       "season": "2026-2027",
       "school_source": "https://goblackbears.com/news/2026/11/25/mens-basketball-preview-mens-basketball-set-to-compete-in-lafayette-classic"
+    },
+    "Houston Cougars": {
+      "canonical": "NCAAB:M:D1:NCAA288",
+      "season": "2026-2027",
+      "school_source": "https://uhcougars.com/news/2026/12/7/mens-basketball-preview-1-1-mens-basketball-set-for-jimmy-v-classic"
+    },
+    "Fairfield Stags": {
+      "canonical": "NCAAB:M:D1:NCAA220",
+      "season": "2026-2027",
+      "school_source": "https://fairfieldstags.com/news/2026/12/7/mens-basketball-fairfield-resumes-non-conference-action-tuesday-at-providence.aspx"
     }
   },
   "events": {

@@ -3,6 +3,7 @@ import asyncio
 from copy import deepcopy
 from pathlib import Path
 from time import monotonic
+from psycopg.errors import LockNotAvailable
 from app.storage.current_games import utc
 from app.storage.store import connect,Store
 from .current_storage_policy import SQL_BYTE_CAP,sql_usage,require_disk_space
@@ -14,6 +15,17 @@ class NativeAdmissionError(ValueError):
     def __init__(self, code, diagnostic):
         super().__init__(code)
         self.diagnostic=dict(diagnostic,reason_code=code)
+
+
+class SgoCurrentRowsBusy(LockNotAvailable):
+    """The sportsbook writer rolled back before it could acquire current rows."""
+
+
+def wait_for_current_rows():
+    from app.storage.current_rows import LOCK
+
+    with connect() as db, db.transaction():
+        db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
 
 
 def native_identity(book, source, candidate, index, total):
@@ -218,7 +230,7 @@ class DatabaseIngressSink:
 
     async def commit_async(self,row,states,revoked,*,precomputed=None,ingress_timing=None):
         from .background_work import ingress_thread
-        from psycopg.errors import LockNotAvailable, DeadlockDetected, SerializationFailure, QueryCanceled
+        from psycopg.errors import DeadlockDetected, SerializationFailure, QueryCanceled
         retries = 0
         receipt = row.get('receipt_sha256') if isinstance(row, dict) and row.get('source')=='sportsgameodds' else None
         monitor_receipt = receipt and row.get('collection_mode') == 'monitor'
@@ -258,7 +270,21 @@ class DatabaseIngressSink:
                         retry_attempts = (retry_attempts + [dict(reason=type(exc).__name__, seconds=elapsed,
                             phase=failed.get('phase'), timings=failed.get('timings', {}))])[-4:]
                         backoff_started = monotonic()
-                    await asyncio.sleep(min(retries * .1, 2))
+                    if isinstance(exc, SgoCurrentRowsBusy):
+                        # The paid receipt has not touched SQL state yet. Let
+                        # native publication use its independent lock while
+                        # this writer queues behind current-row ownership.
+                        if monitor_receipt:
+                            self.sgo_monitor_admission_idle.set()
+                        try:
+                            await ingress_thread(wait_for_current_rows)
+                        except LockNotAvailable:
+                            await asyncio.sleep(min(retries * .1, 2))
+                        finally:
+                            if monitor_receipt:
+                                self.sgo_monitor_admission_idle.clear()
+                    else:
+                        await asyncio.sleep(min(retries * .1, 2))
                     if receipt:
                         retry_backoff_seconds += monotonic()-backoff_started
         finally:
@@ -476,6 +502,11 @@ class DatabaseIngressSink:
                 from app.comparison.offered_scope import aggregate_inventory
                 raw_batch=dict(events=row['raw_payload'],dispositions=[dict(venue=v,family=f,**aggregate_inventory(row['raw_payload'],v,f,records))
                     for v in ('novig','prophetx','pinnacle') for f in ('moneyline','spread','total')])
+            if sgo_links is not None:
+                from app.storage.sportsgameodds_reference import validate_rows
+
+                phase('sgo_reference_validation')
+                reference_body = validate_rows(row['sgo_reference_rows'])
             phase('sql_connection')
             with connect() as db:
                 require_disk_space(Path(__file__).resolve().parents[2]/'.local/postgres')
@@ -501,7 +532,11 @@ class DatabaseIngressSink:
                     # of heartbeat writes. A waiting old command cannot revive it.
                     # Take the current-row lock before authority, as publication does.
                     phase('current_row_lock_wait')
-                    db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
+                    if sgo_links is None or revoked is None:
+                        db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
+                    elif not db.execute('SELECT pg_try_advisory_xact_lock(%s) AS acquired',
+                                        (LOCK,)).fetchone()['acquired']:
+                        raise SgoCurrentRowsBusy('sgo_current_rows_busy')
                     phase('runtime_authority_check')
                     if revoked is not None:
                         from .runtime_status import AUTHORITY_LOCK
@@ -515,7 +550,6 @@ class DatabaseIngressSink:
                              and 'the_odds_api' in owner['paused_sources'])):
                             raise asyncio.CancelledError()
                     if sgo_links is not None:
-                        from psycopg.errors import LockNotAvailable
                         from app.research.records import LOCK as STORAGE_ADMISSION_LOCK
 
                         # Retry the settled page without holding current rows
@@ -557,12 +591,12 @@ class DatabaseIngressSink:
                         from app.storage.native_trading_sgo_publication import line_changes as dashboard_lines, publish_page
                         from app.storage.sportsgameodds_reference import (
                             apply_event_lifecycle, current_offer_quote_links, notify_dashboard_reference_change,
-                            upsert_frames, upsert_rows, withdraw_current_offers,
+                            upsert_frames, upsert_validated_rows, withdraw_current_offers,
                         )
                         quote_changes, event_changes = [], []
                         phase('sgo_reference')
-                        upsert_rows(db, row['sgo_reference_rows'], dashboard_changes=quote_changes,
-                                    last_seen_changes=last_seen_changes)
+                        upsert_validated_rows(db, row['sgo_reference_rows'], reference_body,
+                                              dashboard_changes=quote_changes, last_seen_changes=last_seen_changes)
                         phase('sgo_offer_links')
                         sgo_links = current_offer_quote_links(db, sgo_links)
                         records = [record for record in records if contract_id(record) in sgo_links]

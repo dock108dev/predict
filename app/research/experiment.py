@@ -35,7 +35,7 @@ LATE_STORAGE_FORECAST_HORIZON = timedelta(days=1)
 # Task row updates can allocate physical PostgreSQL pages before the first
 # manifest transfers bytes from its per-game hold.
 LATE_STORAGE_METADATA_RUNWAY = 256 * 1024
-RETENTION_VERSION = 'checkpoint-and-market-witness-7'
+RETENTION_VERSION = 'checkpoint-and-market-witness-8'
 # Full checkpoint and conservative market publication admission estimates,
 # calibrated against completed hosted captures.
 # Early snapshots, especially for college basketball, can omit most late lines.

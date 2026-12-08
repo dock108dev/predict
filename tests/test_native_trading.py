@@ -542,6 +542,26 @@ def test_current_d1_aliases_match_both_sgo_roles_and_reject_unreviewed_or_revers
     assert link(event, [saved])["status"] == "unresolved"
 
 
+@pytest.mark.parametrize(
+    "label,away,home_label,home,kickoff",
+    [
+        ("Houston Cougars", "NCAAB:M:D1:NCAA288", "Alabama", "NCAAB:M:D1:ALA", "2026-12-08T23:30:00Z"),
+        ("Fairfield Stags", "NCAAB:M:D1:NCAA220", "Providence", "NCAAB:M:D1:NCAA556", "2026-12-09T00:00:00Z"),
+    ],
+)
+def test_december_8_school_aliases_link_only_the_exact_roles(label, away, home_label, home, kickoff):
+    event = native_event("polymarket_us", "native", "NCAAB", kickoff, dict(home=home, away=away),
+                         dict(home=home_label, away=label), proof={})
+    raw_away = "sportsgameodds:NCAAB:source:away"
+    source = dict(id="source", competition="NCAAB", scheduled_start=kickoff, home=home, away=raw_away,
+                  participants={home_label: home, label: raw_away})
+    anchor = dict(event=source, canonical_game_id="source:sportsgameodds:source")
+    matched = link(event, [anchor])
+    assert matched["sgo_event_id"] == "source"
+    assert matched["evidence"]["college_review"]["sportsgameodds"]["away"]["method"] == "reviewed_school_alias"
+    assert link(dict(event, home=away, away=home), [anchor])["reason"] == "occurrence_identity_conflict"
+
+
 @pytest.mark.parametrize("sgo_id", sorted(college_reviews()["events"]))
 def test_reviewed_college_aliases_map_each_role_without_rewriting_event_ids(sgo_id):
     review = college_reviews()["events"][sgo_id]

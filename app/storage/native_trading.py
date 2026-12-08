@@ -18,7 +18,7 @@ from . import sgo_native_catalog
 from .current_rows import contract_id
 from .pregame_known_withdrawals import phase_closed
 from .sportsgameodds_reference import read_event
-from .store import encoded, hashed, stamp
+from .store import encoded, exact_time, hashed, stamp
 from .native_trading_dashboard import (
     DASHBOARD_LIVE_MAX_BYTES as DASHBOARD_LIVE_MAX_BYTES,
     GAME_CLOSED as GAME_CLOSED,
@@ -57,7 +57,7 @@ SUPERSEDED_PRESSURE_AGE = timedelta(minutes=2)
 PAST_OFFER_AGE = timedelta(hours=2)
 
 
-def anchors(db, at, *, novig_events=()):
+def anchors(db, at, *, novig_events=(), novig_starts=()):
     rows = db.execute(
         f"""WITH upcoming AS MATERIALIZED (
             SELECT e.native_event_id, e.facts, e.scheduled_start FROM public.current_event e
@@ -87,7 +87,42 @@ def anchors(db, at, *, novig_events=()):
         (at, at + HORIZON),
     ).fetchall()
     # Apply only the existing authoritative, role-scoped schedule review.
+    from app.collection.sportsgameodds_current_rows import linked_event_ids
     from .sgo_schedule_review import canonical_roles
+
+    # A schedule-only row can predate a frame that carries the typed venue
+    # link. Read that frame only for the exact kickoffs in this native turn.
+    missing = {}
+    if novig_events and novig_starts:
+        starts = {stamp(start) for start in novig_starts}
+        missing = {
+            row["event"]["id"]: row["event"]
+            for row in rows
+            if not (row["event"].get("shared_provider_ids") or {}).get("novig_event")
+            and stamp(row["event"]["scheduled_start"]) in starts
+        }
+    if missing:
+        frames = db.execute(
+            """SELECT event_id,facts->>'starts_at' starts_at,
+                      facts#>>'{event_context,league}' league,
+                      facts#>>'{event_context,teams,home,name}' home,
+                      facts#>>'{event_context,teams,away,name}' away,
+                      facts#>'{event_context,bookmaker_event_links}' links
+               FROM current_sgo_event_frame
+               WHERE event_id=ANY(%s) AND received_order<=%s
+                 AND facts#>>'{event_context,phase}'='pregame'""",
+            (list(missing), exact_time(at.isoformat())),
+        )
+        for frame in frames:
+            event = missing[frame["event_id"]]
+            if (not frame["starts_at"] or stamp(frame["starts_at"]) != stamp(event["scheduled_start"])
+                    or frame["league"] != event["competition"]
+                    or any(event.get("participants", {}).get(frame[role]) != event[role]
+                           for role in ("home", "away"))):
+                continue
+            novig_id = linked_event_ids(frame["links"] or {}).get("novig_event")
+            if novig_id in novig_events:
+                event["shared_provider_ids"] = dict(event.get("shared_provider_ids") or {}, novig_event=novig_id)
 
     witnesses = sgo_native_catalog.read(
         db,
@@ -307,8 +342,13 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             for item in observations.values()
             if item.get("venue") == "novig" and item.get("event_id")
         }
+        novig_starts = {
+            item["contract"]["starts_at"]
+            for item in observations.values()
+            if item.get("venue") == "novig" and (item.get("contract") or {}).get("starts_at")
+        }
         anchors_started = monotonic()
-        games = anchors(db, at, novig_events=novig_events)
+        games = anchors(db, at, novig_events=novig_events, novig_starts=novig_starts)
         if timing is not None:
             timing.update(
                 valuation_setup_ms=round((anchors_started - setup_started) * 1000, 3),
@@ -429,16 +469,14 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 receipt = dict(receipt, reason=evidence["reason"], levels=[], complete=False)
             prior_link = prior["game_link"] if prior else None
             matching_started = monotonic() if timing is not None else None
-            if reference_only:
-                # Both inputs are identical for multiple offers on the same
-                # native occurrence. Keep the full ambiguity check once.
-                match_key = hashed([record["event"], prior_link])
-                if match_key not in links:
-                    links[match_key] = link(record["event"], games, prior=prior_link)
-                game_link = links[match_key]
-            else:
+            # Both inputs are identical for multiple offers on the same
+            # native occurrence. Keep the full ambiguity check once.
+            match_key = hashed([record["event"], prior_link])
+            if match_key not in links:
                 game_link = link(record["event"], games, prior=prior_link)
-            game_link.pop("reference_publication_reason", None)
+                game_link.pop("reference_publication_reason", None)
+                links[match_key] = game_link
+            game_link = links[match_key]
             eid = game_link.get("sgo_event_id")
             if eid not in cached:
                 rows = (
@@ -554,16 +592,14 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     (eid, game_link["canonical_game_id"]),
                 )
                 registered.add(eid)
-            changed = db.execute(
-                """INSERT INTO public.native_trading_snapshot(id,offer_id,created_at,payload_bytes,payload)
-                VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
-                (snapshot, cid, at, size, Jsonb(payload)),
-            ).rowcount
-            available -= size * changed
             source = record["quote"]["source"]
             value = payload["row"]
-            db.execute(
-                """INSERT INTO public.native_trading_offer AS old
+            saved = db.execute(
+                """WITH snapshot AS (
+                    INSERT INTO public.native_trading_snapshot(id,offer_id,created_at,payload_bytes,payload)
+                    VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING payload_bytes
+                ), admitted AS (
+                INSERT INTO public.native_trading_offer AS old
                 (id,venue,native_event_id,native_market_id,native_outcome_id,canonical_game_id,league,family,line_role,
                  starts_at,discovered_at,published_at,snapshot_id,book,record,game_link,book_valid_until,
                  reference_valid_until,net_ev,active)
@@ -572,8 +608,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                  starts_at=excluded.starts_at,published_at=excluded.published_at,snapshot_id=excluded.snapshot_id,
                  book=excluded.book,record=excluded.record,game_link=excluded.game_link,
                  book_valid_until=excluded.book_valid_until,reference_valid_until=excluded.reference_valid_until,
-                 net_ev=excluded.net_ev,active=excluded.active,line_role=excluded.line_role""",
+                 net_ev=excluded.net_ev,active=excluded.active,line_role=excluded.line_role
+                ) SELECT COALESCE((SELECT payload_bytes FROM snapshot),0) AS bytes""",
                 (
+                    snapshot, cid, at, size, Jsonb(payload),
                     cid,
                     receipt["venue"],
                     source["native_event_id"],
@@ -595,7 +633,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     net_ev,
                     receipt.get("reason") not in WITHDRAWALS,
                 ),
-            )
+            ).fetchone()
+            available -= saved["bytes"]
             count += 1
             remember(cid, reference_until, receipt)
             scope = receipt["venue"], event_league(record), value["family"]

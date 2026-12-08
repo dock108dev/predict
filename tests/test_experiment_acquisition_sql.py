@@ -919,18 +919,18 @@ class ExperimentAcquisitionSQL(PregameFixture):
         owner = SimpleNamespace(service=service, _near_checkpoint=lambda: True)
         trader = NativeTrading(owner, connector=self.connect, now=now)
         ingress_entered, release = Event(), Event()
-        original_upsert = sportsgameodds_reference.upsert_rows
+        original_upsert = sportsgameodds_reference.upsert_validated_rows
 
-        def block_ingress(db, rows, **kwargs):
+        def block_ingress(db, rows, body, **kwargs):
             ingress_entered.set()
             self.assertTrue(release.wait(6), 'ordinary fixture release')
-            return original_upsert(db, rows, **kwargs)
+            return original_upsert(db, rows, body, **kwargs)
 
         params = worker.params(league='NBA', starts_after=at.isoformat())
         with (patch('app.storage.store.connect', side_effect=self.connect),
               patch.object(acquisition, 'connect', side_effect=self.connect),
               patch.object(current_database, 'connect', side_effect=self.connect),
-              patch.object(sportsgameodds_reference, 'upsert_rows', side_effect=block_ingress)):
+              patch.object(sportsgameodds_reference, 'upsert_validated_rows', side_effect=block_ingress)):
             in_flight = asyncio.create_task(worker._fetch(params))
             self.addCleanup(in_flight.cancel)
             await asyncio.wait_for(fetch_started.wait(), 5)
