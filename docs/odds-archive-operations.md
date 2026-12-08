@@ -109,11 +109,14 @@ For a restore check, obtain the object key and SHA-256 from the verified
 off-host sidecar and confirm they match the upload receipt. Download into a fresh path with
 `python3 /srv/predict/r2/uploader.pyz --restore-key KEY --sha256 SHA --output FILE`.
 For a database object, decrypt off the server with the matching certificate and
-private key.
+private key. From the recovery checkout, use the existing `stream` Python
+extra. The helper reads the uploader's encrypted chunks incrementally, checks
+the AES-GCM tag and publishes a private dump after authentication. This also
+supports dumps too large for OpenSSL's `cms -decrypt` command to buffer.
 
 ```sh
-openssl cms -decrypt -binary -inform DER -recip recovery.crt -inkey recovery.key \
-  -in backup.dump.cms -out backup.dump
+uv run --extra stream python scripts/decrypt_predict_backup.py \
+  --input backup.dump.cms --output backup.dump --certificate recovery.crt --key recovery.key
 pg_restore --list backup.dump
 PGOPTIONS='-c session_replication_role=replica' \
   pg_restore --exit-on-error --single-transaction --no-owner --no-privileges \

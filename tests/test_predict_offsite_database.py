@@ -9,8 +9,10 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from cryptography.exceptions import InvalidTag
 
 from deploy.offsite import database
+from scripts.decrypt_predict_backup import decrypt_backup
 
 
 NOW = datetime(2026, 12, 3, 23, 50, tzinfo=timezone.utc)
@@ -113,6 +115,30 @@ def test_migration_and_daily_uploads_restore_exact_original_bytes(backup_root, r
     assert list((root / "r2/database-spool").iterdir()) == []
     assert database.upload_database(root, storage, ledger, now=NOW)["uploaded"] == []
     assert storage.attempts == [migration_key, f"{migration_key}.sha256.json", daily_key, f"{daily_key}.sha256.json"]
+
+
+def test_streaming_restore_publishes_only_authenticated_plaintext(tmp_path, recovery_certificate):
+    plaintext = tmp_path / "source.dump"
+    sealed = tmp_path / "backup.cms"
+    restored = tmp_path / "restored.dump"
+    plaintext.write_bytes(DAILY_BYTES * 1024)
+    with plaintext.open("rb") as source, sealed.open("wb") as output:
+        database.encrypt(source, output, recovery_certificate[0])
+
+    decrypt_backup(sealed, restored, *recovery_certificate)
+    assert restored.read_bytes() == plaintext.read_bytes()
+    assert restored.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(FileExistsError):
+        decrypt_backup(sealed, restored, *recovery_certificate)
+
+    damaged = bytearray(sealed.read_bytes())
+    damaged[-7] ^= 1
+    sealed.write_bytes(damaged)
+    unavailable = tmp_path / "unauthenticated.dump"
+    with pytest.raises(InvalidTag):
+        decrypt_backup(sealed, unavailable, *recovery_certificate)
+    assert not unavailable.exists()
+    assert not list(tmp_path.glob(".predict-decrypt-*"))
 
 
 @pytest.mark.parametrize("interrupted_object", [".dump.cms", ".sha256.json"])
