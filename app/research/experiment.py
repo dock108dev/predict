@@ -428,13 +428,15 @@ def reserved_late_objects(db, *, at=None, through=None):
 
 
 def late_schedule_pressure(db, *, at, through):
-    """The existing protected demand, grouped by its actual capture windows."""
+    """Keep captured windows protected until their deadline without reserving demand."""
     windows = {(row["target_at"], row["deadline_at"]): row["tasks"] for row in db.execute(
-        """SELECT target_at,deadline_at,count(*) tasks FROM public.ev_experiment_task late
-        WHERE checkpoint='late' AND state IN ('pending','claimed') AND target_at<=%s AND deadline_at>=%s
+        """SELECT target_at,deadline_at,count(*) FILTER (WHERE late.state IN ('pending','claimed')) tasks
+        FROM public.ev_experiment_task late
+        WHERE checkpoint='late' AND target_at<=%s AND deadline_at>=%s
+          AND (late.state IN ('pending','claimed') OR (late.state='captured' AND late.target_at<=%s))
           AND NOT EXISTS (SELECT 1 FROM public.ev_experiment_task early WHERE early.game_id=late.game_id
                           AND early.checkpoint='early' AND early.state IN ('pending','claimed'))
-        GROUP BY target_at,deadline_at ORDER BY target_at,deadline_at""", (through, at))}
+        GROUP BY target_at,deadline_at ORDER BY target_at,deadline_at""", (through, at, at))}
     return dict(windows=windows, objects=sum(windows.values()))
 
 

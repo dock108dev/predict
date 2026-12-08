@@ -345,7 +345,13 @@ class ExperimentAcquisitionSQL(PregameFixture):
                 await SportsGameOddsWorker._fetch(worker, {'leagueID': 'NCAAB'})
             self.assertEqual(await venue, ({}, {'novig': 'unavailable'}))
             self.assertTrue(await running)
+            # Exercise a pressure refresh even on a fast runner. All claims
+            # settled, but the declared window still protects related work.
+            scheduler.last_discovery -= timedelta(seconds=acquisition.DISCOVERY_SECONDS)
             self.assertFalse(await scheduler.tick())
+            self.assertEqual(worker.experiment_reserved_objects, 0)
+            self.assertEqual(worker.experiment_reserved_requests, 0)
+            self.assertTrue(acquisition.late_protection_active(worker))
 
         self.assertEqual(len(calls), 1)
         self.assertCountEqual(calls[0], bodies)
@@ -392,13 +398,19 @@ class ExperimentAcquisitionSQL(PregameFixture):
             before = list(db.execute('SELECT late_id,comparison_id FROM ev_experiment_game ORDER BY id'))
         self.assertTrue(all(row['late_id'] and row['comparison_id'] is None for row in before))
         restarted = acquisition.ExperimentAcquisition(service, connector=self.connect)
+        worker.experiment_late_windows = ()
+        self.assertFalse(await restarted.tick())
+        self.assertTrue(acquisition.late_protection_active(worker))
         self.assertIsNone(restarted._compare_pending(worker))
         # Model the end of the protected period without changing either saved
         # checkpoint clock. A new scheduler drains the durable derived work.
-        worker.experiment_late_windows = ()
-        for _ in range(members):
-            self.assertIsNotNone(restarted._compare_pending(worker))
-        self.assertIsNone(restarted._compare_pending(worker))
+        after_deadline = (
+            max(deadline for _, deadline in worker.experiment_late_windows) + datetime.resolution
+        )
+        with patch.object(worker, 'now', return_value=after_deadline):
+            for _ in range(members):
+                self.assertIsNotNone(restarted._compare_pending(worker))
+            self.assertIsNone(restarted._compare_pending(worker))
         self.assertEqual(len(calls), 1)
         with self.connect() as db:
             after = list(db.execute('SELECT late_id,comparison_id FROM ev_experiment_game ORDER BY id'))

@@ -454,6 +454,23 @@ The next normally paced working refresh was expected around 8:39 AM
 Eastern. Keep the evening paper and capture observations on their
 scheduled windows and record the installed role revisions there.
 
+### December 8 Dashboard readiness
+
+The owner asked for the three assignments to finish as one release closeout
+and for the signed-in hosted Dashboard to be ready for tonight's games by
+**5:00 PM Eastern on December 8, 2026**. Start from installed
+`3ef5d10d53f90748e62ed9fa66a292f2e32b2252` and retain that verified rollback
+point. Continue the focused sportsbook SQL and native writer contention work
+through the normal guarded release. Verify tonight's actual slate, exact
+offer agreement, source freshness, and clear incomplete-data states on the
+installed app. Recheck capture, provider, SQL, and backup capacity before
+handoff. Report the roughly one-second target separately from Dashboard
+readiness, with exact live timing evidence and any remaining gap.
+
+The 5:50 PM scheduled capture and 6:50 PM paper decision window are
+live observations after the Dashboard deadline. Keep their existing
+observers and record the exact installed revision and result at each.
+
 ## December 7 interface audit
 
 The reusable audit prompt is in `docs/development.md` under **Predict
