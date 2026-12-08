@@ -74,8 +74,10 @@ recovery material. Bootstrap the timer once with `deploy/offsite/install.sh
 --enable` from the checked release. Disabling `predict-r2-upload.timer`
 also disables the release's upload trigger.
 
-The job uploads the newest unverified pre-migration backup and one consistent
-online PostgreSQL dump per UTC day. The online dump uses a PostgreSQL
+The job uploads the newest never-verified pre-migration backup first. Once that
+copy has a receipt, each run can upload one older local dump that still needs
+off-host verification. It also keeps one consistent online PostgreSQL dump per
+UTC day. The online dump uses a PostgreSQL
 snapshot so it can proceed during an ordinary deployment. OpenSSL encrypts the dumps before upload
 using AES-256-GCM and the recovery certificate. Transfer retries use the
 same sealed bytes. The worker also uploads closed UTC days of routine odds
@@ -84,7 +86,17 @@ object by downloading and hashing the full payload. Each database backup has
 a verified SHA-256 sidecar in R2. A missed or failed upload
 stays pending for a later run.
 
-R2 retains three verified recovery points across daily and migration dumps.
+The host keeps the two newest usable pre-migration dumps for immediate rollback.
+The uploader removes an older usable local dump after verifying the encrypted
+object and checksum in R2 and rechecking the local archive identity under the
+deployment lock. If an older local dump's off-host copy already expired, the
+uploader sends and verifies it again before removing the local copy. Unpublished,
+invalid, and unverified dumps stay on disk. The job reports reclaimed filenames,
+their corresponding R2 keys, and older local files still waiting for verification.
+
+R2 retains three verified recovery points across daily and migration dumps,
+including the newest verified daily when available. The older migration copies
+remain subject to this rotation.
 Before retirement, reverify the retained ciphertext against its associated
 checksum. An equal-length corrupt object fails that check. Keep questionable
 legacy migration dumps outside rotation and preserve the files and receipts for

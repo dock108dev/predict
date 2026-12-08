@@ -10,9 +10,11 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 from time import monotonic, sleep
 import tempfile
+from typing import NamedTuple
 
 if __package__:
     from .r2_storage import R2StorageError
@@ -27,6 +29,7 @@ ENCODING_ALLOWANCE = 64 * 1024 * 1024
 BACKUP_TIMEOUT_SECONDS = 600
 DEPLOY_LOCK_WAIT_SECONDS = 15
 DATABASE_BACKUPS_TO_KEEP = 3
+LOCAL_MIGRATION_BACKUPS_TO_KEEP = 2
 PROTECTION = """
 SET statement_timeout='4s';
 SELECT CASE WHEN EXISTS (
@@ -80,6 +83,18 @@ def protected_capture_pending() -> bool:
     return result.stdout.strip() != "0"
 
 
+def may_start_backup(result):
+    try:
+        if not protected_capture_pending():
+            return True
+        reason = "protected capture due"
+    except (OSError, subprocess.SubprocessError):
+        reason = "protected capture state unavailable"
+    if reason not in result["deferred"]:
+        result["deferred"].append(reason)
+    return False
+
+
 def database_bytes() -> int:
     command = database_command("psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c",
                                "SELECT pg_database_size(current_database())")
@@ -126,6 +141,14 @@ def shared_deploy_lock(root: Path):
         yield
 
 
+def sync_directory(path: Path):
+    directory = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def spool_backup(spool: Path, recipient: Path, *, source: Path | None,
                  source_identity: str | None) -> bool:
     if spool.exists():
@@ -155,11 +178,7 @@ def spool_backup(spool: Path, recipient: Path, *, source: Path | None,
             output.flush()
             os.fsync(output.fileno())
         os.link(staging, spool)
-        directory = os.open(spool.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        sync_directory(spool.parent)
     finally:
         staging.unlink(missing_ok=True)
     return True
@@ -213,15 +232,25 @@ def validated_migration(connection: sqlite3.Connection, source: Path) -> tuple[s
     return (digest, identity) if valid else None
 
 
-def migration_source(connection: sqlite3.Connection, sources: list[Path], result: dict) -> tuple[Path, str, str] | None:
-    newest = None
+class MigrationSource(NamedTuple):
+    path: Path
+    digest: str
+    identity: str
+
+    @property
+    def key(self):
+        return f"databases/migrations/{self.digest}.dump.cms"
+
+
+def qualified_migrations(connection: sqlite3.Connection, sources: list[Path], result: dict) -> list[MigrationSource]:
+    qualified = []
     for source in sources:
         evidence = validated_migration(connection, source)
         if evidence is None:
             result["unqualified_migrations"].append(source.name)
-        elif newest is None:
-            newest = (source, *evidence)
-    return newest
+        else:
+            qualified.append(MigrationSource(source, *evidence))
+    return qualified
 
 
 def qualified_backup(connection: sqlite3.Connection, key: str) -> bool:
@@ -236,7 +265,10 @@ def qualified_backup(connection: sqlite3.Connection, key: str) -> bool:
 def upload_spool(connection: sqlite3.Connection, storage, spool: Path) -> dict | None:
     key = object_key(spool.name)
     receipt = None
-    if not verified(connection, key):
+    current = connection.execute(
+        "SELECT retired_at FROM offsite_database WHERE object_key = ?", (key,),
+    ).fetchone()
+    if current is None or (current["retired_at"] is not None and key.startswith("databases/migrations/")):
         receipt = storage.put_verified(spool, key)
         with tempfile.NamedTemporaryFile(
             prefix=".database-checksum-", dir=spool.parent,
@@ -246,7 +278,10 @@ def upload_spool(connection: sqlite3.Connection, storage, spool: Path) -> dict |
             storage.put_verified(Path(sidecar.name), checksum_key(key))
         with connection:
             connection.execute(
-                "INSERT INTO offsite_database (object_key, sha256, bytes, verified_at) VALUES (?, ?, ?, ?)",
+                """INSERT INTO offsite_database (object_key, sha256, bytes, verified_at) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(object_key) DO UPDATE SET sha256 = excluded.sha256, bytes = excluded.bytes,
+                   verified_at = excluded.verified_at, retirement_started_at = NULL, retired_at = NULL
+                   WHERE offsite_database.retired_at IS NOT NULL""",
                 (key, receipt["sha256"], receipt["bytes"], datetime.now(timezone.utc).isoformat()),
             )
     # R2 must have verified both objects before removing the transfer spool.
@@ -318,7 +353,12 @@ def rotate_database_backups(connection: sqlite3.Connection, storage, result: dic
     result["unqualified_backups"] = [row["object_key"] for row in receipts if row not in eligible]
     result["last_verified_backup_at"] = eligible[0]["verified_at"] if eligible else None
     complete = [row for row in eligible if row["retirement_started_at"] is None]
-    kept = complete[:DATABASE_BACKUPS_TO_KEEP]
+    # Verifying an older migration today must not push the newest daily
+    # snapshot out of rotation.
+    newest_daily = max((row for row in complete if row["object_key"].startswith("databases/daily/")),
+                       key=lambda row: row["object_key"], default=None)
+    kept = [newest_daily] if newest_daily is not None else []
+    kept += [row for row in complete if row != newest_daily][:DATABASE_BACKUPS_TO_KEEP - len(kept)]
     retire = [row for row in reversed(eligible) if row not in kept]
     result["retirement_pending_reason"] = None
     if retire and len(kept) < DATABASE_BACKUPS_TO_KEEP:
@@ -374,8 +414,67 @@ def rotate_database_backups(connection: sqlite3.Connection, storage, result: dic
     return result["retention_blocked"] is None
 
 
+def reclaim_verified_migrations(root, connection, storage, migrations, result):
+    protected = migrations[:LOCAL_MIGRATION_BACKUPS_TO_KEEP]
+    older = migrations[LOCAL_MIGRATION_BACKUPS_TO_KEEP:]
+    receipts = {row["object_key"]: row for row in active_backups(connection)
+                if row["object_key"] in result["kept"]}
+    uploaded = {receipt["key"] for receipt in result["uploaded"]}
+    reclaimed = {item["file"] for item in result["local_migrations_reclaimed"]}
+    for candidate in older:
+        source = candidate.path
+        key = candidate.key
+        if source.name in reclaimed or key not in receipts:
+            continue
+        try:
+            if key not in uploaded:
+                if not may_start_backup(result):
+                    break
+                verify_remote_backup(storage, receipts[key])
+            with shared_deploy_lock(root):
+                # The release owns the exclusive lock. Confirm the recovery
+                # pair and removal candidate still refer to the validated files.
+                for entry in [*protected, candidate]:
+                    details = entry.path.lstat()
+                    if not stat.S_ISREG(details.st_mode) or migration_identity(entry.path, details) != entry.identity:
+                        raise ValueError("migration backup changed after validation")
+                source.unlink()
+                sync_directory(source.parent)
+        except RetentionBlocked as error:
+            result["retention_blocked"] = str(error)
+            result["deferred"].append(f"database retention: {error}")
+            result["kept"].remove(key)
+            return False
+        except (OSError, ValueError):
+            reason = "local migration reclaim: source changed, unavailable, or deploy lock busy"
+            if reason not in result["deferred"]:
+                result["deferred"].append(reason)
+            continue
+        result["local_migrations_reclaimed"].append(
+            {"file": source.name, "offsite_key": key, "bytes": details.st_size},
+        )
+        result["local_migrations_pending"].remove(source.name)
+    return True
+
+
+def migration_to_upload(connection, migrations, result):
+    if not migrations:
+        return None
+    newest = migrations[0]
+    if not verified(connection, newest.key):
+        return newest
+    reclaimed = {item["file"] for item in result["local_migrations_reclaimed"]}
+    older = migrations[LOCAL_MIGRATION_BACKUPS_TO_KEEP:]
+    # A questionable active receipt is not a retired key. Leave its source
+    # pending instead of regenerating ciphertext for an existing object.
+    active = {row["object_key"] for row in connection.execute(
+        "SELECT object_key FROM offsite_database WHERE retired_at IS NULL",
+    )}
+    return next((row for row in reversed(older) if row.path.name not in reclaimed and row.key not in active), None)
+
+
 def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict:
-    """Send database backups and retain the three newest verified R2 backups."""
+    """Send database backups, retain verified off-site copies and reclaim older local dumps."""
     now = now.astimezone(timezone.utc)
     state = root / "r2"
     recipient = state / "recovery.crt"
@@ -388,6 +487,8 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
         "unqualified_migrations": [], "unqualified_backups": [], "unqualified_spools": [],
         "retention_blocked": None, "last_verified_backup_at": None,
         "retirement_pending": [], "retirement_pending_reason": None,
+        "local_migrations_reclaimed": [],
+        "local_migrations_pending": [],
     }
     with closing(sqlite3.connect(ledger)) as connection:
         connection.row_factory = sqlite3.Row
@@ -421,7 +522,10 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
             result["deferred"].append("migration backup: deploy lock busy")
         # The immutable input and file identity check make a minutes-long shared
         # deploy lock unnecessary while PostgreSQL decodes legacy archive payloads.
-        migration = migration_source(connection, sources, result)
+        migrations = qualified_migrations(connection, sources, result)
+        result["local_migrations_pending"] = [
+            entry.path.name for entry in migrations[LOCAL_MIGRATION_BACKUPS_TO_KEEP:]
+        ]
 
         if not rotate_database_backups(connection, storage, result):
             return result
@@ -438,6 +542,9 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                 if not rotate_database_backups(connection, storage, result):
                     return result
 
+        if not reclaim_verified_migrations(root, connection, storage, migrations, result):
+            return result
+        migration = migration_to_upload(connection, migrations, result)
         daily = spool_directory / f"daily-{now.date()}.dump.cms"
         if migration is None:
             backup_kinds = ("daily",)
@@ -459,15 +566,9 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                     else:
                         spool = daily
 
-                    if verified(connection, object_key(spool.name)):
+                    if backup_kind == "daily" and verified(connection, object_key(spool.name)):
                         continue
-                    try:
-                        protected = protected_capture_pending()
-                    except (OSError, subprocess.SubprocessError):
-                        result["deferred"].append("protected capture state unavailable")
-                        break
-                    if protected:
-                        result["deferred"].append("protected capture due")
+                    if not may_start_backup(result):
                         break
                     if not spool_backup(spool, recipient, source=source, source_identity=identity):
                         result["deferred"].append(f"{backup_kind}: insufficient disk headroom")
@@ -481,4 +582,7 @@ def upload_database(root: Path, storage, ledger: Path, *, now: datetime) -> dict
                 result["uploaded"].append(receipt)
                 if not rotate_database_backups(connection, storage, result):
                     return result
+                if backup_kind == "migrations":
+                    if not reclaim_verified_migrations(root, connection, storage, migrations, result):
+                        return result
     return result

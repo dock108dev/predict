@@ -133,9 +133,11 @@ The worker logs build time, output size and deferrals during protected capture.
 Private owner state and PostgreSQL use their existing mounts.
 
 An authorized schema maintenance run flushes its completed pre-migration dump
-and publishes it atomically. Preserve unpublished and questionable legacy dumps
-for investigation. To restore from loss of the server, follow the off-host
-checksum and disposable restore steps, then reconcile the separate acquisition
+and publishes it atomically. The uploader keeps the two newest usable local
+migration dumps for rollback and reclaims older copies after R2 verification.
+Preserve unpublished and questionable legacy dumps for investigation. To restore
+from loss of the server, follow the off-host checksum and disposable restore
+steps, then reconcile the separate acquisition
 and accounting state before resuming dispatch. [Off-host restore](odds-archive-operations.md#off-host-restore)
 
 For the migration from 140 to 141, preserve the retired SGO valuation queue

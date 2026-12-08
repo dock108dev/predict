@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -265,6 +266,134 @@ def existing_backups(backup_root):
             connection.execute("INSERT INTO offsite_database VALUES (?, ?, ?, ?)", (key, digest, len(data), timestamp))
     connection.close()
     return storage, migration, migration_key, oldest_daily, recent_daily, unrelated
+
+
+def write_migration(root, sequence):
+    backups = root / "backups"
+    backups.mkdir(exist_ok=True)
+    source = backups / f"before-migration.fixture{sequence}.dump"
+    source.write_bytes(f"PGDMP migration {sequence}".encode())
+    os.utime(source, (sequence, sequence))
+    key = f"databases/migrations/{hashlib.sha256(source.read_bytes()).hexdigest()}.dump.cms"
+    return source, key
+
+
+def test_migration_backlog_drains_one_per_run_without_losing_latest_daily(backup_root, recovery_certificate):
+    root, ledger = backup_root
+    storage = FakeBucket()
+    migrations = [write_migration(root, sequence) for sequence in range(1, 6)]
+    newest, newest_key = migrations[-1]
+    daily = "databases/daily/2026-12-03.dump.cms"
+
+    first = database.upload_database(root, storage, ledger, now=NOW)
+    assert [receipt["key"] for receipt in first["uploaded"]] == [newest_key, daily]
+    assert first["local_migrations_pending"] == [source.name for source, _ in reversed(migrations[:-2])]
+    for source, key in migrations[:-2]:
+        expected = source.read_bytes()
+        report = database.upload_database(root, storage, ledger, now=NOW)
+        assert [receipt["key"] for receipt in report["uploaded"]] == [key]
+        assert report["local_migrations_reclaimed"] == [
+            {"file": source.name, "offsite_key": key, "bytes": len(expected)},
+        ]
+        assert not source.exists()
+        assert decrypt(storage.values[key], recovery_certificate) == expected
+        assert daily in report["kept"] and daily in storage.values
+    assert database.migration_files(root) == [newest, migrations[-2][0]]
+    idle = database.upload_database(root, storage, ledger, now=NOW)
+    assert idle["uploaded"] == idle["local_migrations_pending"] == []
+
+
+@pytest.mark.parametrize("damage", ["ciphertext", "sidecar"])
+def test_archived_migration_must_verify_again_before_local_reclaim(backup_root, damage):
+    root, ledger = backup_root
+    storage = FakeBucket()
+    old, key = write_migration(root, 1)
+    database.upload_database(root, storage, ledger, now=NOW)
+    write_migration(root, 2)
+    database.upload_database(root, storage, ledger, now=NOW)
+    write_migration(root, 3)
+    affected = key if damage == "ciphertext" else database.checksum_key(key)
+    storage.values[affected] = b"x" * len(storage.values[affected])
+    attempts = storage.attempts.copy()
+
+    report = database.upload_database(root, storage, ledger, now=NOW)
+
+    assert report["retention_blocked"] == f"{affected}: remote checksum mismatch"
+    assert report["local_migrations_pending"] == [old.name]
+    assert report["local_migrations_reclaimed"] == storage.deletions == []
+    assert old.is_file()
+    assert storage.attempts == attempts
+
+
+def test_reclaim_preserves_source_replaced_after_remote_readback(backup_root, monkeypatch):
+    root, ledger = backup_root
+    storage = FakeBucket()
+    old, key = write_migration(root, 1)
+    database.upload_database(root, storage, ledger, now=NOW)
+    write_migration(root, 2)
+    database.upload_database(root, storage, ledger, now=NOW)
+    write_migration(root, 3)
+    verify = storage.verify_object
+    replacement = b"replacement migration dump"
+
+    def verify_then_replace(object_key, digest, size):
+        verify(object_key, digest, size)
+        if object_key == key:
+            old.write_bytes(replacement)
+
+    monkeypatch.setattr(storage, "verify_object", verify_then_replace)
+    report = database.upload_database(root, storage, ledger, now=NOW)
+
+    assert report["local_migrations_reclaimed"] == []
+    assert report["local_migrations_pending"] == [old.name]
+    assert old.read_bytes() == replacement
+
+
+def test_retired_copy_is_reverified_off_host_before_removing_local_source(backup_root, recovery_certificate):
+    root, ledger = backup_root
+    storage = FakeBucket()
+    old, key = write_migration(root, 1)
+    original = old.read_bytes()
+    for day in range(3):
+        database.upload_database(root, storage, ledger, now=NOW + timedelta(days=day))
+    assert key not in storage.values and old.is_file()
+    write_migration(root, 2)
+    write_migration(root, 3)
+    at = NOW + timedelta(days=2)
+    database.upload_database(root, storage, ledger, now=at)
+
+    storage.interrupt = database.checksum_key(key)
+    with pytest.raises(OSError, match="readback interrupted"):
+        database.upload_database(root, storage, ledger, now=at)
+    assert old.is_file()
+    report = database.upload_database(root, storage, ledger, now=at)
+
+    assert report["local_migrations_reclaimed"] == [
+        {"file": old.name, "offsite_key": key, "bytes": len(original)},
+    ]
+    assert not old.exists()
+    assert decrypt(storage.values[key], recovery_certificate) == original
+    assert key in report["kept"]
+
+
+def test_reclaim_reopens_daily_spool_headroom_after_migration(backup_root, monkeypatch):
+    root, ledger = backup_root
+    storage = FakeBucket()
+    old, _ = write_migration(root, 1)
+    database.upload_database(root, storage, ledger, now=NOW)
+    write_migration(root, 2)
+    database.upload_database(root, storage, ledger, now=NOW)
+    write_migration(root, 3)
+    low = database.MIN_FREE_BYTES + database.ENCODING_ALLOWANCE
+    monkeypatch.setattr(database.shutil, "disk_usage", lambda _: SimpleNamespace(
+        free=low if old.exists() else low + 1024**3,
+    ))
+
+    report = database.upload_database(root, storage, ledger, now=NOW + timedelta(days=1))
+
+    assert not old.exists()
+    assert report["deferred"] == []
+    assert any(receipt["key"].startswith("databases/daily/") for receipt in report["uploaded"])
 
 
 def test_fourth_backup_rotates_oldest_verified_with_legacy_ledger_and_preserves_unrelated(backup_root):
