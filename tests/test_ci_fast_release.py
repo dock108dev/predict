@@ -121,7 +121,9 @@ def test_current_checked_revision_hands_only_pinned_manifest_to_server(release):
         ),
     ],
 )
-def test_fast_release_reports_confirmed_pending_schema(release, monkeypatch, host_message, expected):
+def test_fast_release_reports_confirmed_pending_schema(
+    release, monkeypatch, host_message, expected
+):
     def run(command, *, stderr, **_):
         assert command == ["ssh"]
         stderr.write((host_message + "\n").encode())

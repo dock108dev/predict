@@ -68,6 +68,7 @@ CURRENT_MARKET_SOURCES = {
     "app/storage/native_trading.py",
     "app/storage/native_trading_dashboard.py",
     "app/storage/native_trading_sgo_publication.py",
+    "app/storage/native_trading_paper.py",
     "app/storage/native_trading_values.py",
 }
 

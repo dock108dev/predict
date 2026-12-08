@@ -113,11 +113,19 @@ def changes(root, base=None):
         return subprocess.check_output(["git", *args], cwd=root)
 
     comparison = git("merge-base", base, "HEAD").decode().strip() if base else "HEAD"
-    # Disable rename detection so both old and new paths participate.
-    tracked = git("diff", "--name-only", "--no-renames", "-z", comparison, "--")
+    # Read the index and checkout independently: one layer can undo the
+    # other, hiding a staged edit from a straight base-to-worktree diff.
+    diff = ("diff", "--name-only", "--no-renames", "-z")
+    committed = git(*diff, comparison, "HEAD", "--") if base else b""
+    staged = git(*diff, "--cached", "HEAD", "--")
+    working = git(*diff, "--")
     untracked = git("ls-files", "--others", "--exclude-standard", "-z")
     return comparison, sorted(
-        set(os.fsdecode(p) for p in (tracked + untracked).split(b"\0") if p)
+        set(
+            os.fsdecode(p)
+            for p in (committed + staged + working + untracked).split(b"\0")
+            if p
+        )
     )
 
 

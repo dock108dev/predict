@@ -115,7 +115,9 @@ class DashboardUpcoming(PregameFixture):
                     market_id=key,
                     received_at=observed.isoformat(),
                     source_at=(observed - timedelta(seconds=2)).isoformat(),
-                    valid_until=(observed + timedelta(seconds=10 if key == "negative" else 60)).isoformat(),
+                    valid_until=(
+                        observed + timedelta(seconds=10 if key == "negative" else 60)
+                    ).isoformat(),
                 )
                 if key == "thin":
                     book["levels"] = [{"price": ".25", "quantity": "4000"}]
@@ -153,9 +155,15 @@ class DashboardUpcoming(PregameFixture):
             await expect(offers).to_have_count(4)
             observed = offers.filter(has_text="Orlando Magic -1.5")
             await expect(observed).to_contain_text("-20.00%")
-            await expect(observed.locator('td[data-label="Observed size"]')).to_contain_text("observed")
-            observed_price = await observed.locator('td[data-label="Posted odds"]').inner_text()
-            observed_size = await observed.locator('td[data-label="Observed size"]').inner_text()
+            await expect(
+                observed.locator('td[data-label="Observed size"]')
+            ).to_contain_text("observed")
+            observed_price = await observed.locator(
+                'td[data-label="Posted odds"]'
+            ).inner_text()
+            observed_size = await observed.locator(
+                'td[data-label="Observed size"]'
+            ).inner_text()
             gap = offers.filter(has_text="Orlando Magic -2.5")
             await expect(gap).to_contain_text("No exact sportsbook reference")
             await expect(gap).to_contain_text("EV unavailable")
@@ -210,8 +218,14 @@ class DashboardUpcoming(PregameFixture):
             self.assertFalse(narrowed["schedule_only"])
             await quiet.get_by_role("button", name=re.compile("View details")).click()
             dialog = tab.get_by_role("dialog")
-            await expect(dialog.get_by_role("link", name="T−10 trail")).to_have_attribute(
-                "href", "/admin?" + urlencode(dict(section="t-10", event_id=schedule["data"][0]["eventID"]))
+            await expect(
+                dialog.get_by_role("link", name="T−10 trail")
+            ).to_have_attribute(
+                "href",
+                "/admin?"
+                + urlencode(
+                    dict(section="t-10", event_id=schedule["data"][0]["eventID"])
+                ),
             )
             await dialog.locator("#dashboard-inspector-details > summary").click()
             await expect(
@@ -223,12 +237,16 @@ class DashboardUpcoming(PregameFixture):
             )
             await expect(games.get_by_role("listitem")).to_have_count(1)
             await expect(games).to_contain_text("Schedule Only at Orlando Magic")
-            await expect(games.get_by_role("link", name="T−10 trail")).to_have_attribute(
-                "href", "/admin?section=t-10&event_id=Schedule-Only"
-            )
+            await expect(
+                games.get_by_role("link", name="T−10 trail")
+            ).to_have_attribute("href", "/admin?section=t-10&event_id=Schedule-Only")
             await tab.clock.fast_forward(15_000)
-            await expect(observed.locator('td[data-label="Posted odds"]')).to_have_text(observed_price)
-            await expect(observed.locator('td[data-label="Observed size"]')).to_have_text(observed_size)
+            await expect(observed.locator('td[data-label="Posted odds"]')).to_have_text(
+                observed_price
+            )
+            await expect(
+                observed.locator('td[data-label="Observed size"]')
+            ).to_have_text(observed_size)
             await expect(observed).to_contain_text("-20.00%")
             await expect(thin.locator('td[data-label="Fair odds"]')).to_contain_text(
                 "+300"
@@ -248,7 +266,9 @@ class DashboardUpcoming(PregameFixture):
                 offers.locator('.dashboard-quoted-ev[data-sign="positive"]')
             ).to_have_count(0)
             await expect(
-                offers.locator('td[data-label="Recorded EV"]').filter(has_text="EV unavailable")
+                offers.locator('td[data-label="Recorded EV"]').filter(
+                    has_text="EV unavailable"
+                )
             ).to_have_count(2)
             await browser.close()
 
@@ -1526,7 +1546,9 @@ def test_focused_board_ranks_new_offers_outside_prepared_rows():
 
 @pytest.mark.parametrize("width", [1113, 390])
 @pytest.mark.parametrize("full_failure", [False, True])
-def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(width, full_failure):
+def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
+    width, full_failure
+):
     from playwright.sync_api import expect, sync_playwright
 
     at = datetime.now(timezone.utc).replace(microsecond=0)
@@ -1569,11 +1591,15 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
             if full_failure and len(full_reads) > 1:
                 route.fulfill(status=503)
                 return
-            prepared = {} if full_failure else dict(
-                schema="predict-dashboard-prepared-2",
-                snapshot_state="ready",
-                snapshot_built_at=clock(0),
-                snapshot_valid_until=clock(90),
+            prepared = (
+                {}
+                if full_failure
+                else dict(
+                    schema="predict-dashboard-prepared-2",
+                    snapshot_state="ready",
+                    snapshot_built_at=clock(0),
+                    snapshot_valid_until=clock(90),
+                )
             )
             route.fulfill(
                 json=dict(
@@ -2406,9 +2432,15 @@ def test_live_dashboard_reranks_while_preserving_the_open_quote_and_exact_activa
                 rows = page.locator("#dashboard-rows > tr")
                 alpha = page.locator('tr[data-bet="alpha"]')
                 beta = page.locator('tr[data-bet="beta"]')
-                alpha_ev = alpha.locator('td[data-label="Recorded EV"], td[data-label="EV"]')
-                beta_ev = beta.locator('td[data-label="Recorded EV"], td[data-label="EV"]')
-                heading = page.get_by_role("columnheader", name="Recorded EV", exact=True)
+                alpha_ev = alpha.locator(
+                    'td[data-label="Recorded EV"], td[data-label="EV"]'
+                )
+                beta_ev = beta.locator(
+                    'td[data-label="Recorded EV"], td[data-label="EV"]'
+                )
+                heading = page.get_by_role(
+                    "columnheader", name="Recorded EV", exact=True
+                )
                 await expect(alpha_ev).to_have_text("+12.00%")
                 await expect(rows.first).to_have_attribute("data-bet", "alpha")
                 await expect(heading).to_have_attribute("aria-sort", "descending")
@@ -2744,12 +2776,14 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
             expect(
                 table.get_by_role("cell", name=re.compile(re.escape(value) + "$"))
             ).to_be_visible()
-        expect(table.locator('td[data-label="Recorded EV"], td[data-label="EV"]')).to_have_text(
-            re.compile(r"^\+\d+(?:\.\d+)?%$")
-        )
-        expect(table.locator('td[data-label="Observed size"], td[data-label="Executable size"]')).to_have_text(
-            "$100.00 supported"
-        )
+        expect(
+            table.locator('td[data-label="Recorded EV"], td[data-label="EV"]')
+        ).to_have_text(re.compile(r"^\+\d+(?:\.\d+)?%$"))
+        expect(
+            table.locator(
+                'td[data-label="Observed size"], td[data-label="Executable size"]'
+            )
+        ).to_have_text("$100.00 supported")
         expect(table.get_by_text("+10.50% at $100.00", exact=False)).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         trigger = table.get_by_role(
@@ -3928,7 +3962,9 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
         expect(
             page.locator('[data-venue="polymarket_us"] .dashboard-venue-price-count')
         ).to_have_text("6 markets with a stored price")
-        expect(winner.locator('[data-label="Recorded EV"], [data-label="EV"]')).to_contain_text("-0.43%")
+        expect(
+            winner.locator('[data-label="Recorded EV"], [data-label="EV"]')
+        ).to_contain_text("-0.43%")
         expect(winner).to_contain_text("$252.50")
         expect(rows.first).to_have_attribute("data-bet", "washington")
         expect(
@@ -4228,8 +4264,15 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         assert reads[0] == dict(limit="50", offset="0", view="upcoming", live="1")
         ev_cells = table.locator('[data-label="Recorded EV"], [data-label="EV"]')
         expect(ev_cells).to_have_text(["+3.00%", "-2.00%"])
-        expect(table.locator('[data-label="Observed size"], [data-label="Executable size"]')).to_have_text(
-            [re.compile(r"^\$864\.08(?: observed)?$"), re.compile(r"^\$134\.91(?: observed)?$")]
+        expect(
+            table.locator(
+                '[data-label="Observed size"], [data-label="Executable size"]'
+            )
+        ).to_have_text(
+            [
+                re.compile(r"^\$864\.08(?: observed)?$"),
+                re.compile(r"^\$134\.91(?: observed)?$"),
+            ]
         )
         expect(page.get_by_label("Min odds", exact=True)).to_be_visible()
         page.locator(".dashboard-more-filters > summary").click()
