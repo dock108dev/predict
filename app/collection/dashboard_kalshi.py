@@ -11,6 +11,7 @@ from app.adapters.kalshi import REST_URL, identity
 from app.comparison import execution_contract, scanner_kalshi
 from app.comparison.native_scoring_scope import source_rules
 from app.dashboard.session_projection import stable
+from app.fees.engine import kalshi_terms
 from app.fees.evidence import applies
 from app.fees.product_schedules import for_offer
 from app.storage.store import stamp
@@ -145,10 +146,14 @@ def _fee(series, changes, history, *, review, event, market, at, evidence, dashb
                  includes_intermediary_charges=False)
     fee = dict(model='kalshi_direct_taker_bound', terms=terms, schedule_revision=stable(value))
     if dashboard_start:
-        from app.fees.engine import kalshi_terms
-
+        resolved = kalshi_terms(application, application['trade_time'])
+        multiplier = F(resolved['fee_multiplier'])
+        if multiplier < 0 or resolved['fee_type'] not in ('quadratic', 'quadratic_with_maker_fees'):
+            raise ValueError('kalshi_fee_terms_unsupported')
+        fee.update(model=scanner_kalshi.DIRECT_ORDER_MODEL, coefficient=str(F(review['fee_rate']) * multiplier),
+                   rounding_source='https://docs.kalshi.com/getting_started/fee_rounding')
         fee['book_terms_revision'] = stable([review['version'], review['fee_rate'],
-            review['sha256'], kalshi_terms(application, at), min(future).isoformat() if future else None])
+            review['sha256'], fee['model'], resolved, min(future).isoformat() if future else None])
     return fee, expiry
 
 

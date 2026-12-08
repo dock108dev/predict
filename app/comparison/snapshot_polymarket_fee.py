@@ -14,17 +14,22 @@ from .snapshot_identity import DECISIVE_EQUALITY_BASIS
 
 CUTOVER = '2026-11-06T18:00:00Z'
 CURRENT_CUTOVER = '2026-11-14T05:00:00Z'
+NOVEMBER_25_CUTOVER = '2026-11-26T02:45:00Z'
 STANDARD_TIERS = ('0.095', '0.085', '0.075', '0.0695')
+NOVEMBER_25_TIERS = ('0.11', '0.10', '0.09', '0.0695')
 PROFILE = 'standard_retail_taker_high_tier'
 URL = 'https://docs.polymarket.us/fees'
 
 
-@lru_cache(maxsize=len(STANDARD_TIERS))
+@lru_cache(maxsize=len(set(STANDARD_TIERS + NOVEMBER_25_TIERS)))
 def _registry(tier):
-    if tier not in STANDARD_TIERS:
+    if tier not in STANDARD_TIERS + NOVEMBER_25_TIERS:
         raise ValueError('Unrecognized standard Polymarket US taker tier')
     standard = dict(venue='polymarket_us', product='standard_contract',
                     maker_coefficient='0', sources=[URL])
+    if tier not in STANDARD_TIERS:
+        return Registry(dict(schema=1, schedules=[dict(standard, version='pmus-standard-tiers-2026-11-25',
+            coefficient=tier, effective_from=NOVEMBER_25_CUTOVER, effective_to=None)]))
     return Registry(dict(schema=1, schedules=[
         dict(standard, version='pmus-standard-2026-10-28', coefficient='0.0695',
              effective_from='2026-10-29T02:00:00Z', effective_to=CUTOVER),
@@ -66,9 +71,11 @@ def order_fee(market_id, *, inserted_at, evaluated_at, fills, tier=STANDARD_TIER
 
 def public_fee(row, *, at, phase, review, quantity='1'):
     try:
-        if review.get('profile') != PROFILE or review['fee_rate'] != STANDARD_TIERS[0]:
+        published = review.get('published_effective_from')
+        tiers = NOVEMBER_25_TIERS if published == NOVEMBER_25_CUTOVER else STANDARD_TIERS
+        if review.get('profile') != PROFILE or review['fee_rate'] != tiers[0]:
             raise ValueError('polymarket_standard_retail_review_unavailable')
-        if at >= instant(CURRENT_CUTOVER) and review.get('published_effective_from') != CURRENT_CUTOVER:
+        if at >= instant(CURRENT_CUTOVER) and published not in (CURRENT_CUTOVER, NOVEMBER_25_CUTOVER):
             raise ValueError('public_fee_schedule_review_required')
         source = row['source']
         original = row['original']
@@ -120,7 +127,7 @@ def public_fee(row, *, at, phase, review, quantity='1'):
             raise ValueError('fee_quote_receipt_future')
         when = modeled_at.isoformat()
         audit = order_fee(market_id, inserted_at=when, evaluated_at=when,
-                          fills=[dict(price=original['value'], quantity=wire(size))],grid=quantity_grid(row))
+                          fills=[dict(price=original['value'], quantity=wire(size))], tier=tiers[0],grid=quantity_grid(row))
         if audit['entry_fees'] is None:
             raise ValueError('; '.join(audit['unsupported']))
         schedule = audit['schedule']

@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 
+from app.collection.dashboard_kalshi import _fee as kalshi_fee
+from app.collection.native_trading_identity import expected
 from app.collection.novig_experiment_depth import _fee as novig_fee
 from app.comparison import fee_mode
 from app.dashboard.workspace_app import create_app
@@ -23,14 +25,117 @@ from tests.test_native_trading_sql import native_book
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardWinTarget(PregameFixture):
+    async def test_kalshi_win_target_includes_direct_entry_fee(self):
+        at = datetime.now(timezone.utc)
+        self.ingest_current_schedule(at)
+        with self.connect() as db:
+            _, book = native_book(db, at)
+            selection = book["_record"]
+            event = "KXNBASPREAD-fixture"
+            market = event + "-home"
+            selection["event"].update(provider="kalshi", id=event)
+            selection["quote"]["venue"] = "kalshi"
+            selection["quote"]["source"].update(
+                provider="kalshi",
+                native_event_id=event,
+                native_market_id=market,
+                native_outcome_id="yes",
+                native_side="yes",
+            )
+            fee, _ = kalshi_fee(
+                {"ticker": "KXNBASPREAD", "fee_type": "quadratic", "fee_multiplier": 2},
+                {"series_fee_change_arr": []},
+                {
+                    "cursor": "",
+                    "event_fee_changes": [
+                        {
+                            "series_ticker": "KXNBASPREAD",
+                            "event_ticker": event,
+                            "scheduled_ts": (at - timedelta(hours=1)).isoformat(),
+                            "fee_type_override": None,
+                            "fee_multiplier_override": 1,
+                        },
+                    ],
+                },
+                review={
+                    "reviewed_at": (at - timedelta(days=1)).isoformat(),
+                    "version": "test",
+                    "fee_rate": "0.07",
+                    "source_url": "https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+                    "sha256": "fixture",
+                },
+                event=event,
+                market=market,
+                at=at,
+                evidence=[{"received_at": at.isoformat(), "sha256": "fixture"}],
+                dashboard_start=selection["event"]["scheduled_start"],
+            )
+            book["contract"].update(expected(selection))
+            book.update(
+                venue="kalshi",
+                event_id=event,
+                market_id=market,
+                native_side="yes",
+                outcome_id="yes",
+                opposite_outcome_id="no",
+                payout_usd="1",
+                quantity_increment=".01",
+                levels=[{"price": ".555", "quantity": "100"}],
+                price_bands=[["0", "1", ".005"]],
+                fee=fee,
+            )
+            assert (
+                native_trading.publish(db, {"fixture": book}, at=at)["published"] == 1
+            )
+            exact = db.execute("SELECT id FROM native_trading_offer").fetchone()["id"]
+
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        with patch("app.dashboard.research_api.connect", self.connect):
+            app = create_app(provider, owner())
+
+        async with TestServer(app) as server, async_playwright() as playwright:
+            browser = await playwright.chromium.launch()
+            try:
+                tab = await browser.new_page(viewport={"width": 390, "height": 844})
+                await tab.goto(
+                    str(
+                        server.make_url(
+                            "/?board_sport=NBA&board_venue=kalshi&board_view=fresh"
+                        )
+                    )
+                )
+                async with tab.expect_response(
+                    lambda response: (
+                        urlsplit(response.url).path
+                        == "/api/research/dashboard-liquidity"
+                    )
+                ) as checked:
+                    await tab.locator(
+                        f'#dashboard-rows button[data-quote$=":{exact}"]'
+                    ).first.click()
+                packet = await (await checked.value).json()
+                depth = packet["result"]["liquidity"]
+                assert Fraction(depth["modeled_entry_fee_usd"]) == Fraction("1.0107")
+                assert Fraction(depth["modeled_win_profit_usd"]) == Fraction("25.004")
+                assert (
+                    packet["provider_requests"] == packet["scheduled_calculations"] == 0
+                )
+                dialog = tab.get_by_role("dialog")
+                await expect(
+                    dialog.get_by_text("$1.01 Kalshi direct entry fee included")
+                ).to_be_visible()
+                await expect(dialog.get_by_text("$33.46")).to_be_visible()
+            finally:
+                await browser.close()
+
     async def test_win_target_on_phone(self):
         await self.verify_target(width=390, include_fees=True)
 
     async def test_win_target_in_split_view(self):
         await self.verify_target(width=1360, include_fees=False)
 
-    async def verify_target(self, *, width, include_fees):
-        at = datetime.now(timezone.utc)
+    def ingest_current_schedule(self, at):
         schedule = json.loads(
             json.dumps(sgo_page())
             .replace("2026-11-17T19:59:00Z", (at - timedelta(minutes=1)).isoformat())
@@ -42,9 +147,14 @@ class DashboardWinTarget(PregameFixture):
             )
             with patch("tests.pregame_fixture.AT", at.isoformat()):
                 self.ingest(db, schedule)
+
+    async def verify_target(self, *, width, include_fees):
+        at = datetime.now(timezone.utc)
+        self.ingest_current_schedule(at)
+        with self.connect() as db:
             if not include_fees:
                 fee_mode.set_enabled(db, False)
-            assert fee_mode.read(db)['enabled'] is include_fees
+            assert fee_mode.read(db)["enabled"] is include_fees
             _, book = native_book(db, at)
             book.update(
                 levels=[
@@ -52,9 +162,16 @@ class DashboardWinTarget(PregameFixture):
                     dict(price=".6", quantity="50000"),
                 ],
                 valid_until=(at + timedelta(minutes=2)).isoformat(),
-                fee=novig_fee({"preGame": {"coefficient": "0.03"},
-                               "live": {"coefficient": "0.06"},
-                               "charged": "WHEN_LIVE", "coefficient": "0.06"}, at, dashboard=True),
+                fee=novig_fee(
+                    {
+                        "preGame": {"coefficient": "0.03"},
+                        "live": {"coefficient": "0.06"},
+                        "charged": "WHEN_LIVE",
+                        "coefficient": "0.06",
+                    },
+                    at,
+                    dashboard=True,
+                ),
             )
             outcome = native_trading.publish(db, {"fixture": book}, at=at)
             assert outcome["published"] == 1, outcome
@@ -109,13 +226,16 @@ class DashboardWinTarget(PregameFixture):
                     await offer.click()
                 first = await modeled(checked)
                 assert first["target_status"] == "supported"
-                assert Fraction(first["modeled_stake_usd"]) == Fraction('25.76578' if include_fees else '25')
-                assert Fraction(first["modeled_entry_fee_usd"]) == Fraction('0.38078' if include_fees else '0')
-                assert Fraction(first["at_price_liquidity"]["total_purchase_usd"]) == 80
-                assert (
-                    Fraction(first["at_price_liquidity"]["remaining_purchase_usd"])
-                    == Fraction('54.615' if include_fees else '55')
+                assert Fraction(first["modeled_stake_usd"]) == Fraction(
+                    "25.76578" if include_fees else "25"
                 )
+                assert Fraction(first["modeled_entry_fee_usd"]) == Fraction(
+                    "0.38078" if include_fees else "0"
+                )
+                assert Fraction(first["at_price_liquidity"]["total_purchase_usd"]) == 80
+                assert Fraction(
+                    first["at_price_liquidity"]["remaining_purchase_usd"]
+                ) == Fraction("54.615" if include_fees else "55")
                 assert first["modeled_net_ev"] is not None
                 await expect(target).to_have_value("25")
                 assert await target.locator("option").evaluate_all(
@@ -131,10 +251,14 @@ class DashboardWinTarget(PregameFixture):
                     "Choose a $25, $50, or $100 win target" in await unsupported.text()
                 )
                 await expect(
-                    dialog.get_by_text("Net EV" if include_fees else "EV before fees", exact=True)
+                    dialog.get_by_text(
+                        "Net EV" if include_fees else "EV before fees", exact=True
+                    )
                 ).to_be_visible()
                 if include_fees:
-                    await expect(dialog.locator('.dashboard-amount-summary')).to_contain_text('$25.77')
+                    await expect(
+                        dialog.locator(".dashboard-amount-summary")
+                    ).to_contain_text("$25.77")
                 else:
                     await expect(depth).to_contain_text("$55.00 left")
                 await expect(depth).to_contain_text("$80.00 total displayed")
@@ -155,11 +279,12 @@ class DashboardWinTarget(PregameFixture):
                     await target.select_option("50")
                 fifty = await modeled(checked)
                 assert fifty["target_status"] == "supported"
-                assert Fraction(fifty["modeled_stake_usd"]) == Fraction('51.52648' if include_fees else '50')
-                assert (
-                    Fraction(fifty["at_price_liquidity"]["remaining_purchase_usd"])
-                    == Fraction('29.235' if include_fees else '30')
+                assert Fraction(fifty["modeled_stake_usd"]) == Fraction(
+                    "51.52648" if include_fees else "50"
                 )
+                assert Fraction(
+                    fifty["at_price_liquidity"]["remaining_purchase_usd"]
+                ) == Fraction("29.235" if include_fees else "30")
                 if not include_fees:
                     await expect(depth).to_contain_text("$30.00 left")
 
@@ -170,12 +295,13 @@ class DashboardWinTarget(PregameFixture):
                 hundred = await modeled(checked)
                 assert hundred["target_status"] == "shortage"
                 assert hundred.get("modeled_net_ev") is None
-                assert (
-                    Fraction(hundred["at_price_liquidity"]["total_net_win_profit_usd"])
-                    == Fraction('78.8' if include_fees else '80')
-                )
+                assert Fraction(
+                    hundred["at_price_liquidity"]["total_net_win_profit_usd"]
+                ) == Fraction("78.8" if include_fees else "80")
                 await expect(
-                    dialog.get_by_text(f"Up to {'$78.80' if include_fees else '$80.00'} to win at this price.")
+                    dialog.get_by_text(
+                        f"Up to {'$78.80' if include_fees else '$80.00'} to win at this price."
+                    )
                 ).to_be_visible()
                 assert {request["target_profit_usd"] for request in checks} == {
                     "25",

@@ -14,7 +14,7 @@ from .conditional_benchmark import rounded_cents
 from .current_dependencies import instant
 from .net_costs import wire
 from .scanner_native import NativeEvidenceError
-from .snapshot_polymarket_fee import PROFILE, STANDARD_TIERS, URL
+from .snapshot_polymarket_fee import NOVEMBER_25_CUTOVER, NOVEMBER_25_TIERS, PROFILE, STANDARD_TIERS, URL
 
 
 PRODUCT = 'polymarket_us:standard_sports'
@@ -48,9 +48,11 @@ def _fee_review(review, at):
         raise NativeEvidenceError('polymarket_scanner_fee_review_missing')
     if 'last_verified' in review:
         review = for_offer({PRODUCT: review}, {'venue': 'polymarket_us'}, at)
+    tiers = (NOVEMBER_25_TIERS if (review or {}).get('published_effective_from') == NOVEMBER_25_CUTOVER
+             else STANDARD_TIERS)
     if (not review or not review.get('reviewed_at') or not applies(review, at)
             or review.get('unavailable_reason') or at < instant(EFFECTIVE_FROM)
-            or review.get('profile') != PROFILE or review.get('fee_rate') != STANDARD_TIERS[0]
+            or review.get('profile') != PROFILE or review.get('fee_rate') != tiers[0]
             or review.get('product') != 'standard_sports' or not review.get('verification_revision')
             or (review.get('retrieval') or {}).get('normalized_sha256') not in _schedule_hashes()):
         raise NativeEvidenceError('polymarket_scanner_fee_review_unavailable')
@@ -154,7 +156,7 @@ def resolve(quote, evidence, *, at):
         payout, completion = _payout(evidence, listing)
     except (KeyError, TypeError, ZeroDivisionError):
         raise NativeEvidenceError('polymarket_scanner_evidence_incomplete') from None
-    fee = dict(coefficient=STANDARD_TIERS[0], basis='public_standard_taker_tier_upper_bound',
+    fee = dict(coefficient=review['fee_rate'], basis='public_standard_taker_tier_upper_bound',
         order='one_aggressive_order', rounding='half_even_cents_cumulative_order_cap', rebates='0',
         clearing='0', account_verified=False)
     witnesses = dict(native_key=native_key, market_sha256=listing['material_sha256'],

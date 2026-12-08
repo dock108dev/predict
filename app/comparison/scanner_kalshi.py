@@ -21,6 +21,7 @@ SETTLEMENT = 'https://docs.kalshi.com/getting_started/market_settlement.md'
 ORDERBOOK = 'https://docs.kalshi.com/getting_started/orderbook_responses.md'
 FILL_INCREMENT = Fraction('0.01')
 DIRECT_PRECISION = Fraction('0.0001')
+DIRECT_ORDER_MODEL = 'kalshi_direct_taker_order'
 FAIR_PRICE = re.compile(r'\bfair (?:market )?price\b', re.I)
 HALF_TIE = re.compile(r'\bif the game ends in a tie, the market will resolve to \$0\.50 for each team\b', re.I)
 

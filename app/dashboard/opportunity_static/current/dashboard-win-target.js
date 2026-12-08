@@ -6,6 +6,7 @@ export function targetProfitSummary(modeled) {
   const depth = modeled.liquidity || {};
   const supported = !modeled.target_pending && !modeled.liquidity_book_inactive && depth.target_status === 'supported';
   const stake = supported ? number(depth.modeled_stake_usd) : null;
+  const entryFee = supported ? number(depth.modeled_entry_fee_usd) : null;
   const fee = depthFeeAssumption(depth);
   const expected = supported && fee !== 'Fees unverified' ? number(depth.modeled_net_ev) : null;
   const summary = node('div', undefined, 'dashboard-amount-summary');
@@ -15,6 +16,9 @@ export function targetProfitSummary(modeled) {
     const metric = node('div'), text = node('strong', value);
     if (label === evLabel && expected !== null) text.dataset.sign = expected < 0 ? 'negative' : expected > 0 ? 'positive' : 'zero';
     metric.append(node('small', label), text);
+    if (label === 'Required stake' && depth.fee_model === 'kalshi_direct_taker_order' && entryFee !== null) {
+      metric.append(node('small', `${usd(entryFee)} Kalshi direct entry fee included`));
+    }
     summary.append(metric);
   }
   const depthAtAsk = modeled.liquidity_book_inactive ? null : depth.at_price_liquidity;

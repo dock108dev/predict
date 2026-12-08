@@ -101,7 +101,7 @@ def test_current_standard_schedule_needs_dated_review_without_claiming_account_f
     key = 'polymarket_us:standard_sports'
     approval = product_schedules.approved(key)
     verified = dict(revision='review', approval_id='new', approval=approval,
-                    retrieval=dict(reviewed_receipt=approval['reviewed_receipt']),
+                    retrieval=dict(reviewed_receipt=approval['alternate_reviewed_receipt']),
                     verified_at='2026-11-15T07:58:00Z', recheck_due_at='2026-11-16T07:58:00Z',
                     review_before=None, standing_public_terms=True, verification_scope='full_document')
     review = product_schedules.for_offer({key: dict(last_verified=verified)}, row, at, fallback=preceding)

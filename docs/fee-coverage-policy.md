@@ -114,7 +114,7 @@ personalized result incomplete.
 | --- | --- | --- |
 | Novig | On Dashboard, use the game market's pregame rate from `market.fee.preGame`. Novig documents 0.03 pregame and 0.06 live for single-game taker fills. Preserve the native quantity unit and the original terms for saved calculations. [Novig v3 schedule](https://docs.novig.com/api/concepts/fees) | None for the documented public straight-trade profile. Any negotiated terms or incentive the owner specifically wants modeled need their own evidence. |
 | Kalshi | Default to the high side of the published exchange taker schedule. Apply the current market multiplier and the higher charge from the documented direct and non-direct rounding cases at the displayed price and size. Count this exchange-only estimate toward public fee coverage. [Kalshi exchange schedule](https://kalshi.com/docs/kalshi-fee-schedule.pdf) · [Rounding rules](https://docs.kalshi.com/getting_started/fee_rounding) | None for the public estimate. For a personalized result, verify your membership channel and any mandatory intermediary charges and effective dates. |
-| Polymarket US | Use 0.095, the highest published standard taker coefficient, for the conservative retail estimate. Apply it to contracts times price times one minus price, with half-even cent rounding and the documented cumulative order cap. Model the schedule in effect at order insertion and assume zero rebates. [Polymarket US fee schedule](https://docs.polymarket.us/fees) | None for the public estimate. An active tier or an override matters only for a personalized retail calculation. |
+| Polymarket US | Use 0.11, the highest published app/web standard taker coefficient, for the conservative retail estimate. Apply it to contracts times price times one minus price, with half-even cent rounding and the documented cumulative order cap. Model the schedule in effect at order insertion and assume zero rebates. [Polymarket US fee schedule](https://docs.polymarket.us/fees) | None for the public estimate. An active tier or an override matters only for a personalized retail calculation. |
 | ProphetX | Use ProphetX's official retail straight-contract schedule. NHL taker fees use 0.035 times contracts times price times one minus price, with half-up cent rounding and carry across fills. Other straight markets charge 2% of positive net gains per market. For a new standalone position, show that fee in the winning settlement cashflow. [ProphetX retail schedule](https://www.prophetx.co/lobby/t-c/trading-fees) · [Straight-contract PDF](https://framerusercontent.com/assets/0PR4FR5AUuNv0xMjMRGkbz8GZ0.pdf) | None for the public standalone-position estimate. Existing positions matter if the user wants their combined market commission modeled. |
 
 Public retail estimates use the documented terms. A personalized estimate needs
@@ -181,6 +181,10 @@ dates. Recheck rates and exceptions before enabling a new market family.
   the effective schedule supports that. Model trade-fee rounding, the
   account precision grid and cumulative per-order rounding refunds. Keep
   the high-end exchange estimate available with unknown membership.
+  Dashboard sizes a modeled direct Kalshi taker order using centicent
+  balance precision. Each consumed price level models one fill, with
+  rounding carry shared across all fills in that order. The Dashboard
+  estimate uses the exchange fee before incentives and intermediary charges.
   [Exchange PDF](https://kalshi.com/docs/kalshi-fee-schedule.pdf) ·
   [Current fee changes](https://kalshi.com/fee-schedule) ·
   [Rounding mechanics](https://docs.kalshi.com/getting_started/fee_rounding)
@@ -201,10 +205,11 @@ dates. Recheck rates and exceptions before enabling a new market family.
 
 ### Polymarket US
 
-- **Standard contracts.** The November 6, 1 p.m. Eastern cutover publishes
-  taker coefficients 0.095, 0.085, 0.075 and 0.0695 at volume thresholds of
-  $0, $10,000, $50,000 and $250,000. Keep 0.095 as the conservative
-  standard retail estimate. The coefficient follows order insertion.
+- **Standard contracts.** The November 25, 2026, 9:45 p.m. Eastern schedule
+  publishes app/web taker coefficients 0.11, 0.10, 0.09 and 0.0695 at
+  trailing 30-day volume thresholds of $0, $10,000, $50,000 and $250,000.
+  Dashboard uses 0.11 for net EV and win-target sizing. The coefficient
+  follows order insertion. The API has a distinct 0.0695 fee schedule.
   Preserve half-even cent rounding, the cumulative fee cap across fills,
   the acquired side's actual cost and explicit zero fees when rounding
   produces zero. Record the previous standard schedule and the former
@@ -214,7 +219,7 @@ dates. Recheck rates and exceptions before enabling a new market family.
   the November transition for existing accounts, and overrides as
   eligibility evidence for future work. Maker rebates are separate
   fill-time credits with four tiers. Taker rebates have six tiers from
-  0% to 30% and pay weekly. Preserve the maker and taker volume bases
+  0% to 30% and pay daily. Preserve the maker and taker volume bases
   separately. The conservative retail estimate assumes zero rebates.
 - **Combos.** The November 9 schedule uses
   `C × p × [0.0695 × (1 − p) + 0.085 × (1 − p)^4]`.

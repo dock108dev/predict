@@ -9,7 +9,7 @@ from .cashflows import exact_wire as wire
 from .current_dependencies import instant
 from .snapshot_fee_scope import ROOT, kalshi_fee_context
 from .snapshot_pair_fees import _leg_fee
-from .snapshot_polymarket_fee import CUTOVER, STANDARD_TIERS, order_fee, quantity_grid
+from .snapshot_polymarket_fee import CUTOVER, NOVEMBER_25_CUTOVER, NOVEMBER_25_TIERS, STANDARD_TIERS, order_fee, quantity_grid
 from .snapshot_conservative import prophetx_public_fee
 
 
@@ -83,7 +83,8 @@ def retail_order(row, terms, cost, fee):
         elif not estimated:
             raise ValueError('unit_fill_depth_conflict')
         grid=quantity_grid(row)
-        tiers = STANDARD_TIERS if instant(when) >= instant(CUTOVER) else (STANDARD_TIERS[0],)
+        tiers = (NOVEMBER_25_TIERS if evidence.get('published_effective_from') == NOVEMBER_25_CUTOVER
+                 else STANDARD_TIERS if instant(when) >= instant(CUTOVER) else (STANDARD_TIERS[0],))
         def evaluated(levels, stake):
             return _same_entry([order_fee(evidence['market_id'], inserted_at=when,
                 evaluated_at=when, fills=_fills(levels), tier=tier,grid=grid) for tier in tiers], 'entry_fees',

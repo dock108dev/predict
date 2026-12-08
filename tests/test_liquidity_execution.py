@@ -6,7 +6,7 @@ import pytest
 from app.comparison import execution_contract
 from app.collection.native_trading_identity import native_event, record
 from app.comparison.experiment_depth_execution import (
-    FIXED_PROFIT_VERSION, evaluate, evaluate_at_posted_profit, evaluate_at_stake, evaluate_official,
+    FIXED_PROFIT_VERSION, evaluate, evaluate_at_payout, evaluate_at_posted_profit, evaluate_at_stake, evaluate_official,
 )
 from tests.test_experiment_depth_execution import receipt
 from tests.test_paper_experiments import frozen_priced
@@ -53,6 +53,58 @@ def test_posted_profit_reaches_target_on_legal_grid_and_ignores_worse_asks():
     assert truncated['target_status'] == 'unknown' and truncated['reason'] == 'truncated'
     assert truncated['at_price_liquidity']['status'] == truncated['at_price_liquidity']['profit_status'] == 'lower_bound'
     assert truncated['at_price_liquidity']['total_purchase_usd'] == '25'
+
+
+def test_kalshi_direct_order_prices_subcent_quantity_and_sizes_to_net_profit():
+    from app.comparison.scanner_kalshi import DIRECT_ORDER_MODEL
+
+    book = dict(admitted(('.555', '100'), ('.56', '100')), venue='kalshi', payout_usd='1',
+                quantity_increment='.01', price_bands=[['0', '1', '.005']],
+                fee=dict(model=DIRECT_ORDER_MODEL, coefficient='.07'))
+    sized = evaluate_at_posted_profit(book, at=AT, target='25', probability='.6',
+                                    expected=None, fees_enabled=True)
+    assert sized['target_status'] == 'supported'
+    assert F(sized['modeled_native_quantity']) == F('58.46')
+    assert F(sized['modeled_entry_fee_usd']) == F('1.0107')
+    assert F(sized['modeled_stake_usd']) == F('33.456')
+    assert F(sized['modeled_win_profit_usd']) == F('25.004')
+    assert F(sized['modeled_net_ev']) == F('.6') * F('58.46') / F('33.456') - 1
+    assert not sized['fee_is_upper_bound']
+
+    budget = preview(book, stake='57.23', price_limit='.555', probability='.6')
+    assert F(budget['modeled_native_quantity']) == 100
+    assert F(budget['modeled_entry_fee_usd']) == F('1.7289')
+    assert F(budget['modeled_stake_usd']) == F('57.2289')
+
+    inputs = dict(at=AT, expected=None, fees_enabled=True, settlement_rules={})
+    standard = dict(book, levels=[{'price': '.5', 'quantity': '100'}])
+    assert F(evaluate_at_payout(standard, payout_target=F(100), price_limit=F('.5'),
+                               **inputs)['modeled_entry_fee_usd']) == F('1.75')
+
+    two_fills = dict(book, levels=[{'price': '.555', 'quantity': '.01'}, {'price': '.56', 'quantity': '.01'}])
+    filled = evaluate_at_payout(two_fills, payout_target=F('.02'), price_limit=F('.56'), **inputs)
+    assert [F(fill['fee_usd']) for fill in filled['modeled_fills']] == [F('.00025'), F('.00010')]
+    assert F(filled['modeled_entry_fee_usd']) == F('.00035')
+
+
+def test_polymarket_retail_fee_changes_ev_as_well_as_posted_win_target():
+    book = dict(admitted(('0.50', '100')), venue='polymarket_us', payout_usd='1',
+                quantity_increment='.01', price_bands=[['.01', '.99', '.01']],
+                fee=dict(model='polymarket_us_standard_taker_bound', coefficient='0.11'))
+    inputs = dict(at=AT, target='25', probability='.60', expected=None)
+    charged = evaluate_at_posted_profit(book, fees_enabled=True, **inputs)
+    before_fees = evaluate_at_posted_profit(book, fees_enabled=False, **inputs)
+    assert F(charged['modeled_native_quantity']) == F('52.90')
+    assert F(charged['modeled_entry_fee_usd']) == F('1.45')
+    assert F(charged['modeled_stake_usd']) == F('27.90')
+    assert F(charged['modeled_win_profit_usd']) == 25
+    assert F(charged['modeled_net_ev']) == F('3.84') / F('27.90')
+    assert F(before_fees['modeled_net_ev']) == F('.20')
+
+    budget = preview(book, stake='52.75', probability='.60')
+    assert F(budget['modeled_native_quantity']) == 100
+    assert F(budget['modeled_entry_fee_usd']) == F('2.75')
+    assert F(budget['modeled_net_ev']) == F('7.25') / F('52.75')
 
 
 def test_posted_profit_withholds_ev_when_maker_fee_allocation_is_unknown():

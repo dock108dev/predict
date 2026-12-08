@@ -25,8 +25,10 @@ PRODUCTS = {
     'polymarket_us:standard_sports': dict(venue='polymarket_us', product='standard_sports',
         url='https://docs.polymarket.us/fees', reference='app/fixtures/polymarket-us-fees-review-20261110.html',
         tag='main', phase=None, method='direct official HTML; complete normalized page text',
-        review_receipt='app/fixtures/polymarket-us-standard-fees-review-20261115.json',
-        review_receipt_sha256='645f15c05e04f7a51d053bf6e33d03eb9ae7007a1a365a03ded5abb3bc550722'),
+        review_receipt='app/fixtures/polymarket-us-standard-fees-review-20261208.json',
+        review_receipt_sha256='df44efa53aa8b4f1d2473acb914a5a24ff376474e593449b08539ff5e204485d',
+        alternate_receipt='app/fixtures/polymarket-us-standard-fees-review-20261115.json',
+        alternate_receipt_sha256='645f15c05e04f7a51d053bf6e33d03eb9ae7007a1a365a03ded5abb3bc550722'),
     'kalshi:exchange': dict(venue='kalshi', product='exchange',
         url='https://kalshi.com/docs/kalshi-fee-schedule.pdf',
         reference='app/fixtures/kalshi-fees-review-20261110.json', tag=None,
@@ -73,8 +75,9 @@ def _receipt(path, digest, url):
                        for key in ('body_sha256', 'normalized_sha256'))):
         raise ValueError('reviewed_receipt_invalid')
     evidence = dict(path=path, sha256=digest, retrieved_at=stamp(receipt['retrieved_at']).isoformat())
-    if published := receipt.get('published_effective_from'):
-        evidence['published_effective_from'] = published
+    for key in ('published_effective_from', 'standard_retail_taker_coefficients', 'api_taker_coefficient'):
+        if key in receipt:
+            evidence[key] = receipt[key]
     return receipt['normalized_sha256'], evidence
 
 
@@ -156,8 +159,12 @@ def for_offer(states, row, at, *, fallback=None):
     result.update(reviewed_at=verified['verified_at'], review_before=verified['review_before'],
         schedule_revision=revision(state), verification_revision=verified['revision'],
         retrieval=retrieval, review_basis=_review_basis(verified), product=approval['product'])
-    if published := (retrieval.get('reviewed_receipt') or {}).get('published_effective_from'):
+    receipt = retrieval.get('reviewed_receipt') or {}
+    if published := receipt.get('published_effective_from'):
         result.update(published_effective_from=published, published_version='November 14 standard taker tiers')
+    if tiers := receipt.get('standard_retail_taker_coefficients'):
+        result.update(fee_rate=tiers[0], allowed_taker_coefficients=tiers,
+                      published_version='November 25 standard taker tiers')
     if standing:
         result.update(standing_public_terms=True, recheck_due_at=verified['recheck_due_at'],
                       verification_scope=verified['verification_scope'])

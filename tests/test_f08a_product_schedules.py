@@ -74,9 +74,9 @@ def test_polymarket_standard_review_is_independent(monkeypatch):
     prior_spec = {k: v for k, v in products.PRODUCTS[key].items()
                   if not k.startswith(('review_receipt', 'alternate_receipt'))}
     reviewed = products.approved(key)
-    assert reviewed['normalized_sha256'] == '330f4f1369d79239e58875357d78e5f66e847835afcb3cbfedfdf49f47c01132'
-    assert reviewed['reviewed_receipt']['published_effective_from'] == '2026-11-14T05:00:00Z'
-    assert 'alternate_normalized_sha256' not in reviewed
+    assert reviewed['reviewed_receipt']['standard_retail_taker_coefficients'] == ['0.11', '0.10', '0.09', '0.0695']
+    assert reviewed['reviewed_receipt']['published_effective_from'] == '2026-11-26T02:45:00Z'
+    assert reviewed['alternate_normalized_sha256'] == '330f4f1369d79239e58875357d78e5f66e847835afcb3cbfedfdf49f47c01132'
     assert attempt(key,body)['review_required']['reason']=='public_product_schedule_changed'
     with monkeypatch.context() as historical:
         historical.setitem(products.PRODUCTS, key, prior_spec)
@@ -87,7 +87,7 @@ def test_polymarket_standard_review_is_independent(monkeypatch):
     # The test response stands in for the official body whose full normalized
     # digest matched the browser and the collector's independent receipt.
     def approved_fixture(_name):
-        return dict(reviewed, normalized_sha256=sha256(
+        return dict(reviewed, alternate_normalized_sha256=sha256(
             products.normalized(body, 'main').encode()).hexdigest())
     monkeypatch.setattr(products, 'approved', approved_fixture)
     verified=attempt(key,body,state=changed)
@@ -130,7 +130,7 @@ def test_prospective_polymarket_review_reaches_current_ordinary_offers(monkeypat
     prior = attempt(key, body, at=changed_at)
     assert prior['last_attempt']['state'] == 'review_required'
     # Stand in for the official HTML matching the newly reviewed digest.
-    approved = dict(products.approved(key), normalized_sha256=sha256(
+    approved = dict(products.approved(key), alternate_normalized_sha256=sha256(
         products.normalized(body, 'main').encode()).hexdigest())
     monkeypatch.setattr(products, 'approved', lambda name: approved)
     renewed = attempt(key, body, at=renewed_at, state=prior)
@@ -156,6 +156,29 @@ def test_prospective_polymarket_review_reaches_current_ordinary_offers(monkeypat
     assert fee['evidence']['recheck_due_at'] == (renewed_at + timedelta(days=1)).isoformat()
     assert not publish(renewed_at - timedelta(seconds=1), renewed)['trade_fee']['available']
     assert publish(renewed_at + timedelta(days=2), renewed)['trade_fee']['available']
+
+
+def test_current_polymarket_review_renews_dashboard_and_ordinary_rate(monkeypatch):
+    from app.collection.native_experiment_depth import PMUS_CURRENT_HASH, _pmus_fee
+    from app.comparison.snapshot_polymarket_fee import order_fee
+
+    key = 'polymarket_us:standard_sports'
+    body = (ROOT / products.PRODUCTS[key]['reference']).read_bytes()
+    reviewed = products.approved(key)
+    assert reviewed['normalized_sha256'] == PMUS_CURRENT_HASH
+    at = stamp(reviewed['reviewed_receipt']['retrieved_at'])
+    digest = sha256(products.normalized(body, 'main').encode()).hexdigest()
+    monkeypatch.setattr(products, 'approved', lambda _: dict(reviewed, normalized_sha256=digest))
+    verified = attempt(key, body, at=at)
+    model = products.for_offer({key: verified}, {'venue': 'polymarket_us'}, at)
+    assert model['fee_rate'] == '0.11' and model['published_effective_from'] == '2026-11-26T02:45:00Z'
+    verified['last_verified']['retrieval']['normalized_sha256'] = PMUS_CURRENT_HASH
+    verified['last_attempt']['retrieval']['normalized_sha256'] = PMUS_CURRENT_HASH
+    later = at + timedelta(days=2)
+    assert _pmus_fee({key: verified}, later, dashboard=True)['coefficient'] == model['fee_rate']
+    audit = order_fee('market', inserted_at=at.isoformat(), evaluated_at=at.isoformat(),
+                      fills=[dict(price='0.50', quantity='100')], tier=model['fee_rate'])
+    assert audit['entry_fees'] == '2.75'
 
 
 def test_ordinary_projection_withholds_changed_terms_but_keeps_frozen_capture(monkeypatch):

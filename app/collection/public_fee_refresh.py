@@ -201,6 +201,10 @@ async def refresh_product(key, state, retrieve, *, clock=now, allowed=lambda: Tr
                        else approval.get('alternate_reviewed_receipt'))
             if receipt:
                 evidence['reviewed_receipt'] = receipt
+                primary = (approval.get('reviewed_receipt') or {}).get('published_effective_from')
+                published = receipt.get('published_effective_from')
+                if primary and published and stamp(published) < stamp(primary) <= stamp(clock()):
+                    raise ReviewRequired('public_product_schedule_changed')
         prior = state.get('review_required') or {}
         if prior and prior.get('approval') == approval_id:
             raise ReviewRequired('prior_change_requires_explicit_review')
@@ -245,14 +249,13 @@ async def refresh_product(key, state, retrieve, *, clock=now, allowed=lambda: Tr
 def product_due(key, state, at):
     if not state or stamp(state['next_attempt_at']) <= at:
         return True
-    if (state.get('last_attempt') or {}).get('terms_policy') != PRODUCT_TERMS_POLICY:
+    attempt = state.get('last_attempt') or {}
+    if attempt.get('terms_policy') != PRODUCT_TERMS_POLICY:
         return True
     required = state.get('review_required')
-    if not required:
-        return False
     from app.fees import product_schedules as products
     approval_id = hashed(products.approved(key))
-    return approval_id not in (required.get('approval'), (state.get('last_attempt') or {}).get('approval_id'))
+    return approval_id not in ((required or {}).get('approval'), attempt.get('approval_id'))
 
 
 async def run(runtime):

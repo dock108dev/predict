@@ -304,7 +304,10 @@ async def read(client, league, events, *, at, cutoff, products, discover_window=
     except ERRORS as error:
         reason = str(error) if isinstance(error, ValueError) and str(error).startswith('polymarket_') else 'polymarket_us_fee_unverified'
         fee = dict(model='polymarket_us_standard_taker_bound', reason=reason)
-    fee_until = stamp(fee['observed_at'])+REVIEW_WINDOW if fee.get('observed_at') else cutoff+IDENTITY_AGE
+    # A document recheck does not expire the verified Dashboard trade terms.
+    # Exact identity and book receipts still bound execution freshness.
+    fee_until = (stamp(fee['observed_at'])+REVIEW_WINDOW if discover_window is None and fee.get('observed_at')
+                 else cutoff+IDENTITY_AGE)
 
     rules = {r['native_type']: r for r in source_rules(detached=False)
              if r['provider'] == 'polymarket_us' and r['league'] == league and r['period'] == 'full_game'}

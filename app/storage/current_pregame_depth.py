@@ -13,7 +13,7 @@ from .store import encoded, hashed, stamp
 MAX_RECEIPT_BYTES = 512 * 1024
 BOARD_STAKE = str(math.COMPARISON_USD)
 PRESENT_FIELDS = (
-    "fee_is_upper_bound", "fee_lower_bound_usd", "limit_price", "price_limit_policy", "requested_stake_usd",
+    "fee_model", "fee_is_upper_bound", "fee_lower_bound_usd", "limit_price", "price_limit_policy", "requested_stake_usd",
     "intended_stake_usd", "available_purchase_usd", "available_native_quantity",
     "availability_is_lower_bound", "modeled_purchase_usd", "modeled_stake_usd",
     "modeled_win_profit_usd", "modeled_loss_usd", "modeled_average_price",

@@ -15,6 +15,7 @@ from app.adapters import kalshi, polymarket_us
 from app.comparison import current_pregame, scanner_kalshi, scanner_polymarket
 from app.comparison.game_phase import original_price_phase
 from app.comparison.native_observation import direct_confirmation
+from app.comparison.snapshot_polymarket_fee import NOVEMBER_25_CUTOVER, NOVEMBER_25_TIERS
 from app.comparison.sgo_reference import OPPOSITE
 from app.comparison.snapshot_fee_outcome import reviews
 from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
@@ -39,8 +40,9 @@ HEADER_FIELDS = ('date', 'age', 'cache-control', 'etag', 'last-modified',
                  'cf-cache-status', 'x-cache', 'expires', 'retry-after')
 ERRORS = (ArithmeticError, AttributeError, KeyError, StopIteration, TypeError, ValueError, OSError)
 PMUS_TERMS = 'https://docs.polymarket.us/fees'
-PMUS_CURRENT_FROM = stamp('2026-11-25T21:45:00-05:00')
-PMUS_CURRENT_HASH = 'feb258b62257967f21f390de474bd1e7d7486a1da02f62ab54cf07a745237f87'
+PMUS_CURRENT_FROM = stamp(NOVEMBER_25_CUTOVER)
+PMUS_CURRENT_HASH = '51b9aa73110fe4a29d428e3ad7a6f6c26c167083b5173797adbaaa5e5c8834e9'
+PMUS_PRIOR_CURRENT_HASH = 'feb258b62257967f21f390de474bd1e7d7486a1da02f62ab54cf07a745237f87'
 DASHBOARD_BUDGET = ContextVar('native_dashboard_http_budget', default=None)
 
 
@@ -82,14 +84,15 @@ def _pmus_fee(products, at, *, dashboard=False):
         if dashboard and not evidence.get('normalized_sha256'):
             evidence = (state.get('last_verified') or {}).get('retrieval') or evidence
         doc = evidence.get('document') or {}
-        if (evidence.get('normalized_sha256') != PMUS_CURRENT_HASH
+        digest = evidence.get('normalized_sha256')
+        if (digest not in (PMUS_CURRENT_HASH, PMUS_PRIOR_CURRENT_HASH)
                 or doc.get('url') != PMUS_TERMS or doc.get('http_status') != 200):
             raise ValueError('polymarket_us_current_terms_unreviewed')
         retrieved = stamp(doc['retrieved_at'])
         if not PMUS_CURRENT_FROM <= retrieved <= at or (not dashboard and at > retrieved + REVIEW_WINDOW):
             raise ValueError('polymarket_us_current_terms_unreviewed')
-        return dict(model='polymarket_us_standard_taker_bound', coefficient='0.11',
-                    api_coefficient='0.0695', rebates='0', schedule_revision=PMUS_CURRENT_HASH,
+        return dict(model='polymarket_us_standard_taker_bound', coefficient=NOVEMBER_25_TIERS[0],
+                    api_coefficient='0.0695', rebates='0', schedule_revision=digest,
                     observed_at=doc['retrieved_at'], source_url=PMUS_TERMS,
                     effective_from=PMUS_CURRENT_FROM.isoformat())
     review = scanner_polymarket._fee_review(for_offer(products, dict(venue='polymarket_us'), at), at)

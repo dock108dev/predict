@@ -6,7 +6,7 @@ from decimal import ROUND_CEILING, ROUND_HALF_UP
 from fractions import Fraction as F
 from math import ceil, floor
 
-from app.fees.engine import rounded
+from app.fees.engine import kalshi_fill_rounding, quadratic_fee, rounded
 from app.storage.store import stamp
 
 from . import current_pregame, execution_contract, fixed_profit, scanner_kalshi, scanner_polymarket
@@ -324,6 +324,7 @@ class _StakePath:
         self.curves = {}
         self.bound = False
         self.novig = None
+        self.kalshi_rate = None
         if self.venue == 'novig':
             if not fees_enabled:
                 receipt = dict(receipt,fee=dict(model='novig_v3',coefficient='0',round_usd='0.00001'))
@@ -343,6 +344,10 @@ class _StakePath:
             self.bound = fees_enabled
         elif self.payout != 1:
             raise ValueError('depth_quantity_grid_unverified')
+        elif self.venue == 'kalshi' and fees_enabled and receipt['fee'].get('model') == scanner_kalshi.DIRECT_ORDER_MODEL:
+            self.kalshi_rate = F(receipt['fee']['coefficient'])
+            if self.kalshi_rate < 0:
+                raise ValueError('fee_schedule_unverified')
         else:
             self.bound = True
 
@@ -353,6 +358,7 @@ class _StakePath:
         remaining = ticks
         legs, trace = [], []
         purchase, gross, entry, commission = F(0), F(0), F(0), F(0)
+        rounding_carry = F(0)
         for ask, available in self.levels:
             take = min(remaining, available)
             size = take * self.step
@@ -361,7 +367,12 @@ class _StakePath:
             purchase += cost
             gross += face
             leg_fee = F(0)
-            if self.fees_enabled and self.venue == 'kalshi':
+            if self.kalshi_rate is not None:
+                raw = quadratic_fee(self.kalshi_rate, size, ask)
+                trade, rounding, rebate, rounding_carry = kalshi_fill_rounding(
+                    -cost, raw, scanner_kalshi.DIRECT_PRECISION, rounding_carry)
+                leg_fee = trade + rounding - rebate
+            elif self.fees_enabled and self.venue == 'kalshi':
                 if ask not in self.curves:
                     self.curves[ask] = _native_fee_curve(self.venue, self.receipt, ask, self.step)
                 rate, precision = self.curves[ask]
@@ -423,6 +434,8 @@ def _size_value(result, ticks, gross, fill, path):
                   modeled_stake_usd=wire(committed),
                   modeled_purchase_usd=wire(purchase), modeled_fee_usd=win['total_fee_usd'],
                   modeled_entry_fee_usd=wire(entry), fee_is_upper_bound=path.bound, modeled_fills=trace)
+    if path.kalshi_rate is not None:
+        result['fee_model'] = scanner_kalshi.DIRECT_ORDER_MODEL
 
 
 def _execution_values(partition, settlement_rules, fill, gross):
@@ -630,6 +643,9 @@ def _posted_profit_orders(path, price, target=None):
         rate = F(path.receipt['fee']['rate']) if path.fees_enabled else F(0)
         fee_step = rate * gross_step
         error = F('0.005') * (2 + rate if path.fees_enabled else 1)
+    elif path.kalshi_rate is not None:
+        fee_step = quadratic_fee(path.kalshi_rate, path.step, price)
+        error = scanner_kalshi.DIRECT_PRECISION
     elif path.fees_enabled:
         fee_step, error = _native_fee_curve(path.venue, path.receipt, price, path.step)
     else:
@@ -643,7 +659,7 @@ def _posted_profit_orders(path, price, target=None):
     # The upper fee envelope excludes earlier sizes that cannot match the
     # observed end profit. A rounded fee jump can make a nearby size better.
     first_possible_max = max(first, ceil((tail - error) / slope))
-    monotone_charge = None if path.stake_units else gross_step
+    monotone_charge = (None if path.stake_units else path.step if path.kalshi_rate is not None else gross_step)
     candidates = _posted_profit_candidates(quote_at, first_possible_max, last,
                                            gross_step * last + error + 1, monotone_charge)
     maximum, max_ticks = tail, last

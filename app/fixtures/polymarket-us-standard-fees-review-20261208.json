@@ -1,0 +1,16 @@
+{
+  "source_url": "https://docs.polymarket.us/fees",
+  "retrieved_at": "2026-12-08T18:58:01.929853+00:00",
+  "body_sha256": "ecd02e4e0a2d66c834fe87f9b78b0d5fd8f9ec7600038143e724fd8bf7bd00aa",
+  "normalized_sha256": "51b9aa73110fe4a29d428e3ad7a6f6c26c167083b5173797adbaaa5e5c8834e9",
+  "body_bytes": 366548,
+  "published_effective_from": "2026-11-26T02:45:00Z",
+  "standard_retail_taker_coefficients": [
+    "0.11",
+    "0.10",
+    "0.09",
+    "0.0695"
+  ],
+  "api_taker_coefficient": "0.0695",
+  "review": "Reviewed standard app/web tiers, order-insertion timing, half-even cent rounding, and the cumulative cap across fills. The modeled retail taker order assumes zero rebates."
+}

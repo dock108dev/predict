@@ -2,6 +2,7 @@ import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
+from fractions import Fraction
 
 import httpx
 import pytest
@@ -131,7 +132,10 @@ def test_exact_family_catalog_binding_feeds_us_short_depth_and_size():
     result = evaluate_at_stake(book, at=AT, stake='25', probability='.45', minimum='.04',
                                expected=execution_contract.expected(selected[2]))
     assert result['status'] == 'full_size' and result['eligible']
-    assert result['modeled_fee_usd'] != '0'
+    before_fees = evaluate_at_stake(book, at=AT, stake='25', probability='.45', minimum='.04',
+                                    expected=execution_contract.expected(selected[2]), fees_enabled=False)
+    assert Fraction(result['modeled_fee_usd']) > 0
+    assert Fraction(result['modeled_net_ev']) < Fraction(before_fees['modeled_net_ev']) == Fraction('0.5')
 
 
 @pytest.mark.parametrize('conflict', ['swapped_teams', 'rescheduled', 'duplicate_occurrence', 'duplicate_strike'])

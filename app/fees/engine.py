@@ -64,6 +64,17 @@ def gains_fee(rate, gross, cost):
     return max(0, gross - cost) * rate
 
 
+def kalshi_fill_rounding(revenue, model_fee, grid, accumulator):
+    """Apply Kalshi's fill rounding and carry the remainder on the same order."""
+    microdollar = type(grid)('0.000001')
+    trade = rounded(model_fee, microdollar, ROUND_CEILING)
+    change = revenue - trade
+    rounding = change - rounded(change, grid, ROUND_FLOOR)
+    accrued = accumulator + rounding
+    rebate = min(rounded(accrued, grid, ROUND_FLOOR), rounded(trade + rounding, grid, ROUND_FLOOR))
+    return trade, rounding, rebate, accrued - rebate
+
+
 def posted_fee_bounds(rule, price):
     """Raw entry charge per contract and a conservative absolute rounding bound."""
     from fractions import Fraction as F
@@ -312,13 +323,10 @@ def _calculate(c, registry):
             if fill_mult<ZERO: raise ValueError('negative multiplier')
             if fill_maker is None: issues.append('unsupported earlier fill fee type'); return result
             raw=quadratic_fee(D(s['coefficient']),q,p,fill_mult)*(fill_maker if f['role']=='maker' else ONE)
-            trade=rounded(raw,D('.000001'),ROUND_CEILING)
-            change=-p*q-trade; rounding=change-rounded(change,grid,ROUND_FLOOR)
-            acc=states.get(f['order_id'],ZERO)+rounding
-            rebate=min(rounded(acc,grid,ROUND_FLOOR),rounded(trade+rounding,grid,ROUND_FLOOR))
-            states[f['order_id']]=acc-rebate
+            trade, rounding, rebate, states[f['order_id']] = kalshi_fill_rounding(
+                -p*q, raw, grid, states.get(f['order_id'], ZERO))
             fee+=trade+rounding; credits+=rebate
-            result['trace'].append(dict(fill_id=f['fill_id'],terms=fill_terms,raw=str(raw),trade_fee=str(trade),rounding_fee=str(rounding),rounding_refund=str(rebate),accumulator=str(acc-rebate)))
+            result['trace'].append(dict(fill_id=f['fill_id'],terms=fill_terms,raw=str(raw),trade_fee=str(trade),rounding_fee=str(rounding),rounding_refund=str(rebate),accumulator=str(states[f['order_id']])))
         result['credits'].append(dict(kind='order_rounding_refund',amount=str(credits),timing='fill',conditional=False))
     elif venue=='polymarket_us':
         for f,p,q in parsed:
