@@ -126,7 +126,7 @@ def _reference_changed(reference):
     )"""
 
 
-def _reference_check(reference):
+def _reference_check(witnesses):
     # Confirmation-only pages leave the priced revision intact. The oldest
     # exact contributing side determines how far confirmation can advance.
     # The partial current-head index admits at most one row per witness ID.
@@ -135,7 +135,7 @@ def _reference_check(reference):
     return f"""(SELECT min(COALESCE(
         confirmed.checked_at,
         (COALESCE(witness->>'checked_at',witness->>'received_at'))::timestamptz))
-        FROM jsonb_array_elements({_reference_witnesses(reference)}) witness
+        FROM jsonb_array_elements({witnesses}) witness
         LEFT JOIN LATERAL (
             SELECT to_timestamp(COALESCE(current_input.checked_order,current_input.received_order)) AS checked_at
             FROM public.sgo_quote_revision current_input
@@ -627,31 +627,50 @@ def _wire_ratio_bound(field, op, name):
             f"%({name}_numerator)s * COALESCE(NULLIF(split_part({field}, '/', 2), '')::numeric, 1)")
 
 
-def _dashboard_displayed(db, ids, *, show_witnesses, include_reference=False, include_inputs=False, exact=False):
+def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_reference=False,
+                         include_inputs=False, exact=False):
     if not ids:
         return {}
     # The array supports one indexed probe for the three saved links. An IN
     # list of outer-row expressions can become a per-offer scan of snapshots.
-    witnesses = """ ,s.payload->'dashboard_last_known' dashboard_last_known,
-            s.payload#>>'{book,reason}' snapshot_book_reason,
-            CASE WHEN s.payload#>>'{row,reference_as_of}' IS NULL
-                AND s.payload#>>'{row,display,fair_odds}' IS NOT NULL
-                THEN s.payload->'reference' END legacy_reference,
-            ARRAY(SELECT original.id FROM public.native_trading_snapshot original WHERE original.id = ANY(ARRAY[
-                s.payload#>>'{dashboard_last_known,last_calculation,revision}',
-                s.payload#>>'{dashboard_last_known,saved_price,revision}',
-                s.payload#>>'{dashboard_last_known,saved_reference,revision}'
-            ])) available_dashboard_witnesses
+    # Focused updates attach saved links only to tracked offers.
+    witness_scope = 'true' if witness_ids is None else 's.id=ANY(%s::text[])'
+    witnesses = f""" ,s.dashboard_last_known,s.book->>'reason' snapshot_book_reason,
+            CASE WHEN s.view->>'reference_as_of' IS NULL
+                AND s.view#>>'{{display,fair_odds}}' IS NOT NULL
+                THEN s.reference END legacy_reference,
+            CASE WHEN {witness_scope} THEN ARRAY(
+                SELECT original.id FROM public.native_trading_snapshot original WHERE original.id = ANY(ARRAY[
+                    s.dashboard_last_known#>>'{{last_calculation,revision}}',
+                    s.dashboard_last_known#>>'{{saved_price,revision}}',
+                    s.dashboard_last_known#>>'{{saved_reference,revision}}'
+                ])
+            ) END available_dashboard_witnesses
             """ if show_witnesses else ""
+    params = (list(ids), list(witness_ids)) if show_witnesses and witness_ids is not None else (list(ids),)
+    # Alternate offers can share exactly the same reference witnesses. Check
+    # each contributing set once in the caller's repeatable-read transaction.
     snapshots = db.execute(
-        f"""SELECT s.id,s.payload->'row' view,s.payload#>>'{{game_link,sgo_event_id}}' source_event_id,
-            {_reference_check("(s.payload->'reference')")} reference_checked_at {witnesses}
-            {",s.payload->'reference' reference" if include_reference else ""}
-            {",s.payload->'book' book, s.payload->'record' record" if include_inputs else ""}
-            {",s.payload" if exact else ""}
+        f"""WITH displayed AS MATERIALIZED (
+            SELECT s.id,saved."row" AS view,saved.game_link->>'sgo_event_id' source_event_id,
+                   saved.reference,{_reference_witnesses('saved.reference')} reference_inputs,
+                   saved.book,saved.record,saved.dashboard_last_known
+                   {',s.payload' if exact else ''}
             FROM public.native_trading_snapshot s
-            WHERE s.id=ANY(%s)""",
-        (list(ids),),
+            CROSS JOIN LATERAL jsonb_to_record(s.payload) saved("row" jsonb,game_link jsonb,
+                reference jsonb,book jsonb,record jsonb,dashboard_last_known jsonb)
+            WHERE s.id=ANY(%s)
+        ), checked AS MATERIALIZED (
+            SELECT inputs,{_reference_check('inputs')} reference_checked_at
+            FROM (SELECT DISTINCT reference_inputs AS inputs FROM displayed) distinct_inputs
+        )
+        SELECT s.id,s.view,s.source_event_id,
+            checked.reference_checked_at {witnesses}
+            {",s.reference" if include_reference else ""}
+            {",s.book,s.record" if include_inputs else ""}
+            {",s.payload" if exact else ""}
+            FROM displayed s JOIN checked ON checked.inputs=s.reference_inputs""",
+        params,
     ).fetchall()
     return {row["id"]: row for row in snapshots}
 
@@ -1221,7 +1240,8 @@ def dashboard(
             best.setdefault(_dashboard_bet_key(row), row)
         ranked = list(best.values())[:DASHBOARD_PAGE_SIZE]
         ids = {row["snapshot_id"] for row in (*tracked.values(), *positive, *ranked)}
-        displayed = _dashboard_displayed(db, ids, show_witnesses=True)
+        displayed = _dashboard_displayed(db, ids, show_witnesses=True,
+                                         witness_ids={row["snapshot_id"] for row in tracked.values()})
         packet = _dashboard_live_packet(tracked, positive, displayed, {},
                                         bool(displayed) and _reference_interrupted(db, at), ranked=ranked)
         timings["presentation"] = (monotonic() - start) * 1000
@@ -1436,7 +1456,7 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
         + " reference_current, "
         + _reference_changed("(s.payload->'reference')")
         + " reference_changed, "
-        + _reference_check("(s.payload->'reference')")
+        + _reference_check(_reference_witnesses("(s.payload->'reference')"))
         + " reference_checked_at, "
         + _dashboard_book_reason("(s.payload->'book')", at="%s")
         + " book_reason, "
