@@ -417,6 +417,43 @@ collector, archive and schema identities before and after that check.
 Classify any mixed-revision sample by the exact role that produced it.
 Do not compare a pre-release receipt against candidate timings.
 
+The [guarded release](https://github.com/dock108dev/predict/actions/runs/48069846393)
+installed `3ef5d10d53f90748e62ed9fa66a292f2e32b2252` on all three healthy
+roles on schema 143. The candidate passed 480 portable, 132 PostgreSQL and
+64 Chromium checks. CodeQL passed. Dispatch resumed with no global Stop
+or source pause.
+
+At 8:30 and 8:33 AM Eastern, ordinary sportsbook pages committed in 3.263
+and 3.584 seconds. All 20 and 2 affected venue heads had expired terms or
+depth. At 8:36 the first observed page with eligible dependent heads
+committed in 2.722 seconds. It published two exact Anaheim–Ottawa Novig
+offers, with 52 others expired. Dashboard returned both revisions at
+2.953 seconds from receipt and rendered the rows below the viewport at
+about 3.75 seconds. A first in-viewport sportsbook frame was not observed.
+Signed-in Data later opened the exact +170 Novig snapshot and showed the
+same +171 fair odds and its saved DraftKings +160 input.
+The 8:36 page spent 1.094 seconds writing current rows, 371 ms admitting
+and linking references, 343 ms on the board and 3 ms in the commit call.
+The 8:33 page had no board writes and spent 1.973 seconds admitting
+references. Post-commit exact-refresh calculation no longer held ingress
+on the three installed receipts.
+
+A Boston–Florida Novig depth refresh committed in 0.403 seconds. The
+same dashboard revision read at 0.775 and painted in view at about 1.45
+seconds. A simultaneous Polymarket US Boston–Atlanta depth change took
+6.059 seconds to commit, including 2.612 seconds waiting for sportsbook
+priority and 1.956 seconds on the publication lock. Data read it at 6.688
+and painted at about 7.88 seconds. The approximately one-second target
+was met by the scaled local sportsbook reprice and the fast native
+witness. All three sampled installed sportsbook commits missed it.
+
+The collection lead owns the remaining live latency work. Profile the
+reference and current-row SQL statements on the next naturally busy
+receipt, and preserve the exact native receipt-to-writer queue timings.
+The next normally paced working refresh was expected around 8:39 AM
+Eastern. Keep the evening paper and capture observations on their
+scheduled windows and record the installed role revisions there.
+
 ## December 7 interface audit
 
 The reusable audit prompt is in `docs/development.md` under **Predict
