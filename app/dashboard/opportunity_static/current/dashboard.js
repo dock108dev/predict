@@ -858,7 +858,8 @@ function offerRow(row, expanded) {
     fair.append(dash, node('span', 'Fair odds unavailable', 'sr-only'));
   }
   cell(tr, row.savedSnapshot ? 'Saved fair odds' : 'Fair odds', fair,
-    ...(row.observed_board && !row.display.fair_odds && row.referenceIssue ? [node('small', row.referenceIssue)] : []));
+    ...(row.observed_board && (!row.display.fair_odds || row.fair_is_saved) && row.referenceIssue
+      ? [node('small', row.referenceIssue)] : []));
   const value = ev(row);
   const unavailable = !row.savedSnapshot && !liveEV(row);
   const history = row.observed_board && unavailable ? lastCalculatedEV(row) : null;
@@ -1511,7 +1512,10 @@ function renderFollow() {
       limit && `limited by ${readable(limit)}`]
       : [`Current offer · ${value}`, limit && `limited by ${readable(limit)}`]).concat(state.error || []).filter(Boolean).join(' · ');
   if (followCurrent.textContent !== text) followCurrent.textContent = text;
-  if (!closed && !document.hidden && until > now) state.timer = setTimeout(renderFollow, Math.ceil(until - now));
+  // Follow is an explicit live view. Its label can age locally without
+  // refreshing the observed board or making another request.
+  const next = Math.min(...[until, Date.parse(quote?.execution_valid_until)].filter(at => at > now));
+  if (!closed && !document.hidden && Number.isFinite(next)) state.timer = setTimeout(renderFollow, Math.ceil(next - now));
 }
 
 async function refreshFollow() {

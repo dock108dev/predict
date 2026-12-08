@@ -236,13 +236,14 @@ class SGODashboardDelivery(PregameFixture):
                   ['follow', document.querySelector('#dashboard-followed-current')],
                 ];
                 for (const [surface, node] of nodes) {
-                  const metric = surface === 'dashboard' ? node?.querySelector('[data-label="EV"]') : node;
+                  const metric = surface === 'dashboard' ? node?.querySelector('[data-label="Recorded EV"]') : node;
                   const bounds = metric?.getBoundingClientRect();
                   if (document.hidden || !bounds?.height) continue;
                   const message = metric.innerText;
                   const visible = bounds.bottom > 0 && bounds.top < innerHeight;
                   // A withdrawn offer can move out of the viewport when EV order changes.
-                  if (!visible && !(surface === 'dashboard' && message === 'EV unavailable')) continue;
+                  const savedEV = surface === 'dashboard' && metric.querySelector('.dashboard-last-calculated');
+                  if (!visible && !savedEV) continue;
                   let exact = node.dataset.currentExact || node.querySelector('button[data-exact-quote]')?.dataset.exactQuote;
                   const preview = window.sgoFollowResult?.preview_offer;
                   if (surface === 'follow' && !exact && preview && !/% EV/.test(message) &&
@@ -312,7 +313,7 @@ class SGODashboardDelivery(PregameFixture):
             row = tab.locator(f"#dashboard-rows tr:has({quote})")
             evidence = row.locator(quote)
             fair = row.locator('td[data-label="Fair odds"]')
-            ev = row.locator('td[data-label="EV"]')
+            ev = row.locator('td[data-label="Recorded EV"]')
             await expect(evidence).to_have_attribute("data-exact-quote", exact(initial))
             await expect(fair).to_have_text(initial["display"]["fair_odds"])
             first_page, second_page = [
@@ -540,12 +541,10 @@ class SGODashboardDelivery(PregameFixture):
             await expect(evidence).to_have_attribute(
                 "data-exact-quote", exact(withdrawn)
             )
-            await expect(ev).to_have_text("EV unavailable")
-            await expect(ev.locator("[title]")).to_have_attribute(
-                "title", re.compile(r"sportsbook reference", re.I)
-            )
+            await expect(ev).to_contain_text("Last calculated EV")
             await expect(ev).not_to_contain_text(last_known)
             await expect(fair).to_contain_text("Saved fair odds")
+            await expect(fair).to_contain_text(re.compile(r"sportsbook reference", re.I))
             await expect(follow).not_to_have_attribute(
                 "data-current-exact", exact(changed)
             )
@@ -746,8 +745,9 @@ class SGODashboardDelivery(PregameFixture):
             )
             await expect(follow).to_contain_text("31%")
             await expect(tab.locator("#dashboard-rows tr").first).to_be_visible()
-            # At this slate size the expired row can sort off the first page.
-            # Its exact head still supplies the dated ask and no current EV.
+            # Follow can label the current claim locally. An explicit read
+            # retrieves the same dated ask without qualified EV.
+            await tab.get_by_role("button", name="Refresh Dashboard").click()
             await tab.wait_for_function(
                 """revision => {
                   const current = sgoFollowResult?.preview_offer;
