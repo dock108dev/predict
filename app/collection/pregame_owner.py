@@ -168,7 +168,9 @@ class PregameOwner:
 
     async def close(self):
         self.closed = True
-        self.service.sink.sgo_calculation_wake = None
+        sink = self.service.sink if self.service is not None else None
+        if sink is not None and sink.sgo_calculation_wake == self.wake.set:
+            sink.sgo_calculation_wake = None
         self.wake.set()
         if self.experiment_depth:
             await self.experiment_depth.close()
