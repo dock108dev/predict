@@ -222,6 +222,147 @@ The enabled timer now runs this policy without manual file moves. No live
 schema migration was needed for qualification. Evidence is in
 `.local/predict-migration-retention-20261208.hyTc68ad/`.
 
+### Protected capture closeout
+
+December 8 pre-release measurements used collector and archive
+`ef9e103d231a8736230b8d39950263abeada7f8f`, web
+`0ca32b5f69987a698bb7d15dcce023102218da38`, and schema 143. At 12:55 AM
+Eastern shared research had 5,423,202 unreserved bytes. Existing late holds
+were zero. The 6:50 PM window grew from 12 to 16 occurrences while discovery
+ran normally. Twenty-six current-schedule captures across seven windows
+needed 106 MiB of incremental reservations. The retained source-frame read
+found the same 26 occurrences. The exact game, schedule, and policy IDs are
+in `schedule-refreshed.json` in the evidence directory.
+
+| December 8, Eastern | Captures | Top-up | Maximum top-ups through the window |
+| --- | ---: | ---: | ---: |
+| 5:50 PM | 1 | 5 MiB | 5 MiB |
+| 6:20 PM | 3 | 15 MiB | 20 MiB |
+| 6:50 PM | 16 | 68 MiB | 88 MiB |
+| 7:20 PM | 1 | 2 MiB | 90 MiB |
+| 7:50 PM | 3 | 6 MiB | 96 MiB |
+| 9:20 PM | 1 | 8 MiB | 104 MiB |
+| 9:50 PM | 1 | 2 MiB | 106 MiB |
+
+The first two windows can retain up to 20 MiB of additional evidence on
+this sizing model. Their unused claimed holds return on settlement.
+Cancellation and expiry release forecast demand and any remaining hold.
+The sizing charges all earlier windows the full estimate and credits no
+future releases. The refreshed shortfall including metadata runway was
+105,987,998 bytes. There were no old late holds available to settle, and
+retained evidence stays available. The allowance rises by 116 MiB, from
+2,340 to 2,456 MiB, including about 15 MiB of initial headroom for schedule
+changes and ongoing writes. The storage gates continue to apply to each
+actual write.
+
+The locked admission path now protects eligible top-ups across the next
+24 hours. It also keeps 256 KiB for PostgreSQL task metadata growth while
+captures are pending or claimed. In the replay at a cap equal to the holds,
+the last manifest could be refused after claim updates allocated more SQL
+pages. With the extra room protected, the 16-member replay rejected an
+optional save before claim, dispatched one exact-ID request, saved 16
+checkpoints and market receipts, and settled 16 objects with zero held.
+Each member retained a stable checkpoint ID, one attempt and zero remaining
+storage hold. The separate overlap replay covered cancellation, expiry and
+opening a new connection after claim. Existing Stop, Pause, rate, account,
+SQL, disk, and ordinary intake tests ran in the focused checks. Local
+PostgreSQL passed 76 tests. The portable run passed 65 tests and 16 subtests.
+Both managed app instances returned HTTP 200 for Experiments and the T−10
+trail after restart. Hosted data ownership remains with the collector.
+
+The [guarded release](https://github.com/dock108dev/predict/actions/runs/47998327061)
+installed `040ea854fd0a877a9695d022bdb40b4ec2645abf`.
+[CodeQL](https://github.com/dock108dev/predict/actions/runs/47998326641)
+passed. At 1:01 AM Eastern
+web, collector, and archive all reported the exact revision and healthy
+status on schema 143. Shared research had 127,055,007 bytes unreserved.
+After the three busy windows the model leaves 34,518,175 bytes. After all
+seven windows and the metadata provision it leaves 15,643,807 bytes.
+The runtime reported dispatch enabled, no global Stop or source pauses,
+8,054 available provider objects, zero held, and the existing 193
+interrupted objects. There is no hosted 16-member service-time sample yet.
+The protected original-response lane has 44 of 4,096 entries and
+1,389,455 of 268,435,456 bytes in use. Its worst-case page check needs
+16,842,752 bytes. The next normal ordinary Monitor slot was 1:20 AM Eastern.
+
+| Meter on the 40 GB host | Before the release | Installed |
+| --- | ---: | ---: |
+| Shared research unreserved | 5,423,202 B | 127,055,007 B |
+| PostgreSQL durable allocation | 3,712,441,367 B | 3,701,251,095 B of 4,294,967,296 B |
+| PostgreSQL active board allocation | 274,472,960 B | 274,513,920 B of 536,870,912 B |
+| Host free space seen by app | 14,619,275,264 B | 14,529,380,352 B |
+| Backup spool free space | 14,619,856,896 B | 14,529,396,736 B |
+| Daily backup preflight | 10,053,507,095 B | 10,042,873,879 B |
+| Margin over daily preflight | 4,566,349,801 B | 4,486,522,857 B |
+
+Charging the full slate at the existing three-times write estimate leaves
+251,093,993 bytes below the durable SQL cap and 13,121,404,928 bytes above
+the app disk floor. Charging the same projected growth both against free
+space and into the next daily backup estimate leaves 3,818,055,657 bytes
+of backup margin. The two qualified on-host rollback copies match the
+baseline identities and the verified off-host daily is still present.
+The daily backup requirement remains covered. Exact keyed reads matched
+all 143 migration digests and the restored witnesses for the saved campaign,
+frozen replay, pinned checkpoint, decision and trail, and market pull.
+Saved collection controls matched the baseline.
+
+The local odds archive added 963,796,992 allocated bytes over December 1–7
+UTC, or 137.7 MB per day. At that rate alone, the measured backup margin
+runs out around January 9, 2027 Eastern. Using the full projected capture
+growth moves that trigger to around January 4. Track the spool margin
+against that earlier date for the retention follow-up. Additional
+PostgreSQL or migration-dump growth would advance it.
+
+Evidence is in `.local/predict-capture-closeout-20261208.AFY9p9MW/`.
+Use `closeout-meters.json` for the window-by-window balance,
+`schedule-installed.json` for exact occurrences, and
+`sql-verified/junit.xml` for the disposable replay results.
+
+#### Prompt 2 live capture
+
+The first pending capture is December 8, 5:50–5:51 PM Eastern, for SGO event
+`O3xXsMbhwKcRYUHrrOpk`, schedule
+`19a2d34c3ec127c546dc3bb3ca5d957e8856e29a3fdb51ce5d78987f09aec280`.
+Refresh the schedule before claim. After 5:51 PM, use the read-only audit
+to confirm the claim, checkpoint and market evidence, original receipt
+digest, zero remaining game hold, and resolved provider ledger and charge
+breakdown for that exact attempt. The script reproduced one historical
+settled capture from December 7 while qualifying zero December 8 captures
+before their target.
+
+```sh
+evidence=$(cat .local/predict-capture-closeout-active)
+ssh -o BatchMode=yes hetzner 'docker exec -i predict-collector-1 python -' \
+  < "$evidence/measure-installed.py" > "$evidence/storage-evening.json"
+ssh -o BatchMode=yes hetzner 'sudo python3 -' \
+  < "$evidence/host-snapshot.py" > "$evidence/host-evening.json"
+# Read the completed occurrence after 5:51 PM Eastern.
+ssh -o BatchMode=yes hetzner 'docker exec -i predict-collector-1 python - 2026-12-08T17:50:00-05:00' \
+  < "$evidence/capture-audit.py" > "$evidence/capture-live-1750.json"
+```
+
+#### Prompt 1 busy window
+
+The separate paper check is for the 6:50 PM Eastern busy window and
+6:50:10 PM durable decision deadline. The refreshed preflight found 16
+expected occurrences in one active campaign. Begin the independent read
+at 6:49:30 PM. It samples committed decisions and trails on either side of
+the deadline and takes a final reading after 6:51:35 PM. Count trades,
+legitimate passes, evidence failures, and deadline misses separately from
+the storage-capture outcomes. PostgreSQL commit timestamps are disabled, so
+a later read of an early `decided_at` cannot establish on-time commit.
+
+```sh
+evidence=$(cat .local/predict-capture-closeout-active)
+ssh -o BatchMode=yes hetzner 'docker exec -i predict-web-1 python - 2026-12-08T18:50:00-05:00 --observe' \
+  < "$evidence/prompt1-audit.py" > "$evidence/prompt1-live-1850.json"
+```
+
+The closeout chat has follow-ups at 5:47 and 6:47 PM Eastern on December 8.
+The normal backup timer continues to supply daily backup evidence.
+The next naturally required schema release remains the live observation
+for migration-dump retention.
+
 ## December 7 interface audit
 
 The reusable audit prompt is in `docs/development.md` under **Predict
