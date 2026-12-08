@@ -1,5 +1,86 @@
 # Phase 2 completion and deferred backlog
 
+## December 7 ordinary odds delivery and T−10 audit follow-up
+
+The owner requested a lead engineer audit and ranked implementation, cleanup,
+and enhancement recommendations. T−10 is the paper experiment's decision time.
+The experiment reads the ordinary committed odds used by the boards.
+
+The December 7 read-only production watch covered six decision times and 27
+games. Twenty-five missed the decision window and two reached it with
+insufficient evidence. The research guard refused 26 saved captures. The
+one-hour trace identified 376 sampled receipt-to-publication pairs beyond one
+second before commit, including a Nets–Bulls refresh at 13.555 seconds from
+receipt to observed commit. Four research captures in that hour required a
+combined 28 MiB of additional reservations. The live board peaked at 244 MiB
+of its 512 MiB allocation.
+
+Start with `.local/t10-evening-20261207.P0ZVlg/incident-review.md`,
+`.local/t10-evening-20261207.P0ZVlg/hourly-trace/report.md`, and
+`.local/t10-evening-20261207.P0ZVlg/checkpoints.md`. The watch ended at
+9:38 PM Eastern with hosted collection healthy. Local and hosted web were
+at `879f3c2a` at the watch baseline, with collector/archive at `c5e1ce01`
+and schema 143. Confirm current revisions before comparing results.
+
+The lead audit retained its findings in
+`.local/predict-lead-audit-20261207.6aYxRf/`. The first implementation assignment
+is the paper decision reader. Screen committed heads before hydrating full
+evidence, then isolate expensive reads by game occurrence while preserving
+campaign ordering, ledger evidence, and occupied slots. Validate against the
+13-game, 1,592-snapshot read profile and measure durable decisions from the
+scheduled target. The audit's small fixture checked shortlist parity alongside
+the existing writer. Production-sized performance and fault isolation remain
+to be proven. Backup and capture runway and ordinary odds publication have
+separate implementation assignments.
+
+### Paper decision reader implementation
+
+Implemented on local `main` at `1034ed4de0594b19a80a5d07e75581f5e977ce53`
+from baseline `879f3c2a1566cd75c25ee24ca1a46fcf0f5984f5`.
+
+The normal paper decision worker now screens each due occurrence's committed
+heads and hydrates the exact reference, book and contract for qualifying offers.
+It keeps the usable count and the price witness needed by the ledger. The
+dispatcher checks storage runway for the wave and again before each write.
+It runs up to six occurrence transactions concurrently. The dispatcher lock
+coordinates worker instances and the event lock precedes the repeatable-read
+snapshot. Ordered campaigns on the same occurrence share the slot calculation.
+The decision and its trail commit together. A statement timeout rolls back the
+occurrence's evidence-read savepoint, then records the failure. Serialization
+retries obtain a fresh snapshot and recheck the scheduled read window.
+
+The matched disposable PostgreSQL 16.15 replay restored the same 13-game,
+1,592-head fixture for each arm and scheduled three concurrent 64-book native
+publication transactions. The baseline hydrated 1,592 snapshots and took
+870 ms to read. The candidate hydrated 50 snapshots, including 38 sizing
+candidates. Its slowest occurrence read took 124 ms. Summed sizing time was
+48 ms before and 56 ms after, with 76 sizing calls in each arm. An independent
+connection saw all 26 decisions and trails by T−10 plus 1.543 seconds before
+and 0.829 seconds after. All 26 outcomes, frozen payloads and normalized
+trail fields matched. A four-second statement timeout left the other 24
+decisions visible by plus 0.740 seconds. The affected occurrence's two
+campaigns recorded `dashboard_evidence_read_timeout` by plus 4.680 seconds.
+The competing dispatcher and restarted worker each wrote zero decisions.
+The retained live timeout used JIT. The local replay used authored provider
+payloads and a PostgreSQL build without JIT. See
+`.local/t10-reader-replay-20261207/replay-method.md` and
+`.local/t10-reader-replay-20261207/matched-final-2/`.
+
+Both managed local web instances restarted and returned HTTP 200 for
+Experiments and the T−10 trail. The local database has schema 143 and no paper
+campaigns. The disposable PostgreSQL run passed 68 tests and three subtests,
+including the Experiments and T−10 trail screens in Chromium and a decision
+retry that picked up a newly committed ordinary book revision. See
+`.local/t10-reader-closeout.TxP2UKoc/junit.xml` and
+`.local/t10-reader-replay-20261207/local-integration.json`. The managed local
+data startup was refused with `Collection
+ownership moved to the server`. The existing ownership guard remains in place.
+The kickoff hosted read showed web at `879f3c2a`, collector and archive at
+`c5e1ce01`, and schema 143. The candidate is local. Next owner is the Predict
+release owner for an authorized deployment, then the lead engineer to observe
+the first naturally due busy window and measure durable commit on the new
+collector.
+
 ## December 7 interface audit
 
 The reusable audit prompt is in `docs/development.md` under **Predict
