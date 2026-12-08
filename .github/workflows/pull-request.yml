@@ -1,0 +1,55 @@
+name: Pull request checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: predict-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  source:
+    name: Source and test discovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          python: '3.14'
+          browser: 'true'
+      - name: Check source, documentation and generated assets
+        id: source
+        run: |
+          python -m ruff check app tests scripts/ci browser_tests
+          python -m ruff format --check scripts/ci browser_tests tests/test_ci_*.py tests/ci_support.py
+          python scripts/ci/validate_contract.py
+          python scripts/ci/docs.py
+      - name: Check default test collection and selector contracts
+        id: tests
+        run: |
+          if ! python -m pytest --collect-only -q > "$RUNNER_TEMP/predict-collected.txt"; then
+            tail -80 "$RUNNER_TEMP/predict-collected.txt"
+            exit 1
+          fi
+          tail -2 "$RUNNER_TEMP/predict-collected.txt"
+          python -m pytest -q tests/test_ci_affected.py
+      - name: Summarize pre-merge evidence
+        if: always()
+        env:
+          SOURCE_RESULT: ${{ steps.source.outcome }}
+          TEST_RESULT: ${{ steps.tests.outcome }}
+        run: |
+          {
+            printf '## What was tested and why it matters\n\n'
+            printf '| Check | Result | Coverage |\n| --- | --- | --- |\n'
+            printf '| Source and docs | %s | Formatting, registered test inputs, links and generated assets |\n' "$SOURCE_RESULT"
+            printf '| Discovery and selection | %s | Default pytest collection and local selector behavior |\n' "$TEST_RESULT"
+            printf '\nTested merge revision `%s`. This job uses fixture-only checks. Browser, PostgreSQL and deployment evidence come from their own lanes.\n' "$GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"

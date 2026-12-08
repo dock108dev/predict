@@ -166,6 +166,7 @@ Paths are relative to `app/`.
 | Entry points and workspace routes | `dashboard/opportunity_board.py`, `dashboard/workspace_app.py`, `dashboard/workspace_routes.py` |
 | Workbench and paper results | `dashboard/research_workspace_api.py`, `research/workspace.py`, `research/paper_campaigns.py`, `dashboard/paper_results_view.py` |
 | Dashboard publication and committed reads | `storage/native_trading.py` owns publication and exposes the read entry points. `storage/native_trading_dashboard.py` reads committed boards, exact offers and coverage. Both use `storage/native_trading_values.py` for exact valuation and retained calculations. |
+| Live paper decision inputs | `storage/native_trading_paper.py` screens the committed Dashboard rows and loads exact sizing evidence for `research/paper_board.py`. The Dashboard query remains the authority for shared book and reference freshness. |
 | Dashboard browser state | `dashboard/opportunity_static/current/dashboard.js` owns rendering, read lifetimes and viewport state. Its `dashboard-committed.js` and `dashboard-follow.js` apply committed packets and retain exact offer evidence. |
 | Data views and evidence | `dashboard/research_api.py`, `storage/market_board.py`, `storage/acquisition_snapshot.py`, `storage/research_catalog.py`, `dashboard/replay_api.py` |
 | Background lifecycle/status/controls | `collection/data_runtime.py`, `collection/runtime_status.py`, `collection/runtime_client.py` |

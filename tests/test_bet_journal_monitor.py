@@ -36,6 +36,22 @@ class RecoveryJournalIsolation(IsolatedAsyncioTestCase):
             finally:
                 await owner.close()
             sampling.assert_not_called()
+            self.assertTrue(owner.task.done())
+            owner.research.close.assert_awaited_once()
+
+    async def test_close_only_detaches_its_own_receipt_wake(self):
+        from app.collection.pregame_owner import PregameOwner
+
+        sink = SimpleNamespace(sgo_calculation_wake=None)
+        owner = PregameOwner(SimpleNamespace(sink=sink))
+        sink.sgo_calculation_wake = owner.wake.set
+        await owner.close()
+        self.assertIsNone(sink.sgo_calculation_wake)
+
+        replacement = PregameOwner(SimpleNamespace(sink=sink))
+        sink.sgo_calculation_wake = replacement.wake.set
+        await owner.close()
+        self.assertEqual(sink.sgo_calculation_wake, replacement.wake.set)
 
 
 class Journal:

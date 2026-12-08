@@ -6,6 +6,13 @@ multiple users, onboarding, marketing or an enterprise release process.
 
 ## Required checks
 
+[Pull request checks](../.github/workflows/pull-request.yml) give pre-merge
+feedback on the proposed merge revision. The job checks source, docs, generated
+assets, default test collection and the local selector. It uses read-only
+repository permissions and fixture tests. It is advisory under the current
+GitHub branch settings. The main-branch deployment gate
+continues to own affected runtime and release checks.
+
 [CI](../.github/workflows/ci.yml) runs on pushes to `main` and manual dispatch.
 A required candidate job selects tests and runs the affected Playwright,
 PostgreSQL and portable checks against the exact candidate revision. The

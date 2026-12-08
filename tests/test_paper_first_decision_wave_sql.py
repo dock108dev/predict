@@ -27,7 +27,7 @@ from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSION
 from app.research import experiment, paper, paper_board, paper_campaigns, paper_ledger, paper_live_results, paper_result_worker, workspace
 from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_report_archive, paper_t10_trail
-from app.storage import native_trading_dashboard
+from app.storage import native_trading_dashboard, native_trading_paper
 from app.storage.store import encoded, hashed, stamp
 from tests.latest_board_fixture import SOCKET, LatestBoardFixture
 from tests.pregame_fixture import PregameFixture, page
@@ -348,6 +348,21 @@ class FirstDecisionWaveSQL(WaveFixture):
             self.assertEqual([ticket['family'] for ticket in row['payload']['tickets']], ['total'])
             self.assertGreater(row['payload']['board']['sizing_errors'], 0)
 
+    async def test_missing_probability_in_retained_reference_cannot_record_a_pass(self):
+        now = experiment.utc()
+        target = now - timedelta(seconds=1)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            seed_dashboard_wave(self, db, now, target)
+            db.execute('''UPDATE public.native_trading_snapshot s
+                SET payload=s.payload #- '{reference,probability}'
+                FROM public.native_trading_offer o WHERE o.snapshot_id=s.id''')
+            self.assertEqual(paper_board.publish(db), 1)
+            row, = committed_rows(db, campaign)
+            self.assertEqual((row['state'], row['reason']), ('evidence_failure', 'dashboard_sizing_failed'))
+            self.assertEqual(row['payload']['board']['sizing_errors'], 5)
+
     async def test_screened_reader_matches_full_reader_and_committed_ledger(self):
         now = experiment.utc()
         target = now - timedelta(seconds=1)
@@ -384,7 +399,7 @@ class FirstDecisionWaveSQL(WaveFixture):
                     offers = [offer for offer in old if offer['event_id'] == source and offer['starts_at'] == start]
                     usable = [offer for offer in offers if offer['executable'] and offer['reference']]
                     shortlist, malformed = old_shortlist(offers, floor)
-                    new = native_trading_dashboard.paper_offers(db, game=key, at=now, minimum_ev=floor)
+                    new = native_trading_paper.paper_offers(db, game=key, at=now, minimum_ev=floor)
                     self.assertEqual((new.offers, new.usable, new.malformed), (len(offers), len(usable), malformed))
                     example = next(iter(usable or offers), None)
                     self.assertEqual(new.example, dict(offer_id=example['quote']['id'], revision=example['snapshot_id'])
@@ -443,7 +458,7 @@ class FirstDecisionWaveSQL(WaveFixture):
                 FROM public.native_trading_offer WHERE game_link->>'sgo_event_id'='a-slow' ''')}
 
         entered, release = Event(), Event()
-        hydrate = native_trading_dashboard._paper_inputs
+        hydrate = native_trading_paper._paper_inputs
 
         def timeout_one(connection, candidate_ids, witness_id):
             if slow_revisions.intersection(candidate_ids) or witness_id in slow_revisions:
@@ -460,7 +475,7 @@ class FirstDecisionWaveSQL(WaveFixture):
                 return [row for campaign in campaigns for row in committed_rows(observer, campaign)]
 
         await asyncio.sleep(max(0, (target - experiment.utc()).total_seconds()))
-        with patch.object(native_trading_dashboard, '_paper_inputs', side_effect=timeout_one):
+        with patch.object(native_trading_paper, '_paper_inputs', side_effect=timeout_one):
             first = asyncio.create_task(asyncio.to_thread(worker_tick, self.connect))
             try:
                 self.assertTrue(await asyncio.to_thread(entered.wait, 5))
@@ -611,7 +626,7 @@ class FirstDecisionWaveSQL(WaveFixture):
 
             # The decision writer must preserve the committed head even if
             # the normal paper projection returns no observed rows.
-            with patch.object(paper_board, 'paper_offers', return_value=native_trading_dashboard.PaperOffers()):
+            with patch.object(paper_board, 'paper_offers', return_value=native_trading_paper.PaperOffers()):
                 self.assertEqual(paper_board.publish(db), 1)
             row, = committed_rows(db, campaign)
             self.assertEqual(row['reason'], 'dashboard_offers_unavailable')

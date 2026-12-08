@@ -14,7 +14,7 @@ from app.comparison.event_links import provider_key
 from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import evaluate_at_posted_profit
 from app.diagnostics import failure
-from app.storage.native_trading_dashboard import paper_offers
+from app.storage.native_trading_paper import paper_offers
 from app.storage.native_trading_values import dashboard_execution_until
 from app.storage.pregame_known_withdrawals import phase_closed
 from app.storage.store import hashed, stamp

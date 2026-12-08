@@ -84,6 +84,16 @@ class Routes(AioHTTPTestCase):
         self.owner=owner();return create_app(owner=self.owner,sessions={},current_provider=InjectedTestProvider())
     def origin(self):return str(self.client.make_url('/')).rstrip('/')
     async def post(self,path,body):return await self.client.post(path,json=body,headers={'Origin':self.origin()})
+    async def test_retained_prices_keep_safe_refusals_without_echoing_internal_errors(self):
+        response = await self.client.get('/api/current/prices?page=1')
+        self.assertEqual(response.status, 409)
+        self.assertEqual((await response.json())['reason'], 'Retained generation changed')
+
+        with patch.object(self.app[CURRENT_KEY].admission, 'page', side_effect=ValueError('internal fixture detail')):
+            response = await self.client.get('/api/current/prices')
+        self.assertEqual(response.status, 409)
+        self.assertEqual(await response.json(), dict(error='retained_prices_unavailable',
+                                                     reason='retained_prices_unavailable'))
     async def test_root_assets_admin_preview_and_current(self):
         for p in ['/','/admin','/admin/retained','/current/assets/board.js','/current/assets/board.css','/current/assets/current.js']:
             r=await self.client.get(p);self.assertEqual(r.status,200,p);self.assertIn('Content-Security-Policy',r.headers)

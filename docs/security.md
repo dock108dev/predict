@@ -63,6 +63,8 @@ Selected fee control failures use a fixed refusal message before their result ca
 enter a persisted acknowledgment. Diagnostic operations are
 `comparison_read_refused`, `scanner_query` and `selected_fee_control_refused`.
 No prefix or message-shape test grants public-message authority.
+The checkout's retained-price reader returns its known page and generation
+refusals verbatim. Unexpected validation details stay in safe diagnostics.
 
 Safe diagnostics record the operation, exception class and traceback locations;
 they omit messages, chains, source lines and locals. Structured calculation

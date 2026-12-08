@@ -100,6 +100,14 @@ class AffectedSelection(unittest.TestCase):
             set(paths), {"tests/test_journal_leaf.py", "tests/test_board_leaf.py"}
         )
 
+    def test_index_change_is_kept_when_worktree_restores_base_content(self):
+        path = "app/dashboard/bet_journal.py"
+        self.write(path, "VALUE = 2\n")
+        self.git("add", path)
+        self.write(path, "VALUE = 1\n")
+        self.assertEqual(self.git("diff", "HEAD", "--name-only"), b"")
+        self.assertEqual(self.module.changes(self.root), ("HEAD", [path]))
+
     def test_leaf_selects_one_module_and_matches_full_fixture_result(self):
         import sys
 
@@ -213,6 +221,18 @@ class AffectedSelection(unittest.TestCase):
                 ]
                 self.assertEqual(len(owners), 1)
                 self.assertIn("scripts/ci/postgres.py", owners[0])
+
+    def test_paper_reader_selects_ledger_sql_and_browser_contracts(self):
+        root = Path(__file__).resolve().parents[1]
+        selected = self.module.plan(root, ["app/storage/native_trading_paper.py"])
+        self.assertFalse(selected["fallback"])
+        for path in (
+            "tests/test_paper_first_decision_wave_sql.py",
+            "browser_tests/test_paper_first_decision_wave.py",
+        ):
+            owners = [command for command in selected["commands"] if path in command]
+            self.assertEqual(len(owners), 1)
+            self.assertIn("scripts/ci/postgres.py", owners[0])
 
     def test_data_javascript_selects_both_runnable_browser_journeys(self):
         plan = self.module.plan(

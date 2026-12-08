@@ -11,7 +11,7 @@ import time
 from uuid import uuid4
 from aiohttp import web
 from .current_contract import VERSION, VENUES, serialize, packed, quotes_of, manual_scenario, stamp, snapshot_inputs
-from .local_security import HEADERS, read_json, PublicRequestError
+from .local_security import HEADERS, public_reason, read_json, PublicRequestError
 from .current_response import CurrentResponse
 
 CURRENT_KEY=web.AppKey('current',object)
@@ -580,7 +580,12 @@ def mount(app,provider=None):
             if store.admission.closed:return web.Response(body=packed(value),content_type='application/json')
             from .current_admission import PriceReader
             return CurrentResponse(body=PriceReader(store.admission,packed(value),req),content_type='application/json')
-        except ValueError as exc:return web.json_response(dict(error='retained_prices_unavailable',reason=str(exc)),status=409)
+        except ValueError as exc:
+            reason = public_reason(exc, allowed={
+                'Bounded settings generation required', 'Bounded retained page required',
+                'Retained generation changed', 'Retained page byte capacity', 'Retained reader capacity',
+            }, fallback='retained_prices_unavailable', operation='retained_prices_read_refused', logger=__name__)
+            return web.json_response(dict(error='retained_prices_unavailable', reason=reason), status=409)
 
     async def updates(req):
         strict_query(req)
