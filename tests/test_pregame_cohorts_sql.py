@@ -24,6 +24,7 @@ def arbs(db, query, *, at):
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class PregameCohortsSQL(PregameFixture):
     async def test_committed_sgo_receipt_recovers_monitor_after_projection_timeout(self):
+        from asyncio import Event
         from tempfile import TemporaryDirectory
         from pathlib import Path
         from unittest.mock import AsyncMock
@@ -86,6 +87,8 @@ class PregameCohortsSQL(PregameFixture):
             service.dispatch = True
             service.store = CurrentStore(service)
             service.sink = DatabaseIngressSink(service.store, service.config)
+            wake = Event()
+            service.sink.sgo_calculation_wake = wake.set
             requester = AsyncMock()
             worker = SportsGameOddsWorker(
                 service,
@@ -125,12 +128,21 @@ class PregameCohortsSQL(PregameFixture):
                 pregame_cohorts, "capture", side_effect=cancel_sql
             ) as failed_capture:
                 await worker._publish(incoming)
+                failed_capture.assert_not_called()
+                self.assertTrue(wake.is_set())
+                with self.connect() as db:
+                    self.assertEqual(
+                        db.execute("SELECT snapshot IS NOT NULL staged FROM public.pregame_cohort_work").fetchall(),
+                        [dict(staged=True)],
+                    )
+                deferred = DatabasePipeline(service)
+                deferred.recover_cohorts()
             failed_capture.assert_called_once()
             self.assertEqual(service.sink.metrics["admitted_observations"], 1)
             self.assertEqual(service.sink.metrics["rejected_observations"], 0)
             self.assertEqual(service.sink.metrics.get("transaction_retries", 0), 0)
             self.assertEqual(
-                service.sink.metrics["cohort_projection"]["reason"],
+                deferred.cohort_projection["pending"][0]["reason"],
                 "cohort_projection_failed",
             )
             with self.connect() as db:

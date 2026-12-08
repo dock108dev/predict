@@ -306,7 +306,7 @@ class DatabaseIngressSink:
         if revoked.is_set():raise asyncio.CancelledError()
         adoption_started = monotonic() if sample is not None else None
         result = self.finish(prepared, states)
-        if monitor_receipt and not row.get('collection_run') and self.sgo_calculation_wake is not None:
+        if monitor_receipt and self.sgo_calculation_wake is not None:
             self.sgo_calculation_wake()
         if sample is not None:
             sample.update(reducer_adoption_seconds=monotonic()-adoption_started, ingress_completed_at=utc())
@@ -816,10 +816,11 @@ class DatabaseIngressSink:
 
         try:
             if (sgo_links is not None and row.get('collection_mode') == 'monitor'
-                    and cohort_key is None and self.sgo_calculation_wake is not None):
+                    and self.sgo_calculation_wake is not None):
                 # Admission triggers already queued the newest committed game
-                # revision. The normal owner drains it with acquisition priority.
-                phase('current_calculation_deferred')
+                # revision and staged any mode-specific receipt. Let the owner
+                # finish that local work after releasing the provider turn.
+                phase('cohort_projection_deferred' if cohort_key is not None else 'current_calculation_deferred')
                 return
             sources = [record['quote']['source'] if 'quote' in record else record.get('source')
                        for record in records]

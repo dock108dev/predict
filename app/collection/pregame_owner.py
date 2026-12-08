@@ -3,7 +3,7 @@
 import asyncio
 
 from app.diagnostics import failure
-from app.storage.store import connect
+from app.storage.store import connect, utc
 
 
 class PregameOwner:
@@ -89,6 +89,7 @@ class PregameOwner:
 
     def turn(self):
         from app.storage.current_pregame import process, operational
+        from app.storage.pregame_cohorts import recover
 
         if self.protected_checkpoint_due():
             return
@@ -121,6 +122,8 @@ class PregameOwner:
                 can_continue=lambda: not (self.protected_checkpoint_due()
                                           or BACKGROUND.critical_acquisition_pressure()),
             )
+            if not (self.protected_checkpoint_due() or BACKGROUND.critical_acquisition_pressure()):
+                recover(db, at=utc(), limit=1)
             from time import monotonic
 
             # The versioned first-observation/T-10 scheduler replaces daily

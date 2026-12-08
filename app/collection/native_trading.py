@@ -209,12 +209,12 @@ class NativeTrading:
         for key, book in observations.items():
             if previous := self.pending_publications.get(key):
                 try:
-                    book = adopt(previous[1], book, confirm_http=True, confirm_direct=True, dashboard=True)
+                    book = adopt(previous, book, confirm_http=True, confirm_direct=True, dashboard=True)
                 except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
                     continue
-                if book is previous[1]:
+                if book is previous:
                     continue
-            ticket = object(), book
+            ticket = dict(book)
             tickets[key] = self.pending_publications[key] = ticket
         try:
             if observations and not tickets:
@@ -235,7 +235,7 @@ class NativeTrading:
             submitted = self.now().isoformat()
             batch_started = monotonic()
             monitor_wait = 0.0
-            sample = {} if timing is not None or any(book.get("_record") for _, (_, book) in entries) else None
+            sample = {} if timing is not None or any(book.get("_record") for _, book in entries) else None
             while True:
                 if not self.enabled():
                     if timing is not None:
@@ -249,7 +249,7 @@ class NativeTrading:
                 async with self.publication_turn:
                     # Once selected, the batch stays fixed through commit.
                     # A newer receipt can only replace a waiting ticket.
-                    batch = {key: ticket[1] for key, ticket in entries
+                    batch = {key: ticket for key, ticket in entries
                              if self.pending_publications.get(key) is ticket}
                     if entries and not batch:
                         if timing is not None:
