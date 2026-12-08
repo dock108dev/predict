@@ -175,7 +175,7 @@ class NativeTradingSQL(PregameFixture):
             detail = native_trading.detail(db, dict(query, offer_id=stream_after['id']), at=after_gap, stake='25')
             self.assertEqual(detail['liquidity']['reason'], 'native_book_gap')
 
-    async def test_newer_novig_catalog_ask_displaces_expired_conflicting_exact_book(self):
+    async def test_newer_novig_catalog_ask_restores_expired_exact_book(self):
         from email.utils import format_datetime
 
         at = stamp(AT)
@@ -191,11 +191,11 @@ class NativeTradingSQL(PregameFixture):
             deadline = stamp(book['valid_until'])
             checked = deadline + timedelta(seconds=1)
 
-            def catalog(price, source=checked):
-                return dict(book, catalog_only=True, sequence=None, levels=[dict(price=price, quantity='50000')],
-                            received_at=checked.isoformat(), valid_until=(checked + timedelta(seconds=15)).isoformat(),
-                            receipts=[dict(status=200, date=format_datetime(source, usegmt=True),
-                                received_at=checked.isoformat(), path='/v3/public/catalog/markets')])
+            def catalog(price, received=checked, *, source=None, size='50000'):
+                return dict(book, catalog_only=True, sequence=None, levels=[dict(price=price, quantity=size)],
+                            received_at=received.isoformat(), valid_until=(received + timedelta(seconds=10)).isoformat(),
+                            receipts=[dict(status=200, date=format_datetime(source or received, usegmt=True),
+                                received_at=received.isoformat(), path='/v3/public/catalog/markets')])
 
             def dashboard(clock, **kwargs):
                 return native_trading.dashboard(db, at=clock, until=clock + native_trading.HORIZON,
@@ -211,6 +211,9 @@ class NativeTradingSQL(PregameFixture):
                 before = native_trading.detail(db, query, at=at, stake='25')
                 self.assertEqual(before['liquidity']['status'], 'full_size')
                 self.assertEqual(before['preview_offer']['eligible_until'], deadline.isoformat())
+                early = deadline - timedelta(seconds=1)
+                same_price = catalog('81/200', early, size='15000')
+                self.assertEqual(native_trading.publish(db, {'under': same_price}, at=early)['published'], 0)
 
                 aged = dashboard(checked, pins=[first['id']])
                 (old,) = aged['tracked_offers']
@@ -225,11 +228,26 @@ class NativeTradingSQL(PregameFixture):
                 self.assertEqual(elapsed['liquidity']['reason'], 'native_book_confirmation_expired')
                 self.assertEqual(elapsed['preview_offer']['book_status'], 'needs_recheck')
                 self.assertEqual(elapsed['preview_offer']['display']['posted_odds'], '+147')
-                self.assertEqual(native_trading.publish(db, {'under': catalog('81/200')}, at=checked)['published'], 0)
-                self.assertEqual(native_trading.publish(db, {'under': catalog('0.46', at)}, at=checked)['published'], 0)
+                self.assertEqual(native_trading.publish(db, {'under': catalog('0.46', source=at)}, at=checked)['published'], 0)
+                self.assertEqual(native_trading.publish(db, {'under': same_price}, at=checked)['published'], 1)
+                (refreshed,) = dashboard(checked)['rows']
+                self.assertEqual(refreshed['display']['posted_odds'], '+147')
+                self.assertEqual(refreshed['execution_valid_until'], same_price['valid_until'])
+                refreshed_query = dict(offer_id=refreshed['id'], market_id=refreshed['market_id'],
+                                       pull_id=refreshed['pull_id'], revision=refreshed['revision'])
+                saved = native_trading.detail(db, refreshed_query, at=checked, frozen=True)['native_offer']['book']
+                self.assertTrue(saved['catalog_only'])
+                self.assertEqual(saved['levels'], same_price['levels'])
 
-                self.assertEqual(native_trading.publish(db, {'under': catalog('0.46')}, at=checked)['published'], 1)
-                (changed,) = dashboard(checked)['rows']
+                direct_at = checked + timedelta(seconds=1)
+                newer_direct = dict(book, sequence=1189, received_at=direct_at.isoformat(),
+                                    valid_until=(direct_at + timedelta(seconds=5)).isoformat(),
+                                    receipts=[dict(book['receipts'][0], sequence=1189,
+                                        date=format_datetime(direct_at, usegmt=True), received_at=direct_at.isoformat())])
+                self.assertEqual(native_trading.publish(db, {'under': newer_direct}, at=direct_at)['published'], 1)
+                changed_at = checked + timedelta(seconds=2)
+                self.assertEqual(native_trading.publish(db, {'under': catalog('0.46', changed_at)}, at=changed_at)['published'], 1)
+                (changed,) = dashboard(changed_at)['rows']
                 self.assertEqual(changed['display']['posted_odds'], '+117')
                 self.assertEqual(changed['calculation']['status'], 'negative')
                 self.assertNotEqual(changed['revision'], first['revision'])

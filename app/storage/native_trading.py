@@ -447,7 +447,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 reported = receipt
                 try:
                     receipt = adopt(prior["book"], receipt, confirm_http=True,
-                                    confirm_direct=True, dashboard=True)
+                                    confirm_direct=True, dashboard=True, publication_at=at)
                 except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
                     receipt = prior["book"]
                 if receipt is prior["book"]:

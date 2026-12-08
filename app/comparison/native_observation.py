@@ -165,7 +165,7 @@ def _new_http_confirmation(previous, incoming, *, dashboard=False):
     )
 
 
-def adopt(previous, incoming, *, confirm_http=False, confirm_direct=False, dashboard=False):
+def adopt(previous, incoming, *, confirm_http=False, confirm_direct=False, dashboard=False, publication_at=None):
     """Return an admitted image or keep the preceding observation.
 
     The publisher calls this under its transaction lock. Consequently the same
@@ -204,12 +204,15 @@ def adopt(previous, incoming, *, confirm_http=False, confirm_direct=False, dashb
     if (dashboard and incoming.get("catalog_only") and not previous.get("catalog_only", False)
             and not previous.get("reason")):
         # A newer exact Novig catalog ask can contradict the old ladder.
-        # Keep richer depth when the tops agree or the catalog is incomplete.
+        # An unchanged ask preserves richer depth only while that depth is executable.
         current, replacement = previous.get('levels'), incoming.get('levels')
         if (incoming.get('venue') != 'novig' or not current or not replacement
-                or Fraction(current[0]['price']) == Fraction(replacement[0]['price'])
                 or not _new_http_confirmation(previous, incoming, dashboard=True)):
             return previous
+        if Fraction(current[0]['price']) == Fraction(replacement[0]['price']):
+            at = stamp(publication_at or incoming['received_at'])
+            if not stamp(previous['valid_until']) <= at < stamp(incoming['valid_until']):
+                return previous
     if previous.get("reason") == STREAM_GAP:
         before, after = clock(previous), clock(incoming)
         valid_order = (before is not None and after is not None
