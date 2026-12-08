@@ -42,6 +42,40 @@ def setup(tmp_path, response):
 
 
 @run_async
+async def test_slow_ordinary_request_releases_transport_and_keeps_unsettled_charge(tmp_path):
+    c, ledger, _, transport = setup(tmp_path, None)
+    cancelled = asyncio.Event()
+
+    async def slow(*args):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    transport.fetch.side_effect = slow
+    c.request_deadline = lambda: NOW + timedelta(milliseconds=20)
+    with pytest.raises(TransportFailure, match='turn deadline'):
+        await c.fetch(PARAMS, 'private', now=NOW)
+    assert cancelled.is_set()
+    status = ledger.status('w')
+    assert (status['charged'], status['held'], status['interrupted']) == (0, 0, 5)
+
+
+@run_async
+async def test_returned_ordinary_page_settles_after_transport_deadline(tmp_path):
+    c, ledger, _, _ = setup(tmp_path, PageResponse(200, b'{"success":true,"data":[]}', NOW.isoformat(), None))
+    c.request_deadline = lambda: NOW + timedelta(milliseconds=20)
+
+    async def retain(*args):
+        await asyncio.sleep(.04)
+
+    c.receipt_retainer = retain
+    assert (await c.fetch(PARAMS, 'private', now=NOW)).received_at == NOW.isoformat()
+    status = ledger.status('w')
+    assert (status['charged'], status['held'], status['interrupted']) == (1, 0, 0)
+
+
+@run_async
 async def test_ordinary_planning_guard_does_not_spend_checkpoint_headroom(tmp_path):
     ledger = ObjectLedger(tmp_path / 'above-daily.sqlite')
     ledger.create_window('fixture', limit=100000, initial_used=79234, reserve=5000,

@@ -355,6 +355,7 @@ class NativeExperimentDepth:
         self.requests = Counter()
         self.allowed = allowed or (lambda _venue: True)
         self.inflight = {}
+        self.read_waiters = Counter()
         self.last_pmus_dispatch = float('-inf')
 
     async def dashboard_call(self, work, config):
@@ -418,10 +419,11 @@ class NativeExperimentDepth:
         return venue, url, tuple(sorted(pairs)), body_limit
 
     async def _read_result(self, task, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False):
-        seconds = (cutoff - self.now()).total_seconds()
-        if seconds <= 0:
-            return None, None, 'cutoff_passed'
+        retry = None
         try:
+            seconds = (cutoff - self.now()).total_seconds()
+            if seconds <= 0:
+                return None, None, 'cutoff_passed'
             async with asyncio.timeout(seconds):
                 body, evidence, reason = await asyncio.shield(task)
                 if reason == 'native_dashboard_source_budget' and DASHBOARD_BUDGET.get() is None:
@@ -433,6 +435,10 @@ class NativeExperimentDepth:
                     body, evidence, reason = await asyncio.shield(retry)
         except TimeoutError:
             return None, None, 'cutoff_passed'
+        finally:
+            self._release_read(task)
+            if retry is not None:
+                self._release_read(retry)
         if evidence and stamp(evidence['received_at']) > cutoff:
             return None, None, 'cutoff_passed'
         return body, evidence, reason
@@ -440,7 +446,7 @@ class NativeExperimentDepth:
     def _reserve_read(self, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False):
         key = self._read_key(venue, url, params, body_limit)
         current = self.inflight.get(key)
-        if current is None:
+        if current is None or current[0].cancelling():
             latest = [cutoff]
             task = asyncio.create_task(self._read_owned(venue, url, latest, params=params,
                                                         body_limit=body_limit, paced=paced))
@@ -451,7 +457,17 @@ class NativeExperimentDepth:
             task.add_done_callback(finished)
         task, latest = current
         latest[0] = max(latest[0], cutoff)
+        self.read_waiters[task] += 1
         return task
+
+    def _release_read(self, task):
+        self.read_waiters[task] -= 1
+        if not self.read_waiters[task]:
+            del self.read_waiters[task]
+            if not task.done():
+                # A superseded turn releases both undispatched work and its
+                # transport slot. A peer with a later cutoff keeps ownership.
+                task.cancel()
 
     async def _read_owned(self, venue, url, latest, *, params=None, body_limit=512 * 1024, paced=False):
         async with self.semaphores[venue]:
@@ -641,7 +657,7 @@ class NativeExperimentDepth:
     def _pending_kalshi_books(self):
         requests = {}
         for (venue, url, params, _), (task, _) in self.inflight.items():
-            if venue != 'kalshi' or task.done():
+            if venue != 'kalshi' or task.done() or task.cancelling():
                 continue
             if url == KALSHI_BATCH_BOOK:
                 tickers = (value for name, value in params if name == 'tickers')

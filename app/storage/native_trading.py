@@ -536,10 +536,12 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             if same_occurrence and missing_value:
                 previous_row = prior["previous_row"]
                 if previous_row["bet_id"] == current_row["bet_id"] and previous_row["kickoff"] == current_row["kickoff"]:
+                    previous_levels = prior["book"].get("levels") or []
                     previous_values = {
                         **(prior["dashboard_last_known"] or {}),
                         **_saved_dashboard_values(previous_row, _reference_as_of(prior["reference"]),
-                                                  book_reason=prior["book"].get("reason")),
+                                                  book_reason=prior["book"].get("reason"),
+                                                  observed_quantity=previous_levels[0].get("quantity") if previous_levels else None),
                     }
                     if not current_calculation:
                         prior_calculation = _default_dashboard_calculation(previous_row, dict(

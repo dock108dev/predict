@@ -47,7 +47,7 @@ def _reference_checked_at(reference):
     return min(map(stamp, clocks)).isoformat() if clocks and all(clocks) else None
 
 
-def _saved_dashboard_values(row, reference_as_of=None, *, book_reason=None):
+def _saved_dashboard_values(row, reference_as_of=None, *, book_reason=None, observed_quantity=None):
     """Display values from one exact admitted image, never live authority."""
     if not row:
         return {}
@@ -57,10 +57,14 @@ def _saved_dashboard_values(row, reference_as_of=None, *, book_reason=None):
     price_at = times.get("confirmed_at", times.get("source_at") or times.get("received_at"))
     known_at = times.get("admitted_at") or times.get("received_at")
     book_until = row.get("eligible_until")
-    if (not book_reason and display.get("posted_odds") and price_at and known_at and book_until
-            and stamp(price_at) <= stamp(known_at) < stamp(book_until)):
+    if (not book_reason and display.get("posted_odds") and price_at and known_at
+            and stamp(price_at) <= stamp(known_at)):
         values["saved_price"] = dict(key, posted=row["posted"], odds=display["posted_odds"],
                                      as_of=price_at, valid_until=book_until)
+        if observed_quantity is not None:
+            values["saved_price"]["observed_quantity"] = observed_quantity
+        if purchase := row.get("liquidity", {}).get("best_level_purchase_usd"):
+            values["saved_price"]["observed_purchase_usd"] = purchase
     if display.get("fair_odds"):
         values["saved_reference"] = dict(key, odds=display["fair_odds"],
                                          as_of=row.get("reference_as_of") or reference_as_of)

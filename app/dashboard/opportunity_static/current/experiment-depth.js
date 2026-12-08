@@ -207,6 +207,9 @@ function firstDecisionRows(rows, campaign) {
     const observed=row.payload?.board?.observed;
     if (observed) {
       detail.append(node('p',`${coverageVenue(observed.venue)} · ${selection(observed)} · ${observed.posted_odds} · Last seen ${exactClock(observed.received_at)}`));
+      const input = [observed.observed_quantity != null && `${observed.observed_quantity} units recorded at ask`,
+        observed.recorded_fair_odds && `Recorded fair odds ${observed.recorded_fair_odds}`].filter(Boolean);
+      if (input.length) detail.append(node('small',input.join(' · ')));
       const validUntil=observed.valid_until || observed.confirmation_until;
       if (validUntil && Date.parse(validUntil)<=Date.parse(row.board_read_at)) {
         detail.append(node('small',`Venue confirmation ended ${exactClock(validUntil)}`));

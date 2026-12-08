@@ -95,6 +95,18 @@ HTTP cache origin and sequence describe receipt authority. The response's cache
 lifetime still applies when validating cutoff-specific capture evidence.
 [Novig public book](https://docs.novig.com/api-reference/public/get-the-order-book)
 
+Upcoming shows the last observed ask and size, the observation time, and the
+recorded EV when one is available. Reaching a quote's freshness deadline does
+not trigger a browser refresh or remove those observations. The same quote can
+be inspected in Data, and a paper decision without sufficient execution
+evidence retains the observed inputs in Experiments. The Ranked EV view and
+paper fills use their execution qualification rules at read or decision time.
+
+An ordinary paid SportsGameOdds request uses the time left in its collection
+turn for HTTP. A timeout retains any unsettled charge for reconciliation. A
+response that has already arrived completes receipt and accounting work.
+Native public requests release the transport when the last caller's turn ends.
+
 The full and focused Dashboard reads count confirmed priced markets from the
 same committed snapshot and decision time as the offers. A market counts once
 per venue and native event when a side has current book evidence, a valid

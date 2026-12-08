@@ -290,6 +290,7 @@ class SportsGameOddsWorker:
                                               protect_capacity=self.checkpoint_capacity,
                                               plan_ordinary=getattr(self.service, 'activity_mode_enabled', False),
                                               expected_reset_day=self.expected_reset_day,
+                                              request_deadline=lambda: self.ordinary_dispatch_deadline,
                                               account_health=self.record_account_admission)
         self.metrics.update(state='waiting', account_tier=observed.get('tier'),
                             reset_basis='provider_reported' if observed['reset_at'] else 'unreported')

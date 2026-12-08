@@ -618,6 +618,8 @@ class FirstDecisionWaveSQL(WaveFixture):
             board = row['payload']['board']
             self.assertEqual((board['offers'], board['usable']), (1, 0))
             self.assertEqual(board['observed']['posted_odds'], '+270')
+            self.assertEqual(board['observed']['observed_quantity'], '10000')
+            self.assertEqual(board['observed']['observed_revision'], board['observed']['revision'])
             self.assertEqual(stamp(board['observed']['valid_until']), expires)
             trail = db.execute('SELECT * FROM public.paper_t10_trail WHERE campaign_id=%s', (campaign,)).fetchone()
             self.assertEqual((trail['posted_odds'], trail['valid_until'], trail['confirmation_state']),

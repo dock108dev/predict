@@ -8,9 +8,10 @@ login. Hosted use needs no local `.env` or running app. Pushes to `main` deploy
 through the focused private-beta CI path; [server and Mac setup](docs/hetzner.md) explains
 the private deployment and optional local development.
 
-Predict opens on **Dashboard**, where each exact bet shows its best eligible
-price and other venue quotes are expandable. Open a quote to see its captured
-prices and calculation inputs while keeping your place on the board.
+Predict opens on **Dashboard**, where each upcoming bet shows observed venue
+prices, sizes and the time they were seen. Other venue quotes are expandable.
+Open a quote to see its captured prices and calculation inputs while keeping
+your place on the board.
 
 **Data** opens **Upcoming games**, with **Market history** and **Game scores**
 for saved records and their evidence. **Experiments** opens the selected

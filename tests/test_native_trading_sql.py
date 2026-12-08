@@ -445,6 +445,7 @@ class NativeTradingSQL(PregameFixture):
             self.assertEqual(original["schedule_only"], [])
             self.assertEqual(original["scheduled_games"][0]["event_id"], schedule["id"])
             self.assertEqual(stamp(live["saved_price"]["as_of"]), stamp(book["source_at"]))
+            self.assertEqual(live["saved_price"]["observed_quantity"], "200000")
             self.assertTrue(live["saved_reference"]["as_of"])
             self.assertTrue(live["saved_reference"]["evidence_available"])
 
@@ -456,6 +457,7 @@ class NativeTradingSQL(PregameFixture):
             self.assertEqual(aged["book_status"], "fresh")
             self.assertNotIn("dashboard_depth", aged)
             self.assertEqual(aged["eligibility_reason"], "native_book_confirmation_expired")
+            self.assertEqual(aged["saved_price"]["observed_quantity"], "200000")
 
             withdrawn_at = at_gap + timedelta(seconds=1)
             withdrawn = dict(book, sequence=11, received_at=withdrawn_at.isoformat(),
@@ -480,6 +482,7 @@ class NativeTradingSQL(PregameFixture):
                 self.assertEqual(value["revision"], live["revision"])
                 self.assertFalse(value["evidence_available"])
             self.assertEqual(saved["saved_price"]["as_of"], live["saved_price"]["as_of"])
+            self.assertEqual(saved["saved_price"]["observed_quantity"], "200000")
             self.assertEqual(saved["saved_reference"]["as_of"], live["saved_reference"]["as_of"])
             self.assertIsNone(saved["saved_reference"]["valid_until"])
             self.assertEqual(saved["last_calculation"]["net_ev_percent"], live["calculation"]["net_ev_percent"])

@@ -1,5 +1,5 @@
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from fractions import Fraction
 import json
@@ -133,6 +133,62 @@ def test_overlapping_kalshi_requests_share_the_intersecting_ticker(batch_first):
             assert newer['other']['receipts'] != newer['no']['receipts']
             assert older['yes']['levels'] == [dict(price='1/2', quantity='300')]
             assert newer['no']['levels'] == [dict(price='53/100', quantity='250')]
+
+    asyncio.run(run())
+
+
+def test_timed_out_turn_releases_transport_and_skips_its_queued_pull():
+    async def run():
+        started = asyncio.Event()
+        released = asyncio.Event()
+        requests = []
+
+        async def serve(request):
+            name = request.url.path.rsplit('/', 1)[-1]
+            requests.append(name)
+            if name == 'slow':
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    released.set()
+            return httpx.Response(200, json={})
+
+        async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
+                                         concurrency=1) as client:
+            cutoff = datetime.now(timezone.utc) + timedelta(milliseconds=80)
+            slow = asyncio.create_task(client._read('kalshi', 'https://fixture/slow', cutoff))
+            await started.wait()
+            queued = asyncio.create_task(client._read('kalshi', 'https://fixture/queued', cutoff))
+            assert [result[2] for result in await asyncio.gather(slow, queued)] == ['cutoff_passed'] * 2
+            await asyncio.wait_for(released.wait(), timeout=1)
+            fresh = await client._read('kalshi', 'https://fixture/fresh', client.now() + timedelta(seconds=1))
+            assert fresh[2] is None
+            assert requests == ['slow', 'fresh']
+
+    asyncio.run(run())
+
+
+def test_shorter_turn_leaves_a_shared_request_for_its_other_reader():
+    async def run():
+        started, release = asyncio.Event(), asyncio.Event()
+        requests = []
+
+        async def serve(request):
+            requests.append(request.url.path)
+            started.set()
+            await release.wait()
+            return httpx.Response(200, json={})
+
+        async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(serve))) as client:
+            url = 'https://fixture/shared'
+            short = asyncio.create_task(client._read('kalshi', url, client.now() + timedelta(milliseconds=80)))
+            await started.wait()
+            long = asyncio.create_task(client._read('kalshi', url, client.now() + timedelta(seconds=1)))
+            assert (await short)[2] == 'cutoff_passed'
+            release.set()
+            assert (await long)[2] is None
+            assert requests == ['/shared']
 
     asyncio.run(run())
 

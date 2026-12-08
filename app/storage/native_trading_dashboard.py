@@ -220,7 +220,8 @@ def _dashboard_row(row, found):
         values = {
             **(found["dashboard_last_known"] or {}),
             **_saved_dashboard_values(row, _reference_as_of(found["legacy_reference"]),
-                                      book_reason=found["snapshot_book_reason"]),
+                                      book_reason=found["snapshot_book_reason"],
+                                      observed_quantity=found.get("observed_quantity")),
         }
         for state in values.values():
             state["evidence_available"] = (state["revision"] == row["revision"]
@@ -640,6 +641,7 @@ def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_r
     # Focused updates attach saved links only to tracked offers.
     witness_scope = 'true' if witness_ids is None else 's.id=ANY(%s::text[])'
     witnesses = f""" ,s.dashboard_last_known,s.book->>'reason' snapshot_book_reason,
+            s.book#>>'{{levels,0,quantity}}' observed_quantity,
             CASE WHEN s.view->>'reference_as_of' IS NULL
                 AND s.view#>>'{{display,fair_odds}}' IS NOT NULL
                 THEN s.reference END legacy_reference,

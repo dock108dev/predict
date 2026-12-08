@@ -1,6 +1,7 @@
 """Read anonymous Novig v3 books for a frozen pregame experiment decision."""
 
 import asyncio
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -92,6 +93,7 @@ class NovigExperimentDepth:
         self._retry_at = 0
         self._checkpoint_slates = {}
         self._inflight = {}
+        self._read_waiters = Counter()
 
     async def __aenter__(self):
         return self
@@ -107,9 +109,12 @@ class NovigExperimentDepth:
         await self.client.aclose()
 
     async def _read(self, path, params, cutoff, *, read_not_found=False, on_dispatch=None):
+        remaining = (cutoff - self.clock()).total_seconds()
+        if remaining <= 0:
+            return None, None, 'after_cutoff'
         key=path,tuple(sorted(params.items())),read_not_found
         task=self._inflight.get(key)
-        if task is None:
+        if task is None or task.cancelling():
             task=asyncio.create_task(self._read_owned(path,params,cutoff,read_not_found=read_not_found,
                                                        on_dispatch=on_dispatch))
             self._inflight[key]=task
@@ -117,7 +122,18 @@ class NovigExperimentDepth:
                 if self._inflight.get(key) is done:
                     self._inflight.pop(key,None)
             task.add_done_callback(finished)
-        value,receipt,reason=await asyncio.shield(task)
+        self._read_waiters[task] += 1
+        try:
+            async with asyncio.timeout(remaining):
+                value,receipt,reason=await asyncio.shield(task)
+        except TimeoutError:
+            return None,None,'after_cutoff'
+        finally:
+            self._read_waiters[task] -= 1
+            if not self._read_waiters[task]:
+                del self._read_waiters[task]
+                if not task.done():
+                    task.cancel()
         if receipt and stamp(receipt['received_at'])>cutoff:
             return None,None,'after_cutoff'
         return value,receipt,reason

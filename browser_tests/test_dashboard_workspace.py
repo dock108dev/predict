@@ -115,7 +115,7 @@ class DashboardUpcoming(PregameFixture):
                     market_id=key,
                     received_at=observed.isoformat(),
                     source_at=(observed - timedelta(seconds=2)).isoformat(),
-                    valid_until=(observed + timedelta(seconds=60)).isoformat(),
+                    valid_until=(observed + timedelta(seconds=10 if key == "negative" else 60)).isoformat(),
                 )
                 if key == "thin":
                     book["levels"] = [{"price": ".25", "quantity": "4000"}]
@@ -151,7 +151,11 @@ class DashboardUpcoming(PregameFixture):
             table = tab.get_by_role("table", name="Upcoming markets")
             offers = table.locator("tbody tr")
             await expect(offers).to_have_count(4)
-            await expect(offers.nth(0)).to_contain_text("-20.00%")
+            observed = offers.filter(has_text="Orlando Magic -1.5")
+            await expect(observed).to_contain_text("-20.00%")
+            await expect(observed.locator('td[data-label="Observed size"]')).to_contain_text("observed")
+            observed_price = await observed.locator('td[data-label="Posted odds"]').inner_text()
+            observed_size = await observed.locator('td[data-label="Observed size"]').inner_text()
             gap = offers.filter(has_text="Orlando Magic -2.5")
             await expect(gap).to_contain_text("No exact sportsbook reference")
             await expect(gap).to_contain_text("EV unavailable")
@@ -164,12 +168,12 @@ class DashboardUpcoming(PregameFixture):
             await expect(thin.locator('td[data-label="Fair odds"]')).to_have_text(
                 "+300"
             )
-            await expect(thin.locator('td[data-label="EV"]')).to_contain_text(
+            await expect(thin.locator('td[data-label="Recorded EV"]')).to_contain_text(
                 "EV unavailable"
             )
             await expect(
-                thin.locator('td[data-label="Executable size"]')
-            ).to_contain_text("Below minimum size")
+                thin.locator('td[data-label="Observed size"]')
+            ).to_contain_text("observed")
             bounded = await tab.request.get(
                 str(
                     server.make_url(
@@ -223,12 +227,15 @@ class DashboardUpcoming(PregameFixture):
                 "href", "/admin?section=t-10&event_id=Schedule-Only"
             )
             await tab.clock.fast_forward(15_000)
+            await expect(observed.locator('td[data-label="Posted odds"]')).to_have_text(observed_price)
+            await expect(observed.locator('td[data-label="Observed size"]')).to_have_text(observed_size)
+            await expect(observed).to_contain_text("-20.00%")
             await expect(thin.locator('td[data-label="Fair odds"]')).to_contain_text(
                 "+300"
             )
             await expect(
-                thin.locator('td[data-label="Executable size"]')
-            ).to_contain_text("Below minimum size")
+                thin.locator('td[data-label="Observed size"]')
+            ).to_contain_text("observed")
             await tab.locator(".dashboard-more-filters > summary").click()
             await tab.get_by_label("Show", exact=True).select_option("ranked")
             await expect(
@@ -241,7 +248,7 @@ class DashboardUpcoming(PregameFixture):
                 offers.locator('.dashboard-quoted-ev[data-sign="positive"]')
             ).to_have_count(0)
             await expect(
-                offers.locator('td[data-label="EV"]').filter(has_text="EV unavailable")
+                offers.locator('td[data-label="Recorded EV"]').filter(has_text="EV unavailable")
             ).to_have_count(3)
             await browser.close()
 
@@ -1803,7 +1810,7 @@ def test_upcoming_keeps_quiet_books_and_negative_ev_through_other_kickoff():
         expect(table).to_contain_text("$100.00")
         expect(table.locator('[data-label="Fair odds"]')).to_contain_text("+150")
         expect(table.locator('[data-label="Posted odds"]')).to_contain_text("+100")
-        expect(table.locator('[data-label="EV"]')).to_contain_text("-20.00%")
+        expect(table.locator('[data-label="Recorded EV"]')).to_contain_text("-20.00%")
         assert len(pending) == 1
         browser.close()
 
@@ -2399,9 +2406,9 @@ def test_live_dashboard_reranks_while_preserving_the_open_quote_and_exact_activa
                 rows = page.locator("#dashboard-rows > tr")
                 alpha = page.locator('tr[data-bet="alpha"]')
                 beta = page.locator('tr[data-bet="beta"]')
-                alpha_ev = alpha.locator('td[data-label="EV"]')
-                beta_ev = beta.locator('td[data-label="EV"]')
-                heading = page.get_by_role("columnheader", name="Net EV", exact=True)
+                alpha_ev = alpha.locator('td[data-label="Recorded EV"], td[data-label="EV"]')
+                beta_ev = beta.locator('td[data-label="Recorded EV"], td[data-label="EV"]')
+                heading = page.get_by_role("columnheader", name="Recorded EV", exact=True)
                 await expect(alpha_ev).to_have_text("+12.00%")
                 await expect(rows.first).to_have_attribute("data-bet", "alpha")
                 await expect(heading).to_have_attribute("aria-sort", "descending")
@@ -2731,16 +2738,16 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         table = page.get_by_role("table", name="Upcoming markets")
         expect(table).to_be_visible()
         expect(
-            table.get_by_role("columnheader", name="Net EV", exact=True)
+            table.get_by_role("columnheader", name="Recorded EV", exact=True)
         ).to_have_attribute("aria-sort", "descending")
         for value in ("+100", "+120"):
             expect(
                 table.get_by_role("cell", name=re.compile(re.escape(value) + "$"))
             ).to_be_visible()
-        expect(table.locator('td[data-label="EV"]')).to_have_text(
+        expect(table.locator('td[data-label="Recorded EV"], td[data-label="EV"]')).to_have_text(
             re.compile(r"^\+\d+(?:\.\d+)?%$")
         )
-        expect(table.locator('td[data-label="Executable size"]')).to_have_text(
+        expect(table.locator('td[data-label="Observed size"], td[data-label="Executable size"]')).to_have_text(
             "$100.00 supported"
         )
         expect(table.get_by_text("+10.50% at $100.00", exact=False)).to_have_count(0)
@@ -3663,8 +3670,8 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         dialog.get_by_role("button", name="Close", exact=True).click()
         expect(live).to_be_focused()
 
-        # Cold read at 4:59 uses the stored cutoff, even though the old packet
-        # was served earlier and the prior session had an error.
+        # A saved quote stays visible as the browser crosses its old display
+        # cutoff. A later board response still controls the table membership.
         state.update(
             rows=[retained], read_at=cutoff - timedelta(seconds=1), failed=False
         )
@@ -3679,7 +3686,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         ).to_have_attribute("data-age-at", now.isoformat())
         state.update(rows=[], read_at=cutoff)
         page.clock.run_for(1_000)
-        expect(table).to_have_count(0)
+        expect(table).to_contain_text(posted)
         page.locator(".dashboard-more-filters > summary").click()
         page.get_by_label("Rows per page").select_option("25")
         expect(live).to_have_count(0)
@@ -3921,7 +3928,7 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
         expect(
             page.locator('[data-venue="polymarket_us"] .dashboard-venue-price-count')
         ).to_have_text("6 markets with a stored price")
-        expect(winner.locator('[data-label="EV"]')).to_contain_text("-0.43%")
+        expect(winner.locator('[data-label="Recorded EV"], [data-label="EV"]')).to_contain_text("-0.43%")
         expect(winner).to_contain_text("$252.50")
         expect(rows.first).to_have_attribute("data-bet", "washington")
         expect(
@@ -4219,10 +4226,10 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         applied = page.locator("#dashboard-applied")
         expect(applied).to_have_text("$25 minimum size to rank")
         assert reads[0] == dict(limit="50", offset="0", view="upcoming", live="1")
-        ev_cells = table.locator('[data-label="EV"]')
+        ev_cells = table.locator('[data-label="Recorded EV"], [data-label="EV"]')
         expect(ev_cells).to_have_text(["+3.00%", "-2.00%"])
-        expect(table.locator('[data-label="Executable size"]')).to_have_text(
-            ["$864.08", "$134.91"]
+        expect(table.locator('[data-label="Observed size"], [data-label="Executable size"]')).to_have_text(
+            [re.compile(r"^\$864\.08(?: observed)?$"), re.compile(r"^\$134\.91(?: observed)?$")]
         )
         expect(page.get_by_label("Min odds", exact=True)).to_be_visible()
         page.locator(".dashboard-more-filters > summary").click()
@@ -4575,25 +4582,12 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
             "pins" not in parse_qs(urlparse(route.request.url).query) for route in reads
         )
         assert exact_reads == []
-        with page.expect_request("**/api/research/dashboard-live?*"):
-            page.clock.run_for(1_000)
-        expect(positive).to_have_count(20)
-        expect(
-            table.get_by_text("Venue confirmation expired", exact=True)
-        ).to_be_visible()
+        # The observation stays visible without a quote-expiry read.
+        page.clock.run_for(1_000)
+        expect(positive).to_have_count(21)
         expect(table.get_by_text("+115", exact=True)).to_be_visible()
-        last_seen = table.get_by_text(re.compile(r"^Last seen ")).first
-        expect(last_seen).to_be_visible()
-        expect(last_seen).to_have_attribute("data-age-at", refreshed_at.isoformat())
-        expect(table.get_by_text("+115", exact=True).locator("xpath=ancestor::tr[1]")).not_to_contain_text("$125.00 supported")
-        expect(table.get_by_text("+7.50%", exact=True)).to_have_count(0)
-        expect(page.locator("#dashboard-ranked-count")).to_have_text("20 ranked")
-        pending_updates.pop().fulfill(json=dict(
-            read_at=(refreshed_at + timedelta(seconds=1)).isoformat(),
-            tracked_offers=[expired, *continuing], positive_offers=[],
-        ))
-        expect(last_seen).to_have_attribute("data-age-at", refreshed_at.isoformat())
-        assert len(exact_reads) == 1
+        expect(table.get_by_text("+7.50%", exact=True)).to_be_visible()
+        assert exact_reads == pending_updates == []
         assert page.evaluate("window.scrollY") == 420
         assert len(reads) == 4
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")

@@ -109,6 +109,14 @@ def committed_observations(db, games, *, at):
                 s.payload#>>'{row,line}' AS line,o.published_at AS offer_published_at,
                 COALESCE(s.payload#>>'{row,display,posted_odds}',
                          s.payload#>>'{dashboard_last_known,saved_price,odds}') AS posted_odds,
+                CASE WHEN s.payload#>>'{row,display,posted_odds}' IS NOT NULL
+                    THEN o.book#>>'{levels,0,quantity}'
+                    ELSE s.payload#>>'{dashboard_last_known,saved_price,observed_quantity}'
+                END AS observed_quantity,
+                CASE WHEN s.payload#>>'{row,display,posted_odds}' IS NOT NULL
+                    THEN s.payload#>>'{row,display,fair_odds}' END AS recorded_fair_odds,
+                CASE WHEN s.payload#>>'{row,display,posted_odds}' IS NOT NULL THEN o.snapshot_id
+                    ELSE s.payload#>>'{dashboard_last_known,saved_price,revision}' END AS observed_revision,
                 (CASE WHEN s.payload#>>'{row,display,posted_odds}' IS NOT NULL
                     THEN o.book->>'received_at'
                     ELSE s.payload#>>'{dashboard_last_known,saved_price,as_of}'

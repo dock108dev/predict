@@ -134,7 +134,8 @@ def _provider_admission(observed, *, at, objects, protected_objects, protected_r
 class GuardedPageCollector:
     def __init__(self, ledger, window_id, transport, *, controls, account_usage, eligible=None,
                  receipt_retainer=None, eligible_after_reservation=None, protect_capacity=None,
-                 pace_known_window=True, account_health=None, plan_ordinary=False, expected_reset_day=None):
+                 pace_known_window=True, account_health=None, plan_ordinary=False, expected_reset_day=None,
+                 request_deadline=None):
         self.ledger = ledger
         self.window_id = window_id
         self.transport = transport
@@ -148,6 +149,7 @@ class GuardedPageCollector:
         self.account_health = account_health
         self.plan_ordinary = plan_ordinary
         self.expected_reset_day = expected_reset_day
+        self.request_deadline = request_deadline
 
     async def _eligible(self, params, *, reserved=False):
         check = self.eligible_after_reservation if reserved and self.eligible_after_reservation else self.eligible
@@ -253,9 +255,20 @@ class GuardedPageCollector:
         if not eligible:
             self.ledger.resolve(attempt, charged=0, evidence='pregame window closed before dispatch', now=clock())
             raise PregameWindowClosed()
+        deadline = self.request_deadline() if self.request_deadline is not None else None
+        remaining = (deadline-clock()).total_seconds() if deadline is not None else None
+        if remaining is not None and remaining <= 0:
+            self.ledger.resolve(attempt, charged=0, evidence='ordinary turn expired before dispatch', now=clock())
+            raise AccountAdmissionDelayed('sgo_ordinary_turn_expired', retry_at=clock())
         try:
             request_started_at = datetime.now(timezone.utc).isoformat()
-            response = await self.transport.fetch(params, api_key)
+            try:
+                # Bound the outstanding HTTP request. Once it returns, finish
+                # recording its charge, receipt and page outside that deadline.
+                async with asyncio.timeout(remaining):
+                    response = await self.transport.fetch(params, api_key)
+            except TimeoutError:
+                raise TransportFailure('ordinary request exceeded its turn deadline') from None
             tick = monotonic()
             self.ledger.record_response(attempt, response)
             timings = dict(ledger_response_seconds=monotonic()-tick)
