@@ -36,6 +36,7 @@ class PregameCohortsSQL(PregameFixture):
         from app.collection.current_policy import DEFAULT
         from app.collection.current_service import CurrentService
         from app.collection.local_ownership import LocalOwnership
+        from app.collection.pregame_owner import PregameOwner
         from app.collection.sportsgameodds_worker import SportsGameOddsWorker
         from app.dashboard.current_state import CurrentStore
         from app.storage import pregame_cohorts
@@ -135,16 +136,14 @@ class PregameCohortsSQL(PregameFixture):
                         db.execute("SELECT snapshot IS NOT NULL staged FROM public.pregame_cohort_work").fetchall(),
                         [dict(staged=True)],
                     )
-                deferred = DatabasePipeline(service)
-                deferred.recover_cohorts()
+                with patch("app.collection.pregame_owner.connect", side_effect=self.connect), patch(
+                    "app.collection.pregame_owner.utc", return_value=AT
+                ):
+                    PregameOwner(service).turn()
             failed_capture.assert_called_once()
             self.assertEqual(service.sink.metrics["admitted_observations"], 1)
             self.assertEqual(service.sink.metrics["rejected_observations"], 0)
             self.assertEqual(service.sink.metrics.get("transaction_retries", 0), 0)
-            self.assertEqual(
-                deferred.cohort_projection["pending"][0]["reason"],
-                "cohort_projection_failed",
-            )
             with self.connect() as db:
                 committed = offers(db)
                 self.assertTrue(committed)

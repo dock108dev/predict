@@ -3,7 +3,8 @@
 import asyncio
 
 from app.diagnostics import failure
-from app.storage.store import connect, utc
+from app.storage.current_games import utc
+from app.storage.store import connect
 
 
 class PregameOwner:
