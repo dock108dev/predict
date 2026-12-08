@@ -297,7 +297,9 @@ def parse_page(body, received_at, *, leagues=LEAGUES, venues=None):
         event_row = {'event_id': event_id, 'aliases': aliases, 'league': league, 'teams': names,
                      'starts_at': _time(status.get('startsAt')), 'starts_at_original': status['startsAt'],
                      'phase': phase,
-                     'status': {key: status.get(key) for key in ('started', 'live', 'ended', 'completed', 'cancelled', 'delayed', 'suspended', 'finalized')},
+                     'status': {key: status.get(key) for key in (
+                         'started', 'live', 'ended', 'completed', 'cancelled', 'canceled',
+                         'postponed', 'delayed', 'suspended', 'finalized', 'status')},
                      'scores': scores, 'game_results': game_results,
                      'received_at': received_at}
         if league == 'NHL' and (status.get('completed') is True or status.get('finalized') is True):

@@ -219,7 +219,7 @@ function showAppliedFilters(effective = requestedThresholds) {
 }
 
 function updateHeading() {
-  const labels = {ranked: 'Ranked EV', all: 'Latest saved snapshot', fresh: 'Fresh venue prices', unavailable: 'Offers with EV unavailable'};
+  const labels = {ranked: 'Ranked EV', all: 'Latest saved snapshot', fresh: 'Posted prices', unavailable: 'Offers with EV unavailable'};
   byId('dashboard-opportunities').textContent = labels[field('view').value] || 'Upcoming markets';
   const saved = savedView();
   byId('dashboard-venue-heading').textContent = saved || upcomingView() ? 'Venue' : 'Best venue';
@@ -362,9 +362,7 @@ function readableUpcoming(row, now, prior) {
     fair_is_saved: historicalFair, referenceIssue,
     posted: fresh || interrupted ? row.posted : saved?.posted || {},
     display: {...row.display, posted_odds: fresh || interrupted ? row.display.posted_odds : saved?.odds,
-      fair_odds: currentFair || savedReference?.odds, net_ev: null},
-    calculation: {...row.calculation, status: 'unavailable', net_ev_ratio: null, net_ev_percent: null},
-    dashboard_depth: undefined};
+      fair_odds: currentFair || savedReference?.odds}};
 }
 
 function visibleQuote(row, now) {
@@ -379,11 +377,6 @@ function visibleQuote(row, now) {
     if (!(Date.parse(row.kickoff) > now)) return null;
     const quote = !row.upcoming_unranked && marketDeadline(row) > now ? row : readableUpcoming(row, now, row);
     return {...quote, observed_board: true};
-  }
-  if (executionExpired(row, now)) {
-    const reason = 'native_book_confirmation_expired';
-    row = {...row, eligibility_reason: reason, dashboard_depth: undefined,
-      liquidity: unknownLiquidity(row.liquidity, reason)};
   }
   if (rankedView()) return rankedQuote(row, now);
   return current(row) ? row : null;
@@ -422,15 +415,6 @@ function liveEV(row) {
   return !row.savedSnapshot && !row.last_seen && !row.upcoming_unranked && !row.eligibility_reason &&
     !savedLiveRow(row) && ['positive', 'negative', 'zero'].includes(row.calculation.status) &&
     (!row.book_status || row.book_status === 'fresh') && ev(row) !== 'EV unavailable';
-}
-
-function executionDeadline(row) {
-  return Date.parse(row.execution_valid_until);
-}
-
-function executionExpired(row, now = dashboardClock.now()) {
-  return !row.savedSnapshot && (!row.book_status || row.book_status === 'fresh') &&
-    executionDeadline(row) <= now;
 }
 
 function eligibilityLabel(reason) {
@@ -603,10 +587,6 @@ function quoteAge(row) {
   if (row.observed_board) return ageNode(row.saved_price?.as_of || row.times?.confirmed_at ||
     row.times?.received_at || row.times?.source_at, 'Last seen ', dashboardClock.now());
   if (row.price_is_saved && row.saved_price_at) return ageNode(row.saved_price_at, 'Last seen ', dashboardClock.now());
-  if (row.display.posted_odds && (row.eligibility_reason === 'native_book_confirmation_expired' || executionExpired(row))) {
-    return ageNode(row.times?.received_at || row.times?.confirmed_at || row.times?.source_at,
-      'Last seen ', dashboardClock.now());
-  }
   if (row.times?.confirmed_at) {
     const now = dashboardClock.now();
     const confirmation = ageNode(row.times.confirmed_at, 'Confirmed ', now);
@@ -971,10 +951,9 @@ function nativeDecision(section, native, row, modeled, archived, follow) {
   const original = native.row || row;
   const preview = modeled.preview_offer;
   const offered = venuePrice(preview || original) || 'Unavailable';
-  const confirmationExpired = depth.reason === 'native_book_confirmation_expired';
-  const usable = !archived && (!follow || Boolean(preview)) && !modeled.liquidity_book_inactive && !confirmationExpired &&
+  const usable = !archived && (!follow || Boolean(preview)) && !modeled.liquidity_book_inactive &&
     Date.parse(until) > now && offered !== 'Unavailable';
-  const interrupted = depth.reason === 'native_book_gap' || confirmationExpired;
+  const interrupted = depth.reason === 'native_book_gap';
   const reference = preview ? preview.reference : native.reference;
   const fairUsable = !archived && reference?.prices?.length > 1 &&
     (interrupted || depth.reference_valid_until) &&
@@ -987,7 +966,7 @@ function nativeDecision(section, native, row, modeled, archived, follow) {
   if (follow) return;
   const fee = depthFeeAssumption(modeled.liquidity_book_inactive ? native.row?.liquidity || {fee_mode: native.fee_mode} : depth);
   section.replaceChildren(facts([
-    ...(!usable ? [['Price status', modeled.amount_read_failed ? 'Could not refresh' : confirmationExpired ? 'Venue confirmation expired'
+    ...(!usable ? [['Price status', modeled.amount_read_failed ? 'Could not refresh'
       : interrupted ? 'Venue feed interrupted' : 'Current price unavailable']] : []),
     ['Fees', fee], ['Size at requested budget', usable ? modeledSizeSummary(depth) : 'Current size unavailable'],
   ]));
@@ -1137,7 +1116,6 @@ async function inspect(row, lastStatus, origin) {
   lastStatus ||= (row.last_seen || savedUpcoming) && (quoteStatus(row) || 'Current price unavailable');
   selectedQuote?.presentation?.abort();
   const follow = row.native_source && !row.savedSnapshot && !savedUpcoming ? new EventTarget() : undefined;
-  if (follow && executionExpired(row)) lastStatus ||= 'Venue confirmation expired';
   const prior = selectedQuote;
   const sameGroup = prior && betKey(prior.row) === betKey(row);
   const position = !origin && sameGroup ? prior.position : captureQuotePosition({
@@ -1159,7 +1137,7 @@ async function inspect(row, lastStatus, origin) {
   byId('dashboard-inspector-title').textContent = `${bet(row)} · ${bookName(row.venue)}`;
   inspectorMeta.textContent = `${row.game} · ${dateTime(row.kickoff)}`;
   if (row.source_event_id) inspectorMeta.append(' · ', t10TrailLink({event_id: row.source_event_id}));
-  showOddsComparison(row, {saved: Boolean(savedLiveRow(row) || row.savedSnapshot || row.price_is_saved || row.last_seen || executionExpired(row)),
+  showOddsComparison(row, {saved: Boolean(savedLiveRow(row) || row.savedSnapshot || row.price_is_saved || row.last_seen),
     fairSaved: Boolean(savedLiveRow(row) || row.savedSnapshot || row.fair_is_saved || row.last_seen)});
   const progress = node('p', 'Loading quote details…');
   progress.setAttribute('role', 'status');
@@ -1255,8 +1233,8 @@ function dashboardState(packet, hasRows) {
   if (savedView()) return hasRows ? '' : 'No saved offers match these filters.';
   if (packet.source_authority === 'official_venue_apis' && !rankedView()) {
     if (hasRows) return '';
-    return field('view').value === 'unavailable' ? 'No fresh venue prices with EV unavailable match these filters.'
-      : field('view').value === 'fresh' ? 'No fresh venue prices match these filters.'
+    return field('view').value === 'unavailable' ? 'No posted prices with EV unavailable match these filters.'
+      : field('view').value === 'fresh' ? 'No posted prices match these filters.'
       : 'No stored venue offers match these filters.';
   }
   const counts = packet.valuation_coverage;
@@ -1269,7 +1247,7 @@ function dashboardState(packet, hasRows) {
         !filterOdds && !filterNames.some(name => field(name).value)) return 'No upcoming prices are stored yet.';
     if (!counts.priced) return 'No fresh priced books match these filters.';
     if (counts.execution_recheck === counts.priced) return 'No offers have current venue confirmation.';
-    if (!counts.in_odds_range) return 'Fresh prices fall outside the applied odds range.';
+    if (!counts.in_odds_range) return 'Posted prices fall outside the applied odds range.';
     if (!counts.at_price_minimum) return 'Fresh books do not show the required executable amount at posted odds or better.';
     if (!counts.current_reference) return 'Offers at the required size lack a current sportsbook reference for the exact line.';
     return 'Current offers could not be evaluated with verified fees and settlement.';
@@ -1512,10 +1490,7 @@ function renderFollow() {
       limit && `limited by ${readable(limit)}`]
       : [`Current offer · ${value}`, limit && `limited by ${readable(limit)}`]).concat(state.error || []).filter(Boolean).join(' · ');
   if (followCurrent.textContent !== text) followCurrent.textContent = text;
-  // Follow is an explicit live view. Its label can age locally without
-  // refreshing the observed board or making another request.
-  const next = Math.min(...[until, Date.parse(quote?.execution_valid_until)].filter(at => at > now));
-  if (!closed && !document.hidden && Number.isFinite(next)) state.timer = setTimeout(renderFollow, Math.ceil(next - now));
+  if (!closed && !document.hidden && until > now) state.timer = setTimeout(renderFollow, Math.ceil(until - now));
 }
 
 async function refreshFollow() {
@@ -1731,7 +1706,7 @@ function renderVenueBooks(venues = []) {
       if (previousCount) state.title = previousCount;
       const open = node('button', bookName(venue));
       open.type = 'button';
-      open.setAttribute('aria-label', `Show fresh ${bookName(venue)} prices`);
+      open.setAttribute('aria-label', `Show posted ${bookName(venue)} prices`);
       open.onclick = () => {
         field('venue').value = venue;
         field('view').value = 'fresh';
@@ -1787,7 +1762,7 @@ function render(packet) {
   const now = dashboardClock.now();
   const ranked = rankedView();
   const currentRanking = ranked && !offset ? (packet.ranked_offers || [])
-    .filter(row => (upcomingView() || !executionExpired(row, now)) && liveEV(row))
+    .filter(liveEV)
     .map(row => upcomingView() ? {...row, upcoming: true} : row) : [];
   const page = withLiveRanking(packet.rows, currentRanking).flatMap(group => {
     const quotes = [group, ...(group.other_quotes || [])].map(row => visibleQuote(row, now)).filter(Boolean);

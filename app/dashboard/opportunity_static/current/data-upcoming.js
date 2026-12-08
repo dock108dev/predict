@@ -243,6 +243,7 @@ function closeUpdates(state) {
   state.stream = undefined;
   clearTimeout(state.batch);
   clearTimeout(state.reconnect);
+  clearTimeout(state.kickoff);
   state.batch = state.reconnect = undefined;
 }
 
@@ -306,8 +307,8 @@ function renderUpcoming(state, packet) {
     }
   } else {
     message = packet.total ? 'No games on this page.' : fields.some(name => query.get(name))
-      ? 'No current main lines match these filters.'
-      : 'No current main lines for games in the next 24 hours.';
+      ? 'No upcoming games match these filters.'
+      : 'No upcoming games in the next 24 hours.';
     if (packet.offset) pageButtons(packet, query, navigate);
   }
   if (state.packet) {
@@ -342,6 +343,12 @@ async function readUpcoming(state) {
     if (compareReadTimes(packet.read_at, state.packet?.read_at) < 0) return;
     state.message = renderUpcoming(state, packet);
     state.packet = packet;
+    clearTimeout(state.kickoff);
+    const next = Math.min(...packet.rows.map(game => Date.parse(game.starts_at))
+      .filter(kickoff => kickoff > Date.parse(packet.read_at)));
+    if (Number.isFinite(next) && !document.hidden) {
+      state.kickoff = setTimeout(() => refreshOnSignal(state), next - Date.parse(packet.read_at));
+    }
     setStatus(state.message);
     refresh.textContent = reloadLabel;
   } catch (error) {

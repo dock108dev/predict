@@ -664,8 +664,7 @@ class SGODashboardDelivery(PregameFixture):
                 )
                 await history.close()
 
-            # A new native ask has a new EV at the same exact instrument, and its
-            # finite size evidence expires independently of the sportsbook input.
+            # A new native ask has a new EV at the same exact instrument.
             renewed_at = datetime.now(timezone.utc)
             self.at = renewed_at
             self.state.write(self.service)
@@ -738,20 +737,20 @@ class SGODashboardDelivery(PregameFixture):
                     for surface, frame in first_native_frames.items()
                 },
             )
-            await expect(follow).to_contain_text("Venue confirmation expired")
-            await expect(follow).to_contain_text("Last observed")
-            await expect(follow).not_to_have_attribute(
-                "data-current-exact", exact(short)
+            await tab.wait_for_function(
+                "deadline => Date.now() > Date.parse(deadline)",
+                arg=short_book["valid_until"],
             )
+            await expect(follow).to_have_attribute("data-current-exact", exact(short))
+            await expect(follow).to_contain_text(published_ev)
             await expect(follow).to_contain_text("31%")
             await expect(tab.locator("#dashboard-rows tr").first).to_be_visible()
-            # Follow can label the current claim locally. An explicit read
-            # retrieves the same dated ask without qualified EV.
+            # Both Follow and a new board read still use the same observation.
             await tab.get_by_role("button", name="Refresh Dashboard").click()
             await tab.wait_for_function(
                 """revision => {
                   const current = sgoFollowResult?.preview_offer;
-                  return current?.revision === revision && current.display.net_ev === null &&
+                  return current?.revision === revision && current.display.net_ev !== null &&
                     current.posted.native_price_probability === '0.31';
                 }""",
                 arg=short["revision"],

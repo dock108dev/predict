@@ -21,8 +21,8 @@ clocks independently visible in diagnostics.
 | ProphetX | The installed v4 Affiliate depth path requires a production affiliate key and verified tournament IDs. Public v1–v3 read routes are documented. Their production coverage and executable-depth evidence for Predict remain unqualified. [Affiliate market data](https://docs.prophetx.co/reference/get_v4-affiliate-get-multiple-markets) · [Public route announcement](https://docs.prophetx.co/changelog/september-23-october-7-2026-api-updates) |
 
 Ordinary SGO reference work serves the existing active slate by next due time,
-with an exact event ID as a stable tie-break. Matching and data freshness still
-decide which observations can contribute to a valuation. Paid dispatch uses
+with an exact event ID as a stable tie-break. A new accepted sportsbook price
+recalculates the matched venue price and size on the board. Paid dispatch uses
 the existing serial collector, budget and reservation. The first and T−10
 checkpoints request the same declared market and bookmaker scope for the event.
 The T−10 deadline and reserved storage apply to every eligible game.
@@ -40,22 +40,16 @@ arrive too late for live EV. Concurrent focused reads also returned busy
 responses while a ready board existed. The exact read path shares identical
 requests for the same known committed scope and keeps a single database read
 lane. A failed sport scope shows a recheck while other sports keep their own
-verified state. The board and individual quotes withdraw live claims when their
-own evidence expires.
+verified state. Quote age is available alongside the stored observation.
 
-**Upcoming** shows the 24-hour schedule and committed venue prices. It keeps
-dated posted odds, fair odds, and the last calculated EV available through
-gaps in their current evidence. The row distinguishes a size recheck from a
-missing or withdrawn sportsbook reference. **New +EV** and **Ranked EV** use current
-evidence. **All venue offers** includes native selections without a qualifying
-sportsbook reference or current book. **EV unavailable** shows current books
-without a sized EV. Main-line roles without native authority are reported as
-unclassified.
-
-When venue confirmation ends, Dashboard labels the latest published quote with
-its original observation time. The T−10 worker records the latest matched price
-and timestamp in the experiment audit if it cannot confirm a fill. The trade
-ledger includes only picks that qualified at the read.
+**Upcoming**, **Ranked EV** and **Follow** read the latest committed prices and
+calculate from the available exact reference and book. New provider observations
+replace those values. The upcoming game leaves the board at kickoff or when the
+schedule reports a cancellation or postponement. An explicit quote or reference
+withdrawal updates that offer. Its previous values remain available as history.
+The board shows the original observation time, price and size. The T−10 worker
+records the matched observation in its audit and uses its separate experiment
+rules to count simulated fills.
 
 `app/collection/native_trading.py` owns discovery and book refresh. It uses the
 existing native catalog parsers and exact sizing model. Discovery traverses the

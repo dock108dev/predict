@@ -12,10 +12,12 @@ def phase_closed(alias):
       OR {alias}.facts->'status' @> '{{"completed":true}}'::jsonb
       OR {alias}.facts->'status' @> '{{"finalized":true}}'::jsonb
       OR {alias}.facts->'status' @> '{{"cancelled":true}}'::jsonb
+      OR {alias}.facts->'status' @> '{{"canceled":true}}'::jsonb
+      OR {alias}.facts->'status' @> '{{"postponed":true}}'::jsonb
       OR {alias}.facts->'status' @> '{{"suspended":true}}'::jsonb
       OR {alias}.facts->'status' @> '{{"delayed":true}}'::jsonb
-      OR COALESCE({alias}.facts#>>'{{status,status}}','') IN
-        ('cancelled','final','suspended','started','delayed'))"""
+      OR lower(COALESCE({alias}.facts#>>'{{status,status}}', {alias}.facts->>'phase', '')) IN
+        ('cancelled','canceled','postponed','final','suspended','started','delayed'))"""
 
 
 def reference_known_unavailable(identity, *, dashboard=False):

@@ -48,7 +48,7 @@
         <details class="dashboard-more-filters">
           <summary>More filters</summary>
           <div class="dashboard-filter-fields">
-            <div><label for="dashboard-view">Show</label><select id="dashboard-view" name="view"><option value="">All upcoming</option><option value="ranked">Ranked EV</option><option value="all">Latest saved snapshot</option><option value="fresh">Fresh prices</option><option value="unavailable">Fresh prices with EV unavailable</option></select></div>
+            <div><label for="dashboard-view">Show</label><select id="dashboard-view" name="view"><option value="">All upcoming</option><option value="ranked">Ranked EV</option><option value="all">Latest saved snapshot</option><option value="fresh">Posted prices</option><option value="unavailable">Posted prices with EV unavailable</option></select></div>
             <div><label for="dashboard-family">Bet type</label><select id="dashboard-family" name="family"><option value="">All bet types</option><option value="moneyline">Moneyline</option><option value="spread">Spread</option><option value="total">Total</option></select></div>
             <div><label for="dashboard-venue">Venue</label><select id="dashboard-venue" name="venue"><option value="">All venues</option><option value="kalshi">Kalshi</option><option value="polymarket_us">Polymarket US</option><option value="novig">Novig</option><option value="prophetx">ProphetX</option></select></div>
             <div><label for="dashboard-rows-count">Rows per page</label><select id="dashboard-rows-count" name="rows"><option>25</option><option selected>50</option><option>100</option></select></div>
@@ -66,7 +66,7 @@
       <p id="dashboard-status" role="status">Loading markets…</p>
       <div id="dashboard-recovery" class="dashboard-recovery" hidden>
         <button id="dashboard-retry" type="button">Retry this view</button>
-        <button id="dashboard-narrow" type="button">Show fresh prices</button>
+        <button id="dashboard-narrow" type="button">Show posted prices</button>
       </div>
       <div id="dashboard-loading" class="landing-skeleton dashboard-skeleton" aria-hidden="true">
         <table class="dashboard-table"><tbody>

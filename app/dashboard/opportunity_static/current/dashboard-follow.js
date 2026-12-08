@@ -23,17 +23,12 @@ export function followPreview(state, now, venueZero) {
   const {preview_offer: quote, liquidity: depth} = state.result;
   const until = Date.parse(previewDeadline(depth, quote, state.instrument.kickoff));
   const superseded = venueZero && venueZero.order <= 0;
-  const confirmationExpired = Date.parse(quote?.execution_valid_until) <= now;
-  const beforeKickoff = Date.parse(state.instrument.kickoff) > now;
-  const hasPrice = quote?.display.posted_odds && (until > now || (confirmationExpired && beforeKickoff)) && !superseded;
+  const hasPrice = quote?.display.posted_odds && until > now && !superseded;
   const capacity = number(depth.available_purchase_usd);
   const odds = number(quote?.display.posted_odds);
   const ev = number(quote?.calculation?.net_ev_percent);
   let reason;
   if (superseded) reason = 'current_offer_unavailable';
-  else if (depth.reason === 'native_book_confirmation_expired' || (confirmationExpired && beforeKickoff)) {
-    reason = 'native_book_confirmation_expired';
-  }
   else if (until <= now) reason = 'native_game_started';
   else if (depth.reason === 'native_book_gap') reason = depth.reason;
   else if (!hasPrice) reason = depth.size_status === 'confirmed_empty' ? 'confirmed_empty' : depth.reason || 'book_unobserved';

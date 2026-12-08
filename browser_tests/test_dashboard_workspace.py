@@ -169,7 +169,7 @@ class DashboardUpcoming(PregameFixture):
                 "+300"
             )
             await expect(thin.locator('td[data-label="Recorded EV"]')).to_contain_text(
-                "EV unavailable"
+                "0.00%"
             )
             await expect(
                 thin.locator('td[data-label="Observed size"]')
@@ -189,7 +189,7 @@ class DashboardUpcoming(PregameFixture):
             )
             self.assertTrue(outside["upcoming_unranked"])
             self.assertEqual(outside["display"]["fair_odds"], "+400")
-            self.assertIsNone(outside["display"]["net_ev"])
+            self.assertEqual(outside["calculation"]["net_ev_percent"], "-20")
             self.assertNotIn("dashboard_depth", outside)
             filtered = await tab.request.get(
                 str(
@@ -216,7 +216,7 @@ class DashboardUpcoming(PregameFixture):
             await dialog.locator("#dashboard-inspector-details > summary").click()
             await expect(
                 dialog.locator("#dashboard-odds-comparison").get_by_text("Saved ask")
-            ).to_be_visible()
+            ).to_have_count(0)
             await dialog.get_by_role("button", name="Close").click()
             games = tab.get_by_role(
                 "region", name="Scheduled games without venue offers"
@@ -249,7 +249,7 @@ class DashboardUpcoming(PregameFixture):
             ).to_have_count(0)
             await expect(
                 offers.locator('td[data-label="Recorded EV"]').filter(has_text="EV unavailable")
-            ).to_have_count(3)
+            ).to_have_count(2)
             await browser.close()
 
 
@@ -4034,8 +4034,8 @@ def test_dashboard_resumes_filtered_game_time_and_narrows_failed_read():
             "Saved snapshot could not be read."
         )
         expect(page.get_by_label("Show", exact=True)).to_have_value("all")
-        page.get_by_role("button", name="Show fresh prices", exact=True).click()
-        table = page.get_by_role("table", name="Fresh venue prices")
+        page.get_by_role("button", name="Show posted prices", exact=True).click()
+        table = page.get_by_role("table", name="Posted prices")
         expect(table).to_contain_text("Minnesota at Chicago")
         assert reads[-1] == dict(
             limit="50",
@@ -4057,7 +4057,7 @@ def test_dashboard_resumes_filtered_game_time_and_narrows_failed_read():
         expect(page.get_by_label("Show", exact=True)).to_have_value("fresh")
 
         page.locator("#dashboard-support > summary").click()
-        page.get_by_role("button", name="Show fresh Novig prices").click()
+        page.get_by_role("button", name="Show posted Novig prices").click()
         expect(page.get_by_label("Venue", exact=True)).to_have_value("novig")
         expect(table).to_be_visible()
         assert reads[-1]["venue"] == "novig" and "search" not in reads[-1]

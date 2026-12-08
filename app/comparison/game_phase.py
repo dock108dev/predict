@@ -14,10 +14,11 @@ def sgo_event_status(status):
     return dict(
         ended=status.get('ended') is True or status.get('completed') is True,
         live=status.get('live') is True,
-        status='cancelled' if status.get('cancelled') is True else
+        status='cancelled' if status.get('cancelled') is True or status.get('canceled') is True else
+               'postponed' if status.get('postponed') is True else
                'suspended' if status.get('suspended') is True else
                'delayed' if status.get('delayed') is True else
-               'started' if status.get('started') is True and not status.get('live') else None,
+               'started' if status.get('started') is True and not status.get('live') else status.get('status'),
     )
 
 

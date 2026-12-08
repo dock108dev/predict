@@ -158,9 +158,9 @@ class DashboardPairSQL(LatestBoardFixture):
                     at=at + timedelta(minutes=5),
                     payout_target=F(10),
                 )
-                self.assertEqual(quiet["status"], "unavailable")
-                self.assertEqual(quiet["legs"][1]["reason"], "native_book_confirmation_expired")
-                self.assertEqual(quiet["legs"][1]["valid_until"], books["minnesota"]["valid_until"])
+                self.assertEqual(quiet["status"], "modeled")
+                self.assertIsNone(quiet["legs"][1]["reason"])
+                self.assertEqual(quiet["legs"][1]["valid_until"], books["minnesota"]["contract"]["starts_at"])
                 self.assertEqual(quiet["legs"][1]["saved_price"], "0.71")
 
                 conflict = dashboard_pair.read(

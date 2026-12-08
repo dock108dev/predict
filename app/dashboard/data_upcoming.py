@@ -157,7 +157,8 @@ def read(connector, query, *, at=None):
                          if not eastern_day or row['kickoff'].astimezone(EASTERN).date() == eastern_day}
         slots = defaultdict(list)
         if by_occurrence:
-            for mark in current_offers(db, at=at, until=at + horizon, games=by_occurrence, executable_only=True,
+            for mark in current_offers(db, at=at, until=at + horizon, games=by_occurrence,
+                                       priced_only=True, observed=True,
                                        main_only=not event,
                                        family=families[0] if len(families) == 1 else None):
                 line = _venue_line(mark)
@@ -178,7 +179,7 @@ def read(connector, query, *, at=None):
             else:
                 market = dict(main=main[:1] or _best_prices(books))
             game['markets'][family] = market
-        if event or any(market['main'] for market in game['markets'].values()):
+        if event or minimum is None and maximum is None or any(market['main'] for market in game['markets'].values()):
             values.append(game)
     page_size = 25
     total = len(values)

@@ -54,7 +54,6 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
     Readers join that clock by exact input identity without copying the book.
     """
     from .native_trading import publish
-    from .native_trading_values import dashboard_execution_until
     from .store import stamp
 
     changes = [change for change in changes if change["material"]]
@@ -88,27 +87,15 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
             AND (source.family IS NULL OR (source.family=o.family AND source.line=o.line))
         GROUP BY o.id
     )
-    SELECT o.id,a.inputs,o.book->>'venue' AS book_venue,
-        o.book->>'valid_until' AS valid_until,
-        o.book->>'lifecycle_valid_until' AS lifecycle_valid_until,
-        o.book#>>'{{receipts,0,source}}' AS receipt_source
+    SELECT o.id,a.inputs,o.book->>'lifecycle_valid_until' AS lifecycle_valid_until
     FROM affected a
     JOIN public.native_trading_offer o ON o.id=a.id ORDER BY o.id""",
         (Jsonb(changes), events, at, paused_venues, events, at, paused_venues)).fetchall()
     if not rows:
         return dict(affected=0, published=0, expired=0)
-    # A new sportsbook line cannot renew native depth or terms. It is still
-    # accepted as source authority, immediately invalidating the old exact
-    # reference in readers. The next executable native image uses this line.
-    eligible = {}
-    for row in rows:
-        book = dict(venue=row["book_venue"], valid_until=row["valid_until"],
-                    receipts=[dict(source=row["receipt_source"])])
-        depth_until = dashboard_execution_until(book)
-        terms_until = row["lifecycle_valid_until"]
-        if (depth_until and depth_until <= at) or (terms_until and stamp(terms_until) <= at):
-            continue
-        eligible[row["id"]] = row["inputs"]
+    # Revalue the recorded native price without renewing its receipt clocks.
+    eligible = {row["id"]: row["inputs"] for row in rows
+                if not row["lifecycle_valid_until"] or stamp(row["lifecycle_valid_until"]) > at}
     expired = len(rows) - len(eligible)
     if not eligible:
         return dict(affected=len(rows), published=0, expired=expired)
@@ -133,8 +120,8 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
     except (LockNotAvailable, QueryCanceled):
         reason = "native_reference_publication_busy"
     if reason:
-        # The native price and immutable revision remain available. A new
-        # eligible book will restore valuation using the newest exact SGO facts.
+        # The native price and immutable revision remain available while
+        # valuation waits for another publication opportunity.
         db.execute("""UPDATE public.native_trading_offer o
             SET game_link=o.game_link || jsonb_build_object('reference_publication_reason',%s::text),
                 net_ev=NULL

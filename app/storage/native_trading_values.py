@@ -134,15 +134,13 @@ def projection(
     price = F(levels[0]["price"]) if levels else None
     evidence = book_evidence or native_book(book, at=at, known_at=at)
     deadline = evidence["current_until"]
-    execution_until = dashboard_execution_until(book)
-    if execution_until is not None and (deadline is None or execution_until < stamp(deadline)):
-        execution_deadline, execution_limit = execution_until.isoformat(), "book_confirmation"
-    else:
-        execution_deadline, execution_limit = deadline, evidence["limiting_dependency"]
+    reference_deadline = book["contract"]["starts_at"] if reference_until is not None else None
     valuation = eligibility_window(at, deadlines=(
-        (execution_limit, execution_deadline), ("sportsbook_reference", reference_until),
+        (evidence["limiting_dependency"], deadline), ("sportsbook_reference", reference_deadline),
     ))
-    calculation_book = dict(book, valid_until=execution_deadline, reason=evidence["reason"])
+    # Calculate the current observation through the sporting lifecycle. The
+    # original book and its source clock stay intact for execution experiments.
+    calculation_book = dict(book, valid_until=deadline, reason=evidence["reason"])
     inputs = dict(at=at, probability=(ref or {}).get("probability"), expected=expected(record),
                   fees_enabled=fee_mode is None or fee_mode["enabled"])
     if target_profit is not None:
@@ -154,11 +152,9 @@ def projection(
         result["fee_mode"] = fee_mode
     result.update(
         _present(result),
-        valid_until=execution_deadline,
+        valid_until=deadline,
         published_at=at.isoformat(),
-        reference_valid_until=None
-        if reference_until is None
-        else reference_until.isoformat(),
+        reference_valid_until=reference_deadline,
     )
     if ref is None:
         result["modeled_net_ev"] = None
@@ -280,8 +276,6 @@ def _dashboard_depth(row, evidence, *, at, stake, mode):
         effective_until = stamp(evidence["book_valid_until"] or book["valid_until"])
         if row.get("book_valid_until"):
             effective_until = min(effective_until, row["book_valid_until"])
-    if execution_until := dashboard_execution_until(book):
-        effective_until = min(effective_until, execution_until)
     effective_until = effective_until.isoformat()
     result = evaluate_at_stake(
         dict(book, valid_until=effective_until),
