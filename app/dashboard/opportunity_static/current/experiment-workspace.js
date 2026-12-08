@@ -37,7 +37,9 @@ function showReadRetry(label) {
 function paperTradeRow(row,campaignId) {
   const item=node('li',undefined,'experiment-paper-row');
   const game=node('div');
-  const meta=[row.league,`T−10 ${easternClock.format(new Date(row.target_at))}`];
+  const meta=[row.league,row.fees_included
+    ? `Recorded ${easternClock.format(new Date(row.decided_at))}`
+    : `T−10 ${easternClock.format(new Date(row.target_at))}`];
   const score=row.result?.score;
   if (score?.away!=null && score?.home!=null) meta.push(`Final ${score.away}–${score.home} (away–home)`);
   game.append(node('h3',row.title || 'Tracked game'),node('p',meta.filter(Boolean).join(' · ')));
@@ -58,7 +60,8 @@ function paperTradeRow(row,campaignId) {
       wager.append(node('strong',selection({...ticket,outcome:ticket.label})),node('small',venue(ticket.venue)));
       const quote=node('div');
       quote.append(node('strong',odds(ticket.posted_odds)));
-      if (ticket.ev!=null) quote.append(node('small',pct(ticket.ev)+(row.board_read_at ? ' EV before fees' : ' EV'),'experiment-paper-ev'));
+      if (ticket.ev!=null) quote.append(node('small',pct(ticket.ev)+(row.fees_included
+        ? ' EV after fees' : row.board_read_at ? ' EV before fees' : ' EV'),'experiment-paper-ev'));
       const stake=node('div');
       if (ticket.stake_usd!=null) stake.append(node('strong',usd(ticket.stake_usd)),node('small','Paper stake'));
       if (row.board_read_at && ticket.win_profit_usd!=null) stake.append(node('small','To win '+usd(ticket.win_profit_usd)));
@@ -83,7 +86,10 @@ function paintPaperTrades({campaign,campaigns,rows,summary,has_next:hasNext},pag
   const header=node('div',undefined,'experiment-paper-heading');
   const title=node('div');
   const name=campaign.active===false ? campaign.name+' · Ended' : campaign.name;
-  title.append(node('h2','T−10 paper trades'),node('p',name,'experiment-campaign-dates'));
+  title.append(node('h2',campaign.fees_included ? 'Pregame paper trades' : 'T−10 paper trades'),
+    node('p',name,'experiment-campaign-dates'));
+  if (campaign.fees_included) title.append(node('p',
+    'Final 10 minutes · Above 3% EV after fees · −300 to +300 · Main lines · One trade per game'));
   header.append(title);
   if (campaigns.length>1) {
     const field=node('label','Experiment'), select=node('select');
@@ -114,7 +120,8 @@ function paintPaperTrades({campaign,campaigns,rows,summary,has_next:hasNext},pag
     root.append(trades);
   } else {
     const empty=node('div',undefined,'experiment-paper-empty');
-    empty.append(node('p',page>1 ? 'No more paper trades.' : 'No T−10 paper trades recorded yet.'));
+    empty.append(node('p',page>1 ? 'No more paper trades.' : campaign.fees_included
+      ? 'No qualifying paper trades recorded yet.' : 'No T−10 paper trades recorded yet.'));
     if (page===1) empty.append(link('Open experiment audit',url({campaign:campaign.id,view:'audit'})));
     root.append(empty);
   }
@@ -138,7 +145,7 @@ async function renderPaperTrades(query,version) {
     skeleton.append(row);
   }
   root.append(skeleton);
-  setStatus('Reading T−10 paper trades…');
+  setStatus('Reading paper trades…');
   const params=new URLSearchParams(paperTradeFields.filter(key=>query.has(key)).map(key=>[key,query.get(key)]));
   const page=Number(query.get('page') || 1);
   let timer,request,last;
@@ -209,6 +216,7 @@ function openForm(campaign) {
     try {
       const body=Object.fromEntries(Object.entries(inputs).map(([key,input])=>[key,input.value]));
       if (campaign) body.supersedes=campaign.id;
+      if (campaign?.fees_included) body.fees_included=true;
       const saved=await readJSON(endpoint+'/campaigns',{method:'POST',
         headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
       navigate({campaign:saved.id});
@@ -217,7 +225,9 @@ function openForm(campaign) {
       save.disabled=false;
     }
   };
-  root.replaceChildren(node('p','Win $25 · 4% minimum EV · One side and one total per game.'),
+  root.replaceChildren(node('p',campaign?.fees_included
+    ? 'Win $25 after fees · Final 10 minutes · Above 3% EV after fees · One main-line trade per game.'
+    : 'Win $25 · 4% minimum EV · One side and one total per game.'),
     form,link('Back to paper trades',url(campaign ? {campaign:campaign.id} : {})));
 }
 
@@ -225,7 +235,8 @@ async function showAudit(campaign) {
   heading.textContent='Experiment audit';
   const id=campaign.id;
   const path=endpoint+'/campaigns/'+id;
-  root.replaceChildren(node('h2',campaign.name),link('T−10 paper trades',url({campaign:id})));
+  root.replaceChildren(node('h2',campaign.name),
+    link(campaign.fees_included ? 'Pregame paper trades' : 'T−10 paper trades',url({campaign:id})));
   if (campaign.active) {
     const edit=link('Revise experiment',url({campaign:id,view:'revise'}));
     const stop=node('details');

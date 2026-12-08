@@ -25,7 +25,7 @@ from app.collection.runtime_work import paper_progress, read_paper_audit
 from app.comparison import fee_mode
 from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSION
-from app.research import experiment, paper, paper_board, paper_campaigns, paper_ledger, paper_live_results, paper_result_worker, workspace
+from app.research import experiment, paper, paper_board, paper_campaigns, paper_depth, paper_ledger, paper_live_results, paper_result_worker, workspace
 from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_report_archive, paper_t10_trail
 from app.storage import native_trading_dashboard, native_trading_paper
 from app.storage.store import encoded, hashed, stamp
@@ -83,11 +83,14 @@ def witness(db, claim, checkpoint, received):
         schedule_id=claim['schedule_id'], target_at=claim['target_at'], deadline_at=claim['deadline_at'])
 
 
-def fixture_campaign(db, target, *, name=None, retained_day=False):
+def fixture_campaign(db, target, *, name=None, retained_day=False, live_net=False):
     day = paper_campaigns._target_day(target).isoformat()
     body = native_fixed_config(start_date=day, end_date=day, prospective_start_at=experiment.clock(target))
     if name:
         body['name'] = name
+    if live_net:
+        body.update(depth_policy=paper_depth.LIVE_NET_POLICY, minimum_ev='3/100',
+                    bucket_edges=['3/100'], portfolio_rule=paper.MAIN_FIRST_ONE_PER_GAME)
     config = dict(paper_campaigns.configuration(body), discoverable=True)
     campaign = hashed(config)
     db.execute('UPDATE public.paper_first_decision_epoch SET active_at=%s', (target,))
@@ -317,6 +320,54 @@ class WaveFixture(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class FirstDecisionWaveSQL(WaveFixture):
+    async def test_after_fee_window_waits_for_main_trade_and_blocks_preexisting_bets(self):
+        now = experiment.utc()
+        target = now - timedelta(minutes=4)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target, live_net=True)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            game = seed_dashboard_wave(self, db, now, target)
+            with patch('app.dashboard.bet_journal.Journal.placed_selections', return_value=[]):
+                self.assertEqual(paper_board.publish(db), 0)
+                self.assertEqual(committed_rows(db, campaign), [])
+                seed_dashboard_wave(self, db, experiment.utc(), target, with_total=True,
+                                    quotes=[('new-main', '.30', '4000')],
+                                    main_spread='new-main', discover=False)
+                self.assertEqual(paper_board.publish(db), 1)
+                self.assertEqual(paper_board.publish(db), 0)
+            row, = committed_rows(db, campaign)
+            self.assertEqual(row['state'], 'trade')
+            self.assertGreater(row['board_read_at'], target + timedelta(seconds=10))
+            self.assertLess(row['decided_at'], row['deadline_at'])
+            ticket, = row['payload']['tickets']
+            self.assertTrue(row['payload']['fees_included'])
+            self.assertGreater(Fraction(ticket['ev']), Fraction('0.03'))
+            self.assertGreaterEqual(Fraction(ticket['win_profit_usd']), 25)
+            self.assertEqual(paper_ledger.read_paper_trades(db)['campaign']['id'], campaign)
+
+            overlapping = fixture_campaign(db, target, name='Overlapping net campaign', live_net=True)
+            self.assertEqual(paper_board.publish(db), 1)
+            blocked, = committed_rows(db, overlapping)
+            self.assertEqual((blocked['state'], blocked['reason']), ('pass', 'game_already_has_recorded_bet'))
+            self.assertEqual(blocked['source_event_id'], game['source_event_id'])
+
+    async def test_after_fee_window_checks_placed_journal_bets_by_linked_event(self):
+        now = experiment.utc()
+        target = now - timedelta(minutes=4)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target, live_net=True)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            seed_dashboard_wave(self, db, now, target, main_spread='second-at-ask')
+            # A different selection and slightly different kickoff on the same
+            # linked native occurrence still blocks the entire game.
+            placed = dict(league='NBA', family='total', venue='novig',
+                          source=dict(provider='novig', native_event_id='native-fixture-event'))
+            with patch('app.dashboard.bet_journal.Journal.placed_selections', return_value=[placed]):
+                self.assertEqual(paper_board.publish(db), 1)
+            row, = committed_rows(db, campaign)
+            self.assertEqual((row['state'], row['reason']), ('pass', 'game_already_has_recorded_bet'))
+            self.assertEqual(row['payload']['tickets'], [])
+
     async def test_paper_sizing_error_is_an_auditable_failure_instead_of_a_pass(self):
         now = experiment.utc()
         target = now - timedelta(seconds=1)

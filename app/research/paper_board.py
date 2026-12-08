@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from fractions import Fraction as F
+from sqlite3 import Error as JournalError
 
 from psycopg import DataError
 from psycopg.errors import QueryCanceled, SerializationFailure
@@ -28,6 +29,7 @@ STATUS_WINDOW = timedelta(minutes=30)
 DISPATCH_LOCK = 120140
 OCCURRENCE_WORKERS = 6
 EXECUTION_RULE = 'dashboard-win-target-no-fees-1'
+NET_EXECUTION_RULE = 'dashboard-win-target-after-fees-1'
 
 
 # Book summary mirrors the offer's active flag in the publication transaction.
@@ -102,8 +104,9 @@ def _due(db, at, *, audit=False, game=None):
         FROM public.paper_first_decision decision
         WHERE (decision.campaign_id,decision.game_id,decision.target_at)=(c.id,d.game_id,d.target_at)
     ) saved ON true''' if audit else ''
+    live_net = "c.payload->>'depth_policy'=%(live_net)s"
     window = ('d.target_at>=%(at)s-%(status_window)s' if audit else
-              '(d.target_at+%(window)s>=%(at)s OR d.deadline_at+%(finish)s<%(at)s)')
+              f'({live_net} OR d.target_at+%(window)s>=%(at)s OR d.deadline_at+%(finish)s<%(at)s)')
     pending = '' if audit else '''AND NOT EXISTS (SELECT 1 FROM public.paper_first_decision decision
         WHERE (decision.campaign_id,decision.game_id,decision.target_at)=(c.id,d.game_id,d.target_at))'''
     published = AUDIT_PUBLISHED if audit else DISPATCH_PUBLISHED
@@ -131,7 +134,9 @@ def _due(db, at, *, audit=False, game=None):
         SELECT *,starts_at-%(lead)s AS target_at,starts_at-%(lead)s+%(capture_window)s AS deadline_at
         FROM occurrences
     )
-    SELECT ''' + ('d.target_at,d.deadline_at,saved.*' if audit else 'd.*,c.id AS campaign_id,c.payload AS config') + '''
+    SELECT CASE WHEN ''' + live_net + ''' THEN d.starts_at ELSE d.deadline_at END AS decision_deadline,
+        CASE WHEN ''' + live_net + ''' THEN d.starts_at ELSE d.target_at+%(window)s END AS read_until,
+        ''' + ('d.target_at,saved.*' if audit else 'd.*,c.id AS campaign_id,c.payload AS config') + '''
     FROM due d
     JOIN public.paper_campaign c ON (d.starts_at AT TIME ZONE 'America/New_York')::date
         BETWEEN (c.payload->>'start_date')::date AND (c.payload->>'end_date')::date
@@ -140,13 +145,19 @@ def _due(db, at, *, audit=False, game=None):
     ''' + decision_join + '''
     WHERE epoch.singleton AND d.target_at>=epoch.board_active_at AND d.target_at<=%(at)s AND ''' + window + '''
         AND (%(start)s::timestamptz IS NULL OR d.starts_at=%(start)s)
-        AND d.target_at>=(c.payload->>'prospective_start_at')::timestamptz AND c.created_at<=d.target_at
-        AND c.payload->>'depth_policy'=%(policy)s AND c.payload->'leagues' ? d.league
-        AND (retired.cutoff_at IS NULL OR d.target_at<retired.cutoff_at)
+        AND c.payload->'leagues' ? d.league
+        AND (CASE WHEN ''' + live_net + ''' THEN
+            GREATEST(c.created_at,(c.payload->>'prospective_start_at')::timestamptz)<d.starts_at
+            AND GREATEST(c.created_at,(c.payload->>'prospective_start_at')::timestamptz)<=%(at)s
+            AND (retired.cutoff_at IS NULL OR LEAST(%(at)s,d.starts_at)<=retired.cutoff_at
+                AND (d.starts_at<=%(at)s OR %(at)s<retired.cutoff_at))
+            ELSE c.payload->>'depth_policy'=%(policy)s
+                AND d.target_at>=(c.payload->>'prospective_start_at')::timestamptz AND c.created_at<=d.target_at
+                AND (retired.cutoff_at IS NULL OR d.target_at<retired.cutoff_at) END)
         AND NOT EXISTS (SELECT 1 FROM public.paper_campaign revision WHERE revision.payload->>'supersedes'=c.id)
         ''' + pending + '''
     ORDER BY (d.target_at+%(window)s>=%(at)s) DESC,d.target_at,d.source_event_id,c.created_at,c.id''',
-        dict(at=at, lead=timedelta(seconds=experiment.LATE_SECONDS),
+        dict(at=at, live_net=paper_depth.LIVE_NET_POLICY, lead=timedelta(seconds=experiment.LATE_SECONDS),
              capture_window=timedelta(seconds=experiment.LATE_TOLERANCE_SECONDS),
              window=READ_WINDOW, finish=DECISION_GRACE, status_window=STATUS_WINDOW,
              policy=paper_depth.NATIVE_CAMPAIGN_POLICY, event=event, start=start)).fetchall()
@@ -155,9 +166,9 @@ def _due(db, at, *, audit=False, game=None):
 def dispatch_progress(db, at):
     """Reconcile candidate occurrences against committed decisions for operations."""
     rows = _due(db, at, audit=True)
-    waiting = sum(row['committed'] == 0 and at <= row['target_at'] + READ_WINDOW for row in rows)
-    awaiting_commit = sum(row['committed'] == 0 and row['target_at'] + READ_WINDOW < at
-                          <= row['deadline_at'] + DECISION_GRACE for row in rows)
+    waiting = sum(row['committed'] == 0 and at <= row['read_until'] for row in rows)
+    awaiting_commit = sum(row['committed'] == 0 and row['read_until'] < at
+                          <= row['decision_deadline'] + DECISION_GRACE for row in rows)
     missing = sum(row['committed'] == 0 for row in rows) - waiting - awaiting_commit
     last_commit = max((row['decided_at'] for row in rows if row['decided_at']), default=None)
     return dict(due=len(rows), waiting=waiting, awaiting_commit=awaiting_commit, missing=missing,
@@ -222,9 +233,46 @@ def _occupied(db, game_id):
     return blocked
 
 
+def _has_placed_bet(db, row):
+    from app.dashboard.bet_journal import Journal
+
+    selections = [leg for leg in Journal().placed_selections() if leg.get('league') == row['league']]
+    if not selections:
+        return False
+    aliases = {('sportsgameodds', row['source_event_id'])}
+    aliases.update((value['venue'], value['native_event_id']) for value in db.execute('''
+        SELECT DISTINCT o.venue,o.native_event_id
+        FROM public.native_trading_book_summary b JOIN public.native_trading_offer o ON o.id=b.offer_id
+        WHERE b.sgo_event_id=%s AND b.sgo_start=%s AND o.game_link->>'status'='matched'
+    ''', (row['source_event_id'], row['starts_at'])))
+    roles = row['roles'] or {}
+    game_key = ('pregame:' + hashed([row['league'], row['starts_at'].isoformat(), roles['home'], roles['away']])
+                if roles.get('home') and roles.get('away') else None)
+    for leg in selections:
+        source = leg.get('source') or leg.get('native_source') or {}
+        if ((source.get('provider', leg.get('venue')), source.get('native_event_id')) in aliases
+                or (game_key and leg.get('game_key') == game_key)
+                or (leg.get('game') and leg['game'].casefold() == row['title'].casefold()
+                    and stamp(leg['kickoff']) == row['starts_at'])):
+            return True
+    return False
+
+
+def _within_read_window(row, at):
+    if row['config'].get('depth_policy') == paper_depth.LIVE_NET_POLICY:
+        return at < row['decision_deadline']
+    return at <= row['target_at'] + READ_WINDOW
+
+
 def _ticket(row, offer, at):
     revision = offer['snapshot_id']
     quote, book, reference = (offer[name] for name in ('quote', 'book', 'reference'))
+    fees = row['config'].get('depth_policy') == paper_depth.LIVE_NET_POLICY
+    is_main = quote['line_role'] == 'main' or (quote['line_role'] == 'unknown'
+                                             and reference.get('main_line_evidence') is True)
+    if fees and (not is_main or quote['period'] != 'full_game'
+                 or quote['family'] not in ('moneyline', 'spread', 'total')):
+        return None
     limits = [row['starts_at'], stamp(quote['kickoff']), offer['reference_valid_until']]
     if execution_until := dashboard_execution_until(book):
         limits.append(execution_until)
@@ -233,13 +281,15 @@ def _ticket(row, offer, at):
     until = min(limits)
     depth = evaluate_at_posted_profit(dict(book, valid_until=until.isoformat(), reason=None), at=at,
         target=row['config']['target_profit_usd'], expected=expected(offer['record']),
-        probability=reference['probability'], fees_enabled=False)
+        probability=reference['probability'], fees_enabled=fees)
     if (not depth.get('eligible') or F(depth['modeled_net_ev']) < F(row['config']['minimum_ev'])
             or F(depth['modeled_win_profit_usd']) < F(row['config']['target_profit_usd'])):
         return None
-    is_main = quote['line_role'] == 'main' or (quote['line_role'] == 'unknown'
-                                             and reference.get('main_line_evidence') is True)
-    return dict(id=hashed([row['campaign_id'], row['target_at'].isoformat(), revision, quote['id']]),
+    if fees and (F(depth['modeled_net_ev']) == F(row['config']['minimum_ev'])
+                 or not F(1, 4) <= F(depth['limit_price']) <= F(3, 4)
+                 or F(depth['limit_price']) != F(quote['posted']['native_price_probability'])):
+        return None
+    ticket = dict(id=hashed([row['campaign_id'], row['target_at'].isoformat(), revision, quote['id']]),
                 frozen_quote_id=revision, game_id=row['game_id'], venue=quote['venue'], family=quote['family'],
                 side=quote['side'], line=quote['line'], period=quote['period'], label=quote['selection_label'],
                 posted_odds=quote['display']['posted_odds'], probability=reference['probability'],
@@ -256,12 +306,22 @@ def _ticket(row, offer, at):
                 execution_rule=EXECUTION_RULE, contract_id=quote['id'], market_id=quote['market_id'],
                 portfolio_selection={'line_role': 'main' if is_main else 'alternate'},
                 quote_expires_at=until.isoformat())
+    if fees:
+        ticket.update(execution_rule=NET_EXECUTION_RULE, fee_usd=depth['modeled_fee_usd'],
+                      fee_is_upper_bound=depth['fee_is_upper_bound'],
+                      fee_model=book['fee'].get('model'))
+        ticket['returns']['loss'] = str(F(depth['modeled_stake_usd']) + F(depth['modeled_loss_usd']))
+    return ticket
 
 
 def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=0, observation=None):
     expires = min((stamp(ticket['quote_expires_at']) for ticket in tickets), default=None)
+    fees = row['config'].get('depth_policy') == paper_depth.LIVE_NET_POLICY
+    deadline = row.get('decision_deadline', row['deadline_at'])
     payload = dict(title=row['title'], league=row['league'], tickets=list(tickets),
-                   source='dashboard', fees_included=False)
+                   source='dashboard', fees_included=fees)
+    if fees:
+        payload['decision_policy'] = paper_depth.LIVE_NET_POLICY
     if offers is not None:
         payload['board'] = dict(offers=max(offers.offers, bool(observation)), usable=offers.usable)
         if sizing_errors:
@@ -282,9 +342,12 @@ def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=
         board_read_at,decided_at,state,reason,quote_expires_at,payload)
       SELECT %(campaign_id)s,%(game_id)s,%(schedule_id)s,%(target_at)s,%(deadline_at)s,
         %(observed)s,decision.at,%(state)s,%(reason)s,%(expires)s,%(payload)s FROM decision
-      WHERE (%(state)s='deadline_miss' OR decision.at<=%(deadline_at)s+%(finish)s)
+      WHERE CASE WHEN %(fees)s THEN
+          CASE WHEN %(observed)s::timestamptz IS NULL THEN decision.at>=%(deadline_at)s
+               ELSE decision.at<%(deadline_at)s AND COALESCE(decision.at<%(expires)s,true) END
+        ELSE %(state)s='deadline_miss' OR decision.at<=%(deadline_at)s+%(finish)s END
       ON CONFLICT DO NOTHING RETURNING decided_at''', dict(
-        row, observed=at, state=state, reason=reason, expires=expires,
+        row, observed=at, state=state, reason=reason, expires=expires, fees=fees, deadline_at=deadline,
         payload=Jsonb(payload), finish=DECISION_GRACE)).fetchone()
     if saved:
         paper_t10_trail.record_decision(db, row, decided_at=saved['decided_at'], at=at,
@@ -346,16 +409,24 @@ def _write_occurrence(db, rows, at, offers, observation, read_error):
     if not identity:
         return 0
     game_id, schedule_id = identity
-    live = at <= rows[0]['target_at'] + READ_WINDOW
+    live = any(_within_read_window(row, at) for row in rows)
     blocked = _occupied(db, game_id) if live and not read_error else set()
     count = 0
     for row in rows:
         row = dict(row, game_id=game_id, schedule_id=schedule_id)
-        if not live:
+        fees = row['config'].get('depth_policy') == paper_depth.LIVE_NET_POLICY
+        if not _within_read_window(row, at):
+            if fees:
+                count += _save(db, row, 'pass', 'pregame_window_closed_without_trade', None)
+                continue
             count += _save(db, row, 'deadline_miss', 'dashboard_read_window_missed', None)
             continue
+        if fees and blocked:
+            count += _save(db, row, 'pass', 'game_already_has_recorded_bet', at)
+            continue
         if read_error:
-            count += _save(db, row, 'evidence_failure', read_error, at)
+            if not fees:
+                count += _save(db, row, 'evidence_failure', read_error, at)
             continue
 
         candidates = []
@@ -368,7 +439,20 @@ def _write_occurrence(db, rows, at, offers, observation, read_error):
                 continue
             if ticket and _slot(ticket['family']) not in blocked:
                 candidates.append(ticket)
-        selected = paper.best_tickets(candidates, row['config']['portfolio_rule'])
+        if fees:
+            if not candidates:
+                continue
+            try:
+                already_placed = _has_placed_bet(db, row)
+            except (JournalError, OSError, AttributeError, KeyError, TypeError, ValueError) as error:
+                failure(__name__, 'paper_placed_bets_unavailable', error)
+                continue
+            if already_placed:
+                count += _save(db, row, 'pass', 'game_already_has_recorded_bet', at)
+                continue
+            selected = [min(candidates, key=paper.best_order)]
+        else:
+            selected = paper.best_tickets(candidates, row['config']['portfolio_rule'])
         if selected:
             for ticket in selected:
                 del ticket['portfolio_selection']
@@ -409,8 +493,9 @@ def _publish_occurrence(db, game):
                     rows = _due(db, at, game=game)
                     if not rows:
                         return 0
-                    live = at <= rows[0]['target_at'] + READ_WINDOW
-                    sample = _read_occurrence(db, game, rows, at) if live else (None, None, None)
+                    live_rows = [row for row in rows if _within_read_window(row, at)]
+                    live = bool(live_rows)
+                    sample = _read_occurrence(db, game, live_rows, at) if live else (None, None, None)
                     return _write_occurrence(db, rows, at, *sample)
             except SerializationFailure:
                 # A concurrent writer can change the trail or schedule.

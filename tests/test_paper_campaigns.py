@@ -4,7 +4,8 @@ from unittest.mock import patch
 
 import pytest
 
-from app.research import paper, paper_campaigns as campaigns, paper_depth, paper_evidence, paper_report_stats, paper_venue_coverage, workspace
+from app.research import paper, paper_board, paper_campaigns as campaigns, paper_depth, paper_evidence, paper_report_stats, paper_venue_coverage, workspace
+from app.storage.store import stamp
 from tests.test_paper_experiments import AT, linear, priced
 from tests.test_ev_movement import checkpoint
 
@@ -50,6 +51,32 @@ def test_official_depth_requires_the_new_paper_policy_and_exact_date_bounds():
     ):
         with pytest.raises(workspace.SelectionError):
             campaigns.configuration(dict(body, **invalid))
+
+
+def test_live_paper_ticket_applies_fees_to_the_full_target_and_requires_strictly_above_three_percent():
+    from tests.test_paper_native import decision
+
+    shadow, entry, checkpoint, config = decision()
+    candidate, = shadow['official_shadow']['candidates'].values()
+    at = stamp(checkpoint['target_at'])
+    quote = dict(id='q', market_id='market', venue='novig', family='spread', selection_label='Away',
+                 kickoff=entry['starts_at'], line_role='main', line='10.5', side='away', period='full_game',
+                 posted={'native_price_probability': '1/4'}, display={'posted_odds': '+300'})
+    offer = dict(candidate, snapshot_id='receipt', quote=quote,
+                 reference_valid_until=stamp(candidate['reference_valid_until']))
+    row = dict(entry, starts_at=stamp(entry['starts_at']), target_at=at, campaign_id='c',
+               config=dict(config, minimum_ev='3/100', depth_policy=paper_depth.LIVE_NET_POLICY))
+    ticket = paper_board._ticket(row, offer, at)
+    assert F(ticket['fee_usd']) > 0
+    assert F(ticket['returns']['win']) - F(ticket['cash_commitment_usd']) >= 25
+    exact = F('1.03') * F(ticket['cash_commitment_usd']) / F(ticket['returns']['win'])
+    assert exact / F('0.25') - 1 > F('0.03')
+    for probability, eligible in ((exact - F('0.0001'), False), (exact, False),
+                                  (exact + F('0.0001'), True)):
+        offer['reference']['probability'] = str(probability)
+        assert bool(paper_board._ticket(row, offer, at)) == eligible
+    offer['book']['fee']['coefficient'] = None
+    assert paper_board._ticket(row, offer, at) is None
 
 
 def test_official_venue_coverage_keeps_same_game_evidence_and_eligibility_distinct():

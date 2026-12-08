@@ -3,14 +3,16 @@
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import pytest
 from playwright.sync_api import expect, sync_playwright
 
 from browser_tests.test_pregame_current import ASSETS
 from browser_tests.test_research_workspace import research_http_fixture
 
 
-def test_default_experiments_shows_only_committed_paper_trades():
-    campaign = dict(id="a" * 64, name="Win $25 · Official Liquidity")
+@pytest.mark.parametrize(("fees_included", "width"), [(False, 390), (True, 390), (True, 1280)])
+def test_default_experiments_shows_only_committed_paper_trades(fees_included, width):
+    campaign = dict(id="a" * 64, name="Win $25 · Official Liquidity", fees_included=fees_included)
     previous = dict(
         id="d" * 64,
         name="Win $25 · Official Liquidity · Dec 3, 7:50 PM ET · Original campaign revision",
@@ -25,6 +27,8 @@ def test_default_experiments_shows_only_committed_paper_trades():
         league="NCAAB",
         target_at="2026-12-05T21:50:00Z",
         board_read_at="2026-12-05T21:50:00.320Z",
+        decided_at="2026-12-05T21:50:00.420Z",
+        fees_included=fees_included,
         game_id="c" * 64,
         tickets=[
             dict(
@@ -89,12 +93,15 @@ def test_default_experiments_shows_only_committed_paper_trades():
 
     with research_http_fixture(serve) as base, sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        page = browser.new_page(viewport=dict(width=390, height=844))
+        page = browser.new_page(viewport=dict(width=width, height=844))
         page.clock.install()
         page.goto(base + "/experiments?view=trades&trade_capture=retained_replay")
         assert page.url == base + "/experiments"
         expect(page.get_by_role("link", name="Replay results")).to_have_count(0)
-        expect(page.get_by_text("No T−10 paper trades recorded yet.")).to_be_visible()
+        empty = "No qualifying paper trades recorded yet." if fees_included else "No T−10 paper trades recorded yet."
+        expect(page.get_by_text(empty)).to_be_visible()
+        if fees_included:
+            expect(page.get_by_text("Above 3% EV after fees", exact=False)).to_be_visible()
         expect(
             page.get_by_role("link", name="Open experiment audit")
         ).to_have_attribute(
@@ -106,7 +113,7 @@ def test_default_experiments_shows_only_committed_paper_trades():
             "Stetson at Miami (FL)",
             "Stetson +28.5",
             "+245",
-            "11.43% EV before fees",
+            "11.43% EV after fees" if fees_included else "11.43% EV before fees",
             "$10.20",
             "To win $25.00",
             "Won",
@@ -115,7 +122,7 @@ def test_default_experiments_shows_only_committed_paper_trades():
             expect(rows).to_contain_text(value)
         expect(page.get_by_text("Expected P&L")).to_be_visible()
         expect(page.get_by_text("$1.17", exact=True)).to_be_visible()
-        assert page.locator("body").evaluate("(body) => body.scrollWidth") == 390
+        assert page.locator("body").evaluate("(body) => body.scrollWidth") == width
         page.clock.fast_forward(11000)
         expect(page.locator("#experiments-status")).to_contain_text(
             "Showing the last saved paper trades."

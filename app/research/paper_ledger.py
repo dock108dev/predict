@@ -37,10 +37,11 @@ def read_paper_trades(db, identity=None, *, page=1):
     configs = paper_campaigns.index(db)
     replaced = {item.get('supersedes') for item in configs}
     discovered = [item for item in configs if item.get('discoverable')
-                  and item.get('depth_policy') == paper_depth.NATIVE_CAMPAIGN_POLICY
+                  and item.get('depth_policy') in (paper_depth.NATIVE_CAMPAIGN_POLICY, paper_depth.LIVE_NET_POLICY)
                   and item.get('prospective_start_at')]
     today = now.astimezone(paper_campaigns.EASTERN).date().isoformat()
     choices = [dict(id=item['id'], name=item['name'], start_date=item['start_date'], end_date=item['end_date'],
+                    fees_included=item.get('depth_policy') == paper_depth.LIVE_NET_POLICY,
                     active=item['id'] not in replaced and not paper_campaigns._retired(item, now)
                     and item['end_date'] >= today) for item in discovered]
     current = next((item for item in discovered if item['id'] == identity), None) if identity else None
@@ -53,6 +54,7 @@ def read_paper_trades(db, identity=None, *, page=1):
     size = 25
     rows = db.execute('''SELECT d.game_id,d.schedule_id,d.target_at,d.checkpoint_id,d.decided_at,d.board_read_at,
             d.payload->>'title' title,d.payload->>'league' league,d.payload->'tickets' tickets,
+            d.payload->'fees_included' fees_included,
             w.pull_id,w.received_at,grade.payload AS result
         FROM public.paper_first_decision d
         JOIN public.ev_experiment_game g ON g.id=d.game_id

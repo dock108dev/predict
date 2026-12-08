@@ -75,6 +75,7 @@ def configuration(body):
         mode = body.get('sizing_mode')
         scope = body.get('scope')
         native_depth = body.get('depth_policy') == paper_depth.NATIVE_CAMPAIGN_POLICY
+        live_net = body.get('depth_policy') == paper_depth.LIVE_NET_POLICY
         if mode not in MODES or scope not in (mens_d1.SCOPE, ALL_SPORTS):
             raise workspace.SelectionError('Choose a supported experiment scope and sizing mode.')
         fields |= {'sizing_mode', 'scope', 'portfolios'}
@@ -142,19 +143,25 @@ def configuration(body):
                         or {'market_scope', 'alternate_odds_below', 'minimum_stake_usd'} & body.keys()):
                     raise workspace.SelectionError(
                         'Official native depth requires all sports, Win $25, and one side and one total per game.')
+            elif live_net:
+                if (not win25 or sizing.get('portfolio_rule') != paper.MAIN_FIRST_ONE_PER_GAME
+                        or {'market_scope', 'alternate_odds_below', 'minimum_stake_usd',
+                            'retained_replay_start_at'} & body.keys()):
+                    raise workspace.SelectionError('Use Win $25, main lines and one trade per game for the after-fee window.')
             elif (not win25 or depth_policy not in (paper_depth.VERSION, paper_depth.ALL_SPORTS_VERSION)
                     or sizing.get('portfolio_rule') != paper.MAIN_FIRST_ONE_PER_GAME
                     or scope_options.get('market_scope') != paper.MAIN_SPREADS_TOTALS):
                 raise workspace.SelectionError(
                     'Public book depth requires Win $25, Spreads and totals, and one trade per game.')
             sizing['depth_policy'] = depth_policy
-            if depth_policy in (paper_depth.ALL_SPORTS_VERSION, paper_depth.NATIVE_CAMPAIGN_POLICY):
+            if depth_policy in (paper_depth.ALL_SPORTS_VERSION, paper_depth.NATIVE_CAMPAIGN_POLICY,
+                                paper_depth.LIVE_NET_POLICY):
                 fields.add('prospective_start_at')
                 scope_options['prospective_start_at'] = _cutoff(body.get('prospective_start_at')).isoformat()
                 if 'retained_replay_start_at' in body:
                     fields.add('retained_replay_start_at')
                     scope_options['retained_replay_start_at'] = _cutoff(body['retained_replay_start_at']).isoformat()
-                if not native_depth and (scope_options.get('alternate_odds_below') != '400'
+                if not (native_depth or live_net) and (scope_options.get('alternate_odds_below') != '400'
                                          or 'minimum_stake_usd' in sizing):
                     raise workspace.SelectionError('All-sports depth requires alternates below +400 and no minimum stake.')
             else:
@@ -173,6 +180,8 @@ def configuration(body):
     if not isinstance(body['name'], str) or not 1 <= len(body['name'].strip()) <= 120:
         raise workspace.SelectionError('Use an experiment name of 1–120 characters.')
     values = workspace.assumptions({k: body[k] for k in workspace.ASSUMPTIONS if k in body})
+    if sizing.get('depth_policy') == paper_depth.LIVE_NET_POLICY and F(values['minimum_ev']) != F(3, 100):
+        raise workspace.SelectionError('The after-fee window requires EV above 3%.')
     if (sizing.get('depth_policy') in (paper_depth.ALL_SPORTS_VERSION, paper_depth.NATIVE_CAMPAIGN_POLICY)
             and F(values['minimum_ev']) != paper.MINIMUM):
         raise workspace.SelectionError('All-sports depth requires a 4% minimum EV.')
@@ -199,17 +208,22 @@ def modes(config):
 
 
 def create_live(db, body):
-    if not isinstance(body, dict) or set(body) - {'name', 'start_date', 'end_date', 'supersedes'}:
+    if (not isinstance(body, dict) or set(body) - {'name', 'start_date', 'end_date', 'supersedes', 'fees_included'}
+            or not isinstance(body.get('fees_included', False), bool)):
         raise workspace.SelectionError('Enter a name and dates for the live experiment.')
     start = date.fromisoformat(workspace.game_day(body.get('start_date')))
     now = db.execute('SELECT clock_timestamp() now').fetchone()['now']
     if start < now.astimezone(EASTERN).date():
         raise workspace.SelectionError('Choose today or a future start date.')
     start_of_window = datetime.combine(start, time.min, EASTERN) - timedelta(minutes=10)
-    policy = dict(body, scope=ALL_SPORTS, portfolios=['best_venue'], sizing_mode='fixed_profit',
-                  target_profit_usd='25', kelly_comparison=False, minimum_ev='1/25',
-                  bucket_edges=['1/25', '2/25', '3/20', '1/4'], portfolio_rule=paper.MAIN_FIRST_SIDE_AND_TOTAL,
-                  depth_policy=paper_depth.NATIVE_CAMPAIGN_POLICY,
+    fields = dict(body)
+    live_net = fields.pop('fees_included', False)
+    minimum = '3/100' if live_net else '1/25'
+    policy = dict(fields, scope=ALL_SPORTS, portfolios=['best_venue'], sizing_mode='fixed_profit',
+                  target_profit_usd='25', kelly_comparison=False, minimum_ev=minimum,
+                  bucket_edges=[minimum, '2/25', '3/20', '1/4'],
+                  portfolio_rule=paper.MAIN_FIRST_ONE_PER_GAME if live_net else paper.MAIN_FIRST_SIDE_AND_TOTAL,
+                  depth_policy=paper_depth.LIVE_NET_POLICY if live_net else paper_depth.NATIVE_CAMPAIGN_POLICY,
                   prospective_start_at=max(now, start_of_window).isoformat(timespec='seconds'))
     with db.transaction():
         records._writer_lock(db)
@@ -248,9 +262,14 @@ def registration(db, body, *, discoverable=True):
 
 
 def insert_registration(db, identity, config):
-    workspace._admit(db, len(encoded(config)))
+    size = len(encoded(config))
+    if config.get('depth_policy') == paper_depth.LIVE_NET_POLICY:
+        # A live ledger registers the policy without reserving replay evidence.
+        experiment._storage_runway(db, size)
+    else:
+        workspace._admit(db, size)
     db.execute('INSERT INTO public.paper_campaign VALUES (%s,DEFAULT,%s,%s) ON CONFLICT DO NOTHING',
-               (identity, Jsonb(config), len(encoded(config))))
+               (identity, Jsonb(config), size))
 
 
 def retire(db, identity, body):

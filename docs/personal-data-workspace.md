@@ -49,10 +49,17 @@ records remain visible. An original download requires the verified exact bytes.
 
 ## Experiments
 
-Experiments opens **T−10 paper trades** for the selected campaign. The ledger
+Experiments opens paper trades for the selected campaign. The ledger
 shows recorded tickets, their entry odds and stakes, and results as grades
 arrive. Paper P&L and expected P&L use the same set of priced, graded trades.
 Each game can link to its **T−10 trail** and saved capture.
+
+The December 8 campaign records paper trades during the final ten minutes
+before the scheduled start. It targets $25 net win profit, requires more than
+3% EV after fees, and accepts verified main lines with odds from −300 to +300.
+The first qualifying decision picks the highest after-fee EV available at
+that read. An earlier paper trade or linked placed bet in My Bets blocks
+the whole game.
 
 **Open experiment audit** shows first decisions, including games skipped for
 missing evidence or a missed deadline. The same view is where an active

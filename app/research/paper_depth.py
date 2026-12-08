@@ -2,6 +2,7 @@
 
 from collections import Counter
 from fractions import Fraction as F
+
 from sqlite3 import Error as ReceiptIndexError
 
 from app.comparison.experiment_depth_execution import FIXED_PROFIT_VERSION as FIXED_PROFIT_VERSION
@@ -12,6 +13,7 @@ from app.storage.experiment_depth import (
 from app.storage.store import stamp
 
 LEAGUES = ("NCAAB",)
+LIVE_NET_POLICY = 'dashboard-pregame-net-win25-1'
 SCENARIOS = ("quoted", "novig_band", "no_novig_alternates", "depth")
 
 

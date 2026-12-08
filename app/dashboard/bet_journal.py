@@ -107,6 +107,15 @@ class Journal:
         if not self.path.is_absolute():
             raise ValueError("The personal journal path must be absolute")
 
+    def placed_selections(self):
+        """Read placed selections without initializing or writing the owner journal."""
+        if not self.path.exists():
+            return []
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+            return [leg for kind, snapshot in db.execute(
+                "SELECT kind,snapshot FROM entries WHERE decision='placed'"
+            ) for leg in legs(json.loads(snapshot), kind)]
+
     @contextmanager
     def database(self, *, write=False):
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

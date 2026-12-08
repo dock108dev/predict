@@ -34,7 +34,8 @@ def grading_progress(db):
 def _grade(ticket, known, result):
     if result['state'] != 'final':
         return dict(state=result['state'], reason=result['reason'])
-    if ticket.get('execution_rule') not in (NATIVE_FIXED_PROFIT_VERSION, paper_board.EXECUTION_RULE) or not ticket.get('side'):
+    if (ticket.get('execution_rule') not in (NATIVE_FIXED_PROFIT_VERSION, paper_board.EXECUTION_RULE,
+                                            paper_board.NET_EXECUTION_RULE) or not ticket.get('side')):
         return dict(state='unresolved', reason='saved_scoring_terms_unavailable')
     identity = dict(family=ticket['family'], outcome=ticket['side'], line=ticket['line'],
                     period=ticket.get('period', 'full_game'))
