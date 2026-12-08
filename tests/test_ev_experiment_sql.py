@@ -534,6 +534,48 @@ class ExperimentSQL(LatestBoardFixture):
                 current=records.retention_usage(db)
                 self.assertLessEqual(current["total"]+current["reserved"],records.TOTAL_BYTE_CAP)
 
+    async def test_optional_saves_leave_next_overlapping_late_windows_funded(self):
+        target = self.now + timedelta(minutes=5)
+        first = self.event(starts=target + timedelta(minutes=10), key="first")
+        overlap = self.event(starts=target + timedelta(minutes=10, seconds=30), key="overlap")
+        later = self.event(starts=target + timedelta(minutes=13), key="later")
+        floor = owner.late_checkpoint_bytes("NBA")
+        with self.connect() as db:
+            self.assertEqual(owner.discover(db, [first, overlap, later])["discovered"], 3)
+            db.execute("UPDATE ev_experiment_task SET state='missed' WHERE checkpoint='early'")
+            db.execute("UPDATE ev_experiment_game SET late_reserved_bytes=1024 WHERE source_event_id='first'")
+            usage = records.retention_usage(db)
+            top_up = 2 * floor - 1024
+            self.assertEqual(owner.next_late_storage_top_up(db, at=self.now), top_up)
+            cap = usage["total"] + usage["reserved"] + top_up
+            with patch.object(records, "TOTAL_BYTE_CAP", cap):
+                with self.connect() as other, other.transaction():
+                    records._writer_lock(other)
+                    with self.assertRaisesRegex(ValueError, "research_retention_capacity"):
+                        records._record(other, "observation", {"reason": "optional"})
+                    owner._admit(other, 1, ordinary=True)
+                self.advance(target)
+                claimed, = owner.due(db, late_only=True)
+                self.assertEqual(claimed["storage_reservation_bytes"], floor)
+                self.assertEqual(owner.next_late_storage_top_up(db, at=self.now), floor)
+                with self.connect() as restarted:
+                    self.assertEqual(owner.due(restarted, late_only=True), [])
+                    self.assertEqual(owner.next_late_storage_top_up(restarted, at=self.now), floor)
+                    self.assertEqual(owner.capture(restarted, claimed["game_id"], "late",
+                        self.snapshot(first), token=claimed["token"])["state"], "captured")
+                    overlap["status"]["cancelled"] = True
+                    self.assertEqual(owner.discover(restarted, [overlap])["cancelled"], 1)
+                    self.assertEqual(owner.next_late_storage_top_up(restarted, at=self.now), floor)
+                    self.advance(target + timedelta(minutes=5))
+                    self.assertEqual(owner.due(restarted, late_only=True), [])
+                    self.assertEqual(owner.next_late_storage_top_up(restarted, at=self.now), 0)
+                    states = {row["source_event_id"]: (row["state"], row["attempts"], row["late_reserved_bytes"])
+                        for row in restarted.execute("""SELECT g.source_event_id,t.state,t.attempts,g.late_reserved_bytes
+                            FROM ev_experiment_task t JOIN ev_experiment_game g ON g.id=t.game_id
+                            WHERE t.checkpoint='late'""")}
+                    self.assertEqual(states, {"first": ("captured", 1, 0),
+                        "overlap": ("cancelled", 0, 0), "later": ("missed", 0, 0)})
+
     async def test_late_pull_manifest_spends_its_own_reserved_bytes(self):
         from types import SimpleNamespace
         from app.collection.experiment_acquisition import request_scope

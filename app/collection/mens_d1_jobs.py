@@ -197,7 +197,7 @@ def _admit(db, at, approved, source_id):
         if (spending['day'] + cost > approved.daily_credits
                 or spending['window'] + cost > approved.available_credits):
             return 'firecrawl_credit_allowance_exhausted_or_held'
-    usage = records.retention_usage(db)
+    usage = records.retention_usage(db, protect_late=True, at=at)
     if usage['total'] + usage['reserved'] + MAX_STORAGE_RESERVATION > records.TOTAL_BYTE_CAP:
         return 'research_retention_capacity'
     if sql_usage(db) + MAX_STORAGE_RESERVATION + 8 * 1024 * 1024 > SQL_BYTE_CAP:
@@ -435,7 +435,7 @@ class DailyCoverageJobs:
                     break
                 with db.transaction():
                     records._writer_lock(db)
-                    usage = records.retention_usage(db)
+                    usage = records.retention_usage(db, protect_late=True, at=at)
                     if (usage['total'] + usage['reserved'] + coverage.MAX_PARSED_BYTES > records.TOTAL_BYTE_CAP
                             or _late_capture_due(db, at)):
                         break

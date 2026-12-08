@@ -603,7 +603,10 @@ class ExperimentAcquisition:
                         acquired['acquisition']['checkpoint'] = task['checkpoint']
                         acquired['acquisition']['checkpoint_identity'] = dict(
                             id=saved['id'], schedule_id=task['schedule_id'])
-                        publish(db, page, snapshot, details=acquired['acquisition'], prepared=prepared)
+                        # Capture admitted this exact publication in the same
+                        # transaction before releasing the paid task's hold.
+                        publish(db, page, snapshot, details=acquired['acquisition'], prepared=prepared,
+                            committed=True)
                         record_timing(db, page.pull_id, 'persistence_checked_at')
                         persisted = experiment._dbclock(db)
                         if persisted > stamp(task['deadline_at']):

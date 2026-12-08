@@ -23,9 +23,9 @@ EVALUATION_RECORD_BYTE_CAP = 4 * 1024 * 1024
 # Keep the retired cohort's observation sublimit. Current checkpoint and market
 # witnesses share the wider allocation under the existing SQL and disk guards.
 OBSERVATION_BYTE_CAP = 96 * 1024 * 1024
-# Leave headroom for same-window protected reservation top-ups. The physical
-# database and filesystem admission checks still govern every write.
-TOTAL_BYTE_CAP = 2336 * 1024 * 1024
+# Includes 4 MiB for the measured December 8 protected window shortfall.
+# The database and filesystem admission checks still govern writes.
+TOTAL_BYTE_CAP = 2340 * 1024 * 1024
 # Keep the original single-response memory ceiling independent of disk retention.
 COHORT_EXPORT_PAYLOAD_BYTE_CAP = 128 * 1024 * 1024
 EVIDENCE_RESPONSE_BYTE_CAP = 257 * 1024 * 1024
@@ -66,7 +66,7 @@ def record_byte_cap(kind):
     return EVALUATION_RECORD_BYTE_CAP if kind == "evaluation" else RECORD_BYTE_CAP
 
 
-def retention_usage(db):
+def retention_usage(db, *, protect_late=False, at=None):
     """One allocation owner for historical research and checkpoint evidence."""
     row = dict(db.execute("""SELECT count(*) records,COALESCE(sum(payload_bytes),0) total,
         COALESCE(sum(payload_bytes) FILTER(WHERE kind='observation'),0) observations,
@@ -98,6 +98,13 @@ def retention_usage(db):
         row["total"] += extra["bytes"] + metadata["allocated"]
         row["records"] += extra["n"]
         row["reserved"] += reserve
+        if protect_late:
+            from .experiment import next_late_storage_top_up
+
+            # The shared writer lock serializes this commitment against
+            # optional saves and the claims that debit it. Only incremental
+            # demand is added here. Existing per-game holds are charged above.
+            row["reserved"] += next_late_storage_top_up(db, at=at or utc())
         if extra["latest"] and (not row["latest_recorded_at"] or extra["latest"] > row["latest_recorded_at"]):
             row["latest_recorded_at"] = extra["latest"]
     if db.execute("SELECT to_regclass('public.market_pull') r").fetchone()["r"]:
@@ -203,7 +210,7 @@ def _record(db, kind, payload, *, cohort_id=None, case_key=None, slot=None):
         raise ValueError("research_record_capacity")
     if db.execute("SELECT 1 FROM public.research_record WHERE id=%s", (identity,)).fetchone():
         return dict(body, id=identity)
-    used = retention_usage(db)
+    used = retention_usage(db, protect_late=True)
     if used["total"] + used["reserved"] + size > TOTAL_BYTE_CAP or (
         kind == "observation" and used["observations"] + size > OBSERVATION_BYTE_CAP
     ):
@@ -264,7 +271,7 @@ def declare(db, *, name, cases, horizons=DEFAULT_HORIZONS, designation="prospect
     with db.transaction():
         _writer_lock(db)
         required = len(normalized) * len(horizons) * DISPOSITION_SLOT_BYTES
-        used = retention_usage(db)
+        used = retention_usage(db, protect_late=True)
         if used["total"] + used["reserved"] + required + RECORD_BYTE_CAP > TOTAL_BYTE_CAP:
             raise ValueError("research_disposition_capacity")
         cohort = _record(db, "cohort", dict(

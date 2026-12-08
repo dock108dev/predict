@@ -128,7 +128,7 @@ def _admit(db, size):
     if size > records.EVALUATION_RECORD_BYTE_CAP:
         raise ReplayAdmissionError('replay_evaluation_size_limit',
                                    'The replay exceeds the saved research evaluation size limit.')
-    used = records.retention_usage(db)
+    used = records.retention_usage(db, protect_late=True)
     append_runway = experiment.sql_runway_bytes(size)
     if used["total"] + used["reserved"] + append_runway > records.TOTAL_BYTE_CAP:
         raise ReplayAdmissionError('replay_research_retention_full',

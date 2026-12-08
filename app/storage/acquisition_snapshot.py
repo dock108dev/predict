@@ -75,10 +75,10 @@ def pull_failure_reason(reason, *, fallback=UNCLASSIFIED_FAILURE):
     return reason if isinstance(reason, str) and reason in PULL_FAILURE_REASONS else fallback
 
 
-def _admit(db, size, *, ordinary=False):
+def _admit(db, size, *, ordinary=False, committed=False):
     from app.research.experiment import _admit as admit, _lock
     _lock(db)
-    admit(db, size, ordinary=ordinary)
+    admit(db, size, ordinary=ordinary, committed=committed)
 
 
 def requested_families(params):
@@ -399,14 +399,14 @@ def prepare_publication(page, snapshot, *, details=None):
     return PreparedPublication(body, sha256(raw).hexdigest(), len(raw), scope_rows, allocation)
 
 
-def store_evidence(db, pull_id, snapshot, *, prepared=None):
+def store_evidence(db, pull_id, snapshot, *, prepared=None, committed=False):
     """Write one canonical compressed witness; callers own the publication tx."""
     if prepared is None:
         raw = encoded(snapshot)
         body, digest, raw_bytes = zlib.compress(raw, level=6), sha256(raw).hexdigest(), len(raw)
     else:
         body, digest, raw_bytes = prepared.body, prepared.digest, prepared.raw_bytes
-    _admit(db, len(body)+256)
+    _admit(db, len(body)+256, committed=committed)
     db.execute('''INSERT INTO public.market_pull_evidence(pull_id,body,sha256,raw_bytes)
         VALUES(%s,%s,%s,%s)''', (pull_id,body,digest,raw_bytes))
     return len(body)
@@ -490,7 +490,7 @@ def read_snapshot(db, pull_id, family=None):
     return snapshot
 
 
-def publish(db, page, snapshot, *, details=None, prepared=None):
+def publish(db, page, snapshot, *, details=None, prepared=None, committed=False):
     """Accepted membership, snapshot and calculation bindings publish together."""
     pull_id = page.pull_id
     if not pull_id or not page.attempt_id or not page.received_at:
@@ -507,9 +507,9 @@ def publish(db, page, snapshot, *, details=None, prepared=None):
     state = 'complete' if closed else 'partial'
     prepared = prepared or prepare_publication(page, snapshot, details=details)
     with db.transaction():
-        _admit(db, prepared.allocation_bytes)
+        _admit(db, prepared.allocation_bytes, committed=committed)
         accept(db, page)
-        store_evidence(db, pull_id, snapshot, prepared=prepared)
+        store_evidence(db, pull_id, snapshot, prepared=prepared, committed=committed)
         source = snapshot['source_event']
         for family, (scope_coverage, market_snapshot) in prepared.scope_rows.items():
             db.execute('''INSERT INTO public.market_pull_scope

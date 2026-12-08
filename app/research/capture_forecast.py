@@ -6,7 +6,7 @@ from math import ceil
 from app.collection.activity_mode import OBJECTS_PER_15_MINUTES, OBJECTS_PER_DAY, monitor_schedule
 from app.collection import experiment_acquisition as acquisition
 from app.storage.store import stamp
-from .experiment import _closure, _value, clock, late_checkpoint_bytes
+from .experiment import _closure, _value, clock, late_storage_top_up, next_late_storage_top_up
 
 SAMPLE_HOURS = 72
 
@@ -150,8 +150,8 @@ def _windows(db, at, headroom_bytes, observed):
         monitor_slot = (stamp(monitor_schedule(monitor_settings, at=deadline)['current_slot_at'])
                         if monitor_settings else None)
         unreserved = sum(row['reserved_bytes'] == 0 for row in group)
-        top_ups = [late_checkpoint_bytes(row['league']) - row['reserved_bytes'] for row in group
-                   if not row['already_claimed'] and row['reserved_bytes'] < late_checkpoint_bytes(row['league'])]
+        top_ups = [needed for row in group if (needed := late_storage_top_up(
+            row['league'], row['reserved_bytes'], claimed=row['already_claimed']))]
         minimum_top_up = min(top_ups, default=0)
         tasks = len(group)
         yield dict(target_at=clock(target), deadline_at=clock(deadline), scheduled_tasks=tasks,
@@ -211,6 +211,7 @@ def late_capture_forecast(db, *, at, headroom_bytes):
         ordinary_request_handoff_lead_seconds=acquisition.REQUEST_RESERVATION_SECONDS,
         paid_retry_allowance=0, retry_rule='only a local pre-dispatch rate refusal may wait within the same window',
         unreserved_research_headroom_bytes=headroom_bytes,
+        next_eligible_window_storage_top_up_bytes=next_late_storage_top_up(db, at=at),
         latency=dict(measurements, sample_hours=SAMPLE_HOURS, outcomes='successful frozen late tasks across execution models'),
         current_execution_latency=dict(observed, sample_hours=SAMPLE_HOURS),
         forecast_limitations=('Measured service uses successful fully published batches of the same sizes. '

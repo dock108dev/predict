@@ -31,7 +31,7 @@ CLAIM_TIMEOUT_SECONDS = 120
 MAX_EVENT_BYTES = 8192
 MIN_CHECKPOINT_RUNWAY = 64 * 1024
 LATE_BATCH_SIZE = 25
-RETENTION_VERSION = 'checkpoint-and-market-witness-5'
+RETENTION_VERSION = 'checkpoint-and-market-witness-6'
 # Full checkpoint and conservative market publication admission estimates,
 # calibrated against completed hosted captures.
 # Early snapshots, especially for college basketball, can omit most late lines.
@@ -47,11 +47,16 @@ def _retention_policy():
         metadata_bytes_per_game=GAME_METADATA_BYTES,
         metadata_scope='allocated_game_task_accounting_relations_plus_pending_or_claimed_current_schedule_growth',
         late_reservation='larger_of_early_paired_estimate_with_margin_or_observed_late_packet_floor',
+        optional_save_commitment='pending_top_ups_for_next_eligible_and_overlapping_late_windows',
         late_reservation_floor_mib=dict(LATE_CHECKPOINT_MIB, other=DEFAULT_LATE_CHECKPOINT_MIB))
 
 
 def late_checkpoint_bytes(league):
     return LATE_CHECKPOINT_MIB.get(league, DEFAULT_LATE_CHECKPOINT_MIB) * 1024 * 1024
+
+
+def late_storage_top_up(league, reserved, *, claimed):
+    return 0 if claimed else max(0, late_checkpoint_bytes(league) - reserved)
 
 
 def utc():
@@ -105,8 +110,8 @@ def _value(row, index):
     return unpack(row["payload"]["value"], index)
 
 
-def _admit(db, size, *, reserve=0, ordinary=False):
-    used = records.retention_usage(db)
+def _admit(db, size, *, reserve=0, ordinary=False, committed=False):
+    used = records.retention_usage(db, protect_late=not committed and size + reserve > 0)
     charged = max(0, size - used["ordinary_intake_headroom_bytes"]) if ordinary else size
     # Intake covered by its own reserve adds nothing to the shared allowance.
     within_ordinary_reserve = ordinary and charged == 0 and reserve == 0
@@ -129,7 +134,7 @@ def _storage_runway(db, size):
     require_disk_space(ROOT / ".local/postgres", append_bytes=size * 3)
 
 
-def _write(db, kind, value, *, game_id=None, checkpoint=None, reserve=0, summary=None):
+def _write(db, kind, value, *, game_id=None, checkpoint=None, reserve=0, summary=None, committed=False):
     root, blobs = pack_checkpoint(value) if kind == "checkpoint" else pack(value)
     body = dict(version=VERSION, kind=kind, game_id=game_id, checkpoint=checkpoint, value=root)
     if summary is not None:
@@ -146,7 +151,7 @@ def _write(db, kind, value, *, game_id=None, checkpoint=None, reserve=0, summary
         raise ValueError("research_record_capacity")
     total = sum(map(len, payloads.values()))
     if new or reserve:
-        _admit(db, total, reserve=reserve)
+        _admit(db, total, reserve=reserve, committed=committed)
     if new:
         with db.cursor() as cursor:
             cursor.executemany("""INSERT INTO public.ev_experiment_record
@@ -362,7 +367,12 @@ def discover(db, events, *, at=None):
                         continue
                     schedule = _schedule_value(event, at=at, previous=row["schedule_id"])
                     growth = GAME_METADATA_BYTES if not cancelled and not row["metadata_reserved"] else 0
-                    schedule_id, size = _write(db, "schedule", schedule, game_id=row["id"], reserve=growth)
+                    if cancelled or at > stamp(schedule["deadline_at"]):
+                        db.execute("UPDATE public.ev_experiment_game SET late_reserved_bytes=0 WHERE id=%s", (row["id"],))
+                    # Recording authoritative schedule changes can release a
+                    # hold. The shared commitment must not block that update.
+                    schedule_id, size = _write(db, "schedule", schedule, game_id=row["id"],
+                                               reserve=growth, committed=True)
                     db.execute("""UPDATE public.ev_experiment_game SET event=%s,schedule_id=%s,
                         state=%s,unique_payload_bytes=unique_payload_bytes+%s,updated_at=clock_timestamp() WHERE id=%s""",
                         (Jsonb(event), schedule_id, "cancelled" if cancelled else "rescheduled", size, row["id"]))
@@ -387,12 +397,10 @@ def discover(db, events, *, at=None):
                             (schedule_id, state, target, deadline, "cancelled" if cancelled else
                              "rescheduled_after_checkpoint" if checkpoint == "late" and row["late_id"] else None,
                              row["id"], checkpoint))
-                    if cancelled or at > stamp(schedule["deadline_at"]):
-                        db.execute("UPDATE public.ev_experiment_game SET late_reserved_bytes=0 WHERE id=%s", (row["id"],))
                     if cancelled:
                         db.execute("UPDATE public.ev_experiment_task SET state='cancelled',last_reason='cancelled' WHERE game_id=%s AND checkpoint='early' AND state<>'captured'", (row["id"],))
                     current_game = db.execute("SELECT * FROM public.ev_experiment_game WHERE id=%s", (row["id"],)).fetchone()
-                    _comparison(db, current_game)
+                    _comparison(db, current_game, committed=True)
                     _admit(db, 0)
                     result["cancelled"] += int(cancelled)
                     result["rescheduled"] += int(changed)
@@ -425,24 +433,24 @@ def late_schedule_pressure(db, *, at, through):
     return dict(windows=windows, objects=sum(windows.values()))
 
 
-def next_late_storage_reservation(db, *, at):
-    """Protect the next exact claim window, including pending reservation top-ups."""
-    rows = db.execute("""SELECT late.state,g.late_reserved_bytes,g.event->>'league' AS league
+def next_late_storage_top_up(db, *, at):
+    """Additional bytes for the first eligible window and its overlapping windows."""
+    rows = db.execute("""SELECT late.state,late.target_at,late.deadline_at,
+            g.late_reserved_bytes,g.event->>'league' AS league
         FROM public.ev_experiment_task late
         JOIN public.ev_experiment_game g ON g.id=late.game_id AND g.schedule_id=late.schedule_id
         WHERE late.checkpoint='late' AND late.state IN ('pending','claimed') AND late.deadline_at >= %s
           AND g.event#>'{status,cancelled}' IS DISTINCT FROM 'true'::jsonb
           AND NOT EXISTS (SELECT 1 FROM public.ev_experiment_task early WHERE early.game_id=late.game_id
                           AND early.checkpoint='early' AND early.state IN ('pending','claimed'))
-        ORDER BY late.target_at,late.deadline_at FETCH FIRST 1 ROW WITH TIES""", (at,))
-    total = 0
+        ORDER BY late.target_at,late.deadline_at""", (at,))
+    total, through = 0, None
     for row in rows:
-        reserved = row['late_reserved_bytes']
-        # Claimed rows have already acquired their floor, and may have spent
-        # part of it on a manifest. Only a pending claim can need a top-up.
-        if row['state'] == 'pending':
-            reserved = max(reserved, late_checkpoint_bytes(row['league']))
-        total += reserved
+        if through is not None and row['target_at'] > through:
+            break
+        through = max(through or at, row['deadline_at'])
+        total += late_storage_top_up(row['league'], row['late_reserved_bytes'],
+                                     claimed=row['state'] == 'claimed')
     return total
 
 
@@ -530,6 +538,7 @@ def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
             LIMIT %s FOR UPDATE OF t SKIP LOCKED""", (at, at, late_only, limit))
         policies = {}
         usage = records.retention_usage(db)
+        protected_top_up = None
         window = None
         for row in rows:
             if late_only:
@@ -542,8 +551,12 @@ def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
                 continue
             late = row["checkpoint"] == "late"
             own_reservation = row["late_reserved_bytes"] if late else 0
-            required = late_checkpoint_bytes(row["event"]["league"]) if late else MIN_CHECKPOINT_RUNWAY
-            additional = max(0, required - own_reservation)
+            if late:
+                additional = late_storage_top_up(row["event"]["league"], own_reservation, claimed=False)
+            else:
+                if protected_top_up is None:
+                    protected_top_up = next_late_storage_top_up(db, at=at)
+                additional = MIN_CHECKPOINT_RUNWAY + protected_top_up
             if usage["total"] + usage["reserved"] + additional > records.TOTAL_BYTE_CAP:
                 db.execute("UPDATE public.ev_experiment_task SET state='refused',refusals=refusals+1,first_refused_at=COALESCE(first_refused_at,%s),last_refused_at=%s,last_reason='research_retention_capacity_before_dispatch' WHERE game_id=%s AND checkpoint=%s", (at,at,row["game_id"],row["checkpoint"]))
                 if late:
@@ -552,7 +565,7 @@ def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
                 continue
             if late and additional:
                 db.execute("UPDATE public.ev_experiment_game SET late_reserved_bytes=%s WHERE id=%s",
-                           (required, row["game_id"]))
+                           (own_reservation + additional, row["game_id"]))
                 usage["reserved"] += additional
             token = uuid4().hex
             db.execute("UPDATE public.ev_experiment_task SET state='claimed',token=%s,claimed_at=%s,attempts=attempts+1,updated_at=clock_timestamp() WHERE game_id=%s AND checkpoint=%s",
@@ -626,7 +639,8 @@ def fail_checkpoint(db, game_id, checkpoint, reason, *, token=None, at=None, dis
             with db.transaction():
                 identity, size = _write(db, "attempt", dict(reason=str(reason)[:160],
                     at=clock(at), dispatched=bool(dispatched), details=details,
-                    schedule_id=game["schedule_id"], attempt=task["attempts"]), game_id=game_id, checkpoint=checkpoint)
+                    schedule_id=game["schedule_id"], attempt=task["attempts"]), game_id=game_id,
+                    checkpoint=checkpoint, committed=dispatched)
                 db.execute("UPDATE public.ev_experiment_game SET unique_payload_bytes=unique_payload_bytes+%s WHERE id=%s", (size, game_id))
         except Exception as exc:
             if not records._retention_failure(exc):
@@ -689,19 +703,19 @@ def _comparison_value(db, game):
     return compare_checkpoints(early, late)
 
 
-def _write_comparison(db, game_id, value):
+def _write_comparison(db, game_id, value, *, committed=False):
     compact = dict(value)
     compact.pop("context", None)
     compact.pop("reference_context", None)
     compact.pop("main_line_links", None)
-    identity, size = _write(db, "comparison", compact, game_id=game_id)
+    identity, size = _write(db, "comparison", compact, game_id=game_id, committed=committed)
     db.execute("UPDATE public.ev_experiment_game SET comparison_id=%s,retained_cases=%s,unique_payload_bytes=unique_payload_bytes+%s,updated_at=clock_timestamp() WHERE id=%s",
                (identity, len(value["cases"]), size, game_id))
 
 
-def _comparison(db, game):
+def _comparison(db, game, *, committed=False):
     value = _comparison_value(db, game)
-    _write_comparison(db, game["id"], value)
+    _write_comparison(db, game["id"], value, committed=committed)
     return value
 
 
@@ -833,7 +847,7 @@ def capture(db, game_id, checkpoint, snapshot, *, token=None, requested_at=None,
                 # games' reserved reproduction space remains protected.
                 db.execute("UPDATE public.ev_experiment_game SET late_reserved_bytes=0 WHERE id=%s", (game_id,))
             identity, size = _write(db, "checkpoint", value, game_id=game_id, checkpoint=checkpoint,
-                reserve=market_publication_bytes,
+                reserve=market_publication_bytes, committed=checkpoint == "late",
                 summary=dict(requested_at=clock(requested),received_at=clock(received),known_at=clock(known),
                     target_at=clock(task["target_at"]),deadline_at=clock(task["deadline_at"]),
                     coverage=deepcopy(snapshot.get("coverage") or {}),
@@ -868,7 +882,7 @@ def capture(db, game_id, checkpoint, snapshot, *, token=None, requested_at=None,
                            (game_id,))
             else:
                 game = db.execute("SELECT * FROM public.ev_experiment_game WHERE id=%s", (game_id,)).fetchone()
-                _comparison(db, game)
+                _comparison(db, game, committed=checkpoint == "late")
             checked_at = _dbclock(db)
             if checked_at > task["deadline_at"]:
                 raise ValueError("experiment_checkpoint_persistence_after_deadline")

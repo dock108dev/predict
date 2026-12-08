@@ -246,7 +246,7 @@ def attach(db, body):
 
 
 def _admit_storage(db, size):
-    usage = records.retention_usage(db)
+    usage = records.retention_usage(db, protect_late=True)
     if usage['total'] + usage['reserved'] + size > records.TOTAL_BYTE_CAP:
         raise ValueError('research_retention_capacity')
     if sql_usage(db) + size + 8 * 1024 * 1024 > SQL_BYTE_CAP:

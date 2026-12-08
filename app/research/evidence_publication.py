@@ -20,7 +20,7 @@ def admit(db, size):
             raise PublicationDeferred("writer_busy")
     if late_capture_due(db, experiment.utc()):
         raise PublicationDeferred("protected_tminus10_capture_due")
-    used = records.retention_usage(db)
+    used = records.retention_usage(db, protect_late=True)
     retained = used["total"] + used["reserved"]
     if size > records.EVALUATION_RECORD_BYTE_CAP or retained + size > records.TOTAL_BYTE_CAP:
         raise PublicationDeferred("research_result_storage_capacity")
