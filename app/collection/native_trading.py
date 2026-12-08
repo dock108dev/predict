@@ -446,33 +446,34 @@ class NativeTrading:
                     discover_window=(start, end),
                 )
 
-            for venue, found in zip(
-                ("novig", "kalshi", "polymarket_us", "prophetx"),
-                await asyncio.gather(
-                    *(
-                        find(venue)
-                        for venue in ("novig", "kalshi", "polymarket_us", "prophetx")
-                    ),
-                    return_exceptions=True,
-                ),
-                strict=True,
-            ):
-                if isinstance(found, Exception):
-                    failure(__name__, "native_discovery_" + venue, found)
-                    self.progress["feed_activity"].setdefault(venue, {})["discovery_error"] = type(found).__name__
-                    continue
-                self.progress["feed_activity"].setdefault(venue, {}).pop("discovery_error", None)
-                found = {
-                    cid: b
-                    for cid, b in found.items()
-                    if b["contract"]["family"] in families
-                }
-                for cid, binding in found.items():
-                    if cid in self.bindings or len(self.bindings) < MAX_BINDINGS:
-                        self.bindings[cid] = binding
-                # Novig's catalog itself is an official top-of-book receipt.
-                if found:
-                    await self.save(found)
+            async def read_venue(venue):
+                try:
+                    return venue, await find(venue)
+                except Exception as exc:
+                    return venue, exc
+
+            async with asyncio.TaskGroup() as readers:
+                pending = [readers.create_task(read_venue(venue)) for venue in BOOKS_PER_TURN]
+                # A Novig catalog can already contain priced depth. Publish
+                # completed receipts before a different venue reaches cutoff.
+                for completed in asyncio.as_completed(pending):
+                    venue, found = await completed
+                    activity = self.progress["feed_activity"].setdefault(venue, {})
+                    if isinstance(found, Exception):
+                        failure(__name__, "native_discovery_" + venue, found)
+                        activity["discovery_error"] = type(found).__name__
+                        continue
+                    activity.pop("discovery_error", None)
+                    found = {
+                        cid: b
+                        for cid, b in found.items()
+                        if b["contract"]["family"] in families
+                    }
+                    for cid, binding in found.items():
+                        if cid in self.bindings or len(self.bindings) < MAX_BINDINGS:
+                            self.bindings[cid] = binding
+                    if found:
+                        await self.save(found)
             self.bindings = {
                 cid: b
                 for cid, b in self.bindings.items()
@@ -692,7 +693,7 @@ class NativeTrading:
             return synchronized_native(db, bindings, at=self.now(), cutoff=cutoff,
                                        dashboard_confirmation=dashboard_confirmation)
 
-    async def read_exchanges(self, native, stream, plan, stream_pmus, cutoff):
+    async def read_exchanges(self, native, stream, plan, stream_pmus, cutoff, *, publish_ready=None):
         bindings = {
             cid: b
             for cid, b in plan.items()
@@ -703,14 +704,39 @@ class NativeTrading:
             if bindings
             else {}
         )
-        if stream is not None:
-            for cid, book in (await stream.read(stream_pmus, cutoff, new_only=True, acknowledge=False)).items():
-                results[cid] = adopt(results.get(cid), book, dashboard=True)
+        streamed = (
+            await stream.read(stream_pmus, cutoff, new_only=True, acknowledge=False)
+            if stream is not None else {}
+        )
+        for cid, book in streamed.items():
+            results[cid] = adopt(results.get(cid), book, dashboard=True)
         pending = {cid: b for cid, b in bindings.items() if cid not in results
                    and (stream is None or cid not in stream_pmus or not stream.covers(b))}
+        if pending and streamed and publish_ready is not None:
+            # A ready stream image need not spend its executable life waiting
+            # for unrelated markets on the fallback HTTP lane. The fallback
+            # keys are disjoint, and both batches still use the normal writer.
+            fallback = asyncio.create_task(native.read_native(pending, cutoff, batch=True, dashboard=True))
+            try:
+                await publish_ready(results)
+                return await fallback
+            finally:
+                if not fallback.done():
+                    fallback.cancel()
+                await asyncio.gather(fallback, return_exceptions=True)
         if pending:
             results.update(await native.read_native(pending, cutoff, batch=True, dashboard=True))
         return results
+
+    async def publish_exchange_books(self, native, stream, plan, stream_pmus, cutoff):
+        async def publish_ready(observations):
+            if observations and await self.save(observations) and stream is not None:
+                stream.acknowledge(observations)
+
+        observations = await self.read_exchanges(
+            native, stream, plan, stream_pmus, cutoff, publish_ready=publish_ready,
+        )
+        await publish_ready(observations)
 
     async def read_prophetx(self, plan, cutoff):
         if self.prophetx is None or not self.enabled("prophetx"):
@@ -989,7 +1015,6 @@ class NativeTrading:
                                 else "waiting_for_scheduled_book_turn")
             cutoff = self.now() + timedelta(seconds=READ_SECONDS)
             if venue == "novig":
-                results = {}
                 queued = await self.read_novig(novig, plan, cutoff)
                 if not queued and (
                     self.last_pruned is None
@@ -998,12 +1023,12 @@ class NativeTrading:
                     await self.save({})
             elif venue == "prophetx":
                 results = await self.read_prophetx(plan, cutoff)
+                if results:
+                    await self.save(results)
             else:
-                results = await self.read_exchanges(
+                await self.publish_exchange_books(
                     native, stream, plan, stream_pmus, cutoff
                 )
-            if results and await self.save(results) and stream is not None:
-                stream.acknowledge(results)
             worker["last_completed_at"] = self.now().isoformat()
             pause = TURN_PAUSE_SECONDS
             if venue == 'novig' and self.novig_t10_turn:

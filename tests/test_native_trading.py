@@ -189,6 +189,108 @@ def test_native_dashboard_retries_same_observation_after_monitor_admission(monke
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("stream_committed", [True, False])
+def test_ready_stream_publishes_while_unrelated_rest_book_is_pending(monkeypatch, stream_committed):
+    from app.collection.native_trading import NativeTrading
+
+    async def exercise():
+        trader = NativeTrading(None, now=lambda: AT)
+        streamed = dict(venue="polymarket_us", reason=None)
+        rest = dict(venue="polymarket_us", reason=None)
+        rest_started, stream_published = asyncio.Event(), asyncio.Event()
+        writes, acknowledged = [], []
+        cutoff = AT + timedelta(seconds=6)
+
+        async def read_stream(bindings, deadline, *, new_only, acknowledge):
+            assert bindings == {"stream": streamed}
+            assert deadline == cutoff and new_only and not acknowledge
+            return {"stream": streamed}
+
+        async def read_rest(bindings, deadline, *, batch, dashboard):
+            assert bindings == {"rest": rest}
+            assert deadline == cutoff and batch and dashboard
+            rest_started.set()
+            await stream_published.wait()
+            return {"rest": rest}
+
+        async def save(observations):
+            writes.append(set(observations))
+            if "stream" in observations:
+                await rest_started.wait()
+                stream_published.set()
+                return stream_committed
+            return True
+
+        def acknowledge(observations):
+            if "stream" in observations:
+                acknowledged.append(observations["stream"])
+
+        monkeypatch.setattr(trader, "synchronized", lambda *args, **kwargs: {})
+        monkeypatch.setattr(trader, "save", save)
+        stream = SimpleNamespace(read=read_stream, acknowledge=acknowledge)
+        await asyncio.wait_for(trader.publish_exchange_books(
+            SimpleNamespace(read_native=read_rest), stream, {"stream": streamed, "rest": rest},
+            {"stream": streamed}, cutoff,
+        ), timeout=2)
+        assert writes == [{"stream"}, {"rest"}]
+        assert acknowledged == ([streamed] if stream_committed else [])
+
+    asyncio.run(exercise())
+
+
+def test_novig_discovery_publishes_before_a_slower_venue_catalog(monkeypatch):
+    from app.collection import native_trading as collector
+
+    async def exercise():
+        now = [AT]
+        committed, kalshi_committed = asyncio.Event(), asyncio.Event()
+        kickoff = (AT + timedelta(hours=1)).isoformat()
+        expiry = AT + timedelta(seconds=5)
+        event = dict(scheduled_start=kickoff)
+        offer = dict(venue="novig", _record=dict(event=event),
+                     contract=dict(family="moneyline"), valid_until=expiry.isoformat())
+        slower = dict(offer, venue="kalshi")
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set(),
+                                  config=dict(sports=["NBA"], families=["moneyline"]))
+        trader = collector.NativeTrading(SimpleNamespace(service=service, _near_checkpoint=lambda: False),
+                                         now=lambda: now[0])
+
+        async def novig_discover(*args, **kwargs):
+            return {"novig": offer}, []
+
+        async def kalshi_discover(*args, **kwargs):
+            await committed.wait()
+            now[0] = expiry + timedelta(seconds=1)
+            return {"kalshi": slower}
+
+        async def empty_discovery(*args, **kwargs):
+            return {}
+
+        async def save(observations):
+            if observations == {"novig": offer}:
+                assert now[0] < expiry
+                committed.set()
+            else:
+                assert observations == {"kalshi": slower}
+                kalshi_committed.set()
+            return True
+
+        monkeypatch.setattr(collector, "novig_discover", novig_discover)
+        monkeypatch.setattr(collector, "pmus", empty_discovery)
+        monkeypatch.setattr(trader.catalog, "read", kalshi_discover)
+        monkeypatch.setattr(trader, "products", lambda: {})
+        monkeypatch.setattr(trader, "save", save)
+        task = asyncio.create_task(trader.discovery(None, SimpleNamespace(requests={})))
+        try:
+            await asyncio.wait_for(kalshi_committed.wait(), timeout=2)
+            assert trader.bindings == {"novig": offer, "kalshi": slower}
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
+
+
 def test_sportsbook_invalidation_reaches_filtered_native_venues():
     from app.dashboard.dashboard_updates import DashboardUpdates
 
