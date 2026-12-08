@@ -23,13 +23,20 @@ from tests.pregame_fixture import AT, PregameFixture, page
 from tests.test_liquidity_execution import admitted
 
 
-def native_book(db, at):
-    source = db.execute(
-        "SELECT facts FROM current_event WHERE provider='sportsgameodds' LIMIT 1"
-    ).fetchone()["facts"]
+def native_book(db, at, *, source_event_id=None):
+    if source_event_id is None:
+        source = db.execute(
+            "SELECT facts FROM current_event WHERE provider='sportsgameodds' LIMIT 1"
+        ).fetchone()["facts"]
+    else:
+        source = db.execute(
+            "SELECT facts FROM current_event WHERE provider='sportsgameodds' AND native_event_id=%s",
+            (source_event_id,),
+        ).fetchone()["facts"]
+    event_id = f"native-{source_event_id}" if source_event_id else "native-fixture-event"
     event = native_event(
         "novig",
-        "native-fixture-event",
+        event_id,
         source["competition"],
         source["scheduled_start"],
         {side: source[side] for side in ("home", "away")},

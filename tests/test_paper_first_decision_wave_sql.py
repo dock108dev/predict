@@ -5,6 +5,7 @@ import json
 import os
 from copy import deepcopy
 from datetime import timedelta
+from fractions import Fraction
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -26,6 +27,7 @@ from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSION
 from app.research import experiment, paper, paper_board, paper_campaigns, paper_ledger, paper_live_results, paper_result_worker, workspace
 from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_report_archive, paper_t10_trail
+from app.storage import native_trading_dashboard
 from app.storage.store import encoded, hashed, stamp
 from tests.latest_board_fixture import SOCKET, LatestBoardFixture
 from tests.pregame_fixture import PregameFixture, page
@@ -176,14 +178,22 @@ def observed_official_commits(db):
         statement_timestamp() AS seen FROM public.ev_experiment_depth_shadow''')}
 
 
-def seed_dashboard_wave(fixture, db, now, target, *, with_total=False, discover=True):
+def seed_dashboard_wave(fixture, db, now, target, *, with_total=False, discover=True,
+                        variant=None, quotes=None, missing_reference=False, main_spread=None):
     start = target + timedelta(minutes=10)
     page_fixture = page()
     event, = page_fixture['data']
     event['status']['startsAt'] = experiment.clock(start)
+    if variant:
+        identity, home, away = variant
+        event['eventID'] = identity
+        for side, team in (('home', home), ('away', away)):
+            event['teams'][side] = dict(teamID=team, names={'long': team})
     for odd in event['odds'].values():
         for book in odd['byBookmaker'].values():
             book['lastUpdatedAt'] = experiment.clock(now)
+            if missing_reference:
+                book['spread'] = book['spread'].replace('1.5', '2.5')
     if with_total:
         for side, opposing in (('over', 'under'), ('under', 'over')):
             books = {venue: dict(available=True, odds='-110', overUnder='200.5', lastUpdatedAt=experiment.clock(now))
@@ -197,15 +207,18 @@ def seed_dashboard_wave(fixture, db, now, target, *, with_total=False, discover=
     fee_mode.set_enabled(db, True)
     with patch('tests.pregame_fixture.AT', experiment.clock(now)):
         PregameFixture.ingest(fixture, db, page_fixture)
-    _, original = native_book(db, now)
+    _, original = native_book(db, now, source_event_id=event['eventID'] if variant else None)
+    if quotes is None:
+        quotes = (('best-at-ask', '.25', '3400'), ('second-at-ask', '.30', '4000'),
+                  ('not-enough-at-ask', '.25', '3333'), ('outside-range', '.24', '10000'),
+                  ('below-ev-floor', '.55', '10000'))
     books = {}
-    for market, price, size in (
-            ('best-at-ask', '.25', '3400'), ('second-at-ask', '.30', '4000'),
-            ('not-enough-at-ask', '.25', '3333'), ('outside-range', '.24', '10000'),
-            ('below-ev-floor', '.55', '10000')):
+    for market, price, size in quotes:
         book = deepcopy(original)
         book.update(market_id=market, levels=[dict(price=price, quantity=size)])
         book['_record']['quote']['source']['native_market_id'] = market
+        if market == main_spread:
+            book['_record']['comparison_source_metadata']['alternate'] = False
         books[market] = book
     if with_total:
         total = deepcopy(original)
@@ -216,6 +229,55 @@ def seed_dashboard_wave(fixture, db, now, target, *, with_total=False, discover=
         books['total'] = total
     assert native_trading.publish(db, books, at=now)['published'] == len(books)
     return game
+
+
+def corrupt_spread_reference(db, event_id):
+    db.execute('''UPDATE public.native_trading_snapshot s
+        SET payload=jsonb_set(s.payload,'{reference,probability}',to_jsonb('invalid fixture probability'::text))
+        FROM public.native_trading_offer o WHERE o.snapshot_id=s.id AND o.family='spread'
+            AND o.game_link->>'sgo_event_id'=%s''', (event_id,))
+
+
+def old_shortlist(offers, minimum_ev):
+    """Apply the former full-reader gates only after materializing each offer."""
+    eligible = []
+    malformed = 0
+    for offer in offers:
+        reference = offer['reference']
+        price = offer['quote']['posted'].get('native_price_probability')
+        if not (offer['executable'] and reference and reference.get('probability') and price):
+            continue
+        try:
+            price = Fraction(price)
+            probability = Fraction(reference['probability'])
+        except (ArithmeticError, TypeError, ValueError):
+            malformed += 1
+            continue
+        if Fraction(1, 4) <= price <= Fraction(3, 4) and probability / price - 1 >= minimum_ev:
+            eligible.append(offer)
+    return eligible, malformed
+
+
+def worker_tick(connector):
+    stop = Event()
+    result = {}
+
+    def report(name, status):
+        result[name] = status.copy()
+        stop.set()
+
+    paper_result_worker.run_dashboard_decisions(stop, connector=connector, report=report)
+    return result['decisions']
+
+
+def reprice_spread(db, source_event_id, at):
+    _, book = native_book(db, at, source_event_id=source_event_id)
+    market = 'best-at-ask'
+    book.update(market_id=market, sequence=11, levels=[dict(price='.35', quantity='5000')])
+    book['_record']['quote']['source']['native_market_id'] = market
+    assert native_trading.publish(db, {market: book}, at=at)['published'] == 1
+    return db.execute('''SELECT snapshot_id FROM public.native_trading_offer
+        WHERE native_market_id=%s AND game_link->>'sgo_event_id'=%s''', (market, source_event_id)).fetchone()['snapshot_id']
 
 
 class WaveFixture(LatestBoardFixture):
@@ -272,28 +334,226 @@ class FirstDecisionWaveSQL(WaveFixture):
             self.assertEqual((audit['evidence_failures'], audit['sizing_failed'], audit['passed']), (1, 1, 0))
             self.assertEqual(paper_board.publish(db), 0)
 
-    async def test_malformed_price_preserves_other_paper_tickets_in_the_batch(self):
+    async def test_malformed_reference_preserves_other_paper_tickets_in_the_batch(self):
         now = experiment.utc()
         target = now - timedelta(seconds=1)
-        read_offers = paper_board.current_offers
-
-        def read_with_bad_spread(*args, **kwargs):
-            offers = read_offers(*args, **kwargs)
-            for offer in offers:
-                if offer['quote']['family'] == 'spread' and offer['executable']:
-                    offer['quote']['posted']['native_price_probability'] = 'invalid fixture price'
-            return offers
-
         with self.connect() as db:
             campaign = fixture_campaign(db, target)
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
-            seed_dashboard_wave(self, db, now, target, with_total=True)
-            with patch.object(paper_board, 'current_offers', side_effect=read_with_bad_spread):
-                self.assertEqual(paper_board.publish(db), 1)
+            game = seed_dashboard_wave(self, db, now, target, with_total=True)
+            corrupt_spread_reference(db, game['source_event_id'])
+            self.assertEqual(paper_board.publish(db), 1)
             row, = committed_rows(db, campaign)
             self.assertEqual(row['state'], 'trade')
             self.assertEqual([ticket['family'] for ticket in row['payload']['tickets']], ['total'])
             self.assertGreater(row['payload']['board']['sizing_errors'], 0)
+
+    async def test_screened_reader_matches_full_reader_and_committed_ledger(self):
+        now = experiment.utc()
+        target = now - timedelta(seconds=1)
+        observed = now - timedelta(milliseconds=100)
+        start = target + timedelta(minutes=10)
+        with self.connect() as db:
+            campaigns = (fixture_campaign(db, target), fixture_campaign(db, target, name='Overlapping reader parity'))
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            traded = seed_dashboard_wave(self, db, observed, target, with_total=True,
+                                         main_spread='second-at-ask')['source_event_id']
+            seed_dashboard_wave(self, db, observed, target, variant=('no-size', 'Dallas Mavericks', 'Houston Rockets'),
+                                quotes=[('small-fractional-depth', '.25', '3333')])
+            seed_dashboard_wave(self, db, observed, target, variant=('no-ref', 'Boston Celtics', 'Miami Heat'),
+                                missing_reference=True)
+            seed_dashboard_wave(self, db, observed - timedelta(seconds=25), target,
+                                variant=('expired', 'Denver Nuggets', 'Chicago Bulls'))
+            seed_dashboard_wave(self, db, observed, target,
+                                variant=('malformed', 'New York Knicks', 'Brooklyn Nets'))
+            corrupt_spread_reference(db, 'malformed')
+            experiment.discover(db, [fixture_game('empty', target)], at=observed)
+            sources = (traded, 'no-ref', 'expired', 'no-size', 'malformed', 'empty')
+            floors = {(source, start): Fraction('.04') for source in sources}
+
+            with db.transaction():
+                db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+                old = native_trading_dashboard.current_offers(db, games=floors, at=now, paper=True)
+                due = {(row['campaign_id'], row['source_event_id']): row for row in paper_board._due(db, now)}
+                market_names = {row['snapshot_id']: row['native_market_id'] for row in db.execute('''
+                    SELECT snapshot_id,native_market_id FROM public.native_trading_offer
+                    WHERE game_link->>'sgo_event_id'=%s''', (traded,))}
+                expected = {}
+                for key, floor in floors.items():
+                    source, _ = key
+                    offers = [offer for offer in old if offer['event_id'] == source and offer['starts_at'] == start]
+                    usable = [offer for offer in offers if offer['executable'] and offer['reference']]
+                    shortlist, malformed = old_shortlist(offers, floor)
+                    new = native_trading_dashboard.paper_offers(db, game=key, at=now, minimum_ev=floor)
+                    self.assertEqual((new.offers, new.usable, new.malformed), (len(offers), len(usable), malformed))
+                    example = next(iter(usable or offers), None)
+                    self.assertEqual(new.example, dict(offer_id=example['quote']['id'], revision=example['snapshot_id'])
+                                     if example else None)
+                    self.assertEqual([offer['snapshot_id'] for offer in new.candidates],
+                                     [offer['snapshot_id'] for offer in shortlist])
+                    self.assertEqual(paper_board._latest_observation(new.witnesses, now),
+                                     paper_board._latest_observation(usable or offers, now))
+                    for campaign in campaigns:
+                        row = due[campaign, source]
+                        old_tickets = [paper_board._ticket(row, offer, now) for offer in shortlist]
+                        self.assertEqual([paper_board._ticket(row, offer, now) for offer in new.candidates], old_tickets)
+                        if source == traded and campaign == min(campaigns):
+                            direct = {market_names[ticket['frozen_quote_id']]: ticket for ticket in old_tickets if ticket}
+                            alternate, main, total = (direct[name] for name in ('best-at-ask', 'second-at-ask', 'total'))
+                            self.assertGreater(Fraction(alternate['ev']), Fraction(main['ev']))
+                            self.assertCountEqual(paper.best_tickets([alternate, main, total],
+                                                  row['config']['portfolio_rule']), [main, total])
+                        winners = paper.best_tickets([ticket for ticket in old_tickets if ticket], row['config']['portfolio_rule'])
+                        expected[campaign, source] = [dict((name, value) for name, value in ticket.items()
+                                                           if name != 'portfolio_selection') for ticket in winners]
+
+            self.assertEqual(paper_board.publish(db, connector=self.connect), 12)
+            for campaign in campaigns:
+                rows = {row['source_event_id']: row for row in committed_rows(db, campaign)}
+                self.assertEqual({key: (rows[key]['state'], rows[key]['reason']) for key in sources[1:]}, {
+                    'no-ref': ('evidence_failure', 'dashboard_offers_unavailable'),
+                    'expired': ('evidence_failure', 'dashboard_offers_unavailable'),
+                    'no-size': ('pass', 'no_nonconflicting_dashboard_trade'),
+                    'malformed': ('evidence_failure', 'dashboard_sizing_failed'),
+                    'empty': ('evidence_failure', 'dashboard_offers_unavailable'),
+                })
+                self.assertEqual(rows['no-size']['payload']['board']['usable'], 1)
+                self.assertEqual(rows['no-ref']['payload']['board']['usable'], 0)
+                self.assertTrue(rows['no-ref']['payload']['board']['observed']['revision'])
+                self.assertEqual(rows['expired']['payload']['board']['observed']['reason'], 'native_book_confirmation_expired')
+                self.assertEqual(rows['malformed']['payload']['board']['sizing_errors'], 5)
+                self.assertEqual(rows['empty']['payload']['board'], dict(offers=0, usable=0))
+                trade = rows[traded]
+                if campaign == min(campaigns):
+                    self.assertEqual((trade['state'], trade['payload']['tickets']), ('trade', expected[campaign, traded]))
+                    self.assertCountEqual([ticket['family'] for ticket in trade['payload']['tickets']], ['spread', 'total'])
+                else:
+                    self.assertEqual((trade['state'], trade['reason'], trade['payload']['tickets']),
+                                     ('pass', 'no_nonconflicting_dashboard_trade', []))
+
+    async def test_timeout_isolated_while_competing_worker_and_restart_preserve_slots_and_trail(self):
+        target = experiment.utc() + timedelta(seconds=2)
+        received = target - timedelta(seconds=1)
+        with self.connect() as db:
+            campaigns = (fixture_campaign(db, target), fixture_campaign(db, target, name='Competing campaign'))
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            seed_dashboard_wave(self, db, received, target, variant=('a-slow', 'Boston Celtics', 'Miami Heat'))
+            seed_dashboard_wave(self, db, received, target, variant=('z-healthy', 'Denver Nuggets', 'Chicago Bulls'))
+            slow_revisions = {row['snapshot_id'] for row in db.execute('''SELECT snapshot_id
+                FROM public.native_trading_offer WHERE game_link->>'sgo_event_id'='a-slow' ''')}
+
+        entered, release = Event(), Event()
+        hydrate = native_trading_dashboard._paper_inputs
+
+        def timeout_one(connection, candidate_ids, witness_id):
+            if slow_revisions.intersection(candidate_ids) or witness_id in slow_revisions:
+                entered.set()
+                if not release.wait(8):
+                    raise AssertionError('healthy decisions were not committed during the slow read')
+                connection.execute("SET LOCAL statement_timeout='75ms'")
+                connection.execute('SELECT pg_sleep(0.5)')
+                raise AssertionError('PostgreSQL did not cancel the slow statement')
+            return hydrate(connection, candidate_ids, witness_id)
+
+        def durable_rows():
+            with self.connect() as observer:
+                return [row for campaign in campaigns for row in committed_rows(observer, campaign)]
+
+        await asyncio.sleep(max(0, (target - experiment.utc()).total_seconds()))
+        with patch.object(native_trading_dashboard, '_paper_inputs', side_effect=timeout_one):
+            first = asyncio.create_task(asyncio.to_thread(worker_tick, self.connect))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                visible = []
+                while experiment.utc() < target + timedelta(seconds=7):
+                    visible = durable_rows()
+                    if len(visible) == 2:
+                        break
+                    await asyncio.sleep(0.025)
+                self.assertCountEqual([(row['source_event_id'], row['state']) for row in visible],
+                                      [('z-healthy', 'pass'), ('z-healthy', 'trade')])
+                self.assertTrue(all(row['first_commit_observed_at'] <= target + paper_board.READ_WINDOW
+                                    for row in visible))
+                competing = await asyncio.wait_for(asyncio.to_thread(worker_tick, self.connect), 3)
+                self.assertNotIn('last_committed_at', competing)
+            finally:
+                release.set()
+                completed = await asyncio.wait_for(first, 10)
+        self.assertEqual(completed['state'], 'running')
+        rows = durable_rows()
+        self.assertCountEqual([(row['source_event_id'], row['state'], row['reason']) for row in rows], [
+            ('z-healthy', 'trade', 'qualified_dashboard_trade'),
+            ('z-healthy', 'pass', 'no_nonconflicting_dashboard_trade'),
+            ('a-slow', 'evidence_failure', 'dashboard_evidence_read_timeout'),
+            ('a-slow', 'evidence_failure', 'dashboard_evidence_read_timeout'),
+        ])
+        self.assertTrue(all(row['board_read_at'] for row in rows))
+        trade, = [row for row in rows if row['state']=='trade']
+        ticket, = trade['payload']['tickets']
+        with self.connect() as db:
+            trail = db.execute('''SELECT campaign_id,game_id,decision_read_at,decision_committed_at,offer_revision,
+                    skip_reason,missing_stage FROM public.paper_t10_trail ORDER BY campaign_id,game_id''').fetchall()
+            self.assertEqual(len(trail), len(rows))
+            for row in rows:
+                linked, = [entry for entry in trail if (entry['campaign_id'], entry['game_id']) ==
+                           (row['campaign_id'], row['game_id'])]
+                self.assertEqual((linked['decision_read_at'], linked['decision_committed_at'], linked['skip_reason']),
+                                 (row['board_read_at'], row['decided_at'], row['reason']))
+                if row['state'] == 'evidence_failure':
+                    self.assertEqual(linked['missing_stage'], 'decision_read')
+            self.assertNotEqual(reprice_spread(db, 'z-healthy', experiment.utc()), ticket['frozen_quote_id'])
+
+        with patch.object(paper_board, 'paper_offers', side_effect=AssertionError('restart re-read a decision')):
+            restarted = await asyncio.to_thread(worker_tick, self.connect)
+        self.assertNotIn('last_committed_at', restarted)
+        fields = ('campaign_id', 'game_id', 'board_read_at', 'decided_at', 'state', 'reason', 'payload')
+        self.assertEqual([[row[key] for key in fields] for row in durable_rows()],
+                         [[row[key] for key in fields] for row in rows])
+        with self.connect() as db:
+            after = db.execute('''SELECT campaign_id,game_id,decision_read_at,decision_committed_at,offer_revision,
+                skip_reason,missing_stage FROM public.paper_t10_trail ORDER BY campaign_id,game_id''').fetchall()
+        self.assertEqual(after, trail)
+
+    async def test_concurrent_offer_commit_retries_with_a_fresh_snapshot(self):
+        now = experiment.utc()
+        target = now - timedelta(seconds=1)
+        source = 'revision-race'
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            seed_dashboard_wave(self, db, now, target, variant=(source, 'Boston Celtics', 'Miami Heat'),
+                                quotes=[('best-at-ask', '.25', '5000')])
+
+        read = paper_board.paper_offers
+        reads, published = [], []
+
+        def publish_after_first_read(connection, **kwargs):
+            sample = read(connection, **kwargs)
+            candidate, = sample.candidates
+            reads.append((kwargs['at'], candidate['snapshot_id']))
+            if len(reads) == 1:
+                with self.connect() as writer:
+                    published.append(reprice_spread(writer, source, experiment.utc()))
+            return sample
+
+        with patch.object(paper_board, 'paper_offers', side_effect=publish_after_first_read):
+            self.assertIn('last_committed_at', await asyncio.to_thread(worker_tick, self.connect))
+        self.assertEqual(len(reads), 2)
+        (first_at, old_revision), (retry_at, new_revision) = reads
+        self.assertGreater(retry_at, first_at)
+        self.assertNotEqual(new_revision, old_revision)
+        self.assertEqual(published, [new_revision])
+
+        with self.connect() as db:
+            row, = committed_rows(db, campaign)
+            ticket, = row['payload']['tickets']
+            trail, = db.execute('''SELECT offer_revision,decision_read_at,decision_committed_at
+                FROM public.paper_t10_trail WHERE campaign_id=%s''', (campaign,)).fetchall()
+        self.assertEqual(row['board_read_at'], retry_at)
+        self.assertEqual(ticket['frozen_quote_id'], new_revision)
+        self.assertEqual(trail, dict(offer_revision=new_revision, decision_read_at=retry_at,
+                                     decision_committed_at=row['decided_at']))
+
 
     async def test_expired_venue_confirmation_preserves_the_observed_quote_at_t_minus_ten(self):
         now = experiment.utc()
@@ -351,7 +611,7 @@ class FirstDecisionWaveSQL(WaveFixture):
 
             # The decision writer must preserve the committed head even if
             # the normal paper projection returns no observed rows.
-            with patch.object(paper_board, 'current_offers', return_value=[]):
+            with patch.object(paper_board, 'paper_offers', return_value=native_trading_dashboard.PaperOffers()):
                 self.assertEqual(paper_board.publish(db), 1)
             row, = committed_rows(db, campaign)
             self.assertEqual(row['reason'], 'dashboard_offers_unavailable')
@@ -526,9 +786,9 @@ class FirstDecisionWaveSQL(WaveFixture):
             experiment.discover(db, [fixture_game('late-fixture', target)], at=target-timedelta(minutes=1))
             audit = read_paper_audit(self.connect)['decisions']
             self.assertEqual((audit['due'], audit['missing'], audit['committed']), (1, 1, 0))
-            with patch.object(paper_board, 'current_offers', wraps=paper_board.current_offers) as read:
+            with patch.object(paper_board, 'paper_offers') as read:
                 self.assertEqual(paper_board.publish(db), 1)
-                self.assertEqual(read.call_args.kwargs['games'], {})
+                read.assert_not_called()
             row, = committed_rows(db, campaign)
             self.assertEqual((row['state'], row['reason']), ('deadline_miss', 'dashboard_read_window_missed'))
             self.assertIsNone(row['board_read_at'])
@@ -551,14 +811,14 @@ class FirstDecisionWaveSQL(WaveFixture):
         dispatch_board = paper_board.publish
         original_grade = paper_live_results.publish
 
-        def fail_once(db):
+        def fail_once(db, **kwargs):
             if not failed.is_set():
                 failed.set()
                 raise RuntimeError('fixture-private-error-detail')
             if not allow_retry.wait(8):
                 raise AssertionError('grading did not finish while dispatch was down')
             retrying.set()
-            return dispatch_board(db)
+            return dispatch_board(db, **kwargs)
 
         def grade(db):
             if not failed.wait(8):
@@ -644,7 +904,7 @@ class FirstDecisionWaveSQL(WaveFixture):
             source = dict(claim['event'], source='sportsgameodds', event_id=claim['event']['source_event_id'],
                           final=True, result='completed', home_score=110, away_score=80,
                           receipt_sha256=hashed('original final'), received_at=at.isoformat(), knowledge_at=at.isoformat())
-            with patch.object(paper_board, 'current_offers', side_effect=AssertionError('graded by repricing')):
+            with patch.object(paper_board, 'paper_offers', side_effect=AssertionError('graded by repricing')):
                 self.assertEqual(experiment.observe_outcomes(db, [source], at=at)['matched'], 1)
                 self.assertEqual(paper_live_results.publish(db), 1)
                 live = paper_ledger.read_paper_trades(db, campaign)

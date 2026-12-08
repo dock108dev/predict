@@ -1,9 +1,11 @@
-"""Take one committed Dashboard read per live T−10 window and freeze its picks."""
+"""Read and commit each live T−10 occurrence independently."""
 
-from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from fractions import Fraction as F
 
+from psycopg import DataError
+from psycopg.errors import QueryCanceled, SerializationFailure
 from psycopg.types.json import Jsonb
 
 from app.storage import paper_t10_trail
@@ -12,7 +14,7 @@ from app.comparison.event_links import provider_key
 from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import evaluate_at_posted_profit
 from app.diagnostics import failure
-from app.storage.native_trading_dashboard import current_offers
+from app.storage.native_trading_dashboard import paper_offers
 from app.storage.native_trading_values import dashboard_execution_until
 from app.storage.pregame_known_withdrawals import phase_closed
 from app.storage.store import hashed, stamp
@@ -24,6 +26,7 @@ from .paper_ledger import DECISION_GRACE
 READ_WINDOW = timedelta(seconds=10)
 STATUS_WINDOW = timedelta(minutes=30)
 DISPATCH_LOCK = 120140
+OCCURRENCE_WORKERS = 6
 EXECUTION_RULE = 'dashboard-win-target-no-fees-1'
 
 
@@ -72,6 +75,7 @@ DISPATCH_PUBLISHED = ('''WITH published AS MATERIALIZED (
         LEFT JOIN public.current_event e ON e.provider='sportsgameodds' AND e.native_event_id=b.sgo_event_id
         WHERE o.starts_at>(%(at)s) AND b.sgo_start>(%(at)s)
           AND b.sgo_start<=%(at)s+%(lead)s
+          AND (%(event)s::text IS NULL OR b.sgo_event_id=%(event)s)
           AND o.published_at<=%(at)s AND o.game_link->>'status'='matched'
           AND NOT COALESCE((e.scheduled_start::timestamptz<>b.sgo_start OR ('''
     + phase_closed('e') + ''')),false)
@@ -83,7 +87,7 @@ class ScheduleBusy(Exception):
     pass
 
 
-def _due(db, at, *, audit=False):
+def _due(db, at, *, audit=False, game=None):
     decision_join = '''LEFT JOIN LATERAL (
         SELECT count(*) AS committed, min(decided_at) AS decided_at,
             bool_or(state IN ('trade','pass')) AS selected,
@@ -103,6 +107,7 @@ def _due(db, at, *, audit=False):
     pending = '' if audit else '''AND NOT EXISTS (SELECT 1 FROM public.paper_first_decision decision
         WHERE (decision.campaign_id,decision.game_id,decision.target_at)=(c.id,d.game_id,d.target_at))'''
     published = AUDIT_PUBLISHED if audit else DISPATCH_PUBLISHED
+    event, start = game if game else (None, None)
     return db.execute(published + ''', occurrences AS (
         SELECT p.*,g.id AS game_id,g.schedule_id AS tracked_schedule_id,g.state AS tracked_state,
             CASE WHEN (g.event->>'starts_at')::timestamptz=p.starts_at AND g.state<>'cancelled'
@@ -117,6 +122,7 @@ def _due(db, at, *, audit=False):
         FROM public.ev_experiment_game g
         LEFT JOIN public.current_event e ON e.provider=g.provider AND e.native_event_id=g.source_event_id
         WHERE g.provider='sportsgameodds' AND g.state<>'cancelled'
+            AND (%(event)s::text IS NULL OR g.source_event_id=%(event)s)
             AND NOT COALESCE(e.scheduled_start::timestamptz<>(g.event->>'starts_at')::timestamptz,false)
             AND NOT (COALESCE(''' + phase_closed('e') + ''',false)
                      AND (g.event->>'starts_at')::timestamptz>%(at)s)
@@ -133,6 +139,7 @@ def _due(db, at, *, audit=False):
     LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
     ''' + decision_join + '''
     WHERE epoch.singleton AND d.target_at>=epoch.board_active_at AND d.target_at<=%(at)s AND ''' + window + '''
+        AND (%(start)s::timestamptz IS NULL OR d.starts_at=%(start)s)
         AND d.target_at>=(c.payload->>'prospective_start_at')::timestamptz AND c.created_at<=d.target_at
         AND c.payload->>'depth_policy'=%(policy)s AND c.payload->'leagues' ? d.league
         AND (retired.cutoff_at IS NULL OR d.target_at<retired.cutoff_at)
@@ -142,7 +149,7 @@ def _due(db, at, *, audit=False):
         dict(at=at, lead=timedelta(seconds=experiment.LATE_SECONDS),
              capture_window=timedelta(seconds=experiment.LATE_TOLERANCE_SECONDS),
              window=READ_WINDOW, finish=DECISION_GRACE, status_window=STATUS_WINDOW,
-             policy=paper_depth.NATIVE_CAMPAIGN_POLICY)).fetchall()
+             policy=paper_depth.NATIVE_CAMPAIGN_POLICY, event=event, start=start)).fetchall()
 
 
 def dispatch_progress(db, at):
@@ -204,38 +211,15 @@ def _slot(family):
     return 'total' if family == 'total' else 'side'
 
 
-def _occupied(db, ids):
-    blocked = defaultdict(set)
-    if ids:
-        for row in db.execute('''SELECT d.game_id,ticket->>'family' AS family
-            FROM public.paper_first_decision d CROSS JOIN LATERAL jsonb_array_elements(d.payload->'tickets') ticket
-            WHERE d.game_id=ANY(%s) AND d.state='trade' ''', (list(ids),)):
-            if row['family']:
-                blocked[row['game_id']].add(_slot(row['family']))
-            else:
-                blocked[row['game_id']].update(('side', 'total'))
+def _occupied(db, game_id):
+    blocked = set()
+    for row in db.execute('''SELECT ticket->>'family' AS family
+        FROM public.paper_first_decision d CROSS JOIN LATERAL jsonb_array_elements(d.payload->'tickets') ticket
+        WHERE d.game_id=%s AND d.state='trade' ''', (game_id,)):
+        if not row['family']:
+            return {'side', 'total'}
+        blocked.add(_slot(row['family']))
     return blocked
-
-
-def _shortlist(rows, campaigns):
-    shortlisted = defaultdict(list)
-    malformed = defaultdict(int)
-    for offer in rows:
-        quote, ref = offer['quote'], offer['reference']
-        if not offer['executable'] or not ref or not ref.get('probability'):
-            continue
-        if not quote['posted'].get('native_price_probability'):
-            continue
-        key = offer['game_link']['sgo_event_id'], stamp(offer['game_link']['sgo_start'])
-        try:
-            price = F(quote['posted']['native_price_probability'])
-            probability = F(ref['probability'])
-        except (ArithmeticError, TypeError, ValueError):
-            malformed[key] += 1
-            continue
-        if F(1, 4) <= price <= F(3, 4) and probability / price - 1 >= campaigns[key]:
-            shortlisted[key].append(offer)
-    return shortlisted, malformed
 
 
 def _ticket(row, offer, at):
@@ -274,23 +258,25 @@ def _ticket(row, offer, at):
                 quote_expires_at=until.isoformat())
 
 
-def _save(db, row, state, reason, at, tickets=(), offers=(), *, sizing_errors=0, observation=None):
+def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=0, observation=None):
     expires = min((stamp(ticket['quote_expires_at']) for ticket in tickets), default=None)
     payload = dict(title=row['title'], league=row['league'], tickets=list(tickets),
                    source='dashboard', fees_included=False)
-    if at is not None:
-        usable = [offer for offer in offers if offer['executable'] and offer['reference']]
-        payload['board'] = dict(offers=max(len(offers), bool(observation)), usable=len(usable))
+    if offers is not None:
+        payload['board'] = dict(offers=max(offers.offers, bool(observation)), usable=offers.usable)
         if sizing_errors:
             payload['board']['sizing_errors'] = sizing_errors
-        if example := next(iter(usable or offers), None):
-            payload['board'].update(offer_id=example['quote']['id'], revision=example['snapshot_id'])
+        if offers.example:
+            payload['board'].update(offers.example)
         if observation is None:
-            chosen = [offer for offer in usable if tickets and offer['snapshot_id'] == tickets[0]['frozen_quote_id']]
-            observation = _latest_observation(chosen or usable or offers, at)
+            chosen = [offer for offer in offers.candidates
+                      if tickets and offer['snapshot_id'] == tickets[0]['frozen_quote_id']]
+            observation = _latest_observation(chosen or offers.witnesses, at)
         if state == 'evidence_failure' and observation:
             payload['board'].update(offer_id=observation['offer_id'], revision=observation['revision'],
                                     observed=observation)
+    elif at is not None:
+        payload['board'] = dict(read_error=reason)
     saved = db.execute('''WITH decision AS MATERIALIZED (SELECT clock_timestamp() AS at)
       INSERT INTO public.paper_first_decision(campaign_id,game_id,schedule_id,target_at,deadline_at,
         board_read_at,decided_at,state,reason,quote_expires_at,payload)
@@ -309,93 +295,156 @@ def _save(db, row, state, reason, at, tickets=(), offers=(), *, sizing_errors=0,
 def _latest_observation(offers, at):
     observed = []
     for offer in offers:
-        quote, book = offer['quote'], offer['book']
-        price, received = quote['display'].get('posted_odds'), book.get('received_at')
-        if price and received and quote['book_status'] != 'withdrawn':
+        try:
+            quote, book = offer['quote'], offer['book']
+            price, received = quote['display'].get('posted_odds'), book.get('received_at')
+            if not price or not received or quote['book_status'] == 'withdrawn':
+                continue
             valid = book.get('valid_until') or quote.get('execution_valid_until')
             execution_until = dashboard_execution_until(book)
             started, status = paper_t10_trail.receipt_facts(book)
-            observed.append(dict(offer_id=quote['id'], revision=offer['snapshot_id'],
-                                 venue=quote['venue'], family=quote['family'], selection_label=quote['selection_label'],
-                                 line=quote['line'], posted_odds=price, received_at=received,
-                                 market_id=book.get('market_id'), offer_published_at=offer['published_at'].isoformat(),
-                                 request_started_at=started, http_status=status, valid_until=valid,
-                                 confirmation_until=valid,
-                                 confirmation_state='expired' if execution_until and execution_until <= at else 'current',
-                                 reason=quote.get('eligibility_reason') or quote['liquidity'].get('reason')))
-    return max(observed, key=lambda item: stamp(item['received_at']), default=None)
+            received_at = stamp(received)
+            observation = dict(offer_id=quote['id'], revision=offer['snapshot_id'],
+                               venue=quote['venue'], family=quote['family'], selection_label=quote['selection_label'],
+                               line=quote['line'], posted_odds=price, received_at=received,
+                               market_id=book.get('market_id'), offer_published_at=offer['published_at'].isoformat(),
+                               request_started_at=started, http_status=status, valid_until=valid,
+                               confirmation_until=valid,
+                               confirmation_state='expired' if execution_until and execution_until <= at else 'current',
+                               reason=quote.get('eligibility_reason') or quote['liquidity'].get('reason'))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        observed.append((received_at, observation))
+    return max(observed, key=lambda item: item[0], default=(None, None))[1]
 
 
-def publish(db):
-    # Take a session lock before acquiring the repeatable-read snapshot so two
-    # dispatchers cannot select overlapping positions from different snapshots.
+def _read_occurrence(db, game, rows, at):
+    minimum = min(F(row['config']['minimum_ev']) for row in rows)
+    try:
+        # A canceled statement invalidates its savepoint, leaving the
+        # occurrence transaction available to record the failed read.
+        with db.transaction():
+            offers = paper_offers(db, game=game, at=at, minimum_ev=minimum)
+            observation = (paper_t10_trail.committed_observations(db, [game], at=at).get(game)
+                           if not offers.usable else None)
+        return offers, observation, None
+    except QueryCanceled as error:
+        reason = ('dashboard_evidence_read_timeout' if 'statement timeout' in (error.diag.message_primary or '')
+                  else 'dashboard_evidence_read_cancelled')
+        failure(__name__, reason, error)
+        return None, None, reason
+    except (DataError, AttributeError, KeyError, ValueError, ArithmeticError, TypeError) as error:
+        failure(__name__, 'dashboard_evidence_malformed', error)
+        return None, None, 'dashboard_evidence_malformed'
+
+
+def _write_occurrence(db, rows, at, offers, observation, read_error):
+    # Refresh the capacity check after evidence reads, immediately before the
+    # occurrence can add schedule, decision, or trail records.
+    experiment._storage_runway(db, len(rows) * 5120)
+    identity = _bind_schedule(db, rows[0], at)
+    if not identity:
+        return 0
+    game_id, schedule_id = identity
+    live = at <= rows[0]['target_at'] + READ_WINDOW
+    blocked = _occupied(db, game_id) if live and not read_error else set()
+    count = 0
+    for row in rows:
+        row = dict(row, game_id=game_id, schedule_id=schedule_id)
+        if not live:
+            count += _save(db, row, 'deadline_miss', 'dashboard_read_window_missed', None)
+            continue
+        if read_error:
+            count += _save(db, row, 'evidence_failure', read_error, at)
+            continue
+
+        candidates = []
+        sizing_errors = offers.malformed
+        for offer in offers.candidates:
+            try:
+                ticket = _ticket(row, offer, at)
+            except (AttributeError, KeyError, ValueError, ArithmeticError, TypeError):
+                sizing_errors += 1
+                continue
+            if ticket and _slot(ticket['family']) not in blocked:
+                candidates.append(ticket)
+        selected = paper.best_tickets(candidates, row['config']['portfolio_rule'])
+        if selected:
+            for ticket in selected:
+                del ticket['portfolio_selection']
+            added = _save(db, row, 'trade', 'qualified_dashboard_trade', at, selected, offers,
+                          sizing_errors=sizing_errors)
+            if added:
+                blocked.update(_slot(ticket['family']) for ticket in selected)
+        elif sizing_errors:
+            added = _save(db, row, 'evidence_failure', 'dashboard_sizing_failed', at,
+                          offers=offers, sizing_errors=sizing_errors)
+        elif offers.usable:
+            added = _save(db, row, 'pass', 'no_nonconflicting_dashboard_trade', at, offers=offers)
+        else:
+            added = _save(db, row, 'evidence_failure', 'dashboard_offers_unavailable', at,
+                          offers=offers, observation=observation)
+        count += added
+    return count
+
+
+def _publish_occurrence(db, game):
+    # The two-key namespace is distinct from the dispatch lock. Take the
+    # event lock before opening a snapshot, and share it across reschedules
+    # because occupied slots belong to the game. This also protects workers
+    # that are still finishing after a dispatcher connection drops.
+    lock = '(%s, hashtext(%s))'
+    lock_args = DISPATCH_LOCK, game[0]
+    if not db.execute(f'SELECT pg_try_advisory_lock{lock} AS held', lock_args).fetchone()['held']:
+        return 0
+    try:
+        while True:
+            live = False
+            try:
+                with db.transaction():
+                    db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+                    db.execute("SET LOCAL statement_timeout='4s'")
+                    db.execute('SET LOCAL jit=off')
+                    at = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
+                    rows = _due(db, at, game=game)
+                    if not rows:
+                        return 0
+                    live = at <= rows[0]['target_at'] + READ_WINDOW
+                    sample = _read_occurrence(db, game, rows, at) if live else (None, None, None)
+                    return _write_occurrence(db, rows, at, *sample)
+            except SerializationFailure:
+                # A concurrent writer can change the trail or schedule.
+                # Discard every sampled value and recheck the live window
+                # before reading again. Miss reconciliation can wait a tick.
+                if not live:
+                    return 0
+    finally:
+        db.execute(f'SELECT pg_advisory_unlock{lock}', lock_args)
+
+
+def publish(db, *, connector=None):
+    """Dispatch due occurrences. Worker callers supply independent connections."""
     if not db.execute('SELECT pg_try_advisory_lock(%s) AS held', (DISPATCH_LOCK,)).fetchone()['held']:
         return 0
     try:
         with db.transaction():
-            db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
             db.execute("SET LOCAL statement_timeout='4s'")
             at = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
             rows = _due(db, at)
             if not rows:
                 return 0
-            live = [row for row in rows if at <= row['target_at']+READ_WINDOW]
-            floors = {}
-            for row in live:
-                key = row['source_event_id'],row['starts_at']
-                minimum = F(row['config']['minimum_ev'])
-                floors[key] = min(floors.get(key, minimum), minimum)
-            quotes = current_offers(db, games=floors, at=at, paper=True)
-            shortlist, malformed = _shortlist(quotes, floors)
-            blocked = _occupied(db, {row['game_id'] for row in live if row['game_id']})
-            sampled = defaultdict(list)
-            for offer in quotes:
-                sampled[offer['event_id'], offer['starts_at']].append(offer)
-            unavailable = [key for key in floors if not any(
-                offer['executable'] and offer['reference'] for offer in sampled[key])]
-            observations = paper_t10_trail.committed_observations(db, unavailable, at=at)
+            # Keep the aggregate dispatch estimate, including overlapping
+            # campaigns, under the existing SQL and disk runway guards.
             experiment._storage_runway(db, len(rows) * 5120)
-            count = 0
-            identities = {}
-            for row in rows:
-                key = row['source_event_id'], row['starts_at']
-                if key not in identities:
-                    identities[key] = _bind_schedule(db, row, at)
-                if not identities[key]:
-                    continue
-                row['game_id'], row['schedule_id'] = identities[key]
-                if at > row['target_at'] + READ_WINDOW:
-                    count += _save(db,row,'deadline_miss','dashboard_read_window_missed',None)
-                    continue
-                game = row['game_id']
-                offers = sampled[key]
-                candidates = []
-                sizing_errors = malformed[key]
-                for offer in shortlist.get(key, ()):
-                    try:
-                        ticket = _ticket(row, offer, at)
-                    except (KeyError, ValueError, ArithmeticError, TypeError):
-                        sizing_errors += 1
-                        continue
-                    if ticket and _slot(ticket['family']) not in blocked[game]:
-                        candidates.append(ticket)
-                selected = paper.best_tickets(candidates,row['config']['portfolio_rule'])
-                if selected:
-                    for ticket in selected:
-                        del ticket['portfolio_selection']
-                    added = _save(db,row,'trade','qualified_dashboard_trade',at,selected,offers,
-                                  sizing_errors=sizing_errors)
-                    if added:
-                        blocked[game].update(_slot(ticket['family']) for ticket in selected)
-                    count += added
-                elif sizing_errors:
-                    count += _save(db,row,'evidence_failure','dashboard_sizing_failed',at,offers=offers,
-                                   sizing_errors=sizing_errors)
-                elif any(offer['executable'] and offer['reference'] for offer in offers):
-                    count += _save(db,row,'pass','no_nonconflicting_dashboard_trade',at,offers=offers)
-                else:
-                    count += _save(db,row,'evidence_failure','dashboard_offers_unavailable',at,
-                                   offers=offers, observation=observations.get(key))
-            return count
+        games = dict.fromkeys((row['source_event_id'], row['starts_at']) for row in rows)
+        if connector is None or len(games) == 1:
+            return sum(_publish_occurrence(db, game) for game in games)
+
+        def dispatch(game):
+            with connector() as occurrence_db:
+                return _publish_occurrence(occurrence_db, game)
+
+        with ThreadPoolExecutor(max_workers=OCCURRENCE_WORKERS, thread_name_prefix='paper-occurrence') as workers:
+            return sum(workers.map(dispatch, games))
     finally:
         db.execute('SELECT pg_advisory_unlock(%s)', (DISPATCH_LOCK,))

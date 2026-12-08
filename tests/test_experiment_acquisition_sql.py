@@ -129,7 +129,8 @@ class ExperimentAcquisitionSQL(PregameFixture):
         from app.collection.runtime_status import RuntimeState
         from app.collection.sportsgameodds_worker import SportsGameOddsWorker
         from app.dashboard.current_state import CurrentStore
-        from app.research import paper_board, records
+        from app.research import records
+        from app.storage.native_trading_dashboard import current_offers
         from app.storage import native_trading
         from app.storage.store import stamp
         from tests.test_native_trading_sql import native_book
@@ -209,7 +210,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
             dashboard = native_trading.dashboard(db, at=now, until=start + timedelta(minutes=1),
                 live_projection=True, focused=True, view='upcoming', pins=[baseline['id']])
             visible, = dashboard['tracked_offers']
-            seen, = paper_board.current_offers(db, at=now, games={(event_id, start)}, paper=True)
+            seen, = current_offers(db, at=now, games={(event_id, start)}, paper=True)
             self.assertEqual((visible['revision'], seen['snapshot_id']), (head['snapshot_id'],) * 2)
             self.assertIsNotNone(seen['reference'])
             self.assertTrue(seen['executable'])

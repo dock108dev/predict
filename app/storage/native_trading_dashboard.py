@@ -2,6 +2,7 @@
 
 from collections import Counter
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import timedelta, timezone
 from fractions import Fraction as F
 from time import monotonic
@@ -706,6 +707,7 @@ def _current_market_heads(
     db, *, parameters, at, timings, event=None, games=None, ids=None, pins=(),
     search=None, update_scope=None, focused=False, compact=None,
     qualified=True, stake=None, shortest=None, longest=None, filter_odds=False, executable_only=False, main_only=False,
+    paper=False,
 ):
     """Read and classify the committed offer, book and valuation together.
 
@@ -817,8 +819,20 @@ def _current_market_heads(
     # Fence the small focused head set before PostgreSQL joins snapshot JSON.
     # The full board can stream its broader in-scope heads through the joins.
     # Read committed book facts for both; load depth only to classify an unpriced current offer.
-    head_strategy = "MATERIALIZED" if focused or compact else "NOT MATERIALIZED"
+    head_strategy = "MATERIALIZED" if focused or compact or paper else "NOT MATERIALIZED"
     book_strategy = "MATERIALIZED" if executable_only else "NOT MATERIALIZED"
+    # Paper needs scalar selection inputs and the identity/clock of its ledger
+    # witness. Full depth, contracts, and reference documents stay in PostgreSQL
+    # until a head clears the exact before-fee screen.
+    paper_fields = """, snap."row"->'id' paper_offer_id,
+        rank.posted->'native_price_probability' paper_price,
+        snap.reference->'probability' paper_probability,
+        jsonb_typeof(snap.reference)='object' paper_reference_object,
+        COALESCE(snap.reference NOT IN ('null','{}','[]','""','false','0'),false) paper_has_reference,
+        snap.book->>'received_at' paper_received_at""" if paper else ""
+    snapshot_join = """JOIN LATERAL (
+        SELECT payload FROM public.native_trading_snapshot WHERE id=o.snapshot_id LIMIT 1
+    ) s ON true""" if paper else "JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id"
     rows = db.execute(
         f"""WITH scoped_heads AS {head_strategy} (
           SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.published_at,o.starts_at,o.line_role,
@@ -849,8 +863,8 @@ def _current_market_heads(
         o.game_link,o.line_role,rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
         COALESCE(rank.calculation->>'reason',rank.liquidity->>'reference_reason',
                  rank.liquidity->>'reason') valuation_reason,
-        CASE WHEN %(qualified)s THEN snap.dashboard_depth END committed_depth,
-        CASE WHEN %(qualified)s THEN snap.dashboard_calculation END committed_calculation,
+        {'NULL' if paper else 'CASE WHEN %(qualified)s THEN snap.dashboard_depth END'} committed_depth,
+        {'NULL' if paper else 'CASE WHEN %(qualified)s THEN snap.dashboard_calculation END'} committed_calculation,
         {occurrence_start} occurrence_start,
         LEAST(o.lifecycle_until,o.starts_at,
             (source_event.scheduled_start)::timestamptz) ranked_until,
@@ -874,16 +888,14 @@ def _current_market_heads(
         + _game_closed("o.game_link", "%(at)s")
         + """ game_closed,
         o.starts_at<=%(at)s OR o.starts_at>%(until)s outside_window
-        """ + in_scope + """
-        FROM book_heads o JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
-        """
+        """ + in_scope + paper_fields + " FROM book_heads o " + snapshot_join
         + _source_event("o.game_link")
         + f""" LEFT JOIN LATERAL jsonb_to_record(
             CASE WHEN %(show_all)s OR %(show_upcoming)s OR o.id=ANY(%(pins)s)
                 OR (o.active AND {book_eligible})
                 THEN s.payload END
         ) snap("row" jsonb, fee_mode jsonb, reference jsonb,
-               dashboard_depth jsonb, dashboard_calculation jsonb) ON true
+               {'book jsonb' if paper else 'dashboard_depth jsonb, dashboard_calculation jsonb'}) ON true
         LEFT JOIN LATERAL jsonb_to_record(snap."row")
             rank(bet_id text,kickoff text,calculation jsonb,display jsonb,game text,times jsonb,
                  posted jsonb,liquidity jsonb) ON true
@@ -916,7 +928,7 @@ def _current_market_heads(
         execution_expired = expiry is not None and expiry <= at
         net_ev = (
             F(found["net_ev_ratio"])
-            if fresh and not gap and not execution_expired and found["net_ev_ratio"] is not None
+            if not paper and fresh and not gap and not execution_expired and found["net_ev_ratio"] is not None
             else None
         )
         item = dict(found, fresh=fresh, valuation_gap=gap, net_ev=net_ev, execution_expired=execution_expired)
@@ -981,6 +993,125 @@ def current_offers(
                     fee_mode=mode) if exact else {}),
         ))
     return offers
+
+
+@dataclass(frozen=True)
+class PaperOffers:
+    offers: int = 0
+    usable: int = 0
+    example: dict | None = None
+    witnesses: tuple[dict, ...] = ()
+    candidates: tuple[dict, ...] = ()
+    malformed: int = 0
+
+
+def _paper_inputs(db, candidate_ids, witness_id):
+    ids = list(candidate_ids)
+    if witness_id and witness_id not in ids:
+        ids.append(witness_id)
+    if not ids:
+        return {}
+    # The occurrence already supplied exact head IDs. Keep the planner on
+    # those indexed reads even when a busy slate leaves many retained images.
+    rows = db.execute("""SELECT requested.id,saved."row" view,saved.book,
+        saved.dashboard_depth committed_depth,saved.dashboard_calculation committed_calculation,
+        CASE WHEN requested.id=ANY(%(candidates)s) THEN saved.record END record,
+        CASE WHEN requested.id=ANY(%(candidates)s) THEN saved.reference END reference
+        FROM unnest(%(ids)s::text[]) requested(id)
+        JOIN LATERAL (
+            SELECT payload FROM public.native_trading_snapshot WHERE id=requested.id LIMIT 1
+        ) s ON true CROSS JOIN LATERAL jsonb_to_record(s.payload) saved(
+            "row" jsonb, book jsonb, record jsonb, reference jsonb,
+            dashboard_depth jsonb, dashboard_calculation jsonb
+        )""", dict(ids=ids, candidates=list(candidate_ids))).fetchall()
+    return {row['id']: row for row in rows}
+
+
+def _paper_observed_clock(row):
+    # Match the legacy quote projection, which clears the displayed price
+    # when the book is neither fresh nor carried through a stream gap.
+    if not (row['active'] and (row['fresh'] or row['book_reason'] == BOOK_GAP)
+            and row['posted_odds'] and row['paper_received_at']):
+        return None
+    try:
+        return stamp(row['paper_received_at'])
+    except (TypeError, ValueError):
+        return None
+
+
+def _paper_offer(db, row, saved, *, at, mode):
+    row = {**row, **{name: saved[name] for name in ('committed_depth', 'committed_calculation')}}
+    stake, shortest, longest = F(DASHBOARD_MIN_DEPTH_USD), F(1), F(0)
+    try:
+        _rank_dashboard_depth(db, [row], at=at, mode=mode, stake=stake, shortest=shortest, longest=longest)
+        if not row.get('dashboard_depth'):
+            row['eligibility_reason'] = _dashboard_exclusion(row, stake=stake, shortest=shortest, longest=longest)
+    except (ArithmeticError, KeyError, TypeError, ValueError):
+        # A damaged display value cannot hide the exact sizing evidence or
+        # prevent the ledger from retaining this observed price.
+        row['eligibility_reason'] = 'dashboard_sizing_failed'
+    quote = _dashboard_row(saved['view'], {
+        **row, 'upcoming_unranked': 'eligibility_reason' in row,
+    })
+    return dict(snapshot_id=row['snapshot_id'], published_at=row['published_at'], game_link=row['game_link'],
+                quote=quote, event_id=row['game_link']['sgo_event_id'], starts_at=row['occurrence_start'],
+                reference=saved['reference'], reference_valid_until=row['reference_valid_until'],
+                executable=row['paper_executable'], book=saved['book'], record=saved['record'])
+
+
+def paper_offers(db, *, game, at, minimum_ev, timings=None):
+    """Screen one occurrence under the caller's committed read snapshot."""
+    timings = {} if timings is None else timings
+    rows, _, mode, _, head_count = _current_market_heads(
+        db, at=at, timings=timings, games=[game], paper=True,
+        parameters=dict(at=at, until=at+HORIZON, show_all=False, show_upcoming=True,
+                        qualified=True, fresh_only=False, sport=None, family=None, venue=None,
+                        sort_age=False, pins=[]),
+    )
+    start = monotonic()
+    rows.sort(key=lambda row: row['id'])
+    usable, candidates, malformed = [], {}, 0
+    for row in rows:
+        row['paper_executable'] = bool(row['fresh'] and not row['execution_expired'] and row['posted_probability'])
+        if not (row['paper_executable'] and row['paper_has_reference'] and _current_reference(row) is None):
+            continue
+        usable.append(row)
+        if not row['paper_reference_object']:
+            malformed += 1
+            continue
+        price, probability = row['paper_price'], row['paper_probability']
+        if not price or not probability:
+            continue
+        try:
+            price, probability = F(price), F(probability)
+        except (ArithmeticError, TypeError, ValueError):
+            malformed += 1
+            continue
+        if F(1, 4) <= price <= F(3, 4) and probability / price - 1 >= minimum_ev:
+            candidates[row['snapshot_id']] = row
+    examples = usable or rows
+    example = next(iter(examples), None)
+    observed = ((clock, row) for row in examples if (clock := _paper_observed_clock(row)))
+    _, witness = max(observed, key=lambda item: item[0], default=(None, None))
+    witness_id = witness['snapshot_id'] if witness else None
+    timings['screen'] = (monotonic() - start) * 1000
+
+    start = monotonic()
+    inputs = _paper_inputs(db, candidates, witness_id)
+    requested = {**candidates, **({witness_id: witness} if witness_id else {})}
+    hydrated = {}
+    for key, row in requested.items():
+        try:
+            hydrated[key] = _paper_offer(db, row, inputs[key], at=at, mode=mode)
+        except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
+            malformed += int(key in candidates)
+    timings.update(heads_screened=head_count, snapshots_hydrated=len(inputs), candidates=len(candidates),
+                   hydration=(monotonic() - start) * 1000)
+    return PaperOffers(offers=len(rows), usable=len(usable), malformed=malformed,
+                       example=dict(offer_id=example['paper_offer_id'], revision=example['snapshot_id'])
+                       if example else None,
+                       witnesses=(hydrated[witness_id],) if witness_id in hydrated else (),
+                       candidates=tuple(hydrated[key] for key in candidates if key in hydrated))
 
 
 def dashboard(

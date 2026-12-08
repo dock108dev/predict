@@ -25,12 +25,15 @@ from tests.test_paper_first_decision_wave_sql import (
     committed_rows,
     fixture_campaign,
     seed_dashboard_wave,
+    worker_tick,
 )
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class FirstDecisionBrowser(WaveFixture):
-    async def test_unavailable_game_links_to_the_expired_committed_quote_in_admin(self):
+    async def test_unavailable_games_link_to_expired_quote_and_read_timeout_in_admin(
+        self,
+    ):
         now = experiment.utc()
         target = now - timedelta(seconds=1)
         with self.connect() as db:
@@ -41,16 +44,45 @@ class FirstDecisionBrowser(WaveFixture):
                 (target,),
             )
             game = seed_dashboard_wave(self, db, now - timedelta(seconds=25), target)
-            paper_t10_trail.record_attempts(db, [dict(
-                source_event_id=game["source_event_id"],
-                native_event_id="fixture-native-event",
-                market_id="selected-sibling-market",
-                starts_at=game["starts_at"],
-                selected_at=target,
-                reason="ended_before_dispatch",
-            )])
-            self.assertEqual(paper_board.publish(db), 1)
-            (decision,) = committed_rows(db, campaign)
+            slow = seed_dashboard_wave(
+                self,
+                db,
+                now,
+                target,
+                variant=("slow-audit", "Boston Celtics", "Miami Heat"),
+            )
+            paper_t10_trail.record_attempts(
+                db,
+                [
+                    dict(
+                        source_event_id=game["source_event_id"],
+                        native_event_id="fixture-native-event",
+                        market_id="selected-sibling-market",
+                        starts_at=game["starts_at"],
+                        selected_at=target,
+                        reason="ended_before_dispatch",
+                    )
+                ],
+            )
+        read = paper_board.paper_offers
+
+        def time_out_one(connection, **kwargs):
+            if kwargs["game"][0] == slow["source_event_id"]:
+                connection.execute("SET LOCAL statement_timeout='75ms'")
+                connection.execute("SELECT pg_sleep(0.5)")
+                raise AssertionError("PostgreSQL did not cancel the slow read")
+            return read(connection, **kwargs)
+
+        with patch.object(paper_board, "paper_offers", side_effect=time_out_one):
+            self.assertIn(
+                "last_committed_at", await asyncio.to_thread(worker_tick, self.connect)
+            )
+        with self.connect() as db:
+            decisions = {
+                row["source_event_id"]: row for row in committed_rows(db, campaign)
+            }
+        decision = decisions[game["source_event_id"]]
+        timeout = decisions[slow["source_event_id"]]
         observed = decision["payload"]["board"]["observed"]
         provider = InjectedTestProvider()
         provider.database_mode = True
@@ -69,17 +101,26 @@ class FirstDecisionBrowser(WaveFixture):
                 side_effect=lambda: connect(self.name),
             ),
         ):
-            async with TestServer(create_app(provider, owner())) as server, async_playwright() as pw:
+            async with (
+                TestServer(create_app(provider, owner())) as server,
+                async_playwright() as pw,
+            ):
                 browser = await pw.chromium.launch(
                     executable_path=os.getenv("PREDICT_CI_CHROMIUM")
                 )
                 page = await browser.new_page(viewport=dict(width=390, height=844))
-                await page.goto(str(server.make_url(f"/experiments?campaign={campaign}&view=audit")))
+                await page.goto(
+                    str(server.make_url(f"/experiments?campaign={campaign}&view=audit"))
+                )
                 await page.get_by_text("Why games were skipped", exact=True).click()
-                game = page.locator(f"[data-first-decision-game='{decision['game_id']}']")
+                game = page.locator(
+                    f"[data-first-decision-game='{decision['game_id']}']"
+                )
                 await expect(game).to_contain_text(observed["posted_odds"])
                 await game.get_by_role("link", name="T−10 trail").click()
-                await expect(page.get_by_role("heading", name="T−10 trail")).to_be_visible()
+                await expect(
+                    page.get_by_role("heading", name="T−10 trail")
+                ).to_be_visible()
                 trail = page.locator("#trail-results > details")
                 await expect(trail).to_have_count(1)
                 await expect(trail).to_contain_text(observed["posted_odds"])
@@ -92,22 +133,66 @@ class FirstDecisionBrowser(WaveFixture):
                 await expect(
                     attempts.get_by_text("ended before dispatch", exact=True)
                 ).to_be_visible()
-                self.assertEqual(await page.locator("body").evaluate("(body) => body.scrollWidth"), 390)
-                response = await page.request.get(str(server.make_url(
-                    "/api/admin/t-10?event_id=" + decision["source_event_id"]
-                )))
+                self.assertEqual(
+                    await page.locator("body").evaluate("(body) => body.scrollWidth"),
+                    390,
+                )
+                response = await page.request.get(
+                    str(
+                        server.make_url(
+                            "/api/admin/t-10?event_id=" + decision["source_event_id"]
+                        )
+                    )
+                )
                 self.assertTrue(response.ok)
                 value = await response.json()
                 (row,) = value["rows"]
                 self.assertEqual(row["posted_odds"], observed["posted_odds"])
                 self.assertEqual(
                     experiment.stamp(row["valid_until"]),
-                    experiment.stamp(observed.get("valid_until") or observed["confirmation_until"]),
+                    experiment.stamp(
+                        observed.get("valid_until") or observed["confirmation_until"]
+                    ),
                 )
                 self.assertEqual(value["provider_requests"], 0)
                 self.assertEqual(
-                    (await page.request.get(str(server.make_url("/api/admin/t-10?target_at=tomorrow")))).status,
+                    (
+                        await page.request.get(
+                            str(server.make_url("/api/admin/t-10?target_at=tomorrow"))
+                        )
+                    ).status,
                     422,
+                )
+                await page.goto(
+                    str(server.make_url(f"/experiments?campaign={campaign}&view=audit"))
+                )
+                await page.get_by_text("Why games were skipped", exact=True).click()
+                slow_game = page.locator(
+                    f"[data-first-decision-game='{timeout['game_id']}']"
+                )
+                await expect(slow_game).to_contain_text(
+                    "Evidence failure · The committed offer read timed out"
+                )
+                await slow_game.get_by_role("link", name="T−10 trail").click()
+                await expect(trail).to_have_count(1)
+                await expect(trail).to_contain_text(
+                    "The committed offer read timed out"
+                )
+                await expect(
+                    trail.get_by_text("decision read", exact=True)
+                ).to_be_visible()
+                response = await page.request.get(
+                    str(
+                        server.make_url(
+                            "/api/admin/t-10?event_id=" + timeout["source_event_id"]
+                        )
+                    )
+                )
+                self.assertTrue(response.ok)
+                (row,) = (await response.json())["rows"]
+                self.assertEqual(
+                    (row["skip_reason"], row["missing_stage"]),
+                    ("dashboard_evidence_read_timeout", "decision_read"),
                 )
                 await browser.close()
 

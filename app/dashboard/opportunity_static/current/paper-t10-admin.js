@@ -6,6 +6,11 @@ const query = new URLSearchParams(location.search);
 query.delete('section');
 const status = byId('trail-status');
 const retry = byId('trail-retry');
+const readFailures = {
+  dashboard_evidence_read_timeout: 'The committed offer read timed out',
+  dashboard_evidence_read_cancelled: 'The committed offer read was canceled',
+  dashboard_evidence_malformed: 'The committed offer evidence could not be read',
+};
 const exactClock = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York', month: 'short', day: 'numeric', year: 'numeric',
   hour: 'numeric', minute: '2-digit', second: '2-digit',
@@ -17,7 +22,7 @@ function clock(value) {
 }
 
 function disposition(value) {
-  return value ? value.replaceAll('_', ' ') : 'Unrecorded';
+  return value ? readFailures[value] ?? value.replaceAll('_', ' ') : 'Unrecorded';
 }
 
 function section(title, values) {

@@ -58,7 +58,7 @@ def run_dashboard_decisions(stop, *, connector=connect, report=_ignore):
             while not stop.is_set():
                 status['last_attempt_at'] = experiment.utc().isoformat()
                 try:
-                    committed = paper_board.publish(db)
+                    committed = paper_board.publish(db, connector=connector)
                 except SerializationFailure:
                     # A working commit can update this occurrence during our
                     # repeatable read. Sample its new head on the next tick.

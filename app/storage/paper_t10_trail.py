@@ -274,7 +274,8 @@ def record_decision(db, row, *, decided_at, at, state, reason, observation):
             posted_odds=excluded.posted_odds,confirmation_state=excluded.confirmation_state,
             skip_reason=excluded.skip_reason,
             missing_stage=CASE
-                WHEN %(state)s IN ('trade','pass','deadline_miss') OR excluded.offer_revision IS NOT NULL
+                WHEN %(state)s IN ('trade','pass','deadline_miss') OR excluded.missing_stage='decision_read'
+                    OR excluded.offer_revision IS NOT NULL
                     THEN excluded.missing_stage
                 WHEN COALESCE(trail.sportsbook_written_at,excluded.sportsbook_written_at) IS NULL
                     THEN 'sportsbook_working_admission'
@@ -292,13 +293,14 @@ def record_decision(db, row, *, decided_at, at, state, reason, observation):
               valid=observation.get('valid_until'), match='matched' if observation else None,
               revision=observation.get('revision'), published=observation.get('offer_published_at'),
               price=observation.get('posted_odds'), confirmation=observation.get('confirmation_state'),
-              stage=_missing_stage(state, observation)))
+              stage=_missing_stage(state, reason, observation)))
 
 
-def _missing_stage(state, observation):
+def _missing_stage(state, reason, observation):
     if state in ('trade','pass'):
         return None
-    if state == 'deadline_miss':
+    if state == 'deadline_miss' or reason in ('dashboard_evidence_read_timeout',
+            'dashboard_evidence_read_cancelled', 'dashboard_evidence_malformed'):
         return 'decision_read'
     if not observation:
         return 'sportsbook_working_admission'
