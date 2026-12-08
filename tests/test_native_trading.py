@@ -247,7 +247,7 @@ def test_novig_discovery_publishes_before_a_slower_venue_catalog(monkeypatch):
         kickoff = (AT + timedelta(hours=1)).isoformat()
         expiry = AT + timedelta(seconds=5)
         event = dict(scheduled_start=kickoff)
-        offer = dict(venue="novig", _record=dict(event=event),
+        offer = dict(venue="novig", event_id="first", market_id="main", _record=dict(event=event),
                      contract=dict(family="moneyline"), valid_until=expiry.isoformat())
         slower = dict(offer, venue="kalshi")
         service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set(),
@@ -289,6 +289,37 @@ def test_novig_discovery_publishes_before_a_slower_venue_catalog(monkeypatch):
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(exercise())
+
+
+def test_novig_catalog_first_write_covers_games_before_remaining_alternates():
+    from app.collection.native_trading import NativeTrading, WRITE_BATCH
+
+    trader = NativeTrading(None, now=lambda: AT)
+    expiry = (AT + timedelta(seconds=5)).isoformat()
+    books = {}
+
+    def market(event, name, *, alternate=True, fresh=True):
+        for side in ("home", "away"):
+            books[f"{name}:{side}"] = dict(
+                event_id=event, market_id=name, levels=[dict(price="1/2", quantity="20")],
+                valid_until=expiry if fresh else AT.isoformat(),
+                _record=dict(comparison_source_metadata=dict(alternate=alternate)),
+            )
+
+    for index in range(WRITE_BATCH // 2 + 1):
+        market("earlier-game", f"alternate-{index}")
+    market("earlier-game", "earlier-main", alternate=False)
+    market("later-game", "later-expired-main", alternate=False, fresh=False)
+    market("later-game", "later-main", alternate=False)
+    market("later-game", "later-exact")
+    trader.references["later-exact:away"] = AT + timedelta(minutes=1)
+
+    original_first_write = list(books)[:WRITE_BATCH]
+    assert not any(cid.startswith("later-") for cid in original_first_write)
+    ordered = trader._novig_discovery_order(books)
+    assert list(ordered)[:4] == ["earlier-main:home", "earlier-main:away",
+                                 "later-exact:home", "later-exact:away"]
+    assert ordered == books
 
 
 def test_sportsbook_invalidation_reaches_filtered_native_venues():

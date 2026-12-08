@@ -473,7 +473,7 @@ class NativeTrading:
                         if cid in self.bindings or len(self.bindings) < MAX_BINDINGS:
                             self.bindings[cid] = binding
                     if found:
-                        await self.save(found)
+                        await self.save(self._novig_discovery_order(found) if venue == "novig" else found)
             self.bindings = {
                 cid: b
                 for cid, b in self.bindings.items()
@@ -502,6 +502,29 @@ class NativeTrading:
             )
             self.progress["workers"].setdefault("native_discovery", {})["last_completed_at"] = self.now().isoformat()
             await asyncio.sleep(1)
+
+    def _novig_discovery_order(self, books):
+        """Give each discovered event a priced market before publishing its remaining lines."""
+        at = self.now()
+        first_by_event = {}
+        for cid, book in books.items():
+            expiry = book.get("valid_until")
+            if book.get("reason") or not book.get("levels") or not expiry or stamp(expiry) <= at:
+                continue
+            reference = self.references.get(cid)
+            role = (book["_record"].get("comparison_source_metadata") or {}).get("alternate")
+            priority = (not (reference and reference > at), role is not False)
+            event = book["event_id"]
+            first = first_by_event.get(event)
+            if first is None or priority < first[0]:
+                first_by_event[event] = priority, book["market_id"]
+        return {
+            **{
+                cid: book for cid, book in books.items()
+                if first_by_event.get(book["event_id"], (None, None))[1] == book["market_id"]
+            },
+            **books,
+        }
 
     def _book_plan(self, venue_filter):
         at = self.now()
