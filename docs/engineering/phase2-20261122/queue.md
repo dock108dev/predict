@@ -81,6 +81,147 @@ release owner for an authorized deployment, then the lead engineer to observe
 the first naturally due busy window and measure durable commit on the new
 collector.
 
+### Backup and protected capture runway
+
+The next implementation assignment runs alongside the paper reader release.
+At 10:22 PM Eastern on December 7, the off-host job still reported insufficient
+disk headroom for both daily and migration backups. The spool filesystem had
+1,615,593,472 bytes free, and the latest verified backup receipt was December
+5 at 2:35 PM Eastern. The audit's daily preflight estimate was 9.26 GiB free.
+Recompute the requirement from the live source sizes and actual spool mount.
+
+Restore a verified off-host recovery point and rehearse its isolated restore.
+Then demonstrate admission and persistence for the next protected capture
+window with measured research, SQL, and disk headroom. Use the current
+schedule and existing reservation rules to size the work. The forecast is
+read-only, so verify the reservation and actual claim separately. Coordinate
+with the release owner before any shared host or deployment change. Leave
+historical evidence and the ordinary odds publication path intact.
+
+The December 7 capture release `ef9e103d` passed [hosted CI](https://github.com/dock108dev/predict/actions/runs/47981774312).
+Web, collector and archive all report that revision and are healthy on schema
+143. The 4 MiB research allowance increase addresses the measured 3,895,701-byte
+shortfall for the next eligible window. Optional writers charge the incremental
+top-ups for that window and its overlaps under the shared writer lock. The
+collector converts the top-up into the existing per-game hold at claim.
+Already-paid publication continues to use the same locked transaction and
+settlement path.
+
+The next scheduled opportunity measured at 10:56 PM Eastern is December 8,
+5:50–5:51 PM Eastern, with one NCAAB capture and no overlapping window. Its
+5,242,880-byte top-up fits within 5,519,167 bytes of shared research headroom.
+PostgreSQL has 626,230,249 bytes past the existing write runway for that window.
+The host has 441,679,872 bytes past its disk floor and the capture's projected
+append. The saved hold is zero before claim. The first naturally due capture
+still needs its durable checkpoint, market evidence, original receipt and
+settled accounting witness. Focused disposable PostgreSQL coverage includes
+an optional-save refusal before claim, overlapping windows, reconnect,
+settlement, cancellation and expiry. The two managed local app instances
+returned HTTP 200 for Experiments and the T−10 trail.
+
+The backup spool is on the 40 GB root device. The initial free-space sample was
+1,525,805,056 bytes, versus 9,958,537,239 bytes required for the fresh daily and
+8,056,215,826 bytes for the pending migration. The 6 GB preflight floor is
+included in both requirements. At 10:53 PM Eastern the backups directory was
+20,298,870,784 allocated bytes, including 15,858,876,416 bytes in eight raw migration
+dumps. The ordinary odds archive retained 963,796,992 allocated bytes for the
+last seven complete UTC days. PostgreSQL, the hosted collection state and the
+local archive have separate limits or retention behavior.
+
+Keep the 40 GB host for the current workload with bounded local retention.
+Daily staging is reused and needs roughly 10–11 GB free under current database
+limits. Full migration dumps accumulate per schema release, and the local
+odds archive is currently append-only. Its latest seven-day sample implies
+roughly 4 GB per month at the same pace. A 100 GB disk would add roughly
+14 months of odds history at that rate before accounting for new migration
+dumps or changes in collection volume. Any future local-retention change
+should preserve qualified rollback sources and keep older exact evidence
+available from verified off-host storage.
+
+Two redundant historical host files held 1,455,640,576 allocated bytes.
+Their private Mac archive copies matched SHA-256, and the complete PostgreSQL
+archive decode and SQLite quick check passed before reclaim. Existing rollback
+sources and the latest pending migration remain subject to qualification and
+retention. The root spool measured 2,986,360,832 free bytes after this reclaim.
+
+At baseline, the latest verified backup of either kind was a migration copy
+on December 5 at 2:35 PM Eastern. The prior verified daily was December 4
+at 7:46 PM Eastern (December 5 UTC).
+A retained December 3 R2 ciphertext decrypted and fully restored into a
+disposable PostgreSQL 16 cluster, matching 134 migrations and recovering 12
+saved campaigns and 431 saved runs with no collector started. That rehearsal
+precedes schema 143 and does not qualify the fresh recovery or T−10 trail.
+The source and rehearsal witnesses, R2 inventory, local HTTP checks and
+capacity samples are in `.local/predict-runway-20261207.Jjl4UzTj/`.
+Provider ledgers, held or interrupted charges, depth staging and original
+response files and manifests are separate recovery dependencies under the
+collector's state mount. PostgreSQL restores need those stores reconciled
+before dispatch.
+
+The normal job completed both uploads on December 7. The pending
+pre-migration dump was verified at 11:21:17 PM Eastern. The daily snapshot
+was taken at 11:22:21 PM and verified at 11:28:42 PM Eastern. The independently
+retrieved daily was 2,016,020,906 bytes and matched the R2 sidecar and upload
+receipt. There were no deferred items and the normal rotation retained three
+verified points. The 11:37 PM timer run also completed without deferrals.
+Four older migration dumps were moved to the Mac after SHA-256 comparison
+with the qualified source and a complete PostgreSQL archive decode.
+The newest migration source and three older, unuploaded sources remain on
+the host. No volume was purchased.
+
+At the 11:42 PM Eastern closeout, the root and spool filesystem had
+10,639,347,712 free bytes. The projected daily preflight was 9,997,932,567
+bytes. That leaves about 641 MB for growth at this footprint. A new full
+migration dump can consume more than this margin, so the local retention
+decision matters before the next schema maintenance. PostgreSQL had
+3,930,823,703 allocated bytes, 3,656,735,767 outside the active odds board.
+The research pool had 5,501,526 bytes of unreserved headroom. The December 8
+5:50 PM Eastern window remains
+covered by the existing admission boundary for 5,242,880 bytes. A separate
+6:20 PM window showed 15,728,640 bytes of forecast top-ups.
+
+The documented OpenSSL command failed on the fresh object while buffering
+the CMS input. Recovery helper `42c0975b` streams the uploader's AES-GCM
+envelope and publishes plaintext only after tag verification. Its [CI](https://github.com/dock108dev/predict/actions/runs/47988208928)
+and [CodeQL](https://github.com/dock108dev/predict/actions/runs/47988208838) checks passed. The replacement
+passed the retained older ciphertext and the exact fresh object. Restoring the
+fresh object into a separate UTF-8 PostgreSQL 16 cluster matched all 143
+migration digests and the source witnesses for a saved campaign, frozen
+replay, recorded first decision and trail, and saved market pull. The matching
+read-only app reopened all six selected views. The dump preserved the saved
+Stop and pause state and 1,450 staged SQL rows. The rehearsal started no
+collector. See `fresh-restore-proof.json`, `backup-after.json`,
+`backup-timer-after.json`, and `storage-closeout.json` in the evidence directory.
+
+### December 8 migration backup retention
+
+Keep the 40 GB host. At kickoff the spool had 10,543,472,640 bytes free
+against a 10,023,114,775-byte daily preflight. Four pre-migration dumps were
+still on the host. The uploader would repeatedly select the newest qualified
+source, see that it already had a receipt, and leave older sources untouched.
+
+Release `0ca32b5f` keeps the two newest usable migration dumps on the host.
+Under the release lock, it removes older sources only after off-host
+verification of the ciphertext and sidecar and a local identity recheck.
+Older unverified or previously retired sources can be uploaded through the
+ordinary job. The three-point R2 rotation keeps the newest verified daily
+while the migration backlog drains. The focused local run passed 99 checks,
+including daily admission after reclaim, interrupted upload, same-length
+remote corruption, and replacement of a local archive during remote
+readback. No schema change or provider control change is required.
+
+The [hosted release](https://github.com/dock108dev/predict/actions/runs/47994328757)
+and [CodeQL](https://github.com/dock108dev/predict/actions/runs/47994327938)
+passed. The release-triggered uploader verified and reclaimed the first
+older dump. A second invocation of the same systemd service verified and
+reclaimed the last. Neither run deferred a backup. The host kept its two
+newest rollback dumps, and the current daily plus both older dumps were
+present in R2 with matching checksum sidecars. The host ended with
+14,792,671,232 bytes free against a 10,025,080,855-byte daily requirement.
+The enabled timer now runs this policy without manual file moves. No live
+schema migration was needed for qualification. Evidence is in
+`.local/predict-migration-retention-20261208.hyTc68ad/`.
+
 ## December 7 interface audit
 
 The reusable audit prompt is in `docs/development.md` under **Predict
