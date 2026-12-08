@@ -444,15 +444,21 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         digest = sha256(body).hexdigest()
         loop = asyncio.get_running_loop()
         waiting = asyncio.Event()
+        next_owner = asyncio.Event()
         wait_for_current_rows = current_database.wait_for_current_rows
 
         def observe_wait():
             loop.call_soon_threadsafe(waiting.set)
             wait_for_current_rows()
+            # Another writer wins the gap between releasing the first queue
+            # position and retrying publication, as keys can do under load.
+            next_current.execute('SELECT pg_advisory_lock(%s)', (CURRENT_LOCK,))
+            loop.call_soon_threadsafe(next_owner.set)
 
         sink = self.service.sink
         async with asyncio.timeout(10):
-            with self.connect() as current, patch.object(current_database, 'wait_for_current_rows', observe_wait):
+            with (self.connect() as current, self.connect() as next_current,
+                  patch.object(current_database, 'wait_for_current_rows', observe_wait)):
                 prepare = sink.prepare
                 held = False
 
@@ -476,6 +482,15 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                         protected.execute('SELECT pg_advisory_xact_lock(%s)', (STORAGE_LOCK,))
                         self.assertTrue(await trader.save(native))
                         current.execute('SELECT pg_advisory_unlock(%s)', (CURRENT_LOCK,))
+                        await next_owner.wait()
+                        while not protected.execute('''SELECT EXISTS (
+                            SELECT 1 FROM pg_locks waiting JOIN pg_locks publication USING(pid)
+                            WHERE waiting.locktype='advisory' AND waiting.objid=%s AND NOT waiting.granted
+                              AND publication.locktype='advisory' AND publication.objid=%s
+                              AND publication.granted) AS queued''',
+                            (CURRENT_LOCK, native_storage.PUBLICATION_LOCK)).fetchone()['queued']:
+                            await asyncio.sleep(.01)
+                        next_current.execute('SELECT pg_advisory_unlock(%s)', (CURRENT_LOCK,))
                         while sink.metrics.get('retry_reason') != 'LockNotAvailable':
                             await asyncio.sleep(.01)
                         self.assertFalse(pending.done())
@@ -486,6 +501,7 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         sample = sink.metrics['recent_sgo_preparations'][-1]
         self.assertEqual(sample['receipt_sha256'], digest)
         self.assertGreaterEqual(sample['transaction_retries'], 2)
+        self.assertEqual([attempt['reason'] for attempt in sample['retry_attempts']].count('SgoCurrentRowsBusy'), 1)
         self.assertEqual(worker.ledger.status(worker.window_id)['held'], 0)
 
     async def native_turns(self, trader, observations, visits, done):

@@ -235,6 +235,7 @@ class DatabaseIngressSink:
         receipt = row.get('receipt_sha256') if isinstance(row, dict) and row.get('source')=='sportsgameodds' else None
         monitor_receipt = receipt and row.get('collection_mode') == 'monitor'
         submission = monotonic() if receipt else None
+        yielded_current_rows = False
         retry_seconds = retry_backoff_seconds = 0.0
         retry_attempts = []
         if monitor_receipt:
@@ -246,7 +247,10 @@ class DatabaseIngressSink:
                 if revoked.is_set():raise asyncio.CancelledError()
                 attempt_started = monotonic() if receipt else None
                 try:
-                    prepared = await ingress_thread(self.prepare, row, states, revoked, **(dict(precomputed=precomputed) if precomputed is not None else {}))
+                    options = dict(precomputed=precomputed) if precomputed is not None else {}
+                    if receipt and not yielded_current_rows:
+                        options['yield_current_rows'] = True
+                    prepared = await ingress_thread(self.prepare, row, states, revoked, **options)
                     break
                 except (LockNotAvailable, DeadlockDetected, SerializationFailure, QueryCanceled) as exc:
                     if isinstance(exc, QueryCanceled):
@@ -272,8 +276,10 @@ class DatabaseIngressSink:
                         backoff_started = monotonic()
                     if isinstance(exc, SgoCurrentRowsBusy):
                         # The paid receipt has not touched SQL state yet. Let
-                        # native publication use its independent lock while
-                        # this writer queues behind current-row ownership.
+                        # native publication use its independent lock once.
+                        # Reentry queues behind Current while owning publication
+                        # so sustained contention cannot keep passing the receipt.
+                        yielded_current_rows = True
                         if monitor_receipt:
                             self.sgo_monitor_admission_idle.set()
                         try:
@@ -322,10 +328,10 @@ class DatabaseIngressSink:
         self.sequence+=1;self.metrics['admitted_observations']+=1
         return dict(service_sequence=self.sequence,current_rows_changed=changed,acknowledgment=self.acknowledgment)
 
-    def prepare(self,row,states,revoked=None,*,precomputed=None):
-        return self._prepare(row,states,revoked,precomputed=precomputed)
+    def prepare(self,row,states,revoked=None,*,precomputed=None,yield_current_rows=False):
+        return self._prepare(row,states,revoked,precomputed=precomputed,yield_current_rows=yield_current_rows)
 
-    def _prepare(self,row,states,revoked=None,*,precomputed=None):
+    def _prepare(self,row,states,revoked=None,*,precomputed=None,yield_current_rows=False):
         from app.storage.current_rows import CurrentRowStore, LOCK
         from app.dashboard.current_contract import packed_size
         from copy import deepcopy
@@ -532,7 +538,7 @@ class DatabaseIngressSink:
                     # of heartbeat writes. A waiting old command cannot revive it.
                     # Take the current-row lock before authority, as publication does.
                     phase('current_row_lock_wait')
-                    if sgo_links is None or revoked is None:
+                    if sgo_links is None or not yield_current_rows:
                         db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
                     elif not db.execute('SELECT pg_try_advisory_xact_lock(%s) AS acquired',
                                         (LOCK,)).fetchone()['acquired']:
