@@ -71,9 +71,11 @@ class PreparedViews:
         self.root = Path(root) if root is not None else prepared_root()
         self._frames = {}
 
-    def producer_lock(self):
+    def producer_lock(self, name=None):
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        lock = open(self.root / 'producer.lock', 'ab', opener=_private_open)
+        if name is not None:
+            self._index_path(name)
+        lock = open(self.root / ('producer.lock' if name is None else f'{name}.lock'), 'ab', opener=_private_open)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BaseException:

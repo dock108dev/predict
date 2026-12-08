@@ -1545,6 +1545,62 @@ def test_focused_board_ranks_new_offers_outside_prepared_rows():
 
 
 @pytest.mark.parametrize("width", [1113, 390])
+def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc)
+    revision = 0
+    requests = []
+
+    def quote(identity, league, ev):
+        return dict(offer(), id=identity * 64, bet_id=identity, league=league,
+                    kickoff=(at + timedelta(hours=1)).isoformat(), book_status="fresh",
+                    calculation=dict(status="positive", net_ev_percent=ev))
+
+    first, second = quote("a", "NCAAB", "2"), quote("b", "NHL", "8")
+    replacement = quote("c", "NBA", "6")
+
+    def serve(route):
+        path = urlparse(route.request.url).path
+        if path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif path == "/api/research/dashboard":
+            requests.append(path)
+            clock = (at + timedelta(seconds=revision)).isoformat()
+            rows = [first, second] if revision == 0 else [replacement]
+            route.fulfill(json=dict(worktable=True, schema="predict-dashboard-1",
+                snapshot_version=str(revision), snapshot_state="ready", read_at=clock,
+                served_at=clock, snapshot_built_at=clock,
+                snapshot_valid_until=(at + timedelta(seconds=30)).isoformat(),
+                focused_updates=True, focused_scopes=True, ranked_offers=[second],
+                rows=rows, total=len(rows), offset=0))
+        elif path == "/api/research/dashboard-live":
+            requests.append(path)
+            route.fulfill(status=503)
+        elif (asset := ASSETS / Path(path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 844})
+        page.add_init_script("window.EventSource = class {constructor(){window.stream=this;} close(){}};")
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/")
+        rows = page.locator("#dashboard-rows tr[data-bet]")
+        expect(rows).to_have_count(2)
+        assert rows.evaluate_all("(rows) => rows.map(row => row.dataset.bet)") == ["a", "b"]
+        page.evaluate("stream.onmessage({data:JSON.stringify({sports:['NCAAB','NHL','MLB']})})")
+        revision = 1
+        page.get_by_role("button", name="Refresh Dashboard").click()
+        expect(rows).to_have_count(1)
+        expect(rows.first).to_have_attribute("data-bet", "c")
+        assert requests == ["/api/research/dashboard"] * 2
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [1113, 390])
 @pytest.mark.parametrize("full_failure", [False, True])
 def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
     width, full_failure

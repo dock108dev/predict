@@ -1,11 +1,61 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
+import json
+from unittest.mock import patch
 
 import pytest
 
 from app.dashboard.prepared_views import MAX_INDEX_BYTES, PreparedViews
+from app.dashboard.dashboard_worktable import DashboardWorktable
 
 
 NOW = datetime(2026, 12, 5, 1, 30, tzinfo=timezone.utc)
+
+
+def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(tmp_path):
+    async def check():
+        attempt = asyncio.Queue()
+        frames = asyncio.Queue()
+
+        async def build():
+            attempt.put_nowait(True)
+            packet = await frames.get()
+            if isinstance(packet, Exception):
+                raise packet
+            return packet
+
+        prepared = PreparedViews(tmp_path)
+        worktable = DashboardWorktable(prepared, build)
+        publisher = asyncio.create_task(worktable.run())
+        try:
+            assert json.loads(worktable.response(None, build, None).body)['snapshot_state'] == 'preparing'
+            await asyncio.wait_for(attempt.get(), 1)
+            assert json.loads(worktable.response(None, build, None).body)['snapshot_state'] == 'preparing'
+            frames.put_nowait(dict(rows=['old'], read_at=NOW.isoformat()))
+            await asyncio.wait_for(attempt.get(), 1)
+            old = worktable.response(None, build, None)
+            assert json.loads(old.body)['rows'] == ['old']
+            assert worktable.response(None, build, old.headers['ETag']).status == 304
+            assert json.loads(DashboardWorktable(prepared, build).response(None, build, None).body)['rows'] == ['old']
+
+            frames.put_nowait(RuntimeError('build failed before publication'))
+            await asyncio.wait_for(attempt.get(), 1)
+            delayed = worktable.response(None, build, old.headers['ETag'])
+            assert delayed.status == 200
+            assert json.loads(delayed.body)['snapshot_state'] == 'delayed'
+            assert json.loads(delayed.body)['rows'] == ['old']
+            frames.put_nowait(dict(rows=['new', 'second'], read_at=NOW.isoformat()))
+            await asyncio.wait_for(attempt.get(), 1)
+            latest = worktable.response(None, build, old.headers['ETag'])
+            assert latest.headers['ETag'] != old.headers['ETag']
+            assert json.loads(latest.body)['rows'] == ['new', 'second']
+        finally:
+            publisher.cancel()
+            await asyncio.gather(publisher, return_exceptions=True)
+
+    with (patch('app.dashboard.dashboard_worktable.utc', return_value=NOW),
+          patch('app.dashboard.dashboard_worktable.REFRESH_SECONDS', 0)):
+        asyncio.run(check())
 
 
 def test_prepared_reader_keeps_last_good_through_failure_and_restart(tmp_path):

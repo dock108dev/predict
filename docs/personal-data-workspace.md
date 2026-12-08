@@ -47,6 +47,15 @@ calculations and exports that depend on that snapshot are unavailable. When
 original provider bytes fail verification, available normalized and Experiment
 records remain visible. An original download requires the verified exact bytes.
 
+## Dashboard refresh
+
+Dashboard reads complete, versioned pages built from the committed market
+tables. A background publisher checks eligibility, orders the rows and
+assembles the page once. Refresh reads the latest published page for the
+selected filters. A new filter can show a preparing state until its page
+is ready. A delayed publication keeps the last completed page and its time
+visible. Follow still checks the selected quote when updates arrive.
+
 ## Experiments
 
 Experiments opens paper trades for the selected campaign. The ledger

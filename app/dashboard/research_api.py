@@ -21,6 +21,7 @@ from app.storage.native_trading_dashboard import DASHBOARD_PAGE_SIZE
 from app.storage.store import connect, encoded
 from . import data_upcoming, market_history
 from .dashboard_updates import DashboardUpdates, MAX_STREAMS
+from .dashboard_worktable import DashboardWorktable
 from .desk_delivery import timing_header
 from .local_security import HEADERS, PublicRequestError
 from .raw_price_api import RawReads
@@ -69,7 +70,7 @@ class _FocusedReads:
 
 
 def _dashboard_packet(connector, selection, options, *, timings, focused=False, coverage_path=False,
-                      request_started=None):
+                      request_started=None, publication=False):
     from app.storage.native_trading import HORIZON, coverage, dashboard, dashboard_books
 
     transaction_started = monotonic()
@@ -80,6 +81,11 @@ def _dashboard_packet(connector, selection, options, *, timings, focused=False, 
         db.execute("SET LOCAL jit='off'")
         at = db.execute("SELECT transaction_timestamp() at").fetchone()["at"]
         timings['transaction_setup'] = (monotonic() - transaction_started) * 1000
+        if publication:
+            from app.collection.mens_d1_jobs import _late_capture_due
+
+            if _late_capture_due(db, at):
+                return None
         if coverage_path:
             return coverage(db, at=at, **selection)
         horizon = options.get('horizon', HORIZON)
@@ -94,7 +100,7 @@ def _dashboard_packet(connector, selection, options, *, timings, focused=False, 
             packet['update_scope'] = update_scope
         packet.update(dashboard_books(db, at=at, sport=selection['sport'], family=selection['family'],
                                       focused=focused, timings=timings, horizon=horizon))
-        if not focused and 'positive_offers' in packet:
+        if not focused and not publication and 'positive_offers' in packet:
             packet.update(focused_updates=True, focused_scopes=True)
         return packet
 
@@ -311,18 +317,31 @@ def mount(app, *, prepared=None):
 
     updates = DashboardUpdates(reads.connector)
 
+    async def publish_dashboard(selection, options):
+        def build():
+            return _dashboard_packet(reads.connector, selection, options, timings={}, publication=True)
+
+        return await joined(build)
+
+    async def publish_default_dashboard():
+        return await publish_dashboard(dict(sport=None, family=None, venue=None), dict(
+            view='upcoming', offset=0, limit=DASHBOARD_PAGE_SIZE, compact=True, live_projection=True))
+
+    worktable = DashboardWorktable(prepared, publish_default_dashboard) if prepared is not None else None
+
     async def life(_):
         async def cleanup():
             while True:
                 await asyncio.sleep(5)
                 await joined(reads.cleanup)
         task = asyncio.create_task(cleanup())
+        publisher = asyncio.create_task(worktable.run()) if worktable is not None else None
         yield
         task.cancel()
+        if publisher is not None:
+            publisher.cancel()
         try:
-            await task
-        except asyncio.CancelledError:
-            pass
+            await asyncio.gather(task, *([publisher] if publisher is not None else []), return_exceptions=True)
         finally:
             await focused_reads.close()
             await joined(reads.close)
@@ -491,6 +510,18 @@ def mount(app, *, prepared=None):
                 and stake == parse_amount(DASHBOARD_MIN_DEPTH_USD)
                 and (odds_min, odds_max) == (DASHBOARD_ODDS_MIN, DASHBOARD_ODDS_MAX)):
             options['compact'] = True
+
+        if worktable is not None and not focused and not coverage_path:
+            # Pages contain complete row groups. Browser-local pins cannot
+            # alter the contents or identity of a published page.
+            options['pins'] = ()
+            options.pop('update_scope', None)
+            key = None if options.get('compact') else tuple(sorted({**selection, **options}.items()))
+
+            async def publish_page():
+                return await publish_dashboard(selection, options)
+
+            return worktable.response(key, publish_page, request.headers.get('If-None-Match'))
 
         def work():
             return _dashboard_packet(reads.connector, selection, options, timings=timings, focused=focused,

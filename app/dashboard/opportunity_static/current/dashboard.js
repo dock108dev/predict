@@ -81,6 +81,7 @@ const defaultPageSize = '50';
 const initialUpdatesDelay = 2000;
 const maxUpdatesDelay = 15000;
 const snapshotWaitingDelay = 15000;
+const worktableReadDelay = 5000;
 const updateBatchDelay = 200;
 const focusedBatchDelay = 50;
 const field = name => filters.elements.namedItem(name);
@@ -97,6 +98,7 @@ let filterOdds = false;
 let snapshot;
 let snapshotKey;
 let snapshotWaiting = false;
+let usingWorktable = false;
 let snapshotPins = new Set();
 let visibleQuotes = new Map();
 let displayedRows = [];
@@ -394,7 +396,7 @@ function quoteStatus(row) {
 }
 
 function delayedSnapshot(packet = snapshot, now = dashboardClock.now()) {
-  const previousExecutionRules = packet?.snapshot_built_at && packet.schema === 'predict-dashboard-1';
+  const previousExecutionRules = packet?.snapshot_built_at && !packet.worktable && packet.schema === 'predict-dashboard-1';
   return previousExecutionRules || packet?.snapshot_state === 'delayed' || Date.parse(packet?.snapshot_valid_until) <= now;
 }
 
@@ -408,7 +410,7 @@ function savedBoard() {
 
 function savedLiveRow(row) {
   // Page delivery is separate from the prices and calculation in a published offer.
-  return Boolean(!row.savedSnapshot && row.legacy_execution);
+  return Boolean(!row.savedSnapshot && (row.legacy_execution || (snapshot?.worktable && savedBoard())));
 }
 
 function liveEV(row) {
@@ -1761,19 +1763,21 @@ function render(packet) {
   renderBoardCoverage(packet);
   const now = dashboardClock.now();
   const ranked = rankedView();
-  const currentRanking = ranked && !offset ? (packet.ranked_offers || [])
+  const currentRanking = !packet.worktable && ranked && !offset ? (packet.ranked_offers || [])
     .filter(liveEV)
     .map(row => upcomingView() ? {...row, upcoming: true} : row) : [];
-  const page = withLiveRanking(packet.rows, currentRanking).flatMap(group => {
+  const publishedRows = packet.worktable ? packet.rows : withLiveRanking(packet.rows, currentRanking);
+  const page = publishedRows.flatMap(group => {
     const quotes = [group, ...(group.other_quotes || [])].map(row => visibleQuote(row, now)).filter(Boolean);
     if (!quotes.length) return [];
-    if (ranked) quotes.sort(compareRankedOffers);
+    if (ranked && !packet.worktable) quotes.sort(compareRankedOffers);
     const [first, ...other_quotes] = quotes;
     return [{...first, other_quotes}];
   });
-  if (ranked) page.sort(compareRankedOffers);
+  if (ranked && !packet.worktable) page.sort(compareRankedOffers);
   if (currentRanking.length) page.splice(pageSize());
-  const {page: currentRows, protectedBets} = stablePage(page, packet, now);
+  const {page: currentRows, protectedBets} = packet.worktable ? {page, protectedBets: new Set()}
+    : stablePage(page, packet, now);
   displayedRows = currentRows;
   const rankedHere = currentRows.filter(liveEV);
   rankedCount.hidden = !ranked || !rankedHere.length;
@@ -1883,7 +1887,7 @@ function refreshCurrentDetail() {
 }
 
 function supportsFocusedUpdates() {
-  return Boolean(snapshot?.focused_updates && rankedView());
+  return Boolean(!usingWorktable && snapshot?.focused_updates && rankedView());
 }
 
 function dashboardParams() {
@@ -2129,6 +2133,15 @@ function connectUpdates(resume = false) {
     if (notice) established = true;
     const resumed = notice?.resumed || (resume && notice?.ready);
     if (notice?.ready) resume = false;
+    if (usingWorktable) {
+      if (updateBatchTimer === undefined) {
+        updateBatchTimer = setTimeout(() => {
+          cancelUpdateBatch();
+          refreshCurrentDetail();
+        }, updateBatchDelay);
+      }
+      return;
+    }
     const ready = notice?.ready && !notice.sport;
     if ((ready || resumed) && !snapshot) return;
     const recovery = ready && snapshot?.snapshot_built_at;
@@ -2228,7 +2241,7 @@ async function refresh(resetOrder = false, manual = false) {
   const matchingSnapshot = snapshot && snapshotKey === JSON.stringify(params);
   const hasPrebuiltPage = matchingSnapshot && Boolean(snapshot.snapshot_built_at);
   const pins = new Set();
-  if (!hasPrebuiltPage && !resetOrder && rankedView()) {
+  if (!usingWorktable && !hasPrebuiltPage && !resetOrder && rankedView()) {
     const controls = [...rows.querySelectorAll('details[open] [data-focus-key]')];
     const offers = [...controls.map(control => activationOffers.get(control)), ...displayedRows];
     for (const row of offers) {
@@ -2238,7 +2251,7 @@ async function refresh(resetOrder = false, manual = false) {
   }
   let retryDelay;
   const currentRequest = () => read === controller && !closed &&
-    !(matchingSnapshot && snapshot.focused_updates && epoch !== connectionEpoch);
+    !(matchingSnapshot && !usingWorktable && snapshot.focused_updates && epoch !== connectionEpoch);
   if (!snapshot && (!boardReadFailed || resetOrder)) {
     showBoardStatus(broad ? 'Loading saved markets…' : 'Loading markets…', 'loading');
   }
@@ -2251,22 +2264,27 @@ async function refresh(resetOrder = false, manual = false) {
       ? dashboardClock.observe(packet.served_at, requestStarted)
       : dashboardClock.observe(packet.read_at, requestStarted, packet.pre_read_ms);
     if (!currentRequest() || !packet) return;
+    if (packet.worktable) {
+      usingWorktable = true;
+      stopFocusedRead();
+    }
     if (packet.snapshot_state === 'preparing' || packet.snapshot_state === 'unavailable') {
       snapshotWaiting = !snapshot;
-      retryDelay = snapshotWaitingDelay;
+      retryDelay = usingWorktable ? worktableReadDelay : snapshotWaitingDelay;
       boardReadFailed = Boolean(snapshot);
       if (snapshot) render(snapshot);
       const message = snapshot ? 'Board refresh delayed. Showing last published offers.'
         : packet.snapshot_state === 'preparing' ? 'Preparing the market list…'
         : 'Market list temporarily unavailable.';
       showBoardStatus(message, snapshot ? 'saved' : packet.snapshot_state);
-      if (snapshot) recoverBoardScopes();
+      if (snapshot && !usingWorktable) recoverBoardScopes();
       return;
     }
     snapshotWaiting = false;
     if (!Array.isArray(packet.rows) || packet.partial) throw Error('Stored prices unavailable');
     if (matchingSnapshot && compareReadTimes(packet.read_at, snapshot.read_at) < 0) return;
-    packet = withPreparedCompatibility(packet);
+    if (packet.worktable && activation) return;
+    if (!packet.worktable) packet = withPreparedCompatibility(packet);
     const prebuiltRefresh = hasPrebuiltPage && packet.snapshot_built_at;
     if (prebuiltRefresh) {
       const sameBoard = compareReadTimes(packet.read_at, snapshot.read_at) === 0;
@@ -2282,19 +2300,25 @@ async function refresh(resetOrder = false, manual = false) {
         return;
       }
     }
-    if (matchingSnapshot && compareReadTimes(packet.read_at, focusedReadAt) < 0) {
+    if (!packet.worktable && matchingSnapshot && compareReadTimes(packet.read_at, focusedReadAt) < 0) {
       if (packet.snapshot_built_at) fullReconciliation = packet;
       if (!document.hidden) refreshFocused();
       return;
     }
-    if (offset && offset >= packet.total && !(rankedView() && matchingSnapshot)) {
+    if (offset && offset >= packet.total && (packet.worktable || !(rankedView() && matchingSnapshot))) {
       offset = 0;
       params.offset = offset;
       resetOrder = true;
       writeLocation(true);
       requestStarted = performance.now();
       pins.clear();
-      packet = withPreparedCompatibility(await get('/api/research/dashboard', {...params, ...(rankedView() && {live: '1'})}, signal));
+      packet = await get('/api/research/dashboard', {...params, ...(rankedView() && {live: '1'})}, signal);
+      if (packet?.worktable && !Array.isArray(packet.rows)) {
+        snapshot = snapshotKey = undefined;
+        refreshAfterRead = true;
+        return;
+      }
+      if (!packet?.worktable) packet = withPreparedCompatibility(packet);
       if (!Array.isArray(packet.rows) || packet.partial) throw Error('Stored prices unavailable');
       if (matchingSnapshot && compareReadTimes(packet.read_at, focusedReadAt) < 0) return;
     }
@@ -2338,7 +2362,7 @@ async function refresh(resetOrder = false, manual = false) {
     showBoardStatus(failure + nextStep, preserve ? 'saved' : 'unavailable');
     recovery.hidden = !broad;
     restoreDashboardWindow(Boolean(returnQuotePosition));
-    if (preserve) recoverBoardScopes();
+    if (preserve && !usingWorktable) recoverBoardScopes();
   } finally {
     if (read === controller && !closed) {
       read = undefined;
@@ -2348,7 +2372,7 @@ async function refresh(resetOrder = false, manual = false) {
       if (refreshAfterRead && !document.hidden) {
         refreshAfterRead = false;
         refresh();
-      } else schedule(retryDelay);
+      } else schedule(retryDelay ?? (usingWorktable ? worktableReadDelay : undefined));
     }
   }
 }

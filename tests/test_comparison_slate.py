@@ -179,40 +179,44 @@ class DashboardLoopback(IsolatedAsyncioTestCase):
 
 
 class DashboardLandingRead(IsolatedAsyncioTestCase):
-    async def test_landing_reads_committed_prices_and_reports_failure(self):
+    async def test_landing_and_refresh_read_one_published_board_without_rebuilding(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from app.dashboard.prepared_views import PreparedViews
         from app.dashboard.workspace_app import create_app as create_workspace
 
         path = '/api/research/dashboard?view=upcoming&limit=50&offset=0&live=1'
         at = datetime.now(timezone.utc)
         db = MagicMock()
-        db.execute.return_value.fetchone.side_effect = [
-            {'at': at + timedelta(seconds=offset)} for offset in range(3)]
+        db.execute.return_value.fetchone.return_value = {'at': at}
         connection = MagicMock()
         connection.__enter__.return_value = db
         connect = self.enterContext(patch('app.dashboard.research_api.connect', return_value=connection))
+        self.enterContext(patch('app.collection.mens_d1_jobs._late_capture_due', return_value=False))
         self.enterContext(patch('app.storage.native_trading.dashboard_books', return_value={}))
-        read = self.enterContext(patch('app.storage.native_trading.dashboard', side_effect=[
+        read = self.enterContext(patch('app.storage.native_trading.dashboard', return_value=
             dict(rows=[{'posted': '+125'}], total=1, offset=0, positive_offers=[]),
-            RuntimeError('fixture storage interrupted'),
-            dict(rows=[{'posted': '+130'}], total=1, offset=0, positive_offers=[]),
-        ]))
-        prepared = MagicMock()
+        ))
+        prepared = PreparedViews(Path(self.enterContext(TemporaryDirectory())))
         provider = InjectedTestProvider()
         provider.database_mode = provider.remote_runtime = True
         async with TestClient(TestServer(create_workspace(provider, owner(), prepared=prepared))) as client:
-            first = await client.get(path)
-            frame = await first.json()
+            async with asyncio.timeout(2):
+                while True:
+                    first = await client.get(path)
+                    frame = await first.json()
+                    if frame['snapshot_state'] == 'ready':
+                        break
+                    await asyncio.sleep(.01)
             self.assertEqual(first.status, 200)
             self.assertEqual(frame['schema'], 'predict-dashboard-1')
             self.assertEqual(frame['rows'], [{'posted': '+125'}])
             self.assertEqual(frame['read_at'], at.isoformat())
             self.assertEqual((frame['provider_requests'], frame['scheduled_calculations']), (0, 0))
-            failed = await client.get(path)
-            self.assertEqual(failed.status, 503)
-            self.assertEqual(await failed.json(), {'error': 'Local data unavailable'})
-            refreshed = await client.get(path)
-            self.assertEqual(refreshed.status, 200)
-            self.assertEqual((await refreshed.json())['rows'], [{'posted': '+130'}])
-        prepared.response.assert_not_called()
-        self.assertEqual(read.call_count, 3)
-        self.assertEqual(connect.call_count, 3)
+            self.assertTrue(frame['worktable'])
+            self.assertNotIn('focused_updates', frame)
+            refreshed = await client.get(path, headers={'If-None-Match': first.headers['ETag']})
+            self.assertEqual(refreshed.status, 304)
+        read.assert_called_once()
+        connect.assert_called_once()
