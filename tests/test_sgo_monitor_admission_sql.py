@@ -125,6 +125,15 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
 
         self.enterContext(patch('app.collection.background_work.BACKGROUND',
                                 BackgroundWork(sampler=lambda:64*1024*1024)))
+        with self.connect() as db:
+            # These tests share a disposable class database and repeat the
+            # same authored source IDs with fresh receipt and kickoff clocks.
+            db.execute('TRUNCATE current_event CASCADE')
+            db.execute('TRUNCATE native_trading_offer,native_trading_book_summary,'
+                       'native_trading_snapshot,native_trading_sgo_game')
+            db.execute("DELETE FROM sgo_event_evidence WHERE kind='frame'")
+            db.execute('DELETE FROM sgo_quote_revision')
+            db.execute('TRUNCATE sgo_line_presence')
         self.state = RuntimeState(self.connect)
         self.state.write(self.service)
         self.service.database = DatabasePipeline(self.service)
