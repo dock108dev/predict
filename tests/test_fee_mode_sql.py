@@ -1,4 +1,4 @@
-"""Default zero-fee calculations and durable opt-in invalidation in disposable SQL."""
+"""Fee-inclusive defaults and durable fee-setting invalidation in disposable SQL."""
 
 from copy import deepcopy
 from fractions import Fraction as F
@@ -37,8 +37,10 @@ class FeeModeSQL(PregameFixture):
                 odd['byBookmaker'][book] = deepcopy(odd['byBookmaker']['prophetx'])
         return data
 
-    async def test_missing_flag_defaults_off_and_missing_fee_evidence_does_not_block_math(self):
+    async def test_fees_default_on_and_explicit_off_bypasses_fee_evidence(self):
         with self.connect() as db:
+            self.assertTrue(fee_mode.read(db)['enabled'])
+            fee_mode.set_enabled(db, False)
             self.assertFalse(fee_mode.read(db)['enabled'])
             self.ingest(db, self.source_data())
             with patch.object(board, 'reviews', side_effect=AssertionError('fee_reviews_read_while_off')), \
@@ -57,6 +59,7 @@ class FeeModeSQL(PregameFixture):
 
     async def test_toggle_rebuilds_current_math_preserves_source_inputs_and_keeps_fee_rules(self):
         with self.connect() as db:
+            fee_mode.set_enabled(db, False)
             pricing.write(db, 'kalshi', [rule('kalshi')])
             existing_rule = deepcopy(pricing.read(db)['kalshi'])
             self.ingest(db, self.source_data())
@@ -92,6 +95,7 @@ class FeeModeSQL(PregameFixture):
         from app.storage.native_trading import DASHBOARD_UPDATES_CHANNEL
 
         with self.connect() as reader, self.connect() as writer:
+            fee_mode.set_enabled(writer, False)
             reader.execute(f'LISTEN {DASHBOARD_UPDATES_CHANNEL}')
             with writer.transaction():
                 updated = fee_mode.set_enabled(writer, True)

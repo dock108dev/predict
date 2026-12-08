@@ -471,6 +471,175 @@ The 5:50 PM scheduled capture and 6:50 PM paper decision window are
 live observations after the Dashboard deadline. Keep their existing
 observers and record the exact installed revision and result at each.
 
+#### December 8 morning rollout and evening check
+
+At 10:04 AM Eastern, [guarded CI 48084905242, attempt 2](https://github.com/dock108dev/predict/actions/runs/48084905242/attempts/2)
+installed `23ee8fbabc2c535bc14a8454956be2ab5d402b39` on web, collector,
+and archive. All three roles were healthy on schema 143 after deployment.
+The guard passed 1,219 portable, 257 PostgreSQL, and 87 Chromium cases.
+The starting same-schema rollback image set and guarded configuration are
+verified off host in `.local/dec08-dashboard-closeout/capacity/rollback-3ef5d10d/`.
+The normal current and previous image retention policy remains in effect.
+
+The signed-in Dashboard rendered all 61 acquired games in its normal filters
+(49 NCAAB, 10 NHL, and two NBA). All kickoff times agreed with the public
+schedule and all 26 protected times were unchanged from the earlier forecast.
+Seven additional public NCAAB games were absent from the SportsGameOdds slate.
+The first pricing gaps were expired or unavailable current native prices for
+53 games, upstream sportsbook quote omissions for six, and an unresolved exact
+native link for Mississippi Valley State–UConn. One game had a qualifying
+offer at the 10:06 AM read. Dashboard, Follow, and Data matched on the
+Celtics–Hawks Polymarket US Under 217.5 revision `b489abdf` at +100, BetMGM
+−110 reference, −101 fair, +0.44% EV, and $5,032 at the posted ask. The browser
+checks sent zero provider requests, and the collector kept dispatching under
+the existing controls. All-sports Ranked returned 200 in 9.699 s of handler
+time. NBA + Polymarket took 0.539 s. The per-game schedule, reasons, screenshots,
+and exact read evidence are in `.local/dec08-dashboard-closeout/slate/installed-23ee8fba/`.
+
+The matching native receipt for revision `b489abdf` took 6.616 s to commit
+and 7.084 s to the first matching Dashboard response. It spent 3.804 s before
+writer submission and 1.786 s acquiring the publication lock. The 10:10 AM
+ordinary sportsbook receipt applied four Colorado–St. Louis Kalshi revisions.
+It committed in 3.227 s, with 0.813 s of publication-lock wait and 0.609 s of
+current-row writes. The first exact Follow read took 3.533 s and Data took
+3.767 s. The general Dashboard list read the same revision after 14.323 s,
+when execution had expired, and preserved the posted price with the reason.
+The roughly one-second target remains open. The timing joins and overlap
+replay are in `.local/dec08-dashboard-closeout/publication/`.
+
+The 10:04 AM capacity check projected 12.3 MB of shared research headroom,
+123.4 MB of PostgreSQL headroom, and 2.37 GiB of backup spool margin after the
+full scheduled capture load. Web and collector both applied the 4.5 GiB
+database guard on the existing 40 GB host. SportsGameOdds showed 7,316
+available objects above the account reserve, zero active holds, and 49 of 50
+available request slots. The preflight saw one pending 5:50 PM capture and a
+24-decision cohort across 24 planned captures at 6:50 PM. Exact receipts and
+projections are in `.local/dec08-dashboard-closeout/capacity/installed-final-1004/`.
+
+The 4:30 PM same-chat check refreshes the hosted roles, slate, source progress,
+and capacity for the 5:00 PM decision. Independent server observations start
+at 5:49:30 PM and 6:49:30 PM and record the roles they actually run against.
+Same-chat follow-ups at 5:53 PM and 6:53 PM retrieve their saved capture and
+durable paper evidence separately. The custody paths and commands are in
+`.local/dec08-dashboard-closeout/readiness.md`. The morning check establishes
+readiness to observe. Evening outcomes are pending their natural windows.
+
+#### December 8 executable price follow-up
+
+The 10:06 AM slate check found expired native confirmations in all 53
+acquired games with saved prices and no current execution. Bucknell–UMBC
+had available sportsbook inputs and exact references. Two native catalog
+heads received before expiry first reached admission about 20–21 seconds
+later. Other first-stage gaps were six upstream sportsbook omissions and
+one unresolved native link.
+
+Release `19c31f75` publishes completed venue catalogs without waiting on
+slower venues, and publishes ready Polymarket stream images while unrelated
+HTTP fallback reads are in flight. Release `cb5dd60e` brings one still-usable
+priced market per Novig event forward in a catalog's write order. The
+[guarded release](https://github.com/dock108dev/predict/actions/runs/48096218925)
+and CodeQL passed, and all three roles were healthy after deployment.
+
+The signed-in walkthrough on `cb5dd60e` rendered all 61 acquired games,
+matched an exact Celtics–Hawks offer across Dashboard, Follow, and Data,
+and made zero provider requests. The 10:54 AM follow-up observed nine games
+with current execution, 45 with saved prices and no current execution,
+and the same seven source or link gaps. A live multi-event Novig receipt
+admitted the first priced head before expiry in three of six games.
+Several other catalog batches still reached the writer after expiry.
+Provider pacing and evidence validity are unchanged. The near-slate refresh
+and the existing capture and paper observers remain scheduled. See
+`.local/executable-slate-20261208.MvjYQsKL/report.md` and its per-game files.
+
+#### December 8 full-slate expiry trace
+
+The 11:18 AM Eastern read found 52 games with saved odds and no current
+execution, two with a current price and EV, six without a source sportsbook
+quote, and one without a verified native link. A 19-game Novig catalog
+response arrived in 247 ms with 8.982 s of evidence left. Only five games
+had a priced head reach the publication marker in time. In a separate
+six-game Kalshi order book response, all terms had expired before receipt.
+An unchanged Novig ask could also be ignored when a richer direct book
+was still stored after expiry. Release `bdbd6fc2` restored witnessed size
+for 32 same-price offers across four games by 11:33 AM Eastern. The
+11:32:30 read still showed 50 games with saved prices and no current
+execution. Installed release `8588d9f8` submits ready venue catalogs in independent
+bounded batches and records when each catalog was ready for its writer.
+The overlap regression passed for a 19-game fixture. At 11:39 AM a live Novig
+catalog reached the writer 8 ms after it was ready and its first 24-row batch
+committed 3.345 s after the named receipt. Later batches still missed their
+deadlines after other writes. The 11:40 AM slate had three games with current
+execution, 51 with saved prices only, and seven source or link gaps.
+Keep the broader live publication and terms-before-book work open.
+
+The receipt, aggregate clock, per-game gap, and exact commit records are
+in `.local/slate-coverage-20261208.CZZLOCrs/report.md`. Guarded CI is
+[run 48104118072](https://github.com/dock108dev/predict/actions/runs/48104118072)
+for replacement size and
+[run 48107199781](https://github.com/dock108dev/predict/actions/runs/48107199781)
+for independent write batches.
+
+#### December 8 recorded odds and slow pulls
+
+Upcoming displays observed asks, size and recorded EV after the former
+quote freshness deadline. Time alone does not trigger another quote read.
+Expiring evidence can still be inspected in Data, and insufficient T−10
+decisions now retain observed quantity and recorded fair odds when supplied
+by the exact snapshot. Exposure and executable paper fills follow their
+existing validation.
+
+Ordinary SportsGameOdds HTTP uses the existing turn deadline. A completed
+page finishes evidence and accounting, and an interrupted paid request keeps
+its unresolved charge. A timed-out native turn releases its unowned pulls,
+while a shared request with another reader can finish. Local SQL, browser
+and transport evidence is in `.local/observed-odds-20261208/`.
+
+At 12:34 PM Eastern the [guarded release](https://github.com/dock108dev/predict/actions/runs/48118638688)
+and [CodeQL](https://github.com/dock108dev/predict/actions/runs/48118638424)
+passed, and `78243cfe` was healthy on all three roles. The signed-in read
+covered all 61 acquired games and rendered 193 distinct recorded revisions
+with EV and observed size after their execution deadline. Bucknell +163
+still showed $2,152.19 observed and +0.44% recorded EV at 12:34:57 PM.
+The database snapshot found 54 games with posted prices and two with
+currently executable native prices. Browser reads sent zero provider
+requests. See `.local/observed-odds-20261208/report.md` for the evidence.
+
+#### December 8 receipt-driven odds and calculation order
+
+Dashboard, Ranked EV, Follow and Data use the latest committed observation
+and calculate from available exact inputs. Quote and HTTP cache age remain
+in evidence. The board removes games on kickoff or source cancellation or
+postponement. A newer sportsbook reference recalculates the stored venue
+price without rewriting its receipt. Paper experiments retain their own
+fill qualification and frozen evidence.
+
+The native writer finishes the selected calculation. An exact offer's
+waiting revision can be replaced by a newer received revision. Ordinary
+SportsGameOdds uses one paid request at a time and the existing 15-minute
+per-game refresh cadence. Monitor commits the current board and stages
+its retained projection before releasing the pull. The local calculation
+owner finishes the staged projection with the existing recovery path.
+
+The 1:00 PM Eastern pre-release trace captured 24 SportsGameOdds page turns
+with zero overlap. Median HTTP was 0.233 seconds. Median ingress wait and
+work was 5.030 seconds across 23 admitted pages. For 15 Monitor cohort
+samples, the post-commit cohort projection took a median 2.489 seconds.
+The queue replay committed A, omitted superseded B, retained an unrelated
+offer in B's batch and committed C. Evidence is in
+`.local/receipt-driven-board/`.
+
+At 1:20 PM Eastern all three roles were healthy on `2ad6c7bd`. The
+[guarded release](https://github.com/dock108dev/predict/actions/runs/48127362821/attempts/2)
+and [CodeQL](https://github.com/dock108dev/predict/actions/runs/48127362168)
+passed. The signed-in Dashboard covered 61 acquired games and showed
+prices for 54. Fourteen browser reads issued zero provider requests.
+Hofstra–Columbia recalculated when a new sportsbook receipt arrived
+against the same recorded Novig +190. The board showed +192 fair odds,
+−0.72% EV and $375.44 observed. The observed SGO page published 58
+revisions and committed about 6.07 seconds after receipt. At 1:22 PM
+there were zero pending SGO game calculations. The separate retained
+Monitor recovery was verified with disposable PostgreSQL.
+
 ## December 7 interface audit
 
 The reusable audit prompt is in `docs/development.md` under **Predict

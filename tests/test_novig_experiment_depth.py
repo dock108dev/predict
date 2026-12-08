@@ -248,6 +248,11 @@ def test_current_catalog_uses_the_pregame_phase_even_when_the_flat_terms_repeat_
     assert book['fee']['coefficient'] == '3/100'
     assert book['fee']['version'] == novig.NOVIG_PHASE_FEE_VERSION
     assert book['fee']['terms'] == terms
+    retail = novig.catalog_depth(bind, novig.PublicEventDepth({bind['market_id']: row}, (proof,)),
+                                cutoff, dashboard=True)
+    assert retail['fee']['coefficient'] == '3/100'
+    assert retail['fee']['version'] == novig.NOVIG_RETAIL_FEE_VERSION
+    assert retail['fee']['rounding_source'] == novig.RETAIL_FEE_SOURCE
     assert novig._fee(dict(terms, preGame=None), cutoff)['coefficient'] == '0'
     assert novig._fee(dict(terms, preGame={'coefficient': True}), cutoff)['reason'] == 'fee_schedule_unverified'
     assert novig._fee({key: value for key, value in terms.items() if key != 'preGame'}, cutoff)['reason'] == 'fee_schedule_unverified'

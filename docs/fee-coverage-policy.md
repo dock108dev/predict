@@ -28,8 +28,9 @@ rounding cases. Never invent an unbounded intermediary charge or silently set it
 to zero. Existing private account facts are read from
 `.local/trade-fee-account-facts.json` when applicable.
 
-Novig's reviewed pregame straight-trade zero must match the offer and applicable
-product; live exceptions do not inherit it. ProphetX NHL taker fees use the
+Novig's Dashboard uses the native market's pregame terms for current straight
+game offers. Historical calculations keep the terms recorded with the offer.
+ProphetX NHL taker fees use the
 published price-based per-fill coefficient and carry/rounding rule; other covered
 straight markets use commission on positive winning gains. Effective dates,
 market overrides and scheduled changes are resolved by the same registry. A
@@ -111,7 +112,7 @@ personalized result incomplete.
 
 | Venue | Manual retail fee policy | Optional facts for a personalized retail result |
 | --- | --- | --- |
-| Novig | Preserve verified $0 on eligible pregame game lines. Bind the native v3 market fee object and observed phase to live quotes. For ordinary live game lines, the v3 schedule documents a 0.06 taker coefficient applied at fill time. Use the market field and preserve the native quantity unit. If an aggregate quote cannot be bound to that exact market and phase, report the missing evidence. [Novig v3 schedule](https://docs.novig.com/api/concepts/fees) | None for the documented public straight-trade profile. Any negotiated terms or incentive the owner specifically wants modeled need their own evidence. |
+| Novig | On Dashboard, use the game market's pregame rate from `market.fee.preGame`. Novig documents 0.03 pregame and 0.06 live for single-game taker fills. Preserve the native quantity unit and the original terms for saved calculations. [Novig v3 schedule](https://docs.novig.com/api/concepts/fees) | None for the documented public straight-trade profile. Any negotiated terms or incentive the owner specifically wants modeled need their own evidence. |
 | Kalshi | Default to the high side of the published exchange taker schedule. Apply the current market multiplier and the higher charge from the documented direct and non-direct rounding cases at the displayed price and size. Count this exchange-only estimate toward public fee coverage. [Kalshi exchange schedule](https://kalshi.com/docs/kalshi-fee-schedule.pdf) · [Rounding rules](https://docs.kalshi.com/getting_started/fee_rounding) | None for the public estimate. For a personalized result, verify your membership channel and any mandatory intermediary charges and effective dates. |
 | Polymarket US | Use 0.095, the highest published standard taker coefficient, for the conservative retail estimate. Apply it to contracts times price times one minus price, with half-even cent rounding and the documented cumulative order cap. Model the schedule in effect at order insertion and assume zero rebates. [Polymarket US fee schedule](https://docs.polymarket.us/fees) | None for the public estimate. An active tier or an override matters only for a personalized retail calculation. |
 | ProphetX | Use ProphetX's official retail straight-contract schedule. NHL taker fees use 0.035 times contracts times price times one minus price, with half-up cent rounding and carry across fills. Other straight markets charge 2% of positive net gains per market. For a new standalone position, show that fee in the winning settlement cashflow. [ProphetX retail schedule](https://www.prophetx.co/lobby/t-c/trading-fees) · [Straight-contract PDF](https://framerusercontent.com/assets/0PR4FR5AUuNv0xMjMRGkbz8GZ0.pdf) | None for the public standalone-position estimate. Existing positions matter if the user wants their combined market commission modeled. |
@@ -143,23 +144,12 @@ dates. Recheck rates and exceptions before enabling a new market family.
 
 ### Novig
 
-- **Game lines.** Eligible pregame straight fills are fee-free. Live
-  taker fills use the exact v3 market `fee` object and event state at match
-  time. The documented game coefficient is 0.06 while live. Maker fees are
-  $0. Keep the v3 one-cent payout unit and the retail dollar-normalized unit
-  explicit. The documented fee is rounded half up to $0.00001 per fill.
-  The retail Help Center gives a conflicting 0.03 multi-price example and
-  describes volume-weighted pricing. The v3 reference documents 0.06 and
-  fill-level pricing. Use the v3 basis for an evidenced one-fill scenario
-  with an exact market and phase binding. A transition that clears the book
-  requires a fresh quote. Verify retail split-fill treatment before offering
-  it as exact.
-  Predict calculates the fee from the published price and the applicable
-  schedule, including a numeric zero. An exact SportsGameOdds offer typed
-  as a pregame straight can use the reviewed retail schedule without
-  a direct Novig price feed. A missing native link makes this a public retail
-  estimate; it does not assert native contract verification. When official catalog evidence exists, use its
-  applicable terms and preserve any exact market, side, or kickoff conflict.
+- **Game lines.** Taker fills use the exact v3 market `fee` object and the
+  event state at match time. Ordinary game lines use 0.03 pregame and 0.06
+  live. Maker fills carry a $0 trading fee. Dashboard models a retail taker
+  fill with $0.01 of payout per native contract and rounds the fee half up
+  to $0.00001 on the volume-weighted fill. The fee increases cash committed
+  at entry. A transition that clears the book requires a fresh quote.
   [v3 trading fees](https://docs.novig.com/api/concepts/fees) ·
   [Retail fee schedule](https://support.novig.com/en/articles/16195057-fees-on-novig) ·
   [Event lifecycle](https://docs.novig.com/api/concepts/event-lifecycle)

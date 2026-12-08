@@ -77,10 +77,11 @@ browser closed. Dates use Eastern game-day boundaries.
 
 ### Fee assumption
 
-The Include fees switch controls new current calculations. With it off, the
-model assumes zero modeled fees. Turning it on uses the existing fee models
-and applicability evidence. Changes revalue stored prices under the new fee
-revision. Saved evidence retains its recorded assumption.
+Current calculations include modeled fees by default. The Include fees switch
+in Settings lets you compare with a zero-fee scenario. Dashboard uses the exact
+Novig market's pregame taker rate for supported straight trades. Changes revalue
+stored prices under the new fee revision. Saved evidence retains its recorded
+assumption.
 
 ## Bookmarks and preserved capabilities
 

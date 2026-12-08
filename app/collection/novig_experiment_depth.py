@@ -13,7 +13,7 @@ import time
 
 import httpx
 
-from app.comparison.experiment_depth_execution import NOVIG_PHASE_FEE_VERSION
+from app.comparison.experiment_depth_execution import NOVIG_PHASE_FEE_VERSION, NOVIG_RETAIL_FEE_VERSION
 from app.comparison.sgo_native_binding import UUID
 from app.storage.store import stamp
 from .novig_v3_public import HOST, MAX_BODY
@@ -37,6 +37,7 @@ EVENT_STATES = frozenset(('OPEN_PREGAME', 'CLOSED_PREGAME', 'OPEN_INGAME',
                           'SETTLED', 'FINAL', 'DELAYED', 'CANCELED'))
 MARKET_STATES = frozenset(('OPEN', 'CLOSED', 'SETTLED'))
 FEE_SOURCE = 'https://docs.novig.com/api/concepts/fees#read-the-rate-from-the-market'
+RETAIL_FEE_SOURCE = 'https://support.novig.com/en/articles/16195057-fees-on-novig'
 CUTOVER_DATE_UTC = datetime(2026, 12, 1, tzinfo=timezone.utc)
 CUTOVER_DATE_ET = CUTOVER_DATE_UTC + timedelta(hours=5)
 HTTP_EVIDENCE = ('date', 'age', 'cache-control', 'etag', 'x-cache', 'warning', 'retry-after', 'x-request-id')
@@ -390,7 +391,7 @@ def _fresh(receipt, cutoff, max_seconds, *, allow_no_store=False, dashboard=Fals
     return None
 
 
-def _fee(terms, cutoff=None):
+def _fee(terms, cutoff=None, *, dashboard=False):
     fee = dict(model='novig_v3', coefficient=None, round_usd='1/100000',
                source=FEE_SOURCE, terms=terms)
     if cutoff is None:
@@ -402,6 +403,9 @@ def _fee(terms, cutoff=None):
             if phase is not None and not isinstance(phase['coefficient'], str):
                 raise ValueError('invalid pregame coefficient')
             if 0 <= coefficient <= 1:
+                if dashboard:
+                    return dict(fee, coefficient=str(coefficient), version=NOVIG_RETAIL_FEE_VERSION,
+                                rounding_source=RETAIL_FEE_SOURCE)
                 return dict(fee, coefficient=str(coefficient), version=NOVIG_PHASE_FEE_VERSION)
         except (ArithmeticError, KeyError, TypeError, ValueError):
             pass
@@ -523,7 +527,7 @@ def catalog_depth(binding, snapshot, cutoff, *, dashboard=False):
                 if dashboard:
                     depth['lifecycle_valid_until'] = CUTOVER_DATE_UTC.isoformat()
             depth.update(received_at=receipt['received_at'], valid_until=expires.isoformat())
-        depth['fee'] = _fee(market.get('fee'), cutoff)
+        depth['fee'] = _fee(market.get('fee'), cutoff, dashboard=dashboard)
         if dashboard:
             depth['catalog_only'] = True
         bid = opposite.get('bid')

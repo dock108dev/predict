@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 
+from app.collection.novig_experiment_depth import _fee as novig_fee
 from app.comparison import fee_mode
 from app.dashboard.workspace_app import create_app
 from app.storage import native_trading
@@ -23,12 +24,12 @@ from tests.test_native_trading_sql import native_book
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardWinTarget(PregameFixture):
     async def test_win_target_on_phone(self):
-        await self.verify_target(width=390)
+        await self.verify_target(width=390, include_fees=True)
 
     async def test_win_target_in_split_view(self):
-        await self.verify_target(width=1360)
+        await self.verify_target(width=1360, include_fees=False)
 
-    async def verify_target(self, *, width):
+    async def verify_target(self, *, width, include_fees):
         at = datetime.now(timezone.utc)
         schedule = json.loads(
             json.dumps(sgo_page())
@@ -41,7 +42,9 @@ class DashboardWinTarget(PregameFixture):
             )
             with patch("tests.pregame_fixture.AT", at.isoformat()):
                 self.ingest(db, schedule)
-            fee_mode.set_enabled(db, False)
+            if not include_fees:
+                fee_mode.set_enabled(db, False)
+            assert fee_mode.read(db)['enabled'] is include_fees
             _, book = native_book(db, at)
             book.update(
                 levels=[
@@ -49,6 +52,9 @@ class DashboardWinTarget(PregameFixture):
                     dict(price=".6", quantity="50000"),
                 ],
                 valid_until=(at + timedelta(minutes=2)).isoformat(),
+                fee=novig_fee({"preGame": {"coefficient": "0.03"},
+                               "live": {"coefficient": "0.06"},
+                               "charged": "WHEN_LIVE", "coefficient": "0.06"}, at, dashboard=True),
             )
             outcome = native_trading.publish(db, {"fixture": book}, at=at)
             assert outcome["published"] == 1, outcome
@@ -103,11 +109,12 @@ class DashboardWinTarget(PregameFixture):
                     await offer.click()
                 first = await modeled(checked)
                 assert first["target_status"] == "supported"
-                assert Fraction(first["modeled_stake_usd"]) == 25
+                assert Fraction(first["modeled_stake_usd"]) == Fraction('25.76578' if include_fees else '25')
+                assert Fraction(first["modeled_entry_fee_usd"]) == Fraction('0.38078' if include_fees else '0')
                 assert Fraction(first["at_price_liquidity"]["total_purchase_usd"]) == 80
                 assert (
                     Fraction(first["at_price_liquidity"]["remaining_purchase_usd"])
-                    == 55
+                    == Fraction('54.615' if include_fees else '55')
                 )
                 assert first["modeled_net_ev"] is not None
                 await expect(target).to_have_value("25")
@@ -124,9 +131,12 @@ class DashboardWinTarget(PregameFixture):
                     "Choose a $25, $50, or $100 win target" in await unsupported.text()
                 )
                 await expect(
-                    dialog.get_by_text("EV before fees", exact=True)
+                    dialog.get_by_text("Net EV" if include_fees else "EV before fees", exact=True)
                 ).to_be_visible()
-                await expect(depth).to_contain_text("$55.00 left")
+                if include_fees:
+                    await expect(dialog.locator('.dashboard-amount-summary')).to_contain_text('$25.77')
+                else:
+                    await expect(depth).to_contain_text("$55.00 left")
                 await expect(depth).to_contain_text("$80.00 total displayed")
                 await expect(dialog.get_by_role("combobox")).to_have_count(1)
                 await expect(
@@ -145,12 +155,13 @@ class DashboardWinTarget(PregameFixture):
                     await target.select_option("50")
                 fifty = await modeled(checked)
                 assert fifty["target_status"] == "supported"
-                assert Fraction(fifty["modeled_stake_usd"]) == 50
+                assert Fraction(fifty["modeled_stake_usd"]) == Fraction('51.52648' if include_fees else '50')
                 assert (
                     Fraction(fifty["at_price_liquidity"]["remaining_purchase_usd"])
-                    == 30
+                    == Fraction('29.235' if include_fees else '30')
                 )
-                await expect(depth).to_contain_text("$30.00 left")
+                if not include_fees:
+                    await expect(depth).to_contain_text("$30.00 left")
 
                 async with tab.expect_response(
                     lambda response: for_target(response, "100")
@@ -161,10 +172,10 @@ class DashboardWinTarget(PregameFixture):
                 assert hundred.get("modeled_net_ev") is None
                 assert (
                     Fraction(hundred["at_price_liquidity"]["total_net_win_profit_usd"])
-                    == 80
+                    == Fraction('78.8' if include_fees else '80')
                 )
                 await expect(
-                    dialog.get_by_text("Up to $80.00 to win at this price.")
+                    dialog.get_by_text(f"Up to {'$78.80' if include_fees else '$80.00'} to win at this price.")
                 ).to_be_visible()
                 assert {request["target_profit_usd"] for request in checks} == {
                     "25",

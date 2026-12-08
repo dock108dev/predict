@@ -2,9 +2,11 @@
 
 from bisect import bisect_left
 from dataclasses import dataclass
+from decimal import ROUND_CEILING, ROUND_HALF_UP
 from fractions import Fraction as F
 from math import ceil, floor
 
+from app.fees.engine import rounded
 from app.storage.store import stamp
 
 from . import current_pregame, execution_contract, fixed_profit, scanner_kalshi, scanner_polymarket
@@ -17,6 +19,11 @@ NATIVE_FIXED_PROFIT_VERSION = "official-native-depth-fixed-profit-1"
 STAKE_VERSION = "public-depth-requested-stake-1"
 POSTED_PROFIT_VERSION = "public-depth-posted-profit-1"
 NOVIG_PHASE_FEE_VERSION = "novig_v3_phase_vwap_2026"
+NOVIG_RETAIL_FEE_VERSION = "novig_retail_phase_vwap_half_up_2026"
+NOVIG_FILL_ROUNDING = {
+    NOVIG_PHASE_FEE_VERSION: ROUND_CEILING,
+    NOVIG_RETAIL_FEE_VERSION: ROUND_HALF_UP,
+}
 NOVIG_PRICE_BANDS = (("0.001", "0.050", "0.001"), ("0.055", "0.945", "0.005"),
                      ("0.950", "0.999", "0.001"))
 _BOOK_ERRORS = (ArithmeticError, KeyError, TypeError, ValueError)
@@ -52,25 +59,26 @@ class Order:
 
 
 class NovigFill:
-    def __init__(self, orders, *, payout, precision, fragmented, aggregate_coefficient=None):
+    def __init__(self, orders, *, payout, precision, fragmented, coefficient=None, fee_version=None):
         self.orders = orders
         self.payout = payout
         self.precision = precision
         self.fragmented = fragmented
-        self.aggregate_coefficient = aggregate_coefficient
+        self.aggregate_rounding = NOVIG_FILL_ROUNDING.get(fee_version)
+        self.aggregate_coefficient = coefficient if self.aggregate_rounding else None
         self.quantity = [0]
         self.purchase = [F(0)]
         self.fees = [F(0)]
         for order in orders:
             self.quantity.append(self.quantity[-1] + order.quantity)
             self.purchase.append(self.purchase[-1] + order.price * payout * order.quantity)
-            if aggregate_coefficient is None:
+            if self.aggregate_coefficient is None:
                 self.fees.append(self.fees[-1] + order.fee(order.quantity, precision, fragmented=fragmented))
 
     def aggregate_fee(self, purchase, quantity):
         average = purchase / (self.payout * quantity)
         raw = self.aggregate_coefficient * purchase * (1 - average)
-        return ceil(raw / self.precision) * self.precision
+        return rounded(raw, self.precision, self.aggregate_rounding)
 
     def amounts(self, quantity):
         previous = bisect_left(self.quantity, quantity) - 1
@@ -224,9 +232,9 @@ def _novig_depth(result, receipt, quote_price, *, target, minimum, probability):
     # the existing fixed-profit nearest-size result.
     next_fee = coefficient * limit * (1 - limit) * payout
     next_tick = payout * (1 - limit) - ceil(next_fee / precision) * precision
-    aggregate = coefficient if receipt['fee'].get('version') == NOVIG_PHASE_FEE_VERSION else None
     conservative = NovigFill(orders, payout=payout, precision=precision, fragmented=True,
-                             aggregate_coefficient=aggregate)
+                             coefficient=coefficient, fee_version=receipt['fee'].get('version'))
+    aggregate = conservative.aggregate_coefficient
     if aggregate is not None:
         # Bound the marginal VWAP fee by starting at the cheapest possible
         # running average and ending at the highest legal eligible price.
@@ -320,10 +328,10 @@ class _StakePath:
             if not fees_enabled:
                 receipt = dict(receipt,fee=dict(model='novig_v3',coefficient='0',round_usd='0.00001'))
             payout, coefficient, precision, orders = _novig_orders(receipt, levels)
-            aggregate = coefficient if receipt['fee'].get('version') == NOVIG_PHASE_FEE_VERSION else None
             self.novig = NovigFill(orders, payout=payout, precision=precision, fragmented=fragmented,
-                                   aggregate_coefficient=aggregate)
-            self.bound = bool(aggregate is None and coefficient and any(not order.individually_identified for order in orders))
+                                   coefficient=coefficient, fee_version=receipt['fee'].get('version'))
+            self.bound = bool(self.novig.aggregate_coefficient is None and coefficient
+                              and any(not order.individually_identified for order in orders))
         elif self.stake_units:
             if receipt.get('quantity_unit') != 'usd_stake' or self.step != F('0.01') or minimum < 1:
                 raise ValueError('depth_quantity_grid_unverified')

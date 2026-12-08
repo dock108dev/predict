@@ -1,6 +1,6 @@
-"""Durable opt-in fee calculations, with an explicit captured zero-fee model.
+"""Fee-inclusive current calculations with a durable zero-fee override.
 
-Missing settings mean fees are excluded. Missing markers on historical fee
+Missing settings mean fees are included. Missing markers on historical fee
 inputs mean the original fee calculation remains enabled for reproduction.
 """
 
@@ -17,7 +17,7 @@ KEY = 'predict:fee_mode'
 SCHEMAS = ('public', 'pregame_monitor', 'pregame_live', 'pregame_combined')
 
 
-def state(enabled=False, generation=0):
+def state(enabled=True, generation=0):
     if type(enabled) is not bool or type(generation) is not int or generation < 0:
         raise ValueError('fee_mode_state_invalid')
     return dict(version=VERSION, enabled=enabled,

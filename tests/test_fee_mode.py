@@ -50,7 +50,7 @@ def test_zero_fee_mode_uses_full_stake_and_exact_price_probability_fraction():
 
 def test_explicit_on_preserves_nonzero_schedule_and_legacy_inputs_still_mean_on():
     record, _, reference, included = inputs()
-    off = math.calculate(record, reference, fee_mode.zero_fee(record, fee_mode.state()), at=stamp(AT), game_key='game')
+    off = math.calculate(record, reference, fee_mode.zero_fee(record, fee_mode.state(False)), at=stamp(AT), game_key='game')
     legacy = math.calculate(record, reference, included, at=stamp(AT), game_key='game')
     on_input = dict(included, fee_mode=fee_mode.state(True, 1))
     on = math.calculate(record, reference, on_input, at=stamp(AT), game_key='game')
@@ -66,7 +66,7 @@ def test_zero_fee_preserves_native_contract_quantity_grid_and_real_outlay():
     record, _, reference, _ = inputs()
     record['quote']['source']['provider'] = 'kalshi'
     record['quote']['original'] = dict(value='0.37', units='usd_per_contract', payout='1')
-    result = math.calculate(record, reference, fee_mode.zero_fee(record, fee_mode.state()), at=stamp(AT), game_key='game')
+    result = math.calculate(record, reference, fee_mode.zero_fee(record, fee_mode.state(False)), at=stamp(AT), game_key='game')
     assert result['fee']['quantity'] == '270'
     assert result['fee']['quantity_increment'] == '1'
     assert F(result['fee']['purchase_usd']) == F(999, 10)
@@ -75,7 +75,7 @@ def test_zero_fee_preserves_native_contract_quantity_grid_and_real_outlay():
 
 def test_frozen_zero_and_legacy_fee_inputs_reproduce_without_reading_current_mode():
     record, observations, reference, included = inputs()
-    for fee in (included, fee_mode.zero_fee(record, fee_mode.state())):
+    for fee in (included, fee_mode.zero_fee(record, fee_mode.state(False))):
         value = math.calculate(record, reference, fee, at=stamp(AT), game_key='game')
         value['coherent_probability'] = math.coherent_reference(record, observations, at=stamp(AT))
         frozen = freeze(value, record=record, fee_input=fee)
