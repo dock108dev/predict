@@ -44,6 +44,41 @@ def test_credential_requires_private_untracked_file(tmp_path, monkeypatch):
         worker.credential()
 
 
+@pytest.mark.parametrize('activity_mode', [True, False])
+def test_busy_sportsbook_turn_does_not_enqueue_or_interrupt_a_pull(activity_mode):
+    from app.collection.activity_collector import ActivityBudgetDelayed
+
+    async def scenario():
+        service = SimpleNamespace(config=deepcopy(DEFAULT), dispatch=True, globally_stopped=False,
+                                  paused_sources=set(), activity_mode_enabled=activity_mode)
+        worker = SportsGameOddsWorker(service, transport=SimpleNamespace(), now=lambda: NOW)
+        started, finish = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def fetch(params):
+            calls.append(params)
+            started.set()
+            await finish.wait()
+            return params
+
+        worker._fetch_owned = fetch
+        first = asyncio.create_task(worker._fetch({'eventIDs': 'running'}))
+        await started.wait()
+        try:
+            for event_id in ('missed-one', 'missed-two'):
+                with pytest.raises(ActivityBudgetDelayed, match='sgo_request_in_flight'):
+                    await worker._fetch({'eventIDs': event_id})
+            assert calls == [{'eventIDs': 'running'}]
+            assert not first.done()
+        finally:
+            finish.set()
+            assert await first == {'eventIDs': 'running'}
+        assert await worker._fetch({'eventIDs': 'latest-due'}) == {'eventIDs': 'latest-due'}
+        assert calls == [{'eventIDs': 'running'}, {'eventIDs': 'latest-due'}]
+
+    asyncio.run(scenario())
+
+
 def test_planned_storage_interval_waits_for_paid_page_and_blocks_next_dispatch():
     from app.collection.data_runtime import DataRuntime
 

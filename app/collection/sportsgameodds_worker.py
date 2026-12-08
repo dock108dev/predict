@@ -581,7 +581,7 @@ class SportsGameOddsWorker:
             if until or self.experiment_late_waiting:
                 raise ActivityBudgetDelayed('protected_tminus10_capture_due', until or self.now())
             if self.request_lock.locked():
-                raise ActivityBudgetDelayed('sgo_request_in_flight', self.now())
+                raise ActivityBudgetDelayed('sgo_request_in_flight', self.now()+timedelta(seconds=1))
             async with self.request_lock:
                 deadline = self.now() + timedelta(seconds=15)
                 if self.collection_run and self.collection_run.get('turn_expires_at'):
@@ -599,6 +599,8 @@ class SportsGameOddsWorker:
                     raise PregameWindowClosed()
                 await asyncio.sleep(0.2)
                 continue
+            if self.request_lock.locked():
+                raise ActivityBudgetDelayed('sgo_request_in_flight', self.now()+timedelta(seconds=1))
             async with self.request_lock:
                 if self.experiment_late_waiting or late_protection_until(self):
                     continue
@@ -1234,6 +1236,9 @@ class SportsGameOddsWorker:
                                          **self.controls_to_schedule())
                         await self.refresh(due, policy)
                 except ActivityBudgetDelayed as exc:
+                    if str(exc) == 'sgo_request_in_flight':
+                        await asyncio.sleep(max(0, (exc.retry_at-self.now()).total_seconds()))
+                        continue
                     self.phase = 'waiting_for_storage'
                     self.metrics['next_refresh_at'] = exc.retry_at.isoformat()
                     await self.state('budget_delayed', 'ordinary_storage_busy',

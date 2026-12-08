@@ -77,6 +77,8 @@ class NativeTrading:
         self.priced_expiries = {}
         self.novig_t10_turn = False
         self.last_pruned = None
+        self.publication_turn = asyncio.Lock()
+        self.pending_publications = {}
         self.prophetx = None
         self.stream = None
         self.progress = dict(
@@ -203,35 +205,67 @@ class NativeTrading:
         for book in observations.values():
             self._note_feed_responses(book["venue"], book.get("receipts") or ())
 
+        tickets = {}
+        for key, book in observations.items():
+            if previous := self.pending_publications.get(key):
+                try:
+                    book = adopt(previous[1], book, confirm_http=True, confirm_direct=True, dashboard=True)
+                except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
+                    continue
+                if book is previous[1]:
+                    continue
+            ticket = object(), book
+            tickets[key] = self.pending_publications[key] = ticket
+        try:
+            if observations and not tickets:
+                return True
+            return await self._save_pending(tickets, timing=timing, wait_for_sgo_turn=wait_for_sgo_turn)
+        finally:
+            for key, ticket in tickets.items():
+                if self.pending_publications.get(key) is ticket:
+                    del self.pending_publications[key]
+
+    async def _save_pending(self, tickets, *, timing, wait_for_sgo_turn):
         from .bulk_checkpoint import owned_thread
 
-        values = list(observations.items())
+        values = list(tickets.items())
         monitor_idle = self.monitor_admission_idle()
         for start in range(0, len(values) or 1, WRITE_BATCH):
-            batch = dict(values[start : start + WRITE_BATCH])
+            entries = values[start : start + WRITE_BATCH]
             submitted = self.now().isoformat()
             batch_started = monotonic()
             monitor_wait = 0.0
-            sample = {} if timing is not None or any(book.get("_record") for book in batch.values()) else None
+            sample = {} if timing is not None or any(book.get("_record") for _, (_, book) in entries) else None
             while True:
                 if not self.enabled():
                     if timing is not None:
                         timing["disposition"] = "stopped"
                     return False
-                if monitor_idle is not None and not monitor_idle.is_set():
-                    if wait_for_sgo_turn:
-                        waiting = monotonic()
-                        await owned_thread(monitor_idle.wait, .25)
-                        monitor_wait += monotonic() - waiting
-                        continue
-                    result = dict(state="deferred", reason=SGO_MONITOR_ADMISSION_PENDING)
-                else:
-                    result = await owned_thread(self.write, batch, **({"timing": sample} if sample is not None else {}))
+                if wait_for_sgo_turn and monitor_idle is not None and not monitor_idle.is_set():
+                    waiting = monotonic()
+                    await owned_thread(monitor_idle.wait, .25)
+                    monitor_wait += monotonic() - waiting
+                    continue
+                async with self.publication_turn:
+                    # Once selected, the batch stays fixed through commit.
+                    # A newer receipt can only replace a waiting ticket.
+                    batch = {key: ticket[1] for key, ticket in entries
+                             if self.pending_publications.get(key) is ticket}
+                    if entries and not batch:
+                        if timing is not None:
+                            timing["disposition"] = "superseded_before_calculation"
+                        result = dict(state="ready", published=0)
+                    elif monitor_idle is not None and not monitor_idle.is_set():
+                        result = dict(state="deferred", reason=SGO_MONITOR_ADMISSION_PENDING)
+                    else:
+                        result = await owned_thread(self.write, batch, **({"timing": sample} if sample is not None else {}))
                 reason = result.get('reason')
                 if not wait_for_sgo_turn:
                     break
                 if reason != SGO_MONITOR_ADMISSION_PENDING:
                     break
+            if skipped := len(entries) - len(batch):
+                self.progress["pending_publications_replaced"] = self.progress.get("pending_publications_replaced", 0) + skipped
             if sample is not None:
                 sample.update(submitted_at=submitted, monitor_wait_ms=round(monitor_wait * 1000, 3),
                               save_batch_ms=round((monotonic() - batch_started) * 1000, 3))

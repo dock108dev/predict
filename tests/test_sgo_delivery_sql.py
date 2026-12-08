@@ -248,7 +248,7 @@ class SgoDeliverySQL(PregameFixture):
         if report := os.environ.get("PREDICT_CI_REPORT_ROOT"):
             Path(report, "sgo-inline-exact.json").write_text(json.dumps(self.report, indent=2, default=str) + chr(10))
 
-    def test_expired_native_book_keeps_price_and_never_reuses_replaced_reference(self):
+    def test_sportsbook_reference_recalculates_the_latest_recorded_native_book(self):
         previous = self.snapshot()
         original = previous["snapshot"]["book"]
         at = stamp(original["valid_until"]) + timedelta(seconds=1)
@@ -259,15 +259,17 @@ class SgoDeliverySQL(PregameFixture):
         with patch("app.collection.current_database.utc", return_value=at.isoformat()):
             self.ingest_page([edited], received=at)
         self.assertEqual(self.ingress.metrics["sgo_dashboard_publication"],
-                         dict(affected=1, published=0, expired=1))
-        self.assertEqual(self.snapshot(), previous)
+                         dict(affected=1, published=1, expired=0))
+        revalued = self.snapshot()
+        self.assertNotEqual(revalued["snapshot_id"], previous["snapshot_id"])
+        self.assertEqual(revalued["snapshot"]["book"], original)
+        self.assertIn("+120", {price["price_american"] for price in revalued["snapshot"]["reference"]["prices"]})
         quote, followed = self.read(at)
         self.assertEqual(quote["display"]["posted_odds"], previous["snapshot"]["row"]["display"]["posted_odds"])
-        self.assertIsNone(quote["display"]["fair_odds"])
-        self.assertIsNone(quote["calculation"]["net_ev_percent"])
-        self.assertEqual(quote["calculation"]["reason"], "native_book_confirmation_expired")
-        self.assertEqual(followed["preview_offer"]["calculation"]["reason"], "native_book_confirmation_expired")
-        self.assertIsNone(followed["preview_offer"]["reference"])
+        self.assertIsNotNone(quote["display"]["fair_odds"])
+        self.assertIsNotNone(quote["calculation"]["net_ev_percent"])
+        self.assertEqual(followed["preview_offer"]["revision"], quote["revision"])
+        self.assertEqual(followed["preview_offer"]["display"], quote["display"])
 
         refreshed_at = at + timedelta(seconds=1)
         incoming = dict(

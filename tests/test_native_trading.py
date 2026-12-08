@@ -119,6 +119,50 @@ def test_source_worker_exit_is_visible_with_healthy_collector_and_independent_fe
     asyncio.run(exercise())
 
 
+def test_running_calculation_finishes_and_only_latest_waiting_offer_publishes(monkeypatch):
+    from threading import Event
+
+    from app.collection.native_trading import NativeTrading
+
+    async def scenario():
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set())
+        worker = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
+        started, finish = Event(), Event()
+        calls = []
+
+        def book(market, sequence):
+            at = AT + timedelta(seconds=sequence)
+            return dict(venue='novig', event_id='event', market_id=market, outcome_id='a',
+                        opposite_outcome_id='b', sequence=sequence, source_at=at.isoformat(),
+                        received_at=at.isoformat(), valid_until=at.isoformat(), levels=[dict(price='.5', quantity='10')])
+
+        def write(batch, **_):
+            calls.append({key: entry['sequence'] for key, entry in batch.items()})
+            if len(calls) == 1:
+                started.set()
+                assert finish.wait(2)
+            return dict(state='ready', published=len(batch))
+
+        monkeypatch.setattr(worker, 'write', write)
+        first = asyncio.create_task(worker.save({'offer': book('same', 1)}))
+        assert await asyncio.to_thread(started.wait, 2)
+        try:
+            middle = asyncio.create_task(worker.save({'offer': book('same', 2), 'other': book('other', 2)}))
+            await asyncio.sleep(0)
+            latest = asyncio.create_task(worker.save({'offer': book('same', 3)}))
+            await asyncio.sleep(0)
+            assert calls == [{'offer': 1}]
+            assert not first.done()
+        finally:
+            finish.set()
+        assert all(await asyncio.gather(first, middle, latest))
+        assert calls == [{'offer': 1}, {'other': 2}, {'offer': 3}]
+        assert not worker.pending_publications
+        assert worker.progress['pending_publications_replaced'] == 1
+
+    asyncio.run(scenario())
+
+
 def test_native_dashboard_advances_publication_time_only_for_committed_rows(monkeypatch):
     from app.collection.native_trading import NativeTrading
 
