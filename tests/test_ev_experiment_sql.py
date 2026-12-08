@@ -534,7 +534,7 @@ class ExperimentSQL(LatestBoardFixture):
                 current=records.retention_usage(db)
                 self.assertLessEqual(current["total"]+current["reserved"],records.TOTAL_BYTE_CAP)
 
-    async def test_optional_saves_leave_next_overlapping_late_windows_funded(self):
+    async def test_optional_saves_leave_overlapping_and_separate_late_windows_funded(self):
         target = self.now + timedelta(minutes=5)
         first = self.event(starts=target + timedelta(minutes=10), key="first")
         overlap = self.event(starts=target + timedelta(minutes=10, seconds=30), key="overlap")
@@ -546,8 +546,11 @@ class ExperimentSQL(LatestBoardFixture):
             db.execute("UPDATE ev_experiment_game SET late_reserved_bytes=1024 WHERE source_event_id='first'")
             usage = records.retention_usage(db)
             top_up = 2 * floor - 1024
-            self.assertEqual(owner.next_late_storage_top_up(db, at=self.now), top_up)
-            cap = usage["total"] + usage["reserved"] + top_up
+            self.assertEqual(owner.late_storage_commitments(db, at=self.now),
+                             dict(next_group_bytes=top_up, scheduled_bytes=top_up + floor,
+                                  protected_bytes=top_up + floor + owner.LATE_STORAGE_METADATA_RUNWAY))
+            protected = top_up + floor + owner.LATE_STORAGE_METADATA_RUNWAY
+            cap = usage["total"] + usage["reserved"] + protected
             with patch.object(records, "TOTAL_BYTE_CAP", cap):
                 with self.connect() as other, other.transaction():
                     records._writer_lock(other)
@@ -557,18 +560,24 @@ class ExperimentSQL(LatestBoardFixture):
                 self.advance(target)
                 claimed, = owner.due(db, late_only=True)
                 self.assertEqual(claimed["storage_reservation_bytes"], floor)
-                self.assertEqual(owner.next_late_storage_top_up(db, at=self.now), floor)
+                self.assertEqual(owner.late_storage_commitments(db, at=self.now),
+                                 dict(next_group_bytes=floor, scheduled_bytes=2 * floor,
+                                      protected_bytes=2 * floor + owner.LATE_STORAGE_METADATA_RUNWAY))
                 with self.connect() as restarted:
                     self.assertEqual(owner.due(restarted, late_only=True), [])
-                    self.assertEqual(owner.next_late_storage_top_up(restarted, at=self.now), floor)
+                    charged = records.retention_usage(restarted, protect_late=True, at=self.now)
+                    self.assertEqual(charged['reserved'], usage['reserved'] + protected)
                     self.assertEqual(owner.capture(restarted, claimed["game_id"], "late",
                         self.snapshot(first), token=claimed["token"])["state"], "captured")
                     overlap["status"]["cancelled"] = True
                     self.assertEqual(owner.discover(restarted, [overlap])["cancelled"], 1)
-                    self.assertEqual(owner.next_late_storage_top_up(restarted, at=self.now), floor)
+                    self.assertEqual(owner.late_storage_commitments(restarted, at=self.now),
+                                     dict(next_group_bytes=floor, scheduled_bytes=floor,
+                                          protected_bytes=floor + owner.LATE_STORAGE_METADATA_RUNWAY))
                     self.advance(target + timedelta(minutes=5))
                     self.assertEqual(owner.due(restarted, late_only=True), [])
-                    self.assertEqual(owner.next_late_storage_top_up(restarted, at=self.now), 0)
+                    self.assertEqual(owner.late_storage_commitments(restarted, at=self.now),
+                                     dict(next_group_bytes=0, scheduled_bytes=0, protected_bytes=0))
                     states = {row["source_event_id"]: (row["state"], row["attempts"], row["late_reserved_bytes"])
                         for row in restarted.execute("""SELECT g.source_event_id,t.state,t.attempts,g.late_reserved_bytes
                             FROM ev_experiment_task t JOIN ev_experiment_game g ON g.id=t.game_id

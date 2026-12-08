@@ -23,9 +23,9 @@ EVALUATION_RECORD_BYTE_CAP = 4 * 1024 * 1024
 # Keep the retired cohort's observation sublimit. Current checkpoint and market
 # witnesses share the wider allocation under the existing SQL and disk guards.
 OBSERVATION_BYTE_CAP = 96 * 1024 * 1024
-# Includes 4 MiB for the measured December 8 protected window shortfall.
+# Includes 116 MiB for the refreshed December 8 slate and schedule growth.
 # The database and filesystem admission checks still govern writes.
-TOTAL_BYTE_CAP = 2340 * 1024 * 1024
+TOTAL_BYTE_CAP = 2456 * 1024 * 1024
 # Keep the original single-response memory ceiling independent of disk retention.
 COHORT_EXPORT_PAYLOAD_BYTE_CAP = 128 * 1024 * 1024
 EVIDENCE_RESPONSE_BYTE_CAP = 257 * 1024 * 1024
@@ -99,12 +99,12 @@ def retention_usage(db, *, protect_late=False, at=None):
         row["records"] += extra["n"]
         row["reserved"] += reserve
         if protect_late:
-            from .experiment import next_late_storage_top_up
+            from .experiment import late_storage_commitments
 
             # The shared writer lock serializes this commitment against
             # optional saves and the claims that debit it. Only incremental
             # demand is added here. Existing per-game holds are charged above.
-            row["reserved"] += next_late_storage_top_up(db, at=at or utc())
+            row["reserved"] += late_storage_commitments(db, at=at)['protected_bytes']
         if extra["latest"] and (not row["latest_recorded_at"] or extra["latest"] > row["latest_recorded_at"]):
             row["latest_recorded_at"] = extra["latest"]
     if db.execute("SELECT to_regclass('public.market_pull') r").fetchone()["r"]:

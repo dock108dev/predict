@@ -31,7 +31,11 @@ CLAIM_TIMEOUT_SECONDS = 120
 MAX_EVENT_BYTES = 8192
 MIN_CHECKPOINT_RUNWAY = 64 * 1024
 LATE_BATCH_SIZE = 25
-RETENTION_VERSION = 'checkpoint-and-market-witness-6'
+LATE_STORAGE_FORECAST_HORIZON = timedelta(days=1)
+# Task row updates can allocate physical PostgreSQL pages before the first
+# manifest transfers bytes from its per-game hold.
+LATE_STORAGE_METADATA_RUNWAY = 256 * 1024
+RETENTION_VERSION = 'checkpoint-and-market-witness-7'
 # Full checkpoint and conservative market publication admission estimates,
 # calibrated against completed hosted captures.
 # Early snapshots, especially for college basketball, can omit most late lines.
@@ -47,7 +51,8 @@ def _retention_policy():
         metadata_bytes_per_game=GAME_METADATA_BYTES,
         metadata_scope='allocated_game_task_accounting_relations_plus_pending_or_claimed_current_schedule_growth',
         late_reservation='larger_of_early_paired_estimate_with_margin_or_observed_late_packet_floor',
-        optional_save_commitment='pending_top_ups_for_next_eligible_and_overlapping_late_windows',
+        optional_save_commitment='pending_top_ups_for_eligible_late_windows_in_next_24_hours',
+        late_metadata_runway_bytes=LATE_STORAGE_METADATA_RUNWAY,
         late_reservation_floor_mib=dict(LATE_CHECKPOINT_MIB, other=DEFAULT_LATE_CHECKPOINT_MIB))
 
 
@@ -433,25 +438,30 @@ def late_schedule_pressure(db, *, at, through):
     return dict(windows=windows, objects=sum(windows.values()))
 
 
-def next_late_storage_top_up(db, *, at):
-    """Additional bytes for the first eligible window and its overlapping windows."""
+def late_storage_commitments(db, *, at=None):
+    """Return claim top-ups and the shared allowance to leave for them."""
+    at = at or utc()
     rows = db.execute("""SELECT late.state,late.target_at,late.deadline_at,
             g.late_reserved_bytes,g.event->>'league' AS league
         FROM public.ev_experiment_task late
         JOIN public.ev_experiment_game g ON g.id=late.game_id AND g.schedule_id=late.schedule_id
-        WHERE late.checkpoint='late' AND late.state IN ('pending','claimed') AND late.deadline_at >= %s
+        WHERE late.checkpoint='late' AND late.state IN ('pending','claimed')
+          AND late.deadline_at >= %s AND late.target_at <= %s
           AND g.event#>'{status,cancelled}' IS DISTINCT FROM 'true'::jsonb
           AND NOT EXISTS (SELECT 1 FROM public.ev_experiment_task early WHERE early.game_id=late.game_id
                           AND early.checkpoint='early' AND early.state IN ('pending','claimed'))
-        ORDER BY late.target_at,late.deadline_at""", (at,))
-    total, through = 0, None
+        ORDER BY late.target_at,late.deadline_at""", (at, at + LATE_STORAGE_FORECAST_HORIZON))
+    next_group = total = 0
+    through = None
     for row in rows:
-        if through is not None and row['target_at'] > through:
-            break
-        through = max(through or at, row['deadline_at'])
-        total += late_storage_top_up(row['league'], row['late_reserved_bytes'],
-                                     claimed=row['state'] == 'claimed')
-    return total
+        additional = late_storage_top_up(row['league'], row['late_reserved_bytes'],
+                                         claimed=row['state'] == 'claimed')
+        total += additional
+        if through is None or row['target_at'] <= through:
+            through = max(through or at, row['deadline_at'])
+            next_group += additional
+    metadata = LATE_STORAGE_METADATA_RUNWAY if through is not None else 0
+    return dict(next_group_bytes=next_group, scheduled_bytes=total, protected_bytes=total + metadata)
 
 
 def task_authorized(db, token, *, at=None):
@@ -555,7 +565,7 @@ def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
                 additional = late_storage_top_up(row["event"]["league"], own_reservation, claimed=False)
             else:
                 if protected_top_up is None:
-                    protected_top_up = next_late_storage_top_up(db, at=at)
+                    protected_top_up = late_storage_commitments(db, at=at)['protected_bytes']
                 additional = MIN_CHECKPOINT_RUNWAY + protected_top_up
             if usage["total"] + usage["reserved"] + additional > records.TOTAL_BYTE_CAP:
                 db.execute("UPDATE public.ev_experiment_task SET state='refused',refusals=refusals+1,first_refused_at=COALESCE(first_refused_at,%s),last_refused_at=%s,last_reason='research_retention_capacity_before_dispatch' WHERE game_id=%s AND checkpoint=%s", (at,at,row["game_id"],row["checkpoint"]))

@@ -239,12 +239,17 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertEqual(worker.ledger.status(worker.window_id)['charged'], 1)
 
     def late_pair(self):
+        return self.late_window(2)
+
+    def late_window(self, count):
         at = datetime.now(timezone.utc)
         start = at + timedelta(minutes=10) - timedelta(seconds=2)
-        first = source_data(start)
-        second = deepcopy(first)
-        second['data'][0]['eventID'] += '-second'
-        bodies = {value['data'][0]['eventID']: value for value in (first, second)}
+        base = source_data(start)
+        bodies = {}
+        for index in range(count):
+            body = deepcopy(base)
+            body['data'][0]['eventID'] += f'-{index}'
+            bodies[body['data'][0]['eventID']] = body
         events = []
         for body in bodies.values():
             parsed = self.frame(body)
@@ -253,9 +258,10 @@ class ExperimentAcquisitionSQL(PregameFixture):
         known_early = at - timedelta(minutes=10)
         with self.connect() as db:
             experiment.discover(db, events, at=known_early)
-            for claim in experiment.due(db, at=known_early, limit=2):
-                experiment.fail_checkpoint(db, claim['game_id'], 'early', 'fixture_early_unavailable',
-                                           token=claim['token'], at=known_early)
+            while claims := experiment.due(db, at=known_early, limit=count):
+                for claim in claims:
+                    experiment.fail_checkpoint(db, claim['game_id'], 'early', 'fixture_early_unavailable',
+                                               token=claim['token'], at=known_early)
         return at, bodies
 
     async def test_simultaneous_late_tasks_exclude_ordinary_discovery_and_keep_stage_clocks(self):
@@ -269,16 +275,25 @@ class ExperimentAcquisitionSQL(PregameFixture):
         from app.research.capture_forecast import late_capture_forecast
         from app.storage import acquisition_snapshot
 
-        at, bodies = self.late_pair()
+        members = 16
+        at, bodies = self.late_window(members)
+        required = members * experiment.late_checkpoint_bytes('NBA')
         with self.connect() as db:
             ordinary_request = dict(leagueID='NBA', oddID=','.join(sorted(acquisition.ODD_IDS)), limit=2)
             ordinary_pull = acquisition_snapshot.begin(db, ordinary_request, at=at)
             usage = records.retention_usage(db)
-            cap = usage['total'] + usage['reserved'] + 2 * experiment.late_checkpoint_bytes('NBA') + 256 * 1024
-            before = late_capture_forecast(db, at=at, headroom_bytes=100_000_000)
+            headroom = required + experiment.LATE_STORAGE_METADATA_RUNWAY
+            cap = usage['total'] + usage['reserved'] + headroom
+            before = late_capture_forecast(db, at=at - timedelta(seconds=5), headroom_bytes=headroom)
             self.assertEqual(len(before['windows']), 1)
             self.assertEqual(before['windows'][0]['planned_event_requests'], 1)
-            self.assertEqual(before['windows'][0]['planned_batch_sizes'], [2])
+            self.assertEqual(before['windows'][0]['planned_batch_sizes'], [members])
+            self.assertEqual(before['scheduled_eligible_storage_top_up_bytes'], required)
+            self.assertEqual(before['windows'][0]['headroom_after_eligible_top_ups_bytes'], 0)
+            with (patch.object(records, 'TOTAL_BYTE_CAP', cap), db.transaction()):
+                records._writer_lock(db)
+                with self.assertRaisesRegex(ValueError, 'research_retention_capacity'):
+                    records._record(db, 'observation', {'reason': 'optional save before claim'})
 
         service, worker, _ = self.worker(next(iter(bodies.values())))
         with writable(worker.original_response_root) as manifest:
@@ -334,16 +349,19 @@ class ExperimentAcquisitionSQL(PregameFixture):
 
         self.assertEqual(len(calls), 1)
         self.assertCountEqual(calls[0], bodies)
-        self.assertEqual(worker.ledger.status(worker.window_id)['charged'], 2)
+        settled = worker.ledger.status(worker.window_id)
+        self.assertEqual(settled['charged'], members)
+        self.assertEqual(settled['held'], 0)
         with self.connect() as db:
             pulls = list(db.execute("""SELECT p.request_scope,p.details,r.attempt_id,r.receipt_sha256,r.membership
                 FROM market_pull p JOIN market_pull_receipt r USING (pull_id)
                 WHERE p.state='complete' AND p.details ? 'timings'"""))
-            states = list(db.execute("SELECT state,attempts FROM ev_experiment_task WHERE checkpoint='late'"))
+            states = list(db.execute("""SELECT t.state,t.attempts,g.late_reserved_bytes FROM ev_experiment_task t
+                JOIN ev_experiment_game g ON g.id=t.game_id WHERE checkpoint='late'"""))
             acquisition_snapshot.finish(db, ordinary_pull, 'cancelled')
             self.assertEqual(records.retention_usage(db)['market_page_reserved_bytes'], 0)
-        self.assertEqual(states, [dict(state='captured', attempts=1)] * 2)
-        self.assertEqual(len(pulls), 2)
+        self.assertEqual(states, [dict(state='captured', attempts=1, late_reserved_bytes=0)] * members)
+        self.assertEqual(len(pulls), members)
         self.assertEqual(len({row['attempt_id'] for row in pulls}), 1)
         self.assertEqual(len({row['receipt_sha256'] for row in pulls}), 1)
         self.assertEqual(len({row['details']['original_response']['id'] for row in pulls}), 1)
@@ -378,8 +396,8 @@ class ExperimentAcquisitionSQL(PregameFixture):
         # Model the end of the protected period without changing either saved
         # checkpoint clock. A new scheduler drains the durable derived work.
         worker.experiment_late_windows = ()
-        self.assertIsNotNone(restarted._compare_pending(worker))
-        self.assertIsNotNone(restarted._compare_pending(worker))
+        for _ in range(members):
+            self.assertIsNotNone(restarted._compare_pending(worker))
         self.assertIsNone(restarted._compare_pending(worker))
         self.assertEqual(len(calls), 1)
         with self.connect() as db:

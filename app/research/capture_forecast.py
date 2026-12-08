@@ -6,7 +6,10 @@ from math import ceil
 from app.collection.activity_mode import OBJECTS_PER_15_MINUTES, OBJECTS_PER_DAY, monitor_schedule
 from app.collection import experiment_acquisition as acquisition
 from app.storage.store import stamp
-from .experiment import _closure, _value, clock, late_storage_top_up, next_late_storage_top_up
+from .experiment import (
+    LATE_STORAGE_FORECAST_HORIZON, _closure, _value, clock,
+    late_storage_commitments, late_storage_top_up,
+)
 
 SAMPLE_HOURS = 72
 
@@ -83,16 +86,19 @@ def _observed_batches(db, since, at):
         stage_p95_seconds={label: _percentile(timings[label]) for label in request_stages | event_stages})
 
 
-def _windows(db, at, headroom_bytes, observed):
+def _windows(db, at, headroom_bytes, observed, *, metadata_runway_bytes):
     rows = db.execute("""SELECT late.target_at,late.deadline_at,game.policy_id,game.event->>'league' league,
         coalesce(game.event->>'league'='NCAAB',false) is_ncaab,
         coalesce(early.state IN ('pending','claimed'),false) early_work_pending,
         late.state='claimed' already_claimed, game.late_reserved_bytes reserved_bytes
-        FROM public.ev_experiment_task late JOIN public.ev_experiment_game game ON game.id=late.game_id
+        FROM public.ev_experiment_task late JOIN public.ev_experiment_game game
+            ON (game.id,game.schedule_id)=(late.game_id,late.schedule_id)
         LEFT JOIN public.ev_experiment_task early ON early.game_id=late.game_id AND early.checkpoint='early'
         WHERE late.checkpoint='late' AND late.state IN ('pending','claimed')
           AND late.target_at<=%s AND late.deadline_at>=%s
-        ORDER BY late.deadline_at,late.target_at,late.game_id""", (at + timedelta(days=1), at)).fetchall()
+          AND game.event#>'{status,cancelled}' IS DISTINCT FROM 'true'::jsonb
+        ORDER BY late.target_at,late.deadline_at,late.game_id""",
+        (at + LATE_STORAGE_FORECAST_HORIZON, at)).fetchall()
     shape_by_policy = {}
     for identity in {row['policy_id'] for row in rows}:
         try:
@@ -109,7 +115,8 @@ def _windows(db, at, headroom_bytes, observed):
         grouped[row['target_at'], row['deadline_at']].append(row)
     non_late = db.execute("""SELECT target_at,deadline_at,state FROM public.ev_experiment_task
         WHERE checkpoint<>'late' AND state IN ('pending','claimed') AND target_at<=%s AND deadline_at>=%s""",
-        (at + timedelta(days=1, seconds=acquisition.REQUEST_RESERVATION_SECONDS), at)).fetchall()
+        (at + LATE_STORAGE_FORECAST_HORIZON + timedelta(seconds=acquisition.REQUEST_RESERVATION_SECONDS),
+         at)).fetchall()
     ordinary = db.execute("SELECT settings FROM public.activity_mode WHERE singleton").fetchone()
     monitor_settings = ordinary['settings'] if ordinary else None
 
@@ -118,6 +125,7 @@ def _windows(db, at, headroom_bytes, observed):
     duration_by_size = {row['events']: row['service_p95_seconds'] for row in observed['batch_timings']}
     lane_available = unknown_until = at
     claim_limit = acquisition.LATE_BATCH_SIZE
+    remaining_storage = headroom_bytes - metadata_runway_bytes
     for (target, deadline), group in grouped.items():
         batch_sizes = []
         unverified = 0
@@ -152,6 +160,11 @@ def _windows(db, at, headroom_bytes, observed):
         unreserved = sum(row['reserved_bytes'] == 0 for row in group)
         top_ups = [needed for row in group if (needed := late_storage_top_up(
             row['league'], row['reserved_bytes'], claimed=row['already_claimed']))]
+        eligible_top_up = sum(late_storage_top_up(row['league'], row['reserved_bytes'],
+            claimed=row['already_claimed']) for row in group if not row['early_work_pending'])
+        # Model earlier eligible windows retaining their full incremental
+        # estimate. Existing holds are already subtracted from headroom.
+        remaining_storage -= eligible_top_up
         minimum_top_up = min(top_ups, default=0)
         tasks = len(group)
         yield dict(target_at=clock(target), deadline_at=clock(deadline), scheduled_tasks=tasks,
@@ -165,6 +178,8 @@ def _windows(db, at, headroom_bytes, observed):
             tasks_without_storage_reservation=unreserved,
             unreserved_admission_floor_bytes=minimum_top_up,
             estimated_storage_top_up_bytes=sum(top_ups),
+            eligible_storage_top_up_bytes=eligible_top_up,
+            headroom_after_eligible_top_ups_bytes=remaining_storage,
             current_headroom_below_unreserved_claim_floor=headroom_bytes < minimum_top_up,
             competing_non_late_tasks=len(deferred), competing_claimed_non_late_tasks=sum(
                 task['state'] == 'claimed' for task in deferred),
@@ -191,7 +206,9 @@ def late_capture_forecast(db, *, at, headroom_bytes):
           percentile_disc(0.95) WITHIN GROUP (ORDER BY queue_seconds) AS queue_p95_seconds
         FROM timing""", (since, at)).fetchone()
     observed = _observed_batches(db, since, at)
-    windows = list(_windows(db, at, headroom_bytes, observed))
+    commitments = late_storage_commitments(db, at=at)
+    metadata_runway = commitments['protected_bytes'] - commitments['scheduled_bytes']
+    windows = list(_windows(db, at, headroom_bytes, observed, metadata_runway_bytes=metadata_runway))
     account = db.execute("""SELECT runtime.heartbeat_at, panel#>>'{metrics,provider_usage,at}' usage_observed_at,
             panel#>'{metrics,objects,requests_per_minute}' requests_per_minute,
             panel#>'{metrics,objects,available}' available_objects,
@@ -211,7 +228,10 @@ def late_capture_forecast(db, *, at, headroom_bytes):
         ordinary_request_handoff_lead_seconds=acquisition.REQUEST_RESERVATION_SECONDS,
         paid_retry_allowance=0, retry_rule='only a local pre-dispatch rate refusal may wait within the same window',
         unreserved_research_headroom_bytes=headroom_bytes,
-        next_eligible_window_storage_top_up_bytes=next_late_storage_top_up(db, at=at),
+        next_eligible_window_storage_top_up_bytes=commitments['next_group_bytes'],
+        scheduled_eligible_storage_top_up_bytes=commitments['scheduled_bytes'],
+        protected_late_metadata_runway_bytes=metadata_runway,
+        headroom_after_protected_schedule_bytes=headroom_bytes - commitments['protected_bytes'],
         latency=dict(measurements, sample_hours=SAMPLE_HOURS, outcomes='successful frozen late tasks across execution models'),
         current_execution_latency=dict(observed, sample_hours=SAMPLE_HOURS),
         forecast_limitations=('Measured service uses successful fully published batches of the same sizes. '
