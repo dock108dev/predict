@@ -3,7 +3,7 @@ name: predict
 x-runtime: &runtime
   environment: &runtime-environment
     PREDICT_DB_SOCKET: /run/predict-postgres
-    PREDICT_DATABASE_CAP_GIB: '4'
+    PREDICT_DATABASE_CAP_GIB: '4.5'
   security_opt:
     - no-new-privileges:true
   cap_drop: [ALL]

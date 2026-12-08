@@ -316,7 +316,6 @@ def _dashboard_inputs(db, rows):
     inputs = db.execute(
         """SELECT snapshot.id, saved.book, saved.record, saved.reference, saved.fee_mode,
                  saved.book_evidence->>'current_until' book_valid_until,
-                 snapshot.payload ? 'dashboard_depth' dashboard_depth_published,
                  snapshot.payload->'dashboard_depth' dashboard_depth
         FROM public.native_trading_snapshot snapshot
         CROSS JOIN LATERAL jsonb_to_record(snapshot.payload) saved(
@@ -397,6 +396,7 @@ def _retained_dashboard_depth(
 ):
     at = parameters["at"]
     floor = at - DASHBOARD_LAST_SEEN
+    use_published_depth = stake == F(DASHBOARD_MIN_DEPTH_USD)
     rows = db.execute(
         """WITH live_slots AS (
             SELECT * FROM unnest(%(live_ids)s::text[],%(live_bets)s::text[],
@@ -417,6 +417,8 @@ def _retained_dashboard_depth(
               ORDER BY s.created_at,(s.id=o.snapshot_id),s.id)
         ) SELECT o.offer_id id,o.snapshot_id,o.created_at,ended.stopped_at,ended.reason,
             rank.bet_id,rank.kickoff,rank.market_id,rank.venue,snap.fee_mode,
+            CASE WHEN %(use_published_depth)s THEN o.payload ? 'dashboard_depth' END dashboard_depth_published,
+            CASE WHEN %(use_published_depth)s THEN snap.dashboard_depth END dashboard_depth,
             rank.display->>'posted_odds' posted_odds,
             rank.posted->>'native_price_probability' posted_probability,
             rank.liquidity->>'best_level_purchase_usd' best_level_purchase_usd,
@@ -424,7 +426,8 @@ def _retained_dashboard_depth(
             EXTRACT(EPOCH FROM COALESCE(rank.times->>'confirmed_at',rank.times->>'source_at',rank.times->>'received_at')::timestamptz) quote_clock
         FROM recent o LEFT JOIN public.native_trading_snapshot successor ON successor.id=o.successor_id
         CROSS JOIN LATERAL jsonb_to_record(o.payload)
-            snap("row" jsonb, game_link jsonb, fee_mode jsonb, reference jsonb, book_evidence jsonb, book jsonb)
+            snap("row" jsonb, game_link jsonb, fee_mode jsonb, reference jsonb, book_evidence jsonb,
+                 book jsonb, dashboard_depth jsonb)
         CROSS JOIN LATERAL jsonb_to_record(snap."row")
             rank(bet_id text,kickoff text,market_id text,venue text,game text,times jsonb,
                  posted jsonb,display jsonb,liquidity jsonb)
@@ -483,14 +486,15 @@ def _retained_dashboard_depth(
             floor=floor,
             evidence_floor=at - DASHBOARD_EVIDENCE_AGE,
             retained_offer_ids=offer_ids,
+            use_published_depth=use_published_depth,
             live_ids=[row["id"] for row in live],
             live_bets=[row["bet_id"] for row in live],
             live_starts=[row["occurrence_start"] for row in live],
         ),
     ).fetchall()
 
-    # Most exact slots qualify on their newest priced image. Fetch full ladders
-    # for earlier candidates only when precise stake/fee sizing rejects it.
+    # Reuse the committed default sizing from the retained query. Legacy
+    # revisions and custom stakes still need the exact book and fee inputs.
     newest = {}
     older = []
     for row in rows:
@@ -508,14 +512,14 @@ def _retained_dashboard_depth(
     retained = []
     for batch in (newest.items(), older):
         pending = [(key, row) for key, row in batch if key not in seen]
-        by_id = _dashboard_inputs(db, [row for _, row in pending])
+        by_id = _dashboard_inputs(db, [row for _, row in pending if not row["dashboard_depth_published"]])
         for key, row in pending:
             if key in seen:
                 continue
-            evidence = by_id[row["snapshot_id"]]
-            if stake == F(DASHBOARD_MIN_DEPTH_USD) and evidence["dashboard_depth_published"]:
-                depth = evidence["dashboard_depth"]
+            if row["dashboard_depth_published"]:
+                depth = row["dashboard_depth"]
             else:
+                evidence = by_id[row["snapshot_id"]]
                 depth = _dashboard_depth(row, evidence, at=row["created_at"], stake=stake, mode=row["fee_mode"])
             if depth is None:
                 continue
@@ -726,7 +730,7 @@ def _current_market_heads(
     db, *, parameters, at, timings, event=None, games=None, ids=None, pins=(),
     search=None, update_scope=None, focused=False, compact=None,
     qualified=True, stake=None, shortest=None, longest=None, filter_odds=False, executable_only=False, main_only=False,
-    paper=False,
+    paper=False, ranked_projection=False,
 ):
     """Read and classify the committed offer, book and valuation together.
 
@@ -787,6 +791,16 @@ def _current_market_heads(
     schedule_changed = _schedule_changed("o.game_link")
     book_eligible = f"(o.book_reason IS NULL AND COALESCE(o.lifecycle_until>%(at)s,true) AND NOT {schedule_changed})"
     execution_until = _execution_deadline_sql('o.book', 'o.receipt_source')
+    execution_join = ""
+    if ranked_projection:
+        # Compute the expiry once for both exact-reference guards and the row
+        # projection. Inlining the expression detoasts the same book again.
+        execution_join = f" CROSS JOIN LATERAL (SELECT {execution_until} AS until OFFSET 0) execution_clock "
+        execution_until = "execution_clock.until"
+    # Ranked coverage still counts expired prices, but execution expiry already
+    # excludes their valuation. Exact pins keep their current reference checks.
+    reference_needed = (f" AND (COALESCE(({execution_until})>%(at)s,true) OR o.id=ANY(%(pins)s))"
+                        if ranked_projection else "")
     if focused:
         # A scope notification only invalidates the previous read. It can
         # represent many offers. Check every exact pin and every in-scope
@@ -849,6 +863,9 @@ def _current_market_heads(
         jsonb_typeof(snap.reference)='object' paper_reference_object,
         COALESCE(snap.reference NOT IN ('null','{}','[]','""','false','0'),false) paper_has_reference,
         snap.book->>'received_at' paper_received_at""" if paper else ""
+    calculation_fields = ("NULL committed_depth,NULL committed_calculation" if paper else f"""
+        CASE WHEN %(qualified)s{reference_needed} THEN snap.dashboard_depth END committed_depth,
+        CASE WHEN %(qualified)s{reference_needed} THEN snap.dashboard_calculation END committed_calculation""")
     snapshot_join = """JOIN LATERAL (
         SELECT payload FROM public.native_trading_snapshot WHERE id=o.snapshot_id LIMIT 1
     ) s ON true""" if paper else "JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id"
@@ -882,8 +899,7 @@ def _current_market_heads(
         o.game_link,o.line_role,rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
         COALESCE(rank.calculation->>'reason',rank.liquidity->>'reference_reason',
                  rank.liquidity->>'reason') valuation_reason,
-        {'NULL' if paper else 'CASE WHEN %(qualified)s THEN snap.dashboard_depth END'} committed_depth,
-        {'NULL' if paper else 'CASE WHEN %(qualified)s THEN snap.dashboard_calculation END'} committed_calculation,
+        {calculation_fields},
         {occurrence_start} occurrence_start,
         LEAST(o.lifecycle_until,o.starts_at,
             (source_event.scheduled_start)::timestamptz) ranked_until,
@@ -896,11 +912,11 @@ def _current_market_heads(
           COALESCE(rank.times->>'state_changed_at',rank.times->>'confirmed_at',
             rank.times->>'source_at',rank.times->>'received_at')::timestamptz) END quote_clock,
         CASE WHEN o.reference_valid_until IS NOT NULL AND (
-          o.active OR %(show_upcoming)s OR o.id=ANY(%(pins)s)) THEN
+          o.active OR %(show_upcoming)s OR o.id=ANY(%(pins)s)){reference_needed} THEN
         """
         + _reference_current("o.game_link", "snap.reference")
-        + """ ELSE true END reference_current,
-        CASE WHEN o.reference_valid_until IS NOT NULL THEN """
+        + f""" ELSE true END reference_current,
+        CASE WHEN o.reference_valid_until IS NOT NULL{reference_needed} THEN """
         + _reference_changed("snap.reference")
         + """ ELSE false END reference_changed,
         """
@@ -909,6 +925,7 @@ def _current_market_heads(
         o.starts_at<=%(at)s OR o.starts_at>%(until)s outside_window
         """ + in_scope + paper_fields + " FROM book_heads o " + snapshot_join
         + _source_event("o.game_link")
+        + execution_join
         + f""" LEFT JOIN LATERAL jsonb_to_record(
             CASE WHEN %(show_all)s OR %(show_upcoming)s OR o.id=ANY(%(pins)s)
                 OR (o.active AND {book_eligible})
@@ -1190,6 +1207,7 @@ def dashboard(
         db, parameters=parameters, at=at, timings=timings, pins=pins, search=search,
         update_scope=update_scope, focused=focused, compact=first_page_heads,
         qualified=qualified, stake=stake, shortest=shortest, longest=longest, filter_odds=filter_odds,
+        ranked_projection=qualified and not upcoming and not focused,
     )
     start = monotonic()
     price_available = any(

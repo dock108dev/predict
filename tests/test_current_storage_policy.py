@@ -22,9 +22,10 @@ class Policy(unittest.TestCase):
         self.assertEqual(JOURNAL_BYTE_CAP, 8 * GIB)
         self.assertEqual(LOCAL_SQL_BYTE_CAP, 2 * GIB)
 
-    def test_database_ceiling_requires_a_supported_whole_gib_value(self):
+    def test_database_ceiling_requires_a_supported_gib_value(self):
         for gib in (2, 3, 4):
             self.assertEqual(database_byte_cap(str(gib)), gib * GIB)
+        self.assertEqual(database_byte_cap('4.5'), 4 * GIB + GIB // 2)
         for invalid in ('', '1', '4.1', '5', 'unlimited'):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'PREDICT_DATABASE_CAP_GIB'):
                 database_byte_cap(invalid)

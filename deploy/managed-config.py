@@ -111,9 +111,12 @@ def validate_compose(candidate, previous, root):
         raise ValueError("Predict web cannot add an unrecognized mount")
     if mount(services["collector"], state) != ("bind", root + "/state", False):
         raise ValueError("The collector must retain write access to the existing private owner state")
-    for role in ("web", "collector"):
-        if str(services[role].get("environment", {}).get("PREDICT_DATABASE_CAP_GIB")) != "4":
-            raise ValueError("The existing SQL storage guard must remain configured")
+    sql_caps = {
+        str(services[role].get("environment", {}).get("PREDICT_DATABASE_CAP_GIB"))
+        for role in ("web", "collector")
+    }
+    if len(sql_caps) != 1 or not sql_caps <= {"4", "4.5"}:
+        raise ValueError("Web and collector must use the same supported SQL storage guard")
     if mount(services["collector"], "/run/predict-secrets") != ("bind", root + "/provider-secrets", True):
         raise ValueError("Provider credentials must remain read-only and collector-only")
     for role in ("web", "archive"):

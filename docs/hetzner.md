@@ -461,7 +461,7 @@ previous_collector=$(sed -n 's/^PREDICT_COLLECTOR_IMAGE=//p' previous-images.env
 
 Create a private `postgres-bootstrap` file with a random password for a new
 cluster. The database uses a shared Unix socket and a persistent `predict_postgres`
-volume. Compose gives both services a 4 GiB SQL storage ceiling. PostgreSQL
+volume. Compose gives both services a 4.5 GiB SQL storage ceiling. PostgreSQL
 reclamation still starts at about 1.2 GiB, leaving room for rewrites under load.
 The 1 GiB free-disk floor and logical retention limits still apply. Source
 credentials live in `/srv/predict/provider-secrets` as mode 0600

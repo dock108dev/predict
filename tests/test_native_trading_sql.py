@@ -1124,6 +1124,15 @@ class NativeTradingSQL(PregameFixture):
                     self.assertEqual(
                         view[0]["display"]["net_ev"], live[1]["display"]["net_ev"]
                     )
+                    (custom,) = rows(when, venue=venue, min_depth_usd="26")
+                    self.assertEqual(custom["revision"], retained["revision"])
+                    self.assertEqual(custom["last_seen"], retained["last_seen"])
+                    with db.transaction(force_rollback=True):
+                        db.execute("UPDATE native_trading_snapshot SET payload=payload-'dashboard_depth' WHERE id=%s",
+                                   (retained["revision"],))
+                        (legacy,) = rows(when, venue=venue)
+                    self.assertEqual(legacy["revision"], retained["revision"])
+                    self.assertEqual(legacy["display"], retained["display"])
 
             expired = at + timedelta(seconds=20)
             self.assertEqual(

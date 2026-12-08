@@ -46,6 +46,14 @@ class DashboardFocusSQL(PregameFixture):
             self.assertEqual({row["id"] for row in earlier["positive_offers"]},
                              {offers[name] for name in ("qualifying", "expired", "expired_pin")})
             full = native_trading.dashboard(db, **params)
+            read_all_references = native_trading_dashboard._current_market_heads
+
+            def unrestricted_references(db, **options):
+                return read_all_references(db, **dict(options, ranked_projection=False))
+
+            with patch.object(native_trading_dashboard, "_current_market_heads", unrestricted_references):
+                self.assertEqual(native_trading.dashboard(db, **params), full)
+            self.assertEqual(full["valuation_coverage"]["execution_recheck"], 2)
             with patch.object(native_trading_dashboard, "DASHBOARD_LIVE_MAX_HEADS", 1):
                 focused = native_trading.dashboard(db, **params, focused=True)
             self.assertEqual([row["id"] for row in focused["positive_offers"]], [offers["qualifying"]])

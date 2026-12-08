@@ -296,10 +296,13 @@ def release_host(tmp_path):
         split_roles=False,
         web_state_fault=None,
         interrupted_dump=False,
+        database_caps=("4", "4"),
     ):
         import os
 
         config = configuration(read_only_web=web_state_fault != "writable")
+        for role, cap in zip(("web", "collector"), database_caps, strict=True):
+            config["services"][role]["environment"]["PREDICT_DATABASE_CAP_GIB"] = cap
         config["volumes"]["prepared"] = {"name": "predict_prepared"}
         config["services"]["web"]["environment"]["PREDICT_PREPARED_VIEWS"] = (
             "/predict/prepared"
@@ -620,6 +623,30 @@ def test_fast_release_of_unchanged_schema_uses_no_backup(release_host):
     assert not any(
         " pg_dump " in line or "app.storage migrate" in line for line in commands
     )
+
+
+def test_guarded_release_accepts_shared_bounded_sql_increase(release_host):
+    _, _, installed, _, run = release_host
+    result, commands = run(
+        changed={"web", "collector"}, managed_changed=True, database_caps=("4.5", "4.5")
+    )
+    assert result.returncode == 0, result.stderr
+    assert (installed.parent / "compose.yml").read_text() == "candidate-compose\n"
+    assert not any(
+        " pg_dump " in line or "app.storage migrate" in line for line in commands
+    )
+
+
+@pytest.mark.parametrize("caps", [("4", "4.5"), ("5", "5")])
+def test_guarded_release_rejects_mismatched_or_unbounded_sql_guard(release_host, caps):
+    previous, _, installed, image_env, run = release_host
+    result, _ = run(changed={"web", "collector"}, database_caps=caps)
+    assert result.returncode != 0
+    assert (
+        "Web and collector must use the same supported SQL storage guard"
+        in result.stderr
+    )
+    assert installed.read_text() == image_env(previous)
 
 
 def test_success_installs_managed_configuration_after_all_service_health(release_host):
