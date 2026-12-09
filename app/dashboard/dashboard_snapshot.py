@@ -1,0 +1,182 @@
+"""Select Dashboard pages from one committed, already valued worktable."""
+
+from datetime import timedelta
+from fractions import Fraction
+from collections import Counter, defaultdict
+import re
+
+from app.storage.native_trading_dashboard import dashboard_price
+from app.storage.store import hashed, stamp
+
+
+def _search(value, title, *identities):
+    if not value or any(value in (text or '').casefold() for text in (title, *identities)):
+        return True
+    sides = re.split(r'\s+(?:at|@)\s+', value)
+    teams = (title or '').casefold().split(' at ', 1)
+    return len(sides) == len(teams) == 2 and all(team.startswith(side) for team, side in zip(teams, sides))
+
+
+class DashboardSnapshot:
+    def __init__(self, packet):
+        self.packet = packet
+        self.at = stamp(packet['read_at'])
+        self.stake = Fraction((packet.get('filters') or {}).get('min_depth_usd', '25'))
+        self.groups = []
+        for group in packet.pop('rows'):
+            other = group.pop('other_quotes', ())
+            self.groups.append([self._quote(row) for row in (group, *other)])
+        self.schedule = [(stamp(game['kickoff']), game) for game in packet.pop('scheduled_games', ())]
+        for key in ('positive_offers', 'schedule_only', 'tracked_offers', 'ranked_offers'):
+            packet.pop(key, None)
+
+    @staticmethod
+    def _quote(row):
+        price = row.pop('_posted_probability', None)
+        # HTTP fixtures and saved legacy projections can supply the same field
+        # in their display payload.
+        price = price or row.get('posted', {}).get('native_price_probability')
+        ev = row.get('calculation', {}).get('net_ev_ratio')
+        return row, stamp(row['kickoff']) if row.get('kickoff') else None, (
+            Fraction(price) if price else None), Fraction(ev) if ev is not None else None
+
+    def select(self, sport, family, venue, *, view, offset, limit, horizon, search, sort,
+               odds_min, odds_max, filter_odds):
+        view = 'ranked' if view in (None, '') else view
+        upcoming = view == 'upcoming'
+        ranked = view in ('upcoming', 'ranked')
+        earliest, latest = dashboard_price(odds_max), dashboard_price(odds_min)
+        until = self.at + horizon
+        term = (search or '').casefold()
+        schedule, represented, options, candidates = [], set(), [], []
+        book_markets = defaultdict(dict)
+        known_markets = defaultdict(set)
+        last_priced = {}
+        priced = modeled = rechecks = in_range = at_size = referenced = visible_offers = unavailable = 0
+        for group in self.groups:
+            kept = []
+            for row, kickoff, price, ev in group:
+                if (kickoff and kickoff > until or sport and row.get('league') != sport
+                        or family and row.get('family') != family):
+                    continue
+                event = row.get('source_event_id') or row.get('canonical_game_id')
+                native = row.get('native_source', {})
+                if not _search(term, row.get('game'), event, native.get('native_event_id')):
+                    continue
+                fresh = row.get('book_status') == 'fresh'
+                if market := native.get('native_market_id'):
+                    market_key = native.get('native_event_id'), market
+                    known_markets[row['venue']].add(market_key)
+                    if fresh and price and (deadline := row.get('eligible_until')):
+                        books = book_markets[row['venue']]
+                        books[market_key] = max(books.get(market_key, ''), deadline)
+                    saved = row.get('saved_price') or {}
+                    if fresh and price or saved.get('odds'):
+                        received = row.get('times', {}).get('received_at') if fresh else saved.get('as_of')
+                        if received:
+                            last_priced[row['venue']] = max(last_priced.get(row['venue'], ''), received)
+                if venue and row.get('venue') != venue:
+                    continue
+                represented.add(event)
+                visible_offers += 1
+                unavailable += bool(row.get('_valuation_unavailable'))
+                in_band = price is not None and earliest <= price <= latest
+                priced += bool(fresh and price)
+                in_range += bool(fresh and in_band)
+                available = ev is not None and not row.get('upcoming_unranked') and not row.get('eligibility_reason')
+                rechecks += row.get('eligibility_reason') == 'native_book_confirmation_expired'
+                supported = row.get('liquidity', {}).get('best_level_purchase_usd')
+                enough = bool(fresh and in_band and supported and Fraction(supported) >= self.stake)
+                at_size += enough
+                referenced += bool(enough and row.get('display', {}).get('fair_odds'))
+                if ((ranked and filter_odds and not in_band) or
+                        (view == 'ranked' and not (available and in_band)) or
+                        (view == 'fresh' and not (fresh and price)) or
+                        (view == 'unavailable' and not (price and row.get('_valuation_unavailable')))):
+                    continue
+                ordered = available and in_band and ranked
+                modeled += bool(ordered)
+                kept.append((row, kickoff, ev if ordered else None, price is not None and not in_band))
+                if ordered and ev > 0:
+                    candidates.append(row)
+            if kept:
+                kept.sort(key=lambda item: _order(item, view, sort))
+                options.append(kept)
+        options.sort(key=lambda group: _order(group[0], view, sort))
+        for kickoff, game in self.schedule:
+            if (upcoming and kickoff <= until and (not sport or sport == game['league'])
+                    and (not (family or venue) or game['event_id'] in represented)
+                    and _search(term, game['title'], game['event_id'])):
+                schedule.append(game)
+        rows = []
+        for group in options[offset:offset + limit]:
+            first, *others = [_display(row, view, ev, outside) for row, _, ev, outside in group]
+            rows.append(dict(first, other_quotes=others))
+
+        venue_books = []
+        venue_summary = []
+        for original in self.packet.get('venue_books', ()):
+            name, access = original['venue'], original['access']
+            expiries = Counter(book_markets[name].values())
+            scope_access = dict(access, leagues={key: reason for key, reason in access['leagues'].items()
+                                                 if not sport or key == sport})
+            venue_books.append(dict(original, known_markets=len(known_markets[name]), access=scope_access,
+                                    last_priced_book_received_at=last_priced.get(name),
+                                    expiries=[dict(at=at, count=count) for at, count in sorted(expiries.items())]))
+            venue_summary.append(dict(venue=name, confirmed_priced_markets=len(book_markets[name]),
+                                      next_expiry_at=min(expiries, default=None)))
+        return dict(
+            self.packet, rows=rows, total=len(options), offset=offset, stored_offers=visible_offers,
+            live_total=sum(group[0][2] is not None for group in options) if ranked else 0,
+            filters=dict(min_depth_usd=str(self.stake),
+                         odds_min=odds_min, odds_max=odds_max) if ranked else None,
+            valuation_coverage=dict(priced=priced, in_odds_range=in_range, at_price_minimum=at_size,
+                                    current_reference=referenced, modeled=modeled, execution_recheck=rechecks),
+            availability=dict(price_available=bool(priced), inputs_unavailable=bool(unavailable),
+                              pull_incomplete=False),
+            scheduled_games=schedule, schedule_only=[game for game in schedule if game['event_id'] not in represented],
+            positive_offers=[_display(row, view, True, False) for row in candidates],
+            venue_books=venue_books,
+            confirmed_venue_books=dict(scope=dict(sport=sport, family=family,
+                                                     horizon_seconds=int(horizon.total_seconds())),
+                                       read_at=self.packet['read_at'], venues=venue_summary),
+        )
+
+
+def _order(item, view, sort):
+    row, kickoff, ev, _ = item
+    times = row.get('times', {})
+    if sort in ('newest', 'oldest'):
+        age = (times.get('state_changed_at') or times.get('confirmed_at')
+               or times.get('source_at') or times.get('received_at'))
+        clock = stamp(age).timestamp() if age else 0
+        return ev is None, not age, -clock if sort == 'newest' else clock, row['id']
+    kickoff = kickoff.timestamp() if kickoff else 0
+    if view == 'all':
+        return kickoff, row.get('line_role') != 'main', row['id']
+    return (ev is None, -ev if ev is not None else 0, kickoff,
+            row.get('line_role') != 'main' if ev is None else False,
+            row.get('book_status') != 'fresh' if ev is None else False, row['id'])
+
+
+def _display(row, view, ev, outside):
+    value = {key: item for key, item in row.items()
+             if not key.startswith('_') and (view == 'all' or key != 'saved_quote')}
+    if view == 'upcoming':
+        value['upcoming_unranked'] = ev is None
+        if outside:
+            value['eligibility_reason'] = 'odds_outside_range'
+    else:
+        value.pop('upcoming', None)
+        value.pop('upcoming_unranked', None)
+    if ev is not None and 'liquidity' in value:
+        value['dashboard_depth'] = value['liquidity']
+    return value
+
+
+DEFAULT_VIEW = dict(view='upcoming', offset=0, limit=50, horizon=timedelta(hours=24),
+                    search=None, sort=None, odds_min=-300, odds_max=300, filter_odds=False)
+
+
+def page_etag(version, selection):
+    return version + '-' + hashed(selection)[:16]

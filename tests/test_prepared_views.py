@@ -7,6 +7,7 @@ import pytest
 
 from app.dashboard.prepared_views import MAX_INDEX_BYTES, PreparedViews
 from app.dashboard.dashboard_worktable import DashboardWorktable
+from app.dashboard.dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot
 
 
 NOW = datetime(2026, 12, 5, 1, 30, tzinfo=timezone.utc)
@@ -22,33 +23,54 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             packet = await frames.get()
             if isinstance(packet, Exception):
                 raise packet
-            return packet
+            return DashboardSnapshot(packet)
+
+        selection = dict(sport=None, family=None, venue=None)
+
+        def response(worktable, etag=None):
+            return worktable.response(None, build, etag, selection, DEFAULT_VIEW)
+
+        def quote(identity, sport):
+            return dict(id=identity, league=sport, family='spread', venue='novig', game='Away at Home',
+                        kickoff=(NOW + timedelta(hours=1)).isoformat(),
+                        posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'),
+                        book_status='fresh')
 
         prepared = PreparedViews(tmp_path)
         worktable = DashboardWorktable(prepared, build)
         publisher = asyncio.create_task(worktable.run())
         try:
-            assert json.loads(worktable.response(None, build, None).body)['snapshot_state'] == 'preparing'
+            assert json.loads(response(worktable).body)['snapshot_state'] == 'preparing'
             await asyncio.wait_for(attempt.get(), 1)
-            assert json.loads(worktable.response(None, build, None).body)['snapshot_state'] == 'preparing'
-            frames.put_nowait(dict(rows=['old'], read_at=NOW.isoformat()))
+            assert json.loads(response(worktable).body)['snapshot_state'] == 'preparing'
+            frames.put_nowait(dict(rows=[quote('old', 'NCAAB'), quote('nhl', 'NHL')], read_at=NOW.isoformat()))
             await asyncio.wait_for(attempt.get(), 1)
-            old = worktable.response(None, build, None)
-            assert json.loads(old.body)['rows'] == ['old']
-            assert worktable.response(None, build, old.headers['ETag']).status == 304
-            assert json.loads(DashboardWorktable(prepared, build).response(None, build, None).body)['rows'] == ['old']
+            old = response(worktable)
+            old_body = json.loads(old.body)
+            assert [row['id'] for row in old_body['rows']] == ['nhl', 'old']
+            assert response(worktable, old.headers['ETag']).status == 304
+            restarted = response(DashboardWorktable(prepared, build))
+            assert json.loads(restarted.body)['rows'] == old_body['rows']
+            filtered = worktable.response(None, build, old.headers['ETag'],
+                                          dict(selection, sport='NCAAB'), DEFAULT_VIEW)
+            filtered_body = json.loads(filtered.body)
+            assert [row['id'] for row in filtered_body['rows']] == ['old']
+            assert filtered_body['snapshot_version'] == old_body['snapshot_version']
+            second_page = worktable.response(None, build, None, selection, dict(DEFAULT_VIEW, offset=1, limit=1))
+            assert json.loads(second_page.body)['rows'] == filtered_body['rows']
+            assert worktable.scopes == {}
 
             frames.put_nowait(RuntimeError('build failed before publication'))
             await asyncio.wait_for(attempt.get(), 1)
-            delayed = worktable.response(None, build, old.headers['ETag'])
+            delayed = response(worktable, old.headers['ETag'])
             assert delayed.status == 200
             assert json.loads(delayed.body)['snapshot_state'] == 'delayed'
-            assert json.loads(delayed.body)['rows'] == ['old']
-            frames.put_nowait(dict(rows=['new', 'second'], read_at=NOW.isoformat()))
+            assert json.loads(delayed.body)['rows'] == old_body['rows']
+            frames.put_nowait(dict(rows=[quote('new', 'NBA')], read_at=NOW.isoformat()))
             await asyncio.wait_for(attempt.get(), 1)
-            latest = worktable.response(None, build, old.headers['ETag'])
+            latest = response(worktable, old.headers['ETag'])
             assert latest.headers['ETag'] != old.headers['ETag']
-            assert json.loads(latest.body)['rows'] == ['new', 'second']
+            assert [row['id'] for row in json.loads(latest.body)['rows']] == ['new']
         finally:
             publisher.cancel()
             await asyncio.gather(publisher, return_exceptions=True)

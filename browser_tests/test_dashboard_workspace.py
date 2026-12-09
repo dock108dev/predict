@@ -1561,13 +1561,16 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
     replacement = quote("c", "NBA", "6")
 
     def serve(route):
-        path = urlparse(route.request.url).path
+        url = urlparse(route.request.url)
+        path = url.path
         if path == "/":
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif path == "/api/research/dashboard":
             requests.append(path)
             clock = (at + timedelta(seconds=revision)).isoformat()
             rows = [first, second] if revision == 0 else [replacement]
+            if sport := parse_qs(url.query).get('sport'):
+                rows = [row for row in rows if row['league'] == sport[0]]
             route.fulfill(json=dict(worktable=True, schema="predict-dashboard-1",
                 snapshot_version=str(revision), snapshot_state="ready", read_at=clock,
                 served_at=clock, snapshot_built_at=clock,
@@ -1591,12 +1594,17 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         rows = page.locator("#dashboard-rows tr[data-bet]")
         expect(rows).to_have_count(2)
         assert rows.evaluate_all("(rows) => rows.map(row => row.dataset.bet)") == ["a", "b"]
+        page.get_by_label("Sport", exact=True).select_option("NHL")
+        expect(rows).to_have_count(1)
+        expect(rows.first).to_have_attribute("data-bet", "b")
+        page.get_by_label("Sport", exact=True).select_option("")
+        expect(rows).to_have_count(2)
         page.evaluate("stream.onmessage({data:JSON.stringify({sports:['NCAAB','NHL','MLB']})})")
         revision = 1
         page.get_by_role("button", name="Refresh Dashboard").click()
         expect(rows).to_have_count(1)
         expect(rows.first).to_have_attribute("data-bet", "c")
-        assert requests == ["/api/research/dashboard"] * 2
+        assert requests == ["/api/research/dashboard"] * 4
         browser.close()
 
 

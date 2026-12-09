@@ -1,4 +1,4 @@
-"""Publish complete Dashboard pages in one background lane."""
+"""Publish Dashboard worktables for the default and active custom stakes."""
 
 import asyncio
 from collections import OrderedDict
@@ -12,24 +12,25 @@ from aiohttp import web
 
 from app.diagnostics import failure
 from app.storage.store import stamp
+from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot, page_etag
 from .local_security import HEADERS
 from .prepared_views import MAX_FRAME_BYTES, _encoded, utc
 
 
 # A visible Dashboard polls the published page every five seconds. Leave
-# room between builds and keep only the scopes that a private session can use.
+# room between builds. Keep one optional basis beside the default worktable.
 REFRESH_SECONDS = 5
 STALE_SECONDS = 30
 ACTIVE_SECONDS = 60
-MAX_SCOPES = 4
+MAX_CUSTOM_BASES = 1
 
 
 @dataclass
 class Page:
-    build: Callable[[], Awaitable[dict | None]]
+    build: Callable[[], Awaitable[DashboardSnapshot | None]]
     touched: float
     due: float = 0
-    packet: dict | None = None
+    snapshot: DashboardSnapshot | None = None
     failed: bool = False
 
 
@@ -40,7 +41,7 @@ class DashboardWorktable:
         self.scopes = OrderedDict()
         self.wake = asyncio.Event()
 
-    def response(self, key, build, known_version):
+    def response(self, key, build, known_version, selection, options):
         if key is None:
             page = self.default
             page.touched = monotonic()
@@ -49,7 +50,7 @@ class DashboardWorktable:
             page = self.scopes.get(key)
             if page is None:
                 page = self.scopes[key] = Page(build, monotonic())
-                if len(self.scopes) > MAX_SCOPES:
+                if len(self.scopes) > MAX_CUSTOM_BASES:
                     self.scopes.popitem(last=False)
                 self.wake.set()
             else:
@@ -57,8 +58,10 @@ class DashboardWorktable:
                 self.scopes.move_to_end(key)
                 self.wake.set()
         at = utc()
-        packet = page.packet
-        if packet is None and key is None:
+        snapshot = page.snapshot
+        packet = snapshot.packet if snapshot is not None else None
+        default_landing = key is None and not any(selection.values()) and options == DEFAULT_VIEW
+        if packet is None and default_landing:
             saved = self.prepared.frame('dashboard', at=at)
             # An older prepared page used a different presentation contract.
             if saved.get('worktable') and saved.get('snapshot_version'):
@@ -68,18 +71,25 @@ class DashboardWorktable:
             return web.json_response(dict(worktable=True, snapshot_state=state), headers=HEADERS)
 
         deadline = stamp(packet['snapshot_built_at']) + timedelta(seconds=STALE_SECONDS)
-        state = 'delayed' if page.failed or at >= deadline else 'ready'
+        state = 'delayed' if snapshot is None or page.failed or at >= deadline else 'ready'
         version = packet['snapshot_version']
-        headers = {**HEADERS, 'ETag': f'"{version}"', 'Server-Timing': 'worktable;desc="published page"'}
+        etag = page_etag(version, {**selection, **{name: str(value) for name, value in options.items()}})
+        headers = {**HEADERS, 'ETag': f'"{etag}"', 'Server-Timing': 'worktable;desc="published rows"'}
         if state == 'ready' and known_version == headers['ETag']:
             return web.Response(status=304, headers=headers)
-        return web.json_response(dict(packet, snapshot_state=state, snapshot_valid_until=deadline.isoformat(),
+        if snapshot is not None:
+            packet = snapshot.select(**selection, **options)
+        return web.json_response(dict(packet, snapshot_etag=etag, snapshot_state=state,
+                                      snapshot_valid_until=deadline.isoformat(),
                                       served_at=at.isoformat()), headers=headers)
 
     async def run(self):
         while True:
             self.wake.clear()
             now = monotonic()
+            for key, cached in tuple(self.scopes.items()):
+                if now - cached.touched >= ACTIVE_SECONDS:
+                    del self.scopes[key]
             active = [page for page in (self.default, *self.scopes.values()) if now - page.touched < ACTIVE_SECONDS]
             if not active:
                 await self.wake.wait()
@@ -92,18 +102,18 @@ class DashboardWorktable:
                     pass
                 continue
             try:
-                packet = await page.build()
-                if packet is None:
+                snapshot = await page.build()
+                if snapshot is None:
                     page.due = monotonic() + REFRESH_SECONDS
                     continue
+                packet = snapshot.packet
                 packet.update(worktable=True, snapshot_built_at=packet['read_at'], snapshot_version=uuid4().hex)
-                if len(_encoded(packet)) > MAX_FRAME_BYTES:
-                    raise ValueError('Dashboard worktable exceeds its publication capacity')
                 if page is self.default:
+                    landing = snapshot.select(None, None, None, **DEFAULT_VIEW)
                     try:
                         with self.prepared.producer_lock('dashboard'):
-                            self.prepared.publish('dashboard', packet)
-                            packet = self.prepared.frame('dashboard')
+                            if len(_encoded(landing)) <= MAX_FRAME_BYTES:
+                                self.prepared.publish('dashboard', landing)
                     except BlockingIOError:
                         # This process can still serve its own completed frame.
                         pass
@@ -112,6 +122,6 @@ class DashboardWorktable:
                     failure(__name__, 'publish_dashboard_worktable', error)
                 page.failed = True
             else:
-                page.packet = packet
+                page.snapshot = snapshot
                 page.failed = False
             page.due = monotonic() + REFRESH_SECONDS

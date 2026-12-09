@@ -1051,6 +1051,7 @@ def dashboard(
     pins=(),
     focused=False,
     compact=False,
+    worktable=False,
     update_scope=None,
     timings=None,
     **_,
@@ -1064,7 +1065,8 @@ def dashboard(
     stake = shortest = longest = None
     if qualified:
         stake = F(min_depth_usd)
-        shortest, longest = dashboard_price(odds_min), dashboard_price(odds_max)
+        shortest, longest = ((F(1), F(0)) if worktable
+                             else (dashboard_price(odds_min), dashboard_price(odds_max)))
     parameters = dict(
         at=at,
         until=min(until, at + HORIZON),
@@ -1202,12 +1204,12 @@ def dashboard(
                 (group[0]["quote_clock"] or 0) * direction,
             )
         )
-    page = groups[offset : offset + limit]
+    page = groups if worktable else groups[offset : offset + limit]
     timings["pagination"] = (monotonic() - start) * 1000
     start = monotonic()
     last_calculations = {}
     visible = [row for group in page for row in group]
-    if live_projection and upcoming:
+    if live_projection and upcoming and not worktable:
         # Look up historical estimates for displayed or pinned offers only.
         history_ids = sorted({row["id"] for row in (*visible, *tracked.values())
                               if not row.get("dashboard_depth") and not row["game_closed"]
@@ -1227,12 +1229,19 @@ def dashboard(
             )
     timings["retained_visible"] = (monotonic() - start) * 1000
     start = monotonic()
-    positive = [row for row in current if row["net_ev"] > 0] if live_projection and qualified else []
+    positive = [row for row in current if row["net_ev"] > 0] if live_projection and qualified and not worktable else []
     ids = {row["snapshot_id"] for group in page for row in group}
     ids.update(row["snapshot_id"] for row in (*tracked.values(), *positive))
-    displayed = _dashboard_displayed(db, ids, show_witnesses=upcoming or (live_projection and qualified))
+    if worktable:
+        displayed = {}
+        identities = sorted(ids)
+        for start_index in range(0, len(identities), DASHBOARD_LIVE_MAX_HEADS):
+            displayed.update(_dashboard_displayed(db, identities[start_index:start_index + DASHBOARD_LIVE_MAX_HEADS],
+                                                  show_witnesses=True))
+    else:
+        displayed = _dashboard_displayed(db, ids, show_witnesses=upcoming or (live_projection and qualified))
     reference_interrupted = bool(displayed) and _reference_interrupted(db, at)
-    if upcoming:
+    if upcoming and not worktable:
         # A current head can outlive the recent-history window. Recover its
         # original admitted valuation at the default stake for visible rows
         # only, using the same frozen inputs and booking time as that image.
@@ -1254,7 +1263,7 @@ def dashboard(
             saved = displayed[row["snapshot_id"]]
             quote = _dashboard_row(
                 deepcopy(saved["view"]),
-                {**row, **saved, "show_saved": parameters["show_all"], "show_upcoming": upcoming,
+                {**row, **saved, "show_saved": parameters["show_all"] or worktable, "show_upcoming": upcoming,
                  "reference_interrupted": reference_interrupted},
             )
             if parameters["qualified"]:
@@ -1265,6 +1274,12 @@ def dashboard(
                     quote["ranked_until"] = row["ranked_until"].isoformat()
                 if previous := last_calculations.get((row["id"], _dashboard_bet_key(row))):
                     quote["last_calculation"] = previous
+            if worktable:
+                quote["_posted_probability"] = row["posted_probability"]
+                quote["_valuation_unavailable"] = row["valuation_gap"] is not None or row["net_ev"] is None
+                # The worktable owns one copy. The page expands the display alias.
+                if "dashboard_depth" in quote:
+                    quote.pop("dashboard_depth")
             quotes.append(quote)
         best, *others = quotes
         best["other_quotes"] = others
@@ -1288,7 +1303,9 @@ def dashboard(
             pull_incomplete=False,
         ),
     )
-    if live_projection and qualified:
+    if worktable:
+        packet["fee_mode"] = mode
+    elif live_projection and qualified:
         packet.update(_dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted))
         packet["fee_mode"] = mode
     if first_page_heads and first_page_heads["offers"] > len(first_page_heads["selected"]):

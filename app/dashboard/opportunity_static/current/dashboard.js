@@ -2258,7 +2258,8 @@ async function refresh(resetOrder = false, manual = false) {
   try {
     let requestStarted = performance.now();
     const live = rankedView() ? {live: '1', ...(pins.size && {pins: [...pins].join(',')})} : {};
-    const knownVersion = !manual && hasPrebuiltPage && !savedBoard() ? snapshot.snapshot_version : undefined;
+    const knownVersion = !manual && hasPrebuiltPage && !savedBoard()
+      ? snapshot.snapshot_etag || snapshot.snapshot_version : undefined;
     let packet = await get('/api/research/dashboard', {...params, ...live}, signal, knownVersion);
     const observeClock = () => packet.snapshot_built_at
       ? dashboardClock.observe(packet.served_at, requestStarted)

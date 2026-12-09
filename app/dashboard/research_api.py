@@ -22,6 +22,7 @@ from app.storage.store import connect, encoded
 from . import data_upcoming, market_history
 from .dashboard_updates import DashboardUpdates, MAX_STREAMS
 from .dashboard_worktable import DashboardWorktable
+from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot
 from .desk_delivery import timing_header
 from .local_security import HEADERS, PublicRequestError
 from .raw_price_api import RawReads
@@ -317,15 +318,19 @@ def mount(app, *, prepared=None):
 
     updates = DashboardUpdates(reads.connector)
 
-    async def publish_dashboard(selection, options):
+    async def publish_dashboard(stake):
         def build():
-            return _dashboard_packet(reads.connector, selection, options, timings={}, publication=True)
+            packet = _dashboard_packet(reads.connector, dict(sport=None, family=None, venue=None),
+                                       dict(view='upcoming', worktable=True, min_depth_usd=stake),
+                                       timings={}, publication=True)
+            return DashboardSnapshot(packet) if packet is not None else None
 
         return await joined(build)
 
     async def publish_default_dashboard():
-        return await publish_dashboard(dict(sport=None, family=None, venue=None), dict(
-            view='upcoming', offset=0, limit=DASHBOARD_PAGE_SIZE, compact=True, live_projection=True))
+        from app.storage.native_trading import DASHBOARD_MIN_DEPTH_USD
+
+        return await publish_dashboard(DASHBOARD_MIN_DEPTH_USD)
 
     worktable = DashboardWorktable(prepared, publish_default_dashboard) if prepared is not None else None
 
@@ -512,16 +517,15 @@ def mount(app, *, prepared=None):
             options['compact'] = True
 
         if worktable is not None and not focused and not coverage_path:
-            # Pages contain complete row groups. Browser-local pins cannot
-            # alter the contents or identity of a published page.
-            options['pins'] = ()
-            options.pop('update_scope', None)
-            key = None if options.get('compact') else tuple(sorted({**selection, **options}.items()))
+            default_stake = parse_amount(DASHBOARD_MIN_DEPTH_USD)
+            basis = stake if options['view'] in (None, '', 'upcoming', 'ranked') else default_stake
+            page = {name: options.get(name, default) for name, default in DEFAULT_VIEW.items()}
 
-            async def publish_page():
-                return await publish_dashboard(selection, options)
+            async def publish_basis():
+                return await publish_dashboard(basis)
 
-            return worktable.response(key, publish_page, request.headers.get('If-None-Match'))
+            return worktable.response(None if basis == default_stake else basis, publish_basis,
+                                      request.headers.get('If-None-Match'), selection, page)
 
         def work():
             return _dashboard_packet(reads.connector, selection, options, timings=timings, focused=focused,

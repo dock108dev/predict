@@ -195,8 +195,10 @@ class DashboardLandingRead(IsolatedAsyncioTestCase):
         connect = self.enterContext(patch('app.dashboard.research_api.connect', return_value=connection))
         self.enterContext(patch('app.collection.mens_d1_jobs._late_capture_due', return_value=False))
         self.enterContext(patch('app.storage.native_trading.dashboard_books', return_value={}))
+        quote = dict(id='offer', league='NCAAB', family='spread', venue='novig',
+                     posted=dict(native_price_probability='4/9'), display=dict(posted_odds='+125'))
         read = self.enterContext(patch('app.storage.native_trading.dashboard', return_value=
-            dict(rows=[{'posted': '+125'}], total=1, offset=0, positive_offers=[]),
+            dict(rows=[quote.copy()], total=1, offset=0, positive_offers=[]),
         ))
         prepared = PreparedViews(Path(self.enterContext(TemporaryDirectory())))
         provider = InjectedTestProvider()
@@ -211,12 +213,20 @@ class DashboardLandingRead(IsolatedAsyncioTestCase):
                     await asyncio.sleep(.01)
             self.assertEqual(first.status, 200)
             self.assertEqual(frame['schema'], 'predict-dashboard-1')
-            self.assertEqual(frame['rows'], [{'posted': '+125'}])
+            self.assertEqual(frame['rows'][0]['display']['posted_odds'], '+125')
             self.assertEqual(frame['read_at'], at.isoformat())
             self.assertEqual((frame['provider_requests'], frame['scheduled_calculations']), (0, 0))
             self.assertTrue(frame['worktable'])
             self.assertNotIn('focused_updates', frame)
             refreshed = await client.get(path, headers={'If-None-Match': first.headers['ETag']})
             self.assertEqual(refreshed.status, 304)
+            filtered = await client.get(path + '&sport=NCAAB&family=spread&venue=novig&horizon_hours=6')
+            selected = await filtered.json()
+            self.assertEqual(selected['snapshot_version'], frame['snapshot_version'])
+            self.assertEqual(selected['rows'][0]['id'], 'offer')
+            empty = await client.get(path + '&sport=NHL')
+            absent = await empty.json()
+            self.assertEqual(absent['snapshot_version'], frame['snapshot_version'])
+            self.assertEqual(absent['rows'], [])
         read.assert_called_once()
         connect.assert_called_once()

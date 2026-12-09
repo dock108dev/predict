@@ -49,12 +49,11 @@ records remain visible. An original download requires the verified exact bytes.
 
 ## Dashboard refresh
 
-Dashboard reads complete, versioned pages built from the committed market
-tables. A background publisher checks eligibility, orders the rows and
-assembles the page once. Refresh reads the latest published page for the
-selected filters. A new filter can show a preparing state until its page
-is ready. A delayed publication keeps the last completed page and its time
-visible. Follow still checks the selected quote when updates arrive.
+Dashboard reads one published board for the current modeled stake. Sport,
+bet type, venue, odds, time and pagination select rows from that same version.
+Changing the modeled stake can require new calculations. A delayed
+publication keeps the last completed board and its time visible. Follow
+checks the selected quote when updates arrive.
 
 ## Experiments
 

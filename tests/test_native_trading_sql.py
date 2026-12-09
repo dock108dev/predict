@@ -1249,6 +1249,23 @@ class NativeTradingSQL(PregameFixture):
                 "native-fixture-market",
             )
 
+            from app.dashboard.dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot
+
+            published = native_trading.dashboard(db, at=at, until=at + native_trading.HORIZON,
+                                                 view="upcoming", worktable=True)
+            snapshot = DashboardSnapshot(dict(published, read_at=at.isoformat()))
+            scoped = dict(DEFAULT_VIEW, view="fresh", search=source["title"], limit=1)
+            combined = set()
+            for offset in range(3):
+                packet = snapshot.select(source["competition"], "spread", "novig",
+                                         **dict(scoped, offset=offset))
+                self.assertEqual(packet["total"], 3)
+                row, = packet["rows"]
+                combined.update(quote["native_source"]["native_market_id"]
+                                for quote in (row, *row["other_quotes"]))
+            self.assertEqual(combined, {book["market_id"] for book in books.values()})
+            self.assertEqual(snapshot.select("NHL", None, None, **scoped)["rows"], [])
+
     async def test_coverage_reports_empty_venues_and_scoped_access_gaps(self):
         at = stamp(AT)
         with self.connect() as db:
