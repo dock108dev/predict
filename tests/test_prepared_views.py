@@ -14,7 +14,11 @@ NOW = datetime(2026, 12, 5, 1, 30, tzinfo=timezone.utc)
 
 
 def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(tmp_path):
+    observed_at = NOW
+    elapsed = 0
+
     async def check():
+        nonlocal observed_at, elapsed
         attempt = asyncio.Queue()
         frames = asyncio.Queue()
 
@@ -23,7 +27,7 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             packet = await frames.get()
             if isinstance(packet, Exception):
                 raise packet
-            return DashboardSnapshot(packet)
+            return DashboardSnapshot(packet) if packet is not None else None
 
         selection = dict(sport=None, family=None, venue=None)
 
@@ -51,6 +55,7 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             assert response(worktable, old.headers['ETag']).status == 304
             restarted = response(DashboardWorktable(prepared, build))
             assert json.loads(restarted.body)['rows'] == old_body['rows']
+            assert json.loads(restarted.body)['snapshot_state'] == 'refreshing'
             filtered = worktable.response(None, build, old.headers['ETag'],
                                           dict(selection, sport='NCAAB'), DEFAULT_VIEW)
             filtered_body = json.loads(filtered.body)
@@ -60,22 +65,42 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             assert json.loads(second_page.body)['rows'] == filtered_body['rows']
             assert worktable.scopes == {}
 
+            observed_at += timedelta(seconds=31)
+            retained = response(worktable, old.headers['ETag'])
+            refreshing = json.loads(retained.body)
+            assert retained.status == 200
+            assert refreshing['snapshot_state'] == 'refreshing'
+            assert refreshing['snapshot_version'] == old_body['snapshot_version']
+            assert refreshing['snapshot_valid_until'] == old_body['snapshot_valid_until']
+            assert refreshing['rows'] == old_body['rows']
+
+            frames.put_nowait(None)
+            await asyncio.wait_for(attempt.get(), 1)
+            deferred = json.loads(response(worktable).body)
+            assert deferred['snapshot_state'] == 'deferred'
+            assert deferred['rows'] == old_body['rows']
+
+            elapsed += 30
+            assert json.loads(response(worktable).body)['snapshot_state'] == 'delayed'
             frames.put_nowait(RuntimeError('build failed before publication'))
             await asyncio.wait_for(attempt.get(), 1)
             delayed = response(worktable, old.headers['ETag'])
             assert delayed.status == 200
             assert json.loads(delayed.body)['snapshot_state'] == 'delayed'
             assert json.loads(delayed.body)['rows'] == old_body['rows']
-            frames.put_nowait(dict(rows=[quote('new', 'NBA')], read_at=NOW.isoformat()))
+            frames.put_nowait(dict(rows=[quote('new', 'NBA')], read_at=observed_at.isoformat()))
             await asyncio.wait_for(attempt.get(), 1)
             latest = response(worktable, old.headers['ETag'])
             assert latest.headers['ETag'] != old.headers['ETag']
-            assert [row['id'] for row in json.loads(latest.body)['rows']] == ['new']
+            latest_body = json.loads(latest.body)
+            assert latest_body['snapshot_state'] == 'ready'
+            assert [row['id'] for row in latest_body['rows']] == ['new']
         finally:
             publisher.cancel()
             await asyncio.gather(publisher, return_exceptions=True)
 
-    with (patch('app.dashboard.dashboard_worktable.utc', return_value=NOW),
+    with (patch('app.dashboard.dashboard_worktable.utc', side_effect=lambda: observed_at),
+          patch('app.dashboard.dashboard_worktable.monotonic', side_effect=lambda: elapsed),
           patch('app.dashboard.dashboard_worktable.REFRESH_SECONDS', 0)):
         asyncio.run(check())
 

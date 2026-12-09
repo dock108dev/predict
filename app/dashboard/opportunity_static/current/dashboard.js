@@ -395,9 +395,13 @@ function quoteStatus(row) {
   return null;
 }
 
-function delayedSnapshot(packet = snapshot, now = dashboardClock.now()) {
+function delayedSnapshot(packet = snapshot) {
   const previousExecutionRules = packet?.snapshot_built_at && !packet.worktable && packet.schema === 'predict-dashboard-1';
-  return previousExecutionRules || packet?.snapshot_state === 'delayed' || Date.parse(packet?.snapshot_valid_until) <= now;
+  return previousExecutionRules || packet?.snapshot_state === 'delayed';
+}
+
+function expiredSnapshot(packet = snapshot, now = dashboardClock.now()) {
+  return Date.parse(packet?.snapshot_valid_until) <= now;
 }
 
 function verificationRank(row) {
@@ -405,7 +409,7 @@ function verificationRank(row) {
 }
 
 function savedBoard() {
-  return boardReadFailed || delayedSnapshot();
+  return boardReadFailed || snapshot?.snapshot_state === 'refreshing' || delayedSnapshot() || expiredSnapshot();
 }
 
 function savedLiveRow(row) {
@@ -1815,8 +1819,14 @@ function render(packet) {
   const message = noLive && page.length ? 'No ranked live offers. Showing last-seen quotes.'
     : dashboardState(packet, page.length && !(onlyUnranked && packet.live_total === 0));
   if (!boardReadFailed) {
-    if (delayedSnapshot(packet, now)) showBoardStatus('Board refresh delayed. Showing last published offers.', 'saved');
-    else if (failedSports.size) showBoardStatus(`Live updates delayed for ${[...failedSports.keys()].join(', ')}.`, 'saved');
+    const expired = expiredSnapshot(packet, now);
+    if (delayedSnapshot(packet) || (!packet.worktable && expired)) {
+      showBoardStatus('Board refresh delayed. Showing last published offers.', 'saved');
+    } else if (packet.worktable && packet.snapshot_state === 'deferred') {
+      showBoardStatus('Board updates paused for scheduled capture. Showing last published offers.', 'saved');
+    } else if (packet.worktable && (packet.snapshot_state === 'refreshing' || expired)) {
+      showBoardStatus('Updating board. Showing last published offers.', 'saved');
+    } else if (failedSports.size) showBoardStatus(`Live updates delayed for ${[...failedSports.keys()].join(', ')}.`, 'saved');
     else showBoardStatus(message);
   }
   pages.hidden = !currentRows.length && !offset;
@@ -2290,7 +2300,7 @@ async function refresh(resetOrder = false, manual = false) {
     if (prebuiltRefresh) {
       const sameBoard = compareReadTimes(packet.read_at, snapshot.read_at) === 0;
       if (sameBoard || packet.snapshot_state === 'delayed') {
-        if (packet.snapshot_state === 'ready') boardReadFailed = false;
+        boardReadFailed = false;
         snapshot = {...snapshot, snapshot_state: packet.snapshot_state,
           snapshot_valid_until: packet.snapshot_valid_until};
         if (!observeClock()) render(snapshot);

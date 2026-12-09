@@ -1550,6 +1550,8 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
 
     at = datetime.now(timezone.utc)
     revision = 0
+    served_after = 0
+    state = "ready"
     requests = []
 
     def quote(identity, league, ev):
@@ -1567,14 +1569,14 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif path == "/api/research/dashboard":
             requests.append(path)
-            clock = (at + timedelta(seconds=revision)).isoformat()
+            built = at + timedelta(seconds=revision)
             rows = [first, second] if revision == 0 else [replacement]
             if sport := parse_qs(url.query).get('sport'):
                 rows = [row for row in rows if row['league'] == sport[0]]
             route.fulfill(json=dict(worktable=True, schema="predict-dashboard-1",
-                snapshot_version=str(revision), snapshot_state="ready", read_at=clock,
-                served_at=clock, snapshot_built_at=clock,
-                snapshot_valid_until=(at + timedelta(seconds=30)).isoformat(),
+                snapshot_version=str(revision), snapshot_state=state, read_at=built.isoformat(),
+                served_at=(at + timedelta(seconds=served_after)).isoformat(), snapshot_built_at=built.isoformat(),
+                snapshot_valid_until=(built + timedelta(seconds=30)).isoformat(),
                 focused_updates=True, focused_scopes=True, ranked_offers=[second],
                 rows=rows, total=len(rows), offset=0))
         elif path == "/api/research/dashboard-live":
@@ -1599,12 +1601,32 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         expect(rows.first).to_have_attribute("data-bet", "b")
         page.get_by_label("Sport", exact=True).select_option("")
         expect(rows).to_have_count(2)
+        refresh = page.get_by_role("button", name="Refresh Dashboard")
+        served_after = 31
+        state = "refreshing"
+        refresh.click()
+        updating = page.get_by_text("Updating board. Showing last published offers.", exact=True)
+        expect(updating).to_be_visible()
+        expect(page.get_by_text("Last published board", exact=True)).to_be_visible()
+        expect(rows).to_have_count(2)
+        state = "deferred"
+        refresh.click()
+        paused = page.get_by_text("Board updates paused for scheduled capture. Showing last published offers.", exact=True)
+        expect(paused).to_be_visible()
+        expect(rows).to_have_count(2)
+        state = "delayed"
+        refresh.click()
+        delayed = page.get_by_text("Board refresh delayed. Showing last published offers.", exact=True)
+        expect(delayed).to_be_visible()
+        expect(rows).to_have_count(2)
         page.evaluate("stream.onmessage({data:JSON.stringify({sports:['NCAAB','NHL','MLB']})})")
-        revision = 1
-        page.get_by_role("button", name="Refresh Dashboard").click()
+        state = "ready"
+        served_after = revision = 32
+        refresh.click()
         expect(rows).to_have_count(1)
         expect(rows.first).to_have_attribute("data-bet", "c")
-        assert requests == ["/api/research/dashboard"] * 4
+        expect(delayed).to_be_hidden()
+        assert requests == ["/api/research/dashboard"] * 7
         browser.close()
 
 

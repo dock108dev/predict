@@ -21,6 +21,7 @@ from .prepared_views import MAX_FRAME_BYTES, _encoded, utc
 # room between builds. Keep one optional basis beside the default worktable.
 REFRESH_SECONDS = 5
 STALE_SECONDS = 30
+SLOW_BUILD_SECONDS = 30
 ACTIVE_SECONDS = 60
 MAX_CUSTOM_BASES = 1
 
@@ -32,6 +33,8 @@ class Page:
     due: float = 0
     snapshot: DashboardSnapshot | None = None
     failed: bool = False
+    started: float | None = None
+    deferred: bool = False
 
 
 class DashboardWorktable:
@@ -66,12 +69,21 @@ class DashboardWorktable:
             # An older prepared page used a different presentation contract.
             if saved.get('worktable') and saved.get('snapshot_version'):
                 packet = saved
+        overdue = page.started is not None and monotonic() - page.started >= SLOW_BUILD_SECONDS
+        delayed = page.failed or overdue
         if packet is None:
-            state = 'unavailable' if page.failed else 'preparing'
+            state = 'unavailable' if delayed else 'preparing'
             return web.json_response(dict(worktable=True, snapshot_state=state), headers=HEADERS)
 
         deadline = stamp(packet['snapshot_built_at']) + timedelta(seconds=STALE_SECONDS)
-        state = 'delayed' if snapshot is None or page.failed or at >= deadline else 'ready'
+        if delayed:
+            state = 'delayed'
+        elif page.deferred:
+            state = 'deferred'
+        elif snapshot is None or at >= deadline:
+            state = 'refreshing'
+        else:
+            state = 'ready'
         version = packet['snapshot_version']
         etag = page_etag(version, {**selection, **{name: str(value) for name, value in options.items()}})
         headers = {**HEADERS, 'ETag': f'"{etag}"', 'Server-Timing': 'worktable;desc="published rows"'}
@@ -101,10 +113,12 @@ class DashboardWorktable:
                 except TimeoutError:
                     pass
                 continue
+            page.started = monotonic()
             try:
                 snapshot = await page.build()
-                if snapshot is None:
-                    page.due = monotonic() + REFRESH_SECONDS
+                # A protected capture takes priority over starting a database read.
+                page.deferred = snapshot is None
+                if page.deferred:
                     continue
                 packet = snapshot.packet
                 packet.update(worktable=True, snapshot_built_at=packet['read_at'], snapshot_version=uuid4().hex)
@@ -124,4 +138,6 @@ class DashboardWorktable:
             else:
                 page.snapshot = snapshot
                 page.failed = False
-            page.due = monotonic() + REFRESH_SECONDS
+            finally:
+                page.started = None
+                page.due = monotonic() + REFRESH_SECONDS
