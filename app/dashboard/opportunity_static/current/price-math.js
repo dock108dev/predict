@@ -76,7 +76,7 @@ export function priceMath({posted, postedProbability, fair, fairProbability, ev,
     if (fees && feeAmount !== null) {
       expected.append(node('p', `Modeled fees ${upperBound ? 'up to ' : ''}${exactCash(feeAmount)} on a win. The cash amounts already include fees.`));
     }
-    expected.append(node('p', `Expected profit = (${probability(p)} × ${exactCash(win)}) + (${probability(1 - p)} × ${exactCash(loss)}) − ${exactCash(outlay)} ≈ ${cash(expectedProfit)}.`),
+    expected.append(node('p', `Expected profit = (${probability(p)} × ${exactCash(win)}) + (${probability(1 - p)} × ${exactCash(loss)}) − ${exactCash(outlay)} ≈ ${exactCash(expectedProfit)}.`),
       node('p', `EV = expected profit ÷ ${exactCash(outlay)} = ${percent(edge * 100)}.`, 'price-math-result'));
     if (win > outlay && loss === 0 && fees === true) {
       expected.append(node('p', `After-fee payout = ${exactCash(win)} ÷ ${exactCash(outlay)} = ${decimal(win / outlay)}× (${fairOdds(outlay / win)} American).`));
@@ -89,7 +89,15 @@ export function priceMath({posted, postedProbability, fair, fairProbability, ev,
 }
 
 export function nativePriceMath(saved, line) {
-  const row = saved.row, depth = row.liquidity || {};
+  const row = saved.row;
+  const published = saved.dashboard_depth;
+  const basis = number(line?.basis?.basis_usd);
+  // Upcoming rows can carry the published board estimate at a different size
+  // from the offer's original capture. Use the matching saved sizing evidence.
+  const usePublished = line?.ev != null && published?.modeled_net_ev != null &&
+    number(published.modeled_net_ev) === number(line.ev) &&
+    (basis === null || number(published.intended_stake_usd) === basis);
+  const depth = (usePublished ? published : row.liquidity) || {};
   const outlay = number(depth.modeled_stake_usd), profit = number(depth.modeled_win_profit_usd);
   const loss = number(depth.modeled_loss_usd);
   const percentage = number(row.calculation?.net_ev_percent);

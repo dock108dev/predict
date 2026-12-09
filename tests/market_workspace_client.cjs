@@ -56,5 +56,15 @@ const value={row,offers:[positive,negative,alternate],selected_offer:positive,re
  context.renderMarket(root,{...value,snapshot:{event:{away:'canonical:utah-jazz',participants:{'Utah Jazz':'canonical:utah-jazz'}}}},{positive:true,onSelect:()=>{},onCapture:()=>{}});root.querySelectorAll('button').find(b=>b.textContent==='Reference inputs').onclick();assert.match(root.textContent,/Utah Jazz \+13.5/);assert(!root.textContent.includes('canonical:utah-jazz'));
  context.renderMarket(root,{...value,snapshot:{event:{away:'canonical:utah-jazz'}}},{positive:true,onSelect:()=>{},onCapture:()=>{}});root.querySelectorAll('button').find(b=>b.textContent==='Reference inputs').onclick();assert.match(root.textContent,/Away team name unavailable/);assert(!root.textContent.includes('canonical:utah-jazz'));
  const incomplete=context.marketRow({...row,state:'failed',headline:null,reason:'request failed'},new URLSearchParams(),()=>{});assert(!incomplete.textContent.includes('+2.24%'));assert.match(incomplete.textContent,/Capture failed/);
- console.log('Market renderer passed: exact headline, focused offers, same-pull references, alternates, history, captured export and failed-state null.');
+ const math=context.nativePriceMath({
+  row:{side:'over',display:{posted_odds:'+120',fair_odds:'+100'},calculation:{net_ev_ratio:'1/20'},
+   liquidity:{modeled_stake_usd:'100',modeled_win_profit_usd:'110',modeled_loss_usd:'-100'}},
+  reference:{probability:'1/2'},
+  fee_mode:{enabled:true},
+  dashboard_depth:{intended_stake_usd:'25',modeled_net_ev:'1/10',modeled_stake_usd:'25',
+   modeled_win_profit_usd:'30',modeled_loss_usd:'-25',modeled_fee_usd:'.25'},
+ },{american:120,fair_odds:'+100',ev:'1/10',basis:{basis_usd:'25'}});
+ assert.match(math.textContent,/\$25\.00 committed/);
+ assert.match(math.textContent,/EV = expected profit ÷ \$25\.00 = \+10\.00%/);
+ console.log('Market renderer passed: exact headline, focused offers, same-pull references, alternates, history, captured export and saved calculation basis.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
