@@ -21,7 +21,7 @@ from app.storage.pregame_known_withdrawals import phase_closed
 from app.storage.store import hashed, stamp
 
 from . import experiment, paper, paper_depth, records
-from .paper_ledger import DECISION_GRACE
+from .paper_ledger import DECISION_GRACE, reference_math
 
 
 READ_WINDOW = timedelta(seconds=10)
@@ -294,6 +294,7 @@ def _ticket(row, offer, at):
                 side=quote['side'], line=quote['line'], period=quote['period'], label=quote['selection_label'],
                 posted_odds=quote['display']['posted_odds'], probability=reference['probability'],
                 fair_odds=reference.get('fair_odds'),
+                reference_math=reference_math(reference),
                 ev=depth['modeled_net_ev'], stake_usd=paper.money(depth['modeled_stake_usd']),
                 cash_commitment_usd=depth['modeled_stake_usd'], win_profit_usd=paper.money(depth['modeled_win_profit_usd']),
                 returns=dict(win=depth['modeled_win_receipt_usd'], loss='0'),

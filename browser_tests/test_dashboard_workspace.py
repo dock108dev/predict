@@ -899,6 +899,7 @@ class DashboardFollowBooks(PregameFixture):
                 await expect(tab.locator("#game-detail")).to_contain_text(
                     initial["game"]
                 )
+                await tab.get_by_text("Source records", exact=True).click()
                 await expect(
                     tab.get_by_role("heading", name="Captured sportsbook comparison")
                 ).to_be_visible()

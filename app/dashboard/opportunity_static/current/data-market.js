@@ -3,6 +3,7 @@ import {nativeVenuePrice} from './pregame-prices.js';
 import {calculationReason, lastKnownSportsbookEV} from './dashboard-price-evidence.js';
 import {evidenceClock} from './pregame-liquidity.js';
 import {makeRowClickable} from './workspace-ui.js';
+import {nativePriceMath,priceMath} from './price-math.js';
 
 const node=(tag,text,cls)=>{const value=document.createElement(tag);if(text!==undefined)value.textContent=text;if(cls)value.className=cls;return value;};
 function cell(row,label,...values){const cell=node('td');cell.dataset.label=label;for(const [i,value]of values.filter(v=>v!==null&&v!==undefined&&v!=='').entries())cell.append(node(i?'small':'strong',value));row.append(cell);return cell;}
@@ -287,27 +288,37 @@ export function renderMarketInput(root,value){
   return ()=>{};
  }
  if(!offer){root.append(node('p','The exact offer is absent from this captured snapshot. No replacement has been selected.'));return ()=>{};}
- root.append(node('h3',`${row.title} · ${selection(offer)}`),oddsStrip(offerPrice(offer),venueName(offer),capturedOdds(offer)));
+ const payload=offer.calculation_payload||{},reference=payload.reference||offer.reference;
+ const mode=offer.fee_mode||payload.fee_mode||value.fee_mode;
+ const fee=payload.fee, edge=number(offer.calculation?.net_ev_percent);
+ root.append(node('h3',`${row.title} · ${selection(offer)}`),priceMath({
+  posted:payload.display?.posted_odds||(offer.price_units==='american_odds'?offer.price:null),
+  fair:reference?.fair_odds,fairProbability:reference?.probability,reference,side:offer.side,
+  ev:edge===null?null:edge/100,fees:mode?.enabled,committed:fee?.committed_usd,
+  winReceipt:fee?.cashflows?.win?.net_receipt_usd,lossReceipt:fee?.cashflows?.loss?.net_receipt_usd,
+  fee:fee?.cashflows?.win?.total_fee_usd,reason:calculationReason(offer.calculation?.reason),
+ }));
+ const source=node('details',undefined,'price-math-source');
+ source.append(node('summary','Source records'),oddsStrip(offerPrice(offer),venueName(offer),capturedOdds(offer)));
  const summary=node('div',undefined,'market-inspector-summary');summary.append(node('p',`Stored screening EV ${storedEV(offer)||'unavailable'} · ${dateTime(row.received_at)}`));
  summary.append(node('p',`${capturedAvailability(offer)} · ${quoteTime(offer)} · Received ${dateTime(offer.times?.received_at)}`));
- const payload=offer.calculation_payload||{},reference=payload.reference||offer.reference;const mode=offer.fee_mode||payload.fee_mode||value.fee_mode;
  summary.append(node('p',mode?(mode.enabled?'Captured with fees enabled':'Fees OFF'):'Captured fee treatment not recorded'));
  if(offer.captured_comparison?.status!=='matched')summary.append(node('p',comparisonReason(offer)+' This price stays separate from other venues.'));
  summary.append(node('p','Executable size was not verified in this capture.'));
- if(offer.calculation?.reason)summary.append(node('p',readable(offer.calculation.reason)));root.append(summary);
+ if(offer.calculation?.reason)summary.append(node('p',readable(offer.calculation.reason)));source.append(summary);
  const references=node('section');references.append(node('h3','Supporting reference prices in this pull'));const prices=reference?.prices||value.reference_inputs||[];
  for(const ref of prices)references.append(node('p',referenceLabel(ref,value)));
- if(!prices.length)references.append(node('p','No matching reference pair in this pull.'));root.append(references);
- root.append(node('p','Stored screening calculation. Price availability, exact contract and settlement limitations remain applicable.'));
- const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)+'\n'],{type:'application/json'})),download=node('a','Export this exact offer & supporting calculation','research-button');download.href=url;download.download='predict-market-offer.json';root.append(download);
- const details=node('details',undefined,'market-evidence');details.append(node('summary','Normalized record and calculation evidence'),node('pre',JSON.stringify(value,null,2)));root.append(details);
+ if(!prices.length)references.append(node('p','No matching reference pair in this pull.'));source.append(references);
+ const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)+'\n'],{type:'application/json'})),download=node('a','Export this exact offer & supporting calculation','research-button');download.href=url;download.download='predict-market-offer.json';source.append(download);
+ const details=node('details',undefined,'market-evidence');details.append(node('summary','Normalized record and calculation evidence'),node('pre',JSON.stringify(value,null,2)));source.append(details);
  const related=node('div',undefined,'data-browser-links');
  for(const [title,params] of [['Open original odds pull',{evidence:'pulls',pull:row.pull_id}],
    ['Captures',{evidence:'checkpoints',event_id:row.event_id}]]){
   if(Object.values(params).some(item=>!item))continue;
   const anchor=node('a',title,'research-button');anchor.href='/data?'+new URLSearchParams(params);related.append(anchor);
  }
- if(related.childElementCount)root.append(related);
+ if(related.childElementCount)source.append(related);
+ root.append(source);
  return ()=>URL.revokeObjectURL(url);
 }
 
@@ -365,5 +376,7 @@ export function renderNativeObservation(root, evidence, exact){
  download.href='/api/research/market-export?'+exact;
  const record=node('details',undefined,'market-evidence');
  record.append(node('summary','Native book and exact observation identifiers'),node('pre',JSON.stringify(saved,null,2)));
- root.replaceChildren(quote,reference,download,record);
+ const source=node('details',undefined,'price-math-source');
+ source.append(node('summary','Source records'),quote,reference,download,record);
+ root.replaceChildren(node('h3',selection(row)),nativePriceMath(saved),source);
 }

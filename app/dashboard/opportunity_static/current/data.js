@@ -227,7 +227,14 @@ async function runLoad(version){
  const fromUpcoming=query.has('upcoming_game');
  const back=$('data-back-to-game');
  back.hidden=native||!fromUpcoming;
- if(!back.hidden)back.href=upcomingGameHref(query);
+ if(!back.hidden){
+  back.href=upcomingGameHref(query);
+  back.onclick=event=>{
+   if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+   event.preventDefault();
+   navigate(new URLSearchParams(new URL(back.href,location.href).search));
+  };
+ }
  $('close-game').hidden=native&&fromUpcoming;
  $('data-filter-panel').hidden=native;
  const catalogStatus=$('catalog-status').parentElement;

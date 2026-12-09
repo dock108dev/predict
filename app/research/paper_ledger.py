@@ -7,6 +7,31 @@ from . import experiment, paper_depth, workspace
 DECISION_GRACE = timedelta(seconds=30)
 
 
+def reference_math(reference):
+    if not reference or not reference.get('prices'):
+        return None
+    return dict(book=reference.get('book'), selection_policy=reference.get('selection_policy'),
+                prices=[dict(side=price.get('side'), price_american=price.get('price_american'))
+                        for price in reference['prices']])
+
+
+def _retained_trade_references(db, rows):
+    tickets = [ticket for row in rows for ticket in row['tickets'] or []
+               if not ticket.get('reference_math') and ticket.get('frozen_quote_id')
+               and ticket.get('contract_id') and ticket.get('market_id')]
+    if not tickets:
+        return
+    snapshots = db.execute('''SELECT id,offer_id,payload#>>'{row,market_id}' market_id,
+        payload->'reference' reference FROM public.native_trading_snapshot WHERE id=ANY(%s)''',
+        (list({ticket['frozen_quote_id'] for ticket in tickets}),)).fetchall()
+    by_identity = {(value['id'], value['offer_id'], value['market_id']): value['reference'] for value in snapshots}
+    for ticket in tickets:
+        reference = by_identity.get((ticket['frozen_quote_id'], ticket['contract_id'], ticket['market_id']))
+        if reference and reference.get('probability') == ticket.get('probability'):
+            if witness := reference_math(reference):
+                ticket['reference_math'] = witness
+
+
 def read_first_decisions(db, identity, *, day=None):
     if day is not None:
         day = workspace.game_day(day)
@@ -80,6 +105,7 @@ def read_paper_trades(db, identity=None, *, page=1):
         CROSS JOIN LATERAL jsonb_array_elements(d.payload->'tickets') AS ticket(value)
         CROSS JOIN LATERAL (SELECT grade.payload->'tickets'->(ticket.value->>'id') AS result) AS graded
         WHERE d.campaign_id=%s AND d.state='trade' ''', (campaign['id'],)).fetchone()
+    _retained_trade_references(db, rows[:size])
     return dict(campaign=campaign, campaigns=choices, summary=summary, has_next=len(rows) > size,
                 rows=[{key: value.isoformat() if isinstance(value, datetime) else value
                        for key, value in row.items()} for row in rows[:size]])

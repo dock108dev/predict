@@ -1,5 +1,6 @@
 import {dateTime, number, odds, percent, selection, venue} from './workspace-format.js';
-import {makeRowClickable, node} from './workspace-ui.js';
+import {byId, link, makeRowClickable, node, readJSON} from './workspace-ui.js';
+import {nativePriceMath, priceMath} from './price-math.js';
 import {compareReadTimes} from './dashboard-committed.js';
 import {adjustViewport, visibleDashboardRow} from './dashboard-position.js';
 
@@ -12,7 +13,18 @@ const results = document.getElementById('data-upcoming-results');
 const refresh = document.getElementById('data-upcoming-refresh');
 const clear = document.getElementById('data-upcoming-clear');
 const reloadLabel = refresh.textContent;
+const priceDialog = byId('data-price-dialog');
+const priceTitle = byId('data-price-title');
+const priceContent = byId('data-price-content');
+let priceRead, priceControl;
 let upcoming, returnToGame;
+byId('data-price-close').onclick = () => priceDialog.close();
+priceDialog.addEventListener('close', () => {
+  if (priceDialog.open) return;
+  priceRead?.abort();
+  [...results.querySelectorAll('[data-upcoming-control]')]
+    .find(control => control.dataset.upcomingControl === priceControl)?.focus({preventScroll:true});
+});
 
 export function isUpcomingData(query) {
   return !['view','game','game_key','bet','market','pull','offer','id','bet_id','quote_key','line',
@@ -54,18 +66,50 @@ function offerLabel(offer, family) {
   return selection({...offer, family, outcome: offer.label || sideNames[offer.side] || offer.side});
 }
 
-function evidenceLink(offer, query) {
-  const link = node('a', 'View price details', 'research-button');
-  const exact = new URLSearchParams(query);
-  for (const [key, value] of Object.entries({view:'captures', market:offer.market_id, pull:offer.pull_id,
-    offer:offer.offer_id, revision:offer.revision})) exact.set(key, value);
-  link.dataset.upcomingControl = 'offer:' + offer.offer_id;
-  link.href = '/data?' + exact;
-  return link;
+async function openMath(offer, family) {
+  priceRead?.abort();
+  const controller = new AbortController();
+  priceRead = controller;
+  priceControl = 'offer:' + offer.offer_id;
+  const exact = new URLSearchParams({market_id:offer.market_id,pull_id:offer.pull_id,
+    offer_id:offer.offer_id,revision:offer.revision});
+  const endpoint = '/api/research/market-export?' + exact;
+  priceTitle.textContent = `${offerLabel(offer, family)} · ${venue(offer.book)}`;
+  const loading = node('p', 'Loading saved calculation…');
+  loading.setAttribute('role', 'status');
+  priceContent.replaceChildren(loading);
+  if (!priceDialog.open) priceDialog.showModal();
+  try {
+    const {native_offer:saved} = await readJSON(endpoint,
+      {signal:AbortSignal.any([controller.signal,AbortSignal.timeout(8000)])});
+    const row = saved?.row;
+    if (row?.id !== offer.offer_id || row.revision !== offer.revision ||
+        row.market_id !== offer.market_id || row.pull_id !== offer.pull_id) throw Error();
+    if (controller.signal.aborted) return;
+    const source = node('details', undefined, 'price-math-source');
+    source.append(node('summary', 'Source records'),link('Export this exact observation', endpoint, 'research-button'));
+    priceContent.replaceChildren(nativePriceMath(saved,offer),source);
+  } catch {
+    if (controller.signal.aborted) return;
+    const unavailable = node('p', 'The exact saved calculation could not be read. These are the figures from the selected row.');
+    unavailable.setAttribute('role', 'status');
+    priceContent.replaceChildren(unavailable,priceMath({posted:offer.american,fair:offer.fair_odds,ev:offer.ev}));
+  }
+}
+
+function mathButton(offer, family, compact = false) {
+  const button = node('button', compact ? undefined : 'View math', compact ? 'data-math-tile' : 'research-button');
+  button.type = 'button';
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.setAttribute('aria-label', `View math for ${offerLabel(offer, family)} · ${venue(offer.book)}`);
+  button.dataset.upcomingControl = 'offer:' + offer.offer_id;
+  button.onclick = () => openMath(offer, family);
+  if (compact) button.append(lineSummary(offer, family));
+  return button;
 }
 
 function lineSummary(offer, family) {
-  const item = node('div', undefined, 'data-main-line');
+  const item = node('span', undefined, 'data-main-line');
   if (offer.revision) item.dataset.offerRevision = offer.revision;
   item.append(node('strong', offerLabel(offer, family)), node('span', odds(offer.american), 'data-main-odds'));
   const meta = node('small', [venue(offer.book), offer.reference && 'Sportsbook reference',
@@ -99,7 +143,9 @@ function grid(games, query, navigate) {
       const cell = node('section');
       cell.append(node('h4', label, 'data-game-family'));
       if (market?.main.length) {
-        for (const offer of market.main) cell.append(lineSummary(offer, family));
+        for (const offer of market.main) {
+          cell.append(offer.offer_id && offer.pull_id ? mathButton(offer, family, true) : lineSummary(offer, family));
+        }
       } else {
         cell.append(node('span', '—', 'research-muted'));
         cell.lastChild.setAttribute('aria-label', 'No current ' + label.toLowerCase() + ' lines match');
@@ -111,7 +157,7 @@ function grid(games, query, navigate) {
   return root;
 }
 
-function offerList(offers, family, query) {
+function offerList(offers, family) {
   const list = node('ul', undefined, 'data-game-offers');
   for (const offer of offers) {
     const line = node('li');
@@ -120,7 +166,7 @@ function offerList(offers, family, query) {
       line.append(node('small', dateTime(offer.price_at || offer.checked_at)));
     }
     if (offer.offer_id && offer.pull_id) {
-      const open = evidenceLink(offer, query);
+      const open = mathButton(offer, family);
       line.append(open);
       makeRowClickable(line, open);
     }
@@ -165,24 +211,29 @@ function renderGame(game, query, navigate, disclosureState, focusHeading) {
   const saved = new URLSearchParams({view:'captures', event_id:game.history_event_id || game.id,
     upcoming_game:query.get('upcoming_game'), game_filters:gameFilters(query).toString()});
   history.href = '/data?' + saved;
+  history.onclick = event => {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate(saved);
+  };
   history.dataset.upcomingControl = 'history';
   results.append(history);
   for (const [family, market] of Object.entries(game.markets)) {
     const section = node('section', undefined, 'data-game-market');
     section.dataset.upcomingAnchor = family;
     section.append(node('h3', families[family]));
-    if (market.main.length) section.append(offerList(market.main, family, query));
+    if (market.main.length) section.append(offerList(market.main, family));
     else if (!market.references.length) section.append(node('p', 'No current main lines.', 'research-muted'));
     if (market.references.length) {
       section.append(disclosure(family + ':references', 'Sportsbook main lines',
-        offerList(market.references, family, query), disclosureState, !market.main.length));
+        offerList(market.references, family), disclosureState, !market.main.length));
     }
     if (market.alternates.length) {
       const best = number(market.alternates[0].ev);
       const summary = 'Alternates (' + market.alternates.length + ')' +
         (best === null ? '' : ' · best EV ' + percent(best * 100));
       section.append(disclosure(family + ':alternates', summary,
-        offerList(market.alternates, family, query), disclosureState));
+        offerList(market.alternates, family), disclosureState));
     }
     results.append(section);
   }

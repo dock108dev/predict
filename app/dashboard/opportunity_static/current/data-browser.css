@@ -183,6 +183,22 @@
 .data-main-line { display: flex; flex-wrap: wrap; gap: 0 .5rem; align-items: baseline; font-size: .875rem; overflow-wrap: anywhere; }
 .data-main-line + .data-main-line { margin-top: .375rem; }
 .data-main-line small { width: 100%; color: var(--muted); }
+.data-math-tile {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  padding: .3rem .4rem;
+  background: var(--paper);
+  text-align: start;
+}
+.data-math-tile::after {
+  content: "View math ›";
+  display: block;
+  color: var(--p-accent);
+  font-size: .75rem;
+  margin-block-start: .2rem;
+}
 .data-main-odds, .data-positive-ev { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .data-positive-ev { color: var(--research-positive); }
 .data-game-detail-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-top: 1rem; }
@@ -195,6 +211,9 @@
 .data-game-offers li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .25rem .5rem; border-bottom: 1px solid var(--line); padding-block: .25rem; }
 .data-game-offers li > small { color: var(--muted); }
 .data-game-offers li > .research-button { grid-column: 2; grid-row: 1 / span 2; }
+#data-price-dialog { width: min(42rem, calc(100vw - 1rem)); }
+#data-price-dialog .price-math-step { margin-block: 0; }
+#data-price-close { min-height: 44px; }
 
 @media (max-width: 640px) {
   #data-upcoming-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -204,7 +223,7 @@
   #data-upcoming-filters details:not([open]) { grid-row: 3; grid-column: 1; }
   #data-upcoming-filters:has(details:not([open])) .data-browser-actions { grid-row: 3; grid-column: 2; justify-content: end; }
   #data-upcoming-filters :is(input, select, button, summary) { min-height: 44px; }
-  .data-game-market a, .data-game-detail-heading button { min-height: 44px; }
+  .data-game-market :is(a,button), .data-game-detail-heading button { min-height: 44px; }
   .data-game-row { grid-template-columns: repeat(3, minmax(0, 1fr)); padding-inline: 0; gap: .5rem; }
   .data-game-row > div { grid-column: 1 / -1; }
   .data-game-grid .data-game-headings { display: none; }

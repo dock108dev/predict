@@ -45,6 +45,12 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
             )
         ],
     )
+    if fees_included:
+        game["tickets"][0].update(
+            posted_odds="+115", ev="6089471/172253029", stake_usd="22.39",
+            fair_odds="+104", probability="903/1846", cash_commitment_usd="22.39476",
+            win_profit_usd="25.01", fee_usd="0.35376", returns=dict(win="47.4", loss="0"),
+        )
     responses = iter([[], [game], None, None, [game]])
     requests = []
 
@@ -112,10 +118,10 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
         for value in (
             "Stetson at Miami (FL)",
             "Stetson +28.5",
-            "+245",
-            "11.43% EV after fees" if fees_included else "11.43% EV before fees",
-            "$10.20",
-            "To win $25.00",
+            "+115" if fees_included else "+245",
+            "3.54% EV after fees" if fees_included else "11.43% EV before fees",
+            "$22.39" if fees_included else "$10.20",
+            "To win $25.01" if fees_included else "To win $25.00",
             "Won",
             "$25.00 paper P&L",
         ):
@@ -124,16 +130,21 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
         expect(page.get_by_text("$1.17", exact=True)).to_be_visible()
         assert page.locator("body").evaluate("(body) => body.scrollWidth") == width
         address = page.url
-        rows.get_by_text("+245", exact=True).click()
-        expect(rows.get_by_text("Pregame check", exact=True)).to_be_visible()
+        rows.get_by_text("+115" if fees_included else "+245", exact=True).click()
+        expect(rows.get_by_text("How fair odds were calculated", exact=True)).to_be_visible()
+        if fees_included:
+            expect(rows.locator(".price-math")).to_contain_text("48.9166%")
+            expect(rows.locator(".price-math")).to_contain_text("Modeled fees $0.35376")
+            expect(rows.locator(".price-math")).to_contain_text("EV = expected profit ÷ $22.39476 = +3.54%.")
+            expect(rows.locator(".price-math")).to_contain_text("original two sportsbook prices are unavailable")
         expect(rows.get_by_role("link", name="Capture log")).to_be_hidden()
         rows.get_by_text("Source records", exact=True).click()
         expect(rows.get_by_role("link", name="Capture log")).to_have_attribute(
             "href", f"/admin?section=t-10&campaign_id={campaign['id']}&game_id={game['game_id']}&target_at=2026-12-05T21%3A50%3A00Z"
         )
         assert page.url == address
-        rows.get_by_text("Trade details", exact=True).press("Space")
-        expect(rows.get_by_text("Pregame check", exact=True)).to_be_hidden()
+        rows.get_by_text("View math", exact=True).press("Space")
+        expect(rows.get_by_text("How fair odds were calculated", exact=True)).to_be_hidden()
         page.clock.fast_forward(11000)
         expect(page.locator("#experiments-status")).to_contain_text(
             "Showing the last saved paper trades."

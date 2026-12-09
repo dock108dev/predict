@@ -101,6 +101,26 @@
 .workspace-open-row:is(:hover,:focus-within) { background: var(--decision-wash); }
 .workspace-open-row:is(:hover,:focus-within) > td { background: transparent; }
 
+.price-math { display: grid; gap: .85rem; margin-block: .5rem; }
+.price-math-metrics {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: .5rem;
+  padding: .75rem;
+  margin: 0;
+  background: var(--decision-wash);
+  border-radius: 6px;
+}
+.price-math-metrics dt, .price-math-metrics small { color: var(--muted); font-size: .8rem; }
+.price-math-metrics dd { margin: .2rem 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.price-math-metrics small { display: block; font-weight: 400; }
+.price-math-step { border-block-start: 1px solid var(--line); padding-block-start: .65rem; }
+.price-math-step h3 { margin: 0 0 .35rem; font-size: 1rem; }
+.price-math-step p { margin: .25rem 0; overflow-wrap: anywhere; }
+.price-math-result { font-weight: 650; }
+.price-math-source { margin-block: .65rem; }
+.price-math-source > summary { width: fit-content; min-block-size: 44px; align-content: center; cursor: pointer; }
+
 @media (max-width: 500px) {
   :root .research-page.workbench-page.decision-workspace {
     --workbench-gutter: 12px;

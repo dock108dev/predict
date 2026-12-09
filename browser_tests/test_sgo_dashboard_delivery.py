@@ -650,6 +650,7 @@ class SGODashboardDelivery(PregameFixture):
                     viewport={"width": width, "height": 844}
                 )
                 await history.goto(origin + history_url(withdrawn))
+                await history.get_by_text("Source records", exact=True).click()
                 await expect(
                     history.get_by_text("Published in Predict", exact=True)
                 ).to_be_visible()
@@ -759,10 +760,13 @@ class SGODashboardDelivery(PregameFixture):
             )
             history = await browser.new_page(viewport={"width": 1113, "height": 844})
             await history.goto(origin + history_url(short))
+            await history.get_by_text("Source records", exact=True).click()
             await expect(
                 history.get_by_text("Published Dashboard EV", exact=True)
             ).to_be_visible()
-            await expect(history.get_by_text(published_ev, exact=True)).to_be_visible()
+            await expect(
+                history.locator(".market-inspector-summary").get_by_text(published_ev, exact=True)
+            ).to_be_visible()
             await history.close()
             async with tab.expect_response(
                 lambda response: (

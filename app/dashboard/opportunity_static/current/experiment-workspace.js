@@ -2,6 +2,7 @@ import {byId,count,link,makeRowClickable,node,pairs,pct,readJSON,usd} from './wo
 import {firstDecisions} from './experiment-depth.js';
 import {odds,selection,venue} from './workspace-format.js';
 import {t10TrailHref} from './paper-t10-link.js';
+import {priceMath} from './price-math.js';
 
 const endpoint='/api/research/workspace';
 const root=byId('experiment-view');
@@ -67,7 +68,7 @@ function paperTradeRow(row,campaignId,openRows) {
     tickets.append(entry);
   }
   const details=node('details',undefined,'experiment-paper-details');
-  const summary=node('summary','Trade details');
+  const summary=node('summary','View math');
   details.dataset.paperTrade=[row.game_id,row.schedule_id,row.target_at].join('|');
   details.open=openRows.has(details.dataset.paperTrade);
   const sources=node('details');
@@ -76,15 +77,24 @@ function paperTradeRow(row,campaignId,openRows) {
   if (row.pull_id) links.append(link('Original odds pull','/data?'+new URLSearchParams({
     evidence:'pulls',pull:row.pull_id,tracked_game:row.game_id,
   })));
-  details.append(summary,pairs({
+  details.append(summary);
+  for (const ticket of row.tickets || []) {
+    if (row.tickets.length>1) details.append(node('h3',selection({...ticket,outcome:ticket.label})));
+    details.append(priceMath({
+      posted:ticket.posted_odds, postedProbability:ticket.evidence?.posted_probability,
+      fair:ticket.fair_odds, fairProbability:ticket.probability, reference:ticket.reference_math,
+      side:ticket.side, ev:ticket.ev,
+      fees:row.fees_included ?? (row.board_read_at ? false : undefined),
+      committed:ticket.cash_commitment_usd, winReceipt:ticket.returns?.win,
+      lossReceipt:ticket.returns?.loss, fee:ticket.fee_usd, upperBound:ticket.fee_is_upper_bound,
+    }));
+  }
+  sources.append(node('summary','Source records'),pairs({
     'Pregame check':row.target_at ? easternClock.format(new Date(row.target_at)) : 'Time unavailable',
-    'Fees':row.fees_included ? 'Included in the estimate' : row.board_read_at ? 'Excluded from the estimate' : 'Fee treatment unavailable',
     ...(row.received_at ? {'Odds saved':easternClock.format(new Date(row.received_at))} : {}),
   }));
-  if (links.childElementCount) {
-    sources.append(node('summary','Source records'),links);
-    details.append(sources);
-  }
+  if (links.childElementCount) sources.append(links);
+  details.append(sources);
   item.append(game,tickets,details);
   makeRowClickable(item,summary);
   return item;

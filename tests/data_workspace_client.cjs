@@ -61,7 +61,11 @@ function harness(query=initial,{mobile=false}={}){
  const strip=source=>source.replace(/^import .*;\n/gm,'').replace(/export /g,'');
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/comparison-board.js','utf8'))+';return {american,rational};})()',context));
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-format.js','utf8'))+';return {dateTime,venue,percent,odds,selection,number,readable,fairOdds};})()',context));
- Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-ui.js','utf8'))+';return {makeRowClickable};})()',context));
+ for(const [file,exports] of [
+  ['workspace-ui.js','byId,link,makeRowClickable,node,readJSON'],
+  ['dashboard-price-evidence.js','calculationReason'],
+  ['price-math.js','priceMath,nativePriceMath'],
+ ]) Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/'+file,'utf8'))+';return {'+exports+'};})()',context));
  context.bookName=context.venue;
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/data-market.js','utf8'))+';return {marketRow,recentCaptureRow,renderMarket,renderMarketInput};})()',context));
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/data-upcoming.js','utf8'))+';return {cancelUpcoming,isUpcomingData,showUpcoming,upcomingGameHref};})()',context));

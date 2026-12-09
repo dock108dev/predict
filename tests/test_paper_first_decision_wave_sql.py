@@ -752,6 +752,7 @@ class FirstDecisionWaveSQL(WaveFixture):
             self.assertEqual(saved['native_market_id'], 'best-at-ask')
             self.assertEqual((ticket['stake_usd'], ticket['win_profit_usd'], ticket['returns']['loss']),
                              ('8.34', '25.01', '0'))
+            self.assertEqual(len(ticket['reference_math']['prices']), 2)
             self.assertFalse(row['payload']['fees_included'])
             ledger = paper_ledger.read_paper_trades(db, campaign)
             self.assertEqual(ledger['summary']['trades'], 2)

@@ -87,6 +87,7 @@ def test_native_data_keeps_exact_odds_when_saved_sizing_and_ev_are_unavailable()
         page.goto(base + "/data?" + urlencode(exact))
         detail = page.locator("#game-content")
         expect(detail.get_by_role("heading", name="Under 133.5")).to_be_visible()
+        detail.get_by_text("Source records", exact=True).click()
         strip = detail.locator(".data-odds-strip")
         expect(strip).to_contain_text("-170")
         expect(strip).to_contain_text("Caesars")
@@ -103,6 +104,7 @@ def test_native_data_keeps_exact_odds_when_saved_sizing_and_ev_are_unavailable()
 
         saved["reference"] = None
         page.reload()
+        detail.get_by_text("Source records", exact=True).click()
         expect(strip.get_by_text("Unavailable", exact=True)).to_have_count(2)
         expect(
             detail.get_by_text(
