@@ -25,6 +25,7 @@ from app.collection.runtime_work import paper_progress, read_paper_audit
 from app.comparison import fee_mode
 from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSION
+from app.dashboard import data_upcoming
 from app.research import experiment, paper, paper_board, paper_campaigns, paper_depth, paper_ledger, paper_live_results, paper_result_worker, workspace
 from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_report_archive, paper_t10_trail
 from app.storage import native_trading_dashboard, native_trading_paper
@@ -273,11 +274,13 @@ def worker_tick(connector):
     return result['decisions']
 
 
-def reprice_spread(db, source_event_id, at):
+def reprice_spread(db, source_event_id, at, *, sequence=11, main=False):
     _, book = native_book(db, at, source_event_id=source_event_id)
     market = 'best-at-ask'
-    book.update(market_id=market, sequence=11, levels=[dict(price='.35', quantity='5000')])
+    book.update(market_id=market, sequence=sequence, levels=[dict(price='.35', quantity='5000')])
     book['_record']['quote']['source']['native_market_id'] = market
+    if main:
+        book['_record']['comparison_source_metadata']['alternate'] = False
     assert native_trading.publish(db, {market: book}, at=at)['published'] == 1
     return db.execute('''SELECT snapshot_id FROM public.native_trading_offer
         WHERE native_market_id=%s AND game_link->>'sgo_event_id'=%s''', (market, source_event_id)).fetchone()['snapshot_id']
@@ -294,6 +297,9 @@ class WaveFixture(LatestBoardFixture):
         folder = TemporaryDirectory(prefix='predict-first-decision-')
         self.addCleanup(folder.cleanup)
         self.stage_path = Path(folder.name) / 'stage.sqlite3'
+        journal = patch.dict(os.environ, {'PREDICT_BET_JOURNAL_PATH': str(Path(folder.name) / 'bets.sqlite3')})
+        journal.start()
+        self.addCleanup(journal.stop)
 
     def prepare_wave(self, target, labels, *, overlapping=False, offsets=None):
         early = target - timedelta(minutes=2)
@@ -320,6 +326,123 @@ class WaveFixture(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class FirstDecisionWaveSQL(WaveFixture):
+    async def test_after_fee_worker_uses_same_accepted_main_quote_beyond_http_receipt_deadline(self):
+        now = experiment.utc()
+        receipt = now - timedelta(seconds=35)
+        target = now - timedelta(minutes=4)
+        kickoff = target + timedelta(minutes=10)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target, live_net=True)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            game = seed_dashboard_wave(self, db, receipt, target, main_spread='first-main',
+                                       variant=('same-quote-after-timer', 'Los Angeles Lakers', 'Brooklyn Nets'),
+                                       quotes=[('first-main', '.30', '5000')])
+            for age in (3, 25, 35):
+                with self.subTest(age=age):
+                    at = receipt + timedelta(seconds=age)
+                    board, = native_trading_dashboard.current_offers(db, at=at, observed=True)
+                    quote = board['quote']
+                    self.assertIsNotNone(quote['calculation']['net_ev_percent'])
+                    self.assertTrue(board['executable'])
+                    upcoming = data_upcoming.read(self.connect, {'event': game['source_event_id']}, at=at)
+                    data_quote, = upcoming['rows'][0]['markets']['spread']['main']
+                    self.assertEqual(data_quote['revision'], board['snapshot_id'])
+                    self.assertEqual(data_quote['basis']['net_ev_ratio'], quote['calculation']['net_ev_ratio'])
+                    selection = {key: quote[key] for key in ('market_id', 'pull_id', 'revision')}
+                    detail = native_trading_dashboard.detail(db, dict(selection, offer_id=quote['id'], amount='25'),
+                                                             at=at, follow=True, stake='25')
+                    self.assertEqual(detail['preview_offer']['revision'], board['snapshot_id'])
+            with patch('app.dashboard.bet_journal.Journal.placed_selections', return_value=[]):
+                self.assertEqual(worker_tick(self.connect)['state'], 'running')
+            durable = committed_rows(db, campaign)
+            self.assertEqual(len(durable), 1, 'Worker must record the still-current accepted offer')
+            row, = durable
+            ticket, = row['payload']['tickets']
+            self.assertEqual(row['source_event_id'], game['source_event_id'])
+            self.assertEqual(ticket['frozen_quote_id'], board['snapshot_id'])
+            self.assertEqual(stamp(ticket['evidence']['book_received_at']), receipt)
+            self.assertEqual(row['quote_expires_at'], kickoff)
+
+    async def test_live_paper_rejects_withdrawal_between_sizing_read_and_commit(self):
+        at = experiment.utc()
+        target = at - timedelta(minutes=2)
+        source = 'withdrawn-at-decision'
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target, live_net=True)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            seed_dashboard_wave(self, db, at, target, variant=(source, 'Boston Celtics', 'Miami Heat'),
+                                main_spread='best-at-ask', quotes=[('best-at-ask', '.30', '5000')])
+        original = paper_board._lock_current_quote
+
+        def withdraw_after_selection(connection, row, offer, **kwargs):
+            received = experiment.utc()
+            market = 'best-at-ask'
+            with self.connect() as writer:
+                _, book = native_book(writer, received, source_event_id=source)
+                book.update(market_id=market, sequence=11, levels=[], reason='native_market_withdrawn')
+                book['_record']['quote']['source']['native_market_id'] = market
+                self.assertEqual(native_trading.publish(writer, {market: book}, at=received)['published'], 1)
+            self.assertFalse(original(connection, row, offer, **kwargs))
+            return False
+
+        with patch.object(paper_board, '_lock_current_quote', side_effect=withdraw_after_selection) as raced:
+            await asyncio.to_thread(worker_tick, self.connect)
+            raced.assert_called_once()
+        with self.connect() as db:
+            self.assertEqual(committed_rows(db, campaign), [])
+            event = db.execute('SELECT window_evidence FROM public.paper_t10_trail WHERE campaign_id=%s',
+                               (campaign,)).fetchone()['window_evidence']
+            self.assertEqual(event['reasons']['offer_invalidated']['count'], 1)
+            replacement = reprice_spread(db, source, experiment.utc(), sequence=12, main=True)
+        self.assertIn('last_committed_at', await asyncio.to_thread(worker_tick, self.connect))
+        self.assertNotIn('last_committed_at', await asyncio.to_thread(worker_tick, self.connect))
+        with self.connect() as db:
+            row, = committed_rows(db, campaign)
+            self.assertEqual(row['payload']['tickets'][0]['frozen_quote_id'], replacement)
+
+    async def test_completed_window_retains_unverified_main_line_and_exact_revision(self):
+        at = experiment.utc()
+        target = at - timedelta(minutes=2)
+        kickoff = target + timedelta(minutes=10)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target, live_net=True)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            seed_dashboard_wave(self, db, at, target, variant=('main-unverified', 'New York Knicks', 'Brooklyn Nets'),
+                                quotes=[('unverified', '.30', '5000')])
+            self.assertEqual(paper_board.publish(db), 0)
+            db.execute('CREATE SCHEMA fixture_clock')
+            db.execute(sql.SQL('''CREATE FUNCTION fixture_clock.clock_timestamp() RETURNS timestamptz
+                LANGUAGE sql VOLATILE RETURN {}''').format(sql.Literal(kickoff)))
+            db.execute('SET search_path=fixture_clock,pg_catalog,public,retained')
+            try:
+                self.assertEqual(paper_board.publish(db), 1)
+                self.assertEqual(paper_board.publish(db), 0)
+            finally:
+                db.execute('DROP SCHEMA fixture_clock CASCADE')
+            row, = committed_rows(db, campaign)
+            self.assertEqual(row['state'], 'pass')
+            evidence = row['payload']['window_evidence']
+            fact = evidence['reasons']['unverified_main_line']
+            self.assertEqual(fact['count'], 1)
+            self.assertEqual(fact['revision'], evidence['assessment']['example']['revision'])
+            self.assertLess(stamp(evidence['checked_at']), kickoff)
+
+    async def test_source_schedule_without_an_accepted_offer_is_audited(self):
+        at = experiment.utc()
+        target = at - timedelta(minutes=2)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target, live_net=True)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            game = seed_dashboard_wave(self, db, at, target, discover=False, quotes=[],
+                                       variant=('schedule-without-offers', 'Milwaukee Bucks', 'Orlando Magic'))
+            self.assertEqual(paper_board.publish(db), 0)
+            summary = db.execute('''SELECT t.window_evidence FROM public.paper_t10_trail t
+                JOIN public.ev_experiment_game g ON t.game_id=g.id
+                WHERE t.campaign_id=%s AND g.source_event_id=%s''',
+                (campaign, game['source_event_id'])).fetchone()['window_evidence']
+            self.assertEqual(summary['assessment']['matched'], 0)
+            self.assertEqual(summary['reasons']['no_accepted_offer']['count'], 1)
+
     async def test_after_fee_window_waits_for_main_trade_and_blocks_preexisting_bets(self):
         now = experiment.utc()
         target = now - timedelta(minutes=4)

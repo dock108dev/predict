@@ -104,6 +104,7 @@ let snapshotPins = new Set();
 let visibleQuotes = new Map();
 let displayedRows = [];
 let boardReadFailed = false;
+const publicationRevisions = new Map();
 let activation;
 let activationRelease;
 let positiveOffers;
@@ -401,8 +402,8 @@ function delayedSnapshot(packet = snapshot) {
   return previousExecutionRules || packet?.snapshot_state === 'delayed';
 }
 
-function expiredSnapshot(packet = snapshot, now = dashboardClock.now()) {
-  return Date.parse(packet?.snapshot_valid_until) <= now;
+function deliveryDue(packet = snapshot, now = dashboardClock.now()) {
+  return Date.parse(packet?.delivery_due_at || packet?.snapshot_valid_until) <= now;
 }
 
 function verificationRank(row) {
@@ -410,12 +411,12 @@ function verificationRank(row) {
 }
 
 function savedBoard() {
-  return boardReadFailed || snapshot?.snapshot_state === 'refreshing' || delayedSnapshot() || expiredSnapshot();
+  return boardReadFailed || ['refreshing', 'deferred'].includes(snapshot?.snapshot_state) || delayedSnapshot() || deliveryDue();
 }
 
 function savedLiveRow(row) {
   // Page delivery is separate from the prices and calculation in a published offer.
-  return Boolean(!row.savedSnapshot && (row.legacy_execution || (snapshot?.worktable && savedBoard())));
+  return Boolean(!row.savedSnapshot && row.legacy_execution);
 }
 
 function liveEV(row) {
@@ -427,7 +428,7 @@ function liveEV(row) {
 function eligibilityLabel(reason) {
   return ({native_game_started: 'Market closed', native_schedule_changed: 'Schedule changed',
     native_market_withdrawn: 'Quote withdrawn', native_market_halted: 'Market halted or closed',
-    native_book_gap: 'Venue feed interrupted', native_book_confirmation_expired: 'Venue confirmation expired',
+    native_book_gap: 'Venue feed interrupted', native_book_confirmation_expired: 'Saved venue confirmation window ended',
     confirmed_empty: 'No displayed size',
     reference_withdrawn: 'Fair reference withdrawn',
     reference_revision_changed: 'Fair reference updated', below_minimum_size: 'Below minimum size',
@@ -1821,12 +1822,12 @@ function render(packet) {
   const message = noLive && page.length ? 'No ranked live offers. Showing last-seen quotes.'
     : dashboardState(packet, page.length && !(onlyUnranked && packet.live_total === 0));
   if (!boardReadFailed) {
-    const expired = expiredSnapshot(packet, now);
-    if (delayedSnapshot(packet) || (!packet.worktable && expired)) {
+    const due = deliveryDue(packet, now);
+    if (delayedSnapshot(packet) || (!packet.worktable && due)) {
       showBoardStatus('Board refresh delayed. Showing last published offers.', 'saved');
     } else if (packet.worktable && packet.snapshot_state === 'deferred') {
       showBoardStatus('Board updates paused for scheduled capture. Showing last published offers.', 'saved');
-    } else if (packet.worktable && (packet.snapshot_state === 'refreshing' || expired)) {
+    } else if (packet.worktable && (packet.snapshot_state === 'refreshing' || due)) {
       showBoardStatus('Updating board. Showing last published offers.', 'saved');
     } else if (failedSports.size) showBoardStatus(`Live updates delayed for ${[...failedSports.keys()].join(', ')}.`, 'saved');
     else showBoardStatus(message);
@@ -2250,6 +2251,10 @@ async function refresh(resetOrder = false, manual = false) {
   if (!keepControls) previous.disabled = next.disabled = true;
   const broad = savedView();
   const params = dashboardParams();
+  const selectionKey = JSON.stringify(params);
+  const basis = params.min_depth_usd ?? 'default';
+  const olderWorktable = packet => packet?.worktable && Array.isArray(packet.rows) &&
+    compareReadTimes(packet.publication_revision || packet.read_at, publicationRevisions.get(basis)) < 0;
   const matchingSnapshot = snapshot && snapshotKey === JSON.stringify(params);
   const hasPrebuiltPage = matchingSnapshot && Boolean(snapshot.snapshot_built_at);
   const pins = new Set();
@@ -2276,7 +2281,7 @@ async function refresh(resetOrder = false, manual = false) {
     const observeClock = () => packet.snapshot_built_at
       ? dashboardClock.observe(packet.served_at, requestStarted)
       : dashboardClock.observe(packet.read_at, requestStarted, packet.pre_read_ms);
-    if (!currentRequest() || !packet) return;
+    if (!currentRequest() || !packet || olderWorktable(packet)) return;
     if (packet.worktable) {
       usingWorktable = true;
       stopFocusedRead();
@@ -2300,11 +2305,13 @@ async function refresh(resetOrder = false, manual = false) {
     if (!packet.worktable) packet = withPreparedCompatibility(packet);
     const prebuiltRefresh = hasPrebuiltPage && packet.snapshot_built_at;
     if (prebuiltRefresh) {
-      const sameBoard = compareReadTimes(packet.read_at, snapshot.read_at) === 0;
+      const sameBoard = packet.worktable
+        ? packet.snapshot_version === snapshot.snapshot_version
+        : compareReadTimes(packet.read_at, snapshot.read_at) === 0;
       if (sameBoard || packet.snapshot_state === 'delayed') {
         boardReadFailed = false;
         snapshot = {...snapshot, snapshot_state: packet.snapshot_state,
-          snapshot_valid_until: packet.snapshot_valid_until};
+          delivery_due_at: packet.delivery_due_at, snapshot_valid_until: packet.snapshot_valid_until};
         if (!observeClock()) render(snapshot);
         scheduleDisplay();
       }
@@ -2327,7 +2334,6 @@ async function refresh(resetOrder = false, manual = false) {
       pins.clear();
       packet = await get('/api/research/dashboard', {...params, ...(rankedView() && {live: '1'})}, signal);
       if (packet?.worktable && !Array.isArray(packet.rows)) {
-        snapshot = snapshotKey = undefined;
         refreshAfterRead = true;
         return;
       }
@@ -2335,7 +2341,7 @@ async function refresh(resetOrder = false, manual = false) {
       if (!Array.isArray(packet.rows) || packet.partial) throw Error('Stored prices unavailable');
       if (matchingSnapshot && compareReadTimes(packet.read_at, focusedReadAt) < 0) return;
     }
-    if (!currentRequest()) return;
+    if (!currentRequest() || olderWorktable(packet)) return;
     if (resetOrder) {
       displayedRows = [];
     }
@@ -2343,6 +2349,12 @@ async function refresh(resetOrder = false, manual = false) {
     failedSports.clear();
     recovery.hidden = true;
     adoptVenueBookSummary(packet);
+    if (packet.worktable) {
+      if (basis !== 'default') for (const key of publicationRevisions.keys()) {
+        if (key !== 'default' && key !== basis) publicationRevisions.delete(key);
+      }
+      publicationRevisions.set(basis, packet.publication_revision || packet.read_at);
+    }
     snapshot = packet;
     snapshotPins = pins;
     snapshotKey = JSON.stringify(params);
@@ -2355,7 +2367,7 @@ async function refresh(resetOrder = false, manual = false) {
     if (!currentRequest()) return;
     boardReadFailed = true;
     refreshAfterRead = false;
-    const preserve = matchingSnapshot && snapshotKey === JSON.stringify(params);
+    const preserve = snapshot?.worktable || matchingSnapshot && snapshotKey === selectionKey;
     if (!preserve) {
       snapshot = snapshotKey = undefined;
       snapshotPins.clear();
@@ -2368,7 +2380,8 @@ async function refresh(resetOrder = false, manual = false) {
       pages.hidden = true;
     }
     openSnapshot.hidden = !rankedView() || Boolean(rows.children.length);
-    const failure = broad ? (error.name === 'TimeoutError' ? 'Saved snapshot request timed out.' : 'Saved snapshot could not be read.')
+    const failure = snapshot?.worktable ? 'Couldn’t refresh the board.'
+      : broad ? (error.name === 'TimeoutError' ? 'Saved snapshot request timed out.' : 'Saved snapshot could not be read.')
       : 'Live offers could not be read.';
     if (preserve) render(snapshot);
     const nextStep = preserve ? ' Showing the last successful read.' : broad ? '' : ' Refresh to try again.';
@@ -2408,6 +2421,13 @@ function refreshSelection(resubscribe = true) {
   boardReadFailed = false;
   failedSports.clear();
   recovery.hidden = true;
+  if (snapshot?.worktable) {
+    showBoardStatus('Updating board. Showing last published offers.', 'saved');
+    updateHeading();
+    refresh(true);
+    if (resubscribe && coverageVisible()) refreshCoverage();
+    return;
+  }
   snapshot = snapshotKey = undefined;
   focusedReadAt = undefined;
   focusedReadSport = undefined;

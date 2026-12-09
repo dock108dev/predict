@@ -1,5 +1,9 @@
 # Tech lead action — T−10 data drop
 
+This audit records the December 6 configuration. Use the current
+[pregame price contract](../../data-app-runtime-contract.md#pregame-prices-and-calculations)
+for live paper eligibility and the hosted runbook for diagnosis.
+
 **Date:** December 6, 2026, confirmed read-only on production at 9:38 p.m. Eastern.
 **Host:** `predict.dock108.dev` via `ssh hetzner`. No provider calls, trades, or control changes.
 **Scope:** the path we already own. Accepted sportsbook price and venue quote → exact match → committed working offer → T−10 decision. Dashboard and Experiments read that same committed offer.

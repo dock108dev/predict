@@ -592,5 +592,14 @@ docker compose --env-file ./current-images.env cp web:/tmp/storage.json ./storag
 
 Take storage and account snapshots before and after the window. Compare the
 fresh source, matched, and published counts by sport and market against the
-scheduled games. Record worker outages, stale quote gaps, accounting deltas,
+scheduled games. Record worker outages, missing quote coverage, accounting deltas,
 database growth and resource pressure alongside coverage.
+
+For the active after-fee campaign, the HTTP confirmation cutoff in the capture
+log is receipt evidence. A Novig book can support a modeled trade after five
+seconds while it remains the latest admitted pregame offer. Check the exact
+revision, venue lifecycle, sporting state, and current sportsbook reference
+before diagnosing a missed decision. The experiment's pregame deadline is
+kickoff or the earlier supported market boundary. Compare the decision timestamp
+to that boundary and use the recorded window assessment for a pass. A missing
+assessment on an older pass leaves the stage unobserved. [Pregame price contract](data-app-runtime-contract.md#pregame-prices-and-calculations)

@@ -48,7 +48,8 @@ def read_first_decisions(db, identity, *, day=None):
         ORDER BY d.target_at DESC,d.game_id LIMIT 513''', (identity, day, day, day)).fetchall()
     decisions = [
         dict({key: value.isoformat() if isinstance(value, datetime) else value for key, value in row.items()},
-             decision_deadline_at=(row['deadline_at'] + DECISION_GRACE).isoformat())
+             decision_deadline_at=(row['deadline_at'] if row['payload'].get('decision_policy') == paper_depth.LIVE_NET_POLICY
+                                   else row['deadline_at'] + DECISION_GRACE).isoformat())
         for row in rows[:512]
     ]
     return dict(campaign_id=identity, date=day, decisions=decisions, truncated=len(rows) > 512)

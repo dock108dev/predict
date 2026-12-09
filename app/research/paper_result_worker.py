@@ -1,5 +1,6 @@
 """Process paper results from PostgreSQL independently of the collector."""
 
+from contextlib import closing
 from datetime import timedelta
 import json
 import logging
@@ -14,6 +15,7 @@ from app.collection.odds_http import BudgetStop
 from app.collection.current_policy import DEFAULT
 from app.diagnostics import failure
 from app.research import evidence_publication, experiment, market_census, paper_board, paper_live_results, records
+from app.storage.paper_t10_trail import UPDATES_CHANNEL
 from app.storage.store import connect
 
 LOG = logging.getLogger(__name__)
@@ -55,6 +57,7 @@ def run_dashboard_decisions(stop, *, connector=connect, report=_ignore):
     try:
         with connector() as db:
             db.execute("SET application_name = 'predict-paper-dashboard-dispatch'")
+            db.execute(f'LISTEN {UPDATES_CHANNEL}')
             while not stop.is_set():
                 status['last_attempt_at'] = experiment.utc().isoformat()
                 try:
@@ -70,7 +73,12 @@ def run_dashboard_decisions(stop, *, connector=connect, report=_ignore):
                 if committed:
                     status['last_committed_at'] = status['last_checked_at']
                 report('decisions', status)
-                stop.wait(FIRST_POLL_SECONDS)
+                if not stop.is_set():
+                    # Publications wake late-arriving offers immediately. The
+                    # timer still opens and closes quiet windows and covers a
+                    # missed notification or older collector during rollout.
+                    with closing(db.notifies(timeout=FIRST_POLL_SECONDS, stop_after=1)) as notifications:
+                        next(notifications, None)
     except Exception as error:
         status.update(state='failed', reason=_work_error(error, commit=True))
         report('decisions', status)

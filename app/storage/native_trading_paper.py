@@ -1,6 +1,7 @@
 """Read committed Dashboard evidence for the T−10 paper decision owner."""
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from fractions import Fraction as F
 from time import monotonic
 
@@ -12,7 +13,7 @@ from .native_trading_dashboard import (
     _dashboard_row,
     _rank_dashboard_depth,
 )
-from .native_trading_values import DASHBOARD_MIN_DEPTH_USD, HORIZON
+from .native_trading_values import DASHBOARD_MIN_DEPTH_USD, HORIZON, verified_main_line
 from .store import stamp
 
 
@@ -24,6 +25,9 @@ class PaperOffers:
     witnesses: tuple[dict, ...] = ()
     candidates: tuple[dict, ...] = ()
     malformed: int = 0
+    verified_main: int = 0
+    rejections: dict = field(default_factory=dict)
+    examples: dict = field(default_factory=dict)
 
 
 def _paper_inputs(db, candidate_ids, witness_id):
@@ -74,29 +78,60 @@ def _paper_offer(db, row, saved, *, at, mode):
     quote = _dashboard_row(saved['view'], {
         **row, 'upcoming_unranked': 'eligibility_reason' in row,
     })
-    return dict(snapshot_id=row['snapshot_id'], published_at=row['published_at'], game_link=row['game_link'],
+    return dict(offer_id=row['id'], snapshot_id=row['snapshot_id'], published_at=row['published_at'],
+                game_link=row['game_link'], lifecycle_until=row['ranked_until'], observed=row['observed'],
                 quote=quote, event_id=row['game_link']['sgo_event_id'], starts_at=row['occurrence_start'],
                 reference=saved['reference'], reference_valid_until=row['reference_valid_until'],
                 executable=row['paper_executable'], book=saved['book'], record=saved['record'])
 
 
-def paper_offers(db, *, game, at, minimum_ev, timings=None):
+def current_paper_revision(db, *, game, offer, at):
+    """Revalidate the selected exact revision using the board's current authority."""
+    rows, *_ = _current_market_heads(
+        db, at=at, timings={}, games=[game], ids=[offer['offer_id']], paper=True, observed=True,
+        parameters=dict(at=at, until=at+HORIZON, show_all=False, show_upcoming=True,
+                        qualified=True, fresh_only=False, sport=None, family=None, venue=None,
+                        sort_age=False, pins=[]),
+    )
+    return any(row['snapshot_id'] == offer['snapshot_id'] and row['fresh'] and row['posted_probability']
+               and row['paper_has_reference'] and _current_reference(row) is None for row in rows)
+
+
+def paper_offers(db, *, game, at, minimum_ev, timings=None, observed=False):
     """Screen one occurrence under the caller's committed read snapshot."""
     timings = {} if timings is None else timings
     rows, _, mode, _, head_count = _current_market_heads(
-        db, at=at, timings=timings, games=[game], paper=True,
+        db, at=at, timings=timings, games=[game], paper=True, observed=observed,
         parameters=dict(at=at, until=at+HORIZON, show_all=False, show_upcoming=True,
                         qualified=True, fresh_only=False, sport=None, family=None, venue=None,
                         sort_age=False, pins=[]),
     )
     start = monotonic()
     rows.sort(key=lambda row: row['id'])
-    usable, candidates, malformed = [], {}, 0
+    usable, candidates, malformed, verified_main = [], {}, 0, 0
+    rejections, examples = Counter(), {}
+
+    def reject(reason, row):
+        if observed:
+            rejections[reason] += 1
+            examples.setdefault(reason, row['snapshot_id'])
+
     for row in rows:
         row['paper_executable'] = bool(row['fresh'] and not row['execution_expired'] and row['posted_probability'])
-        if not (row['paper_executable'] and row['paper_has_reference'] and _current_reference(row) is None):
+        if not row['paper_executable']:
+            reject('offer_invalidated' if row['book_reason'] or not row['active'] else
+                   'insufficient_size' if row['book_observed'] else 'no_accepted_offer', row)
+            continue
+        if not row['paper_has_reference'] or _current_reference(row):
+            reject('reference_unavailable', row)
             continue
         usable.append(row)
+        if observed:
+            if (not verified_main_line(row['line_role'], {'main_line_evidence': row['paper_reference_main']})
+                    or row['paper_period'] != 'full_game' or row['paper_family'] not in ('moneyline', 'spread', 'total')):
+                reject('unverified_main_line', row)
+                continue
+            verified_main += 1
         if not row['paper_reference_object']:
             malformed += 1
             continue
@@ -107,12 +142,16 @@ def paper_offers(db, *, game, at, minimum_ev, timings=None):
         except (ArithmeticError, TypeError, ValueError):
             malformed += 1
             continue
-        if F(1, 4) <= price <= F(3, 4) and probability / price - 1 >= minimum_ev:
+        if not F(1, 4) <= price <= F(3, 4):
+            reject('odds_outside_range', row)
+        elif probability / price - 1 < minimum_ev:
+            reject('ev_below_minimum', row)
+        else:
             candidates[row['snapshot_id']] = row
-    examples = usable or rows
-    example = next(iter(examples), None)
-    observed = ((clock, row) for row in examples if (clock := _paper_observed_clock(row)))
-    _, witness = max(observed, key=lambda item: item[0], default=(None, None))
+    witness_rows = usable or rows
+    example = next(iter(witness_rows), None)
+    received = ((clock, row) for row in witness_rows if (clock := _paper_observed_clock(row)))
+    _, witness = max(received, key=lambda item: item[0], default=(None, None))
     witness_id = witness['snapshot_id'] if witness else None
     timings['screen'] = (monotonic() - start) * 1000
 
@@ -127,7 +166,9 @@ def paper_offers(db, *, game, at, minimum_ev, timings=None):
             malformed += int(key in candidates)
     timings.update(heads_screened=head_count, snapshots_hydrated=len(inputs), candidates=len(candidates),
                    hydration=(monotonic() - start) * 1000)
-    return PaperOffers(offers=len(rows), usable=len(usable), malformed=malformed,
+    return PaperOffers(offers=len(rows), usable=len(usable), malformed=malformed, verified_main=verified_main,
+                       rejections=dict(rejections),
+                       examples=examples,
                        example=dict(offer_id=example['paper_offer_id'], revision=example['snapshot_id'])
                        if example else None,
                        witnesses=(hydrated[witness_id],) if witness_id in hydrated else (),

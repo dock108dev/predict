@@ -314,6 +314,25 @@ polls avoid full reads when unchanged, and scheduled kickoff refreshes remove
 rows without another collector update. Failed reads preserve the displayed board.
 [Calculation method](benchmark-ev.md) · [Fee policy](fee-coverage-policy.md)
 
+The active after-fee experiment samples the same admitted exact offer during
+the half-open interval from ten minutes before kickoff to kickoff. The receipt's
+original HTTP confirmation cutoff stays in evidence. The new paper decision's
+deadline is the earliest applicable sporting or venue lifecycle boundary, and
+its durable commit must precede that boundary. The paper worker holds a per-game
+lock and rechecks the selected revision in a fresh PostgreSQL read while holding
+the exact offer row and a shared lock against sportsbook admission. A linked local journal
+placement and the paper commit are ordered by the shared SQLite journal's write
+reservation. Publications within the window wake the worker, and its normal
+timer opens and closes quiet windows. The trade is a model at observed size.
+
+| Clock | What it governs | Verification |
+| --- | --- | --- |
+| Source, receipt, and accepted revision | Preserve the original price and clocks. A partial pull or transport failure retains the last accepted sportsbook price. An accepted exact replacement or withdrawal changes the dependent offer. | `test_native_trading_sql.py` sportsbook/Follow replacement and withdrawal cases, and `test_data_workspace_sql.py` exact source and saved-read cases |
+| Venue lifecycle and continuity | New book, confirmed zero, withdrawal, halt, reschedule, kickoff, and actual stream discontinuity govern current size and modeled eligibility. A stream gap can leave the original quote inspectable. | `test_native_trading_sql.py` exact Follow and venue state cases, and `test_paper_first_decision_wave_sql.py` withdrawal between read and commit |
+| Active paper deadline and occupancy | Selection and after-fee sizing use the current pregame offer. The writer checks the exact revision, reference, lifecycle, and occupied game before committing. Closed windows retain a bounded assessment with counts and a revision witness for each recorded reason. | `test_paper_first_decision_wave_sql.py` stale-receipt, overlapping campaign, placed journal and completed-window cases |
+| Dashboard delivery | Worktable age, failure and scheduled capture deferral change delivery text. The publication revision orders packets. The displayed board keeps its values and original times until its next accepted publication or sporting boundary. Ordinary filters project the published basis. | `test_dashboard_workspace.py` worktable refresh and ordering at desktop and phone widths |
+| Saved policy and read resources | Historical paper and cutoff replays keep their original HTTP and sportsbook cutoff semantics. Prepared-view retention, Data/raw read leases and exact Follow anchors govern resources and reopening. | `test_paper_first_decision_wave_sql.py`, `test_prepared_views.py`, `test_data_workspace_sql.py` read-lease recovery, and `test_native_trading_sql.py` Follow anchor checks |
+
 ## Independent ordinary raw reads
 
 The app now reads received acquisition values directly for Odds/Original Inputs.

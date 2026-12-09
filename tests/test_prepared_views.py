@@ -61,6 +61,7 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             filtered_body = json.loads(filtered.body)
             assert [row['id'] for row in filtered_body['rows']] == ['old']
             assert filtered_body['snapshot_version'] == old_body['snapshot_version']
+            assert filtered_body['publication_revision'] == old_body['publication_revision']
             second_page = worktable.response(None, build, None, selection, dict(DEFAULT_VIEW, offset=1, limit=1))
             assert json.loads(second_page.body)['rows'] == filtered_body['rows']
             assert worktable.scopes == {}
@@ -72,6 +73,7 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             assert refreshing['snapshot_state'] == 'refreshing'
             assert refreshing['snapshot_version'] == old_body['snapshot_version']
             assert refreshing['snapshot_valid_until'] == old_body['snapshot_valid_until']
+            assert refreshing['delivery_due_at'] == old_body['delivery_due_at']
             assert refreshing['rows'] == old_body['rows']
 
             frames.put_nowait(None)
@@ -94,6 +96,7 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             assert latest.headers['ETag'] != old.headers['ETag']
             latest_body = json.loads(latest.body)
             assert latest_body['snapshot_state'] == 'ready'
+            assert latest_body['publication_revision'] > old_body['publication_revision']
             assert [row['id'] for row in latest_body['rows']] == ['new']
         finally:
             publisher.cancel()

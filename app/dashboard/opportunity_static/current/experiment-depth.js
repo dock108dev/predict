@@ -3,6 +3,7 @@ import {selection, venue} from './workspace-format.js';
 import {t10TrailHref} from './paper-t10-link.js';
 import {decisionCutoff, validCutoff} from './research-campaigns.js';
 import {bookPrice, tradePrice} from './research-run.js';
+import {priceMath} from './price-math.js';
 
 const scenarioTitles={
   quoted:'Quoted price',
@@ -173,6 +174,7 @@ const firstStateCounts={trade:['paper trade'],pass:['verified pass','verified pa
 const firstReasons={ev_below_floor:'Below the minimum EV',qualified_paper_trade:'Met the experiment rules',
   qualified_dashboard_trade:'Met the experiment rules',
   pregame_window_closed_without_trade:'The pregame window closed without a paper trade',
+  pregame_game_invalidated:'The event closed or moved before the trade',
   game_already_has_recorded_bet:'This game already has a recorded bet',
   dashboard_read_window_missed:'Prices could not be checked before the deadline',
   no_nonconflicting_dashboard_trade:'No trade met the rules for this game',
@@ -186,6 +188,14 @@ const firstReasons={ev_below_floor:'Below the minimum EV',qualified_paper_trade:
   no_usable_official_offer:'No verified official offer',
   official_evidence_not_available_by_deadline:'Official evidence missed the decision deadline',
   first_decision_not_committed_by_deadline:'The decision missed its processing deadline'};
+const windowReasons={
+  no_accepted_offer:'No accepted venue offer', offer_invalidated:'Offer changed, closed, or lost continuity',
+  reference_unavailable:'Exact sportsbook reference unavailable', unverified_main_line:'Full-game main line unverified',
+  odds_outside_range:'Odds outside the campaign range', ev_below_minimum:'EV below the campaign threshold',
+  fees_or_terms_unverified:'Fees or settlement terms unverified', insufficient_size:'Insufficient size at the posted ask',
+  game_occupied:'Game already has a recorded bet', journal_read_failed:'Couldn’t check recorded bets',
+  publication_busy:'Couldn’t recheck the offer while new odds were being saved',
+};
 const firstClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',
   hour:'numeric',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
 const exactClock=value=>value ? firstClock.format(new Date(value)) : 'Unrecorded';
@@ -201,6 +211,14 @@ function firstDecisionRows(rows, campaign) {
     const detail=node('div');
     const reason=firstReasons[row.reason] || captureReason(row.reason);
     detail.append(node('strong',row.title),node('p',`${firstStates[row.state]} · ${reason}`));
+    const evidence=row.payload?.window_evidence;
+    if (evidence?.state==='unobserved' || row.reason==='pregame_window_closed_without_trade' && !evidence) {
+      detail.append(node('p','Pregame checks unobserved.'));
+    }
+    if (row.state!=='trade') for (const [reason, fact] of Object.entries(evidence?.reasons || {})) {
+      const label=windowReasons[reason] || firstReasons[reason];
+      if (label) detail.append(node('p',fact.revision ? `${fact.count} · ${label}` : label));
+    }
     for (const ticket of row.payload?.tickets || []) {
       if (!ticket.venue) continue;
       const selection=[ticket.label,ticket.line,ticket.posted_odds].filter(value=>value!=null).join(' ');
@@ -213,18 +231,28 @@ function firstDecisionRows(rows, campaign) {
         observed.recorded_fair_odds && `Recorded fair odds ${observed.recorded_fair_odds}`].filter(Boolean);
       if (input.length) detail.append(node('small',input.join(' · ')));
       const validUntil=observed.valid_until || observed.confirmation_until;
-      if (validUntil && Date.parse(validUntil)<=Date.parse(row.board_read_at)) {
+      if (observed.confirmation_state==='expired' && validUntil && Date.parse(validUntil)<=Date.parse(row.board_read_at)) {
         detail.append(node('small',`Venue confirmation ended ${exactClock(validUntil)}`));
       }
     }
     const audit=node('details');
-    const summary=node('summary','Decision details');
-    audit.append(summary,pairs({
+    const summary=node('summary',row.payload?.quote_deadline_basis==='pregame_lifecycle' ? 'View math' : 'Decision details');
+    audit.append(summary);
+    for (const ticket of row.payload?.tickets || []) {
+      if (ticket.evidence?.quote_deadline_basis!=='pregame_lifecycle') continue;
+      audit.append(priceMath({posted:ticket.posted_odds, postedProbability:ticket.evidence.posted_probability,
+        fair:ticket.fair_odds, fairProbability:ticket.probability, reference:ticket.reference_math,
+        side:ticket.side, ev:ticket.ev, fees:true, committed:ticket.cash_commitment_usd,
+        winReceipt:ticket.returns?.win, lossReceipt:ticket.returns?.loss, fee:ticket.fee_usd,
+        upperBound:ticket.fee_is_upper_bound}));
+    }
+    audit.append(pairs({
       'Scheduled check':exactClock(row.target_at),'Decision recorded':exactClock(row.decided_at),
       'Decision deadline':exactClock(row.decision_deadline_at),
-      ...(row.payload?.source==='dashboard' ? {'Prices checked':exactClock(row.board_read_at)} :
+      ...(row.payload?.source==='dashboard' ? {'Prices checked':exactClock(row.board_read_at || evidence?.checked_at)} :
         {'Odds received':exactClock(row.source_commit_at),'Evidence saved':exactClock(row.official_recorded_at)}),
-      ...(row.quote_expires_at ? {'Quote expired':exactClock(row.quote_expires_at)} : {}),
+      ...(row.quote_expires_at ? {[row.payload?.quote_deadline_basis==='pregame_lifecycle'
+        ? 'Pregame offer deadline' : 'Recorded confirmation cutoff']:exactClock(row.quote_expires_at)} : {}),
     }));
     const campaignId = row.campaign_id || campaign;
     if (campaignId && row.game_id) audit.append(link('Capture log',t10TrailHref({...row,campaign_id:campaignId})));

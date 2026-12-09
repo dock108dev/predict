@@ -20,7 +20,7 @@ from .prepared_views import MAX_FRAME_BYTES, _encoded, utc
 # A visible Dashboard polls the published page every five seconds. Leave
 # room between builds. Keep one optional basis beside the default worktable.
 REFRESH_SECONDS = 5
-STALE_SECONDS = 30
+DELIVERY_STATUS_SECONDS = 30
 SLOW_BUILD_SECONDS = 30
 ACTIVE_SECONDS = 60
 MAX_CUSTOM_BASES = 1
@@ -75,7 +75,7 @@ class DashboardWorktable:
             state = 'unavailable' if delayed else 'preparing'
             return web.json_response(dict(worktable=True, snapshot_state=state), headers=HEADERS)
 
-        deadline = stamp(packet['snapshot_built_at']) + timedelta(seconds=STALE_SECONDS)
+        deadline = stamp(packet['snapshot_built_at']) + timedelta(seconds=DELIVERY_STATUS_SECONDS)
         if delayed:
             state = 'delayed'
         elif page.deferred:
@@ -92,6 +92,7 @@ class DashboardWorktable:
         if snapshot is not None:
             packet = snapshot.select(**selection, **options)
         return web.json_response(dict(packet, snapshot_etag=etag, snapshot_state=state,
+                                      publication_revision=packet['read_at'], delivery_due_at=deadline.isoformat(),
                                       snapshot_valid_until=deadline.isoformat(),
                                       served_at=at.isoformat()), headers=headers)
 

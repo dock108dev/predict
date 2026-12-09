@@ -10,6 +10,7 @@ from .store import stamp
 
 KEY = 'campaign_id,game_id,schedule_id,target_at'
 LEAD = timedelta(minutes=10)
+UPDATES_CHANNEL = 'predict_paper_pregame'
 # Include the ordinary and early checkpoint working pages before a decision.
 LOOKAHEAD = timedelta(hours=24)
 OCCURRENCES = """
@@ -227,6 +228,25 @@ def _record_attempt(db, event_id, starts_at, selected, attempt):
     """, dict(_scope({event_id}, selected), starts=stamp(starts_at), market=market, selected=selected,
               started=started, response=response, status=status, valid=valid,
               not_started=reason if not started else None, fact=Jsonb([fact])))
+
+
+def record_window_evidence(db, row, assessment, *, at):
+    """Retain one compact assessment per occurrence and one witness per reason."""
+    evidence = Jsonb(dict(checked_at=at.isoformat(), assessment=assessment, reasons=assessment['reasons']))
+    db.execute(f'''
+        INSERT INTO public.paper_t10_trail AS trail ({KEY},window_evidence)
+        VALUES (%(campaign_id)s,%(game_id)s,%(schedule_id)s,%(target_at)s,%(evidence)s)
+        ON CONFLICT ({KEY}) DO UPDATE SET window_evidence=excluded.window_evidence || jsonb_build_object(
+            'reasons',COALESCE(trail.window_evidence->'reasons','{{}}'::jsonb) || excluded.window_evidence->'reasons')
+        WHERE trail.decision_committed_at IS NULL AND trail.window_evidence->'assessment'
+            IS DISTINCT FROM excluded.window_evidence->'assessment'
+    ''', dict(row, evidence=evidence))
+
+
+def window_evidence(db, row):
+    return db.execute('''SELECT window_evidence FROM public.paper_t10_trail
+        WHERE (campaign_id,game_id,schedule_id,target_at)=(%(campaign_id)s,%(game_id)s,%(schedule_id)s,%(target_at)s)
+    ''', row).fetchone()
 
 
 def record_decision(db, row, *, decided_at, at, state, reason, observation):

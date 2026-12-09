@@ -864,6 +864,8 @@ def _current_market_heads(
         snap.reference->'probability' paper_probability,
         jsonb_typeof(snap.reference)='object' paper_reference_object,
         COALESCE(snap.reference NOT IN ('null','{}','[]','""','false','0'),false) paper_has_reference,
+        COALESCE(snap.reference->'main_line_evidence'='true'::jsonb,false) paper_reference_main,
+        o.family paper_family,snap."row"->>'period' paper_period,
         snap.book->>'received_at' paper_received_at""" if paper else ""
     calculation_fields = ("NULL committed_depth,NULL committed_calculation" if paper else """
         CASE WHEN %(qualified)s THEN snap.dashboard_depth END committed_depth,

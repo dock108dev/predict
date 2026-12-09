@@ -195,7 +195,7 @@ class CatalogReads(RawReads):
                     provider_requests=0, scheduled_calculations=0,
                     reference_scope=public_scope(), fee_mode=frame['fee_mode'],
                     population='Canonical games and separately identified source-local events. '
-                        'Retained checkpoint games remain inspectable after current observations expire.')
+                        'Retained checkpoint games remain inspectable after kickoff.')
 
     def markets(self, query):
         from app.storage import market_board
@@ -630,7 +630,7 @@ def mount(app, *, prepared=None):
                 if query['pull_id'].startswith('native:') and hmac.compare_digest(signature, follow_signature(query, identity)):
                     follow_identity = identity
             if follow_identity is None:
-                return web.json_response(dict(error='Dashboard quote follow expired. Reopen the exact quote to follow it again.',
+                return web.json_response(dict(error='Reopen quote details to follow this market again.',
                                               reason='dashboard_follow_anchor_expired'), status=422, headers=HEADERS)
         selection = dict(query, liquidity='1')
         if fixed_profit:

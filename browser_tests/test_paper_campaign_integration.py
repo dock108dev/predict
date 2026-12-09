@@ -3,23 +3,72 @@
 import os
 from datetime import timedelta
 from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import skipUnless
 from unittest.mock import patch
 
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
+from psycopg import sql
 
 from app.dashboard.workspace_app import create_app
-from app.research import paper_campaigns, paper_depth
+from app.research import experiment, paper_board, paper_campaigns, paper_depth
 from app.storage import database_roles
 from app.storage.store import connect
 from tests.current_fixture import InjectedTestProvider
 from tests.latest_board_fixture import LatestBoardFixture, SOCKET
 from tests.test_current_state import owner
+from tests.test_paper_first_decision_wave_sql import fixture_campaign, seed_dashboard_wave
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class LiveExperimentIntegration(LatestBoardFixture):
+    async def test_live_game_review_opens_trade_math_and_explains_completed_pass(self):
+        at = experiment.utc()
+        target = at - timedelta(minutes=2)
+        kickoff = target + timedelta(minutes=10)
+        with TemporaryDirectory() as folder, self.connect() as db:
+            database_roles.enable(db)
+            campaign = fixture_campaign(db, target, live_net=True)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            aged = at - timedelta(seconds=35)
+            seed_dashboard_wave(self, db, aged, target, variant=('browser-main', 'Boston Celtics', 'Miami Heat'),
+                                main_spread='main', quotes=[('main', '.30', '5000')])
+            seed_dashboard_wave(self, db, aged, target, variant=('browser-unverified', 'Denver Nuggets', 'Chicago Bulls'),
+                                quotes=[('unverified', '.30', '5000')])
+            with patch.dict(os.environ, PREDICT_BET_JOURNAL_PATH=str(Path(folder) / 'bets.sqlite3')):
+                self.assertEqual(paper_board.publish(db), 1)
+                db.execute('CREATE SCHEMA fixture_clock')
+                db.execute(sql.SQL('''CREATE FUNCTION fixture_clock.clock_timestamp() RETURNS timestamptz
+                    LANGUAGE sql VOLATILE RETURN {}''').format(sql.Literal(kickoff)))
+                db.execute('SET search_path=fixture_clock,pg_catalog,public,retained')
+                try:
+                    self.assertEqual(paper_board.publish(db), 1)
+                finally:
+                    db.execute('DROP SCHEMA fixture_clock CASCADE')
+
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        async with TestServer(create_app(provider, owner())) as server, async_playwright() as runtime:
+            browser = await runtime.chromium.launch(executable_path=os.getenv('PREDICT_CI_CHROMIUM'))
+            with (patch.dict(os.environ, PREDICT_DB_ROLE=database_roles.WEB, PREDICT_DB_SOCKET=SOCKET),
+                  patch('app.dashboard.research_workspace_api.connect', side_effect=partial(connect, self.name))):
+                for width in (390, 1360):
+                    page = await browser.new_page(viewport={'width': width, 'height': 844})
+                    await page.goto(str(server.make_url('/experiments?campaign=' + campaign)))
+                    trade = page.get_by_role('list', name='Recorded paper trades')
+                    await trade.get_by_text('View math', exact=True).click()
+                    await expect(trade.get_by_text('How fair odds were calculated')).to_be_visible()
+                    await expect(trade.get_by_text('Modeled fees', exact=False)).to_be_visible()
+                    await expect(trade.get_by_text('Awaiting result')).to_be_visible()
+                    await page.get_by_role('link', name='Review games').click()
+                    await expect(page.get_by_text('Full-game main line unverified', exact=False)).to_be_visible()
+                    await page.locator('[data-first-decision-state="trade"]').get_by_text('View math', exact=True).click()
+                    await expect(page.get_by_text('Pregame offer deadline')).to_be_visible()
+                    await page.close()
+            await browser.close()
+
     async def test_create_revise_and_end_a_live_experiment(self):
         with self.connect() as db:
             database_roles.enable(db)

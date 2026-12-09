@@ -1553,12 +1553,14 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
     revision = 0
     served_after = 0
     state = "ready"
+    failed = False
     requests = []
 
     def quote(identity, league, ev):
         return dict(offer(), id=identity * 64, bet_id=identity, league=league,
                     kickoff=(at + timedelta(hours=1)).isoformat(), book_status="fresh",
-                    calculation=dict(status="positive", net_ev_percent=ev))
+                    calculation=dict(status="positive", net_ev_percent=ev),
+                    dashboard_depth=dict(status="full_size", available_purchase_usd="99"))
 
     first, second = quote("a", "NCAAB", "2"), quote("b", "NHL", "8")
     replacement = quote("c", "NBA", "6")
@@ -1570,12 +1572,16 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif path == "/api/research/dashboard":
             requests.append(path)
+            if failed:
+                route.fulfill(status=503)
+                return
             built = at + timedelta(seconds=revision)
             rows = [first, second] if revision == 0 else [replacement]
             if sport := parse_qs(url.query).get('sport'):
                 rows = [row for row in rows if row['league'] == sport[0]]
             route.fulfill(json=dict(worktable=True, schema="predict-dashboard-1",
                 snapshot_version=str(revision), snapshot_state=state, read_at=built.isoformat(),
+                publication_revision=built.isoformat(),
                 served_at=(at + timedelta(seconds=served_after)).isoformat(), snapshot_built_at=built.isoformat(),
                 snapshot_valid_until=(built + timedelta(seconds=30)).isoformat(),
                 focused_updates=True, focused_scopes=True, ranked_offers=[second],
@@ -1596,6 +1602,8 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         page.goto("http://predict.fixture/")
         rows = page.locator("#dashboard-rows tr[data-bet]")
         expect(rows).to_have_count(2)
+        expect(rows.locator('.dashboard-quoted-ev')).to_have_text(['+2.00%', '+8.00%'])
+        expect(rows.locator('.dashboard-book-cue').first).to_contain_text('$99')
         assert rows.evaluate_all("(rows) => rows.map(row => row.dataset.bet)") == ["a", "b"]
         page.get_by_label("Sport", exact=True).select_option("NHL")
         expect(rows).to_have_count(1)
@@ -1610,6 +1618,8 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         expect(updating).to_be_visible()
         expect(page.get_by_text("Last published board", exact=True)).to_be_visible()
         expect(rows).to_have_count(2)
+        expect(rows.locator('.dashboard-quoted-ev')).to_have_text(['+2.00%', '+8.00%'])
+        expect(rows.locator('.dashboard-book-cue').first).to_contain_text('$99')
         state = "deferred"
         refresh.click()
         paused = page.get_by_text("Board updates paused for scheduled capture. Showing last published offers.", exact=True)
@@ -1627,7 +1637,20 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         expect(rows).to_have_count(1)
         expect(rows.first).to_have_attribute("data-bet", "c")
         expect(delayed).to_be_hidden()
-        assert requests == ["/api/research/dashboard"] * 7
+        failed = True
+        refresh.click()
+        expect(page.get_by_text('Couldn’t refresh the board. Showing the last successful read.')).to_be_visible()
+        expect(rows.first).to_have_attribute('data-bet', 'c')
+        failed = False
+        revision = 0
+        with page.expect_response('**/api/research/dashboard?*'):
+            refresh.click()
+        expect(refresh).to_be_enabled()
+        expect(rows.first).to_have_attribute('data-bet', 'c')
+        revision = 33
+        refresh.click()
+        expect(page.get_by_text('Couldn’t refresh the board. Showing the last successful read.')).to_be_hidden()
+        assert set(requests) == {"/api/research/dashboard"}
         browser.close()
 
 

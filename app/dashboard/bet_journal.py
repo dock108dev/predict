@@ -117,6 +117,17 @@ class Journal:
             ) for leg in legs(json.loads(snapshot), kind)]
 
     @contextmanager
+    def placement_guard(self):
+        """Order a paper commit against writes to the shared SQLite journal."""
+        if not self.path.exists():
+            with self.database(write=True):
+                yield
+            return
+        with closing(sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=0.2)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            yield
+
+    @contextmanager
     def database(self, *, write=False):
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         db = sqlite3.connect(self.path, timeout=5)

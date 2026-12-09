@@ -676,6 +676,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     confirmation["last_unchanged_price_at"] = max(
                         confirmation.get("last_unchanged_price_at", received), received)
         paper_t10_trail.record_offer(db, [image for _, image in trail_offers.values()], at=at)
+        if any(at < stamp(start) <= at + paper_t10_trail.LEAD for _, start in trail_offers):
+            db.execute("SELECT pg_notify(%s, '')", (paper_t10_trail.UPDATES_CHANNEL,))
         if notices:
             # One committed invalidation per filter scope is enough to re-read the board.
             payloads = [encoded(dict(venue=venue, sport=sport, family=family, revision=snapshot)).decode()
