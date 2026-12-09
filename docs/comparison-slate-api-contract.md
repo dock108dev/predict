@@ -1,8 +1,9 @@
 # Retained comparison slate API v2
 
-The installed app serves the ordinary slate at `/api/comparison-current`.
-The legacy slate route documented below returns HTTP 410 in the installed app.
-See [storage ownership](storage-ownership.md) for current routes and retained data.
+This is the retained slate API contract for the earlier board runtime.
+Use the [workspace HTTP surface](architecture.md#http-surfaces) for the
+installed app. `/api/comparison-current` returns HTTP 404 there, and the
+legacy slate route below is retired. [Storage ownership](storage-ownership.md)
 
 `GET /api/boards/slate?view=odds|ev|arbs&filter=positive|all|hedges` returns `predict-comparison-slate-2`. Each returned board uses the background shared default policy. `requested_policy` records settings reserved for selected Details; `sizing_scope=shared_default_selected_details` makes that distinction explicit. No provider requests, whole-slate finance or account mutations occur in the read. [Latest-result contract](latest-board-results.md).
 
@@ -68,7 +69,7 @@ separate from the registry's conditional supported-outcome capacity.
 
 ## Raw pagination supersedes the Odds slate consumer
 
-The ordinary Odds browser now uses `/api/raw/prices`, with SQL-snapshot pages of
-50 books, independently of this derived slate's 500-game and whole-game response
-bounds. Financial consumers retain the v2 slate contract. See the
-[raw read and full-dataset verification contract](raw-prices.md).
+The retained Odds reader used `/api/raw/prices` for bounded SQL-snapshot pages.
+That transport is independent of the derived slate's 500-game and whole-game
+bounds. Use the [raw-price guide](raw-prices.md) for installed Data and raw-price
+reads.

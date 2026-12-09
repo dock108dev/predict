@@ -1,50 +1,42 @@
 # Discovery and saved-game collection
 
-Automatic SGO discovery runs 24/7 at :20 and :50 each hour, targeting games in
-the next 24 hours. Newly discovered games receive one full early research
-snapshot. Saved games then wait for their scheduled T−10 snapshot; Monitor no
-longer adds a separate per-game alternate pass, and viewing in Live does not
-start repeated paid odds requests. Bounded postgame sporting-result follow-up
-remains separate. Timing and scope remain subject to source, account and storage
-controls.
-
-Recorded Live intent, settings and historical captures are preserved. They do
-not override the current discovery-and-checkpoint acquisition policy. Ordinary
-SGO collection stays pregame-only even if the legacy `live_enabled` setting is
-true. Kickoff, started/cancelled status and changed scope can make a request
-ineligible before dispatch.
+The background data process collects SportsGameOdds (SGO) prices before
+kickoff. Open **Collection → Collection controls** in the top bar to reach
+Settings. Under **Diagnostics → Collection schedule and scope**, find the
+next discovery and its interval. **Sources** shows provider state, and
+**Credits & holds** shows reported usage and unresolved exposure.
+Data shows received odds and their evidence. Experiments shows frozen
+checkpoints and paper results. [Workspace guide](personal-data-workspace.md)
 
 ## Controls and scheduling
 
-Data is the game-oriented received-data browser. Positive EV and arbitrage are
-calculation views within Data; frozen checkpoints and saved captures keep their
-own evidence clocks. Experiments contains first-observation/T−10 evaluation and
-declared populations. Settings replaces the broad Admin interface with essential
-operating controls. [Workspace guide](personal-data-workspace.md)
+Three activities share the request and object budget.
 
-`GET /api/pregame?mode_status=1` exposes public mode status. Protected
-`GET/PATCH /api/admin/activity-mode` reads or changes settings, and
-`POST /api/admin/activity-mode/activity` records genuine owner interaction.
-Legacy Live intent can expire without changing historical evidence. Reads,
-polling, refreshes and background updates do not issue paid provider requests.
-Mode changes cannot clear source Stop choices or pauses.
-Settings shows the active discovery/checkpoint policy, next discovery and pending
-checkpoint, reported credits/holds and finite storage. Changing settings still
-requires owner authentication.
+| Activity | When it is eligible | What it produces |
+| --- | --- | --- |
+| League discovery | By default at :20 and :50 each hour, with a 24-hour pregame horizon | Pages of event and market evidence. One configured league and start cutoff applies across a cursor traversal. |
+| Working-price refresh | An admitted upcoming event becomes due 15 minutes after the latest receipt, poll or considered attempt | An exact event-ID check for current sportsbook references. Within two hours of kickoff, requests include alternates one game at a time. Farther out, a turn can batch up to three main-line events. |
+| Frozen research captures | Once early for a newly eligible game and again at its scheduled T−10 checkpoint | Independent research snapshots with their own cutoff and receipt evidence. Pending T−10 work takes priority over working refreshes. |
 
-Monitor uses fixed clock slots. A restart can claim a recent slot once; older
-missed startup slots are skipped to avoid catch-up bursts. Active overruns and
-budget delays coalesce the latest overdue slot, then return to the clock schedule.
-Timing edits preserve active work; horizon changes still revoke out-of-scope work.
-Discovery pages keep one start-window cutoff across their pagination. Separate
-saved-game refreshes are omitted before dispatch. The experiment's existing
-collector independently owns first capture, exact T−10 timing and bounded
-postgame checks; browser activity does not drive those clocks. Scheduled starts
-do not imply simultaneous quote arrival or completion before every kickoff.
+The 15-minute interval is a due rule. A due request can be delayed by budget,
+account pacing, request limits or other scheduled work. An overdue check does
+not change the source clock or withdraw a price. Global Stop, source pauses,
+changed scope, archive pressure, and a started or cancelled game can prevent a
+request. Bounded postgame results follow-up runs separately. Ordinary SGO odds
+collection is pregame-only, including when older configuration sets
+`live_enabled`. Opening or refreshing the browser reads stored data and does
+not start provider requests.
 
-Fresh scope, archive-backlog and Stop/pause checks run before transport. Pending
-T−10 requests keep their existing shared request/object headroom. Provably unused
-reservations can be released; unknown charges retain their exposure.
+A restart can claim a recent discovery slot once. Older missed startup slots
+are skipped. An overrun or budget delay can coalesce overdue slots before the
+worker returns to the fixed schedule. Incomplete traversal stays partial.
+Unknown charges retain their exposure. Pending T−10 work retains shared
+request and object headroom.
+
+The installed app exposes read-only status at `GET /api/workspace/collection`,
+`GET /api/admin/status`, and the compatibility
+`GET /api/admin/activity-mode`. Owner Stop, Resume and source pause use the
+[protected collection controls](contracts/predict-admin-1.md).
 
 ## Provenance and calculations
 
@@ -53,15 +45,11 @@ revision and completion state. A Monitor run completes after its discovery
 traversal. Delayed or interrupted runs stay partial.
 Source, receipt and retained-observation clocks remain distinct.
 
-Separate working cohorts preserve their own prices and references. Missing inputs
-cannot be borrowed from the other mode to produce EV. The combined Odds set is
-maintained during collection, keeping ordinary reads indexed. Recalculation or a
-new capture receipt never renews the original source quote timestamp. Known
-withdrawals and started/cancelled games invalidate claims across cohorts.
-
-Retained prices adopted as a `legacy_retained` Monitor baseline remain identified
-as retained evidence, not new provider observations. Authentic saved captures are
-supported; production Practice navigation and synthetic replay are retired.
+Current working prices and frozen captures retain their own evidence clocks.
+A new capture or recalculation never renews an original quote timestamp.
+Kickoff, explicit withdrawal and sporting status govern current eligibility.
+Data can still show saved receipt and capture history after an offer leaves
+the current board. [Receipt and raw input evidence](raw-prices.md)
 
 ## Budgets and retention
 
@@ -72,16 +60,12 @@ rates, reset rules and source controls still apply. Wider discovery horizons
 consume more allowance. Budget-delayed runs remain visible rather than being
 labeled fresh, complete captures.
 
-SGO charges returned top-level event objects, with a minimum charge for an empty
-response. The existing :20/:50 clock itself saves nothing. Removing the separate
-per-game alternate and Live calls saves their actual returned-object charges.
-League discovery still bills saved games that it returns: the documented API
-does not support excluding arbitrary known IDs. Filtering those objects after
-receipt would not save credits. This preserves discovery of newly listed games
-and reschedules instead of silently skipping already-scanned kickoff times.
-See the provider's [billing FAQ](https://sportsgameodds.com/docs/faq) and
-[event filters](https://sportsgameodds.com/docs/endpoints/getEvents). Initial
-discovery and the first full checkpoint remain distinct guarded responses.
+Predict's SGO ledger accounts for returned top-level event objects and uses
+a minimum charge for an empty response. League discovery includes saved games
+that the provider returns. Filtering them after receipt does not reduce the
+charge. Discovery and the early checkpoint are distinct guarded requests.
+See [SportsGameOdds operations](sportsgameodds-operations.md#collection-and-budget)
+for account usage and request reconciliation.
 
 Every collected snapshot, including unchanged inputs, is staged durably and
 exported with source clocks and calculation evidence. Export verifies hashes and

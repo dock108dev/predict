@@ -1,6 +1,10 @@
 # predict-retained-prices-1
 
-The additive, read-only `/api/current/prices` endpoint serves original retained numerical prices and admission progress. Its [schema](predict-retained-prices-1.schema.json), [compatibility fixtures](../../app/fixtures/retained-prices-v1.json) and [ownership protocol](../estimated-runtime.md) supplement strict complete Current, Comparison and historical contracts.
+This contract applies to the compatibility current-state runtime and its
+injected providers. In that runtime, `GET /api/current/prices` serves original
+retained numerical prices and admission progress. The installed workspace
+returns HTTP 410 for this route. Use [Data and raw-price reads](../raw-prices.md)
+for installed retained-price access. Its [schema](predict-retained-prices-1.schema.json), [compatibility fixtures](../../app/fixtures/retained-prices-v1.json) and [ownership protocol](../estimated-runtime.md) supplement strict complete Current, Comparison and historical contracts.
 
 Query parameters are `settings_generation` (safe nonnegative integer), `page` (0–15,999) and optional `generation_id`. Nonzero pages require the exact generation. Each page has one row, at most 256 KiB including the envelope. This preserves Current's existing 2,048-character native identifiers without allowing a page of long identities to exceed its transport bound. Runtime/generation IDs are at most 160 characters. Maximum inventory is 16,000 rows; state/candidate/row ownership remains within the existing 64 MiB cap. Invalid numeric queries or mismatched generations return 409 with `retained_prices_unavailable`; unknown query fields return 422 and reader capacity returns 429; a refusal is never a completed financial response.
 

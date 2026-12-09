@@ -1,8 +1,11 @@
 # Retained comparison board API v2
 
-The installed app serves its comparison desk at `/api/comparison-current`.
-Legacy board routes documented below return HTTP 410 in the installed app.
-See [storage ownership](storage-ownership.md) for current routes and retained data.
+This contract describes the retained comparison-board implementation and its
+fixtures. The installed workspace serves Dashboard and Data through the
+[workspace HTTP surface](architecture.md#http-surfaces).
+`/api/comparison-current` returns HTTP 404 in the installed workspace.
+The retained board owner and captured-slate client described below belong to
+the earlier board runtime. [Storage ownership](storage-ownership.md)
 
 The background owner derives compact latest Odds/EV/Arbs boards from
 `CurrentRowStore`. A profile-free observation pass publishes original source
@@ -296,7 +299,7 @@ limit; an irreducible result refuses rather than truncating source evidence.
 EV and Arbs slates separately, keeping each response's availability and original
 Details identity. One section's failed read never supplies the other's status.
 League/venue/market filters select local rows; they do not change acquisition.
-`/arbs` is the stored comparison view; `/scanner` retains the advanced Scanner.
+The earlier frontend used `/arbs` for stored comparisons and `/scanner` for advanced Scanner.
 
 The opener ranks only server-eligible current complete EV and complete covered
 minimum percentages. It orders exact rational/decimal values before display

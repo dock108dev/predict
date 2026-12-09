@@ -6,10 +6,9 @@ PostgreSQL cluster. The app and collector run as separate processes.
 
 ## Saved odds
 
-**Saved odds** reads recorded captures available under `.local/odds-replay/`.
-Open an offer to inspect its original price, clock, and calculation. The capture
-determines which calculation bases are available. See the
-[desk guide](ui-design.md#current-comparison-interface).
+Open **Data → Market history** to find saved markets and acquisition evidence.
+The capture determines which prices, clocks and calculations you can inspect.
+See [Data](personal-data-workspace.md#data) and [raw prices](raw-prices.md).
 
 ## Source configuration
 
@@ -19,9 +18,12 @@ Copy [config/current.example.json](../config/current.example.json) to
 `.local/predict-current-config.json` before starting a collector. Validate it
 with `.venv/bin/python scripts/opportunity-board check-config`. Validation
 requires only the configuration file. To select another file, pass
-`--current-config PATH` to both `check-config` and `start --role data`. An
-explicit missing path fails validation. Starting without the default file
-selects internal defaults that enable acquisition, so create the file first.
+`--current-config PATH` to both `check-config` and `start --role data`. Use a
+regular JSON file no larger than 8,192 bytes. If the selected path is missing or
+is a symbolic link, choose the actual file or copy the sample to a new regular
+file. For invalid JSON, use the reported line and column. Prepare and validate
+the intended file before starting data collection. Starting the collector
+without the default file can select acquisition-enabled defaults.
 
 | Setting | Purpose |
 | --- | --- |
@@ -45,8 +47,8 @@ Existing global Stop and source pauses remain in force.
 
 The current pregame fee rules live in the existing PostgreSQL
 `public_fee_schedule.state.pricing_rules` records. Source verification receipts
-remain in those same records. The calculation and Trading Fees page read these
-configured rules.
+remain in those same records. View fee assumptions in **Settings →
+Calculations** and applied terms and cashflows in the selected Dashboard quote.
 
 ```sh
 .venv/bin/python -m app.fees.catalog seed
@@ -54,7 +56,11 @@ configured rules.
 ```
 
 `seed` copies applicable reviewed terms for venues that have no configured rules.
-It preserves existing edits. Edit the exported JSON, then apply it atomically:
+It preserves existing edits. A successful `{"seeded":[]}` means no new
+eligible rules were added. An export with `"venues": {}` has no editable
+rules. Check the [reviewed terms and applicability](fee-coverage-policy.md#current-pregame-applicability)
+before entering coefficients. When the export has the rules you need, edit the
+JSON and apply it atomically.
 
 ```sh
 .venv/bin/python -m app.fees.catalog import /tmp/predict-fees.json
@@ -78,21 +84,13 @@ earlier withdrawal. Saved pregame evidence can still be inspected. The web
 app reads the selected provider and Live setting from the committed data
 runtime.
 
-SportsGameOdds shares its object budget across discovery and research captures.
-Automatic discovery runs 24/7 at :20 and :50 each hour. Newly observed games get
-one full early checkpoint, then wait for their scheduled T−10 checkpoint;
-separate Monitor alternate passes and repeated Live refreshes are retired.
-Bounded postgame sporting-result follow-up remains independent of viewing.
-Source, account, reservation, rate, archive and Stop guards remain authoritative,
-including protected headroom for pending T−10 work. League discovery keeps one
-start cutoff across its cursor pages. Restarted partial runs remain explicitly
-partial; a recent fixed-clock slot can be consumed once without catch-up bursts.
-Discovery still bills saved games returned by SGO. Removing separate per-game
-requests saves their credits; changing the already-active clock alone saves none.
-See [discovery and saved-game collection](monitor-live.md).
-**Admin → Spending** shows account usage, holds, reserves, and pacing.
-Its accounting is separate from The Odds API’s retained reservations and
-unresolved charges. [SportsGameOdds operations](sportsgameodds-operations.md)
+The background worker shares its SportsGameOdds budget across fixed-slot
+discovery, targeted working-price refreshes, and early and T−10 research
+captures. Read the [active collection schedule](monitor-live.md#controls-and-scheduling)
+for the cadence and what each request updates. **Settings → Credits & holds**
+shows account usage, holds and pacing. SportsGameOdds accounting stays
+separate from The Odds API’s retained reservations and unresolved charges.
+[SportsGameOdds operations](sportsgameodds-operations.md)
 
 ## Start and stop
 
@@ -151,7 +149,7 @@ Use the service as the item's name and the account from the table. Store a
 single JSON object as the password. Encode PEM line breaks as `\n` inside
 the JSON string. On macOS, you can enter that JSON at the password prompt
 after running `security add-generic-password -s prediction-arb.kalshi.production -a market-data -w`.
-Check each feed independently in **Admin → Sources**.
+Check each feed independently in **Settings → Sources**.
 
 For SportsGameOdds, place one `SPORTSGAMEODDS_API_KEY` assignment in a private
 `.env` at the repository root. Use [.env.example](../.env.example) as a template.
@@ -165,10 +163,11 @@ Saved inspections require no provider keys. [Credential loading](security.md#pro
 
 ## Calculation settings
 
-The ordinary pregame dashboard has one posted-price model and no saved unit or
-calculation-mode preference. It uses the fixed internal $100 comparison basis
-for amount-dependent fee and quantity arithmetic. Search, league, market, venue
-and alternate-line filters only affect SQL reads.
+Dashboard uses the posted-price model. **Settings → Calculations → Include
+fees** changes the fee assumption for current calculations. The Dashboard's
+modeled stake selects the published board. In a supported native quote, the
+inspector can model a $25, $50 or $100 net win at the posted ask and show the
+stake and size required. [Dashboard sizing and evidence](personal-data-workspace.md#dashboard)
 
 Existing evidenced account facts may be supplied in
 `.local/trade-fee-account-facts.json`; they remain private and are not created by

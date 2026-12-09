@@ -1,10 +1,16 @@
 # My Bets and opportunity logging
 
-My Bets records both EV trades and two-leg arb trades. The ordinary board still
-reads committed source data. Recording a trade never submits an order or calls a
-provider.
+This is the retained storage and client contract for EV trades and two-leg
+arb trades recorded by the former My Bets client. The installed workspace
+returns HTTP 410 for `/my-bets` and HTTP 404 for `/api/bet-journal`. Keep the separate
+SQLite journal and backups described below. Existing journal records still
+matter to linked paper decisions. For current quotes and saved evidence, use
+the [workspace guide](personal-data-workspace.md).
 
 ## Workflow
+
+The original client used this workflow. Saving a decision recorded evidence
+without placing an order.
 
 1. Open an exact comparison and choose **Record bet** to save the displayed
    quote and open its actual-fill editor. This entry path requires an explicit
@@ -134,12 +140,11 @@ their corrections without rekeying or merging records. Actual quote, reference,
 fee and clock changes retain their prior distinct-snapshot semantics. Already
 existing duplicate decisions are not deleted automatically.
 
-The web and collector containers share this journal through the existing state
-mount. The hosted `/my-bets` page and `/api/bet-journal*` routes use existing
-private operational authentication; public board prices remain public. Install
-the updated Caddy site file through the documented [hosted workflow](hetzner.md)
-when deploying this feature. Each installation has its own journal; there is no
-implicit Mac/server synchronization.
+The hosted components use the state mount for shared journal records. Each
+installation has its own journal. Back up each installation separately.
+
+The following routes describe the older compatible journal API and its test
+fixtures.
 
 `GET /api/bet-journal` supports `view=bets|log|placed|research`, `kind`, `decision`, `search`,
 `limit` (up to 500) and `offset`. `POST /api/bet-journal` saves `{kind,snapshot}`.

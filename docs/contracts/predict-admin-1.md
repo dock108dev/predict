@@ -2,8 +2,12 @@
 
 `GET /api/admin/status` and compatible `GET /api/admin/current` project local
 source, quota and issue state. Reading them does not dispatch provider requests,
-consume credits or trigger recovery. `/admin` is a separate operator surface,
-not hosted authentication.
+consume credits or trigger recovery. The installed browser exposes collection
+controls in **Settings**. Legacy `/admin` links redirect by section, with
+`/admin?section=t-10` serving the T−10 trail. See the
+[workspace bookmarks](../personal-data-workspace.md#bookmarks-and-preserved-capabilities).
+`GET /api/admin/activity-mode` remains readable for compatibility. The
+installed app exposes collection commands through `POST /api/admin/current`.
 
 `POST /api/admin/current` uses the shared same-origin JSON boundary and service
 ownership rules for pause, Stop, guarded recovery and explicit aggregate refresh.

@@ -59,8 +59,9 @@ ownership marker are preserved. Snapshots use a separate Unix socket and have
 mutation/collection workflows are outside this read-only development mode;
 server heartbeat information in the copied data will naturally become old.
 
-My Bets writes only its separate private SQLite journal. It survives snapshot
-pulls; the source database remains read-only. See the [journal contract](bet-journal.md).
+The separate private SQLite [bet journal](bet-journal.md#storage-exports-and-access)
+survives snapshot pulls. The installed snapshot workspace reads prices and
+stored evidence, while the old My Bets page is retired.
 
 ## Limits and verification
 

@@ -1,11 +1,10 @@
 # Watching opportunities in Predict
 
-Open **Advanced Scanner** in the page footer, or visit `/scanner`, for the
-globally ranked Scanner and manual tickets described below. The landing page `/`
-is the opportunity dashboard, with separate EV and arbitrage sections; `/arbs`
-is the stored opposing-comparison view. `/odds` shows observed source prices and
-`/ev` shows single-trade estimates. Use Admin to inspect source status and control
-collection. None of these views places orders.
+Use the [checkout-only Scanner preview](../offline/scanner/README.md) for the
+Scanner filters and manual tickets described here. The installed `/scanner`
+and `/arbs` bookmarks return HTTP 410. For current prices, saved odds and
+collection controls, use the [personal workspace](personal-data-workspace.md).
+The Scanner preview does not place orders.
 
 ## Filters and observations
 

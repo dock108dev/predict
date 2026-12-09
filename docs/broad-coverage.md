@@ -70,11 +70,11 @@ evidence.
 
 ## Diagnose a gap
 
-Start with **Admin → Sources** for source health, schedules, query limits, and
-holds. **Raw Odds** shows whether the original quote was actually received. Use
-the exact game and line in **Browse odds** to check admitted display coverage.
-Then inspect the quote for matching, reference, settlement, and fees. A missing
-price and a missing calculation are separate outcomes.
+In **Settings**, open **Sources** for source health, **Diagnostics → Collection
+schedule and scope** for timing, and **Credits & holds** for account constraints. In
+**Data → Market history**, open the exact game and line. Check its **Odds pulls**
+for the received evidence and the quote for matching, reference, settlement
+and fees. A missing price and a missing calculation are separate outcomes.
 
 [Acquisition](acquisition.md) · [Raw Odds](raw-prices.md) ·
 [Calculation basis](benchmark-ev.md) · [Data limitations](market-data-gaps.md)

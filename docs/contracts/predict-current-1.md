@@ -1,9 +1,10 @@
 # Current-state API: predict-current-1
 
 This is the validated current-state interface used by compatibility readers and
-explicit injected providers. The ordinary SQL-backed browser uses the separate
-[current-board API](../comparison-board-api-contract.md). Shared admission retains
-original native observations and rejects silent synthetic or retained substitution.
+explicit injected providers. The installed SQL-backed browser uses the
+[workspace HTTP surface](../architecture.md#http-surfaces).
+Shared admission retains original native observations and rejects silent
+synthetic or retained substitution.
 
 ## Routes and context
 

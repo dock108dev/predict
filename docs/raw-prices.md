@@ -1,19 +1,21 @@
 # Raw prices and original inputs
 
-The primary **Research** view at `/research` includes retained SGO bookmaker
-observations, normalized offers and native/legacy raw books regardless of fee or
-EV qualification. It exposes provider and original book separately from the
-represented venue; the SGO `polymarket` alias has unestablished US equivalence.
-Unknown facts remain null. Open a row to follow identity, reference policies,
-fees/cashflows, original clocks and exact input/result revisions. Client export
-retains the inspected object even after the bounded SQL read lease expires.
-Positive rows remain separately accessible at `/opportunities`.
+Open **Data → Market history** to find saved markets by sport, date, venue or
+book. Open a game or market and choose **Odds pulls** to see which collection
+attempt supplied its evidence. An accepted receipt can remain visible even
+when original body retention or the independent research save was refused.
+Use **Captures** for frozen evidence. The **Upcoming games** view covers
+current main lines. [Workspace Data guide](personal-data-workspace.md#data)
 
-`app/dashboard/research_api.py` and `app/storage/research_catalog.py` own
-`/api/research/catalog`, `/input`, `/export`, `/coverage` and `/cohorts` under
-the common `/api/research` prefix. These are passive reads. The coverage panel
-separates runtime liveness, actual receipt bounds, calculations and archive
-content/counters; unsupported archive routes and recorded gaps remain explicit.
+The catalog keeps provider, original bookmaker and represented venue
+separate. For example, SGO's `polymarket` bookmaker ID remains available
+when the venue is displayed as Polymarket US. Missing values remain unknown.
+Use the exact quote inspector and its export for the input, fee and result
+revisions the app shows.
+
+The retired `/raw-odds` bookmark redirects to Data with supported filters.
+Legacy `/research` bookmarks carrying a book or another catalog filter also
+open Data. A standalone `/research` bookmark opens Experiments.
 
 Original SGO HTTP-200 responses are separately retained by
 `app/collection/original_receipts.py`, outside normalized ingress. The store
@@ -25,19 +27,11 @@ Existing normalized history cannot reconstruct response bytes discarded before
 this feature. Received unsupported fields and never-requested markets differ.
 
 
-The **Raw Odds** view at `/raw-odds` reads retained source-local books from SQL.
-It does not wait for matching or financial calculations. Filters select league,
-venue, family, period and available source states; search and pagination operate
-on the captured result. **Original inputs** shows source identifiers, original
-values, quantities and clocks. Missing values are not rendered as zero.
-
-The raw list includes last-known and unusable observations with explicit states.
-Receipt time, provider time, write time and synchronization are different facts.
-Polling or recalculating cannot make an old price fresh. An optional captured
-calculation comes from an immutable member of the ordinary display generation.
-The raw read token pins that generation across pages. The result keeps its own
-captured inputs and clocks, which may differ from the selected raw observation.
-See [calculation limits](benchmark-ev.md).
+Raw-price API reads can return last-known and unusable observations with
+explicit states even when matching or a fee input is unavailable. Receipt
+time, source time, write time and synchronization describe different facts.
+A refresh does not renew the source quote clock. A calculation overlay
+keeps its own inputs and clocks. [Calculation limits](benchmark-ev.md)
 
 ## Price interpretation
 
@@ -68,9 +62,5 @@ runtime authority while paging. Failed SQL reads discard their snapshot;
 refresh, release and shutdown close it. The API also bounds concurrent work and
 SQL execution time. Capacity refusal is visible rather than a truncated success.
 
-`raw-odds.html`, `raw-odds.js`, `raw-odds.css` and `raw-result-view.js` are authored
-assets served directly, not components of the generated `stored.js` bundle.
-Restart the app after backend changes; reload the page after static changes.
-`tests/test_raw_odds_controls.cjs` exercises navigation/loading controls;
-`tests/test_raw_prices_sql.py` exercises reads against disposable PostgreSQL.
-See [development](development.md) for the isolated test workflow.
+`tests/test_raw_prices_sql.py` exercises raw reads against disposable
+PostgreSQL. See [development](development.md) for the test workflow.

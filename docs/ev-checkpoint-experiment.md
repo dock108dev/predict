@@ -1,12 +1,14 @@
 # First observation versus ten minutes before start
 
-The **Experiments** tab now starts with [paper portfolios and backtests](paper-experiments.md).
-The original comparison inspector remains under **Checkpoint evidence**.
+The **Experiments** tab opens [paper portfolios and backtests](paper-experiments.md).
+Use its T−10 trail for an individual decision. An exact legacy
+`/research?id=…&revision=…` link opens **Data → Checkpoints** with the captured
+identity. [Workspace bookmarks](personal-data-workspace.md#bookmarks-and-preserved-capabilities)
 
-Policy `first-observed-24h-vs-tminus10-screen-ev-1` is the primary automatic
-research workflow. It replaces daily population polling and the one-hour
-checkpoint scheduler. Existing cohorts, observations, outcomes and exports are
-preserved. An immutable activation record documents the scheduling transition.
+Policy `first-observed-24h-vs-tminus10-screen-ev-1` defines this frozen
+comparison. It replaced the earlier daily population polls and one-hour
+checkpoint scheduler. For the separate schedule that keeps current
+sportsbook references up to date, see [collection timing](monitor-live.md#controls-and-scheduling).
 
 ## Timing and discovery
 

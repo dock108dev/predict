@@ -74,38 +74,37 @@ transient sizing.
 
 ## HTTP surfaces
 
-| Surface | Responsibility |
+| Installed surface | Responsibility |
 | --- | --- |
-| `/`, `/experiments` | Dashboard and versioned paper campaigns, replays and results |
+| `/`, `/experiments` | Dashboard and paper campaigns, replays and results |
 | `/data` | Saved markets, exact offers, original receipts and retained evidence |
-| `/settings` | Source controls, credits, holds, storage and fee assumptions |
+| `/settings` | Collection, sources, credits, holds and fee assumptions |
 | `/api/research/dashboard`, `/api/research/dashboard-updates`, `/api/research/dashboard-liquidity` | Committed Dashboard reads, Novig publication notices and scoped amount evaluation |
-| `/api/research/workspace` and its campaign/run routes | Save definitions, replay retained inputs, read results, inspect exact offers and export evidence |
-| `/api/research/games`, `/api/research/game`, `/api/research/markets`, `/api/research/market` | Grouped Data reads and selected acquisition evidence |
-| `/api/pregame`, `/api/pregame/updates`, `/api/pregame/arbs` | Current pregame rows, update metadata and modeled arbitrage from stored prices |
-| `/api/odds-replay`, `/api/workspace/session` | Authentic saved captures and separately retained sessions with revision-bound details |
-| `/api/workspace/status`, `/api/workspace/fees`, `/api/admin/status`, `/api/admin/current`, `/api/admin/activity-mode` | Operating status, fee settings, capture readiness, Stop/Resume, source pauses and mode settings |
-| `/api/workspace/mens-d1` and its evidence routes | Dated schedule, capture and result coverage, issues and original receipts |
-| `/ev`, `/browse-odds`, `/game`, `/odds`, `/raw-odds`, `/replay`, `/research` | Compatibility redirects to Dashboard, Data or Experiments based on the bookmark |
-| `/admin`, `/coverage`, `/current/coverage` | Local compatibility redirects to Settings or Data |
-| `/arbs`, `/scanner`, `/my-bets`, `/about`, `/trading-fees` | HTTP 410 retirement pages with links to current workspace pages. Retained APIs and records have independent owners. |
-| `/api/comparison-snapshot` | GET a ranked or grouped page. POST captures local inputs or recalculates the selected assumptions. |
-| `/api/comparison-snapshot/details` | Exact captured inputs for one result revision and selection |
-| `/api/boards/readiness`, `/api/boards/coverage`, `/api/boards/games` | Current board readiness, coverage and bounded game reads |
-| Superseded `/api/boards/{view}` result reads | HTTP 410 in ordinary SQL mode |
-| `/api/stored/games`, `/api/stored/result`, `/api/boards/history` | HTTP 410: retired ordinary sports history |
-| `/api/current` and its subroutes | HTTP 410 in ordinary SQL mode; validated state and bounded notices in explicitly injected mode |
-| `/api/comparison`, `/api/arbs` | HTTP 410 in ordinary SQL mode; explicitly injected inspection only |
-| `/api/coverage` | Latest bounded coverage publication |
-| `/api/selections` and its subroutes | HTTP 410 in ordinary SQL mode; injected inspection and manual What-if only |
+| `/api/research/workspace/campaigns` and related campaign and run routes | Experiment definitions, versioned results and exact saved evidence |
+| `/api/research/data-upcoming`, `/api/research/games`, `/api/research/game`, `/api/research/markets`, `/api/research/market` | Current main lines, grouped Data reads and selected acquisition evidence |
+| `/api/raw/prices`, `/api/raw/inputs` | Retained raw price and source evidence reads |
+| `/api/odds-replay`, `/api/workspace/session` | Saved captures and retained sessions with revision-bound details |
+| `GET /api/health`, `GET /api/workspace/status`, `GET /api/workspace/collection` | Health, operating status and compact collection state |
+| `GET /api/admin/status`, `GET /api/admin/current`, `GET /api/admin/activity-mode` | Operating detail and compatibility status reads |
+| `POST /api/admin/current`, `PATCH /api/workspace/fees` | Protected collection commands and fee settings |
+| `GET /api/comparison-snapshot`, `GET /api/comparison-snapshot/details` | Read a retained comparison and its exact captured inputs |
+| `/api/workspace/mens-d1` and its evidence routes | Dated schedule, capture and result coverage |
+| `/admin?section=t-10` | T−10 trail |
+| `/ev`, `/browse-odds`, `/game`, `/odds`, `/raw-odds`, `/replay`, `/research`, `/admin`, `/coverage` | Compatibility bookmarks. Their context determines the [workspace destination](personal-data-workspace.md#bookmarks-and-preserved-capabilities). |
+| `/arbs`, `/scanner`, `/my-bets`, `/about`, `/trading-fees` | HTTP 410 retirement pages with links to current workspace destinations |
 
-The [storage ownership contract](storage-ownership.md) describes the ordinary
-publication and current read surface. The [board contract](comparison-board-api-contract.md)
-and [current-state contract](contracts/predict-current-1.md) document the retained
-board and injected readers. Shared Host/Origin and request validation applies to
-these surfaces. [Current-row API and examples](examples/current-pregame-1/README.md)
+In the installed app, `/api/pregame` and `/api/comparison-current` return
+HTTP 404. The retired `/api/current` interface, including
+`/api/current/prices`, returns HTTP 410. The
+[workspace app factory](../app/dashboard/workspace_app.py) owns the mounted
+surface. The [board contract](comparison-board-api-contract.md) and
+[current-state contract](contracts/predict-current-1.md) document separate
+retained and injected readers. Shared Host/Origin and request validation apply.
 
 ## Identity and calculation
+
+The [reference contract](reference-contracts.md) defines source lineage, quote
+clocks and eligibility for fair-price inputs.
 
 Occurrence resolution groups sporting events using exact metadata and bounded
 matching provenance. Display grouping does not merge native economic contracts:

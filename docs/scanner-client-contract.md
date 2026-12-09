@@ -1,13 +1,11 @@
 # Scanner client and selection integration
 
-The advanced `/scanner` page displays the flat global Scanner and selected manual
-tickets. The landing page `/` uses the stored frontend's separate EV/arbitrage
-dashboard, while `/arbs` is the stored opposing-comparison view. `/odds` presents
-original prices and supported offered/fair references; `/ev` presents the EV
-outcome and labeled research. Admin and Stop remain reachable. The advanced
-Scanner consumes [scanner v1](scanner-projection-contract.md); financial
-calculations and the [selected ticket backend](scanner-ticket-contract.md) remain
-server-owned. Its client is distinct from the dashboard's captured-slate reader.
+This client contract covers the [checkout-only Scanner preview](../offline/scanner/README.md)
+and its versioned fixtures. Installed `/scanner` and `/arbs` return HTTP 410.
+Use the [current workspace guide](personal-data-workspace.md) for Dashboard,
+Data and collection controls. The preview consumes [Scanner v1](scanner-projection-contract.md)
+and delegates financial calculations and [manual tickets](scanner-ticket-contract.md)
+to the preview server.
 
 ## Reading, filters and bounds
 

@@ -7,9 +7,12 @@ coverage within the configured ordinary scope.
 
 ## Current pregame applicability
 
-The primary dashboard, quote comparison and Trading Fees use the existing fee
-engine and `public_fee_schedule` registry. Fees apply at the fixed internal $100
-comparison basis with posted prices, documented quantity grids and rounding.
+Dashboard and quote comparison use the fee engine and `public_fee_schedule`
+registry. Calculation uses posted prices, the selected modeled amount,
+documented quantity grids and rounding. In **Settings → Calculations**, use
+**Include fees** to change the assumption for the current board. Supported
+native quotes also show the stake and available size for selected net-win
+targets. [Dashboard sizing](personal-data-workspace.md#dashboard)
 Editable `state.pricing_rules` supply the supported formula coefficients,
 market multiplier, precision, league overrides and effective intervals. The
 [fee catalog commands](configuration.md#editing-fee-rules) seed from applicable

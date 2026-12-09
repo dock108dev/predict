@@ -60,14 +60,16 @@ checks the selected quote when updates arrive.
 Experiments opens paper trades for the selected campaign. The ledger
 shows recorded tickets, their entry odds and stakes, and results as grades
 arrive. Paper P&L and expected P&L use the same set of priced, graded trades.
-Each game can link to its **T−10 trail** and saved capture.
+Each game can link to its **T−10 trail** and saved capture. See the
+[early and T−10 comparison](ev-checkpoint-experiment.md) for capture timing and
+what the comparison can establish.
 
 The December 8 campaign records paper trades during the final ten minutes
 before the scheduled start. It targets $25 net win profit, requires more than
 3% EV after fees, and accepts verified main lines with odds from −300 to +300.
 The first qualifying decision picks the highest after-fee EV available at
-that read. An earlier paper trade or linked placed bet in My Bets blocks
-the whole game.
+that read. An earlier paper trade or a linked placed bet in the retained
+journal blocks the whole game.
 
 **Open experiment audit** shows first decisions, including games skipped for
 missing evidence or a missed deadline. The same view is where an active
@@ -101,9 +103,12 @@ assumption.
 ## Bookmarks and preserved capabilities
 
 EV and Opportunities open Dashboard. Browse Odds, Odds, Raw Inputs and saved
-game or replay links open Data. An exact legacy experiment or result link
-opens Experiments with its pinned inputs. Retired standalone pages identify
-the workspace destinations. [Architecture](architecture.md)
+game or replay links open Data. Legacy `/research` links carrying both `id`
+and `revision` open **Data → Checkpoints** with that identity. Other research
+links carrying campaign, run, result or trade context open **Experiments**.
+Old Admin links for usage and sources open **Settings**, and the database link
+opens **Data → Diagnostics → Tables**. The T−10 trail still has its own
+bookmark at `/admin?section=t-10`. [Architecture](architecture.md#http-surfaces)
 
 ## Active provider and ten sportsbook references
 
