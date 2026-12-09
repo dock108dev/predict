@@ -166,8 +166,6 @@ class SportsGameOddsWorker:
         self.ordinary_dispatch_deadline = None
         self.activity_status = None
         self.activity_reader = activity_reader
-        self._pending_receipt_index = None
-        self._receipt_index_checked_at = None
         # Ordinary collection and the scheduled experiment share one paid
         # request slot. Upcoming checkpoint credit reservations are admission
         # headroom only; financial ledger exposure remains the actual request.
@@ -495,7 +493,9 @@ class SportsGameOddsWorker:
         self.metrics['object_interruptions'] = self.ledger.interruptions(self.window_id)
 
     @operation
-    def admit(self, sport, records, reference_rows, event_frames, received_at, receipt_sha256, event_scopes, include_alternates=False, collection_run=None):
+    def admit(self, sport, records, reference_rows, event_frames, received_at, receipt_sha256, event_scopes,
+              include_alternates=False, collection_run=None, receipt_index=None, retrieval=None,
+              checkpoint=False):
         if self.controls()['stopped'] or self.controls()['source_paused']:
             raise asyncio.CancelledError()
         states = deepcopy(self.service.states)
@@ -503,7 +503,8 @@ class SportsGameOddsWorker:
                     records=records, sgo_reference_rows=reference_rows, sgo_event_frames=event_frames,
                     receipt_sha256=receipt_sha256, event_scopes=event_scopes, sgo_include_alt_lines=include_alternates,
                     collection_mode=(collection_run or {}).get('kind','monitor'), collection_run=collection_run,
-                    complete_venues=[], received_at=received_at), states)
+                    complete_venues=[], received_at=received_at, receipt_index=receipt_index,
+                    receipt_retrieval=retrieval, checkpoint_receipt=checkpoint), states)
 
     @staticmethod
     def _prepare_page(page, ingress_bytes, collection_run=None):
@@ -526,8 +527,11 @@ class SportsGameOddsWorker:
                         received_at=received_at, receipt_sha256=page.receipt_sha256, event_scopes=event_scopes, collection_run=collection_run)
         return prepared, len(exclusions)
 
-    async def _publish(self, page, *, include_alternates=False):
+    async def _publish(self, page, *, include_alternates=False, receipt_index=None, retrieval=None,
+                       checkpoint=False):
         from .bulk_checkpoint import owned_thread
+        from app.storage.acquisition_snapshot import accept_working_receipt
+        from app.storage.store import connect
 
         tick = monotonic()
         # Large alternate pages used to prepare and serialize on the same
@@ -536,13 +540,22 @@ class SportsGameOddsWorker:
         timings = dict(page_prepare_seconds=monotonic()-tick)
         self.metrics['excluded'] += excluded
         if prepared is None:
+            if receipt_index is not None:
+                # An accepted empty/filtered page owns receipt membership and
+                # cursor progress even when there is no working row to write.
+                def retain_empty():
+                    with connect() as db:
+                        accept_working_receipt(db, receipt_index, checkpoint=checkpoint,
+                                               retrieval=retrieval)
+                await owned_thread(retain_empty)
             return timings
         timings['normalized_rows'] = len(prepared['records'])
         timings['reference_rows'] = len(prepared['reference_rows'])
         # The entire page is one source-revocable transaction: prices and
         # reference evidence cannot become visible at different revisions.
         tick = monotonic()
-        await call(self.service, self.admit, **prepared, include_alternates=include_alternates)
+        await call(self.service, self.admit, **prepared, include_alternates=include_alternates,
+                   receipt_index=receipt_index, retrieval=retrieval, checkpoint=checkpoint)
         timings['ingress_call_seconds'] = monotonic()-tick
         timings['ingress_returned_at'] = clock().isoformat()
         self.metrics.update(last_publication_at=timings['ingress_returned_at'], last_commit_error=None)
@@ -612,49 +625,12 @@ class SportsGameOddsWorker:
         with connect() as db:
             return begin(db, params, at=self.now())
 
-    def _retain_pull(self, page, retrieval):
-        from app.storage.acquisition_snapshot import accept_ordinary_page
-        from app.storage.store import connect
-        with connect() as db:
-            accept_ordinary_page(db, page, retrieval)
-
     def _reject_pull(self, page, *, reason, followed_cursor):
         from app.storage.acquisition_snapshot import reject_ordinary_page
         from app.storage.store import connect
 
         with connect() as db:
             reject_ordinary_page(db, page, reason=reason, followed_cursor=followed_cursor)
-
-    async def _finish_receipt_index(self):
-        from .bulk_checkpoint import owned_thread
-
-        page, retrieval, trace = self._pending_receipt_index
-        tick = monotonic()
-        try:
-            await owned_thread(self._retain_pull, page, retrieval)
-        except Exception as exc:
-            failure(__name__, 'sgo_post_admission_receipt_index', exc)
-            self.metrics['pending_receipt_index'] = True
-            trace.update(state='admission_complete_receipt_index_pending', receipt_index_error=type(exc).__name__)
-            return False
-        else:
-            self._pending_receipt_index = None
-            self.metrics.update(last_accepted_at=page.received_at, pending_receipt_index=False)
-            trace['state'] = 'complete'
-            return True
-        finally:
-            self._receipt_index_checked_at = self.now()
-            trace.setdefault('post_ingress_receipt_index_seconds', monotonic()-tick)
-
-    async def flush_accepted_receipt_index(self, at):
-        # A settled receipt's metadata can drain even when the paid polling
-        # plan has no headroom. This path never asks the provider again.
-        if (self._pending_receipt_index is None or self.request_lock.locked()
-                or self._receipt_index_checked_at is not None
-                and at - self._receipt_index_checked_at < timedelta(seconds=5)):
-            return
-        async with self.request_lock:
-            await self._finish_receipt_index()
 
     def _finish_discovery(self, pull_id, traversal, reason):
         from app.storage.acquisition_snapshot import finish
@@ -686,8 +662,6 @@ class SportsGameOddsWorker:
         page_pickup_at = clock().isoformat()
         if not await self.request_in_scope_async(params):
             raise PregameWindowClosed()
-        if self._pending_receipt_index is not None and not await self._finish_receipt_index():
-            raise ActivityBudgetDelayed('ordinary_receipt_index_pending', self.now()+timedelta(seconds=5))
         self.page_in_progress = True
         self.phase = 'collecting'
         from .bulk_checkpoint import owned_thread
@@ -790,10 +764,13 @@ class SportsGameOddsWorker:
                                                          if quote['event_id'] in pregame))
             try:
                 trace['scope_preparation_seconds'] = monotonic()-tick
-                if params.get('includeAltLines') is True:
-                    publish_timings = await self._publish(admitted_page, include_alternates=True)
-                else:
-                    publish_timings = await self._publish(admitted_page)
+                options = dict(include_alternates=True) if params.get('includeAltLines') is True else {}
+                if pull_id:
+                    from app.storage.acquisition_snapshot import receipt_index
+                    if page.pull_id != pull_id:
+                        raise ValueError('ordinary_pull_identity_mismatch')
+                    options.update(receipt_index=receipt_index(page), retrieval=retrieval)
+                publish_timings = await self._publish(admitted_page, **options)
                 if isinstance(publish_timings, dict):
                     trace.update(publish_timings)
             except (ValueError, OperationalError, QueryCanceled) as exc:
@@ -803,11 +780,8 @@ class SportsGameOddsWorker:
             admitted_at = self.now()
             trace['admission_state'] = 'committed' if trace.get('ingress_returned_at') else 'no_fact_rows'
             self.events = next_events
-            # The schedule already owns this observation. Any index retry
-            # uses its paid identity and never revisits transport or ingress.
-            self._pending_receipt_index = (page, retrieval, trace)
-            trace['state'] = 'admission_complete_receipt_index_pending'
-            await self._finish_receipt_index()
+            self.metrics['last_accepted_at'] = page.received_at
+            trace['state'] = 'complete'
             if trace['admission_state'] == 'committed':
                 tick = monotonic()
                 trace['clock_sample'] = await self._sample_admitted_page(

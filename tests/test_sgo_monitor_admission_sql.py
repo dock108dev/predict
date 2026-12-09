@@ -16,7 +16,7 @@ from unittest import skipUnless
 from unittest.mock import AsyncMock, patch
 
 from app.collection import original_receipts
-from app.collection.activity_collector import ActivityBudgetDelayed, ActivityCollector, ModeStore
+from app.collection.activity_collector import ActivityCollector, ModeStore
 from app.collection.current_database import DatabaseIngressSink, DatabasePipeline
 from app.collection.current_policy import DEFAULT
 from app.collection.current_service import CurrentService
@@ -249,7 +249,7 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 self.assertEqual((activity['state'], activity['reason'], activity['event_count'], activity['progress']['cursor']),
                                  ('partial', 'returned_event_outside_collection_window', 2, 'valid-cursor'))
 
-    async def test_postcommit_diagnostics_and_receipt_index_have_independent_outcomes(self):
+    async def test_receipt_survives_interruption_and_worker_restart(self):
         worker, transport, monitor = await self.monitor_fixture()
         status = await monitor.status()
         job = monitor.monitor = await monitor.new_job('monitor', status)
@@ -272,38 +272,37 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                              dict(attempt_id=trace['attempt_id'], receipt_sha256=trace['receipt_sha256']))
         self.assertIsNotNone(original_receipts.read_by_digest(trace['receipt_sha256'], root=worker.original_response_root))
 
-        retain = worker._retain_pull
-        indexed = []
+        event = events[0]
+        quote = event['odds'][HOME_SPREAD]['byBookmaker']['fanduel']
+        quote.update(odds='+123', lastUpdatedAt=clock().isoformat())
+        body = json.dumps(dict(data=[event], success=True)).encode()
+        transport.bodies.append(body)
+        with (patch.object(worker, '_sample_admitted_page', side_effect=asyncio.CancelledError),
+              self.assertRaises(asyncio.CancelledError)):
+            await worker._fetch(worker.params(event_ids=[event['eventID']]))
+        interrupted = worker.metrics['recent_page_clocks'][-1]
+        self.assertEqual(interrupted['admission_state'], 'committed')
+        self.assertEqual(len(transport.receipts), 2)
+        self.assertEqual(interrupted['receipt_sha256'], sha256(body).hexdigest())
 
-        def fail_until_retry(page, retrieval):
-            indexed.append((page.attempt_id, page.receipt_sha256))
-            if len(indexed) <= 2:
-                raise OSError('fixture receipt index failure')
-            retain(page, retrieval)
-
-        transport.bodies.append(json.dumps(dict(data=events[1:], success=True)).encode())
-        with patch.object(worker, '_retain_pull', fail_until_retry):
-            await monitor.monitor_turn(status)
-            index_trace = worker.metrics['recent_page_clocks'][-1]
-            self.assertEqual(index_trace['state'], 'admission_complete_receipt_index_pending')
-            self.assertEqual(index_trace['admission_state'], 'committed')
-            self.assertEqual(index_trace['receipt_index_error'], 'OSError')
-            self.assertEqual(set(worker.events), {event['eventID'] for event in events})
-            before = self.monitor_facts()
-            with self.connect() as db:
-                self.assertIsNone(db.execute('SELECT attempt_id FROM market_pull_receipt WHERE attempt_id=%s',
-                                             (index_trace['attempt_id'],)).fetchone())
-            with self.assertRaisesRegex(ActivityBudgetDelayed, 'ordinary_receipt_index_pending'):
-                await worker._fetch(worker.params(league=LEAGUE, starts_after=job['run']['scope_start_at']))
-            self.assertEqual(len(transport.receipts), 2)
-            self.assertTrue(await worker._finish_receipt_index())
-        self.assertEqual(indexed, [(index_trace['attempt_id'], index_trace['receipt_sha256'])] * 3)
-        self.assertEqual(index_trace['state'], 'complete')
-        self.assertEqual(self.monitor_facts(), before)
+        await worker.close()
+        replacement = SportsGameOddsWorker(self.service, key_loader=worker.key_loader,
+            usage_reader=worker.usage_reader, transport=transport, ledger_path=worker.ledger_path,
+            study_path=worker.study_path)
+        self.addAsyncCleanup(replacement.close)
+        await replacement.initialize()
         self.assertEqual(len(transport.receipts), 2)
         with self.connect() as db:
-            self.assertEqual(db.execute('SELECT receipt_sha256 FROM market_pull_receipt WHERE attempt_id=%s',
-                                       (index_trace['attempt_id'],)).fetchone()['receipt_sha256'], index_trace['receipt_sha256'])
+            indexed = db.execute("""SELECT p.state, r.attempt_id, r.receipt_sha256, r.received_at, r.membership
+                FROM market_pull p JOIN market_pull_receipt r USING (pull_id) WHERE p.pull_id=%s""",
+                (interrupted['pull_id'],)).fetchone()
+            self.assertEqual(indexed, dict(state='partial', attempt_id=interrupted['attempt_id'],
+                receipt_sha256=interrupted['receipt_sha256'], received_at=stamp(interrupted['received_at']),
+                membership=dict(event_ids=[event['eventID']], next_cursor_present=False)))
+            self.assertEqual(db.execute("""SELECT facts#>>'{acquisition,attempt_id}' AS attempt_id
+                FROM sgo_quote_revision WHERE is_current AND event_id=%s AND bookmaker_id='fanduel'
+                AND facts->>'odd_id'=%s AND facts->>'price_american'='+123'""",
+                (event['eventID'], HOME_SPREAD)).fetchone()['attempt_id'], indexed['attempt_id'])
 
     async def test_exact_refresh_returns_with_recoverable_latest_calculation(self):
         from app.collection.sportsgameodds_adapter import parse_page
@@ -328,6 +327,16 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 receipt = await worker._fetch(params)
                 receipts[receipt.attempt_id] = receipt.receipt_sha256
                 self.assertTrue(wake.is_set())
+            # Repeated physical delivery may carry identical body bytes. The
+            # clock and attempt must still distinguish each received page.
+            transport.bodies.append(json.dumps(dict(data=[event], success=True)).encode())
+            duplicate = await worker._fetch(params)
+            receipts[duplicate.attempt_id] = duplicate.receipt_sha256
+            self.assertEqual(duplicate.receipt_sha256, receipt.receipt_sha256)
+            self.assertGreater(stamp(duplicate.received_at), stamp(receipt.received_at))
+            captures = original_receipts.lookup(duplicate.receipt_sha256, root=worker.original_response_root)
+            self.assertEqual([item['received_at'] for item in captures['captures']],
+                             [receipt.received_at, duplicate.received_at])
             inline.assert_not_called()
 
         # A fresh connection has everything it needs after the collector
@@ -348,7 +357,34 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                                 (list(receipts),))
             self.assertEqual({row['attempt_id']: row['receipt_sha256'] for row in stored}, receipts)
         ledger = worker.ledger.status(worker.window_id)
-        self.assertEqual((ledger['charged'], ledger['held']), (2, 0))
+        self.assertEqual((ledger['charged'], ledger['held']), (3, 0))
+
+    async def test_empty_exact_response_indexes_membership_without_working_facts(self):
+        from app.collection.sportsgameodds_adapter import parse_page
+
+        worker, transport, _ = await self.monitor_fixture()
+        event = authored_events(clock())[0]
+        identity = event['eventID']
+        seed = json.dumps(dict(data=[event], success=True)).encode()
+        worker.events[identity] = parse_page(seed, clock().isoformat()).events[0]
+        body = json.dumps(dict(data=[], success=True)).encode()
+        transport.bodies.append(body)
+        facts = self.monitor_facts()
+
+        page = await worker._fetch(worker.params(event_ids=[identity]))
+
+        self.assertEqual(self.monitor_facts(), facts)
+        self.assertEqual(worker.metrics['recent_page_clocks'][-1]['admission_state'], 'no_fact_rows')
+        with self.connect() as db:
+            saved = db.execute("""SELECT p.state,p.details->'event_retrieval' AS retrieval,
+                r.attempt_id,r.receipt_sha256,r.membership FROM market_pull p
+                JOIN market_pull_receipt r USING (pull_id) WHERE p.pull_id=%s""",
+                (page.pull_id,)).fetchone()
+        self.assertEqual(saved['state'], 'partial')
+        self.assertEqual(saved['retrieval']['omitted_requested_event_ids'], [identity])
+        self.assertEqual(saved['attempt_id'], page.attempt_id)
+        self.assertEqual(saved['receipt_sha256'], sha256(body).hexdigest())
+        self.assertEqual(saved['membership'], dict(event_ids=[], next_cursor_present=False))
 
     async def test_precommit_failure_and_stop_preserve_paid_accounting_without_publication(self):
         from threading import Event

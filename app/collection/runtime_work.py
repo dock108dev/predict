@@ -65,9 +65,7 @@ def source_feed(name, worker, service, at):
         plan = metrics.get('ordinary_poll_plan', {})
         cadence = metrics.get('activity_mode', {}).get('settings', {}).get('monitor_interval_seconds')
         if state == 'running':
-            if metrics.get('pending_receipt_index'):
-                state, reason = 'deferred', 'ordinary_receipt_index_pending'
-            elif admission.get('state') == 'blocked' or plan.get('reason') or metrics.get('state') == 'budget_delayed':
+            if admission.get('state') == 'blocked' or plan.get('reason') or metrics.get('state') == 'budget_delayed':
                 state, reason = 'waiting', admission.get('reason_code') or plan.get('reason') or metrics.get('reason_code')
                 next_due = admission.get('retry_at') or next_due
             elif metrics.get('last_commit_error'):

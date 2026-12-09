@@ -674,7 +674,9 @@ class ExperimentAcquisition:
             # The ordinary writer can use this paid page as soon as it is parsed.
             # Its receipt and source clocks also order late or duplicate deliveries.
             try:
-                timings = await worker._publish(page, include_alternates=True)
+                from app.storage.acquisition_snapshot import receipt_index
+                timings = await worker._publish(page, include_alternates=True,
+                                                receipt_index=receipt_index(page), checkpoint=True)
             except asyncio.CancelledError:
                 if asyncio.current_task().cancelling():
                     raise

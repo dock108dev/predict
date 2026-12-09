@@ -12,6 +12,7 @@ from app.collection import experiment_acquisition as acquisition
 from app.collection.activity_collector import ActivityBudgetDelayed, ActivityCollector
 from app.collection.sportsgameodds_ledger import ObjectLedger
 from app.collection.sportsgameodds_transport import PageResponse
+from app.storage.acquisition_snapshot import receipt_index
 
 
 def setup(tmp_path, *, latency=2, started=False, source_flags=None):
@@ -142,9 +143,12 @@ def test_late_storage_runway_refusal_precedes_any_paid_request(tmp_path):
 
 def test_checkpoint_ingress_revocation_leaves_scheduler_running(tmp_path):
     async def scenario():
+        from app.collection.sportsgameodds_adapter import Page
+
         worker, task, _, _ = setup(tmp_path)
         event = dict(task['event'], status={})
-        page = SimpleNamespace(events=[event], received_at=worker.now().isoformat())
+        page = Page((dict(event, event_id='event'),), (), None, 'a' * 64, pull_id='pull',
+                    attempt_id='attempt', received_at=worker.now().isoformat())
         scheduler = acquisition.ExperimentAcquisition(worker.service)
         worker._publish = AsyncMock(side_effect=asyncio.CancelledError)
 
@@ -152,7 +156,8 @@ def test_checkpoint_ingress_revocation_leaves_scheduler_running(tmp_path):
 
         admission = worker.metrics['early_checkpoint_working_admission']
         assert (admission['state'], admission['reason']) == ('skipped', 'working_ingress_revoked')
-        worker._publish.assert_awaited_once_with(page, include_alternates=True)
+        worker._publish.assert_awaited_once_with(page, include_alternates=True,
+                                                  receipt_index=receipt_index(page), checkpoint=True)
 
     asyncio.run(scenario())
 
@@ -180,7 +185,8 @@ def test_delayed_early_receipt_reaches_working_writer_and_misses_research_deadli
             acquired = await acquisition.acquire(worker, task)
             await scheduler._complete_turn(worker, task, acquired)
 
-        worker._publish.assert_awaited_once_with(acquired['page'], include_alternates=True)
+        worker._publish.assert_awaited_once_with(acquired['page'], include_alternates=True,
+                                                  receipt_index=receipt_index(acquired['page']), checkpoint=True)
         fail.assert_awaited_once()
         assert str(fail.await_args.args[2]) == 'experiment_response_after_deadline'
         assert len(dispatched) == 1 and worker.ledger.status(worker.window_id)['charged'] == 1

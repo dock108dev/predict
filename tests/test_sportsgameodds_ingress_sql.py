@@ -687,7 +687,7 @@ class SportsGameOddsAtomicIngress(LatestBoardFixture):
             self.assertEqual(db.execute("SELECT count(*) n FROM sgo_quote_revision WHERE NOT is_current AND event_id=%s",
                                         (event_id,)).fetchone()['n'], 0)
 
-    async def test_sql_timeout_after_frame_retries_the_settled_page_without_another_request(self):
+    async def test_sql_timeout_after_receipt_index_retries_without_another_request(self):
         from datetime import timedelta
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -698,6 +698,7 @@ class SportsGameOddsAtomicIngress(LatestBoardFixture):
         from app.collection.sportsgameodds_ledger import ObjectLedger
         from app.collection.sportsgameodds_transport import PageResponse
         from app.collection.sportsgameodds_worker import SportsGameOddsWorker
+        from app.storage.acquisition_snapshot import accept_working_receipt
         from app.storage.store import stamp
         from tests.test_sportsgameodds_adapter import AT as received_at
 
@@ -718,23 +719,25 @@ class SportsGameOddsAtomicIngress(LatestBoardFixture):
         service.sink.finish = lambda prepared, states: dict(current_rows_changed=prepared[2])
         service.ingress = Ingress(service)
         self.state.write(service)
-        frames_attempted = []
+        receipts_attempted = []
 
-        def timeout_after_first_frame(db, frames):
-            frames_attempted.append(frames)
-            if len(frames_attempted) == 2:
+        def timeout_after_first_receipt(db, receipt, **options):
+            receipts_attempted.append(receipt)
+            if len(receipts_attempted) == 2:
                 with self.connect() as observer:
                     self.assertIsNone(observer.execute(
                         'SELECT event_id FROM current_sgo_event_frame WHERE event_id=%s', (event_id,)).fetchone())
                     self.assertIsNone(observer.execute(
                         'SELECT id FROM sgo_quote_revision WHERE event_id=%s', (event_id,)).fetchone())
-            result = upsert_frames(db, frames)
-            if len(frames_attempted) == 1:
+                    self.assertIsNone(observer.execute(
+                        'SELECT 1 FROM market_pull_receipt WHERE attempt_id=%s',
+                        (receipt['attempt_id'],)).fetchone())
+            accept_working_receipt(db, receipt, **options)
+            if len(receipts_attempted) == 1:
                 # Force a real PostgreSQL statement timeout after both inputs
-                # have been staged in the production admission transaction.
+                # and the receipt index have been staged in one transaction.
                 db.execute("SET LOCAL statement_timeout='1ms'")
                 db.execute('SELECT pg_sleep(0.02)')
-            return result
 
         with TemporaryDirectory(prefix='predict-sgo-ledger-') as folder:
             ledger = ObjectLedger(Path(folder) / 'ledger.sqlite')
@@ -752,19 +755,21 @@ class SportsGameOddsAtomicIngress(LatestBoardFixture):
             with patch('app.storage.store.connect', side_effect=self.connect), \
                     patch('app.collection.current_database.connect', side_effect=self.connect), \
                     patch('app.collection.current_database.utc', return_value=received_at), \
-                    patch('app.storage.sportsgameodds_reference.upsert_frames', side_effect=timeout_after_first_frame):
+                    patch('app.storage.acquisition_snapshot.accept_working_receipt', side_effect=timeout_after_first_receipt):
                 admitted = await worker._fetch(params)
             socket.fetch.assert_awaited_once()
             usage.assert_awaited_once()
             account = ledger.status('fixture')
             self.assertEqual((account['charged'], account['held'], account['interrupted']), (1, 0, 0))
 
-        self.assertEqual(len(frames_attempted), 2)
-        self.assertEqual(frames_attempted[0], frames_attempted[1])
+        self.assertEqual(len(receipts_attempted), 2)
+        self.assertEqual(receipts_attempted[0], receipts_attempted[1])
         self.assertEqual(service.sink.metrics['transaction_retries'], 1)
         self.assertEqual(service.sink.metrics['rejected_observations'], 0)
         self.assertEqual(worker.events[event_id]['received_at'], received_at)
         with self.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) n FROM market_pull_receipt WHERE attempt_id=%s',
+                                         (admitted.attempt_id,)).fetchone()['n'], 1)
             offer = db.execute('''SELECT o.source_at,o.received_at,q.facts->>'receipt_sha256' AS digest
                 FROM current_offer_storage o JOIN sgo_quote_revision q ON (q.id,q.revision)=(o.sgo_quote_id,o.sgo_quote_revision)
                 WHERE q.event_id=%s''', (event_id,)).fetchone()

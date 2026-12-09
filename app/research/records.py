@@ -130,6 +130,7 @@ def retention_usage(db, *, protect_late=False, at=None):
                 THEN (details->>'ordinary_page_lease_until')::timestamptz END page_lease_until,
                 details @> '{"ordinary_intake":true}' ordinary FROM public.market_pull
             UNION ALL SELECT r.allocation_bytes,NULL,p.details @> '{"ordinary_intake":true}'
+                OR p.details->>'working_receipt_attempt'=r.attempt_id
                 FROM public.market_pull_receipt r JOIN public.market_pull p USING(pull_id)
             UNION ALL SELECT allocation_bytes,NULL,false FROM public.market_pull_evidence) allocation''').fetchone()
         scope_bytes = int(market['scope_bytes'])

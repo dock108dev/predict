@@ -111,7 +111,11 @@ function renderReceipts(value, query) {
 function renderPull(value, query) {
   const pull = value.pull;
   const event = pull.details?.event;
-  pullStatus.textContent = pull.state === 'complete' ? 'Recorded odds pull available.' : `Recorded pull is ${label(pull.state)}.`;
+  if (pull.details?.working_receipt_attempt && ['failed', 'refused'].includes(pull.state)) {
+    pullStatus.textContent = 'Research save failed. The accepted response is recorded here.';
+  } else {
+    pullStatus.textContent = pull.state === 'complete' ? 'Recorded odds pull available.' : `Recorded pull is ${label(pull.state)}.`;
+  }
   pullDetail.append(optionLink('Back to odds pulls', query, {}, ['pull', 'receipt', 'offset', 'receipt_offset']),
     node('h3', event?.title || (pull.request_scope?.leagueID ? 'League discovery pull' : 'Game odds pull')),
     pairs({

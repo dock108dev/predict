@@ -379,8 +379,6 @@ class ActivityCollector:
         self.worker.metrics["activity_mode"] = status
         if self.worker.controls()["stopped"] or self.worker.controls()["source_paused"]:
             return
-        if flush := getattr(self.worker, 'flush_accepted_receipt_index', None):
-            await flush(at)
         settings = status["settings"]
         schedule = activity_mode.monitor_schedule(settings, at=at, last_slot=self.last_monitor_slot)
         slot = stamp(schedule['current_slot_at'])

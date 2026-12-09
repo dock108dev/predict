@@ -181,9 +181,14 @@ class ExperimentAcquisitionSQL(PregameFixture):
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
             usage = records.retention_usage(db)
         # The manifest fits. The real research admission refuses the checkpoint
-        # when its independently reserved late packet cannot fit.
+        # when its independently reserved late packet cannot fit. The original
+        # archive is also full, so Data must rely on the accepted receipt row.
         cap = usage['total'] + usage['reserved'] + experiment.MIN_CHECKPOINT_RUNWAY
+        from app.collection import original_receipts
+        capture_original = original_receipts.capture
         with (patch.object(records, 'TOTAL_BYTE_CAP', cap),
+              patch.object(original_receipts, 'capture',
+                           side_effect=lambda *a, **kw: capture_original(*a, **kw, max_receipts=0)),
               patch.object(worker, '_publish', wraps=worker._publish) as working):
             self.assertTrue(await scheduler.tick())
 
@@ -194,6 +199,9 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertEqual((status['charged'], status['held']), (1, 0))
         self.assertEqual(scheduler.progress['last_failure']['reason'], 'research_retention_capacity')
         self.assertEqual(worker.metrics['early_checkpoint_working_admission']['state'], 'committed')
+        self.assertEqual(worker.metrics['experiment_original_receipt']['reason'], 'receipt_count_cap')
+        self.assertEqual(original_receipts.lookup(paid_page.receipt_sha256,
+            root=worker.original_response_root)['reason'], 'original_response_not_recorded')
         self.assertGreater(paid_page.received_at, original.events[0]['received_at'])
         self.assertEqual(service.sink.metrics['recent_sgo_preparations'][-1]['dashboard_published_offers'], 1)
         with self.connect() as db:
@@ -202,6 +210,14 @@ class ExperimentAcquisitionSQL(PregameFixture):
                 WHERE t.checkpoint='early' AND g.source_event_id=%s""",
                 (event_id,)).fetchone()
             self.assertEqual(task, dict(state='refused', last_reason='research_retention_capacity', early_id=None))
+            receipt = db.execute("""SELECT p.state,p.details->>'reason' AS reason,
+                r.attempt_id,r.receipt_sha256,r.received_at,r.membership
+                FROM market_pull p JOIN market_pull_receipt r USING (pull_id) WHERE p.pull_id=%s""",
+                (paid_page.pull_id,)).fetchone()
+            self.assertEqual(receipt, dict(state='failed', reason='research_retention_capacity',
+                attempt_id=paid_page.attempt_id, receipt_sha256=paid_page.receipt_sha256,
+                received_at=stamp(paid_page.received_at),
+                membership=dict(event_ids=[event_id], next_cursor_present=bool(paid_page.next_cursor))))
             head = db.execute('''SELECT o.snapshot_id,s.payload FROM public.native_trading_offer o
                 JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id''').fetchone()
             self.assertNotEqual(head['snapshot_id'], baseline['snapshot_id'])

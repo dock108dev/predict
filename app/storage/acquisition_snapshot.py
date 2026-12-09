@@ -210,46 +210,73 @@ def _membership(page):
     return result
 
 
-def accept(db, page, *, final_details=None, ordinary=False):
-    """Store the child ledger attempt and exact accepted response membership."""
+def receipt_index(page):
+    """Carry the exact physical response identity without its body or cursor."""
+    return dict(pull_id=page.pull_id, attempt_id=page.attempt_id,
+                receipt_sha256=page.receipt_sha256, received_at=page.received_at,
+                membership=_membership(page),
+                next_cursor_hash=sha256(page.next_cursor.encode()).hexdigest() if page.next_cursor else None)
+
+
+def _accept_receipt(db, receipt, *, final_details=None, ordinary=False, release_lease=False):
     from app.research.experiment import _admit as admit, _lock
 
-    if not page.pull_id or not page.attempt_id or not page.received_at:
+    pull_id, attempt_id = receipt['pull_id'], receipt['attempt_id']
+    digest, received_at = receipt['receipt_sha256'], receipt['received_at']
+    if not pull_id or not attempt_id or not received_at:
         raise ValueError('acquisition_membership_unverified')
-    membership = _membership(page)
+    membership = receipt['membership']
     with db.transaction():
         _lock(db)
         previous = db.execute('''SELECT receipt_sha256,received_at,membership FROM public.market_pull_receipt
-            WHERE pull_id=%s AND attempt_id=%s''',(page.pull_id,page.attempt_id)).fetchone()
+            WHERE pull_id=%s AND attempt_id=%s''', (pull_id, attempt_id)).fetchone()
         if previous:
-            if (previous['receipt_sha256'] != page.receipt_sha256
-                    or previous['received_at'] != stamp(page.received_at) or previous['membership'] != membership):
+            if (previous['receipt_sha256'] != digest
+                    or previous['received_at'] != stamp(received_at) or previous['membership'] != membership):
                 raise ValueError('acquisition_response_membership_contradictory')
-            return
-        cursor_mark = dict(next_cursor_hash=sha256(page.next_cursor.encode()).hexdigest() if page.next_cursor else None)
+            return False
+        if release_lease:
+            db.execute('''UPDATE public.market_pull SET details=details-'ordinary_page_lease_until'
+                WHERE pull_id=%s AND details ? 'ordinary_page_lease_until' ''', (pull_id,))
+        cursor_mark = dict(next_cursor_hash=receipt['next_cursor_hash'])
         details_bytes = len(encoded(final_details)) * 2 + 256 if final_details else 0
         if ordinary:
             details_bytes += len(encoded(cursor_mark)) + 16
         admit(db, 2 * len(encoded(membership)) + 256 + details_bytes, ordinary=ordinary)
         db.execute('''INSERT INTO public.market_pull_receipt
             (pull_id,attempt_id,receipt_sha256,received_at,membership) VALUES(%s,%s,%s,%s,%s)''',
-            (page.pull_id,page.attempt_id,page.receipt_sha256,page.received_at,Jsonb(membership)))
+            (pull_id, attempt_id, digest, received_at, Jsonb(membership)))
         db.execute('''UPDATE public.market_pull SET details=details||%s WHERE pull_id=%s AND state='in_progress' ''',
-            (Jsonb(cursor_mark),page.pull_id))
+            (Jsonb(cursor_mark), pull_id))
+    return True
+
+
+def accept(db, page):
+    """Store the child ledger attempt and exact accepted response membership."""
+    _accept_receipt(db, receipt_index(page))
+
+
+def accept_working_receipt(db, receipt, *, checkpoint=False, retrieval=None):
+    """Index an admitted working receipt and settle its ordinary reservation."""
+    pull_id = receipt['pull_id']
+    with db.transaction():
+        if checkpoint:
+            # A checkpoint can spend ordinary runway on its working receipt
+            # without charging its research manifest or saved body to that pool.
+            witness = dict(working_receipt_attempt=receipt['attempt_id'])
+            _accept_receipt(db, receipt, final_details=witness, ordinary=True)
+            db.execute('''UPDATE public.market_pull SET details=details||%s
+                WHERE pull_id=%s AND details->>'working_receipt_attempt' IS DISTINCT FROM %s''',
+                (Jsonb(witness), pull_id, receipt['attempt_id']))
+            return
+        details = dict(reason='working_surface_only', event_retrieval=retrieval) if retrieval is not None else None
+        indexed = _accept_receipt(db, receipt, final_details=details, ordinary=True, release_lease=True)
+        if indexed and details is not None:
+            finish(db, pull_id, 'partial', details=details)
 
 
 def accept_ordinary_page(db, page, retrieval):
-    """Transfer the in-flight receipt reservation into the exact retained page."""
-    from app.research.experiment import _lock
-
-    with db.transaction():
-        _lock(db)
-        db.execute('''UPDATE public.market_pull SET details=details-'ordinary_page_lease_until'
-            WHERE pull_id=%s AND details ? 'ordinary_page_lease_until' ''', (page.pull_id,))
-        details = dict(reason='working_surface_only', event_retrieval=retrieval) if retrieval is not None else None
-        accept(db, page, final_details=details, ordinary=True)
-        if details is not None:
-            finish(db, page.pull_id, 'partial', details=details)
+    accept_working_receipt(db, receipt_index(page), retrieval=retrieval)
 
 
 def reject_ordinary_page(db, page, *, reason, followed_cursor):

@@ -66,11 +66,19 @@ their existing venue transport budgets.
 
 An early SportsGameOdds checkpoint claim checks capacity for the required
 paired T−10 reservation before dispatch. If a valid paid pregame page arrives,
-the checkpoint worker passes that same receipt to ordinary working ingress
-after the research save attempt. A research refusal and a working admission
-have separate dispositions. Working ingress applies the existing source pause,
-Stop, scope, receipt-ordering and storage rules. The handoff makes no second
-provider request and does not create a research capture.
+the checkpoint worker passes that same receipt to working ingress before the
+research save. Working admission and the accepted receipt index commit
+together. The research save keeps its own disposition, so Data can show the
+accepted response even when the research capture is refused or the original
+bytes are unavailable. The handoff preserves the original pull and attempt,
+uses the existing storage and source controls, and makes no second request.
+
+Ordinary SportsGameOdds admission commits current facts together with the
+physical attempt, receipt digest, receipt clock and returned-event membership
+in `market_pull_receipt`. An accepted empty page writes the receipt without
+adding working facts. Exact refreshes settle their pull in the same
+transaction. Discovery retains the accepted page and its cursor hash while
+the traversal owner still decides the final pull status.
 
 When a fee or settlement review invalidates a current calculation, the
 collector keeps the original in conditional history before publishing the

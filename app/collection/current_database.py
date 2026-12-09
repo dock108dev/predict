@@ -107,6 +107,11 @@ def validate_sgo_page(row):
     from app.storage.current_rows import contract_id
     from app.storage.sportsgameodds_reference import offer_quote_link
     try:
+        receipt = row.get('receipt_index')
+        if receipt is not None and (receipt['receipt_sha256'] != digest
+                or receipt['received_at'] != row['received_at']
+                or not scopes.keys() <= set(receipt['membership']['event_ids'])):
+            raise ValueError('sgo_page_identity_mismatch')
         for record in row['records']:
             quote = record['quote']
             event = record['event']
@@ -736,6 +741,13 @@ class DatabaseIngressSink:
                         occurrences = [(frame['event_id'], frame['facts']['starts_at'])
                                        for frame in row['sgo_event_frames']]
                         record_sportsbook(db, occurrences, received_at=row['received_at'], at=utc())
+                        if (receipt := row.get('receipt_index')) is not None:
+                            from app.storage.acquisition_snapshot import accept_working_receipt
+
+                            phase('sgo_receipt_index')
+                            accept_working_receipt(db, receipt, checkpoint=row['checkpoint_receipt'],
+                                                   retrieval=row['receipt_retrieval'])
+                        if revoked is not None and revoked.is_set():raise asyncio.CancelledError()
                         phase('commit_observation')
                 if sgo_links is not None:
                     sql_committed_at = utc()
