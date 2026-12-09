@@ -172,6 +172,8 @@ const firstStateCounts={trade:['paper trade'],pass:['verified pass','verified pa
   deadline_miss:['missed the processing deadline','missed the processing deadline']};
 const firstReasons={ev_below_floor:'Below the minimum EV',qualified_paper_trade:'Met the experiment rules',
   qualified_dashboard_trade:'Met the experiment rules',
+  pregame_window_closed_without_trade:'The pregame window closed without a paper trade',
+  game_already_has_recorded_bet:'This game already has a recorded bet',
   dashboard_read_window_missed:'Prices could not be checked before the deadline',
   no_nonconflicting_dashboard_trade:'No trade met the rules for this game',
   dashboard_offers_unavailable:'No current matched Dashboard offers at the read',

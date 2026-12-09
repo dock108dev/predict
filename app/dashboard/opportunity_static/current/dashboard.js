@@ -826,7 +826,8 @@ function offerRow(row, expanded) {
   };
   cell(tr, 'Game', node('strong', row.game), node('small', `${row.league} · ${dateTime(row.kickoff)}`));
   const period = row.period && row.period !== 'full_game' ? ` · ${readable(row.period)}` : '';
-  const line = row.line_role === 'alternate' ? ' · Alternate' : '';
+  const line = row.line_role === 'alternate' ? ' · Alternate' :
+    row.line_role === 'unknown' && !row.main_line_verified ? ' · Main line unverified' : '';
   const market = node('small');
   market.append(node('span', `${bookName(row.venue)} · `, 'dashboard-inline-venue'), readable(row.family) + period + line);
   cell(tr, 'Bet', evidenceButton(row, bet(row)), market,

@@ -22,7 +22,7 @@ from .native_trading_values import (
     DASHBOARD_ODDS_MAX, DASHBOARD_ODDS_MIN, HORIZON, PRIORITY_WINDOW,
     _dashboard_depth, _default_dashboard_calculation, _default_dashboard_inputs,
     _reference_as_of, _saved_dashboard_values, dashboard_calculation, dashboard_price,
-    projection,
+    projection, verified_main_line,
 )
 
 
@@ -677,6 +677,7 @@ def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_r
             FROM (SELECT DISTINCT reference_inputs AS inputs FROM displayed) distinct_inputs
         )
         SELECT s.id,s.view,s.source_event_id,
+            s.reference->'main_line_evidence' AS reference_main_line,
             checked.reference_checked_at {witnesses}
             {",s.reference" if include_reference else ""}
             {",s.book,s.record" if include_inputs else ""}
@@ -684,6 +685,9 @@ def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_r
             FROM displayed s JOIN checked ON checked.inputs=s.reference_inputs""",
         params,
     ).fetchall()
+    for row in snapshots:
+        row["view"]["main_line_verified"] = verified_main_line(
+            row["view"].get("line_role"), {"main_line_evidence": row["reference_main_line"]})
     return {row["id"]: row for row in snapshots}
 
 

@@ -471,6 +471,25 @@ def test_novig_renewal_counts_toward_its_existing_near_share():
     trader.references["hot"] = at + timedelta(seconds=60)
     assert set(trader._book_plan("novig")[0]) == {"renewal", "hot", "distant"}
 
+def test_novig_late_window_prioritizes_verified_main_over_older_alternates():
+    at = stamp("2026-12-09T02:27:00Z")
+    trader = NativeTrading(None, now=lambda: at)
+    event = {"scheduled_start": "2026-12-09T02:30:00Z"}
+    for index in range(4):
+        contract = f"alternate-{index}"
+        trader.bindings[contract] = dict(venue="novig", event_id="game", market_id=contract,
+            _record=dict(event=event, comparison_source_metadata=dict(alternate=True)))
+        trader.references[contract] = at + timedelta(minutes=3)
+        trader.attempted["novig", "game", contract] = at - timedelta(seconds=30)
+    trader.bindings["main"] = dict(venue="novig", event_id="game", market_id="main",
+        _record=dict(event=event, comparison_source_metadata=dict(alternate=None)))
+    trader.references["main"] = at + timedelta(minutes=3)
+    trader.reference_main_lines["main"] = True
+    trader.attempted["novig", "game", "main"] = at - timedelta(seconds=4)
+
+    plan, _ = trader._book_plan("novig")
+    assert list(plan) == ["main", "alternate-0", "alternate-1"]
+
 
 def test_novig_turn_keeps_capacity_for_one_due_source_main_market():
     at = stamp("2026-11-29T06:00:58Z")

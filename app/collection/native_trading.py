@@ -13,7 +13,7 @@ from app.comparison.native_observation import (
 from app.comparison.source_clock import native_dashboard_refresh_lead
 from app.diagnostics import failure
 from app.research.experiment import LATE_SECONDS, utc
-from app.research.paper_board import READ_WINDOW
+from app.research.paper_board import READ_WINDOW, in_final_pregame_window
 from app.storage.store import connect, stamp
 
 from .current_policy import DEFAULT, aggregate_scope, native_markets, source_paused
@@ -35,7 +35,7 @@ TURN_PAUSE_SECONDS = 2
 SGO_MONITOR_ADMISSION_PENDING = 'sgo_monitor_admission_pending'
 
 
-def _novig_t10(starts, at):
+def _novig_audit_window(starts, at):
     target = starts - timedelta(seconds=LATE_SECONDS)
     return target - timedelta(seconds=BOOK_FRESH_SECONDS) <= at < target + READ_WINDOW
 
@@ -74,8 +74,9 @@ class NativeTrading:
         self.planned_books = {}
         self.discovered = {}
         self.references = {}
+        self.reference_main_lines = {}
         self.priced_expiries = {}
-        self.novig_t10_turn = False
+        self.novig_priority_turn = False
         self.last_pruned = None
         self.publication_turn = asyncio.Lock()
         self.pending_publications = {}
@@ -283,6 +284,7 @@ class NativeTrading:
                 if timing is not None:
                     timing.update(sample)
             self.references.update(result.pop("references", {}))
+            self.reference_main_lines.update(result.pop("reference_main_lines", {}))
             self.priced_expiries.update(result.pop("priced_expiries", {}))
             for venue, clocks in result.pop("feed_publications", {}).items():
                 for key, observed in clocks.items():
@@ -520,6 +522,9 @@ class NativeTrading:
                 for cid, value in self.references.items()
                 if cid in self.bindings
             }
+            self.reference_main_lines = {
+                cid: value for cid, value in self.reference_main_lines.items() if cid in self.references
+            }
             renewal_floor = self.now() - COLD_BOOK_INTERVAL
             self.priced_expiries = {
                 cid: value
@@ -559,11 +564,21 @@ class NativeTrading:
             **books,
         }
 
+    def _novig_main_line(self, sides, at):
+        for cid, binding in sides.items():
+            expires = self.references.get(cid)
+            if not expires or expires <= at:
+                continue
+            alternate = binding["_record"].get("comparison_source_metadata", {}).get("alternate")
+            if alternate is False or (alternate is None and self.reference_main_lines.get(cid)):
+                return True
+        return False
+
     def _book_plan(self, venue_filter):
         at = self.now()
         self.planned_books[venue_filter] = planned = {}
         if venue_filter == 'novig':
-            self.novig_t10_turn = False
+            self.novig_priority_turn = False
         by_venue = defaultdict(dict)
         for cid, binding in self.bindings.items():
             if binding["venue"] != venue_filter:
@@ -603,7 +618,7 @@ class NativeTrading:
             oldest = at - COLD_BOOK_INTERVAL
             deadline = at + native_dashboard_refresh_lead(venue)
             last_attempt = at - timedelta(seconds=TURN_PAUSE_SECONDS)
-            t10 = []
+            pregame = []
             renewal = []
             for row in ranked:
                 due_at, starts, key, hot, near, sides = row
@@ -615,14 +630,16 @@ class NativeTrading:
                     and oldest < expiry <= deadline
                     and self.attempted.get(key, oldest) <= last_attempt
                 )
-                if venue == 'novig' and hot and _novig_t10(starts, at):
-                    self.novig_t10_turn = True
+                main_pregame = (venue == 'novig' and hot and in_final_pregame_window(starts, at)
+                                and self._novig_main_line(sides, at))
+                if main_pregame or (venue == 'novig' and hot and _novig_audit_window(starts, at)):
+                    self.novig_priority_turn = True
                     if can_renew or (due_at <= at and (expiry is None or expiry <= deadline)):
                         live = expiry is not None and at < expiry
-                        t10.append((not live, expiry if live else at, due_at, row))
+                        pregame.append((not main_pregame, not live, expiry if live else at, due_at, row))
                 elif can_renew:
                     renewal.append((expiry <= at, not near, expiry, row))
-            urgent = [row for *_, row in sorted(t10)[:limit]]
+            urgent = [row for *_, row in sorted(pregame)[:limit]]
             limit -= len(urgent)
             share = min(limit, max(1, BOOKS_PER_TURN[venue] // 4))
             # Keep a share of the existing turn for previously priced books
@@ -894,7 +911,7 @@ class NativeTrading:
         turn_ended = False
 
         def in_trail(outcome):
-            return outcome['starts_at'] is not None and _novig_t10(outcome['starts_at'], selected_at)
+            return outcome['starts_at'] is not None and _novig_audit_window(outcome['starts_at'], selected_at)
 
         async def record_attempts(rows):
             if rows:
@@ -966,8 +983,11 @@ class NativeTrading:
                 if not self.enabled('novig') or at >= cutoff:
                     break
                 outcome = outcomes[eid, mid]
-                if not (in_trail(outcome) and any((until := self.references.get(cid)) and until > at
-                                                  for cid in sides)):
+                starts = outcome['starts_at']
+                pregame_main = starts and in_final_pregame_window(starts, at) and self._novig_main_line(sides, at)
+                audit_book = in_trail(outcome) and any((until := self.references.get(cid)) and until > at
+                                                       for cid in sides)
+                if not (pregame_main or audit_book):
                     pending_events[eid].append(mid)
                     continue
                 # These clocks belong to the previously accepted market and
@@ -979,6 +999,8 @@ class NativeTrading:
                     continue
                 result = await read_detail(eid, mid, sides)
                 if result is not None:
+                    if pregame_main:
+                        result[2]["pregame_main"] = True
                     yield result
 
             for eid, wanted in pending_events.items():
@@ -1087,9 +1109,8 @@ class NativeTrading:
                 )
             worker["last_completed_at"] = self.now().isoformat()
             pause = TURN_PAUSE_SECONDS
-            if venue == 'novig' and self.novig_t10_turn:
-                # Renew against the turn's start clock while the T−10 target
-                # is imminent. Slow metadata and writes count toward its pause.
+            if venue == 'novig' and self.novig_priority_turn:
+                # Renew priority books against the turn's start clock.
                 pause = max(0, pause - (self.now() - checked).total_seconds())
             await asyncio.sleep(pause)
 

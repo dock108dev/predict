@@ -9,6 +9,7 @@ from app.collection.current_policy import SPORTS
 from app.comparison.native_evidence import sportsbook_side
 from app.comparison.reference_scope import REQUEST_BOOKS
 from app.storage.native_trading_dashboard import current_games, current_offers
+from app.storage.native_trading_values import verified_main_line
 from app.storage.pregame_known_withdrawals import reference_known_unavailable
 from app.storage.store import stamp
 
@@ -117,7 +118,7 @@ def _venue_line(mark):
     if not price or not mark['executable']:
         return None
     role = quote['line_role']
-    if role == 'unknown' and (mark['reference'] or {}).get('main_line_evidence') is True:
+    if verified_main_line(role, mark['reference']):
         role = 'main'
     return dict(
         label=quote['selection_label'], side=quote['side'], line=quote['line'],

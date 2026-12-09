@@ -363,7 +363,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         links = {}
         registered = {game["event"]["id"] for game in games if game["registered"]}
         count = 0
-        refs, priced_expiries = {}, {}
+        refs, reference_main_lines, priced_expiries = {}, {}, {}
         notices, confirmations = {}, {}
         witnesses = {} if timing is not None else None
         matching_seconds = writes_seconds = 0.0
@@ -372,7 +372,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         prior_sql = """SELECT o.*, snap.book_evidence->>'admitted_at' evidence_admitted_at,
                 snap.dashboard_last_known, snap.fee_mode,
                 CASE WHEN saved.reference_as_of IS NULL THEN snap.reference
-                     ELSE jsonb_build_object('probability',snap.reference->'probability') END reference,
+                     ELSE jsonb_build_object('probability',snap.reference->'probability',
+                          'main_line_evidence',snap.reference->'main_line_evidence') END reference,
                 jsonb_build_object('id',o.id,'market_id',saved.market_id,'pull_id',saved.pull_id,
                     'revision',o.snapshot_id,'venue',o.venue,'bet_id',saved.bet_id,'kickoff',saved.kickoff,
                     'times',saved.times,'display',saved.display,'posted',saved.posted,
@@ -399,8 +400,9 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         priors = ({row["id"]: row for row in db.execute(prior_sql, (prior_ids,))}
                   if bulk_priors and prior_ids else {})
 
-        def remember(cid, reference_until, book):
+        def remember(cid, reference_until, book, ref):
             refs[cid] = reference_until
+            reference_main_lines[cid] = bool(reference_until and (ref or {}).get("main_line_evidence") is True)
             # This receipt clock is a collection-priority hint. The eligible
             # Dashboard book has an independent kickoff/lifecycle deadline.
             priced_expiries[cid] = (
@@ -456,7 +458,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     if revision(reported) != revision(receipt) or stamp(
                         reported["received_at"]
                     ) < stamp(receipt["received_at"]):
-                        remember(cid, prior["reference_valid_until"], receipt)
+                        remember(cid, prior["reference_valid_until"], receipt, prior["reference"])
                         continue
                     record = prior["record"]
                     admitted_at = prior["evidence_admitted_at"] or prior["published_at"]
@@ -464,7 +466,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             book_deadline = evidence["current_until"] or at.isoformat()
             if evidence["reason"] and not receipt.get("reason") and not reference_only:
                 if prior:
-                    remember(cid, prior["reference_valid_until"], prior["book"])
+                    remember(cid, prior["reference_valid_until"], prior["book"], prior["reference"])
                     continue
                 receipt = dict(receipt, reason=evidence["reason"], levels=[], complete=False)
             prior_link = prior["game_link"] if prior else None
@@ -568,7 +570,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                         WHERE id=%s""", (Jsonb(game_link), net_ev, cid))
                     count += 1
                     notices[receipt["venue"], event_league(record), current_row["family"]] = snapshot
-                remember(cid, reference_until, receipt)
+                remember(cid, reference_until, receipt, ref)
                 continue
             payload["row"].update(
                 revision=snapshot,
@@ -638,7 +640,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             ).fetchone()
             available -= saved["bytes"]
             count += 1
-            remember(cid, reference_until, receipt)
+            remember(cid, reference_until, receipt, ref)
             scope = receipt["venue"], event_league(record), value["family"]
             notices[scope] = snapshot
             if writes_started is not None:
@@ -693,6 +695,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                              for venue, _, _ in notices}
         if deferred_reason:
             return dict(state="deferred", reason=deferred_reason, published=count,
-                        references=refs, priced_expiries=priced_expiries, feed_publications=feed_publications)
-        return dict(state="ready", published=count, references=refs, priced_expiries=priced_expiries,
+                        references=refs, reference_main_lines=reference_main_lines,
+                        priced_expiries=priced_expiries, feed_publications=feed_publications)
+        return dict(state="ready", published=count, references=refs, reference_main_lines=reference_main_lines,
+                    priced_expiries=priced_expiries,
                     feed_publications=feed_publications)

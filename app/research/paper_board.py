@@ -16,7 +16,7 @@ from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import evaluate_at_posted_profit
 from app.diagnostics import failure
 from app.storage.native_trading_paper import paper_offers
-from app.storage.native_trading_values import dashboard_execution_until
+from app.storage.native_trading_values import dashboard_execution_until, verified_main_line
 from app.storage.pregame_known_withdrawals import phase_closed
 from app.storage.store import hashed, stamp
 
@@ -258,9 +258,13 @@ def _has_placed_bet(db, row):
     return False
 
 
+def in_final_pregame_window(starts_at, at):
+    return starts_at - timedelta(seconds=experiment.LATE_SECONDS) <= at < starts_at
+
+
 def _within_read_window(row, at):
     if row['config'].get('depth_policy') == paper_depth.LIVE_NET_POLICY:
-        return at < row['decision_deadline']
+        return in_final_pregame_window(row['decision_deadline'], at)
     return at <= row['target_at'] + READ_WINDOW
 
 
@@ -268,8 +272,7 @@ def _ticket(row, offer, at):
     revision = offer['snapshot_id']
     quote, book, reference = (offer[name] for name in ('quote', 'book', 'reference'))
     fees = row['config'].get('depth_policy') == paper_depth.LIVE_NET_POLICY
-    is_main = quote['line_role'] == 'main' or (quote['line_role'] == 'unknown'
-                                             and reference.get('main_line_evidence') is True)
+    is_main = verified_main_line(quote['line_role'], reference)
     if fees and (not is_main or quote['period'] != 'full_game'
                  or quote['family'] not in ('moneyline', 'spread', 'total')):
         return None

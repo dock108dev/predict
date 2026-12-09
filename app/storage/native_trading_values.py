@@ -259,6 +259,10 @@ def projection(
     )
 
 
+def verified_main_line(role, reference):
+    return role == 'main' or (role == 'unknown' and (reference or {}).get('main_line_evidence') is True)
+
+
 def dashboard_price(odds):
     return F(100, odds + 100) if odds > 0 else F(-odds, 100 - odds)
 

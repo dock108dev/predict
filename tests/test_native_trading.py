@@ -1112,27 +1112,29 @@ def test_novig_three_market_cutoff_retains_unsent_books_for_the_next_turn(monkey
     asyncio.run(exercise())
 
 
-def test_novig_renews_exact_t10_book_ahead_of_catalog_work(monkeypatch):
+@pytest.mark.parametrize("elapsed_seconds", [2, 420])
+def test_novig_renews_main_books_during_the_full_pregame_window(monkeypatch, elapsed_seconds):
     from app.collection.native_trading import NativeTrading
     from app.collection.novig_experiment_depth import PublicBookDepth
 
     async def exercise():
-        now = CUTOFF + timedelta(seconds=2)
+        now = CUTOFF + timedelta(seconds=elapsed_seconds)
         worker = NativeTrading(None, now=lambda: now)
         worker.enabled = lambda _venue=None: True
         spec = binding(99)
-        catalog = dict(novig_receipt(), status=200, sha256='1' * 64)
+        catalog = dict(novig_receipt(now), status=200, sha256='1' * 64)
         raw = dict(novig_market(spec, dict(price='0.75', qty=2000)), receipt=catalog)
         eid, mid = spec['event_id'], spec['market_id']
         event = dict(eventId=eid, league='NCAAB', status='OPEN_PREGAME', startsTs=raw['startsTs'])
-        worker.bindings = novig_bindings(event, {mid: raw}, catalog, at=CUTOFF, dashboard=True)
-        expiry = CUTOFF + timedelta(seconds=5)
+        worker.bindings = novig_bindings(event, {mid: raw}, catalog, at=now, dashboard=True)
+        expiry = now + timedelta(seconds=3)
         for cid in worker.bindings:
             worker.references[cid] = CUTOFF + timedelta(minutes=10)
+            worker.reference_main_lines[cid] = elapsed_seconds > 10
             worker.priced_expiries[cid] = expiry
-        worker.attempted['novig', eid, mid] = CUTOFF
+        worker.attempted['novig', eid, mid] = now - timedelta(seconds=2)
         plan, _ = worker._book_plan('novig')
-        assert worker.novig_t10_turn and plan == worker.bindings
+        assert worker.novig_priority_turn and plan == worker.bindings
 
         recorded = []
         monkeypatch.setattr(worker, '_record_novig_attempts', recorded.extend)
@@ -1147,11 +1149,18 @@ def test_novig_renews_exact_t10_book_ahead_of_catalog_work(monkeypatch):
         novig = SimpleNamespace(read_book=read_book)
         result = [batch async for batch in worker._novig_batches(novig, plan, now + timedelta(seconds=6))]
         assert len(result) == 1 and result[0][0]
-        assert recorded[-1]['http_status'] == 200
-        assert recorded[-1]['started_at'] == now
-        assert recorded[-1]['response_at'] == now.isoformat()
-        assert recorded[-1]['valid_until'] == now + timedelta(seconds=5)
+        if elapsed_seconds <= 10:
+            assert recorded[-1]['http_status'] == 200
+            assert recorded[-1]['started_at'] == now
+            assert recorded[-1]['response_at'] == now.isoformat()
+            assert recorded[-1]['valid_until'] == now + timedelta(seconds=5)
+        else:
+            assert not recorded
+            assert result[0][2]['pregame_main'] is True
         assert not worker._book_plan('novig')[0]
+        now = CUTOFF + timedelta(minutes=10)
+        assert not worker._book_plan('novig')[0]
+        assert not worker.novig_priority_turn
 
     asyncio.run(exercise())
 
