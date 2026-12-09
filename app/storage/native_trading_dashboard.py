@@ -1530,19 +1530,24 @@ def _coverage_access(db, *, sport):
     row = db.execute("""SELECT status#>'{background_work,progress,dashboard_depth,access_gaps}' access,
         status#>'{background_work,progress,dashboard_depth,league_access_gaps}' leagues,
         status#>'{background_work,progress,dashboard_depth,feed_activity}' activity,
+        (SELECT jsonb_object_agg(feed->>'provider', jsonb_build_object('state', feed->'state', 'reason', feed->'reason'))
+         FROM jsonb_array_elements(status#>'{worker_health,feeds}') feed
+         WHERE feed->>'owner'='dashboard_collector' AND feed->>'provider' IS NOT NULL) health,
         paused_sources,global_stopped FROM public.data_runtime WHERE singleton""").fetchone() or {}
     scoped = {
         venue: {league: reason for league, reason in leagues.items() if not sport or sport == league}
         for venue, leagues in (row.get("leagues") or {}).items()
     }
     activity = row.get("activity") or {}
+    health = row.get("health") or {}
     return {
         venue: dict(
             reason=(row.get("access") or {}).get(venue),
             leagues=scoped.get(venue, {}),
             collection="collection_stopped" if row.get("global_stopped") else
             "source_paused" if venue in (row.get("paused_sources") or ()) else None,
-            **({"activity": activity[venue]} if venue in activity else {}),
+            **({"activity": {**activity.get(venue, {}), **health.get(venue, {})}}
+               if venue in activity or venue in health else {}),
         )
         for venue in VENUES
     }

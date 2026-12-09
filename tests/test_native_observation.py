@@ -491,6 +491,26 @@ def test_novig_late_window_prioritizes_verified_main_over_older_alternates():
     assert list(plan) == ["main", "alternate-0", "alternate-1"]
 
 
+@pytest.mark.parametrize('oldest', ['near', 'distant'])
+def test_novig_two_urgent_books_leave_one_slot_for_existing_rotation(oldest):
+    at = stamp('2026-12-09T15:50:00Z')
+    trader = NativeTrading(None, now=lambda: at)
+    for market, minutes in (('main-one', 9), ('main-two', 9), ('near', 60), ('distant', 180)):
+        main = market.startswith('main-')
+        trader.bindings[market] = dict(
+            venue='novig', event_id=market, market_id=market,
+            _record=dict(event=dict(scheduled_start=(at + timedelta(minutes=minutes)).isoformat()),
+                         comparison_source_metadata=dict(alternate=not main)),
+        )
+        if main:
+            trader.references[market] = at + timedelta(minutes=9)
+        if market in ('near', 'distant') and market != oldest:
+            trader.attempted['novig', market, market] = at - timedelta(seconds=31)
+
+    plan, _ = trader._book_plan('novig')
+    assert list(plan) == ['main-one', 'main-two', oldest]
+
+
 def test_novig_turn_keeps_capacity_for_one_due_source_main_market():
     at = stamp("2026-11-29T06:00:58Z")
     trader = NativeTrading(None, now=lambda: at)

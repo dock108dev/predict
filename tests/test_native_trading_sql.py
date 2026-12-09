@@ -1273,7 +1273,10 @@ class NativeTradingSQL(PregameFixture):
                 access_gaps={"prophetx": "prophetx_market_data_entitlement_denied"},
                 league_access_gaps={"prophetx": {"NBA": "prophetx_tournament_id_unverified"}},
                 feed_activity={"kalshi": {"last_success_at": at.isoformat()}},
-            ))))
+        ))), worker_health=dict(feeds=[
+            dict(provider="novig", owner="dashboard_collector", state="failed", reason="ValueError"),
+            dict(provider="novig", owner="fee_catalog", state="receiving", reason=None),
+        ]))
             with db.transaction(force_rollback=True):
                 db.execute("DELETE FROM data_runtime")
                 db.execute("""INSERT INTO data_runtime
@@ -1287,6 +1290,8 @@ class NativeTradingSQL(PregameFixture):
                                     for row in all_venues["coverage"]))
                 self.assertEqual(all_venues["access"]["kalshi"]["collection"], "source_paused")
                 self.assertEqual(all_venues["access"]["kalshi"]["activity"], {"last_success_at": at.isoformat()})
+                self.assertEqual(all_venues["access"]["novig"]["activity"],
+                                 dict(state="failed", reason="ValueError"))
                 self.assertEqual(all_venues["access"]["prophetx"], dict(
                     reason="prophetx_market_data_entitlement_denied", collection=None,
                     leagues={"NBA": "prophetx_tournament_id_unverified"},

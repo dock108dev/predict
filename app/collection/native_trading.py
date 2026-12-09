@@ -653,7 +653,11 @@ class NativeTrading:
             limit -= len(renewals)
             distant_reserve = min(len(distant), share - sum(not row[4] for row in renewals))
             near_reserve = min(len(near), share - sum(row[4] and not row[3] for row in renewals))
-            hot_count = min(len(hot), limit - near_reserve - distant_reserve)
+            # Pregame priority can leave fewer slots than the two ordinary
+            # cohorts want to reserve. Give those slots to the oldest due.
+            reserved = sorted(near[:near_reserve] + distant[:distant_reserve])[:limit]
+            distant_reserve = sum(not row[4] for row in reserved)
+            hot_count = min(len(hot), limit - len(reserved))
             near_count = min(len(near), limit - hot_count - distant_reserve)
             selected = (
                 urgent + renewals + _choose_books(hot, hot_count) + _choose_books(near, near_count)

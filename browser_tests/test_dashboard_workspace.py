@@ -1555,6 +1555,7 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
     state = "ready"
     failed = False
     requests = []
+    feed_state = "failed"
 
     def quote(identity, league, ev):
         return dict(offer(), id=identity * 64, bet_id=identity, league=league,
@@ -1571,9 +1572,12 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         if path == "/":
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif path == "/api/research/dashboard":
-            requests.append(path)
+            requests.append((path, route.request.headers.get('if-none-match')))
             if failed:
                 route.fulfill(status=503)
+                return
+            if route.request.headers.get('if-none-match') == f'"{revision}"' and state == 'ready':
+                route.fulfill(status=304)
                 return
             built = at + timedelta(seconds=revision)
             rows = [first, second] if revision == 0 else [replacement]
@@ -1585,9 +1589,10 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
                 served_at=(at + timedelta(seconds=served_after)).isoformat(), snapshot_built_at=built.isoformat(),
                 snapshot_valid_until=(built + timedelta(seconds=30)).isoformat(),
                 focused_updates=True, focused_scopes=True, ranked_offers=[second],
+                venue_books=[dict(venue='novig', access=dict(activity=dict(state=feed_state)))],
                 rows=rows, total=len(rows), offset=0))
         elif path == "/api/research/dashboard-live":
-            requests.append(path)
+            requests.append((path, None))
             route.fulfill(status=503)
         elif (asset := ASSETS / Path(path).name).is_file():
             route.fulfill(path=asset)
@@ -1597,11 +1602,15 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page(viewport={"width": width, "height": 844})
+        page.clock.install()
         page.add_init_script("window.EventSource = class {constructor(){window.stream=this;} close(){}};")
         page.route("**/*", serve)
         page.goto("http://predict.fixture/")
+        page.evaluate('window.boardInstance = true')
         rows = page.locator("#dashboard-rows tr[data-bet]")
         expect(rows).to_have_count(2)
+        feed_warning = page.get_by_text('Novig price updates delayed.', exact=True)
+        expect(feed_warning).to_be_visible()
         expect(rows.locator('.dashboard-quoted-ev')).to_have_text(['+2.00%', '+8.00%'])
         expect(rows.locator('.dashboard-book-cue').first).to_contain_text('$99')
         assert rows.evaluate_all("(rows) => rows.map(row => row.dataset.bet)") == ["a", "b"]
@@ -1633,24 +1642,28 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         page.evaluate("stream.onmessage({data:JSON.stringify({sports:['NCAAB','NHL','MLB']})})")
         state = "ready"
         served_after = revision = 32
-        refresh.click()
+        feed_state = 'receiving'
+        page.clock.run_for(5_100)
         expect(rows).to_have_count(1)
         expect(rows.first).to_have_attribute("data-bet", "c")
         expect(delayed).to_be_hidden()
+        expect(feed_warning).to_be_hidden()
         failed = True
-        refresh.click()
+        page.clock.run_for(5_100)
         expect(page.get_by_text('Couldn’t refresh the board. Showing the last successful read.')).to_be_visible()
         expect(rows.first).to_have_attribute('data-bet', 'c')
         failed = False
+        with page.expect_response('**/api/research/dashboard?*'):
+            page.evaluate("dispatchEvent(new Event('online'))")
+        assert requests[-1][1] is None
+        expect(page.get_by_text('Couldn’t refresh the board. Showing the last successful read.')).to_be_hidden()
         revision = 0
         with page.expect_response('**/api/research/dashboard?*'):
             refresh.click()
         expect(refresh).to_be_enabled()
         expect(rows.first).to_have_attribute('data-bet', 'c')
-        revision = 33
-        refresh.click()
-        expect(page.get_by_text('Couldn’t refresh the board. Showing the last successful read.')).to_be_hidden()
-        assert set(requests) == {"/api/research/dashboard"}
+        assert page.evaluate('window.boardInstance')
+        assert {path for path, _ in requests} == {"/api/research/dashboard"}
         browser.close()
 
 

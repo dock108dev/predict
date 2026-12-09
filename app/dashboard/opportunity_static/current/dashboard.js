@@ -1695,6 +1695,7 @@ function renderVenueBooks(venues = []) {
       Date.parse(feed.last_stream_gap_at) >= Date.parse(feed.last_stream_response_at));
     const health = access.collection === 'source_paused' ? 'Paused'
       : access.collection === 'collection_stopped' ? 'Collection stopped'
+      : priceUpdatesDelayed(access) ? 'Price updates delayed'
       : access.reason === 'prophetx_production_affiliate_key_and_tournament_ids_required' ||
         access.reason === 'prophetx_market_data_entitlement_denied' ? 'Access needed'
         : access.reason ? readable(access.reason) : streamGap ? 'Stream interrupted'
@@ -1732,6 +1733,10 @@ function renderVenueBooks(venues = []) {
     }));
     if (focused) [...venueList.children].find(item => item.dataset.venue === focused)?.querySelector('button')?.focus({preventScroll: true});
   }
+}
+
+function priceUpdatesDelayed(access) {
+  return !access.collection && ['failed', 'retrying', 'stalled'].includes(access.activity?.state);
 }
 
 function renderSnapshotClock(packet) {
@@ -1821,6 +1826,11 @@ function render(packet) {
   const onlyUnranked = upcomingView() && currentRows.length && currentRows.every(row => row.upcoming_unranked);
   const message = noLive && page.length ? 'No ranked live offers. Showing last-seen quotes.'
     : dashboardState(packet, page.length && !(onlyUnranked && packet.live_total === 0));
+  const venue = field('venue').value;
+  const delayedVenues = savedView() ? [] : (packet.venue_books || []).filter(entry =>
+    (!venue || entry.venue === venue) && entry.access && priceUpdatesDelayed(entry.access));
+  const feedMessage = delayedVenues.length
+    ? `${delayedVenues.map(entry => bookName(entry.venue)).join(', ')} price updates delayed.` : '';
   if (!boardReadFailed) {
     const due = deliveryDue(packet, now);
     if (delayedSnapshot(packet) || (!packet.worktable && due)) {
@@ -1830,7 +1840,7 @@ function render(packet) {
     } else if (packet.worktable && (packet.snapshot_state === 'refreshing' || due)) {
       showBoardStatus('Updating board. Showing last published offers.', 'saved');
     } else if (failedSports.size) showBoardStatus(`Live updates delayed for ${[...failedSports.keys()].join(', ')}.`, 'saved');
-    else showBoardStatus(message);
+    else showBoardStatus([feedMessage, message].filter(Boolean).join(' '), feedMessage ? 'saved' : 'checked');
   }
   pages.hidden = !currentRows.length && !offset;
   previous.hidden = next.hidden = !offset && !packet.landing_sampled && packet.total <= pageSize();
@@ -2275,7 +2285,7 @@ async function refresh(resetOrder = false, manual = false) {
   try {
     let requestStarted = performance.now();
     const live = rankedView() ? {live: '1', ...(pins.size && {pins: [...pins].join(',')})} : {};
-    const knownVersion = !manual && hasPrebuiltPage && !savedBoard()
+    const knownVersion = !manual && !boardReadFailed && hasPrebuiltPage && !savedBoard()
       ? snapshot.snapshot_etag || snapshot.snapshot_version : undefined;
     let packet = await get('/api/research/dashboard', {...params, ...live}, signal, knownVersion);
     const observeClock = () => packet.snapshot_built_at
@@ -2539,6 +2549,7 @@ document.addEventListener('visibilitychange', () => {
     refreshCommitted();
   }
 });
+window.addEventListener('online', () => refreshCommitted());
 window.addEventListener('pagehide', event => {
   saveDashboardWindow();
   connectionEpoch++;
