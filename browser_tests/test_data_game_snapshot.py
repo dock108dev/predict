@@ -185,13 +185,21 @@ class DataGameSnapshot(PregameFixture):
                 await form.get_by_role("button", name="Apply").click()
                 await expect(rows).to_have_count(1)
                 await expect(rows.first).to_contain_text("+300")
-                await rows.first.get_by_role("link", name=title).click()
+                if width == 1180:
+                    await rows.first.locator(".data-main-odds").first.click()
+                else:
+                    await rows.first.get_by_role("link", name=title).press("Enter")
+                await expect(form).to_be_hidden()
                 alternates = page.get_by_text("Alternates (1)", exact=True)
                 await expect(alternates).to_be_visible()
                 await alternates.click()
                 await expect(
                     page.locator("details[open] .data-game-offers")
                 ).to_contain_text("-8")
+                if width == 1180:
+                    await page.get_by_role("link", name="View game history").click()
+                    await page.get_by_role("link", name="Back to game", exact=True).click()
+                    await expect(page.get_by_role("heading", name=title)).to_be_visible()
                 await page.get_by_role("button", name="Back to games").click()
                 await expect(rows.first.get_by_role("link")).to_be_focused()
                 await expect(form.get_by_label("Max odds")).to_have_value("+300")
@@ -212,7 +220,7 @@ class DataGameSnapshot(PregameFixture):
                 "data-offer-revision", a_line["revision"]
             )
             a_evidence = await page.get_by_role(
-                "link", name="Exact evidence"
+                "link", name="View price details"
             ).first.get_attribute("href")
             assert parse_qs(urlsplit(a_evidence).query)["revision"] == [
                 a_line["revision"]
@@ -291,6 +299,10 @@ class DataGameSnapshot(PregameFixture):
             await page.get_by_role("link", name="Back to game").click()
             await expect(main_line).to_have_attribute(
                 "data-offer-revision", b_line["revision"]
+            )
+            await main_line.locator(".data-main-odds").click()
+            await expect(saved).to_have_attribute(
+                "href", re.compile("revision=" + b_line["revision"])
             )
             await browser.close()
 

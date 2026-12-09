@@ -97,6 +97,10 @@
   inset-inline-end: var(--workbench-gutter);
 }
 
+.workspace-open-row { cursor: pointer; }
+.workspace-open-row:is(:hover,:focus-within) { background: var(--decision-wash); }
+.workspace-open-row:is(:hover,:focus-within) > td { background: transparent; }
+
 @media (max-width: 500px) {
   :root .research-page.workbench-page.decision-workspace {
     --workbench-gutter: 12px;

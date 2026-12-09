@@ -30,6 +30,7 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
         decided_at="2026-12-05T21:50:00.420Z",
         fees_included=fees_included,
         game_id="c" * 64,
+        pull_id="pull-example",
         tickets=[
             dict(
                 id="ticket",
@@ -98,12 +99,11 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
         page.goto(base + "/experiments?view=trades&trade_capture=retained_replay")
         assert page.url == base + "/experiments"
         expect(page.get_by_role("link", name="Replay results")).to_have_count(0)
-        empty = "No qualifying paper trades recorded yet." if fees_included else "No T−10 paper trades recorded yet."
-        expect(page.get_by_text(empty)).to_be_visible()
+        expect(page.get_by_text("No qualifying paper trades recorded yet.")).to_be_visible()
         if fees_included:
             expect(page.get_by_text("Above 3% EV after fees", exact=False)).to_be_visible()
         expect(
-            page.get_by_role("link", name="Open experiment audit")
+            page.get_by_role("link", name="Review games")
         ).to_have_attribute(
             "href", f"/experiments?campaign={campaign['id']}&view=audit"
         )
@@ -123,22 +123,33 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
         expect(page.get_by_text("Expected P&L")).to_be_visible()
         expect(page.get_by_text("$1.17", exact=True)).to_be_visible()
         assert page.locator("body").evaluate("(body) => body.scrollWidth") == width
+        address = page.url
+        rows.get_by_text("+245", exact=True).click()
+        expect(rows.get_by_text("Pregame check", exact=True)).to_be_visible()
+        expect(rows.get_by_role("link", name="Capture log")).to_be_hidden()
+        rows.get_by_text("Source records", exact=True).click()
+        expect(rows.get_by_role("link", name="Capture log")).to_have_attribute(
+            "href", f"/admin?section=t-10&campaign_id={campaign['id']}&game_id={game['game_id']}&target_at=2026-12-05T21%3A50%3A00Z"
+        )
+        assert page.url == address
+        rows.get_by_text("Trade details", exact=True).press("Space")
+        expect(rows.get_by_text("Pregame check", exact=True)).to_be_hidden()
         page.clock.fast_forward(11000)
         expect(page.locator("#experiments-status")).to_contain_text(
             "Showing the last saved paper trades."
         )
         expect(rows).to_contain_text("Stetson at Miami (FL)")
         assert requests == ["/api/research/workspace/paper-trades"] * 3
-        page.get_by_role("link", name="Open experiment audit").click()
+        page.get_by_role("link", name="Review games").click()
         expect(
-            page.get_by_role("heading", name="Experiment audit", level=1)
+            page.get_by_role("heading", name="Game-by-game review", level=1)
         ).to_be_visible()
         expect(page.locator("#experiments-status")).to_have_text(
             "The experiment could not be loaded."
         )
         page.get_by_role("button", name="Retry experiment").click()
         expect(
-            page.get_by_role("region", name="First paper decisions")
-        ).to_contain_text("No first paper decisions recorded")
+            page.get_by_role("region", name="Game decisions")
+        ).to_contain_text("No game decisions recorded")
         expect(page.get_by_role("button", name="Retry experiment")).to_be_hidden()
         browser.close()

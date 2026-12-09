@@ -6,6 +6,7 @@ import {calculationReason, lastKnownSportsbookEV} from './dashboard-price-eviden
 import {targetProfitSummary} from './dashboard-win-target.js';
 import {clock} from './desk-preferences.js';
 import {t10TrailLink} from './paper-t10-link.js';
+import {isRowClick} from './workspace-ui.js';
 import {adjustViewport, captureQuotePosition, rememberQuotePosition, showPhoneResults, takeQuotePosition,
   visibleDashboardRow, visibleRowPosition} from './dashboard-position.js';
 import {quoteFeeAssumption} from './pregame-evidence.js';
@@ -815,12 +816,12 @@ function savedFairBadge(row) {
 }
 
 function offerRow(row, expanded) {
-  const tr = node('tr');
+  const tr = node('tr', undefined, 'workspace-open-row');
   tr.dataset.bet = betKey(row);
   tr.setAttribute('role', 'row');
   activationOffers.set(tr, row);
   tr.onclick = event => {
-    if (!event.target.closest('button,a,details')) inspect(activationOffer(event.currentTarget), undefined,
+    if (isRowClick(event)) inspect(activationOffer(event.currentTarget), undefined,
       event.currentTarget.querySelector('button[data-focus-key]'));
   };
   cell(tr, 'Game', node('strong', row.game), node('small', `${row.league} · ${dateTime(row.kickoff)}`));

@@ -61,9 +61,10 @@ function harness(query=initial,{mobile=false}={}){
  const strip=source=>source.replace(/^import .*;\n/gm,'').replace(/export /g,'');
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/comparison-board.js','utf8'))+';return {american,rational};})()',context));
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-format.js','utf8'))+';return {dateTime,venue,percent,odds,selection,number,readable,fairOdds};})()',context));
+ Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-ui.js','utf8'))+';return {makeRowClickable};})()',context));
  context.bookName=context.venue;
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/data-market.js','utf8'))+';return {marketRow,recentCaptureRow,renderMarket,renderMarketInput};})()',context));
- Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/data-upcoming.js','utf8'))+';return {cancelUpcoming,isUpcomingData,showUpcoming};})()',context));
+ Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/data-upcoming.js','utf8'))+';return {cancelUpcoming,isUpcomingData,showUpcoming,upcomingGameHref};})()',context));
  vm.runInNewContext(fs.readFileSync('app/dashboard/opportunity_static/current/data.js','utf8').replace(/^import .*;\n/gm,''),context,{filename:'data.js'});
  const path=call=>new URL(call.url,'http://fixture').pathname;
  async function reply(endpoint,value,status=200){const call=calls.find(call=>!call.settled&&!call.aborted&&path(call)===(endpoint==='/api/research/games'?listEndpoint:endpoint));assert(call,'expected pending '+endpoint+'; got '+calls.filter(call=>!call.settled).map(call=>call.url));call.settled=true;call.resolve({ok:status>=200&&status<300,status,headers:new Headers(),json:async()=>structuredClone(endpoint==='/api/research/games'&&listEndpoint.endsWith('markets')&&value.rows?{...value,rows:[market]}:value)});await tick();await tick();return call;}

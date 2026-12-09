@@ -39,6 +39,15 @@
 .experiment-paper-row p,.experiment-paper-row small { margin:4px 0 0; color:var(--muted); font-size:.8125rem; }
 .experiment-paper-row small { display:block; }
 .experiment-paper-row a { display:inline-flex; align-items:center; min-block-size:40px; color:var(--p-accent); }
+.experiment-paper-details { grid-column:1 / -1; }
+.experiment-paper-details summary, .experiment-first-decision-rows summary {
+  width:fit-content;
+  min-block-size:40px;
+  align-content:center;
+  color:var(--p-accent);
+  cursor:pointer;
+}
+.experiment-paper-details > dl { margin-block:4px; }
 .experiment-paper-tickets li {
   display:grid;
   grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr));
@@ -55,6 +64,7 @@
 
 @media (max-width:640px) {
   .experiment-paper-row { grid-template-columns:1fr; }
-  .experiment-paper-heading > a,.experiment-paper-row a { min-block-size:44px; }
+  .experiment-paper-heading > a,.experiment-paper-row a,.experiment-paper-details summary,
+  .experiment-first-decision-rows summary { min-block-size:44px; }
   .experiment-paper-tickets li { grid-template-columns:minmax(0,1.5fr) minmax(0,1fr); }
 }

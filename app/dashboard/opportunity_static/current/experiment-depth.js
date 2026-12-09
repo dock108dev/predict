@@ -1,6 +1,6 @@
-import {count, label, link, node, pairs, pct, readJSON, table, time, usd} from './workspace-ui.js';
+import {count, label, link, makeRowClickable, node, pairs, pct, readJSON, table, time, usd} from './workspace-ui.js';
 import {selection, venue} from './workspace-format.js';
-import {t10TrailLink} from './paper-t10-link.js';
+import {t10TrailHref} from './paper-t10-link.js';
 import {decisionCutoff, validCutoff} from './research-campaigns.js';
 import {bookPrice, tradePrice} from './research-run.js';
 
@@ -170,10 +170,10 @@ const firstStates={trade:'Paper trade',pass:'Pass',source_failure:'Source failur
 const firstStateCounts={trade:['paper trade'],pass:['verified pass','verified passes'],
   evidence_failure:['lacked evidence','lacked evidence'],source_failure:['sportsbook capture failure'],
   deadline_miss:['missed the processing deadline','missed the processing deadline']};
-const firstReasons={ev_below_floor:'Below the EV floor',qualified_paper_trade:'Qualified at the live decision',
-  qualified_dashboard_trade:'Qualified from the live Dashboard',
-  dashboard_read_window_missed:'No Dashboard read during the T−10 window',
-  no_nonconflicting_dashboard_trade:'No eligible nonconflicting trade on the Dashboard',
+const firstReasons={ev_below_floor:'Below the minimum EV',qualified_paper_trade:'Met the experiment rules',
+  qualified_dashboard_trade:'Met the experiment rules',
+  dashboard_read_window_missed:'Prices could not be checked before the deadline',
+  no_nonconflicting_dashboard_trade:'No trade met the rules for this game',
   dashboard_offers_unavailable:'No current matched Dashboard offers at the read',
   dashboard_sizing_failed:'Paper sizing failed for a qualifying Dashboard offer',
   dashboard_evidence_read_timeout:'The committed offer read timed out',
@@ -215,17 +215,19 @@ function firstDecisionRows(rows, campaign) {
         detail.append(node('small',`Venue confirmation ended ${exactClock(validUntil)}`));
       }
     }
-    const campaignId = row.campaign_id || campaign;
-    if (campaignId && row.game_id) detail.append(t10TrailLink({...row, campaign_id: campaignId}));
     const audit=node('details');
-    audit.append(node('summary',`Decided ${exactClock(row.decided_at)}`),pairs({
-      'T−10 checkpoint':exactClock(row.target_at),'Source deadline':exactClock(row.deadline_at),
-      'First visible deadline':exactClock(row.decision_deadline_at),
-      ...(row.payload?.source==='dashboard' ? {'Dashboard read':exactClock(row.board_read_at)} :
-        {'Source commit':exactClock(row.source_commit_at),'Official evidence recorded':exactClock(row.official_recorded_at)}),
-      ...(row.quote_expires_at ? {'Quote expiry':exactClock(row.quote_expires_at)} : {}),
+    const summary=node('summary','Decision details');
+    audit.append(summary,pairs({
+      'Scheduled check':exactClock(row.target_at),'Decision recorded':exactClock(row.decided_at),
+      'Decision deadline':exactClock(row.decision_deadline_at),
+      ...(row.payload?.source==='dashboard' ? {'Prices checked':exactClock(row.board_read_at)} :
+        {'Odds received':exactClock(row.source_commit_at),'Evidence saved':exactClock(row.official_recorded_at)}),
+      ...(row.quote_expires_at ? {'Quote expired':exactClock(row.quote_expires_at)} : {}),
     }));
+    const campaignId = row.campaign_id || campaign;
+    if (campaignId && row.game_id) audit.append(link('Capture log',t10TrailHref({...row,campaign_id:campaignId})));
     item.append(detail,audit);
+    makeRowClickable(item,summary);
     list.append(item);
   }
   return list;
@@ -238,7 +240,7 @@ function firstDecisionGroups(rows, campaign) {
     groups.get(row.target_at).push(row);
   }
   return [...groups].flatMap(([target,games])=>[
-    node('p','T−10 '+exactClock(target),'workspace-caption'),firstDecisionRows(games,campaign),
+    node('p','Pregame check '+exactClock(target),'workspace-caption'),firstDecisionRows(games,campaign),
   ]);
 }
 
@@ -249,7 +251,7 @@ export function verifiedDecisionWave(rows) {
 }
 
 function firstDecisionSummary(rows, date, truncated) {
-  if (!rows.length) return `No first paper decisions recorded ${date ? 'for this game date' : 'since yesterday'} (Eastern time).`;
+  if (!rows.length) return `No game decisions recorded ${date ? 'for this game date' : 'since yesterday'} (Eastern time).`;
   const totals=Object.fromEntries(Object.keys(firstStateCounts).map(state=>[state,0]));
   for (const {state} of rows) totals[state]++;
   const values=Object.entries(firstStateCounts).filter(([state])=>state==='trade' || state==='pass' || totals[state])
@@ -262,10 +264,10 @@ function firstDecisionSummary(rows, date, truncated) {
 
 export function firstDecisions(endpoint,campaign,date) {
   const section=node('section',undefined,'experiment-capture-health experiment-first-decisions');
-  const title=node('h3','First paper decisions');
+  const title=node('h3','Game decisions');
   title.id='experiment-first-decision-title';
   section.setAttribute('aria-labelledby',title.id);
-  const status=node('p','Reading first paper decisions…','workspace-caption');
+  const status=node('p','Loading game decisions…','workspace-caption');
   status.setAttribute('role','status');
   const outcomes=node('div');
   const skipped=node('details'), skippedTitle=node('summary','Why games were skipped');
@@ -274,9 +276,12 @@ export function firstDecisions(endpoint,campaign,date) {
   const earlier=node('details'), earlierTitle=node('summary','Earlier games');
   earlier.append(earlierTitle);
   earlier.hidden=true;
-  const audit=link('Open first-decision audit JSON',endpoint);
-  audit.hidden=true;
-  section.append(title,status,outcomes,skipped,earlier,audit);
+  const source=node('details');
+  const audit=link('Download decision records (JSON)',endpoint);
+  audit.download='predict-game-decisions.json';
+  source.hidden=true;
+  source.append(node('summary','Source records'),audit);
+  section.append(title,status,outcomes,skipped,earlier,source);
   let request, closed=false, rendered=null, known=new Set(), timer;
   async function refresh() {
     if (closed || request || document.hidden || !section.isConnected) return;
@@ -292,7 +297,7 @@ export function firstDecisions(endpoint,campaign,date) {
       const rows=value.decisions;
       const message=firstDecisionSummary(rows,date,value.truncated);
       if (status.textContent!==message) status.textContent=message;
-      audit.hidden=false;
+      source.hidden=false;
       const identities=rows.map(({game_id,schedule_id,target_at,decided_at})=>JSON.stringify([game_id,schedule_id,target_at,decided_at]));
       const revision=JSON.stringify(identities);
       if (rendered===revision) return;
@@ -313,7 +318,7 @@ export function firstDecisions(endpoint,campaign,date) {
       earlier.replaceChildren(earlierTitle,...(previous.length ? [firstDecisionRows(previous,campaign)] : []));
     } catch {
       if (closed || request!==active) return;
-      const message=rendered===null ? 'First paper decisions are temporarily unavailable.' : 'Showing the last first paper decisions. Refresh is temporarily unavailable.';
+      const message=rendered===null ? 'Game decisions are temporarily unavailable.' : 'Showing the last saved decisions. Refresh is temporarily unavailable.';
       if (status.textContent!==message) status.textContent=message;
     } finally {
       if (request===active) request=null;

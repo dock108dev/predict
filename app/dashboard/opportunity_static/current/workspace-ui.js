@@ -26,6 +26,20 @@ export function link(title, href, className) {
   element.href = href;
   return element;
 }
+export function isRowClick(event) {
+  return event.button === 0 && !event.defaultPrevented &&
+    !(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) &&
+    !event.target.closest?.('a,button,details,input,select,textarea,label,[contenteditable]') &&
+    window.getSelection()?.isCollapsed !== false;
+}
+export function makeRowClickable(row, action) {
+  row.classList.add('workspace-open-row');
+  row.addEventListener('click', event => {
+    if (!isRowClick(event)) return;
+    action.focus({preventScroll:true});
+    action.click();
+  });
+}
 export function card(title, action = null) {
   const element = node('article', undefined, 'workspace-card');
   const heading = node('h2', action ? undefined : title);

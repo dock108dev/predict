@@ -123,8 +123,13 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
         elif url.path.startswith("/view/current/"):
             route.fulfill(path=ASSETS / Path(url.path).name)
         elif url.path == "/api/research/data/results":
-            score_reads.append(parse_qs(url.query))
-            route.fulfill(json=dict(rows=[], offset=0))
+            query = parse_qs(url.query)
+            score_reads.append(query)
+            rows = [] if query.get("tracked_game") else [
+                dict(id="fixture-result", title="Away at Home", league="NCAAB", event={},
+                     outcome=dict(data=dict(home_score=79, away_score=68, final=True)))
+            ]
+            route.fulfill(json=dict(rows=rows, offset=0))
         elif url.path == "/api/admin/status":
             route.fulfill(
                 json=dict(
@@ -196,6 +201,11 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
             "No retained odds-provider score for this game."
         )
         assert score_reads[-1] == dict(tracked_game=[tracked_game], sport=["NCAAB"])
+        page.goto(base + "/data?evidence=populations")
+        result = page.get_by_role("row").filter(has_text="Away at Home")
+        result.get_by_text("68–79", exact=False).click()
+        expect(result.get_by_text("Source record", exact=True)).to_be_visible()
+        expect(result.locator("pre")).to_be_hidden()
 
         page.goto(base + "/settings")
         expect(page.get_by_role("button", name="Stop collection")).to_be_enabled()

@@ -1,5 +1,5 @@
 import {dateTime, number, odds, percent, selection, venue} from './workspace-format.js';
-import {node} from './workspace-ui.js';
+import {makeRowClickable, node} from './workspace-ui.js';
 import {compareReadTimes} from './dashboard-committed.js';
 import {adjustViewport, visibleDashboardRow} from './dashboard-position.js';
 
@@ -21,10 +21,24 @@ export function isUpcomingData(query) {
     && query.get('reference_scope') !== 'all';
 }
 
+export function upcomingGameHref(query) {
+  const filters = query.has('game_filters') ? new URLSearchParams(query.get('game_filters')) : query;
+  const next = gameFilters(filters);
+  next.set('upcoming_game', query.get('upcoming_game'));
+  return '/data?' + next;
+}
+
+function gameFilters(query) {
+  return new URLSearchParams([...fields, 'offset'].filter(key => query.has(key)).map(key => [key, query.get(key)]));
+}
+
 function gameLink(game, query, navigate) {
   const next = new URLSearchParams(query);
   next.set('upcoming_game', game.id);
   const link = node('a', game.title, 'data-game-link');
+  const action = node('span', 'View game ›', 'data-game-action');
+  action.setAttribute('aria-hidden', 'true');
+  link.append(action);
   link.dataset.upcomingControl = 'game:' + game.id;
   link.href = '/data?' + next;
   link.addEventListener('click', event => {
@@ -41,7 +55,7 @@ function offerLabel(offer, family) {
 }
 
 function evidenceLink(offer, query) {
-  const link = node('a', 'Exact evidence');
+  const link = node('a', 'View price details', 'research-button');
   const exact = new URLSearchParams(query);
   for (const [key, value] of Object.entries({view:'captures', market:offer.market_id, pull:offer.pull_id,
     offer:offer.offer_id, revision:offer.revision})) exact.set(key, value);
@@ -75,7 +89,9 @@ function grid(games, query, navigate) {
     row.dataset.upcomingAnchor = game.id;
     const matchup = node('div');
     const heading = node('h3');
-    heading.append(gameLink(game, query, navigate));
+    const open = gameLink(game, query, navigate);
+    heading.append(open);
+    makeRowClickable(row, open);
     matchup.append(heading, node('small', game.sport + ' · ' + dateTime(game.starts_at)));
     row.append(matchup);
     for (const [family, label] of Object.entries(families)) {
@@ -103,7 +119,11 @@ function offerList(offers, family, query) {
     if (offer.price_at || offer.checked_at) {
       line.append(node('small', dateTime(offer.price_at || offer.checked_at)));
     }
-    if (offer.offer_id && offer.pull_id) line.append(evidenceLink(offer, query));
+    if (offer.offer_id && offer.pull_id) {
+      const open = evidenceLink(offer, query);
+      line.append(open);
+      makeRowClickable(line, open);
+    }
     list.append(line);
   }
   return list;
@@ -141,8 +161,10 @@ function renderGame(game, query, navigate, disclosureState, focusHeading) {
     return;
   }
   results.append(node('p', game.sport + ' · ' + dateTime(game.starts_at), 'research-muted'));
-  const history = node('a', 'Game history');
-  history.href = '/data?' + new URLSearchParams({view:'captures', event_id:game.history_event_id || game.id});
+  const history = node('a', 'View game history', 'research-button');
+  const saved = new URLSearchParams({view:'captures', event_id:game.history_event_id || game.id,
+    upcoming_game:query.get('upcoming_game'), game_filters:gameFilters(query).toString()});
+  history.href = '/data?' + saved;
   history.dataset.upcomingControl = 'history';
   results.append(history);
   for (const [family, market] of Object.entries(game.markets)) {

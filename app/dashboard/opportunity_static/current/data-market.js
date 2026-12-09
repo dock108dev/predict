@@ -2,6 +2,7 @@ import {dateTime,venue,readable,percent,odds,selection,fairOdds,number} from './
 import {nativeVenuePrice} from './pregame-prices.js';
 import {calculationReason, lastKnownSportsbookEV} from './dashboard-price-evidence.js';
 import {evidenceClock} from './pregame-liquidity.js';
+import {makeRowClickable} from './workspace-ui.js';
 
 const node=(tag,text,cls)=>{const value=document.createElement(tag);if(text!==undefined)value.textContent=text;if(cls)value.className=cls;return value;};
 function cell(row,label,...values){const cell=node('td');cell.dataset.label=label;for(const [i,value]of values.filter(v=>v!==null&&v!==undefined&&v!=='').entries())cell.append(node(i?'small':'strong',value));row.append(cell);return cell;}
@@ -131,7 +132,11 @@ export function recentCaptureRow(row,query,onNavigate,token){
  const capture=row.pull_id?cell(tr,'Capture',dateTime(row.received_at||row.requested_at),
   row.state==='complete'?'Saved':stateLabel(row),row.received_at?null:'Attempt time'):
   cell(tr,'Capture','No checkpoint capture saved');
- if(row.pull_id)capture.append(action('Offers & history',capturedMarket(row,query),onNavigate));
+ if(row.pull_id){
+  const open=action('Offers & history',capturedMarket(row,query),onNavigate);
+  capture.append(open);
+  makeRowClickable(tr,open);
+ }
  if(row.checkpoints||row.last_seen)capture.append(auditPoints(row,query,onNavigate));
  if(row.last_seen&&token)capture.append(lastSeenDetails(row,token));
  if(row.checkpoints&&!offer){
@@ -168,7 +173,9 @@ export function marketRow(row,query,onNavigate){
   link.title='Inspect this exact offer and its stored calculation';ev.append(link);
  }else linesUnavailable(ev,row);
  const capture=cell(tr,'Capture',dateTime(row.received_at));
- capture.append(action('Offers & history',expand,onNavigate));
+ const open=action('Offers & history',expand,onNavigate);
+ capture.append(open);
+ makeRowClickable(tr,open);
  return tr;
 }
 function linesUnavailable(cell,row){
@@ -210,8 +217,9 @@ function offerTable(root,offers,onSelect,grouped=false){
   cell(row,'Price timing / availability',capturedAvailability(offer),quoteTime(offer),`Received ${dateTime(offer.times?.received_at)}`);
   cell(row,'Stored EV',percent(offer.calculation?.net_ev_percent)||readable(offer.calculation?.reason||'No matching reference pair in this pull'));
   const button=node('button','Inspect');button.dataset.offerId=offer.id;button.dataset.offerRevision=offer.revision;
+  button.type='button';
   button.onclick=()=>onSelect(offer,button);
-  cell(row,'Inspect').append(button);body.append(row);
+  cell(row,'Inspect').append(button);makeRowClickable(row,button);body.append(row);
  }
  table.append(head,body);const scroll=node('div',undefined,'catalog-scroll');scroll.append(table);root.append(scroll);
 }

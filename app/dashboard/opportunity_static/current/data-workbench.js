@@ -1,6 +1,6 @@
 import './experiment-populations.js';
 import {mountDatabase} from './admin-database.js';
-import {byId, count, details, label, link, node, pairs, readJSON, stack, table, time} from './workspace-ui.js';
+import {byId, count, details, label, link, makeRowClickable, node, pairs, readJSON, stack, table, time} from './workspace-ui.js';
 import {odds, percent, selection, venue} from './workspace-format.js';
 import {coverageURL, renderCoverage} from './mens-d1-coverage.js';
 import {isUpcomingData} from './data-upcoming.js';
@@ -183,11 +183,13 @@ async function loadPull(query, version) {
     if (version !== revision) return;
     pullStatus.textContent = value.rows.length ? 'Select a recorded pull.' : 'No odds pulls match these filters.';
     if (!value.rows.length) return;
-    pullRows.append(table(['Game or scope', 'Requested', 'Source', 'State', 'Evidence'], value.rows.map(row => [
+    const list = table(['Game or scope', 'Requested', 'Source', 'State', 'Evidence'], value.rows.map(row => [
       stack(row.event?.title || row.league || row.event_ids || 'Discovery pull', row.event?.starts_at ? time(row.event.starts_at) : ''),
       time(row.requested_at), displaySource('sportsgameodds'), stack(label(row.state), row.reason ? label(row.reason) : ''),
       optionLink('Open odds pull', query, {pull:row.pull_id}, ['offset', 'receipt', 'receipt_offset']),
-    ])), pagination(query, value, 25, 'offset', 'Odds pull pages'));
+    ]));
+    for (const row of list.querySelectorAll('tbody tr')) makeRowClickable(row, row.querySelector('a'));
+    pullRows.append(list, pagination(query, value, 25, 'offset', 'Odds pull pages'));
   } catch (error) {
     if (version === revision) pullStatus.textContent = error.message;
   }
@@ -205,15 +207,14 @@ async function loadResults(query, version) {
         ? 'No retained odds-provider score for this game.' : 'No recorded sporting results match these filters.'));
       return;
     }
-    root.replaceChildren(table(['Game', 'Result', 'Source / receipt', 'Evidence'], value.rows.map(game => {
+    const list = table(['Game', 'Result', 'Source / receipt', 'Details'], value.rows.map(game => {
       const result = game.outcome.data || {};
       const score = result.home_score != null && result.away_score != null
         ? `${result.away_score}–${result.home_score} (away–home)` :
         result.teams?.filter(team => team.score != null).map(team => team.name + " " + team.score).join(' · ') || 'Score unavailable';
-      const evidence = details('Sporting result and source record', {game:game.event, result:game.outcome});
-      if (query.get('id') === game.id) evidence.open = true;
-      const box = node('div');
-      box.append(evidence);
+      const box = node('details');
+      box.open = query.get('id') === game.id;
+      box.append(node('summary', 'Result details'));
       const actions = node('div', undefined, 'data-browser-links');
       if (game.original) actions.append(link('Download original response',
         '/api/research/data/original?' + new URLSearchParams({id:game.original, download:'1'}), 'research-button'));
@@ -223,11 +224,14 @@ async function loadResults(query, version) {
         link('Odds pulls', dataHref(new URLSearchParams({evidence:'pulls', tracked_game:game.id})), 'research-button'),
         link('Captures', dataHref(new URLSearchParams({evidence:'checkpoints', tracked_game:game.id})), 'research-button'),
       );
-      box.append(actions);
+      if (actions.childElementCount) box.append(actions);
+      box.append(details('Source record', {game:game.event, result:game.outcome}));
       return [stack(game.title, `${game.league} · ${time(game.starts_at)}`),
         stack(result.final ? 'Final' : label(result.result), score),
         stack(displaySource(result.source), time(result.observed_at)), box];
-    })), pagination(query, value, 25, 'offset', 'Sporting result pages'));
+    }));
+    for (const row of list.querySelectorAll('tbody tr')) makeRowClickable(row, row.querySelector('summary'));
+    root.replaceChildren(list, pagination(query, value, 25, 'offset', 'Sporting result pages'));
   } catch (error) {
     if (version === revision) root.replaceChildren(node('p', error.message));
   }

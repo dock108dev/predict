@@ -2566,7 +2566,9 @@ def test_live_dashboard_reranks_while_preserving_the_open_quote_and_exact_activa
                 target = alpha.get_by_role(
                     "button", name=re.compile(r"Novig · View details$")
                 )
-                # Finish inside the same physical control after the visible odds
+                if activation == "pointer":
+                    target = alpha_ev
+                # Finish on the same physical target after the visible odds
                 # and exact revision have changed due to a committed notice.
                 await target.scroll_into_view_if_needed()
                 bounds = await target.bounding_box()

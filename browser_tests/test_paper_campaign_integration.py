@@ -56,7 +56,7 @@ class LiveExperimentIntegration(LatestBoardFixture):
                 await page.get_by_label("End date (Eastern)").fill(end)
                 await page.get_by_role("button", name="Start experiment").click()
                 await expect(
-                    page.get_by_text("No T−10 paper trades recorded yet.")
+                    page.get_by_text("No qualifying paper trades recorded yet.")
                 ).to_be_visible()
                 with self.connect() as db:
                     (campaign,) = [
@@ -98,12 +98,13 @@ class LiveExperimentIntegration(LatestBoardFixture):
                     )
                     self.assertEqual(response.status, 410)
 
-                await page.get_by_role("link", name="Open experiment audit").click()
+                await page.get_by_role("link", name="Review games").click()
+                await page.get_by_text("Manage experiment", exact=True).click()
                 await page.get_by_role("link", name="Revise experiment").click()
                 await page.get_by_role("textbox", name="Name").fill(name + " revised")
                 await page.get_by_role("button", name="Start experiment").click()
                 await expect(
-                    page.get_by_text("No T−10 paper trades recorded yet.")
+                    page.get_by_text("No qualifying paper trades recorded yet.")
                 ).to_be_visible()
                 with self.connect() as db:
                     (revised,) = [
@@ -111,7 +112,8 @@ class LiveExperimentIntegration(LatestBoardFixture):
                         for item in paper_campaigns.index(db)
                         if item.get("supersedes") == original
                     ]
-                await page.get_by_role("link", name="Open experiment audit").click()
+                await page.get_by_role("link", name="Review games").click()
+                await page.get_by_text("Manage experiment", exact=True).click()
                 await page.get_by_text("End experiment", exact=True).click()
                 await page.get_by_role("button", name="End experiment now").click()
                 await expect(page.locator(".experiment-campaign-dates")).to_have_text(
