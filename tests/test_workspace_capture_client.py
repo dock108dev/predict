@@ -10,11 +10,16 @@ def test_saved_capture_uses_explicit_owner_and_keeps_zero_source_price():
     script = r"""
 import assert from 'node:assert/strict';
 class Element {
- constructor(tag) {this.tag=tag;this.children=[];this.dataset={};this.attributes={};this.textContent='';}
+ constructor(tag) {
+  this.tag=tag;this.children=[];this.dataset={};this.attributes={};this.textContent='';
+  this.className='';
+  this.classList={add:name=>{this.className=[this.className,name].filter(Boolean).join(' ');}};
+ }
  append(...items) {this.children.push(...items);}
  replaceChildren(...items) {this.children=[...items];}
  setAttribute(key,value) {this.attributes[key]=value;}
  removeAttribute(key) {delete this.attributes[key];}
+ addEventListener(type,listener) {this['on'+type]=listener;}
 }
 globalThis.document={documentElement:new Element('html'),createElement:tag=>new Element(tag)};
 const {renderSavedCapture}=await import('./app/dashboard/opportunity_static/current/data-captures.js');
