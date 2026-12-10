@@ -115,9 +115,17 @@ class MarketCensusSQL(LatestBoardFixture):
             assert original_receipts.read(recorded["id"])[1] == body
 
     async def test_durable_discovery_failure_and_exact_id_membership_keep_the_receipts(self):
+        from app.storage.acquisition_snapshot import accept_working_receipt
+
         service = SimpleNamespace(config=deepcopy(DEFAULT), dispatch=True, globally_stopped=False, paused_sources=set())
         worker = SportsGameOddsWorker(service, now=lambda: NOW)
-        worker._publish = AsyncMock()
+
+        async def publish(_page, *, receipt_index, retrieval):
+            # The working writer owns the receipt index and next-cursor proof.
+            with self.connect() as db:
+                accept_working_receipt(db, receipt_index, retrieval=retrieval)
+
+        worker._publish = publish
         worker.state = AsyncMock()
         pages = iter([
             Page((discovery_event(1),), (), "next", "a" * 64),

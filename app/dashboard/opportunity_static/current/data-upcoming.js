@@ -113,9 +113,15 @@ function lineSummary(offer, family) {
   if (offer.revision) item.dataset.offerRevision = offer.revision;
   item.append(node('strong', offerLabel(offer, family)), node('span', odds(offer.american), 'data-main-odds'));
   const meta = node('small', [venue(offer.book), offer.reference && 'Sportsbook reference',
-    offer.fair_odds && 'Fair ' + odds(offer.fair_odds)].filter(Boolean).join(' · '));
+    offer.fair_odds && (offer.last_observed ? 'Saved fair ' : 'Fair ') + odds(offer.fair_odds)].filter(Boolean).join(' · '));
   const ev = number(offer.ev);
   if (ev !== null) meta.append(' · ', node('span', percent(ev * 100) + ' EV', ev > 0 ? 'data-positive-ev' : ''));
+  else if (offer.last_observed) {
+    const recorded = number(offer.recorded_ev);
+    const size = number(offer.observed_purchase_usd);
+    if (recorded !== null) meta.append(' · Recorded EV ' + percent(recorded));
+    if (size !== null) meta.append(' · Observed size ' + size.toLocaleString('en-US', {style:'currency',currency:'USD'}));
+  }
   else if (!offer.reference) meta.append(' · EV unavailable');
   item.append(meta);
   return item;
@@ -234,6 +240,10 @@ function renderGame(game, query, navigate, disclosureState, focusHeading) {
         (best === null ? '' : ' · best EV ' + percent(best * 100));
       section.append(disclosure(family + ':alternates', summary,
         offerList(market.alternates, family), disclosureState));
+    }
+    if (market.last_observed?.length) {
+      section.append(disclosure(family + ':last-observed', 'Last observed venue offers',
+        offerList(market.last_observed, family), disclosureState, !market.main.length));
     }
     results.append(section);
   }

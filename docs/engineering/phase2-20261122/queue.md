@@ -88,6 +88,67 @@ the previously repaired paid response with a refused research save, the new
 outage and empty-book replay, and the paper commit race. The reader and
 the Admin wiring plan are in the [report contract](../../contracts/predict-admin-1.md#data-flow-audit-runner).
 
+### Matched and installed observations
+
+The matched disposable PostgreSQL 16 slate held 1,592 current heads and 9,574
+retained snapshots. Five builds on each revision included one build alongside a
+64-offer normal writer commit. Median and worst board builds were 492 and
+608 ms at the baseline and 469 and 588 ms for the candidate. Both runs
+committed all 64 offers. The candidate withheld the interrupted Novig ranks.
+This slate concentrates many offers in a few games, so its timings describe the
+fixture. In a separate disposable app run, a real publication replaced the
+recorded +300 price with +213 while the Publisher's idle clock advanced 61
+seconds. The first Dashboard GET returned that revision with zero provider
+requests and zero scheduled calculations.
+
+Guarded release `ad7d7715445a3e90f9d617ab619bc97027047d33` applied no schema
+change and installed on healthy web, collector, and archive. The selected lanes
+passed 544 portable, 156 PostgreSQL, and 72 browser tests. CodeQL passed.
+[Guarded release](https://github.com/dock108dev/predict/actions/runs/48625709831)
+· [CodeQL](https://github.com/dock108dev/predict/actions/runs/48625709631)
+
+Two saved boards observed 69.8 seconds apart advanced while the verification
+browser sessions were closed. Committed SQL advanced in that interval. Phone
+and desktop first opened the same server-published board at 2:22 PM Eastern.
+It contained 50 inspectable rows and no rankable offers at that read. A second
+signed-in journey opened exact Polymarket US Follow and Data Upcoming views
+at both widths. Follow retained the 52¢ price and reported unreviewed current
+terms. All browser reports showed zero provider requests, and unsigned access
+returned 401. Browser response-to-visible observations were 39–44 ms for the
+Dashboard and 14–19 ms for Follow. These clocks start after the browser receives
+the response.
+
+Novig accepted new books after restart, then stalled and resumed again. On 24
+dispatched attempts with a response, median HTTP was 128 ms and worst was
+476 ms. Across 12 retained detailed writes, validation median and worst were
+1.7 and 7.5 ms. Ordered queue wait was 2.08 seconds median and 11.01 seconds
+worst. Publication and commit took 525 ms median and 695 ms worst. The 11-second
+witness already had a valid response before the delay. The original overnight
+timeout cause cannot be identified from the surviving trace.
+
+The baseline server build took 35.4 seconds on 8,308 groups. Installed builds
+observed on the busy slate took 20.8–27.3 seconds. The hosted samples used
+different slates and do not establish a matched speedup. The one joined
+SportsGameOdds receipt contributed ten sampled offer revisions about 4.60 seconds
+later. Six matched rows had no qualifying calculation and four were unresolved
+at matching. Two observed paid responses accounted for three credits each with
+an independent `working_surface_only` research disposition. There was no
+eligible receipt-to-visible sample to use as a live percentile. The existing
+95%-within-ten-seconds objective remains open. The original Mercer trade, USC
+pass, and 160 prior interrupted accounting reservations with 194 credits of
+exposure matched the pre-release records. Stop and the source pause list stayed
+unchanged.
+
+The combined audit fixture joined a stored offer, its saved landing frame and a
+foreground operation. It also reproduced stale-board, confirmed-stall and
+missing-evidence reports, verified stable redacted JSON, and checked that
+snapshot counts, paper decisions and runtime authority did not change. The
+first installed SportsGameOdds audit exposed a mixed retained/missing digest
+lookup. The correction filters absent identifiers before sorting, with a
+portable regression. A repeat audit returned bounded accounting and research
+sections. A wide offer-section query reached its existing Admin time bound;
+a 26-second receipt window returned the exact working revisions.
+
 ## December 7 ordinary odds delivery and T−10 audit follow-up
 
 The owner requested a lead engineer audit and ranked implementation, cleanup,

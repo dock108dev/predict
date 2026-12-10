@@ -317,6 +317,24 @@ class DataGameSnapshot(PregameFixture):
             )
             await expect(dialog.locator(".price-math")).to_contain_text("+233")
             assert page.url == address
+
+            from app.collection.runtime_status import RuntimeState
+
+            with self.connect() as db:
+                status = dict(worker_health=dict(feeds=[dict(provider='novig', owner='dashboard_collector',
+                    state='stalled', last_accepted_at=changed.isoformat())]))
+                RuntimeState()._write_authority(db, dict(runtime_id='data-ui-stall', state='running', status=status,
+                    config={}, states={}, dispatch=True, fingerprint='fixture', paused_sources=[], global_stopped=False))
+            for width in (1180, 390):
+                stalled = await browser.new_page(viewport={'width': width, 'height': 760})
+                await stalled.goto(str(server.make_url('/data?upcoming_game=event')))
+                witness = stalled.get_by_text('Last observed venue offers', exact=True).locator('..')
+                await expect(witness).to_contain_text('+233')
+                await expect(witness).to_contain_text('Recorded EV')
+                await expect(witness).to_contain_text('Observed size')
+                await expect(witness.locator('.data-positive-ev')).to_have_count(0)
+                await expect(witness.locator('.data-main-line')).to_have_attribute('data-offer-revision', b_line['revision'])
+                await stalled.close()
             await browser.close()
 
     async def test_recent_market_landing_is_prepared_and_pages_same_capture_version(

@@ -178,6 +178,7 @@ class NativeTradingSQL(PregameFixture):
     async def test_novig_interruption_fences_rank_follow_and_paper_until_each_book_confirms(self):
         from app.collection.runtime_status import NOVIG_INTERRUPTED_THROUGH, RuntimeState
         from app.dashboard.data_flow_audit import Scope, _OFFERS, _book_replay, _section
+        from app.dashboard.data_upcoming import _venue_line
         from app.storage.native_trading_paper import current_paper_revision, paper_offers
         from app.storage.current_rows import contract_id
 
@@ -248,6 +249,15 @@ class NativeTradingSQL(PregameFixture):
                     (exact,) = native_trading_dashboard.current_offers(db, at=checked, ids=[row['id']], exact=True, observed=True)
                     self.assertFalse(exact['executable'])
                     game = (exact['event_id'], exact['starts_at'])
+                    self.assertFalse(native_trading_dashboard.current_offers(db, at=checked, games=[game],
+                        ids=[row['id']], priced_only=True, observed=True))
+                    (dated,) = native_trading_dashboard.current_offers(db, at=checked, games=[game],
+                        ids=[row['id']], priced_only=True, observed=True, include_recheck=True)
+                    saved = _venue_line(dated)
+                    self.assertTrue(saved['last_observed'])
+                    self.assertIsNone(saved['ev'])
+                    self.assertIsNotNone(saved['recorded_ev'])
+                    self.assertIsNotNone(saved['observed_purchase_usd'])
                     self.assertFalse(current_paper_revision(db, game=game,
                         offer=dict(offer_id=row['id'], snapshot_id=row['revision']), at=checked))
                     self.assertFalse(any(item['offer_id'] == row['id'] for item in paper_offers(

@@ -773,7 +773,7 @@ def _current_market_heads(
     db, *, parameters, at, timings, event=None, games=None, ids=None, pins=(),
     search=None, update_scope=None, focused=False, compact=None,
     qualified=True, stake=None, shortest=None, longest=None, filter_odds=False, priced_only=False, main_only=False,
-    paper=False, observed=False,
+    paper=False, observed=False, include_recheck=False,
 ):
     """Read and classify the committed offer, book and valuation together.
 
@@ -869,7 +869,9 @@ def _current_market_heads(
         in_scope = ""
     if priced_only:
         candidate_heads += " AND o.active"
-        membership += (f" AND {book_eligible}"
+        saved = (f" OR (o.venue='novig' AND o.book_reason='{BOOK_GAP}' AND NOT {schedule_changed})"
+                 if include_recheck else "")
+        membership += (f" AND ({book_eligible}{saved})"
                        " AND NULLIF(rank.posted->>'native_price_probability','') IS NOT NULL")
     if main_only:
         membership += " AND (o.line_role='main' OR snap.reference->'main_line_evidence'='true'::jsonb)"
@@ -1020,7 +1022,7 @@ def _current_market_heads(
 
 def current_offers(
     db, *, at, until=None, games=None, sport=None, family=None, event=None, ids=None,
-    paper=False, exact=False, priced_only=False, main_only=False, observed=False,
+    paper=False, exact=False, priced_only=False, main_only=False, observed=False, include_recheck=False,
 ):
     """Read current offers on the Dashboard's published basis without paging.
 
@@ -1032,7 +1034,7 @@ def current_offers(
     pins = list(ids or ()) if exact else []
     rows, tracked, mode, *_ = _current_market_heads(
         db, at=at, timings={}, event=event, games=games, ids=ids, pins=pins,
-        priced_only=priced_only, main_only=main_only,
+        priced_only=priced_only, main_only=main_only, include_recheck=include_recheck,
         observed=observed,
         parameters=dict(at=at, until=min(until or at + HORIZON, at + HORIZON),
                         show_all=False, show_upcoming=True, qualified=True, fresh_only=False,

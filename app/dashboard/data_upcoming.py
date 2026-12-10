@@ -115,12 +115,14 @@ def _venue_line(mark):
     quote = mark['quote']
     display, calculation, clocks = (quote[key] for key in ('display', 'calculation', 'times'))
     price = display.get('posted_odds')
-    if not price or not mark['executable']:
+    saved = (quote.get('saved_price') if quote['venue'] == 'novig'
+             and quote.get('book_status') == 'needs_recheck' else None)
+    if not price or not (mark['executable'] or saved):
         return None
     role = quote['line_role']
     if verified_main_line(role, mark['reference']):
         role = 'main'
-    return dict(
+    value = dict(
         label=quote['selection_label'], side=quote['side'], line=quote['line'],
         american=int(price), book=quote['venue'], role=role, period=quote['period'],
         fair_odds=display.get('fair_odds'), ev=calculation.get('net_ev_ratio'),
@@ -130,6 +132,12 @@ def _venue_line(mark):
         checked_at=clocks.get('confirmed_at') or clocks.get('received_at'),
         published_at=mark['published_at'].isoformat(), offer_id=quote['id'],
         revision=mark['snapshot_id'], market_id=quote['market_id'], pull_id=quote['pull_id'])
+    if saved:
+        value.update(last_observed=True, american=int(saved['odds']), price_at=saved['as_of'],
+                     fair_odds=(quote.get('saved_reference') or {}).get('odds'), ev=None,
+                     observed_purchase_usd=saved.get('observed_purchase_usd'),
+                     recorded_ev=(quote.get('last_calculation') or {}).get('net_ev_percent'))
+    return value
 
 
 def _ev_order(line):
@@ -160,7 +168,7 @@ def read(connector, query, *, at=None):
         if by_occurrence:
             for mark in current_offers(db, at=at, until=at + horizon, games=by_occurrence,
                                        priced_only=True, observed=True,
-                                       main_only=not event,
+                                       main_only=not event, include_recheck=bool(event),
                                        family=families[0] if len(families) == 1 else None):
                 line = _venue_line(mark)
                 if line and in_range(line['american']):
@@ -171,12 +179,13 @@ def read(connector, query, *, at=None):
     for (key, kickoff), row in by_occurrence.items():
         game = dict(id=key, title=row['title'], sport=row['league'], starts_at=kickoff.isoformat(), markets={})
         for family in families:
-            lines = sorted(slots[key, family], key=_ev_order)
+            lines = sorted((line for line in slots[key, family] if not line.get('last_observed')), key=_ev_order)
             main = [line for line in lines if line['role'] == 'main']
             books = references[key, family]
             if event:
                 market = dict(main=main, references=books,
-                              alternates=[line for line in lines if line['role'] != 'main'])
+                              alternates=[line for line in lines if line['role'] != 'main'],
+                              last_observed=[line for line in slots[key, family] if line.get('last_observed')])
             else:
                 market = dict(main=main[:1] or _best_prices(books))
             game['markets'][family] = market
