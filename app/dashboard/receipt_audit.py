@@ -17,6 +17,7 @@ from app.storage.receipt_audit import RETENTION, STREAM_RETENTION, USE_RETENTION
 from app.storage.store import connect
 from .admin_database import inspection
 from .data_flow_audit import MAX_PAGE, MAX_ROWS, MAX_WINDOW, _page
+from .paper_t10_api import TRACE_COLUMNS, TRACE_JOINS, project_trace
 from .prepared_views import PreparedViews
 
 CONTRACT = 'predict-receipt-audit-1'
@@ -334,14 +335,40 @@ def _receipt(db, scope, root):
             _sections(items, scope, item_error), _sections(uses, scope, use_error))
 
 
+def _paper_outcomes(db, scope, event):
+    paper, paper_error = _evidence(db, f'''SELECT t.campaign_id,t.game_id,t.schedule_id,t.target_at,
+        %(revision)s::text AS offer_revision,t.decision_read_at,t.decision_committed_at,
+        d.state,d.reason,{TRACE_COLUMNS}
+        FROM public.paper_t10_trail t {TRACE_JOINS}
+        JOIN public.ev_experiment_game g ON g.id=t.game_id
+        WHERE (g.provider='sportsgameodds' AND %(event)s IN (g.source_event_id,g.id))
+          AND (t.decision_read_at IS NOT NULL AND
+            (d.payload->'tickets' @> jsonb_build_array(jsonb_build_object('frozen_quote_id',%(revision)s::text))
+             OR (t.offer_revision=%(revision)s AND d.payload#>>'{{board,revision}}'=%(revision)s))
+           OR %(revision)s IN (t.window_evidence#>>'{{assessment,example,revision}}',
+                t.window_evidence#>>'{{assessment,selected,revision}}',
+                t.window_evidence#>>'{{first_assessment,assessment,example,revision}}',
+                t.window_evidence#>>'{{first_assessment,assessment,selected,revision}}')
+           OR EXISTS (SELECT 1 FROM jsonb_each(t.window_evidence->'reasons') reason
+                WHERE reason.value->>'revision'=%(revision)s))
+        ORDER BY t.target_at DESC,t.campaign_id,t.game_id,t.schedule_id LIMIT %(count)s OFFSET %(offset)s''',
+        dict(revision=scope.revision, event=event, count=scope.limit+1, offset=(scope.page-1)*scope.limit))
+    for decision in paper:
+        decision['reason'] = _safe_code(decision['reason'])
+        project_trace(decision)
+    return _sections(paper, scope, paper_error)
+
+
 def _reverse(db, scope):
     rows, error = _evidence(db, '''SELECT id,offer_id,created_at,
         payload->'book' AS book,payload->'reference' AS reference,payload->'sgo_delivery' AS trigger,
         payload#>>'{row,display,posted_odds}' ask,payload#>>'{row,side}' side,payload#>>'{row,venue}' venue,
-        payload#>>'{row,family}' family,payload#>>'{game_link,status}' matching
+        payload#>>'{row,family}' family,payload#>>'{game_link,status}' matching,
+        payload#>>'{game_link,sgo_event_id}' AS reference_event
         FROM public.native_trading_snapshot WHERE id=%s''', (scope.revision,))
     if not rows:
-        return _sections([], scope, error or 'offer_revision_unavailable'), _sections([], scope), None
+        paper = _paper_outcomes(db, scope, scope.game) if scope.game else _sections([], scope)
+        return _sections([], scope, error or 'offer_revision_unavailable'), paper, None
     row, = rows
     links = list(inputs(row.pop('book') or {}, row.pop('reference'), row.pop('trigger'), include_revision=True))
     for link in links:
@@ -349,19 +376,9 @@ def _reverse(db, scope):
         if not link['receipt_id']:
             link['reason'] = 'physical_receipt_identity_missing'
     offset = (scope.page-1)*scope.limit
-    paper, paper_error = _evidence(db, '''SELECT t.campaign_id,t.game_id,t.schedule_id,t.target_at,
-        %s::text AS offer_revision,t.decision_read_at,t.decision_committed_at,d.state,d.reason
-        FROM public.paper_t10_trail t JOIN public.paper_first_decision d USING
-        (campaign_id,game_id,schedule_id,target_at)
-        WHERE t.decision_read_at IS NOT NULL AND
-            (d.payload->'tickets' @> jsonb_build_array(jsonb_build_object('frozen_quote_id',%s::text))
-             OR (t.offer_revision=%s AND d.payload#>>'{board,revision}'=%s))
-        ORDER BY t.target_at DESC,t.campaign_id,t.game_id,t.schedule_id LIMIT %s OFFSET %s''',
-        (scope.revision, scope.revision, scope.revision, scope.revision, scope.limit+1, offset))
-    for decision in paper:
-        decision['reason'] = _safe_code(decision['reason'])
-    return (_sections(links[offset:offset+scope.limit+1], scope),
-            _sections(paper, scope, paper_error), row)
+    event = row.pop('reference_event') or scope.game
+    paper = _paper_outcomes(db, scope, event) if event else _sections([], scope)
+    return _sections(links[offset:offset+scope.limit+1], scope), paper, row
 
 
 def report(scope, *, connector=connect, state_root=None):

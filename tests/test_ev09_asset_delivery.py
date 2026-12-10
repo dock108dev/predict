@@ -61,11 +61,18 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(status['sportsbook_reference']['retry_at'], retry)
                 self.assertIsNone(status['next_pull_at'])
 
+                admission.update(reason_code='sgo_account_usage_unreconciled',
+                                 fact='provider_usage_below_ledger_floor', usage_observed_at=receipt)
+                scope = (await (await client.get('/api/workspace/collection')).json())['sportsbook_reference']
+                self.assertEqual(scope['admission_fact'], 'provider_usage_below_ledger_floor')
+                self.assertEqual(scope['usage_observed_at'], receipt)
+
                 raw['data_runtime']['paused_sources'] = ['sportsgameodds']
                 status = await (await client.get('/api/workspace/collection')).json()
                 self.assertEqual(status['sportsbook_reference']['state'], 'paused')
                 self.assertEqual(status['sportsbook_reference']['last_valid_receipt_at'], receipt)
                 self.assertIsNone(status['sportsbook_reference']['retry_at'])
+                self.assertNotIn('admission_fact', status['sportsbook_reference'])
             connect.assert_not_called()
 
     async def test_compact_collection_reports_wait_for_planning_reset_separate_from_provider_limits(self):

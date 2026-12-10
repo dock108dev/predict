@@ -19,10 +19,10 @@ from .current_policy import ROOT, PregameWindowClosed, aggregate_scope, live_ena
 from .sportsgameodds_adapter import Traversal, clock_sample, exact_event_retrieval
 from .sportsgameodds_collector import (
     AccountAdmissionDelayed, DailyObjectPacing, DiscoveryScopeMismatch, GuardedPageCollector,
-    InvalidProviderPage, RejectedCursor,
+    InvalidProviderPage, RejectedCursor, usage_admission_delay,
 )
 from .sportsgameodds_current_rows import current_rows
-from .sportsgameodds_ledger import ObjectLedger
+from .sportsgameodds_ledger import ObjectLedger, UsageMismatch
 from . import sportsgameodds_schedule as scheduling
 from .sportsgameodds_schedule import (
     PLANNED_FRACTION, REFRESH_TARGET, EventDue, budgeted_policy, daily_allowance,
@@ -305,7 +305,7 @@ class SportsGameOddsWorker:
                 expected_limit=scheduling.OWNER_ACCOUNT_LIMIT, buffer=scheduling.OWNER_ACCOUNT_BUFFER,
                 observed=observed, now=self.now())
         except (RuntimeError, ValueError) as exc:
-            delayed = AccountAdmissionDelayed('sgo_account_usage_unreconciled')
+            delayed = usage_admission_delay(exc)
             self.record_account_admission(delayed)
             raise delayed from exc
         self.request_limit = observed['requests_per_minute']
@@ -316,7 +316,9 @@ class SportsGameOddsWorker:
         self._usage_status(observed)
         if observed['reset_at'] != self.account_reset_at or observed['limit'] != self.account_limit:
             self.account_rebind = True
-            raise AccountAdmissionDelayed('sgo_account_usage_unreconciled')
+            fact = ('usage_reset_does_not_match_active_window' if observed['reset_at'] != self.account_reset_at
+                    else 'usage_limit_does_not_match_active_window')
+            raise AccountAdmissionDelayed('sgo_account_usage_unreconciled', fact=fact, observed_at=observed['at'])
         self.request_limit = observed['requests_per_minute']
         if observed['used'] == 0 and observed['reset_at'] is None:
             window = self.reconcile_account(observed)
@@ -373,9 +375,9 @@ class SportsGameOddsWorker:
                 observed = await self.dispatch_usage()
                 window = self.ledger.select_account_window(observed, now=self.now())
                 if window != self.window_id:
-                    raise RuntimeError('current account usage evidence unavailable or changed')
+                    raise UsageMismatch('reconciled_window_differs_from_request_window', observed_at=observed['at'])
             except (RuntimeError, ValueError) as exc:
-                self.record_account_admission(AccountAdmissionDelayed('sgo_account_usage_unreconciled'))
+                self.record_account_admission(usage_admission_delay(exc))
                 failure(__name__, 'sgo_planning_account_observation', exc)
             else:
                 self.record_account_admission(None)
@@ -451,14 +453,7 @@ class SportsGameOddsWorker:
             return
         metrics = dict(state='blocked' if error else 'ready', at=self.now().isoformat())
         if error:
-            metrics['reason_code'] = getattr(error, 'reason_code', 'sgo_daily_pacing')
-            retry = getattr(error, 'retry_at', None)
-            if retry is not None:
-                metrics['retry_at'] = retry.isoformat()
-            for field in ('interval', 'metric'):
-                value = getattr(error, field, None)
-                if value is not None:
-                    metrics[field] = value
+            metrics.update(error.diagnostic())
         self.metrics['account_admission'] = metrics
 
     async def update_study(self, page=None, admitted_at=None):

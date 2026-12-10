@@ -72,6 +72,14 @@ const referenceIssueLabels = {
   unavailable: 'Sportsbook updates unavailable',
 };
 
+const admissionFacts = {
+  provider_usage_below_ledger_floor:'Reported monthly usage is below the amount already recorded in the active account window.',
+  usage_reset_does_not_match_active_window:'The reported reset does not match the active account window.',
+  usage_observation_age_invalid:'The provider usage observation is outside the allowed time window.',
+  provider_month_object_usage_unreported:'The provider did not report monthly object usage.',
+  usage_reconciliation_has_unresolved_hold:'An unresolved reservation prevents reconciling provider usage.',
+};
+
 function referenceSummary(reference, note, includeReceipt) {
   if (reference.state === 'retired') return 'The Odds API is retired. Retained prices and accounting remain available.';
   const state = {blocked:'blocked', ready:'ready', stale:'stale', paused:'paused',
@@ -91,6 +99,8 @@ function referenceSummary(reference, note, includeReceipt) {
   } else if (code === 'sgo_ordinary_daily_planning_limit' && Number.isFinite(reference.daily_plan_allowance)
       && Number.isFinite(reference.operating_day_plan_spend)) {
     summary.push(`${reference.operating_day_plan_spend.toLocaleString()} objects since midnight Eastern against a ${reference.daily_plan_allowance.toLocaleString()}-object daily plan.`);
+  } else if (Object.hasOwn(admissionFacts, reference.admission_fact)) {
+    summary.push(admissionFacts[reference.admission_fact]);
   } else if (code && referenceReasons[code]) {
     summary.push(referenceReasons[code]);
   } else if (code) {

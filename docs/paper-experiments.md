@@ -7,13 +7,20 @@ saved report and export URLs can reopen the exact published version.
 
 ## Win $25 official liquidity
 
-The collector reads committed Dashboard offers for the game at T−10 and
-records one outcome per campaign and occurrence. A missing or late window
-keeps its own disposition. A qualifying offer has at least 4% unrounded EV,
+The live after-fees campaign reads committed Dashboard offers from T−10 until
+kickoff and records one outcome per campaign and occurrence. It requires a
+verified full-game main line, unrounded EV strictly above 3% after fees,
 American odds from −300 to +300, and enough quantity at the posted ask to win
-at least $25 before fees. The campaign selects at most one side and one total
-per game. When a retained final arrives, the grader settles the modeled outcome
-from the saved ticket terms and the matching score.
+at least $25 net. The campaign selects at most one side and one total per game.
+When a retained final arrives, the grader settles the modeled outcome from the
+saved ticket terms and the matching score. The legacy short-window campaign
+uses its recorded pre-fee threshold and sizing rules.
+
+Open a game's **T−10 trail** to see any in-window screening, exclusion counts,
+and the terminal decision. A closing pass after kickoff can follow a recorded
+assessment with zero qualifiers. The SportsGameOdds protected capture has its
+own T−9 deadline and outcome. The paper worker can use eligible committed
+offers when that capture failed.
 
 A live experiment registers its kickoff date range with the collector. Existing
 dated replay rows and result versions remain available as historical evidence.

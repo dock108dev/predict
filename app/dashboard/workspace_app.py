@@ -35,7 +35,7 @@ WORKSPACE_ASSETS = frozenset("""
     data-evidence.js data-market.js data-sessions.js data-upcoming.js data-workbench.js data.js decision-workspace.css
     desk-preferences.js experiment-depth.js experiment-populations.js experiment-workspace.css
     experiment-workspace.js experiment.js ibm-plex-sans.woff2 manrope.ttf
-    mens-d1-coverage.js paper-t10-admin.js paper-t10-link.js predict-icon.png pregame-evidence.js
+    mens-d1-coverage.js paper-t10-admin.js paper-t10-evidence.js paper-t10-link.js predict-icon.png pregame-evidence.js
     pregame-labels.js pregame-liquidity.js pregame-prices.js pregame.css price-math.js
     receipt-audit.css receipt-audit.js
     research-campaigns.js research-issues.js research-quality.js research-tools.js

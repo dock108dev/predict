@@ -17,7 +17,7 @@ from app.collection.runtime_status import AUTHORITY_LOCK, RUNTIME_LOCK
 from app.comparison.event_links import provider_key
 from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import evaluate_at_posted_profit
-from app.comparison.native_observation import stream_witness
+from app.comparison.native_observation import revision as book_revision, stream_witness
 from app.diagnostics import failure
 from app.storage.native_trading import PUBLICATION_LOCK
 from app.storage.native_trading_paper import current_paper_revision, paper_offers
@@ -350,7 +350,8 @@ def _ticket(row, offer, at, *, rejections=None):
                       fee_is_upper_bound=depth['fee_is_upper_bound'],
                       fee_model=book['fee'].get('model'))
         ticket['returns']['loss'] = str(F(depth['modeled_stake_usd']) + F(depth['modeled_loss_usd']))
-        ticket['evidence'].update(quote_deadline_basis='pregame_lifecycle', receipt_valid_until=book.get('valid_until'))
+        ticket['evidence'].update(quote_deadline_basis='pregame_lifecycle',
+                                  receipt_valid_until=book.get('valid_until'), book_revision=book_revision(book))
     return ticket
 
 
@@ -364,8 +365,15 @@ def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=
         payload['decision_policy'] = paper_depth.LIVE_NET_POLICY
         if tickets:
             payload['quote_deadline_basis'] = 'pregame_lifecycle'
-        evidence = paper_t10_trail.window_evidence(db, row)
-        payload['window_evidence'] = (evidence or {}).get('window_evidence') or {'state': 'unobserved'}
+        evidence = (paper_t10_trail.window_evidence(db, row) or {}).get('window_evidence') or {}
+        # The complete assessment freezes in its own row with this decision.
+        # Keep the decision's separately bounded payload available for the ticket.
+        if tickets:
+            payload['window_evidence'] = dict(state='observed', checked_at=evidence.get('checked_at'))
+        else:
+            payload['window_evidence'] = {name: evidence[name] for name in
+                ('checked_at', 'assessment', 'reasons', 'latest_read_failure', 'latest_disposition')
+                if name in evidence} or {'state': 'unobserved'}
     if offers is not None:
         payload['board'] = dict(offers=max(offers.offers, bool(observation)), usable=offers.usable)
         if sizing_errors:
@@ -471,16 +479,27 @@ def _lock_current_quote(db, row, offer, *, lock_aliases=False):
             db, game=(row['source_event_id'], row['starts_at']), offer=offer, at=now))
 
 
-def _record_assessment(db, row, at, offers, qualified, rejections, examples, *, state='observed'):
-    assessment = dict(state=state, reasons={reason: dict(count=count, revision=examples.get(reason))
-                                            for reason, count in rejections.items()})
+def _record_assessment(db, row, clocks, offers, qualified, rejections, examples, *,
+                       state='observed', selected=None, authority=None):
+    assessment = dict(state=state)
     if offers is not None:
         assessment.update(matched=offers.offers, with_reference=offers.usable, main=offers.verified_main,
-                          qualified=qualified, example=offers.example)
-    paper_t10_trail.record_window_evidence(db, row, assessment, at=at)
+                          qualified=qualified, example={'revision': offers.example['revision']} if offers.example else None)
+    if selected:
+        book, reference = selected['book'], selected['reference']
+        assessment['selected'] = dict(offer_id=selected['offer_id'], revision=selected['snapshot_id'],
+                                      book_revision=book_revision(book),
+                                      book_received_at=book.get('received_at'), reference_book=reference.get('book'),
+                                      reference_as_of=selected['quote'].get('reference_as_of'),
+                                      authority=authority)
+    if 'assessed_at' not in clocks:
+        clocks = dict(clocks, assessed_at=db.execute('SELECT clock_timestamp() AS at').fetchone()['at'])
+    reasons = {reason: dict(count=count, revision=examples.get(reason)) for reason, count in rejections.items()}
+    paper_t10_trail.record_window_evidence(db, row, assessment, reasons, clocks=clocks)
 
 
-def _write_occurrence(db, rows, at, offers, observation, read_error, *, live_sample=None, guard=None, identity=None):
+def _write_occurrence(db, rows, at, offers, observation, read_error, *,
+                      live_sample=None, guard=None, identity=None, clocks):
     # Refresh the capacity check after evidence reads, immediately before the
     # occurrence can add schedule, decision, or trail records.
     experiment._storage_runway(db, len(rows) * 5120)
@@ -498,7 +517,7 @@ def _write_occurrence(db, rows, at, offers, observation, read_error, *, live_sam
         fees = row['config'].get('depth_policy') == paper_depth.LIVE_NET_POLICY
         offers, observation, read_error = live_sample if fees and live_sample is not None else legacy_sample
         if fees and row['invalidated']:
-            _record_assessment(db, row, at, None, 0, {'offer_invalidated': 1}, {}, state='invalidated')
+            _record_assessment(db, row, clocks, None, 0, {'offer_invalidated': 1}, {}, state='invalidated')
             count += _save(db, row, 'pass', 'pregame_game_invalidated', at if _within_read_window(row, at) else None)
             continue
         if not _within_read_window(row, at):
@@ -508,12 +527,12 @@ def _write_occurrence(db, rows, at, offers, observation, read_error, *, live_sam
             count += _save(db, row, 'deadline_miss', 'dashboard_read_window_missed', None)
             continue
         if fees and blocked:
-            _record_assessment(db, row, at, offers, 0, {'game_occupied': 1}, {}, state='occupied')
+            _record_assessment(db, row, clocks, offers, 0, {'game_occupied': 1}, {}, state='occupied')
             count += _save(db, row, 'pass', 'game_already_has_recorded_bet', at)
             continue
         if read_error:
             if fees:
-                _record_assessment(db, row, at, None, 0, {read_error: 1}, {}, state='read_failed')
+                _record_assessment(db, row, clocks, None, 0, {read_error: 1}, {}, state='read_failed')
             else:
                 count += _save(db, row, 'evidence_failure', read_error, at)
             continue
@@ -537,11 +556,15 @@ def _write_occurrence(db, rows, at, offers, observation, read_error, *, live_sam
         if fees:
             if sizing_errors:
                 rejections['dashboard_sizing_failed'] += sizing_errors
+            assessed = dict(clocks, assessed_at=db.execute('SELECT clock_timestamp() AS at').fetchone()['at'])
             if not candidates:
                 if not offers.offers:
                     rejections['no_accepted_offer'] = 1
-                _record_assessment(db, row, at, offers, 0, rejections, examples)
+                _record_assessment(db, row, assessed, offers, 0, rejections, examples)
                 continue
+            selected = [min(candidates, key=paper.best_order)]
+            winning_offer = next(offer for offer in offers.candidates
+                                 if offer['snapshot_id'] == selected[0]['frozen_quote_id'])
             try:
                 if journal is None:
                     from app.dashboard.bet_journal import Journal
@@ -551,12 +574,10 @@ def _write_occurrence(db, rows, at, offers, observation, read_error, *, live_sam
                 placed = [leg for leg in journal.placed_selections() if leg.get('league') == row['league']]
             except (JournalError, OSError, AttributeError, KeyError, TypeError, ValueError) as error:
                 failure(__name__, 'paper_placed_bets_unavailable', error)
-                _record_assessment(db, row, at, offers, len(candidates), {'journal_read_failed': 1}, {},
-                                   state='read_failed')
+                rejections['journal_read_failed'] += 1
+                _record_assessment(db, row, assessed, offers, len(candidates), rejections, examples,
+                                   selected=winning_offer, authority='journal_read_failed')
                 continue
-            selected = [min(candidates, key=paper.best_order)]
-            winning_offer = next(offer for offer in offers.candidates
-                                 if offer['snapshot_id'] == selected[0]['frozen_quote_id'])
             try:
                 current = _lock_current_quote(db, row, winning_offer, lock_aliases=bool(placed))
                 rejected = None if current else 'offer_invalidated'
@@ -567,21 +588,25 @@ def _write_occurrence(db, rows, at, offers, observation, read_error, *, live_sam
             if rejected:
                 rejections[rejected] += 1
                 examples[rejected] = winning_offer['snapshot_id']
-                _record_assessment(db, row, at, offers, len(candidates), rejections, examples)
+                _record_assessment(db, row, assessed, offers, len(candidates), rejections, examples,
+                                   selected=winning_offer, authority=rejected)
                 continue
             try:
                 already_placed = _has_placed_bet(db, row, placed)
             except (AttributeError, KeyError, TypeError, ValueError) as error:
                 failure(__name__, 'paper_placed_bets_unavailable', error)
                 rejections['journal_read_failed'] += 1
-                _record_assessment(db, row, at, offers, len(candidates), rejections, examples, state='read_failed')
+                _record_assessment(db, row, assessed, offers, len(candidates), rejections, examples,
+                                   selected=winning_offer, authority='journal_read_failed')
                 continue
             if already_placed:
                 rejections['game_occupied'] += 1
-                _record_assessment(db, row, at, offers, len(candidates), rejections, examples, state='occupied')
+                _record_assessment(db, row, assessed, offers, len(candidates), rejections, examples,
+                                   state='occupied', selected=winning_offer, authority='game_occupied')
                 count += _save(db, row, 'pass', 'game_already_has_recorded_bet', at)
                 continue
-            _record_assessment(db, row, at, offers, len(candidates), rejections, examples)
+            _record_assessment(db, row, assessed, offers, len(candidates), rejections, examples,
+                               selected=winning_offer, authority='current')
         else:
             selected = paper.best_tickets(candidates, row['config']['portfolio_rule'])
         if selected:
@@ -603,7 +628,7 @@ def _write_occurrence(db, rows, at, offers, observation, read_error, *, live_sam
     return count
 
 
-def _publish_occurrence(db, game):
+def _publish_occurrence(db, game, dispatch_clocks):
     # The two-key namespace is distinct from the dispatch lock. Take the
     # event lock before opening a snapshot, and share it across reschedules
     # because occupied slots belong to the game. This also protects workers
@@ -630,9 +655,12 @@ def _publish_occurrence(db, game):
                                and not row['invalidated']]
                     legacy = [row for row in live_rows if row['config']['depth_policy'] != paper_depth.LIVE_NET_POLICY]
                     sample = _read_occurrence(db, game, legacy, at) if legacy else (None, None, None)
+                    clocks = dict(dispatch_clocks, snapshot_at=at)
                     if not ongoing:
-                        return _write_occurrence(db, rows, at, *sample)
+                        return _write_occurrence(db, rows, at, *sample, clocks=clocks)
+                    clocks['input_read_started_at'] = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
                     live_sample = _read_occurrence(db, game, ongoing, at, observed=True)
+                    clocks['input_read_finished_at'] = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
                 # Open a fresh READ COMMITTED transaction for current-authority
                 # validation after the sizing snapshot. Keep the per-game lock.
                 if not rows[0]['schedule_id']:
@@ -644,7 +672,7 @@ def _publish_occurrence(db, game):
                     db.execute("SET LOCAL statement_timeout='4s'")
                     db.execute('SET LOCAL jit=off')
                     return _write_occurrence(db, rows, at, *sample, live_sample=live_sample,
-                                             guard=guard, identity=identity)
+                                             guard=guard, identity=identity, clocks=clocks)
             except SerializationFailure:
                 # A concurrent writer can change the trail or schedule.
                 # Discard every sampled value and recheck the live window
@@ -655,7 +683,7 @@ def _publish_occurrence(db, game):
         db.execute(f'SELECT pg_advisory_unlock{lock}', lock_args)
 
 
-def publish(db, *, connector=None):
+def publish(db, *, connector=None, woke_at=None):
     """Dispatch due occurrences. Worker callers supply independent connections."""
     if not db.execute('SELECT pg_try_advisory_lock(%s) AS held', (DISPATCH_LOCK,)).fetchone()['held']:
         return 0
@@ -666,16 +694,18 @@ def publish(db, *, connector=None):
             rows = _due(db, at)
             if not rows:
                 return 0
+            dispatch_clocks = dict(woke_at=woke_at or at,
+                                   due_selected_at=db.execute('SELECT clock_timestamp() AS at').fetchone()['at'])
             # Keep the aggregate dispatch estimate, including overlapping
             # campaigns, under the existing SQL and disk runway guards.
             experiment._storage_runway(db, len(rows) * 5120)
         games = dict.fromkeys((row['source_event_id'], row['starts_at']) for row in rows)
         if connector is None or len(games) == 1:
-            return sum(_publish_occurrence(db, game) for game in games)
+            return sum(_publish_occurrence(db, game, dispatch_clocks) for game in games)
 
         def dispatch(game):
             with connector() as occurrence_db:
-                return _publish_occurrence(occurrence_db, game)
+                return _publish_occurrence(occurrence_db, game, dispatch_clocks)
 
         with ThreadPoolExecutor(max_workers=OCCURRENCE_WORKERS, thread_name_prefix='paper-occurrence') as workers:
             return sum(workers.map(dispatch, games))

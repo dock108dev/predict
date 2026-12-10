@@ -302,6 +302,61 @@ class ExperimentAcquisitionSQL(PregameFixture):
                                                token=claim['token'], at=known_early)
         return at, bodies
 
+    async def test_unreported_zero_blocks_protected_pull_and_persists_first_account_fact(self):
+        from app.collection.sportsgameodds_worker import SportsGameOddsWorker
+
+        _, bodies = self.late_window(1)
+        source_event_id, = bodies
+        service, fixture, requested = self.worker(bodies[source_event_id])
+        service.dispatch, service.globally_stopped, service.paused_sources = True, False, set()
+        used = 40
+
+        async def usage(_):
+            return dict(used=used, limit=100000, reset_at=None, requests_per_minute=50, at=fixture.now(),
+                        intervals={'per-month': dict(max_objects=100000, used_objects=used, used_requests=0)})
+
+        worker = SportsGameOddsWorker(service, key_loader=lambda: 'fixture-secret', usage_reader=usage,
+            transport=fixture.transport, ledger_path=self.directory/'managed.sqlite',
+            study_path=self.directory/'study.sqlite', now=fixture.now)
+        service.workers['sportsgameodds'] = worker
+        await worker.initialize()
+        worker.ledger.reserve(worker.window_id, 'prior-unknown', objects=3, now=worker.now())
+        worker.ledger.interrupt('prior-unknown', evidence='fixture undecided')
+        before = worker.ledger.interruptions(worker.window_id)
+        used = 0
+        scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect)
+        with (patch.object(acquisition, 'connect', self.connect),
+              patch('app.collection.sportsgameodds_schedule.current_expected_reset_boundary', return_value=None)):
+            self.assertTrue(await scheduler.tick())
+
+        self.assertEqual(requested, [])
+        self.assertEqual(worker.ledger.interruptions(worker.window_id), before)
+        self.assertEqual(worker.ledger.status(worker.window_id)['charged'], 0)
+        self.assertEqual(worker.metrics['account_admission']['fact'], 'provider_usage_below_ledger_floor')
+        with self.connect() as db:
+            task = db.execute("""SELECT t.* FROM ev_experiment_task t
+                JOIN ev_experiment_game g ON g.id=t.game_id
+                WHERE t.checkpoint='late' AND g.source_event_id=%s""", (source_event_id,)).fetchone()
+            attempt = db.execute("""SELECT id FROM ev_experiment_record WHERE game_id=%s
+                AND checkpoint='late' AND kind='attempt'""", (task['game_id'],)).fetchone()['id']
+            index = experiment._closure(db, [attempt])
+            saved = experiment._value(index[attempt], index)
+            pull, = db.execute("""SELECT p.state,p.details,r.attempt_id FROM market_pull p
+                LEFT JOIN market_pull_receipt r USING(pull_id)
+                WHERE p.pull_id=%s AND p.request_scope->>'eventIDs'=%s
+                  AND p.requested_at BETWEEN %s AND %s""",
+                (saved['details']['pull_id'], source_event_id, task['target_at'], task['deadline_at'])).fetchall()
+        self.assertEqual((task['state'], task['last_reason'], task['attempts']),
+                         ('missed', 'sgo_account_usage_unreconciled', 1))
+        self.assertEqual(saved['schedule_id'], task['schedule_id'])
+        self.assertFalse(saved['dispatched'])
+        self.assertEqual(pull['state'], 'refused')
+        self.assertIsNone(pull['attempt_id'])
+        self.assertIsNone(pull['details']['dispatch_at'])
+        self.assertNotIn('usage_ready_at', pull['details']['timings'])
+        self.assertEqual(saved['details']['account_admission'], pull['details']['account_admission'])
+        self.assertEqual(saved['details']['account_admission']['fact'], 'provider_usage_below_ledger_floor')
+
     async def test_simultaneous_late_tasks_exclude_ordinary_discovery_and_keep_stage_clocks(self):
         import asyncio
 

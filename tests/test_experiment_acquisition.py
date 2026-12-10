@@ -11,7 +11,10 @@ import pytest
 from app.collection import experiment_acquisition as acquisition
 from app.collection.activity_collector import ActivityBudgetDelayed, ActivityCollector
 from app.collection.sportsgameodds_ledger import ObjectLedger
+from app.collection.sportsgameodds_schedule import OPERATING_TIMEZONE
 from app.collection.sportsgameodds_transport import PageResponse
+from app.collection.sportsgameodds_usage import parse_usage
+from app.collection.sportsgameodds_worker import SportsGameOddsWorker
 from app.storage.acquisition_snapshot import receipt_index
 
 
@@ -121,6 +124,120 @@ def test_guarded_page_keeps_paid_receipt_and_dispatch_clocks(tmp_path):
         state = worker.ledger.status(worker.window_id)
         assert (state['charged'],state['held'],state['interrupted']) == (1,0,0)
         assert not worker.experiment_late_waiting
+    asyncio.run(scenario())
+
+
+def managed_worker(tmp_path, worker, observation, *, now=None):
+    service = SimpleNamespace(config=worker.service.config, dispatch=True, globally_stopped=False,
+                              paused_sources=set())
+    return SportsGameOddsWorker(service, key_loader=lambda: 'fixture-key', usage_reader=observation,
+        transport=worker.transport, ledger_path=tmp_path/'managed.sqlite3',
+        study_path=tmp_path/'study.sqlite3', now=now or worker.now)
+
+
+@pytest.mark.parametrize('case, fact', [
+    ('insufficient_report', 'provider_usage_required_interval_missing'),
+    ('changed_limit', 'usage_limit_does_not_match_active_window'),
+    ('changed_reset', 'usage_reset_does_not_match_active_window'),
+    ('unreported_zero', 'provider_usage_below_ledger_floor'),
+])
+def test_protected_usage_callback_refusals_leave_no_paid_attempt(tmp_path, case, fact):
+    async def scenario():
+        fixture, task, _, dispatched = setup(tmp_path)
+        original = dict(limit=100000, used=40, requests_per_minute=50, reset_at=None, at=fixture.now())
+        observation = AsyncMock(return_value=original)
+        worker = managed_worker(tmp_path, fixture, observation)
+        # The unreported-zero case must be outside the authorized reset interval.
+        local_day = fixture.now().astimezone(OPERATING_TIMEZONE).day
+        worker.expected_reset_day = 5 if local_day <= 4 else 1
+        await worker.initialize()
+        if case == 'insufficient_report':
+            async def read_incomplete(_):
+                return parse_usage(b'{"success":true,"data":{"isActive":true,"rateLimits":{}}}', fixture.now())
+            worker.usage_reader = read_incomplete
+        elif case == 'changed_limit':
+            observation.return_value = dict(original, limit=200000)
+        elif case == 'changed_reset':
+            observation.return_value = dict(original, reset_at=fixture.now()+timedelta(days=7))
+        else:
+            observation.return_value = dict(original, used=0, intervals={'per-month': dict(
+                max_objects=100000, used_objects=0, used_requests=0)})
+        with storage_patches(), pytest.raises(acquisition.CheckpointUnavailable) as blocked:
+            await acquisition.acquire(worker, task)
+        error = blocked.value
+        assert str(error) == 'sgo_account_usage_unreconciled'
+        assert error.details['timings']['usage_requested_at']
+        assert 'usage_ready_at' not in error.details['timings']
+        diagnostic = error.details['account_admission']
+        assert diagnostic['fact'] == worker.metrics['account_admission']['fact'] == fact
+        assert diagnostic['usage_observed_at'] == original['at'].isoformat()
+        assert not error.dispatched and not dispatched
+        with worker.ledger._connect() as db:
+            assert db.execute('SELECT count(*) FROM sgo_object_reservation').fetchone()[0] == 0
+            assert db.execute('SELECT count(*) FROM sgo_request_trace').fetchone()[0] == 0
+
+    asyncio.run(scenario())
+
+
+def test_verified_zero_during_protected_usage_reserves_the_new_window(tmp_path, monkeypatch):
+    from app.collection import sportsgameodds_collector
+
+    async def scenario():
+        fixture, task, _, dispatched = setup(tmp_path)
+        boundary = datetime(2026, 12, 12, 5, tzinfo=timezone.utc)
+        current = [boundary-timedelta(seconds=5)]
+        meter = [40]
+
+        class FixtureClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return current[0]
+
+        monkeypatch.setattr(sportsgameodds_collector, 'datetime', FixtureClock)
+
+        async def observation(_):
+            return dict(limit=100000, used=meter[0], requests_per_minute=50, reset_at=None,
+                        at=FixtureClock.fromisoformat(current[0].isoformat()),
+                        intervals={'per-month': dict(max_objects=100000,
+                            used_objects=meter[0], max_requests=None, used_requests=None, reset_at=None)})
+
+        worker = managed_worker(tmp_path, fixture, observation, now=lambda: current[0])
+        worker.expected_reset_day = 12
+        await worker.initialize()
+        first_window = worker.window_id
+        worker.ledger.reserve(first_window, 'prior-exposure', objects=3, now=current[0])
+        worker.ledger.interrupt('prior-exposure', evidence='prior outcome unknown')
+        prior, = worker.ledger.interruptions(first_window)
+        meter[0] = 0
+        current[0] = boundary + timedelta(seconds=4)
+        with pytest.raises(RuntimeError, match='usage evidence'):
+            await worker.dispatch_usage()
+        current[0] += timedelta(seconds=61)
+        start = (current[0]+timedelta(minutes=10)).isoformat()
+        task = dict(task, target_at=current[0].isoformat(),
+                    deadline_at=(current[0]+timedelta(seconds=60)).isoformat(),
+                    event=dict(task['event'], starts_at=start))
+
+        async def fetch(params, key):
+            dispatched.append(params)
+            current[0] += timedelta(seconds=1)
+            body = json.dumps(dict(success=True, data=[dict(eventID='event', leagueID='NBA',
+                status=dict(live=False, started=False, startsAt=start), odds={},
+                teams=dict(home=dict(teamID='home', names=dict(long='Home')),
+                           away=dict(teamID='away', names=dict(long='Away'))))])).encode()
+            return PageResponse(200, body, current[0].isoformat(), None)
+
+        worker.transport.fetch = fetch
+        with storage_patches():
+            result = await acquisition.acquire(worker, task)
+        assert dispatched == [result['request_scope']]
+        assert worker.window_id == worker.collector.window_id != first_window
+        assert worker.ledger.status(worker.window_id)['charged'] == 1
+        assert worker.ledger.status(first_window)['charged'] == 0
+        assert worker.ledger.interruptions(worker.window_id) == [prior]
+        assert result['acquisition']['original_response']['state'] == 'retained'
+        assert result['acquisition']['charged_objects'] == 1
+
     asyncio.run(scenario())
 
 

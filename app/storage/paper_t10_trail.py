@@ -11,6 +11,7 @@ from .store import stamp
 KEY = 'campaign_id,game_id,schedule_id,target_at'
 LEAD = timedelta(minutes=10)
 UPDATES_CHANNEL = 'predict_paper_pregame'
+ASSESSMENT_CLOCKS = ('woke_at', 'due_selected_at', 'snapshot_at', 'input_read_started_at', 'input_read_finished_at')
 # Include the ordinary and early checkpoint working pages before a decision.
 LOOKAHEAD = timedelta(hours=24)
 OCCURRENCES = """
@@ -230,17 +231,52 @@ def _record_attempt(db, event_id, starts_at, selected, attempt):
               not_started=reason if not started else None, fact=Jsonb([fact])))
 
 
-def record_window_evidence(db, row, assessment, *, at):
-    """Retain one compact assessment per occurrence and one witness per reason."""
-    evidence = Jsonb(dict(checked_at=at.isoformat(), assessment=assessment, reasons=assessment['reasons']))
+def record_window_evidence(db, row, assessment, reasons, *, clocks):
+    """Keep the first and latest material assessments in one occurrence row."""
+    timings = [clocks[name].isoformat() if name in clocks else None for name in ASSESSMENT_CLOCKS]
+    evidence = dict(checked_at=clocks['assessed_at'].isoformat(), clocks=timings,
+                    assessment=assessment, reasons=reasons)
+    if 'matched' not in assessment:
+        field = 'latest_read_failure' if assessment['state'] == 'read_failed' else 'latest_disposition'
+        if field == 'latest_disposition':
+            evidence.pop('clocks')
+        else:
+            evidence['clocks'] = [None, None, None, *timings[-2:]]
+        db.execute(f'''
+            INSERT INTO public.paper_t10_trail AS trail ({KEY},window_evidence)
+            VALUES (%(campaign_id)s,%(game_id)s,%(schedule_id)s,%(target_at)s,
+                    jsonb_build_object(%(field)s::text,%(evidence)s))
+            ON CONFLICT ({KEY}) DO UPDATE SET window_evidence=
+                COALESCE(trail.window_evidence,'{{}}'::jsonb) || excluded.window_evidence
+            WHERE trail.decision_committed_at IS NULL
+                AND trail.window_evidence->%(field)s->'reasons' IS DISTINCT FROM %(evidence)s->'reasons'
+        ''', dict(row, field=field, evidence=Jsonb(evidence)))
+        return
+    # The first slot keeps exact representative offer/selection witnesses and
+    # exclusion counts. The latest slot also keeps one revision per reason.
+    first = dict(assessment)
+    if selected := first.get('selected'):
+        first['selected'] = {key: selected[key] for key in ('revision', 'authority')}
+    evidence['first_assessment'] = dict(evidence, assessment=first,
+                                        reasons={reason: fact['count'] for reason, fact in reasons.items()})
     db.execute(f'''
         INSERT INTO public.paper_t10_trail AS trail ({KEY},window_evidence)
         VALUES (%(campaign_id)s,%(game_id)s,%(schedule_id)s,%(target_at)s,%(evidence)s)
-        ON CONFLICT ({KEY}) DO UPDATE SET window_evidence=excluded.window_evidence || jsonb_build_object(
-            'reasons',COALESCE(trail.window_evidence->'reasons','{{}}'::jsonb) || excluded.window_evidence->'reasons')
-        WHERE trail.decision_committed_at IS NULL AND trail.window_evidence->'assessment'
-            IS DISTINCT FROM excluded.window_evidence->'assessment'
-    ''', dict(row, evidence=evidence))
+        ON CONFLICT ({KEY}) DO UPDATE SET window_evidence=COALESCE(trail.window_evidence,'{{}}'::jsonb)
+            || (excluded.window_evidence - 'first_assessment')
+            || CASE WHEN NOT COALESCE(trail.window_evidence ? 'assessment',false)
+                THEN jsonb_build_object('first_assessment',excluded.window_evidence->'first_assessment')
+                ELSE '{{}}'::jsonb END
+        WHERE trail.decision_committed_at IS NULL
+            AND (trail.window_evidence->'assessment',trail.window_evidence->'reasons')
+                IS DISTINCT FROM (excluded.window_evidence->'assessment',excluded.window_evidence->'reasons')
+    ''', dict(row, evidence=Jsonb(evidence)))
+
+
+def assessment_clocks(clocks):
+    if clocks is None or isinstance(clocks, dict):
+        return clocks
+    return {name: value for name, value in zip(ASSESSMENT_CLOCKS, clocks, strict=True) if value is not None}
 
 
 def window_evidence(db, row):

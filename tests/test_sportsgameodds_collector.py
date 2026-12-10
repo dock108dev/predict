@@ -170,6 +170,65 @@ async def test_pregame_scope_expiring_during_request_preparation_never_dispatche
 
 
 @run_async
+async def test_cancelled_final_authority_recheck_settles_only_the_undispatched_reservation(tmp_path):
+    collector, ledger, _, transport = setup(tmp_path, None)
+    ledger.reserve('w', 'earlier-unknown', objects=2, now=NOW)
+    ledger.interrupt('earlier-unknown', evidence='earlier transport outcome unknown')
+    prior = ledger.interruptions('w')
+    reserved = asyncio.Event()
+
+    async def final_check(_params):
+        assert ledger.status('w')['held'] == 1
+        reserved.set()
+        await asyncio.Future()
+
+    collector.eligible = lambda _params: True
+    collector.eligible_after_reservation = final_check
+    pending = asyncio.create_task(collector.fetch(dict(PARAMS, limit=1), 'private', now=NOW))
+    await asyncio.wait_for(reserved.wait(), timeout=2)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    transport.fetch.assert_not_awaited()
+
+    reopened = ObjectLedger(ledger.path)
+    assert reopened.interruptions('w') == prior
+    assert reopened.status('w')['held'] == reopened.status('w')['charged'] == 0
+    with sqlite3.connect(ledger.path) as db:
+        assert db.execute('''SELECT r.status,r.charged,t.transport_outcome,t.dispatch_at,t.response_at
+            FROM sgo_request_trace t JOIN sgo_object_reservation r ON r.id=t.reservation_id''').fetchall() == [
+                ('resolved', 0, 'not_dispatched', None, None)]
+
+
+@run_async
+@pytest.mark.parametrize('change, fact', [
+    ({'at': NOW-timedelta(seconds=61)}, 'usage_observation_age_invalid'),
+    ({'used': 9}, 'provider_usage_below_ledger_floor'),
+    ({'limit': 200}, 'usage_observation_conflicts_at_same_time'),
+    ({'reset_at': RESET}, 'usage_reset_does_not_match_active_window'),
+])
+async def test_managed_observation_refusal_remains_guarded_until_new_agreeing_read(tmp_path, change, fact):
+    received = NOW+timedelta(seconds=1)
+    collector, _, reader, transport = setup(tmp_path, PageResponse(
+        200, b'{"success":true,"data":[]}', received.isoformat(), None))
+    ledger = ObjectLedger(tmp_path/'managed.sqlite')
+    balance = dict(reader.return_value, reset_at=None)
+    collector.ledger = ledger
+    collector.window_id = ledger.select_account_window(balance, initialize=True, now=NOW)
+    reader.return_value = dict(balance, **change)
+    with pytest.raises(AccountAdmissionDelayed) as rejected:
+        await collector.fetch(PARAMS, 'private', now=NOW)
+    assert rejected.value.diagnostic()['fact'] == fact
+    transport.fetch.assert_not_awaited()
+    assert ledger.status(collector.window_id)['held'] == 0
+    reader.return_value = dict(balance, at=received)
+    page = await collector.fetch(PARAMS, 'private', now=received)
+    transport.fetch.assert_awaited_once()
+    assert page.received_at == received.isoformat() and page.receipt_sha256
+    assert ledger.status(collector.window_id)['charged'] == 1
+
+
+@run_async
 @pytest.mark.parametrize('provider_increase', [0, 2])
 async def test_interrupted_response_keeps_trace_and_next_scan_proceeds(tmp_path, provider_increase):
     from hashlib import sha256

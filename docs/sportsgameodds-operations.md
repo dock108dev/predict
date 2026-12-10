@@ -34,6 +34,15 @@ interval end can guide local pacing, while a new period requires fresh account
 evidence. The provider's published quota period starts at first use.
 [Provider quota FAQ](https://sportsgameodds.com/docs/faq)
 
+Account status and failed checkpoint evidence report the specific failed check
+when available, with its usage observation time. `provider_usage_below_ledger_floor`
+means the monthly count was lower than usage already accounted for in that
+ledger window. The existing recovery for an unreported reset requires two
+agreeing authenticated zero observations within the configured recovery period
+and the ledger's reservation checks. A protected capture uses the verified
+window from its own usage read under the shared request lock. Its refusal
+evidence links the exact logical pull and records whether transport started.
+
 Local controls include a 10% account reserve and rolling operating ceilings
 of 300 objects per 15 minutes and 16,800 per day. Pending T−10 work reserves
 headroom ahead of working requests. [Collection timing](monitor-live.md#controls-and-scheduling)

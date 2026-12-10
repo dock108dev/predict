@@ -25,7 +25,7 @@ from app.collection.runtime_work import paper_progress, read_paper_audit
 from app.comparison import fee_mode
 from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSION
-from app.dashboard import data_upcoming
+from app.dashboard import data_upcoming, paper_t10_api, receipt_audit
 from app.research import experiment, paper, paper_board, paper_campaigns, paper_depth, paper_ledger, paper_live_results, paper_result_worker, workspace
 from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_report_archive, paper_t10_trail
 from app.storage import native_trading_dashboard, native_trading_paper
@@ -407,9 +407,25 @@ class FirstDecisionWaveSQL(WaveFixture):
         with self.connect() as db:
             campaign = fixture_campaign(db, target, live_net=True)
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
-            seed_dashboard_wave(self, db, at, target, variant=('main-unverified', 'New York Knicks', 'Brooklyn Nets'),
-                                quotes=[('unverified', '.30', '5000')])
+            game = seed_dashboard_wave(self, db, at, target,
+                                       variant=('main-unverified', 'New York Knicks', 'Brooklyn Nets'),
+                                       quotes=[('unverified', '.30', '5000')])
+            row = db.execute('''UPDATE public.ev_experiment_task t SET state='missed',
+                last_reason='sgo_account_usage_unreconciled' FROM public.ev_experiment_game g
+                WHERE t.game_id=g.id AND t.checkpoint='late' AND g.source_event_id=%s
+                RETURNING t.game_id,t.schedule_id''', (game['source_event_id'],)).fetchone()
+            experiment._write(db, 'attempt', dict(
+                reason='sgo_account_usage_unreconciled', schedule_id=row['schedule_id'], dispatched=False,
+                details=dict(timings=dict(usage_requested_at=target.isoformat()),
+                             account_admission=dict(reason_code='sgo_account_usage_unreconciled',
+                                                    fact='provider_used_below_ledger_floor'),
+                             padding='a' * 300)), game_id=row['game_id'], checkpoint='late')
             self.assertEqual(paper_board.publish(db), 0)
+            prior = db.execute('SELECT xmin,window_evidence FROM public.paper_t10_trail WHERE campaign_id=%s',
+                               (campaign,)).fetchone()
+            self.assertEqual(paper_board.publish(db), 0)
+            self.assertEqual(db.execute('SELECT xmin,window_evidence FROM public.paper_t10_trail WHERE campaign_id=%s',
+                                        (campaign,)).fetchone(), prior)
             db.execute('CREATE SCHEMA fixture_clock')
             db.execute(sql.SQL('''CREATE FUNCTION fixture_clock.clock_timestamp() RETURNS timestamptz
                 LANGUAGE sql VOLATILE RETURN {}''').format(sql.Literal(kickoff)))
@@ -426,6 +442,126 @@ class FirstDecisionWaveSQL(WaveFixture):
             self.assertEqual(fact['count'], 1)
             self.assertEqual(fact['revision'], evidence['assessment']['example']['revision'])
             self.assertLess(stamp(evidence['checked_at']), kickoff)
+            with db.transaction():
+                db.execute('SET TRANSACTION READ ONLY')
+                trail, = paper_t10_api.read(db, {'campaign_id': campaign})['rows']
+            self.assertEqual(trail['assessment_state'], 'assessed_in_window_no_qualifying_offer')
+            first, latest = trail['first_assessment'], trail['latest_assessment']
+            self.assertEqual(first['checked_at'], latest['checked_at'])
+            self.assertIsNone(trail['decision_read_at'])
+            self.assertEqual(trail['decision_committed_at'], kickoff)
+            clocks = [stamp(latest['clocks'][name]) for name in (
+                'woke_at', 'due_selected_at', 'snapshot_at', 'input_read_started_at', 'input_read_finished_at')]
+            self.assertEqual(sorted(clocks), clocks)
+            self.assertLessEqual(clocks[-1], stamp(latest['checked_at']))
+            self.assertEqual(trail['protected_capture']['reason'], 'sgo_account_usage_unreconciled')
+            self.assertFalse(trail['protected_capture']['dispatched'])
+            self.assertEqual(trail['protected_capture']['usage_requested_at'], target.isoformat())
+            self.assertEqual(trail['protected_capture']['account_admission']['fact'],
+                             'provider_used_below_ledger_floor')
+        scope = receipt_audit.ReceiptScope(at-timedelta(minutes=10), at+timedelta(minutes=10),
+                                           revision=fact['revision'])
+        report = receipt_audit.report(scope, connector=self.connect)
+        outcome, = report['sections']['paper']['rows']
+        self.assertEqual((outcome['campaign_id'], outcome['schedule_id'], outcome['assessment_state']),
+                         (campaign, row['schedule_id'], 'assessed_in_window_no_qualifying_offer'))
+        self.assertEqual(report['provider_requests'], 0)
+
+    async def test_closed_windows_distinguish_unrecorded_and_failed_reads(self):
+        at = experiment.utc()
+        target = at - timedelta(minutes=2)
+        kickoff = target + timedelta(minutes=10)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target, live_net=True)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            failed = seed_dashboard_wave(self, db, at, target, quotes=[],
+                                         variant=('failed-read', 'New York Knicks', 'Brooklyn Nets'))
+            with patch.object(paper_board, '_read_occurrence', return_value=(None, None, 'dashboard_evidence_read_timeout')):
+                self.assertEqual(paper_board.publish(db), 0)
+            absent = seed_dashboard_wave(self, db, at, target, quotes=[],
+                                         variant=('absent-read', 'Boston Celtics', 'Miami Heat'))
+            db.execute('CREATE SCHEMA fixture_clock')
+            db.execute(sql.SQL('''CREATE FUNCTION fixture_clock.clock_timestamp() RETURNS timestamptz
+                LANGUAGE sql VOLATILE RETURN {}''').format(sql.Literal(kickoff)))
+            db.execute('SET search_path=fixture_clock,pg_catalog,public,retained')
+            try:
+                self.assertEqual(paper_board.publish(db), 2)
+            finally:
+                db.execute('DROP SCHEMA fixture_clock CASCADE')
+            trails = {row['source_event_id']: row for row in paper_t10_api.read(db, {'campaign_id': campaign})['rows']}
+            self.assertEqual(trails[absent['source_event_id']]['assessment_state'],
+                             'window_closed_with_no_recorded_assessment')
+            capture = trails[absent['source_event_id']]['protected_capture']
+            self.assertEqual((capture['state'], capture['disposition'], capture['reason']),
+                             ('pending', 'deadline_elapsed', None))
+            reported = trails[failed['source_event_id']]
+            self.assertEqual(reported['assessment_state'], 'committed_input_read_failed')
+            self.assertIsNone(reported['first_assessment'])
+            self.assertIn('dashboard_evidence_read_timeout', reported['latest_read_failure']['reasons'])
+            self.assertTrue(all(row['decision_read_at'] is None for row in trails.values()))
+
+    async def test_rescheduled_occurrence_keeps_its_prior_assessment_separate(self):
+        at = experiment.utc()
+        target = at - timedelta(minutes=3)
+        moved_target = target + timedelta(minutes=1)
+        variant = ('moved-after-assessment', 'New York Knicks', 'Brooklyn Nets')
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target, live_net=True)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            seed_dashboard_wave(self, db, at, target, variant=variant,
+                                quotes=[('unverified', '.30', '5000')])
+            self.assertEqual(paper_board.publish(db), 0)
+            original, = paper_t10_api.read(db, {'campaign_id': campaign})['rows']
+            seed_dashboard_wave(self, db, experiment.utc(), moved_target, variant=variant,
+                                quotes=[('unverified-moved', '.30', '5000')])
+        self.assertNotIn('last_committed_at', await asyncio.to_thread(worker_tick, self.connect))
+        with self.connect() as db:
+            first, old = paper_t10_api.read(db, {'campaign_id': campaign})['rows']
+            self.assertEqual((first['target_at'], old['target_at']), (moved_target, target))
+            self.assertNotEqual(first['schedule_id'], old['schedule_id'])
+            self.assertEqual(old['first_assessment'], original['first_assessment'])
+            self.assertEqual(old['latest_assessment'], original['latest_assessment'])
+            self.assertEqual(old['assessment_state'], 'schedule_superseded')
+            self.assertEqual(first['assessment_state'], 'assessed_in_window_no_qualifying_offer')
+            self.assertEqual(first['protected_capture']['target_at'], moved_target)
+
+    async def test_material_assessments_and_failure_witnesses_fit_existing_storage_bound(self):
+        at = experiment.utc()
+        target = at - timedelta(minutes=4)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target, live_net=True)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            game = seed_dashboard_wave(self, db, at, target, quotes=[])
+            row = db.execute('''SELECT id AS game_id,schedule_id FROM public.ev_experiment_game
+                WHERE source_event_id=%s''', (game['source_event_id'],)).fetchone()
+            row.update(campaign_id=campaign, target_at=target)
+            reasons = {code: dict(count=1234, revision=hashed(code)) for code in (
+                'offer_invalidated', 'insufficient_size', 'no_accepted_offer', 'reference_unavailable',
+                'unverified_main_line', 'odds_outside_range', 'ev_below_minimum', 'fees_or_terms_unverified',
+                'dashboard_sizing_failed', 'publication_busy', 'dashboard_evidence_read_timeout',
+                'journal_read_failed', 'game_occupied')}
+            clocks = dict.fromkeys(('woke_at', 'due_selected_at', 'snapshot_at', 'input_read_started_at',
+                                    'input_read_finished_at', 'assessed_at'), at)
+            example = dict(revision=hashed('example'))
+            selected = dict(offer_id=hashed('offer'), revision=hashed('selected'), book_revision=hashed('book'),
+                            book_received_at=at.isoformat(), reference_book='pinnacle',
+                            reference_as_of=at.isoformat(), authority='dashboard_evidence_read_timeout')
+            assessment = dict(state='observed', matched=20000, with_reference=15000, main=10000,
+                              qualified=500, example=example, selected=selected)
+            paper_t10_trail.record_window_evidence(db, row, assessment, reasons, clocks=clocks)
+            paper_t10_trail.record_window_evidence(db, row, dict(assessment, qualified=499), reasons, clocks=clocks)
+            paper_t10_trail.record_window_evidence(db, row, dict(state='read_failed'),
+                {'dashboard_evidence_read_timeout': dict(count=1, revision=None)}, clocks=clocks)
+            paper_t10_trail.record_window_evidence(db, row, dict(state='invalidated'),
+                {'offer_invalidated': dict(count=1, revision=None)}, clocks=clocks)
+            size = db.execute('''SELECT octet_length(window_evidence::text) n FROM public.paper_t10_trail
+                WHERE campaign_id=%s''', (campaign,)).fetchone()['n']
+            self.assertLessEqual(size, 4096)
+        scope = receipt_audit.ReceiptScope(at-timedelta(minutes=10), at+timedelta(minutes=10),
+                                           game=row['game_id'], revision=example['revision'])
+        report = receipt_audit.report(scope, connector=self.connect)
+        self.assertEqual(report['sections']['reverse']['reason'], 'offer_revision_unavailable')
+        self.assertEqual(report['sections']['paper']['rows'][0]['game_id'], row['game_id'])
 
     async def test_source_schedule_without_an_accepted_offer_is_audited(self):
         at = experiment.utc()
@@ -450,6 +586,8 @@ class FirstDecisionWaveSQL(WaveFixture):
             campaign = fixture_campaign(db, target, live_net=True)
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
             game = seed_dashboard_wave(self, db, now, target)
+            db.execute('''UPDATE public.ev_experiment_task SET state='missed',
+                last_reason='sgo_account_usage_unreconciled' WHERE checkpoint='late' ''')
             with patch('app.dashboard.bet_journal.Journal.placed_selections', return_value=[]):
                 self.assertEqual(paper_board.publish(db), 0)
                 self.assertEqual(committed_rows(db, campaign), [])
@@ -467,6 +605,11 @@ class FirstDecisionWaveSQL(WaveFixture):
             self.assertGreater(Fraction(ticket['ev']), Fraction('0.03'))
             self.assertGreaterEqual(Fraction(ticket['win_profit_usd']), 25)
             self.assertEqual(paper_ledger.read_paper_trades(db)['campaign']['id'], campaign)
+            trail, = paper_t10_api.read(db, {'campaign_id': campaign})['rows']
+            self.assertEqual(trail['assessment_state'], 'qualified_and_committed')
+            self.assertEqual(trail['first_assessment']['assessment']['qualified'], 0)
+            self.assertEqual(trail['latest_assessment']['assessment']['selected']['revision'], ticket['frozen_quote_id'])
+            self.assertEqual(trail['protected_capture']['reason'], 'sgo_account_usage_unreconciled')
 
             overlapping = fixture_campaign(db, target, name='Overlapping net campaign', live_net=True)
             self.assertEqual(paper_board.publish(db), 1)

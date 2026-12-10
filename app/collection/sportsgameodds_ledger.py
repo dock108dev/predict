@@ -38,6 +38,13 @@ RECEIPT_TRACE_FIELDS = {
 }
 
 
+class UsageMismatch(RuntimeError):
+    def __init__(self, fact, *, observed_at=None):
+        super().__init__(USAGE_ERROR)
+        self.fact = fact
+        self.observed_at = observed_at
+
+
 def _integer(value: int, name: str, *, positive: bool = False) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < (1 if positive else 0):
         raise ValueError(f'{name} must be a {"positive" if positive else "nonnegative"} integer')
@@ -58,9 +65,13 @@ def _usage_observation(observed, current):
         rate = _integer(observed['requests_per_minute'], 'provider request limit', positive=True)
         reset = _time(observed['reset_at']) if observed.get('reset_at') is not None else None
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
-        raise RuntimeError(USAGE_ERROR) from exc
-    if not 0 <= current - seen <= 60 or used > limit or (reset is not None and reset <= current):
-        raise RuntimeError(USAGE_ERROR)
+        raise UsageMismatch('usage_observation_invalid') from exc
+    if not 0 <= current - seen <= 60:
+        raise UsageMismatch('usage_observation_age_invalid', observed_at=observed['at'])
+    if used > limit:
+        raise UsageMismatch('provider_used_exceeds_reported_limit', observed_at=observed['at'])
+    if reset is not None and reset <= current:
+        raise UsageMismatch('provider_account_reset_expired', observed_at=observed['at'])
     return seen, limit, used, rate, reset
 
 
@@ -217,9 +228,14 @@ class ObjectLedger:
                 held, charged = self._usage_counts(db, window)
                 expected = active['initial_used'] + charged
                 same_observation = (active['limit_objects'], active['observed_used'], active['requests_per_minute']) == (limit, used, rate)
-                if (held or used < expected or seen < active['observed_at']
-                        or (seen == active['observed_at'] and not same_observation)):
-                    raise RuntimeError(USAGE_ERROR)
+                if held:
+                    raise UsageMismatch('usage_reconciliation_has_unresolved_hold', observed_at=observed['at'])
+                if used < expected:
+                    raise UsageMismatch('provider_usage_below_ledger_floor', observed_at=observed['at'])
+                if seen < active['observed_at']:
+                    raise UsageMismatch('usage_observation_older_than_ledger', observed_at=observed['at'])
+                if seen == active['observed_at'] and not same_observation:
+                    raise UsageMismatch('usage_observation_conflicts_at_same_time', observed_at=observed['at'])
                 reserve = active['reserve_objects'] if limit == active['limit_objects'] else max(1, limit // 10)
                 db.execute('''UPDATE sgo_object_window SET limit_objects=?,initial_used=?,reserve_objects=?,
                     requests_per_minute=? WHERE id=?''', (limit, used - charged, reserve, rate, window))
@@ -227,13 +243,13 @@ class ObjectLedger:
                     db.execute('INSERT INTO sgo_external_usage VALUES(?,?,?,?)', (window, seen, expected, used))
             else:
                 if not initialize:
-                    raise RuntimeError(USAGE_ERROR)
+                    raise UsageMismatch('usage_reset_does_not_match_active_window', observed_at=observed['at'])
                 account = self._account_identity(db)
                 if active:
                     prior_reset = active['reset_at']
                     if seen <= active['observed_at'] or (
                             prior_reset is not None and (reset is None or seen < prior_reset)):
-                        raise RuntimeError(USAGE_ERROR)
+                        raise UsageMismatch('new_account_window_reset_unverified', observed_at=observed['at'])
                     held, charged = self._usage_counts(db, active['id'])
                     if held:
                         raise RuntimeError('unresolved object reservation')
@@ -244,7 +260,7 @@ class ObjectLedger:
                 else:
                     expected, paused, retry = self._usage_floor(db, account)
                 if used < expected:
-                    raise RuntimeError(USAGE_ERROR)
+                    raise UsageMismatch('provider_usage_below_ledger_floor', observed_at=observed['at'])
                 period = 'unreported' if reset is None else 'reported:' + datetime.fromtimestamp(reset, timezone.utc).isoformat()
                 window = account + ':' + period
                 db.execute('''INSERT INTO sgo_object_window
@@ -272,7 +288,7 @@ class ObjectLedger:
             if (not active or active['id'] != window_id or (active['observed_at'], active['limit_objects'],
                     active['observed_used'], active['requests_per_minute'], active['reset_at']) !=
                     (seen, limit, used, rate, reset)):
-                raise RuntimeError(USAGE_ERROR)
+                raise UsageMismatch('buffer_observation_no_longer_active', observed_at=observed['at'])
             previous = active['reserve_objects']
             if previous == buffer:
                 db.execute('COMMIT')
@@ -463,15 +479,17 @@ class ObjectLedger:
             account = window_id.split(':',1)[0]
             active = self._active_window(db)
             if active and active['id'].split(':',1)[0] == account:
-                if window_id != active['id'] or not 0 <= current - active['observed_at'] <= 60:
-                    raise RuntimeError(USAGE_ERROR)
+                if window_id != active['id']:
+                    raise UsageMismatch('reservation_window_no_longer_active')
+                if not 0 <= current - active['observed_at'] <= 60:
+                    raise UsageMismatch('reservation_active_observation_age_invalid')
                 if usage is not None and _usage_observation(usage, current) != (
                         active['observed_at'], limit, active['observed_used'], request_limit, reset):
-                    raise RuntimeError(USAGE_ERROR)
+                    raise UsageMismatch('reservation_observation_changed', observed_at=usage['at'])
             self._rate_admit(db, account, request_limit, current, protected_requests=protected_requests)
             held, charged = self._usage_counts(db, window_id)
             if active and window_id == active['id'] and initial + charged != active['observed_used']:
-                raise RuntimeError(USAGE_ERROR)
+                raise UsageMismatch('reservation_accounted_usage_changed')
             prefix = account + ':'
             other = db.execute("SELECT COUNT(*) FROM sgo_object_reservation WHERE window_id<>? AND (window_id=? OR substr(window_id,1,?)=?) AND status IN ('held','overrun')", (window_id,account,len(prefix),prefix)).fetchone()[0]
             if held or other:

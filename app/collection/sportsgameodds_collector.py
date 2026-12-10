@@ -13,9 +13,10 @@ from collections import Counter
 
 from .sportsgameodds_adapter import LEAGUES, parse_page
 from .current_policy import PregameWindowClosed
+from .sportsgameodds_ledger import UsageMismatch
 from .sportsgameodds_schedule import daily_allowance, daily_retry_at, operating_day_start, ordinary_object_plan, response_object_charge
 from .sportsgameodds_transport import TransportFailure, validate_params
-from .sportsgameodds_usage import INTERVALS, UNLIMITED
+from .sportsgameodds_usage import INTERVALS, UNLIMITED, UsageReportInvalid, UsageRequestFailed
 
 
 class RejectedCursor(RuntimeError):
@@ -53,12 +54,26 @@ class DiscoveryScopeMismatch(InvalidProviderPage):
 class AccountAdmissionDelayed(RuntimeError):
     """An account fact or protected balance currently blocks a paid request."""
 
-    def __init__(self, reason_code, *, retry_at=None, interval=None, metric=None, message=None):
+    def __init__(self, reason_code, *, retry_at=None, interval=None, metric=None, message=None,
+                 fact=None, observed_at=None):
         super().__init__(message or reason_code)
         self.reason_code = reason_code
         self.retry_at = retry_at
         self.interval = interval
         self.metric = metric
+        self.fact = fact
+        self.observed_at = observed_at
+
+    def diagnostic(self):
+        result = dict(reason_code=self.reason_code)
+        for name in ('interval', 'metric', 'fact'):
+            if (value := getattr(self, name)) is not None:
+                result[name] = value
+        if self.retry_at is not None:
+            result['retry_at'] = self.retry_at.isoformat()
+        if self.observed_at is not None:
+            result['usage_observed_at'] = self.observed_at.isoformat()
+        return result
 
 
 class DailyObjectPacing(AccountAdmissionDelayed):
@@ -86,16 +101,32 @@ ACCOUNT_ERRORS = {
 }
 
 
+def usage_admission_delay(exc, *, message=None):
+    if isinstance(exc, AccountAdmissionDelayed):
+        return exc
+    if isinstance(exc, (UsageMismatch, UsageReportInvalid, UsageRequestFailed)):
+        return AccountAdmissionDelayed('sgo_account_usage_unreconciled', message=message,
+            fact=exc.fact, observed_at=exc.observed_at, interval=getattr(exc, 'interval', None))
+    return AccountAdmissionDelayed('sgo_account_usage_unreconciled', message=message)
+
+
 def _usage_current(observed, state, at):
     moment = observed.get('at') if isinstance(observed, dict) else None
-    if (not isinstance(moment, datetime) or moment.tzinfo is None or moment.utcoffset() is None
-            or not timedelta(0) <= at - moment <= timedelta(seconds=60)
-            or type(observed.get('used')) is not int or observed.get('limit') != state['limit']
-            or observed.get('reset_at') != state['reset_at']
-            or state['reset_at'] is not None and state['reset_at'] <= at
-            or type(observed.get('requests_per_minute')) is not int
+    if not isinstance(moment, datetime) or moment.tzinfo is None or moment.utcoffset() is None:
+        raise UsageMismatch('usage_observation_time_invalid')
+    if not timedelta(0) <= at - moment <= timedelta(seconds=60):
+        raise UsageMismatch('usage_observation_age_invalid', observed_at=moment)
+    if type(observed.get('used')) is not int:
+        raise UsageMismatch('provider_month_object_usage_unreported', observed_at=moment)
+    if observed.get('limit') != state['limit']:
+        raise UsageMismatch('usage_limit_does_not_match_active_window', observed_at=moment)
+    if observed.get('reset_at') != state['reset_at']:
+        raise UsageMismatch('usage_reset_does_not_match_active_window', observed_at=moment)
+    if state['reset_at'] is not None and state['reset_at'] <= at:
+        raise UsageMismatch('provider_account_reset_expired', observed_at=moment)
+    if (type(observed.get('requests_per_minute')) is not int
             or observed['requests_per_minute'] < state['requests_per_minute']):
-        raise AccountAdmissionDelayed('sgo_account_usage_unreconciled', message=USAGE_UNRECONCILED)
+        raise UsageMismatch('usage_rate_does_not_match_active_window', observed_at=moment)
 
 
 def _provider_admission(observed, *, at, objects, protected_objects, protected_requests):
@@ -165,6 +196,11 @@ class GuardedPageCollector:
             if self.account_health is not None:
                 self.account_health(exc)
             raise
+        except (UsageMismatch, UsageReportInvalid, UsageRequestFailed) as exc:
+            error = usage_admission_delay(exc, message=str(exc))
+            if self.account_health is not None:
+                self.account_health(error)
+            raise error from exc
         except (RuntimeError, ValueError) as exc:
             if reason := ACCOUNT_ERRORS.get(str(exc)):
                 error = AccountAdmissionDelayed(reason, message=str(exc))
@@ -199,7 +235,7 @@ class GuardedPageCollector:
         at = clock()
         if state.get('managed'):
             if self.ledger.select_account_window(observed, now=at) != self.window_id:
-                raise RuntimeError(USAGE_UNRECONCILED)
+                raise UsageMismatch('reconciled_window_differs_from_request_window', observed_at=observed['at'])
         else:
             _usage_current(observed, state, at)
             # Greater provider usage is external exposure. An unexplained drop

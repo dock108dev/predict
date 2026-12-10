@@ -1,6 +1,7 @@
 import {byId, node, pairs, readJSON} from './workspace-ui.js';
 import {venue} from './workspace-format.js';
 import {t10TrailLink} from './paper-t10-link.js';
+import {assessmentEvidence, assessmentOutcome, protectedCaptureEvidence} from './paper-t10-evidence.js';
 
 const query = new URLSearchParams(location.search);
 query.delete('section');
@@ -50,18 +51,17 @@ function bookAttempts(attempts) {
 function trail(row, open) {
   const entry = node('details', undefined, 'workspace-card');
   entry.open = open;
-  const outcome = row.missing_stage ? disposition(row.missing_stage) :
-    row.decision_read_at ? disposition(row.skip_reason || 'decision_recorded') : 'Awaiting decision';
+  const outcome = assessmentOutcome(row.assessment_state);
   entry.append(
     node('summary', [row.title || row.source_event_id, clock(row.target_at), outcome].join(' · ')),
     section('Decision', {
       'Target': clock(row.target_at),
-      'Read': clock(row.decision_read_at),
+      'Terminal decision read': clock(row.decision_read_at),
       'Decision committed': clock(row.decision_committed_at),
       'Posted price': row.posted_odds ?? 'Unrecorded',
       'Confirmation': disposition(row.confirmation_state),
       'Valid until': clock(row.valid_until),
-      'Skip reason': row.skip_reason ? disposition(row.skip_reason) : '—',
+      'Result': row.decision_reason ? disposition(row.decision_reason) : '—',
       'Missing stage': row.missing_stage ? disposition(row.missing_stage) : '—',
     }),
     section('Sportsbook', {
@@ -90,6 +90,9 @@ function trail(row, open) {
       'SportsGameOdds event ID': row.source_event_id,
     }),
   );
+  const decision = entry.querySelector('section');
+  const capture = protectedCaptureEvidence(row.protected_capture, clock, disposition);
+  decision.after(...assessmentEvidence(row, clock, disposition), ...(capture ? [capture] : []));
   if (row.book_attempts?.length) entry.append(bookAttempts(row.book_attempts));
   if (!open) {
     const bookmark = t10TrailLink(row);

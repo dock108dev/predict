@@ -59,9 +59,10 @@ def run_dashboard_decisions(stop, *, connector=connect, report=_ignore):
             db.execute("SET application_name = 'predict-paper-dashboard-dispatch'")
             db.execute(f'LISTEN {UPDATES_CHANNEL}')
             while not stop.is_set():
-                status['last_attempt_at'] = experiment.utc().isoformat()
+                woke_at = experiment.utc()
+                status['last_attempt_at'] = woke_at.isoformat()
                 try:
-                    committed = paper_board.publish(db, connector=connector)
+                    committed = paper_board.publish(db, connector=connector, woke_at=woke_at)
                 except SerializationFailure:
                     # A working commit can update this occurrence during our
                     # repeatable read. Sample its new head on the next tick.

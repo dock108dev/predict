@@ -11,7 +11,9 @@ from unittest.mock import patch
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 import psycopg
+from psycopg import sql
 
+from app.dashboard import receipt_audit
 from app.dashboard.workspace_app import create_app
 from app.research import experiment, paper_board, paper_result_worker
 from app.storage import database_roles, paper_t10_trail
@@ -31,6 +33,64 @@ from tests.test_paper_first_decision_wave_sql import (
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class FirstDecisionBrowser(WaveFixture):
+    async def test_assessed_window_and_blocked_capture_link_to_passive_receipt_audit(self):
+        now = experiment.utc()
+        target = now - timedelta(minutes=2)
+        kickoff = target + timedelta(minutes=10)
+        with self.connect() as db:
+            database_roles.enable(db)
+            campaign = fixture_campaign(db, target, live_net=True)
+            db.execute("UPDATE public.paper_first_decision_epoch SET board_active_at=%s", (target,))
+            game = seed_dashboard_wave(self, db, now, target, quotes=[("unverified", ".30", "5000")])
+            db.execute("""UPDATE public.ev_experiment_task SET state='missed',
+                last_reason='sgo_account_usage_unreconciled' WHERE checkpoint='late' """)
+            self.assertEqual(paper_board.publish(db), 0)
+            db.execute("CREATE SCHEMA fixture_clock")
+            db.execute(sql.SQL("""CREATE FUNCTION fixture_clock.clock_timestamp() RETURNS timestamptz
+                LANGUAGE sql VOLATILE RETURN {}""").format(sql.Literal(kickoff)))
+            db.execute("SET search_path=fixture_clock,pg_catalog,public,retained")
+            try:
+                self.assertEqual(paper_board.publish(db), 1)
+            finally:
+                db.execute("DROP SCHEMA fixture_clock CASCADE")
+            revision = committed_rows(db, campaign)[0]["payload"]["window_evidence"]["assessment"]["example"]["revision"]
+            before = db.execute("""SELECT xmin FROM public.paper_t10_trail
+                WHERE campaign_id=%s""", (campaign,)).fetchone()
+
+        provider = InjectedTestProvider()
+        provider.database_mode = True
+        provider.status = lambda: {}
+        report = receipt_audit.report
+        with (
+            patch.dict(os.environ, {"PREDICT_DB_ROLE": database_roles.WEB, "PREDICT_DB_SOCKET": SOCKET}),
+            patch("app.dashboard.paper_t10_api.connect", side_effect=lambda: connect(self.name)),
+            patch.object(receipt_audit, "report", side_effect=lambda scope: report(scope, connector=lambda: connect(self.name))),
+        ):
+            async with TestServer(create_app(provider, owner())) as server, async_playwright() as pw:
+                browser = await pw.chromium.launch(executable_path=os.getenv("PREDICT_CI_CHROMIUM"))
+                for width in (390, 1360):
+                    page = await browser.new_page(viewport=dict(width=width, height=844))
+                    requests = []
+                    page.on("request", lambda request: requests.append(request.method))
+                    await page.goto(str(server.make_url("/admin?section=t-10&event_id=" + game["source_event_id"])))
+                    trail = page.locator("#trail-results > details")
+                    await expect(trail).to_contain_text("Assessed in window, no qualifying offer")
+                    await expect(trail.get_by_role("heading", name="First and latest material assessment")).to_be_visible()
+                    await expect(trail).to_contain_text("pregame window closed without trade")
+                    await expect(trail).to_contain_text("sgo account usage unreconciled")
+                    self.assertEqual(await page.locator("body").evaluate("(body) => body.scrollWidth"), width)
+                    await trail.get_by_role("link", name="Trace offer revision " + revision).click()
+                    await expect(page.get_by_role("heading", name="Paper outcomes")).to_be_visible()
+                    await expect(page.get_by_role("heading", name="Assessed in window, no qualifying offer")).to_be_visible()
+                    await expect(page.get_by_role("heading", name="Protected SportsGameOdds capture")).to_be_visible()
+                    self.assertEqual(await page.locator("body").evaluate("(body) => body.scrollWidth"), width)
+                    self.assertEqual(set(requests), {"GET"})
+                    await page.close()
+                await browser.close()
+        with self.connect() as db:
+            self.assertEqual(db.execute("""SELECT xmin FROM public.paper_t10_trail
+                WHERE campaign_id=%s""", (campaign,)).fetchone(), before)
+
     async def test_unavailable_games_link_to_expired_quote_and_read_timeout_in_admin(
         self,
     ):

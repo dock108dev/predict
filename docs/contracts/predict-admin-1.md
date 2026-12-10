@@ -22,6 +22,17 @@ The supported owned action is `recover_accounting`, with exact `runtime_id`, `ca
 
 Quota projections add `held_uncertain_credits`, `covered_uncertain_attempts`, `recovery_authority`, `independent_balance`, `recovery_probes`, and `blocking_reason`. `reserved` includes all unresolved/reserved exposure and any confirmed charge whose inclusion in the latest balance is unproven. `available` subtracts that exposure and the existing reserve from the latest authenticated remaining balance. Original receipt/charge provenance and independent balance provenance remain separate. During an active owned request, the projected blocking reason applies to starting another dispatch; that request can still finish and reconcile through the ownership-bound lifecycle. No GET starts an observation or extends coverage. See [operation and recovery](../configuration.md#storage-and-recovery).
 
+SportsGameOdds status reports the latest account check at
+`sources[].metrics.account_admission`. `reason_code` is the admission outcome.
+When available, `fact` identifies the specific failed comparison and
+`usage_observed_at` identifies the observation used by that comparison.
+Interval checks can also name the interval, metric, and retry time. A refusal
+before reservation has no paid receipt or charge. A protected task can retain
+its admission fact with the capture outcome even after the latest source status
+changes. Only the typed diagnostic and its clock are carried into this audit.
+The compact workspace collection status exposes them as `admission_fact` and
+`usage_observed_at` while the account check is blocking the reference feed.
+
 ## Issues and resource bounds
 
 Issues use provider/category/code plus exact scope/attempt/affected venues for
@@ -77,7 +88,9 @@ IDs, offer revision, source and commit clocks, and `first_missing_stage`.
 resolved/held charges and research outcomes. Absence of a body is a retention
 outcome. It does not establish absence of a receipt or a charge. The
 `sections.paper` timeline is keyed by campaign, game, schedule revision, and
-T−10 target. Request, read, and decision clocks can be missing independently.
+T−10 target. The T−10 trail contract below describes its assessment and
+decision evidence. Request, read, and decision clocks can be missing
+independently.
 `sections.novig_attempts` is a bounded recent sample from the collector heartbeat.
 Reports include their denominators. A median is a sample statistic, and the
 worst observed case is identified by revision. Published SQL time and HTTP
@@ -101,10 +114,37 @@ that saved page.
 | Filtered audit summary | `scope`, `sections.*.state`, `sections.*.next_page`, `counts`, `latency_ms`, `originals.gaps`, `evidence_gaps` | Empty scope, expired retention, storage refusal, time/row/response limits, and an insufficient live sample. |
 | Game or offer timeline and JSON export | `sections.offers.rows[].stages`, input and revision IDs, accounting attempt and receipt IDs, `sections.paper`, `sections.foreground`, `board` | Unresolved charge, unknown parse or admission disposition, reference or source gaps, delayed board, and unavailable browser evidence. Export the exact displayed report and its scope. |
 
-Mount the future read route within the existing private Admin boundary. Run the
-reader under bounded read admission and return its typed states without invoking
-acquisition, accounting recovery, or paper writes. This assignment supplies the
-runner; there is no new Admin endpoint to call yet.
+## T−10 trail
+
+`GET /api/admin/t-10` lists the retained occurrences. Filter by `event_id` or
+`game_id`, with optional `campaign_id`, `schedule_id`, and offset-qualified
+`target_at`. All reads use the existing private Admin boundary.
+
+`assessment_state` describes the paper screening evidence. `first_assessment`
+holds the first recorded screening. `latest_assessment` advances when screening
+counts, exclusion reasons, or exact witnesses change. Each can show the
+dispatcher wake, due selection, snapshot and input-read clocks, and assessment
+time in `checked_at`. Older rows can supply a retained snapshot-read clock and
+exclusion counts with an unknown first assessment. `latest_read_failure` and
+`latest_window_disposition` preserve known failures and other dispositions
+separately.
+
+The assessment includes matched, referenced, verified-main and qualifying
+counts where recorded. An exact representative offer and exclusion examples
+link to the receipt audit when their revisions are retained. A qualified offer
+has the book, reference and commit-authority witness available at the decision.
+`decision`, `decision_reason`, `decision_read_at`, and
+`decision_committed_at` describe the terminal record. A closing pass can have a
+blank terminal read time after the worker assessed the game in its window.
+An absent assessment explicitly leaves the screening evidence gap visible.
+
+`protected_capture` describes the independently scheduled SportsGameOdds task
+and its recorded admission or capture outcome for that game, schedule and
+target. Its deadline is T−9. A pending task past that deadline can report
+`deadline_elapsed` even when the source never started a capture. The live
+paper decision window ends at kickoff.
+The trail and audit expose existing evidence without initiating acquisition,
+accounting recovery, or paper writes.
 
 ## Private receipt audit
 
@@ -134,6 +174,8 @@ returns the selected offer, `sections.reverse`, `sections.paper`, and the
 prepared-board witness when it contains the exact revision. Board publication
 and browser visibility have independent evidence. Each section carries its
 state, reason, rows, and next page where applicable.
+The T−10 trail's reverse links include the exact game. They can retain a paper
+assessment link when the offer snapshot itself has expired.
 
 Receipt outcomes separate transport, parse and accepted membership. The
 denominator counts physical returned events for SportsGameOdds and returned

@@ -1,5 +1,7 @@
 import {byId, count, link, node, pairs} from './workspace-ui.js';
 import {readable, venue} from './workspace-format.js';
+import {assessmentEvidence, assessmentOutcome, protectedCaptureEvidence} from './paper-t10-evidence.js';
+import {t10TrailLink} from './paper-t10-link.js';
 
 const CONTRACT = 'predict-receipt-audit-1';
 const FORM_FIELDS = ['start', 'end', 'source', 'disposition', 'game', 'identity'];
@@ -368,7 +370,19 @@ function reverseTrace(report, part, paper) {
   if (limit) blocks.push(limit);
   if (paper.rows.length) {
     blocks.push(node('h3', 'Paper outcomes'));
-    for (const row of paper.rows) blocks.push(evidenceFacts(row));
+    for (const row of paper.rows) {
+      const item = node('article', undefined, 'workspace-card');
+      item.append(node('h4', assessmentOutcome(row.assessment_state)), facts({
+        'Target': clock(row.target_at),
+        'Terminal decision read': row.decision_read_at && clock(row.decision_read_at),
+        'Decision committed': row.decision_committed_at && clock(row.decision_committed_at),
+        'Terminal reason': row.reason && description(row.reason),
+      }), ...assessmentEvidence(row, clock, description));
+      const capture = protectedCaptureEvidence(row.protected_capture, clock, description);
+      if (capture) item.append(capture);
+      item.append(t10TrailLink(row));
+      blocks.push(item);
+    }
   }
   return blocks;
 }

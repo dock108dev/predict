@@ -1,8 +1,11 @@
+import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import json
+from types import SimpleNamespace
 import pytest
 
-from app.collection.sportsgameodds_usage import parse_usage
+from app.collection.sportsgameodds_usage import UsageReportInvalid, UsageRequestFailed, parse_usage, read_usage
 
 NOW = datetime(2026, 11, 10, tzinfo=timezone.utc)
 
@@ -66,5 +69,22 @@ def test_documented_legacy_aliases_are_accepted_but_conflicting_fields_fail():
     value = parse_usage(json.dumps(raw).encode(), NOW)['intervals']['per-hour']
     assert value == dict(max_requests=50, used_requests=4, max_objects='unlimited', used_objects=None, reset_at=NOW)
     raw['data']['rateLimits']['per-hour']['max-requests'] = 51
-    with pytest.raises(ValueError, match='usage response invalid'):
+    with pytest.raises(UsageReportInvalid, match='usage response invalid') as rejected:
         parse_usage(json.dumps(raw).encode(), NOW)
+    assert (rejected.value.fact, rejected.value.interval, rejected.value.observed_at) == (
+        'provider_usage_field_alias_conflict', 'per-hour', NOW)
+
+
+@pytest.mark.parametrize('status, fact', [(503, 'provider_usage_http_failure'), (None, 'provider_usage_transport_failure')])
+def test_exempt_usage_failure_reports_http_or_transport_without_request_details(status, fact):
+    @asynccontextmanager
+    async def get(_url, **_kwargs):
+        if status is None:
+            raise OSError('private fixture request details')
+        yield SimpleNamespace(status=status)
+
+    with pytest.raises(UsageRequestFailed) as rejected:
+        asyncio.run(read_usage('private-fixture-key', session=SimpleNamespace(get=get)))
+    assert rejected.value.fact == fact
+    assert (rejected.value.observed_at is not None) == (status is not None)
+    assert 'private' not in str(rejected.value)

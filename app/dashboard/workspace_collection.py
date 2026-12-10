@@ -68,6 +68,9 @@ def _sportsbook_reference(current, runtime, sources, active, paused):
                 interval_limit=interval_usage.get('max_' + quantity) if quantity else None,
                 provider_reset_at=_iso(usage.get('reset_at')),
                 last_valid_receipt_at=_iso(source.get('last_valid_receipt_at')))
+    if state == 'blocked' and admission.get('state') == 'blocked' and admission.get('fact'):
+        result['admission_fact'] = admission['fact']
+        result['usage_observed_at'] = _iso(admission.get('usage_observed_at'))
     if plan:
         result.update(expected_reset_at=_iso(plan.get('expected_reset_at')), account_target=plan.get('account_target'),
                       planning_headroom=plan.get('planning_headroom'), hard_headroom=plan.get('hard_headroom'),

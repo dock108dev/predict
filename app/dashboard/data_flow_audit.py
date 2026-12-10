@@ -24,6 +24,7 @@ from app.comparison.snapshot_fee_outcome import VENUES
 from app.storage.acquisition_snapshot import pull_failure_reason
 from app.storage.store import connect, stamp
 from .admin_database import inspection
+from .paper_t10_api import TRACE_COLUMNS, TRACE_JOINS, project_trace
 from .prepared_views import PreparedViews, _read_json
 
 VERSION = 'predict-data-flow-audit-1'
@@ -92,14 +93,11 @@ _OFFERS = """SELECT s.id AS revision,s.offer_id,s.created_at AS published_at,
            OR (%(source)s='sportsgameodds' AND s.payload ? 'sgo_delivery'))
     ORDER BY s.created_at DESC,s.id DESC LIMIT %(count)s OFFSET %(offset)s"""
 
-_PAPER = """SELECT t.campaign_id,t.game_id,t.schedule_id,t.target_at,t.sportsbook_received_at,t.sportsbook_written_at,
+_PAPER = f"""SELECT t.campaign_id,t.game_id,t.schedule_id,t.target_at,t.sportsbook_received_at,t.sportsbook_written_at,
     t.working_disposition,t.venue,t.market_id,t.request_market_id,t.request_selected_at,t.request_started_at,
     t.response_at,t.http_status,t.offer_revision,t.offer_committed_at,t.decision_read_at,t.decision_committed_at,
-    t.confirmation_state,t.skip_reason,t.missing_stage,t.not_started_reason,d.state AS decision,d.reason AS decision_reason,
-    g.source_event_id
-    FROM public.paper_t10_trail t JOIN public.ev_experiment_game g ON g.id=t.game_id
-    LEFT JOIN public.paper_first_decision d ON (d.campaign_id,d.game_id,d.schedule_id,d.target_at)=
-        (t.campaign_id,t.game_id,t.schedule_id,t.target_at)
+    t.confirmation_state,t.skip_reason,t.missing_stage,t.not_started_reason,g.source_event_id,{TRACE_COLUMNS}
+    FROM public.paper_t10_trail t {TRACE_JOINS} JOIN public.ev_experiment_game g ON g.id=t.game_id
     WHERE t.target_at >= %(start)s AND t.target_at < %(end)s
       AND (%(game)s::text IS NULL OR %(game)s IN (t.game_id,g.source_event_id))
       AND (%(league)s::text IS NULL OR COALESCE(g.event->>'league',g.event->>'competition')=%(league)s)
@@ -125,9 +123,12 @@ def _record_sets(scope, connector):
         status = db.execute("""SELECT status#>'{worker_health,feeds}' AS feeds,
             status#>'{background_work,progress,dashboard_depth,novig_recent_book_attempts}' AS novig_attempts,
             heartbeat_at FROM public.data_runtime WHERE singleton""").fetchone() or {}
+        paper = _section(db, _PAPER, scope)
+        for row in paper['rows']:
+            project_trace(row)
         return schema, status, {
             'offers': _section(db, _OFFERS, scope),
-            'paper': _section(db, _PAPER, scope),
+            'paper': paper,
             'research': _research_section(db, scope),
         }
 

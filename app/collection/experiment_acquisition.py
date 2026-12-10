@@ -82,7 +82,11 @@ def _failure_evidence(exc, operation, details=None):
     elif isinstance(exc, PregameWindowClosed):
         reason = 'experiment_authority_or_window_closed'
     else:
-        code = exc.reason_code if isinstance(exc, AccountAdmissionDelayed) else str(exc)
+        if isinstance(exc, AccountAdmissionDelayed):
+            evidence['account_admission'] = exc.diagnostic()
+            code = exc.reason_code
+        else:
+            code = str(exc)
         reason = pull_failure_reason(code, fallback=UNEXPECTED_EXPERIMENT_FAILURE)
     if reason == UNEXPECTED_EXPERIMENT_FAILURE and 'failure' not in evidence:
         report_failure(__name__, operation, exc)
@@ -256,18 +260,20 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
         timings['lane_entered_at'] = task['_lane_entered_at']
         timings['batch_work_started_at'] = task['_batch_work_started_at']
     dispatched_at = None
-    transport = worker.transport
 
     class TimedTransport:
         async def fetch(self, request, key):
             nonlocal dispatched_at
             dispatched_at = worker.now()
-            return await transport.fetch(request, key)
+            return await worker.transport.fetch(request, key)
 
     async def usage():
         timings['usage_requested_at'] = worker.now().isoformat()
         value = await worker.collector.account_usage()
         timings['usage_ready_at'] = worker.now().isoformat()
+        # The owning worker can verify a new epoch on this usage read. Use
+        # that same binding for this request while holding its shared slot.
+        collector.window_id = worker.window_id
         return value
 
     def storage():
@@ -335,16 +341,17 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
     async def reserved_check(params):
         return await check(params, own_reserved=True)
 
-    collector = GuardedPageCollector(worker.ledger, worker.window_id, TimedTransport(),
-        controls=worker.controls, account_usage=usage,
-        eligible=check, eligible_after_reservation=reserved_check, receipt_retainer=retain,
-        protect_capacity=None if late else getattr(worker, 'checkpoint_capacity', None),
-        account_health=getattr(worker, 'record_account_admission', None), pace_known_window=not late,
-        plan_ordinary=task['checkpoint'] == 'early', expected_reset_day=getattr(worker, 'expected_reset_day', None))
     if late and not request_locked:
         worker.experiment_late_waiting = True
     try:
         async with _request_slot(worker, request_locked):
+            collector = GuardedPageCollector(worker.ledger, worker.window_id, TimedTransport(),
+                controls=worker.controls, account_usage=usage,
+                eligible=check, eligible_after_reservation=reserved_check, receipt_retainer=retain,
+                protect_capacity=None if late else getattr(worker, 'checkpoint_capacity', None),
+                account_health=getattr(worker, 'record_account_admission', None), pace_known_window=not late,
+                plan_ordinary=task['checkpoint'] == 'early',
+                expected_reset_day=getattr(worker, 'expected_reset_day', None))
             if not await check(params):
                 raise CheckpointUnavailable('experiment_authority_or_window_closed')
             if not batch and task['checkpoint'] != 'outcome':
@@ -630,15 +637,17 @@ class ExperimentAcquisition:
         details = _failure_evidence(exc, 'checkpoint_turn', (acquired or {}).get('acquisition'))
         reason = details['reason']
         dispatched = getattr(exc, 'dispatched', acquired is not None)
+        pull_id = task.get('_pull_id')
+        if pull_id:
+            details['pull_id'] = pull_id
         try:
             failure = await owned_thread(self._fail, task, reason, at=worker.now(),
                                          dispatched=dispatched, details=details)
         except Exception as cleanup:
             report_failure(__name__, 'checkpoint_failure_record', cleanup)
             failure = dict(state='unrecorded', reason=reason, dispatched=dispatched, details=details)
-        if task.get('_pull_id'):
-            await _close_failed_pull(task['_pull_id'], 'failed' if dispatched else 'refused',
-                                     details)
+        if pull_id:
+            await _close_failed_pull(pull_id, 'failed' if dispatched else 'refused', details)
         self.progress = dict(self.progress, state='degraded', last_failure=failure,
                              last_completed_at=worker.now().isoformat())
 
