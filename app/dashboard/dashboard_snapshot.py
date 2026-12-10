@@ -5,7 +5,8 @@ from fractions import Fraction
 from collections import Counter, defaultdict
 import re
 
-from app.storage.native_trading_dashboard import dashboard_price
+from app.storage.current_pregame_depth import unknown
+from app.storage.native_trading_dashboard import BOOK_GAP, _stored_calculation, dashboard_price
 from app.storage.store import hashed, stamp
 
 
@@ -41,7 +42,7 @@ class DashboardSnapshot:
             Fraction(price) if price else None), Fraction(ev) if ev is not None else None
 
     def select(self, sport, family, venue, *, view, offset, limit, horizon, search, sort,
-               odds_min, odds_max, filter_odds):
+               odds_min, odds_max, filter_odds, novig=None):
         view = 'ranked' if view in (None, '') else view
         upcoming = view == 'upcoming'
         ranked = view in ('upcoming', 'ranked')
@@ -63,6 +64,8 @@ class DashboardSnapshot:
                 native = row.get('native_source', {})
                 if not _search(term, row.get('game'), event, native.get('native_event_id')):
                     continue
+                if novig and _unconfirmed_novig(row, novig):
+                    row, ev = _unconfirm_novig(row), None
                 fresh = row.get('book_status') == 'fresh'
                 if market := native.get('native_market_id'):
                     market_key = native.get('native_event_id'), market
@@ -120,6 +123,8 @@ class DashboardSnapshot:
             expiries = Counter(book_markets[name].values())
             scope_access = dict(access, leagues={key: reason for key, reason in access['leagues'].items()
                                                  if not sport or key == sport})
+            if name == 'novig' and novig:
+                scope_access = _novig_access(scope_access, novig)
             venue_books.append(dict(original, known_markets=len(known_markets[name]), access=scope_access,
                                     last_priced_book_received_at=last_priced.get(name),
                                     expiries=[dict(at=at, count=count) for at, count in sorted(expiries.items())]))
@@ -176,6 +181,50 @@ def _display(row, view, ev, outside):
 
 DEFAULT_VIEW = dict(view='upcoming', offset=0, limit=50, horizon=timedelta(hours=24),
                     search=None, sort=None, odds_min=-300, odds_max=300, filter_odds=False)
+
+
+def _unconfirmed_novig(row, novig):
+    if row.get('venue') != 'novig' or row.get('book_status') != 'fresh':
+        return False
+    confirmed = row.get('times', {}).get('confirmed_at')
+    return novig.get('unknown') or bool(novig.get('interrupted_through') and (
+        not confirmed or stamp(confirmed) <= stamp(novig['interrupted_through'])))
+
+
+def _unconfirm_novig(row):
+    value = dict(row, book_status='needs_recheck', eligibility_reason=BOOK_GAP, upcoming_unranked=True,
+                 display=dict(row['display'], net_ev=None), liquidity=unknown(BOOK_GAP),
+                 calculation=dict(row['calculation'], status='unavailable', net_ev_ratio=None,
+                                  net_ev_percent=None, reason=BOOK_GAP))
+    value.pop('ranked_until', None)
+    value.pop('dashboard_depth', None)
+    if not value.get('last_calculation') and row['liquidity'].get('modeled_net_ev') is not None:
+        value['last_calculation'] = _stored_calculation(row, row['liquidity'], row['calculation'])
+    return value
+
+
+def _novig_access(access, novig):
+    health = novig.get('health') or ({'state': 'unavailable'} if novig.get('unknown') else {})
+    return dict(access, activity={**access.get('activity', {}), **health})
+
+
+def apply_saved_availability(packet, novig):
+    if not novig:
+        return packet
+    rows = []
+    for row in packet['rows']:
+        quotes = [_unconfirm_novig(item) if _unconfirmed_novig(item, novig) else item
+                  for item in (row, *row.get('other_quotes', ()))]
+        quotes.sort(key=lambda item: item.get('upcoming_unranked', False))
+        rows.append(dict(quotes[0], other_quotes=quotes[1:]))
+    rows.sort(key=lambda row: row.get('upcoming_unranked', False))
+    venues = [dict(row, access=_novig_access(row['access'], novig)) if row['venue'] == 'novig' else row
+              for row in packet.get('venue_books', ())]
+    summary = packet.get('confirmed_venue_books', {})
+    if any(_unconfirmed_novig(item, novig) for row in packet['rows']
+           for item in (row, *row.get('other_quotes', ()))):
+        summary = dict(summary, venues=[row for row in summary.get('venues', ()) if row['venue'] != 'novig'])
+    return dict(packet, rows=rows, venue_books=venues, confirmed_venue_books=summary)
 
 
 def page_etag(version, selection):

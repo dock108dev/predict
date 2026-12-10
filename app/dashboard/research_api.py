@@ -316,8 +316,6 @@ def mount(app, *, prepared=None):
         from app.owned_work import joined_thread
         return await joined_thread(__name__, 'catalog_read_after_cancellation', fn, *args)
 
-    updates = DashboardUpdates(reads.connector)
-
     async def publish_dashboard(stake):
         def build():
             packet = _dashboard_packet(reads.connector, dict(sport=None, family=None, venue=None),
@@ -332,21 +330,38 @@ def mount(app, *, prepared=None):
 
         return await publish_dashboard(DASHBOARD_MIN_DEPTH_USD)
 
-    worktable = DashboardWorktable(prepared, publish_default_dashboard) if prepared is not None else None
+    async def availability():
+        from app.storage.native_trading_dashboard import novig_availability
+
+        def read():
+            with reads.connector() as db, db.transaction():
+                db.execute('SET TRANSACTION READ ONLY')
+                db.execute("SET LOCAL statement_timeout='500ms'")
+                value = novig_availability(db)
+                if value.get('interrupted_through'):
+                    value['interrupted_through'] = value['interrupted_through'].isoformat()
+                return value
+
+        return await joined(read)
+
+    worktable = DashboardWorktable(prepared, publish_default_dashboard, availability) if prepared is not None else None
+    updates = (DashboardUpdates(reads.connector, worktable.invalidate_default, worktable.invalidate_availability)
+               if worktable is not None else DashboardUpdates(reads.connector))
 
     async def life(_):
         async def cleanup():
             while True:
                 await asyncio.sleep(5)
                 await joined(reads.cleanup)
-        task = asyncio.create_task(cleanup())
-        publisher = asyncio.create_task(worktable.run()) if worktable is not None else None
+        tasks = [asyncio.create_task(cleanup())]
+        if worktable is not None:
+            updates.start()
+            tasks.extend([asyncio.create_task(worktable.run()), asyncio.create_task(worktable.refresh_availability())])
         yield
-        task.cancel()
-        if publisher is not None:
-            publisher.cancel()
+        for task in tasks:
+            task.cancel()
         try:
-            await asyncio.gather(task, *([publisher] if publisher is not None else []), return_exceptions=True)
+            await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             await focused_reads.close()
             await joined(reads.close)
@@ -652,6 +667,8 @@ def mount(app, *, prepared=None):
         if 'preview_offer' in value:
             result['preview_offer'] = value['preview_offer']
         packet = dict(result=result, read_at=value['read_at'], provider_requests=0, scheduled_calculations=0)
+        if priority_follow:
+            packet.update(operation_id=uuid4().hex, served_at=datetime.now(timezone.utc).isoformat())
         if 'follow_anchor' in value:
             packet['follow_anchor'] = value['follow_anchor']
         started = monotonic()

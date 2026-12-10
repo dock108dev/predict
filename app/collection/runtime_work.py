@@ -112,6 +112,14 @@ def with_controls(row):
     return dict(row, can_pause=row['provider'] in PAUSABLE_SOURCES)
 
 
+def novig_interruption(work):
+    for row in work.get('feeds', ()):
+        if (row['provider'] == 'novig' and row['owner'] == 'dashboard_collector'
+                and row['state'] in ('stalled', 'failed', 'retrying', 'unavailable')):
+            return row.get('last_accepted_at') or row.get('first_attempt_at') or row.get('last_attempt_at')
+    return None
+
+
 def paper_progress(workers, audit, at):
     paper = deepcopy(workers)
     for name, row in paper.items():

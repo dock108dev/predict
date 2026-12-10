@@ -461,8 +461,9 @@ def _lock_current_quote(db, row, offer, *, lock_aliases=False):
             if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s) AS held', (lock,)).fetchone()['held']:
                 raise QuoteAuthorityBusy
         db.execute('SELECT id FROM public.native_trading_offer WHERE id=%s FOR SHARE NOWAIT', (offer['offer_id'],))
-        if stream:
+        if stream or offer['book']['venue'] == 'novig':
             db.execute('SELECT singleton FROM public.data_runtime WHERE singleton FOR SHARE')
+        if stream:
             db.execute('''SELECT id FROM public.data_runtime_command
                 WHERE action IN ('stop','pause') AND created_at>=%s FOR SHARE''', (offer['book']['received_at'],))
         now = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']

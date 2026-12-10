@@ -365,6 +365,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         count = 0
         refs, reference_main_lines, priced_expiries = {}, {}, {}
         notices, confirmations = {}, {}
+        material_notice = False
         witnesses = {} if timing is not None else None
         matching_seconds = writes_seconds = 0.0
         trail_offers = {}
@@ -511,7 +512,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             current_row = payload["row"]
             times = current_row["times"]
             state_changed_at = times.get("confirmed_at") or times.get("source_at") or times.get("received_at")
-            if prior and (material_revision(prior["book"]) == evidence["state_revision"]
+            changed_book = not prior or material_revision(prior["book"]) != evidence["state_revision"]
+            if prior and (not changed_book
                           or receipt.get("reason") == "native_book_gap"):
                 old_times = prior["previous_row"]["times"]
                 state_changed_at = (old_times.get("state_changed_at") or old_times.get("confirmed_at")
@@ -570,6 +572,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                         WHERE id=%s""", (Jsonb(game_link), net_ev, cid))
                     count += 1
                     notices[receipt["venue"], event_league(record), current_row["family"]] = snapshot
+                    material_notice = True
                 remember(cid, reference_until, receipt, ref)
                 continue
             payload["row"].update(
@@ -643,6 +646,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             remember(cid, reference_until, receipt, ref)
             scope = receipt["venue"], event_league(record), value["family"]
             notices[scope] = snapshot
+            if (changed_book or receipt.get("reason") == "native_book_gap" or reference_only
+                    or prior_link != game_link or prior["fee_mode"] != mode
+                    or prior["previous_row"].get("calculation", {}).get("net_ev_ratio") != current_row["calculation"]["net_ev_ratio"]):
+                material_notice = True
             if writes_started is not None:
                 writes_seconds += monotonic() - writes_started
                 requested_at, _ = paper_t10_trail.receipt_facts(receipt)
@@ -682,6 +689,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             # One committed invalidation per filter scope is enough to re-read the board.
             payloads = [encoded(dict(venue=venue, sport=sport, family=family, revision=snapshot)).decode()
                         for (venue, sport, family), snapshot in notices.items()]
+            if material_notice:
+                payloads.append('board_material')
             db.execute(
                 "SELECT pg_notify(%s, payload) FROM unnest(%s::text[]) payload",
                 (DASHBOARD_UPDATES_CHANNEL, payloads),

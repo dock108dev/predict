@@ -112,8 +112,11 @@ class PreparedViews:
         size = 0
         published = None
         if packet is not None:
-            version = uuid4().hex
-            built_at = packet.get('read_at') or at.isoformat()
+            worktable_version = packet.get('snapshot_version') if packet.get('worktable') else None
+            version = worktable_version or uuid4().hex
+            if not VERSION.fullmatch(version):
+                raise ValueError('Invalid prepared view identity')
+            built_at = packet.get('snapshot_built_at') or packet.get('read_at') or at.isoformat()
             stamp(built_at)
             body = _encoded({**packet, 'snapshot_built_at': built_at, 'snapshot_version': version})
             size = len(body)

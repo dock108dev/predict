@@ -6,6 +6,7 @@ from contextlib import aclosing
 from datetime import timedelta
 from itertools import count, islice
 from time import monotonic
+from uuid import uuid4
 
 from app.comparison.native_observation import (
     PMUS_STREAM, STREAM_GAP, SYNCHRONIZED_STREAM, adopt, stream_witness,
@@ -911,6 +912,9 @@ class NativeTrading:
 
         attempts = dict(planned=len(selected), dispatched=0, ended_before_dispatch={})
         self.progress["novig_book_turn"] = attempts
+        operations = {key: dict(operation_id=uuid4().hex,
+                                scheduled_due_at=self.planned_books.get('novig', {}).get(key, (None, None))[1])
+                      for key in outcomes}
         trail_writes = []
         turn_ended = False
 
@@ -938,6 +942,7 @@ class NativeTrading:
                 self.attempted['novig', eid, mid] = at
                 attempts['dispatched'] += 1
                 outcome['started_at'] = at
+                operations[eid, mid]['attempt_id'] = uuid4().hex
                 if in_trail(outcome):
                     # Submit the start while the HTTP request is in flight.
                     # The single bounded final write joins these first.
@@ -950,6 +955,10 @@ class NativeTrading:
                 status = detail.receipt.get('status')
                 outcome.update(http_status=status,
                                response_at=detail.receipt.get('received_at') if status is not None else None)
+                operations[eid, mid].update(receipt_sha256=detail.receipt.get('sha256'),
+                                            failure_phase=detail.receipt.get('failure_phase'))
+            elif outcome['started_at'] is not None:
+                operations[eid, mid]['failure_phase'] = 'response_unobserved_by_cutoff'
 
             ready = {}
             for cid, base in sides.items():
@@ -961,6 +970,7 @@ class NativeTrading:
             if ready:
                 outcome['valid_until'] = max(stamp(book['valid_until']) for book in ready.values())
                 outcome['reason'] = None
+                operations[eid, mid]['validated_offers'] = sorted(ready)
             if outcome['started_at'] is None:
                 # A shared request can return a usable receipt without this
                 # turn initiating another HTTP request for the same market.
@@ -972,11 +982,14 @@ class NativeTrading:
                     self.attempted[key] = max(requested, self.attempted.get(key, requested))
             if ready:
                 return True, ready, dict(event_id=eid, market_id=mid, offer_ids=sorted(ready),
+                    operation_id=operations[eid, mid]['operation_id'],
+                    attempt_id=operations[eid, mid].get('attempt_id'),
                     receipt_sha256=detail.receipt['sha256'], receipt_at=detail.receipt['received_at'],
                     validation_ms=round((monotonic() - validation_started) * 1000, 3))
             return None
 
         pending_events = defaultdict(list)
+        cached = []
         tracked = [outcome for outcome in outcomes.values() if in_trail(outcome)]
         if tracked:
             trail_writes.append(asyncio.create_task(record_attempts([dict(outcome) for outcome in tracked])))
@@ -991,9 +1004,6 @@ class NativeTrading:
                 pregame_main = starts and in_final_pregame_window(starts, at) and self._novig_main_line(sides, at)
                 audit_book = in_trail(outcome) and any((until := self.references.get(cid)) and until > at
                                                        for cid in sides)
-                if not (pregame_main or audit_book):
-                    pending_events[eid].append(mid)
-                    continue
                 # These clocks belong to the previously accepted market and
                 # phase metadata. Refresh them normally as they approach expiry.
                 usable_through = at + timedelta(seconds=REQUEST_SPACING_SECONDS)
@@ -1001,10 +1011,27 @@ class NativeTrading:
                                for field in ('identity_valid_until', 'phase_valid_until')) for b in sides.values()):
                     pending_events[eid].append(mid)
                     continue
+                if not (pregame_main or audit_book):
+                    cached.append((eid, mid, sides))
+                    continue
                 result = await read_detail(eid, mid, sides)
                 if result is not None:
                     if pregame_main:
                         result[2]["pregame_main"] = True
+                    yield result
+
+            # Only use the existing identity/phase evidence. The same turn
+            # and HTTP pacing apply, after the final-pregame priority reads.
+            for eid, mid, sides in cached:
+                at = self.now()
+                if not self.enabled('novig') or at >= cutoff:
+                    break
+                if not all(all(stamp(b[field]) > at for field in ('identity_valid_until', 'phase_valid_until'))
+                           for b in sides.values()):
+                    pending_events[eid].append(mid)
+                    continue
+                result = await read_detail(eid, mid, sides)
+                if result is not None:
                     yield result
 
             for eid, wanted in pending_events.items():
@@ -1073,6 +1100,12 @@ class NativeTrading:
                 reason = outcome['reason']
                 ended[reason] = ended.get(reason, 0) + 1
             attempts['not_dispatched'] = attempts['planned'] - attempts['dispatched']
+            if outcomes:
+                self.progress['novig_recent_book_attempts'] = [
+                    *self.progress.get('novig_recent_book_attempts', ())[-24:],
+                    *({name: value.isoformat() if hasattr(value, 'isoformat') else value
+                       for name, value in (outcome | operations[key]).items()} for key, outcome in outcomes.items()),
+                ][-32:]
             await asyncio.gather(*trail_writes)
             await record_attempts(tracked)
 

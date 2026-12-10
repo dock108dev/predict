@@ -38,3 +38,70 @@ become a current observation.
 Current operation shares the [current state contract](predict-current-1.md).
 See [configuration](../configuration.md), [security](../security.md) and
 [failure recovery](../error-handling.md) for supported controls and limits.
+
+## Data-flow audit runner
+
+Run the versioned `predict-data-flow-audit-1` reader with the same PostgreSQL
+identity and local state mounts as the web role. Use UTC or an explicit offset
+and supply the verified full revision of the installed web image.
+
+```sh
+python -m app.dashboard.data_flow_audit \
+  --start 2026-12-10T17:30:00Z --end 2026-12-10T18:00:00Z \
+  --source novig --league NHL --page 1 --limit 25
+```
+
+`--game` accepts a source or canonical event identifier. `--offer` takes the
+stable offer ID rather than a snapshot revision. The interval is start-inclusive
+and end-exclusive. PostgreSQL sections sort newest first with stable identity
+tie-breaks and page separately within the fixed query scope. Choose at most 24
+hours, 50 rows per section, and 20 pages. `sections.*.state`, `reason`, and
+`next_page` describe empty, partial, unavailable, and out-of-scope sections.
+Use a fixed end for subsequent pages. Retention and late evidence may affect
+later queries against an earlier interval. Responses are capped at 512 KiB.
+An over-cap report asks for a narrower query through `response_byte_limit`.
+
+The PostgreSQL reader uses the existing Admin read-only transaction, statement
+and lock timeouts. Accounting is read from the existing SQLite ledger through a
+read-only URI. Original response checks report manifest IDs and file presence.
+Those checks do not read or export provider bodies. The SQL projection excludes
+account identities, credentials, raw bodies, and control payloads. The runner
+makes zero provider requests and schedules zero calculations. It can replay one
+sampled recorded default-stake valuation from its committed book, reference and
+fee terms. The replay runs in the audit read and cannot publish a price or a
+paper decision.
+
+`sections.offers` carries exact venue, event, market, side, line, reference input
+IDs, offer revision, source and commit clocks, and `first_missing_stage`.
+`sections.accounting` and `sections.research` carry independent request attempts,
+resolved/held charges and research outcomes. Absence of a body is a retention
+outcome. It does not establish absence of a receipt or a charge. The
+`sections.paper` timeline is keyed by campaign, game, schedule revision, and
+T−10 target. Request, read, and decision clocks can be missing independently.
+`sections.novig_attempts` is a bounded recent sample from the collector heartbeat.
+Reports include their denominators. A median is a sample statistic, and the
+worst observed case is identified by revision. Published SQL time and HTTP
+response time represent different stages.
+
+For observed sessions, save the browser's bounded `predict-dashboard-*` and
+`predict-follow-*` performance marks to a local JSON array and pass
+`--foreground-evidence path.json`. Each observed operation carries an ID,
+returned board publication ID, adopted offer revisions, and browser-local
+response-to-visible duration. A superseded operation has no visible frame.
+Only matching revisions join the frontend witness to SQL. Without this capture,
+the runner reports a historical consumption gap. It cannot infer paint from a
+server response. The prepared landing frame proves only the versions present in
+that saved page.
+
+### Admin views
+
+| View | Read the report fields | Explain these states |
+| --- | --- | --- |
+| Recent source health | `installed_revision`, `schema`, `health.heartbeat_at`, `health.feeds`, `sections.novig_attempts` | Missing heartbeat, intentionally paused collection, an attempt waiting to dispatch, source receipt delay, and an accepted receipt. |
+| Filtered audit summary | `scope`, `sections.*.state`, `sections.*.next_page`, `counts`, `latency_ms`, `originals.gaps`, `evidence_gaps` | Empty scope, expired retention, storage refusal, time/row/response limits, and an insufficient live sample. |
+| Game or offer timeline and JSON export | `sections.offers.rows[].stages`, input and revision IDs, accounting attempt and receipt IDs, `sections.paper`, `sections.foreground`, `board` | Unresolved charge, unknown parse or admission disposition, reference or source gaps, delayed board, and unavailable browser evidence. Export the exact displayed report and its scope. |
+
+Mount the future read route within the existing private Admin boundary. Run the
+reader under bounded read admission and return its typed states without invoking
+acquisition, accounting recovery, or paper writes. This assignment supplies the
+runner; there is no new Admin endpoint to call yet.

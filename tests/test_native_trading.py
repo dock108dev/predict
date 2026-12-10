@@ -962,6 +962,9 @@ def test_novig_detail_publishes_before_later_reads_and_catalog_backlog(
         worker.bindings = novig_bindings(event, markets, event_proof, at=CUTOFF, dashboard=True)
         plan = {cid: row for cid, row in worker.bindings.items()
                 if row["market_id"] in (first["market_id"], second["market_id"])}
+        # Expired phase evidence forces the catalog refresh branch in this replay.
+        for bound in plan.values():
+            bound['phase_valid_until'] = CUTOFF.isoformat()
 
         async def read_event_metadata(eid, cutoff, *, lifecycle):
             calls.append(("event", eid))

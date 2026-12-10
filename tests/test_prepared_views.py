@@ -48,6 +48,7 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             await asyncio.wait_for(attempt.get(), 1)
             assert json.loads(response(worktable).body)['snapshot_state'] == 'preparing'
             frames.put_nowait(dict(rows=[quote('old', 'NCAAB'), quote('nhl', 'NHL')], read_at=NOW.isoformat()))
+            worktable.invalidate_default()
             await asyncio.wait_for(attempt.get(), 1)
             old = response(worktable)
             old_body = json.loads(old.body)
@@ -91,7 +92,7 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             assert json.loads(delayed.body)['snapshot_state'] == 'delayed'
             assert json.loads(delayed.body)['rows'] == old_body['rows']
             frames.put_nowait(dict(rows=[quote('new', 'NBA')], read_at=observed_at.isoformat()))
-            await asyncio.wait_for(attempt.get(), 1)
+            await asyncio.sleep(0)
             latest = response(worktable, old.headers['ETag'])
             assert latest.headers['ETag'] != old.headers['ETag']
             latest_body = json.loads(latest.body)
@@ -106,6 +107,37 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
           patch('app.dashboard.dashboard_worktable.monotonic', side_effect=lambda: elapsed),
           patch('app.dashboard.dashboard_worktable.REFRESH_SECONDS', 0)):
         asyncio.run(check())
+
+
+def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_path):
+    elapsed = 0
+
+    async def exercise():
+        nonlocal elapsed
+        published = asyncio.Queue()
+
+        async def build():
+            at = NOW + timedelta(seconds=elapsed)
+            published.put_nowait(at)
+            return DashboardSnapshot(dict(rows=[], read_at=at.isoformat()))
+
+        worktable = DashboardWorktable(PreparedViews(tmp_path), build)
+        task = asyncio.create_task(worktable.run())
+        try:
+            assert await asyncio.wait_for(published.get(), 1) == NOW
+            elapsed = 61
+            worktable.invalidate_default()
+            newer = await asyncio.wait_for(published.get(), 1)
+            first = worktable.response(None, build, None, dict(sport=None, family=None, venue=None), DEFAULT_VIEW)
+            assert json.loads(first.body)['publication_revision'] == newer.isoformat()
+            assert newer - NOW > timedelta(seconds=60)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    with (patch('app.dashboard.dashboard_worktable.monotonic', side_effect=lambda: elapsed),
+          patch('app.dashboard.dashboard_worktable.utc', side_effect=lambda: NOW + timedelta(seconds=elapsed))):
+        asyncio.run(exercise())
 
 
 def test_prepared_reader_keeps_last_good_through_failure_and_restart(tmp_path):

@@ -1623,7 +1623,7 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         served_after = 31
         state = "refreshing"
         refresh.click()
-        updating = page.get_by_text("Updating board. Showing last published offers.", exact=True)
+        updating = page.get_by_text("Novig price updates delayed. Updating board. Showing last published offers.", exact=True)
         expect(updating).to_be_visible()
         expect(page.get_by_text("Last published board", exact=True)).to_be_visible()
         expect(rows).to_have_count(2)
@@ -1631,12 +1631,12 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         expect(rows.locator('.dashboard-book-cue').first).to_contain_text('$99')
         state = "deferred"
         refresh.click()
-        paused = page.get_by_text("Board updates paused for scheduled capture. Showing last published offers.", exact=True)
+        paused = page.get_by_text("Novig price updates delayed. Board updates paused for scheduled capture. Showing last published offers.", exact=True)
         expect(paused).to_be_visible()
         expect(rows).to_have_count(2)
         state = "delayed"
         refresh.click()
-        delayed = page.get_by_text("Board refresh delayed. Showing last published offers.", exact=True)
+        delayed = page.get_by_text("Novig price updates delayed. Board refresh delayed. Showing last published offers.", exact=True)
         expect(delayed).to_be_visible()
         expect(rows).to_have_count(2)
         page.evaluate("stream.onmessage({data:JSON.stringify({sports:['NCAAB','NHL','MLB']})})")

@@ -7,7 +7,7 @@ from fractions import Fraction as F
 from time import monotonic
 
 from app.collection.native_trading_identity import expected
-from app.collection.runtime_status import HEARTBEAT_SECONDS
+from app.collection.runtime_status import HEARTBEAT_SECONDS, NOVIG_WATERMARK_SQL
 from app.comparison.cashflows import exact_wire as wire
 from app.comparison.experiment_depth_execution import posted_profit_unknown
 from app.comparison.native_evidence import native_book
@@ -52,8 +52,28 @@ def _dashboard_book_eligible(book="o.book", at="%(at)s"):
 
 
 def _dashboard_stream_interrupted(book, *, at):
-    return _stream_interrupted(f"{book}#>>'{{receipts,0,source}}'", f"{book}->>'venue'",
-                               f"({book}->>'received_at')::timestamptz", at=at)
+    source = f"{book}#>>'{{receipts,0,source}}'"
+    venue = f"{book}->>'venue'"
+    received = f"({book}->>'received_at')::timestamptz"
+    return (f"({_stream_interrupted(source, venue, received, at=at)}"
+            f" OR {_novig_interrupted(venue, received, 'o.snapshot_id')})")
+
+
+def _novig_interrupted(venue, received, snapshot_id):
+    watermark = f"(SELECT {NOVIG_WATERMARK_SQL} FROM public.data_runtime WHERE singleton)"
+    return (f"(CASE WHEN ({venue})='novig' AND {watermark} IS NOT NULL THEN "
+            f"COALESCE(({received}) <= {watermark},true) OR COALESCE((SELECT "
+            "(s.payload#>>'{book_evidence,confirmed_at}')::timestamptz "
+            f"FROM public.native_trading_snapshot s WHERE s.id={snapshot_id}) <= {watermark},true) "
+            "ELSE false END)")
+
+
+def novig_availability(db):
+    return db.execute(f"""SELECT {NOVIG_WATERMARK_SQL} AS interrupted_through,
+        (SELECT jsonb_build_object('state',feed->'state','reason',feed->'reason')
+         FROM jsonb_array_elements(status#>'{{worker_health,feeds}}') feed
+         WHERE feed->>'provider'='novig' AND feed->>'owner'='dashboard_collector' LIMIT 1) health
+        FROM public.data_runtime WHERE singleton""").fetchone() or {}
 
 
 def _stream_interrupted(source, venue, received, *, at="%(at)s"):
@@ -232,6 +252,9 @@ def _dashboard_row(row, found):
             )
         if found.get("dashboard_depth"):
             values.pop("last_calculation", None)
+        elif row['venue'] == 'novig' and found['book_reason'] == BOOK_GAP:
+            if recorded := _stored_calculation(row, found.get('committed_depth'), found.get('committed_calculation')):
+                values['last_calculation'] = recorded
         row.update(values)
     if found.get("show_saved"):
         row["saved_quote"] = {
@@ -309,6 +332,16 @@ def _dashboard_row(row, found):
         )
     return _reference_status(row, interrupted=found.get("reference_interrupted"),
                              checked=found.get("reference_checked_at"), invalid=_current_reference(found))
+
+
+def _stored_calculation(row, depth, calculation):
+    if not depth or not calculation or depth.get('modeled_net_ev') is None:
+        return None
+    return dict({key: row[key] for key in ('id', 'market_id', 'pull_id', 'revision', 'venue')},
+                net_ev_percent=wire(F(depth['modeled_net_ev']) * 100),
+                calculated_at=calculation.get('as_of') or depth.get('published_at') or row['times']['calculated_at'],
+                evidence_available=True,
+                basis_usd=wire(F(DASHBOARD_MIN_DEPTH_USD)), posted_odds=row['display']['posted_odds'])
 
 
 def _dashboard_inputs(db, rows):
@@ -843,7 +876,10 @@ def _current_market_heads(
     if compact:
         parameters["first_page_heads"] = compact["selected"]
         candidate_heads = f"({candidate_heads}) AND (o.id=ANY(%(first_page_heads)s) OR o.id=ANY(%(pins)s))"
-    interrupted = _stream_interrupted("book.receipt_source", "o.venue", "book.received_at::timestamptz")
+    interrupted = _novig_interrupted("o.venue", "book.received_at::timestamptz", "o.snapshot_id")
+    if not observed:
+        stream_gap = _stream_interrupted("book.receipt_source", "o.venue", "book.received_at::timestamptz")
+        interrupted = f"({interrupted} OR {stream_gap})"
     if priced_only:
         priced_filter = """WHERE book.priced IS DISTINCT FROM false AND book.reason IS NULL
           AND COALESCE(book.lifecycle_until>%(at)s,true)"""
@@ -854,8 +890,7 @@ def _current_market_heads(
     # Read committed book facts for both; load depth only to classify an unpriced current offer.
     head_strategy = "MATERIALIZED" if focused or compact or paper else "NOT MATERIALIZED"
     book_strategy = "MATERIALIZED" if priced_only else "NOT MATERIALIZED"
-    book_reason = ("book.reason" if observed else
-                   f"COALESCE(book.reason, CASE WHEN {interrupted} THEN '{BOOK_GAP}' END)")
+    book_reason = f"COALESCE(book.reason, CASE WHEN {interrupted} THEN '{BOOK_GAP}' END)"
     # Paper needs scalar selection inputs and the identity/clock of its ledger
     # witness. Full depth, contracts, and reference documents stay in PostgreSQL
     # until a head clears the exact before-fee screen.
@@ -1578,6 +1613,7 @@ def _venue_book_facts(db, *, at, until, sport, family, include_known, observed=F
     )
     if not observed:
         qualified += f" AND NOT {interrupted}"
+    qualified += f" AND NOT {_novig_interrupted('o.venue', 'o.received_at::timestamptz', 'novig.snapshot_id')}"
     priced = f"CASE WHEN {qualified} THEN o.priced ELSE false END" if include_known else "o.priced"
     membership = _VENUE_BOOK_SCOPE if include_known else (
         f"({qualified}) AND o.priced IS DISTINCT FROM false AND " + _VENUE_BOOK_SCOPE
@@ -1589,6 +1625,7 @@ def _venue_book_facts(db, *, at, until, sport, family, include_known, observed=F
                 COALESCE(source_event.scheduled_start::timestamptz,o.sgo_start)) AS expires_at
             {saved}
         FROM public.native_trading_book_summary o
+        LEFT JOIN public.native_trading_offer novig ON o.venue='novig' AND novig.id=o.offer_id
         LEFT JOIN public.current_event source_event ON source_event.provider='sportsgameodds'
             AND source_event.native_event_id=o.sgo_event_id
         LEFT JOIN LATERAL (

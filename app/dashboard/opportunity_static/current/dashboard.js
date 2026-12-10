@@ -1531,7 +1531,11 @@ async function refreshFollow() {
     if (!response.ok || packet.partial || !packet.result?.liquidity || !Number.isFinite(Date.parse(packet.read_at))) {
       throw Error('Stored offer unavailable');
     }
-    if (!adoptFollow(state, packet)) return;
+    noteDeliveryResponse(packet);
+    if (!adoptFollow(state, packet)) {
+      markDelivery('follow', packet, 'superseded');
+      return;
+    }
     dashboardClock.observe(packet.read_at, started, packet.pre_read_ms);
     if (followAgainstVenueZero()?.order > 0 && snapshot) {
       renderVenueBooks(snapshot.venue_books);
@@ -1539,6 +1543,7 @@ async function refreshFollow() {
       else requestRefresh();
     }
     renderFollow();
+    markDelivery('follow', packet, 'visible', () => followed === state && state.result === packet.result);
   } catch {
     if (followed !== state || attempt.signal.aborted || document.hidden) return;
     state.error = 'Could not read the latest offer';
@@ -1834,11 +1839,11 @@ function render(packet) {
   if (!boardReadFailed) {
     const due = deliveryDue(packet, now);
     if (delayedSnapshot(packet) || (!packet.worktable && due)) {
-      showBoardStatus('Board refresh delayed. Showing last published offers.', 'saved');
+      showBoardStatus([feedMessage, 'Board refresh delayed. Showing last published offers.'].filter(Boolean).join(' '), 'saved');
     } else if (packet.worktable && packet.snapshot_state === 'deferred') {
-      showBoardStatus('Board updates paused for scheduled capture. Showing last published offers.', 'saved');
+      showBoardStatus([feedMessage, 'Board updates paused for scheduled capture. Showing last published offers.'].filter(Boolean).join(' '), 'saved');
     } else if (packet.worktable && (packet.snapshot_state === 'refreshing' || due)) {
-      showBoardStatus('Updating board. Showing last published offers.', 'saved');
+      showBoardStatus([feedMessage, 'Updating board. Showing last published offers.'].filter(Boolean).join(' '), 'saved');
     } else if (failedSports.size) showBoardStatus(`Live updates delayed for ${[...failedSports.keys()].join(', ')}.`, 'saved');
     else showBoardStatus([feedMessage, message].filter(Boolean).join(' '), feedMessage ? 'saved' : 'checked');
   }
@@ -2201,7 +2206,37 @@ async function get(path, params, signal, knownVersion) {
   if (!response.ok) throw Object.assign(Error('Stored prices unavailable'), {
     status: response.status, retryAfter: response.headers.get('Retry-After'),
   });
-  return response.json();
+  const packet = await response.json();
+  noteDeliveryResponse(packet);
+  return packet;
+}
+
+function noteDeliveryResponse(packet) {
+  if (packet?.operation_id) packet.deliveryResponse = {clock: new Date().toISOString(), monotonic: performance.now()};
+}
+
+function markDelivery(surface, packet, outcome, stillVisible = () => true) {
+  if (!/^[0-9a-f]{32}$/.test(packet?.operation_id || '')) return;
+  const name = `predict-${surface}-${outcome}`;
+  const mark = () => {
+    // Keep a bounded browser-local register, available to a foreground audit.
+    const earlier = performance.getEntriesByName(name, 'mark');
+    if (earlier.length >= 16) performance.clearMarks(name);
+    const revisions = surface === 'follow' ? [packet.result?.preview_offer?.revision]
+      : displayedRows.flatMap(row => [row, ...row.other_quotes]).map(row => row.revision);
+    performance.mark(name, {detail: {operation_id: packet.operation_id, publication_id: packet.snapshot_version,
+      read_at: packet.read_at, served_at: packet.served_at, observed_at: new Date().toISOString(),
+      response_at: packet.deliveryResponse?.clock, response_to_visible_ms: outcome === 'visible' && packet.deliveryResponse
+        ? performance.now() - packet.deliveryResponse.monotonic : undefined,
+      revisions: outcome === 'visible' ? revisions.filter(Boolean).slice(0, 64) : []}});
+  };
+  if (outcome === 'visible') {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!document.hidden && stillVisible()) mark();
+    }));
+  } else {
+    mark();
+  }
 }
 
 function renderCoverage(packet, scope) {
@@ -2291,7 +2326,10 @@ async function refresh(resetOrder = false, manual = false) {
     const observeClock = () => packet.snapshot_built_at
       ? dashboardClock.observe(packet.served_at, requestStarted)
       : dashboardClock.observe(packet.read_at, requestStarted, packet.pre_read_ms);
-    if (!currentRequest() || !packet || olderWorktable(packet)) return;
+    if (!currentRequest() || !packet || olderWorktable(packet)) {
+      markDelivery('dashboard', packet, 'superseded');
+      return;
+    }
     if (packet.worktable) {
       usingWorktable = true;
       stopFocusedRead();
@@ -2316,7 +2354,7 @@ async function refresh(resetOrder = false, manual = false) {
     const prebuiltRefresh = hasPrebuiltPage && packet.snapshot_built_at;
     if (prebuiltRefresh) {
       const sameBoard = packet.worktable
-        ? packet.snapshot_version === snapshot.snapshot_version
+        ? packet.snapshot_version === snapshot.snapshot_version && packet.availability_revision === snapshot.availability_revision
         : compareReadTimes(packet.read_at, snapshot.read_at) === 0;
       if (sameBoard || packet.snapshot_state === 'delayed') {
         boardReadFailed = false;
@@ -2372,6 +2410,7 @@ async function refresh(resetOrder = false, manual = false) {
     focusedReadSport = undefined;
     fullReconciliation = undefined;
     if (!observeClock()) render(packet);
+    markDelivery('dashboard', packet, 'visible', () => snapshot === packet);
     scheduleDisplay();
   } catch (error) {
     if (!currentRequest()) return;

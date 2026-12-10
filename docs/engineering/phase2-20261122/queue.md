@@ -1,5 +1,93 @@
 # Phase 2 completion and deferred backlog
 
+## December 10 data-flow repair and Admin audit preparation
+
+**Active assignment.** At the December 10 baseline, local `main` and hosted
+web, collector and archive were `4a678b52d64afd7f1aed9e3f90baec1ee2c6d05c`.
+The hosted database was at schema 145. The three containers were healthy.
+[Installed release](https://github.com/dock108dev/predict/actions/runs/48405861458)
+
+- At 10:32 AM Eastern the phone displayed the December 9 7:51 PM board.
+  PostgreSQL retained a Polymarket US revision for the same upcoming horizon
+  at 10:32:41 AM. The default worktable stops rebuilding after 60 seconds
+  without a read. With a controlled clock, the first GET after simulated
+  overnight idle returned the original frame and woke a new build. A separate
+  hosted probe served an aged frame before observing a newer version about
+  17 seconds after its first response.
+- At 12:49 PM Eastern the hosted first page contained 50 ranked Novig offers
+  last confirmed 14h34m to 14h39m earlier. Buffalo −1.5 at +257 and Nashville
+  −1.5 at +120 were first and second. Nashville's EV recalculated at 11:53 AM
+  using the 10:12 PM Novig ask. Novig's last accepted Dashboard receipt was
+  December 9 at 10:15:52 PM. The collector reported `venue_receipt_overdue`,
+  discovery timeouts and turns ending before dispatch. The cause of the
+  underlying request timeouts remains to be traced. Kalshi and Polymarket US
+  continued receiving. The aged-board banner took precedence over the feed
+  warning.
+
+Deliver the operational fixes first. Trace the Novig request from due time
+through dispatch, transport, validation and SQL admission, and repair the first
+proven controllable failure while keeping the existing budgets and controls.
+When the source cannot confirm continuity, preserve dated evidence and withhold
+actionable rank, current size and current EV cues until the exact offer is
+confirmed. Verify the Dashboard, Data and Follow against that evidence. Check
+the existing paper read and commit rules independently. Make default publication
+advance with no viewers, keeping protected capture priority and measuring cost
+on a representative slate.
+
+Audit both routine and exception paths from receipt through a committed exact
+offer and the consuming screen or decision. Use the existing receipt index,
+current heads, worker health and T−10 trail. Capture operational timings,
+first missing stage, exact identifiers, coverage and retained evidence gaps in
+a bounded, read-only report that a later Admin screen can consume. Deliver the
+runner, report contract and screen wiring plan in this assignment. The Admin
+screen itself is the following assignment.
+
+Close with matched PostgreSQL and desktop/phone checks, a scoped performance
+comparison, exact local and installed revisions, guarded CI evidence and an
+observed normal hosted window. Account for unavailable upstream inputs and
+unwitnessed branches in the closeout. Keep observed price, calculation,
+publication, and eligibility clocks distinct, and preserve Stop, source pauses,
+accounting holds and frozen decisions. Carry forward the
+[95% within ten seconds Dashboard delivery objective](#active-assignment-deliver-95-of-eligible-dashboard-updates-within-ten-seconds)
+for eligible material SportsGameOdds updates. Measure Follow separately.
+
+### Local operational replay
+
+The assigned baseline still reported Novig stalled at the 1:58 PM Eastern
+check. Kalshi and Polymarket US were receiving and collection was running with
+no global Stop or source pauses. The old three-market scheduling defect had
+already been repaired at this revision. One live turn showed a dispatched
+request with no newly accepted response. The baseline retained its last
+successful detail writes with exact receipt and commit clocks. The outage's
+transport cause was still unresolved. Reusing unexpired exact phase and
+identity evidence lets an ordinary selected book dispatch without repeating
+both metadata reads. Expired evidence still takes the discovery path, and the
+protected and final-pregame reads keep priority. A compact clock trail now
+separates selected, dispatched, no observed response, parsed, and committed.
+
+The outage replay now preserves both recorded offers and the sportsbook
+revaluation, removes both from actionable rank, and blocks current Follow,
+Data, and paper sizing for those revisions. The healthy peer retains rank.
+Only an exact newer confirmation restores the first offer, and a confirmed
+empty response removes its usable size. The interruption watermark survives a
+collector restart and the paper writer locks the runtime row while it checks
+that authority. The adjacent paper fixture rejects a concurrent withdrawal.
+
+The baseline worktable took 35.4 seconds for 8,308 upcoming groups at the
+hosted afternoon check. Eligibility used 10.3 seconds, valuation 13.2 seconds,
+and presentation 9.6 seconds. A separate build reached its SQL deadline.
+The successor listens for material commits at web startup, batches wakeups,
+and reconciles periodically and at the next sporting cutoff. Unchanged
+confirmations can be reconciled without a build per receipt. An independent
+availability read keeps a Novig interruption visible on the retained page
+while a protected capture defers a build. The publication carries its SQL
+ordering clock separately from board build and response times.
+
+Local checks passed 66 PostgreSQL cases and eight subtests, including
+the previously repaired paid response with a refused research save, the new
+outage and empty-book replay, and the paper commit race. The reader and
+the Admin wiring plan are in the [report contract](../../contracts/predict-admin-1.md#data-flow-audit-runner).
+
 ## December 7 ordinary odds delivery and T−10 audit follow-up
 
 The owner requested a lead engineer audit and ranked implementation, cleanup,

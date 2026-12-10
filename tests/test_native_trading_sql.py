@@ -175,6 +175,105 @@ class NativeTradingSQL(PregameFixture):
             detail = native_trading.detail(db, dict(query, offer_id=stream_after['id']), at=after_gap, stake='25')
             self.assertEqual(detail['liquidity']['size_status'], 'full_size')
 
+    async def test_novig_interruption_fences_rank_follow_and_paper_until_each_book_confirms(self):
+        from app.collection.runtime_status import NOVIG_INTERRUPTED_THROUGH, RuntimeState
+        from app.dashboard.data_flow_audit import Scope, _OFFERS, _book_replay, _section
+        from app.storage.native_trading_paper import current_paper_revision, paper_offers
+        from app.storage.current_rows import contract_id
+
+        at = stamp(AT)
+        checked = at + timedelta(minutes=1)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            _, original = native_book(db, at)
+            fee_mode.set_enabled(db, False)
+            books = {}
+            for venue, market, price in (('novig', 'buffalo', '0.28'), ('novig', 'nashville', '0.455'),
+                                         ('kalshi', 'peer', '0.49')):
+                book = deepcopy(original)
+                quote = book['_record']
+                event = quote['event']
+                event.update(provider=venue, id=f'{venue}-event')
+                quote['quote'].update(venue=venue)
+                quote['quote']['source'].update(provider=venue, native_event_id=event['id'], native_market_id=market)
+                book.update(venue=venue, market_id=market, event_id=event['id'], catalog_only=False,
+                            payout_usd='1' if venue == 'kalshi' else '0.01',
+                            levels=[dict(price=price, quantity='20000')], price_bands=[['.01', '.99', '.01']],
+                            quantity_increment='0.01' if venue == 'kalshi' else '1')
+                book['contract'].update(expected(quote))
+                books[contract_id(quote)] = book
+
+            def reference(fair):
+                return (dict(probability=fair, fair_odds='-109', book='pinnacle', prices=[{
+                    'source_at': at.isoformat(), 'received_at': at.isoformat(),
+                }]), checked + timedelta(hours=1), None)
+
+            def board(when):
+                packet = native_trading.dashboard(db, at=when, until=when + native_trading.HORIZON,
+                                                  view='upcoming', live_projection=True, worktable=True)
+                return {item['native_source']['native_market_id']: item
+                        for group in packet['rows'] for item in (group, *group['other_quotes'])}
+
+            with patch('app.storage.native_trading.reference', return_value=reference('0.52')):
+                self.assertEqual(native_trading.publish(db, books, at=at)['published'], 3)
+            before = board(at)
+            self.assertEqual({key: row['calculation']['reason'] for key, row in before.items()
+                              if row['calculation']['status'] != 'positive'}, {})
+            runtime = RuntimeState()
+            runtime.started_at = at
+            status = dict(worker_health=dict(feeds=[dict(provider='novig', owner='dashboard_collector',
+                state='stalled', last_accepted_at=at.isoformat())]))
+            authority = dict(runtime_id='fixture', state='running', status=status,
+                config={}, states={}, dispatch=True, fingerprint='fixture', paused_sources=[], global_stopped=False)
+            runtime._write_authority(db, authority)
+            runtime._write_authority(db, dict(authority, runtime_id='restarted', status={}))
+            self.assertEqual(stamp(db.execute('SELECT status->>%s cutoff FROM data_runtime',
+                                            (NOVIG_INTERRUPTED_THROUGH,)).fetchone()['cutoff']), at)
+
+            with patch('app.storage.native_trading.reference', return_value=reference('0.54')):
+                native_trading.publish(db, books, at=checked, reference_only=True)
+                after = board(checked)
+                self.assertEqual(after['peer']['calculation']['status'], 'positive')
+                for market in ('buffalo', 'nashville'):
+                    row = after[market]
+                    self.assertEqual(row['book_status'], 'needs_recheck')
+                    self.assertEqual(row['calculation']['status'], 'unavailable')
+                    self.assertEqual(row['saved_price']['observed_quantity'], '20000')
+                    self.assertEqual(row['saved_price']['odds'], before[market]['saved_price']['odds'])
+                    self.assertEqual(stamp(row['times']['received_at']), at)
+                    self.assertEqual(stamp(row['last_calculation']['calculated_at']), checked)
+                    query = dict(offer_id=row['id'], market_id=row['market_id'], pull_id=row['pull_id'], revision=row['revision'])
+                    follow = native_trading.detail(db, dict(query, amount='25'), at=checked, stake='25', follow=True)
+                    self.assertEqual(follow['liquidity']['reason'], 'native_book_gap')
+                    (exact,) = native_trading_dashboard.current_offers(db, at=checked, ids=[row['id']], exact=True, observed=True)
+                    self.assertFalse(exact['executable'])
+                    game = (exact['event_id'], exact['starts_at'])
+                    self.assertFalse(current_paper_revision(db, game=game,
+                        offer=dict(offer_id=row['id'], snapshot_id=row['revision']), at=checked))
+                    self.assertFalse(any(item['offer_id'] == row['id'] for item in paper_offers(
+                        db, game=game, at=checked, minimum_ev=0, observed=True).candidates))
+
+                cid, book = next((cid, book) for cid, book in books.items() if book['market_id'] == 'buffalo')
+                recovered_at = checked + timedelta(seconds=1)
+                fresh = dict(book, received_at=recovered_at.isoformat(), source_at=recovered_at.isoformat(),
+                             valid_until=(recovered_at + timedelta(seconds=5)).isoformat(), sequence=11)
+                native_trading.publish(db, {cid: fresh}, at=recovered_at)
+                recovered = board(recovered_at)
+                self.assertEqual(recovered['buffalo']['calculation']['status'], 'positive')
+                self.assertEqual(recovered['nashville']['book_status'], 'needs_recheck')
+
+                sample = _section(db, _OFFERS, Scope(checked, recovered_at + timedelta(seconds=1),
+                                                      source='novig', offer=recovered['buffalo']['id'], limit=1))
+                (evidence,) = sample['rows']
+                self.assertEqual(evidence['revision'], recovered['buffalo']['revision'])
+                self.assertEqual(_book_replay(db, evidence['revision'], evidence)['state'], 'matches')
+
+                empty_at = recovered_at + timedelta(seconds=1)
+                empty = dict(fresh, levels=[], complete=True, received_at=empty_at.isoformat(),
+                             source_at=empty_at.isoformat(), sequence=12)
+                native_trading.publish(db, {cid: empty}, at=empty_at)
+                self.assertEqual(board(empty_at)['buffalo']['calculation']['status'], 'unavailable')
+
     async def test_newer_novig_catalog_replaces_price_and_size_by_receipt_order(self):
         from email.utils import format_datetime
 

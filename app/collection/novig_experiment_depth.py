@@ -203,6 +203,8 @@ class NovigExperimentDepth:
             if ended > cutoff:
                 return None, None, 'after_cutoff'
             receipt['received_at'] = ended.isoformat()
+            receipt['failure_phase'] = ('transport_headers' if 'status' not in receipt else
+                                        'transport_body' if reason in ('timeout', 'after_cutoff') else 'http_or_decode')
         return None, receipt, reason
 
     async def read_event(self, event_id, cutoff, *, moneyline=False):

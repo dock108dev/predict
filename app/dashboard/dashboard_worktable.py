@@ -11,8 +11,8 @@ from uuid import uuid4
 from aiohttp import web
 
 from app.diagnostics import failure
-from app.storage.store import stamp
-from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot, page_etag
+from app.storage.store import hashed, stamp
+from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot, apply_saved_availability, page_etag
 from .local_security import HEADERS
 from .prepared_views import MAX_FRAME_BYTES, _encoded, utc
 
@@ -38,17 +38,46 @@ class Page:
 
 
 class DashboardWorktable:
-    def __init__(self, prepared, build_default):
+    def __init__(self, prepared, build_default, availability=None):
         self.prepared = prepared
         self.default = Page(build_default, monotonic())
         self.scopes = OrderedDict()
         self.wake = asyncio.Event()
+        self.default_requested = 0
+        self.default_built = -1
+        self.default_earliest = 0
+        self.availability = availability
+        self.availability_signal = asyncio.Event()
+        self.novig = {'unknown': True} if availability else {}
+
+    def invalidate_default(self):
+        self.default_requested += 1
+        self.wake.set()
+
+    def invalidate_availability(self):
+        self.availability_signal.set()
+        self.invalidate_default()
+
+    async def refresh_availability(self):
+        while True:
+            self.availability_signal.clear()
+            try:
+                latest = await self.availability()
+            except Exception as error:
+                if not self.novig.get('unknown'):
+                    failure(__name__, 'dashboard_availability', error)
+                latest = dict(self.novig, unknown=True)
+            if latest != self.novig:
+                self.novig = latest
+                self.invalidate_default()
+            try:
+                await asyncio.wait_for(self.availability_signal.wait(), timeout=REFRESH_SECONDS)
+            except TimeoutError:
+                pass
 
     def response(self, key, build, known_version, selection, options):
         if key is None:
             page = self.default
-            page.touched = monotonic()
-            self.wake.set()
         else:
             page = self.scopes.get(key)
             if page is None:
@@ -85,13 +114,18 @@ class DashboardWorktable:
         else:
             state = 'ready'
         version = packet['snapshot_version']
-        etag = page_etag(version, {**selection, **{name: str(value) for name, value in options.items()}})
+        availability_revision = hashed(self.novig)
+        etag = page_etag(version, {**selection, **{name: str(value) for name, value in options.items()},
+                                   'availability': availability_revision})
         headers = {**HEADERS, 'ETag': f'"{etag}"', 'Server-Timing': 'worktable;desc="published rows"'}
         if state == 'ready' and known_version == headers['ETag']:
             return web.Response(status=304, headers=headers)
         if snapshot is not None:
-            packet = snapshot.select(**selection, **options)
-        return web.json_response(dict(packet, snapshot_etag=etag, snapshot_state=state,
+            packet = snapshot.select(**selection, **options, novig=self.novig)
+        else:
+            packet = apply_saved_availability(packet, self.novig)
+        return web.json_response(dict(packet, operation_id=uuid4().hex, snapshot_etag=etag, snapshot_state=state,
+                                      availability_revision=availability_revision,
                                       publication_revision=packet['read_at'], delivery_due_at=deadline.isoformat(),
                                       snapshot_valid_until=deadline.isoformat(),
                                       served_at=at.isoformat()), headers=headers)
@@ -103,10 +137,9 @@ class DashboardWorktable:
             for key, cached in tuple(self.scopes.items()):
                 if now - cached.touched >= ACTIVE_SECONDS:
                     del self.scopes[key]
-            active = [page for page in (self.default, *self.scopes.values()) if now - page.touched < ACTIVE_SECONDS]
-            if not active:
-                await self.wake.wait()
-                continue
+            if self.default_requested != self.default_built:
+                self.default.due = min(self.default.due, self.default_earliest)
+            active = [self.default, *self.scopes.values()]
             page = min(active, key=lambda item: item.due)
             if page.due > now:
                 try:
@@ -115,6 +148,7 @@ class DashboardWorktable:
                     pass
                 continue
             page.started = monotonic()
+            requested = self.default_requested
             try:
                 snapshot = await page.build()
                 # A protected capture takes priority over starting a database read.
@@ -122,7 +156,8 @@ class DashboardWorktable:
                 if page.deferred:
                     continue
                 packet = snapshot.packet
-                packet.update(worktable=True, snapshot_built_at=packet['read_at'], snapshot_version=uuid4().hex)
+                packet.update(worktable=True, snapshot_built_at=utc().isoformat(), snapshot_version=uuid4().hex,
+                              board_build_ms=round((monotonic() - page.started) * 1000, 3))
                 if page is self.default:
                     landing = snapshot.select(None, None, None, **DEFAULT_VIEW)
                     try:
@@ -141,4 +176,14 @@ class DashboardWorktable:
                 page.failed = False
             finally:
                 page.started = None
-                page.due = monotonic() + REFRESH_SECONDS
+                due = monotonic() + REFRESH_SECONDS
+                page.due = due
+                if page is self.default:
+                    self.default_earliest = due
+                    self.default_built = requested
+                    if not page.deferred and not page.failed:
+                        deadlines = [kickoff for kickoff, _ in snapshot.schedule if kickoff > snapshot.at]
+                        reconcile = DELIVERY_STATUS_SECONDS
+                        if deadlines:
+                            reconcile = min(reconcile, (min(deadlines) - utc()).total_seconds())
+                        page.due = max(due, monotonic() + reconcile)

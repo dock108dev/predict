@@ -23,6 +23,18 @@ STATUS_SECTION_BYTES = 2 * STATUS_BYTES
 STATUS_SECTIONS = ('coverage', 'quota', 'sources')
 RUNTIME_LOCK = 120013
 AUTHORITY_LOCK = 120015
+NOVIG_INTERRUPTED_THROUGH = 'novig_dashboard_interrupted_through'
+
+NOVIG_WATERMARK_SQL = f"""COALESCE((data_runtime.status->>'{NOVIG_INTERRUPTED_THROUGH}')::timestamptz,
+    (SELECT COALESCE(feed->>'last_accepted_at',feed->>'first_attempt_at',feed->>'last_attempt_at')::timestamptz
+     FROM jsonb_array_elements(data_runtime.status#>'{{worker_health,feeds}}') feed
+     WHERE feed->>'provider'='novig' AND feed->>'owner'='dashboard_collector'
+       AND feed->>'state' IN ('stalled','failed','retrying','unavailable') LIMIT 1))"""
+
+# Preserve the last confirmed interruption across receiving heartbeats and
+# process restarts. Only offer-specific evidence can clear the quote's gate.
+_NOVIG_WATERMARK = f"""jsonb_strip_nulls(jsonb_build_object('{NOVIG_INTERRUPTED_THROUGH}',
+    GREATEST({NOVIG_WATERMARK_SQL}, %s::timestamptz)))"""
 
 
 def clock():
@@ -161,6 +173,7 @@ class RuntimeState:
     def __init__(self, connector=connect):
         self.connector = connector
         self.started_at = clock()
+        self.novig_notice = None
 
     def retained_controls(self):
         with self.connector() as db:
@@ -262,22 +275,31 @@ class RuntimeState:
 
     def write_snapshot(self, value, *, heartbeat=False):
         from psycopg.errors import LockNotAvailable
+        from .runtime_work import novig_interruption
         with self.connector() as db:
             if heartbeat:
                 # Publication/control serialization uses AUTHORITY_LOCK, so a
                 # long publication cannot suppress liveness. Keep the bounded
                 # row wait for actual control writes; expiry stays eight seconds.
                 db.execute("SET lock_timeout='100ms'")
+                interruption = novig_interruption(value['status'].get('worker_health', {}))
                 try:
-                    changed=db.execute('''UPDATE data_runtime SET heartbeat_at=%s,
-                        source_status=%s,status=%s,dispatch=%s,
+                    changed=db.execute(f'''UPDATE data_runtime SET heartbeat_at=%s,
+                        source_status=%s,status=%s || {_NOVIG_WATERMARK},dispatch=%s,
                         revision=revision+CASE WHEN fingerprint<>%s THEN 1 ELSE 0 END,
                         fingerprint=%s
                         WHERE singleton AND runtime_id=%s AND state='running'
                         AND paused_sources=%s AND global_stopped=%s''',
-                        (clock(),Jsonb(value['states']),Jsonb(value['status']),value['dispatch'],
+                        (clock(),Jsonb(value['states']),Jsonb(value['status']),
+                         interruption,value['dispatch'],
                          value['fingerprint'],value['fingerprint'],value['runtime_id'],
                          Jsonb(value['paused_sources']),value['global_stopped'])).rowcount
+                    if changed and interruption and interruption != self.novig_notice:
+                        from app.storage.native_trading import DASHBOARD_UPDATES_CHANNEL
+
+                        db.execute("SELECT pg_notify(%s, 'novig_availability')", (DASHBOARD_UPDATES_CHANNEL,))
+                        db.commit()
+                        self.novig_notice = interruption
                 except LockNotAvailable:
                     return False
                 return bool(changed)
@@ -286,20 +308,27 @@ class RuntimeState:
                 self._write_authority(db, value)
 
     def _write_authority(self, db, value):
-        db.execute('''INSERT INTO data_runtime
+        from .runtime_work import novig_interruption
+
+        status = value['status']
+        interruption = novig_interruption(status.get('worker_health', {}))
+        if interruption:
+            status = dict(status, **{NOVIG_INTERRUPTED_THROUGH: interruption})
+        db.execute(f'''INSERT INTO data_runtime
             (singleton,runtime_id,owner_pid,started_at,heartbeat_at,state,config,source_status,
              dispatch,status,revision,fingerprint,paused_sources,global_stopped)
             VALUES (true,%s,%s,%s,%s,%s,%s,%s,%s,%s,1,%s,%s,%s)
             ON CONFLICT(singleton) DO UPDATE SET
              runtime_id=excluded.runtime_id,owner_pid=excluded.owner_pid,started_at=excluded.started_at,
              heartbeat_at=excluded.heartbeat_at,state=excluded.state,config=excluded.config,
-             source_status=excluded.source_status,dispatch=excluded.dispatch,status=excluded.status,
+             source_status=excluded.source_status,dispatch=excluded.dispatch,
+             status=excluded.status || {_NOVIG_WATERMARK},
              revision=data_runtime.revision+CASE WHEN data_runtime.fingerprint<>excluded.fingerprint THEN 1 ELSE 0 END,
              fingerprint=excluded.fingerprint,paused_sources=excluded.paused_sources,
              global_stopped=excluded.global_stopped''',
             (value['runtime_id'], os.getpid(), self.started_at, clock(), value['state'], Jsonb(value['config']),
-             Jsonb(value['states']), value['dispatch'], Jsonb(value['status']), value['fingerprint'],
-             Jsonb(value['paused_sources']), value['global_stopped']))
+             Jsonb(value['states']), value['dispatch'], Jsonb(status), value['fingerprint'],
+             Jsonb(value['paused_sources']), value['global_stopped'], interruption))
         from app.storage import odds_archive
         if odds_archive.enabled():
             with odds_archive.capture(db) as archive:

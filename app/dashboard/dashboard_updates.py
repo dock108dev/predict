@@ -25,8 +25,10 @@ STREAM_HEADERS = {"Content-Type": "text/event-stream", **HEADERS}
 
 
 class DashboardUpdates:
-    def __init__(self, connector):
+    def __init__(self, connector, on_change=None, on_availability=None):
         self.connector = connector
+        self.on_change = on_change
+        self.on_availability = on_availability
         self.stopping = Event()
         self.clients = {}
         self.listener = None
@@ -46,6 +48,14 @@ class DashboardUpdates:
                     self.enqueue(loop, entry.payload)
 
     def enqueue(self, loop, payload):
+        if payload == 'board_material':
+            if self.on_change:
+                loop.call_soon_threadsafe(self.on_change)
+            return
+        if payload == 'novig_availability':
+            if self.on_availability:
+                loop.call_soon_threadsafe(self.on_availability)
+            return
         try:
             notice = json.loads(payload)
         except ValueError:
@@ -86,6 +96,8 @@ class DashboardUpdates:
         marker = RESUMED if self.connection_revision else READY
         self.connection_revision += 1
         self.ready = True
+        if self.on_change:
+            self.on_change()
         for queue in self.clients:
             self.offer(queue, marker)
 
@@ -99,6 +111,8 @@ class DashboardUpdates:
     def publish(self, notices):
         if self.stopping.is_set():
             return
+        if self.on_change and any(notice['venue'] is None for notice in notices):
+            self.on_change()
         pending = {}
         for notice in notices:
             for queue, (_, filters) in self.clients.items():
@@ -141,9 +155,8 @@ class DashboardUpdates:
             raise web.HTTPServiceUnavailable(headers={"Retry-After": "2"})
         queue = asyncio.Queue(maxsize=1)
         self.clients[queue] = request, filters
-        if self.listener is None:
-            self.listener = asyncio.create_task(self.listen())
-        elif self.ready:
+        self.start()
+        if self.ready:
             self.offer(queue, READY)
         response = web.StreamResponse(headers=STREAM_HEADERS)
         try:
@@ -162,6 +175,10 @@ class DashboardUpdates:
         finally:
             self.clients.pop(queue, None)
         return response
+
+    def start(self):
+        if self.listener is None:
+            self.listener = asyncio.create_task(self.listen())
 
     async def close(self, _):
         self.stopping.set()
