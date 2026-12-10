@@ -417,7 +417,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             if reference_only or not reported.get("market_id"):
                 return
             for proof in reported.get("receipts") or ():
-                if not (receipt_id := proof.get("receipt_id")):
+                if not (receipt_id := proof.get("receipt_id")) or proof.get("status") not in (None, 200):
+                    continue
+                if proof.get("failure") or (reported.get("reason") == "native_book_invalid"
+                                            and receipt_id not in physical_memberships):
                     continue
                 locator = proof.get("market_slug") or reported["market_id"]
                 members = physical_memberships.get(receipt_id)

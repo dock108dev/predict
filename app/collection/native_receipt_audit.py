@@ -48,7 +48,9 @@ def physical(source, proof, *, observations=(), reason=None, event=None, market=
     if source not in _SINGLE_BOOK or not receipt_id:
         return None
     stream = proof.get('source') == PMUS_STREAM
-    has_response = proof.get('status') is not None or stream
+    status = proof.get('status')
+    has_response = status is not None or stream
+    parse_eligible = status == 200 or stream
     batch = '_audit_members' in proof
     lane = 'stream' if stream else 'http_book'
     if source == 'polymarket_us' and not stream:
@@ -63,7 +65,7 @@ def physical(source, proof, *, observations=(), reason=None, event=None, market=
     if batch:
         members = proof['_audit_members']
         total = proof['_audit_member_count']
-    elif has_response and (selected or market) and (proof.get('sha256') or stream) and known_reason not in _PARSE_ERRORS:
+    elif parse_eligible and (selected or market) and (proof.get('sha256') or stream) and known_reason not in _PARSE_ERRORS:
         members = [market or next(iter(selected))]
         total = len(members)
     else:
@@ -90,7 +92,7 @@ def physical(source, proof, *, observations=(), reason=None, event=None, market=
                                disposition=outcome(book.get('reason')), reason=identifier(book.get('reason')))
                           for cid, book in matching]))
     states = {item['disposition'] for item in items}
-    if not has_response or proof.get('status') not in (None, 200):
+    if not parse_eligible:
         parsed = 'not_parsed'
     elif known_reason in _PARSE_ERRORS and not items:
         parsed = 'rejected'

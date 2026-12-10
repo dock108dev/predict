@@ -18,7 +18,7 @@ from app.collection.current_database import DatabaseIngressSink
 from app.collection.current_ingress import Ingress
 from app.collection.native_experiment_depth import NativeExperimentDepth
 from app.collection.native_trading import NativeTrading
-from app.collection.native_trading_identity import expected, record
+from app.collection.native_trading_identity import expected, native_event, record
 from app.collection.sportsgameodds_collector import GuardedPageCollector, InvalidProviderPage
 from app.collection.sportsgameodds_ledger import ObjectLedger
 from app.collection.sportsgameodds_transport import PageResponse
@@ -251,3 +251,70 @@ class ReceiptAuditSQL(LatestBoardFixture):
                         head = db.execute("SELECT snapshot_id FROM native_trading_offer WHERE native_market_id=%s",
                                           (market,)).fetchone()["snapshot_id"]
                     self.assertIn(head, {dest.get("revision") for dest in by_key[market]["destinations"]})
+
+    async def test_throttled_http_fallback_keeps_scope_without_fabricating_an_item(self):
+        from psycopg.types.json import Jsonb
+
+        self.at = datetime.now(timezone.utc)
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            kickoff = self.at + timedelta(hours=1)
+            event = native_event("polymarket_us", "pmus-fixture-event", "NBA", kickoff,
+                                 {"home": "NBA:CLE", "away": "NBA:MIA"},
+                                 {"home": "Cleveland Cavaliers", "away": "Miami Heat"},
+                                 proof={"fixture": "official market"})
+            market = "fixture-book-market"
+            settlement = dict(available=True, rule_id="fixture-full-game",
+                              overtime="included", equality="not_feasible")
+            match = record("polymarket_us", event, market, "long-outcome", "Long", "moneyline",
+                           "away", None, settlement=settlement, main=True)
+            binding = dict(
+                _record=match, venue="polymarket_us", event_id=event["id"], market_id=market,
+                route="fixture-book-slug", outcome_id="long-outcome", native_side="Long",
+                opposite_outcome_id="short-outcome", scheduled_start=kickoff.isoformat(),
+                reason=None, liquidity=None, payout_usd="1", currency="USD",
+                quantity_increment=".01", quantity_minimum=".01", price_bands=[[".01", ".99", ".01"]],
+                fee=dict(model="polymarket_us_standard_taker_bound", coefficient=".11"),
+                contract=dict(expected(match), phase="pregame", settlement=settlement),
+                identity_receipts=[], terms_valid_until=(self.at+timedelta(minutes=2)).isoformat())
+            self.service.globally_stopped = False
+            self.service.paused_sources = set()
+            self.state.write(self.service)
+            owner = SimpleNamespace(service=self.service, _near_checkpoint=lambda: False)
+            trader = NativeTrading(owner, connector=self.connect, now=lambda: self.at)
+            requests = []
+
+            def respond(request):
+                requests.append(request.url.path)
+                return httpx.Response(429, headers={"Retry-After": "5"}, json={"error": "throttled"})
+
+            async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+                                             now=lambda: self.at) as native:
+                await trader.publish_exchange_books(native, None, {contract_id(match): binding}, {},
+                                                    self.at+timedelta(seconds=3))
+                await trader.flush_receipts("polymarket_us")
+            self.assertEqual(requests, ["/v1/markets/fixture-book-slug/book"])
+            rows = self.read_audit(folder, source="polymarket_us")["incoming"]["rows"]
+            receipt, = rows
+            self.assertEqual(receipt["transport_disposition"], "received")
+            self.assertEqual(receipt["parse_disposition"], "not_parsed")
+            self.assertEqual(receipt["parse_reason"], "throttled")
+            self.assertEqual(receipt["http_status"], 429)
+            self.assertEqual(receipt["scope"]["market"], binding["market_id"])
+            self.assertIsNone(receipt["item_count"])
+            self.assertEqual(receipt["accounted_count"], 0)
+            receipt_id = receipt["receipt_id"]
+            # Verify the reader also corrects evidence retained by the
+            # first schema-146 release, without mutating the old row.
+            with self.connect() as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM receipt_audit_item WHERE receipt_id=%s",
+                                             (receipt_id,)).fetchone())
+                db.execute("""UPDATE receipt_audit_native SET facts=facts||%s WHERE receipt_id=%s""",
+                           (Jsonb({"item_count": 1}), receipt_id))
+                db.execute("""INSERT INTO receipt_audit_item
+                              (receipt_id,locator,disposition,last_stage,destinations)
+                              VALUES(%s,%s,'rejected','validation','[]')""", (receipt_id, binding["market_id"]))
+            sections = self.read_audit(folder, receipt=receipt_id)
+            self.assertIsNone(sections["receipt"]["rows"][0]["item_count"])
+            self.assertEqual(sections["receipt"]["rows"][0]["accounted_count"], 0)
+            self.assertEqual(sections["items"]["rows"], [])

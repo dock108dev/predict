@@ -13,7 +13,7 @@ from psycopg import Error
 from app.collection.original_receipts import PROTECTED_DIRECTORY, directory
 from app.collection.sportsgameodds_ledger import RECEIPT_TRACE_FIELDS
 from app.storage.acquisition_snapshot import pull_failure_reason
-from app.storage.receipt_audit import RETENTION, inputs
+from app.storage.receipt_audit import RETENTION, STREAM_RETENTION, USE_RETENTION, inputs
 from app.storage.store import connect
 from .admin_database import inspection
 from .data_flow_audit import MAX_PAGE, MAX_ROWS, MAX_WINDOW, _page
@@ -217,6 +217,11 @@ def _native(db, scope, *, receipt=None):
         FROM public.receipt_audit_native n WHERE {where}
         ORDER BY n.received_at DESC,n.receipt_id DESC LIMIT {CANDIDATE_LIMIT}''', values)
     items = [{**row['facts'], **{key: value for key, value in row.items() if key != 'facts'}} for row in rows]
+    for row in items:
+        # The first audit release incorrectly counted the requested market
+        # for an unparsed HTTP error. Transport and request scope still hold.
+        if row.get('parse_disposition') == 'not_parsed':
+            row['item_count'] = None
     return items, error or ('candidate_limit' if len(items) == CANDIDATE_LIMIT else None)
 
 
@@ -229,7 +234,8 @@ def _count_items(db, rows):
         WHERE receipt_id=ANY(%s) GROUP BY receipt_id''', (ids,))
     mapped = {row['receipt_id']: row for row in counts}
     for row in rows:
-        tally = mapped.get(row['receipt_id'], {})
+        known_items = row['source'] == 'sportsgameodds' or row.get('item_count') is not None
+        tally = mapped.get(row['receipt_id'], {}) if known_items else {}
         known = tally.get('n', 0) if not error else None
         row['pending_count'] = tally.get('pending', 0) if not error else None
         if row['pending_count'] == 0:
@@ -288,16 +294,18 @@ def _receipt(db, scope, root):
     else:
         rows, error = _native(db, scope, receipt=scope.receipt)
     if not rows:
-        return _sections([], scope, error), _sections([], scope), _sections([], scope)
+        return _sections([], scope, error or 'receipt_outside_retention_or_missing'), _sections([], scope), _sections([], scope)
     row, = rows
     error = error or _count_items(db, rows)
     row['retention'] = _original(root, row)
     historical_games = row.pop('_games', [])
     if historical_games:
         row['admitted_event_ids'] = historical_games[:MAX_ROWS]
-    items, item_error = _evidence(db, '''SELECT locator,game_id,disposition,reason,last_stage,destinations
-        FROM public.receipt_audit_item WHERE receipt_id=%(id)s ORDER BY locator LIMIT %(count)s OFFSET %(offset)s''',
-        dict(scope.params(), id=row['receipt_id']))
+    items, item_error = [], None
+    if row['source'] == 'sportsgameodds' or row.get('item_count') is not None:
+        items, item_error = _evidence(db, '''SELECT locator,game_id,disposition,reason,last_stage,destinations
+            FROM public.receipt_audit_item WHERE receipt_id=%(id)s ORDER BY locator LIMIT %(count)s OFFSET %(offset)s''',
+            dict(scope.params(), id=row['receipt_id']))
     uses, use_error = _evidence(db, '''SELECT u.revision,u.published_at,s.offer_id,
         s.payload#>>'{book,market_id}' market_id,s.payload#>>'{book,event_id}' native_event_id,
         s.payload#>>'{book,receipts,0,market_slug}' market_locator,
@@ -394,7 +402,13 @@ def report(scope, *, connector=connect, state_root=None):
             evidence_gaps.append('physical_receipt_identity_missing')
     if scope.receipt and any(row.get('unaccounted_count') for row in sections['receipt']['rows']):
         evidence_gaps.append('item_disposition_evidence_missing')
+    if scope.receipt and any(row.get('received_at') and
+                             row['received_at'] < datetime.now(timezone.utc)-USE_RETENTION
+                             for row in sections['receipt']['rows']):
+        evidence_gaps.append('forward_index_retention_window')
     return dict(contract=CONTRACT, generated_at=datetime.now(timezone.utc), scope=asdict(scope), schema=schema,
                 sections=sections, offer=offer, board=board, evidence_gaps=evidence_gaps, capacity_gaps=gaps,
                 coverage=coverage, compact_evidence_hours=RETENTION.total_seconds()/3600,
+                stream_evidence_minutes=STREAM_RETENTION.total_seconds()/60,
+                forward_index_minutes=USE_RETENTION.total_seconds()/60,
                 health=runtime[0] if runtime else {}, provider_requests=0, scheduled_calculations=0)

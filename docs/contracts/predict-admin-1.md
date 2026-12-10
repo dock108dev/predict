@@ -140,6 +140,8 @@ denominator counts physical returned events for SportsGameOdds and returned
 book entries on the native batch path. A malformed body can have an unknown
 denominator. Valid empty, accepted membership and zero downstream writes
 are separate facts. An absent requested ticker stays in scope evidence.
+A transport-only HTTP error exposes its status, requested market and
+recorded reason with an unknown item count.
 `accounted_count`, `unaccounted_count`, `pending_count` and `last_stage`
 describe the evidence retained for the denominator. A destination names an
 exact revision only when the owning transaction or an immutable input
@@ -163,7 +165,11 @@ The hosted reporting path makes no provider calls, schedules no
 calculations, and submits no controls.
 
 The collector caps new PostgreSQL audit relations at 64 MiB of measured
-physical allocation and normally rotates supporting rows after six hours.
-A dedicated gap record covers capacity or observed writer refusal. The
+physical allocation. The high-volume stream receipt and item window is ten
+minutes. The auxiliary receipt-to-offer index rotates after fifteen minutes.
+Other supporting rows rotate after six hours. Reverse trace still reads
+the exact retained offer and its original input clocks. A link can show
+an expired or missing receipt. A dedicated gap record covers capacity or
+observed writer refusal. The
 original stores, accounting ledger, working prices, and frozen paper
 records have their existing retention owners and clocks.

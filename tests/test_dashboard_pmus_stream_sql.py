@@ -212,3 +212,20 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
             result = db.execute("SELECT book FROM public.native_trading_offer WHERE id=%s", (row["id"],)).fetchone()
             self.assertEqual(result["book"]["source_at"], rest["source_at"])
             self.assertIsNone(result["book"]["reason"])
+
+
+        from app.storage.receipt_audit import prune
+
+        with self.connect() as db:
+            prune(db, AT+timedelta(minutes=16))
+            self.assertIsNone(db.execute("SELECT 1 FROM receipt_audit_item WHERE receipt_id=%s",
+                                         (proof["receipt_id"],)).fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM receipt_audit_use WHERE revision=ANY(%s)",
+                                         (list(destinations.values()),)).fetchone())
+        expired = report(ReceiptScope(AT-timedelta(seconds=1), now[0], receipt=proof["receipt_id"]),
+                         connector=self.connect)
+        self.assertIn("receipt_outside_retention_or_missing", expired["evidence_gaps"])
+        for revision in destinations.values():
+            reverse = report(ReceiptScope(AT-timedelta(seconds=1), now[0], revision=revision),
+                             connector=self.connect)
+            self.assertEqual(reverse["sections"]["reverse"]["rows"][0]["receipt_id"], proof["receipt_id"])

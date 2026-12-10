@@ -10,10 +10,12 @@ from psycopg.types.json import Jsonb
 from app.collection.current_storage_policy import MIB, SQL_BYTE_CAP, sql_usage
 from app.storage.store import encoded
 
-# Six hours covers a typical slate inspection. At the measured busy-hour
-# publication rate, one compact set of input IDs per revision fits the
-# separate 64 MiB evidence ceiling with room for item and attempt metadata.
+# Installed Polymarket US traffic produced 2,796 stream messages in under
+# three minutes. Rotate that high-volume evidence and the derived use index
+# sooner, while other receipts and exact price snapshots have their own ages.
 RETENTION = timedelta(hours=6)
+STREAM_RETENTION = timedelta(minutes=10)
+USE_RETENTION = timedelta(minutes=15)
 CAP = 64 * MIB
 TABLES = ('receipt_audit_native', 'receipt_audit_item', 'receipt_audit_use')
 MAX_FACT_BYTES = 12 * 1024
@@ -167,13 +169,21 @@ def record_publication(db, rows, outcomes):
         (Jsonb(rows),))
 
 
+@optional_write('retention')
 def prune(db, at):
-    for table, clock, keys in (
-        ('receipt_audit_native', 'received_at', ('receipt_id',)),
-        ('receipt_audit_item', 'recorded_at', ('receipt_id', 'locator')),
-        ('receipt_audit_use', 'published_at', ('revision',)),
+    db.execute('''WITH expired AS (
+        DELETE FROM public.receipt_audit_native WHERE receipt_id IN (
+            SELECT receipt_id FROM public.receipt_audit_native
+            WHERE source='polymarket_us' AND lane='stream' AND received_at<%s
+            ORDER BY received_at,receipt_id LIMIT 4096) RETURNING receipt_id
+    ) DELETE FROM public.receipt_audit_item i USING expired e WHERE i.receipt_id=e.receipt_id''',
+        (at-STREAM_RETENTION,))
+    for table, clock, keys, age in (
+        ('receipt_audit_native', 'received_at', ('receipt_id',), RETENTION),
+        ('receipt_audit_item', 'recorded_at', ('receipt_id', 'locator'), RETENTION),
+        ('receipt_audit_use', 'published_at', ('revision',), USE_RETENTION),
     ):
         columns = sql.SQL(',').join(map(sql.Identifier, keys))
         db.execute(sql.SQL('''DELETE FROM public.{table} WHERE ({keys}) IN
             (SELECT {keys} FROM public.{table} WHERE {clock}<%s ORDER BY {clock} LIMIT 4096)''').format(
-            table=sql.Identifier(table), keys=columns, clock=sql.Identifier(clock)), (at-RETENTION,))
+            table=sql.Identifier(table), keys=columns, clock=sql.Identifier(clock)), (at-age,))
