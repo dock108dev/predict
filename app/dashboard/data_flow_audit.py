@@ -21,6 +21,7 @@ from app.collection.original_receipts import PROTECTED_DIRECTORY, directory, rea
 from app.comparison.cashflows import exact_wire
 from app.comparison.experiment_depth_execution import evaluate_at_stake
 from app.comparison.snapshot_fee_outcome import VENUES
+from app.storage.acquisition_snapshot import pull_failure_reason
 from app.storage.store import connect, stamp
 from .admin_database import inspection
 from .prepared_views import PreparedViews, _read_json
@@ -127,8 +128,7 @@ def _record_sets(scope, connector):
         return schema, status, {
             'offers': _section(db, _OFFERS, scope),
             'paper': _section(db, _PAPER, scope),
-            'research': (_section(db, _PULLS, scope) if scope.source in (None, 'sportsgameodds') and not scope.offer
-                         else {'state': 'outside_scope', 'rows': []}),
+            'research': _research_section(db, scope),
         }
 
 
@@ -140,6 +140,19 @@ def _section(db, query, scope):
         return {'state': 'unavailable', 'reason': 'query_time_bound' if error.sqlstate == '57014'
                 else 'evidence_relation_unavailable', 'rows': []}
     return _page(rows, scope)
+
+
+def _research_section(db, scope):
+    if scope.source not in (None, 'sportsgameodds') or scope.offer:
+        return dict(state='outside_scope', rows=[])
+    section = _section(db, _PULLS, scope)
+    for row in section['rows']:
+        if row['research_reason'] is not None:
+            row['research_reason'] = pull_failure_reason(row['research_reason'])
+        disposition = row['working_disposition']
+        if disposition is not None and disposition not in ('admitted', 'enqueued', 'committed', 'deferred', 'refused'):
+            row['working_disposition'] = 'unclassified'
+    return section
 
 
 def _page(rows, scope):
