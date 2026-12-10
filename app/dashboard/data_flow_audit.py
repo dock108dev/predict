@@ -178,7 +178,8 @@ def _sgo_accounting(scope, ledger):
 
 
 def _original_index(hashes, root):
-    captures = {digest: [] for digest in sorted(hashes) if digest and _HASH.fullmatch(digest)}
+    captures = {digest: [] for digest in sorted(value for value in hashes
+                                              if isinstance(value, str) and _HASH.fullmatch(value))}
     gaps = []
     if not captures:
         return dict(receipts=captures, gaps=gaps, available=False)
