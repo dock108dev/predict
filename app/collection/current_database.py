@@ -605,14 +605,21 @@ class DatabaseIngressSink:
                             upsert_frames, upsert_validated_rows, withdraw_current_offers,
                         )
                         quote_changes, event_changes = [], []
+                        receipt = row.get('receipt_index')
+                        quote_outcomes = {} if receipt is not None else None
+                        accepted_frames = set() if receipt is not None else None
                         phase('sgo_reference')
                         upsert_validated_rows(db, row['sgo_reference_rows'], reference_body,
-                                              dashboard_changes=quote_changes, last_seen_changes=last_seen_changes)
+                                              dashboard_changes=quote_changes, last_seen_changes=last_seen_changes,
+                                              audit=quote_outcomes)
                         phase('sgo_offer_links')
                         sgo_links = current_offer_quote_links(db, sgo_links)
                         records = [record for record in records if contract_id(record) in sgo_links]
                         phase('sgo_frames')
-                        upsert_frames(db, row['sgo_event_frames'])
+                        if accepted_frames is None:
+                            upsert_frames(db, row['sgo_event_frames'])
+                        else:
+                            upsert_frames(db, row['sgo_event_frames'], accepted=accepted_frames)
                         phase('sgo_event_lifecycle')
                         lifecycle_changes, records = apply_event_lifecycle(
                             db, row['sgo_event_frames'], row['sgo_reference_rows'], records,
@@ -673,6 +680,7 @@ class DatabaseIngressSink:
                         dashboard_publication = publish_page(
                             db, dashboard_changes, received_at=row['received_at'], receipt_sha256=row['receipt_sha256'],
                             paused=owner['paused_sources'] if revoked is not None and owner else (), at=utc(),
+                            receipt_id=f"sgo:{receipt['attempt_id']}" if receipt is not None else None,
                         )
                         if dashboard_changes:
                             # Includes cheap unchanged confirmations, for
@@ -743,10 +751,16 @@ class DatabaseIngressSink:
                         record_sportsbook(db, occurrences, received_at=row['received_at'], at=utc())
                         if (receipt := row.get('receipt_index')) is not None:
                             from app.storage.acquisition_snapshot import accept_working_receipt
+                            from app.storage.sgo_receipt_audit import record
 
                             phase('sgo_receipt_index')
                             accept_working_receipt(db, receipt, checkpoint=row['checkpoint_receipt'],
                                                    retrieval=row['receipt_retrieval'])
+                            phase('sgo_receipt_audit')
+                            record(db, receipt, scopes=row['event_scopes'], retrieval=row['receipt_retrieval'],
+                                   reference_rows=row['sgo_reference_rows'], outcomes=quote_outcomes,
+                                   frames=accepted_frames, working_links=sgo_links,
+                                   lifecycle=dashboard_changes)
                         if revoked is not None and revoked.is_set():raise asyncio.CancelledError()
                         phase('commit_observation')
                 if sgo_links is not None:

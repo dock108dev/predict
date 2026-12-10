@@ -8,6 +8,7 @@ from unittest import skipUnless
 from app.collection.native_trading import NativeTrading
 from app.collection.native_trading_identity import expected, native_event, record
 from app.comparison.native_observation import STREAM_GAP
+from app.dashboard.receipt_audit import ReceiptScope, report
 from app.storage import native_trading
 from app.storage.store import stamp
 from tests.latest_board_fixture import LatestBoardFixture, SOCKET
@@ -91,6 +92,7 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
             )
         self.assertEqual(trader.references, {})
         trader.stream, socket = await market_stream(lambda: now[0])
+        trader.stream.receipt_observer = trader.note_receipt
 
         async def no_fallback(needed, cutoff, *, batch, dashboard):
             self.assertFalse(needed)
@@ -108,9 +110,28 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
             self.assertEqual(set(observations), set(trader.bindings))
             self.assertEqual(socket.command["marketSlugs"], [slug])
             self.assertEqual(trader.write(observations)["published"], 2)
+            await trader.flush_receipts("polymarket_us")
         finally:
             now[0] += timedelta(seconds=61)
             await trader.stream.close()
+
+        proof = next(iter(observations.values()))["receipts"][0]
+        scoped = ReceiptScope(AT-timedelta(seconds=1), now[0], receipt=proof["receipt_id"])
+        identified = report(scoped, connector=self.connect)["sections"]
+        (receipt,) = identified["receipt"]["rows"]
+        (item,) = identified["items"]["rows"]
+        self.assertEqual(receipt["lane"], "stream")
+        self.assertEqual((receipt["item_count"], receipt["accounted_count"], receipt["unaccounted_count"]), (1, 1, 0))
+        self.assertEqual(receipt["scope"]["subscription"], proof["subscription_id"])
+        self.assertEqual(receipt["scope"]["connection"], proof["connection_id"])
+        self.assertEqual((item["locator"], item["disposition"]), (slug, "accepted"))
+        destinations = {entry["offer_id"]: entry["revision"] for entry in item["destinations"]
+                        if entry.get("kind") == "offer"}
+        self.assertEqual(set(destinations), set(observations))
+        for revision in destinations.values():
+            reverse = report(ReceiptScope(scoped.start, scoped.end, revision=revision), connector=self.connect)
+            (source,) = reverse["sections"]["reverse"]["rows"]
+            self.assertEqual(source["receipt_id"], proof["receipt_id"])
 
         with self.connect() as db, db.transaction():
             db.execute("SET TRANSACTION READ ONLY")

@@ -284,12 +284,13 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
     from app.collection.sgo_capabilities import CURRENT_BOOKS
     from app.collection.odds_http import BudgetStop
     from .store import ROOT
-    from . import paper_t10_trail
+    from . import paper_t10_trail, receipt_audit
 
     setup_started = monotonic()
     with db.transaction():
         db.execute("SELECT pg_advisory_xact_lock(%s)", (PUBLICATION_LOCK,))
         if prune:
+            receipt_audit.prune(db, at)
             db.execute(
                 "DELETE FROM public.native_trading_offer WHERE starts_at<=%s",
                 (at - PAST_OFFER_AGE,),
@@ -410,12 +411,43 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 stamp(book["valid_until"]) if not book.get("reason") and book.get("levels") else None
             )
 
+        audit_uses, audit_outcomes = [], {}
+
+        def note_input(reported, cid, disposition, reason, stage, *, snapshot_id=None):
+            if reference_only or not reported.get("market_id"):
+                return
+            for proof in reported.get("receipts") or ():
+                if not (receipt_id := proof.get("receipt_id")):
+                    continue
+                locator = proof.get("market_slug") or reported["market_id"]
+                members = physical_memberships.get(receipt_id)
+                if members is not None and members.count(locator) != 1:
+                    continue
+                key = receipt_id, locator
+                row = audit_outcomes.setdefault(key, dict(receipt_id=receipt_id, locator=locator,
+                    game_id=reported.get("event_id"), source=reported["venue"], disposition=disposition,
+                    reason=reason, last_stage=stage, destinations=[]))
+                if row["disposition"] != disposition:
+                    row.update(disposition="mixed", reason="mixed_outcomes")
+                if stage == "publication":
+                    row["last_stage"] = stage
+                row["destinations"].append(dict(kind="offer", offer_id=cid, revision=snapshot_id,
+                    market_id=reported["market_id"], side=reported.get("native_side"),
+                    disposition=disposition, reason=reason))
+
         for cid, incoming in batch:
+            physical_memberships = {
+                proof["receipt_id"]: proof["_audit_members"] for proof in incoming.get("receipts", ())
+                if proof.get("receipt_id") and "_audit_members" in proof
+            }
             record = incoming["_record"]
             prior = priors.get(cid) if bulk_priors else db.execute(prior_sql, ([cid],)).fetchone()
             receipt = {
                 key: value for key, value in incoming.items() if not key.startswith("_")
             }
+            if proofs := receipt.get("receipts"):
+                receipt["receipts"] = [{key: value for key, value in proof.items() if not key.startswith("_audit_")}
+                                       for proof in proofs]
             if (receipt.pop("retain_prior_fee", False) and prior
                     and all(receipt.get(key) == prior["book"].get(key) for key in IDENTITY)
                     and receipt.get("contract") == prior["book"].get("contract")):
@@ -425,6 +457,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                                    fee_identity_receipts=preceding.get("fee_identity_receipts")
                                    or preceding.get("identity_receipts"))
             if not prior and receipt.get("reason") == "native_book_gap":
+                note_input(receipt, cid, "rejected", "native_book_gap", "admission")
                 continue
             if not receipt.get("received_at") or not receipt.get("valid_until"):
                 proofs = [
@@ -459,6 +492,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     if revision(reported) != revision(receipt) or stamp(
                         reported["received_at"]
                     ) < stamp(receipt["received_at"]):
+                        note_input(reported, cid, "excluded", "native_book_not_adopted", "admission")
                         remember(cid, prior["reference_valid_until"], receipt, prior["reference"])
                         continue
                     record = prior["record"]
@@ -467,6 +501,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             book_deadline = evidence["current_until"] or at.isoformat()
             if evidence["reason"] and not receipt.get("reason") and not reference_only:
                 if prior:
+                    note_input(receipt, cid, "rejected", evidence["reason"], "admission")
                     remember(cid, prior["reference_valid_until"], prior["book"], prior["reference"])
                     continue
                 receipt = dict(receipt, reason=evidence["reason"], levels=[], complete=False)
@@ -567,6 +602,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             ev = current_row["calculation"]["net_ev_ratio"]
             net_ev = None if ev is None else Decimal(F(ev).numerator) / Decimal(F(ev).denominator)
             if prior and prior["snapshot_id"] == snapshot:
+                note_input(incoming, cid, "excluded", "native_revision_already_published", "admission")
                 if prior_link.get("reference_publication_reason"):
                     db.execute("""UPDATE public.native_trading_offer SET game_link=%s,net_ev=%s
                         WHERE id=%s""", (Jsonb(game_link), net_ev, cid))
@@ -585,6 +621,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             )
             size = len(encoded(payload))
             if size > MAX_SNAPSHOT_BYTES:
+                note_input(incoming, cid, "rejected", "native_snapshot_capacity", "admission")
                 if reference_only:
                     deferred_reason = "native_snapshot_capacity"
                 continue
@@ -641,6 +678,20 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     receipt.get("reason") not in WITHDRAWALS,
                 ),
             ).fetchone()
+            if saved["bytes"]:
+                disposition = ("withdrawn" if receipt.get("reason") in WITHDRAWALS else
+                               "rejected" if receipt.get("reason") else
+                               "accepted" if changed_book else "unchanged")
+                if receipt is not (prior or {}).get("book"):
+                    note_input(receipt, cid, disposition, receipt.get("reason"), "publication",
+                               snapshot_id=snapshot)
+                receipt_ids = sorted({used["receipt_id"] for used in receipt_audit.inputs(
+                    receipt, ref, payload.get("sgo_delivery")) if used.get("receipt_id")})
+                if len(receipt_ids) > 64:
+                    receipt_audit.gap(db, receipt["venue"], "publication", "item_bound", 1)
+                elif receipt_ids:
+                    audit_uses.append(dict(revision=snapshot, published_at=at.isoformat(),
+                                           source=receipt["venue"], receipts=receipt_ids))
             available -= saved["bytes"]
             count += 1
             remember(cid, reference_until, receipt, ref)
@@ -682,6 +733,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 if ask and ask == preceding.get("native_price_probability"):
                     confirmation["last_unchanged_price_at"] = max(
                         confirmation.get("last_unchanged_price_at", received), received)
+        receipt_audit.record_publication(db, audit_uses, list(audit_outcomes.values()))
         paper_t10_trail.record_offer(db, [image for _, image in trail_offers.values()], at=at)
         if any(at < stamp(start) <= at + paper_t10_trail.LEAD for _, start in trail_offers):
             db.execute("SELECT pg_notify(%s, '')", (paper_t10_trail.UPDATES_CHANNEL,))

@@ -22,6 +22,11 @@ ODD_IDS = CORE_ODD_IDS
 class TransportFailure(RuntimeError):
     """The request ended without a verifiable response."""
 
+    def __init__(self, message, *, response=None, reason=None):
+        super().__init__(message)
+        self.response = response
+        self.reason = reason
+
 
 @dataclass(frozen=True)
 class PageResponse:
@@ -32,6 +37,7 @@ class PageResponse:
     invalid_cursor: bool = False
     provider_request_id: str | None = None
     http_seconds: float | None = None
+    body_complete: bool = True
 
 
 def _invalid_cursor(body):
@@ -111,6 +117,7 @@ class SportsgameoddsTransport:
             # aiohttp internal retry must not create an unaccounted paid request.
             self._session._retry_connection = False
         started = monotonic()
+        incomplete = None
         try:
             async with self._session.get(ENDPOINT, params=params,
                     headers={'x-api-key': api_key, 'Accept-Encoding': 'identity'},
@@ -133,19 +140,25 @@ class SportsgameoddsTransport:
                         else:
                             invalid_cursor = _invalid_cursor(body)
                     return PageResponse(response.status, b'', received_at, retry, invalid_cursor, request_id)
+                incomplete = PageResponse(response.status, b'', received_at, None,
+                                          provider_request_id=request_id, body_complete=False)
                 if response.headers.get('Content-Encoding', 'identity').lower() != 'identity':
-                    raise TransportFailure('unsupported response encoding')
+                    raise TransportFailure('unsupported response encoding', response=incomplete,
+                                           reason='unsupported_response_encoding')
                 body = bytearray()
                 async for chunk in response.content.iter_chunked(4096):
                     if len(body) + len(chunk) > self.response_bytes:
-                        raise TransportFailure('response size exceeded')
+                        raise TransportFailure('response size exceeded', response=incomplete,
+                                               reason='transport_body_limit')
                     body.extend(chunk)
                 if api_key.encode() in body:
-                    raise TransportFailure('sensitive response suppressed')
+                    raise TransportFailure('sensitive response suppressed', response=incomplete,
+                                           reason='sensitive_response_suppressed')
                 return PageResponse(response.status, bytes(body), datetime.now(timezone.utc).isoformat(), retry,
                                     provider_request_id=request_id, http_seconds=monotonic() - started)
         except (aiohttp.ClientError, TimeoutError, OSError):
-            raise TransportFailure('provider request outcome uncertain') from None
+            raise TransportFailure('provider request outcome uncertain', response=incomplete,
+                                   reason='response_body_interrupted' if incomplete else 'transport_unverified') from None
 
     async def close(self):
         self.closed = True

@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from lane_targets import DASHBOARD_FOCUS_SQL
+from lane_targets import DASHBOARD_FOCUS_SQL, RECEIPT_AUDIT_SQL
 
 
 def postgres_tools(pg_config, allow_other=False):
@@ -316,6 +316,7 @@ def main(argv=None):
                     "tests/test_experiment_depth_sql.py",
                     "tests/test_native_experiment_depth.py::NativeReplacementSQL",
                     "tests/test_native_trading_sql.py",
+                    RECEIPT_AUDIT_SQL,
                     "tests/test_dashboard_pmus_stream_sql.py",
                     "tests/test_dashboard_pair_sql.py",
                     DASHBOARD_FOCUS_SQL,

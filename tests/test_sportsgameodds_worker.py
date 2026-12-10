@@ -424,8 +424,10 @@ def test_unreadable_alternates_try_main_lines_and_keep_scanning(base_readable):
             identifier = params['eventIDs']
             alternates = params.get('includeAltLines', False)
             calls.append((identifier, alternates))
+            assert worker.collector.parent_attempt_id == ('fixture-physical' if identifier == 'e1' and not alternates else None)
             if identifier == 'e1' and (alternates or not base_readable):
-                raise InvalidProviderPage('fixture unreadable page', stage='alternate_shape' if alternates else 'market')
+                raise InvalidProviderPage('fixture unreadable page',
+                    stage='alternate_shape' if alternates else 'market', attempt_id='fixture-physical')
             return Page((dict(worker.events[identifier], received_at=NOW.isoformat()),), (), None, 'a'*64)
 
         worker.collector = SimpleNamespace(fetch=fetch)

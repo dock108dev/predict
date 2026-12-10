@@ -8,6 +8,7 @@ from email.utils import parsedate_to_datetime
 from fractions import Fraction as F
 from hashlib import sha256
 from urllib.parse import quote, unquote
+from uuid import uuid4
 
 import httpx
 
@@ -398,10 +399,10 @@ class NativeExperimentDepth:
         await asyncio.gather(*tasks, return_exceptions=True)
         await self.client.aclose()
 
-    def _failed_read(self, url, started, cutoff, reason):
+    def _failed_read(self, url, started, cutoff, reason, receipt_id):
         finished = self.now()
         evidence = dict(requested_at=started.isoformat(), received_at=finished.isoformat(),
-                        url=str(url), status=None, failure=reason)
+                        url=str(url), status=None, failure=reason, receipt_id=receipt_id)
         return None, evidence if finished <= cutoff else None, reason
 
     async def _read(self, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False):
@@ -497,6 +498,7 @@ class NativeExperimentDepth:
                 self.last_pmus_dispatch = loop.time()
             self.requests[venue] += 1
             size = 0
+            receipt_id = f'{venue}:{uuid4().hex}'
             try:
                 async with asyncio.timeout(self.timeout):
                     async with self.client.stream('GET', url, params=params, timeout=self.timeout) as response:
@@ -504,7 +506,7 @@ class NativeExperimentDepth:
                         async for chunk in response.aiter_bytes():
                             size += len(chunk)
                             if size > body_limit:
-                                return self._failed_read(response.url, sent, latest[0], 'native_book_capacity')
+                                return self._failed_read(response.url, sent, latest[0], 'native_book_capacity', receipt_id)
                             chunks.append(chunk)
                         body = b''.join(chunks)
                         received = self.now()
@@ -512,9 +514,9 @@ class NativeExperimentDepth:
                         headers = {name: response.headers[name] for name in HEADER_FIELDS if name in response.headers}
                         evidence = dict(requested_at=sent.isoformat(), received_at=received.isoformat(),
                             path=response.url.path, url=str(response.url), status=status, headers=headers,
-                            date=headers.get('date'), sha256=sha256(body).hexdigest())
+                            date=headers.get('date'), sha256=sha256(body).hexdigest(), receipt_id=receipt_id)
             except (httpx.HTTPError, TimeoutError):
-                return self._failed_read(url, sent, latest[0], 'native_book_unavailable')
+                return self._failed_read(url, sent, latest[0], 'native_book_unavailable', receipt_id)
             finally:
                 if window is not None:
                     window['reserved'] -= body_limit
@@ -678,8 +680,14 @@ class NativeExperimentDepth:
         if url != KALSHI_BATCH_BOOK:
             return dict.fromkeys(tickers, payload), evidence, reason
         rows = defaultdict(list)
-        for row in (payload or {}).get('orderbooks', []):
+        entries = (payload or {}).get('orderbooks', [])
+        for row in entries:
             rows[row.get('ticker')].append(row)
+        if evidence is not None and payload is not None:
+            # Keep physical membership through a partial batch. A missing
+            # requested ticker is supporting scope, not a returned item.
+            evidence = dict(evidence, _audit_member_count=len(entries),
+                _audit_members=[row.get('ticker') for row in entries[:256]])
         return {ticker: rows[ticker][0] for ticker in tickers if len(rows[ticker]) == 1}, evidence, reason
 
     async def _kalshi_batch(self, markets, cutoff, *, dashboard=False):

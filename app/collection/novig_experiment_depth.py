@@ -10,6 +10,7 @@ from hashlib import sha256
 import json
 import re
 import time
+from uuid import uuid4
 
 import httpx
 
@@ -162,7 +163,7 @@ class NovigExperimentDepth:
                             return None, None, 'source_disabled'
                         self._next_start = time.monotonic() + REQUEST_SPACING_SECONDS
                     receipt = dict(source='novig_public_v3', path=path, params=params,
-                                   requested_at=requested.isoformat())
+                                   requested_at=requested.isoformat(), receipt_id=f'novig:{uuid4().hex}')
                     async with self.client.stream('GET', HOST + path, params=params) as response:
                         receipt.update(status=response.status_code, **{
                             name: response.headers[name] for name in HTTP_EVIDENCE if name in response.headers

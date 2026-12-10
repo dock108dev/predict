@@ -17,6 +17,25 @@ from uuid import uuid4
 from .sportsgameodds_adapter import LEAGUES
 
 USAGE_ERROR = 'current account usage evidence unavailable or changed'
+RECEIPT_TRACE_FIELDS = {
+    'pull_id': 'TEXT',
+    'parent_attempt_id': 'TEXT',
+    'member_pull_ids': 'TEXT',
+    'lane': 'TEXT',
+    'dispatch_at': 'REAL',
+    'transport_outcome': 'TEXT',
+    'transport_reason': 'TEXT',
+    'parse_state': 'TEXT',
+    'parse_reason': 'TEXT',
+    'item_count': 'INTEGER',
+    'item_locator': 'TEXT',
+    'parsed_at': 'REAL',
+    'retention_state': 'TEXT',
+    'retention_reason': 'TEXT',
+    'retained_at': 'REAL',
+    'original_id': 'TEXT',
+    'retention_lane': 'TEXT',
+}
 
 
 def _integer(value: int, name: str, *, positive: bool = False) -> int:
@@ -121,6 +140,15 @@ class ObjectLedger:
                     completed_at REAL NOT NULL, objects INTEGER NOT NULL
                 );
             ''')
+            db.execute('BEGIN IMMEDIATE')
+            columns = {row[1] for row in db.execute('PRAGMA table_info(sgo_request_trace)')}
+            for field, affinity in RECEIPT_TRACE_FIELDS.items():
+                if field not in columns:
+                    db.execute(f'ALTER TABLE sgo_request_trace ADD COLUMN {field} {affinity}')
+            db.execute('''CREATE INDEX IF NOT EXISTS sgo_request_response_clock
+                          ON sgo_request_trace(response_at DESC,reservation_id DESC)
+                          WHERE response_at IS NOT NULL''')
+            db.execute('COMMIT')
 
     def account_identity(self) -> str:
         """Use one opaque partition per ledger, preserving unambiguous old history.
@@ -400,7 +428,8 @@ class ObjectLedger:
     def reserve(self, window_id: str, reservation_id: str, *, objects: int,
                 now: datetime, stopped: bool = False, source_paused: bool = False,
                 category: str | None = None, league: str | None = None,
-                request=None, usage=None, protected_objects=0, protected_requests=0) -> None:
+                request=None, usage=None, protected_objects=0, protected_requests=0,
+                pull_id=None, parent_attempt_id=None, member_pull_ids=(), lane=None) -> None:
         _integer(objects, 'objects', positive=True)
         _integer(protected_objects, 'protected objects')
         _integer(protected_requests, 'protected requests')
@@ -459,20 +488,32 @@ class ObjectLedger:
                 db.execute('INSERT INTO sgo_reservation_context VALUES(?,?,?)', (reservation_id, category, league))
             if request is not None:
                 db.execute('''INSERT INTO sgo_request_trace
-                    (reservation_id,query,provider_used_before,usage_observed_at) VALUES(?,?,?,?)''',
-                           (reservation_id, json.dumps(request, sort_keys=True), used, observed_at))
+                    (reservation_id,query,provider_used_before,usage_observed_at,pull_id,
+                     parent_attempt_id,member_pull_ids,lane) VALUES(?,?,?,?,?,?,?,?)''',
+                           (reservation_id, json.dumps(request, sort_keys=True), used, observed_at, pull_id,
+                            parent_attempt_id, json.dumps(member_pull_ids) if member_pull_ids else None, lane))
             db.execute('COMMIT')
 
-    def record_response(self, reservation_id, response):
+    def record_response(self, reservation_id, response, *, dispatched_at):
         from hashlib import sha256
 
         with self._connect() as db:
             db.execute('''UPDATE sgo_request_trace SET http_status=?,response_at=?,
-                          provider_request_id=?,response_sha256=?
+                          provider_request_id=?,response_sha256=?,dispatch_at=?,transport_outcome='received'
                           WHERE reservation_id=? AND http_status IS NULL''',
                        (response.status, _time(datetime.fromisoformat(response.received_at.replace('Z', '+00:00'))),
-                        response.provider_request_id, sha256(response.body).hexdigest() if response.body else None,
+                        response.provider_request_id,
+                        sha256(response.body).hexdigest() if response.body_complete and response.status == 200 else None,
+                        _time(dispatched_at),
                         reservation_id))
+
+    @staticmethod
+    def _record_disposition(db, reservation_id, trace):
+        if trace:
+            fields = tuple(field for field in RECEIPT_TRACE_FIELDS if field in trace)
+            db.execute(f"UPDATE sgo_request_trace SET {','.join(field+'=?' for field in fields)} "
+                       'WHERE reservation_id=?',
+                       (*[trace[field] for field in fields], reservation_id))
 
     @staticmethod
     def _interrupted_objects(db, window_id):
@@ -482,10 +523,14 @@ class ObjectLedger:
                           "WHERE (window_id=? OR substr(window_id,1,?)=?) AND status='interrupted'",
                           (account,len(prefix),prefix)).fetchone()[0]
 
-    def interrupt(self, reservation_id, *, evidence):
+    def interrupt(self, reservation_id, *, evidence, trace=None):
         with self._connect() as db:
-            db.execute("UPDATE sgo_object_reservation SET status='interrupted',evidence=? "
-                       "WHERE id=? AND status='held'", (evidence, reservation_id))
+            db.execute('BEGIN IMMEDIATE')
+            changed = db.execute("UPDATE sgo_object_reservation SET status='interrupted',evidence=? "
+                                 "WHERE id=? AND status='held'", (evidence, reservation_id)).rowcount
+            if changed:
+                self._record_disposition(db, reservation_id, trace)
+            db.execute('COMMIT')
 
     def recover_interrupted(self, account, *, now, minimum_age):
         """Call under exclusive runtime ownership. Preserve trace and exposure."""
@@ -530,7 +575,7 @@ class ObjectLedger:
         return result
 
     def resolve(self, reservation_id: str, *, charged: int, evidence: str, now: datetime,
-                breakdown: dict[tuple[str, str], int] | None = None) -> None:
+                breakdown: dict[tuple[str, str], int] | None = None, trace=None) -> None:
         """Resolve only with attributable evidence.
 
         Zero is allowed only when the caller has evidence that no response was
@@ -558,6 +603,7 @@ class ObjectLedger:
                 raise RuntimeError('reservation already resolved')
             if status == 'overrun' and charged != prior_charge:
                 raise ValueError('overrun resolution must retain the observed charge')
+            self._record_disposition(db, reservation_id, trace)
             if charged > reserved and status != 'overrun':
                 db.execute("UPDATE sgo_object_reservation SET status='overrun',charged=?,evidence=? WHERE id=?", (charged, evidence, reservation_id))
                 db.execute('UPDATE sgo_object_window SET paused=1 WHERE id=?', (window_id,))

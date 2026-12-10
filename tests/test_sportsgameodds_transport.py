@@ -93,8 +93,12 @@ def test_response_bound_and_secret_echo_are_suppressed():
 
 async def _response_bound_and_secret_echo_are_suppressed():
     transport = SportsgameoddsTransport(session=Session(Response(body=b'0123456789')), response_bytes=5)
-    with pytest.raises(TransportFailure, match='size'):
+    with pytest.raises(TransportFailure, match='size') as bounded:
         await transport.fetch(PARAMS, 'secret')
+    receipt = bounded.value.response
+    assert (receipt.status, receipt.body, receipt.body_complete) == (200, b'', False)
+    assert bounded.value.reason == 'transport_body_limit'
     transport = SportsgameoddsTransport(session=Session(Response(body=b'secret')))
-    with pytest.raises(TransportFailure, match='suppressed'):
+    with pytest.raises(TransportFailure, match='suppressed') as sensitive:
         await transport.fetch(PARAMS, 'secret')
+    assert not sensitive.value.response.body

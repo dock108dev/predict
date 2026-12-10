@@ -770,6 +770,11 @@ class SportsGameOddsAtomicIngress(LatestBoardFixture):
         with self.connect() as db:
             self.assertEqual(db.execute('SELECT count(*) n FROM market_pull_receipt WHERE attempt_id=%s',
                                          (admitted.attempt_id,)).fetchone()['n'], 1)
+            item, = db.execute('''SELECT locator,disposition,destinations FROM public.receipt_audit_item
+                WHERE receipt_id=%s''', (f'sgo:{admitted.attempt_id}',))
+            self.assertEqual((item['locator'], item['disposition']), (event_id, 'admitted'))
+            self.assertTrue(any(link['kind'] == 'working_offer' and link['revision']
+                                for link in item['destinations']['links']))
             offer = db.execute('''SELECT o.source_at,o.received_at,q.facts->>'receipt_sha256' AS digest
                 FROM current_offer_storage o JOIN sgo_quote_revision q ON (q.id,q.revision)=(o.sgo_quote_id,o.sgo_quote_revision)
                 WHERE q.event_id=%s''', (event_id,)).fetchone()

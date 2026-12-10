@@ -226,7 +226,7 @@ def clock_sample(page, *, admitted_at=None):
     return counts
 
 
-def parse_page(body, received_at, *, leagues=LEAGUES, venues=None):
+def parse_page(body, received_at, *, leagues=LEAGUES, venues=None, validation=None):
     """Decode a bounded provider page; malformed supported facts fail closed.
 
     Exact source decimals and separate receipt clocks are retained. A quote
@@ -246,14 +246,20 @@ def parse_page(body, received_at, *, leagues=LEAGUES, venues=None):
         raise ValueError('invalid page JSON') from exc
     if not isinstance(data, dict) or data.get('success') is not True or not isinstance(data.get('data'), list):
         raise ValueError('provider response incomplete')
+    if validation is not None:
+        validation['item_count'] = len(data['data'])
     if len(data['data']) > MAX_EVENTS:
         raise ValueError('event limit')
     cursor = data.get('nextCursor')
     if cursor is not None:
+        if validation is not None:
+            validation['item_locator'] = '/nextCursor'
         _identity(cursor)
     events, quotes, seen, event_stats = [], [], set(), {}
     alternate_rows = duplicate_alternate_rows = conflicting_alternate_lines = ignored_bookmaker_groups = 0
-    for event in data['data']:
+    for position, event in enumerate(data['data']):
+        if validation is not None:
+            validation['item_locator'] = f'/data/{position}'
         if not isinstance(event, dict):
             raise ValueError('event shape')
         event_id = _identity(event.get('eventID'))
@@ -406,6 +412,8 @@ def parse_page(body, received_at, *, leagues=LEAGUES, venues=None):
         event_stats[event_id] = dict(zip(
             ('alternate_rows', 'duplicate_alternate_rows', 'conflicting_alternate_lines', 'ignored_bookmaker_groups'),
             (total - prior for total, prior in zip(counts, prior_counts, strict=True)), strict=True))
+    if validation is not None:
+        validation.pop('item_locator', None)
     return Page(tuple(events), tuple(quotes), cursor, sha256(body).hexdigest(), len(body),
                 alternate_rows, duplicate_alternate_rows, conflicting_alternate_lines, ignored_bookmaker_groups,
                 event_stats=event_stats)

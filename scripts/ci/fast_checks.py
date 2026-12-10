@@ -22,6 +22,7 @@ from lane_targets import (
     DATA_BROWSER,
     PAPER_FIRST_DECISION_BROWSER,
     PAPER_FIRST_DECISION_SQL,
+    RECEIPT_AUDIT_SQL,
     SGO_DASHBOARD_DELIVERY_SQL,
     SGO_EXPERIMENT_SQL,
     SGO_MONITOR_SQL,
@@ -47,6 +48,7 @@ SQL_CORE = {
     "tests/test_current_pregame_sql.py::CurrentPregameSQL::test_http_health_checks_supported_sql_without_calculation",
 }
 SQL_WORKSPACE = SQL_CORE | {
+    RECEIPT_AUDIT_SQL,
     "tests/test_data_workspace_sql.py",
     "tests/test_ev_experiment_sql.py::ExperimentSQL::test_reference_scope_transition_preserves_old_policy_and_declared_checkpoint_requests",
     SGO_EXPERIMENT_SQL,

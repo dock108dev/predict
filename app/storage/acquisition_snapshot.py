@@ -283,8 +283,12 @@ def reject_ordinary_page(db, page, *, reason, followed_cursor):
     """Record the paid response identity without granting accepted membership."""
     response = dict(attempt_id=page.attempt_id, receipt_sha256=page.receipt_sha256,
                     received_at=page.received_at, returned_events=len(page.events))
-    finish(db, page.pull_id, 'partial' if followed_cursor else 'refused',
-           details=dict(reason=reason, rejected_response=response))
+    from .sgo_receipt_audit import record
+
+    with db.transaction():
+        finish(db, page.pull_id, 'partial' if followed_cursor else 'refused',
+               details=dict(reason=reason, rejected_response=response))
+        record(db, receipt_index(page), rejected=pull_failure_reason(reason))
 
 
 def finish(db, pull_id, state, *, details=None):

@@ -265,6 +265,7 @@ class SportsGameOddsWorker:
         from .original_receipts import capture
         self.metrics['original_receipt'] = await owned_thread(
             capture, params, response, root=self.original_response_root)
+        return self.metrics['original_receipt']
 
     async def initialize(self):
         key = self.key_loader()
@@ -531,6 +532,7 @@ class SportsGameOddsWorker:
                        checkpoint=False):
         from .bulk_checkpoint import owned_thread
         from app.storage.acquisition_snapshot import accept_working_receipt
+        from app.storage.sgo_receipt_audit import record
         from app.storage.store import connect
 
         tick = monotonic()
@@ -547,6 +549,7 @@ class SportsGameOddsWorker:
                     with connect() as db:
                         accept_working_receipt(db, receipt_index, checkpoint=checkpoint,
                                                retrieval=retrieval)
+                        record(db, receipt_index, retrieval=retrieval)
                 await owned_thread(retain_empty)
             return timings
         timings['normalized_rows'] = len(prepared['records'])
@@ -585,9 +588,10 @@ class SportsGameOddsWorker:
             await self.update_study(page,admitted_at)
         return dict(state='sampled')
 
-    async def _fetch(self, params):
+    async def _fetch(self, params, *, parent_attempt_id=None):
         from .experiment_acquisition import late_protection_until
         from .activity_collector import ActivityBudgetDelayed
+        lineage = dict(parent_attempt_id=parent_attempt_id) if parent_attempt_id else {}
 
         if getattr(self.service, 'activity_mode_enabled', False):
             until = late_protection_until(self)
@@ -601,7 +605,7 @@ class SportsGameOddsWorker:
                     deadline = min(deadline, datetime.fromisoformat(self.collection_run['turn_expires_at']))
                 self.ordinary_dispatch_deadline = deadline
                 try:
-                    return await self._fetch_owned(params)
+                    return await self._fetch_owned(params, **lineage)
                 finally:
                     self.ordinary_dispatch_deadline = None
         while True:
@@ -617,7 +621,7 @@ class SportsGameOddsWorker:
             async with self.request_lock:
                 if self.experiment_late_waiting or late_protection_until(self):
                     continue
-                return await self._fetch_owned(params)
+                return await self._fetch_owned(params, **lineage)
 
     def _begin_pull(self, params):
         from app.storage.acquisition_snapshot import begin
@@ -653,7 +657,7 @@ class SportsGameOddsWorker:
             else:
                 finish(db, pull_id, state, details=dict(reason=reason))
 
-    async def _fetch_owned(self, params):
+    async def _fetch_owned(self, params, *, parent_attempt_id=None):
         from psycopg import OperationalError
         from psycopg.errors import LockNotAvailable, QueryCanceled
 
@@ -674,6 +678,8 @@ class SportsGameOddsWorker:
             except (LockNotAvailable, QueryCanceled) as exc:
                 raise ActivityBudgetDelayed('ordinary_storage_busy', self.now()+timedelta(seconds=5)) from exc
             self.collector.pull_id = pull_id
+            self.collector.parent_attempt_id = parent_attempt_id
+            self.collector.lane = (self.collection_run or {}).get('kind')
             self.metrics['last_attempt_at'] = self.now().isoformat()
             page = await self.collector.fetch(params, self.key)
             tick = monotonic()
@@ -826,6 +832,8 @@ class SportsGameOddsWorker:
             raise
         finally:
             self.collector.pull_id = None
+            self.collector.parent_attempt_id = None
+            self.collector.lane = None
             self.page_in_progress = False
             tick = monotonic()
             self._account_status()
@@ -948,7 +956,8 @@ class SportsGameOddsWorker:
                     self._note_refresh_parse_failure(exc, scope='alternates')
                     failure(__name__, 'sgo_alternate_refresh_parse', exc.__cause__ or exc)
                     self.metrics['alternate_parse_fallbacks'] = self.metrics.get('alternate_parse_fallbacks', 0) + 1
-                    await self._fetch(self.params(event_ids=event_ids))
+                    lineage = dict(parent_attempt_id=exc.attempt_id) if exc.attempt_id else {}
+                    await self._fetch(self.params(event_ids=event_ids), **lineage)
             except PregameWindowClosed:
                 continue
             except InvalidProviderPage as exc:

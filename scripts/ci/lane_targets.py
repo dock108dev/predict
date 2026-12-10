@@ -19,11 +19,14 @@ PAPER_FIRST_DECISION_BROWSER = "browser_tests/test_paper_first_decision_wave.py"
 PAPER_FIRST_DECISION_SQL = "tests/test_paper_first_decision_wave_sql.py"
 SGO_DASHBOARD_DELIVERY_BROWSER = "browser_tests/test_sgo_dashboard_delivery.py"
 SGO_DASHBOARD_DELIVERY_SQL = "tests/test_sgo_delivery_sql.py"
+RECEIPT_AUDIT_BROWSER = "browser_tests/test_receipt_audit.py"
+RECEIPT_AUDIT_SQL = "tests/test_receipt_audit_sql.py"
 CURRENT_MARKET_SQL = {PAPER_FIRST_DECISION_SQL, SGO_DASHBOARD_DELIVERY_SQL}
 CURRENT_MARKET_BROWSER = DATA_BROWSER | {
     DASHBOARD_WORKSPACE_BROWSER,
     PAPER_FIRST_DECISION_BROWSER,
     SGO_DASHBOARD_DELIVERY_BROWSER,
+    RECEIPT_AUDIT_BROWSER,
 }
 SQL_BROWSER = {
     DASHBOARD_WIN_TARGET_BROWSER,
@@ -32,6 +35,7 @@ SQL_BROWSER = {
     "browser_tests/test_paper_campaign_integration.py",
     PAPER_FIRST_DECISION_BROWSER,
     SGO_DASHBOARD_DELIVERY_BROWSER,
+    RECEIPT_AUDIT_BROWSER,
 }
 
 
@@ -79,6 +83,11 @@ def native_dashboard_path(path):
 
 def workspace_browser(path):
     targets = set()
+    if path.startswith((CURRENT + "receipt-audit.", "app/dashboard/receipt_audit")) or path in {
+        "app/dashboard/workspace_app.py", "app/dashboard/workspace_routes.py",
+        CURRENT + "settings.html", "app/storage/receipt_audit.py",
+    }:
+        targets.add(RECEIPT_AUDIT_BROWSER)
     if path in CURRENT_MARKET_SOURCES:
         targets.update(CURRENT_MARKET_BROWSER)
     if path in {CURRENT + "dashboard.js", CURRENT + "data-upcoming.js"}:

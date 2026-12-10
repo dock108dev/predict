@@ -235,7 +235,7 @@ def upsert_rows(db, rows, *, dashboard_changes=None, last_seen_changes=None):
                                  last_seen_changes=last_seen_changes)
 
 
-def upsert_validated_rows(db, rows, body, *, dashboard_changes=None, last_seen_changes=None):
+def upsert_validated_rows(db, rows, body, *, dashboard_changes=None, last_seen_changes=None, audit=None):
     """Admit the same rows and wire body produced by validate_rows."""
     if not rows:
         return 0
@@ -260,7 +260,7 @@ def upsert_validated_rows(db, rows, body, *, dashboard_changes=None, last_seen_c
             raise ValueError('sgo reference storage capacity')
     changes = dashboard_changes if dashboard_changes is not None else []
     count = advance_quotes(db, rows, previous, selected_ids, input_json,
-                           dashboard_changes=changes, last_seen_changes=last_seen_changes)
+                           dashboard_changes=changes, last_seen_changes=last_seen_changes, audit=audit)
     if dashboard_changes is None and changes:
         from .native_trading_sgo_publication import publish_page
 
@@ -293,7 +293,7 @@ QUOTE_INPUT = '''jsonb_to_recordset(%s) AS i(id text,event_id text,bookmaker_id 
     source_order numeric,received_order numeric,expires_at timestamptz,revision text,facts jsonb)'''
 
 
-def retain_repeated_closure_receipts(db, rows):
+def retain_repeated_closure_receipts(db, rows, *, audit=False):
     """Record later closures without replacing the original quote receipt."""
     from app.collection.sportsgameodds_current_rows import CURRENT_VENUES
 
@@ -302,11 +302,15 @@ def retain_repeated_closure_receipts(db, rows):
                 and not row['facts']['available']
                 and (not row['facts']['provider_available'] or row['facts']['price_american'] is not None)]
     if closures:
-        db.execute('''UPDATE sgo_quote_revision q SET closure_received_order=i.received_order
+        cursor = db.execute('''UPDATE sgo_quote_revision q SET closure_received_order=i.received_order
             FROM jsonb_to_recordset(%s) AS i(id text,revision text,received_order numeric)
             WHERE (q.id,q.revision)=(i.id,i.revision) AND q.is_current
               AND q.source_order<=i.received_order
-              AND i.received_order>COALESCE(q.closure_received_order,q.received_order)''', (Jsonb(closures),))
+              AND i.received_order>COALESCE(q.closure_received_order,q.received_order)'''
+            + (' RETURNING q.id,q.revision' if audit else ''), (Jsonb(closures),))
+        if audit:
+            return {row['id']: row['revision'] for row in cursor}
+    return {}
 
 
 def confirm_exact_dashboard_checks(db, rows, previous, selected_ids):
@@ -377,11 +381,12 @@ def quote_candidates(db, input_json):
         (input_json,)).fetchall()
 
 
-def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_changes, last_seen_changes=None):
+def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_changes,
+                   last_seen_changes=None, audit=None):
     """Advance the existing reference winner without rewriting its source body."""
     from app.collection.sportsgameodds_current_rows import CURRENT_VENUES
 
-    retain_repeated_closure_receipts(db, rows)
+    closures = retain_repeated_closure_receipts(db, rows, audit=audit is not None)
     confirmed = {row['id']: row['revision']
                  for row in confirm_exact_dashboard_checks(db, rows, previous, selected_ids)}
     from .native_trading_sgo_publication import change as dashboard_change
@@ -391,6 +396,8 @@ def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_ch
     for row in rows:
         facts = row['facts']
         if row['id'] in confirmed:
+            if audit is not None:
+                audit[row['id']] = ('unchanged', confirmed[row['id']], None)
             delivery = dashboard_change(dict(row, revision=confirmed[row['id']]),
                                         material=False, kind='confirmed')
             if delivery:
@@ -404,6 +411,12 @@ def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_ch
                 'price_american', 'available', 'provider_available', 'alternate', 'phase',
                 'starts_at', 'opposing_odd_id', 'partition', 'period', 'side', 'canonical_side', 'market', 'line',
             ))
+            if audit is not None:
+                withdrawn = not facts['available'] and (
+                    earlier.get('available') or not facts['provider_available']
+                    or facts.get('unavailable_reason') == 'event or market ended')
+                disposition = ('withdrawn' if withdrawn else 'admitted') if material else 'unchanged'
+                audit[row['id']] = (disposition, row['revision'], None)
             original = row['source_order'] if material else prior['price_source_order']
             if original is not None:
                 price_source_orders[row['id']] = str(original)
@@ -418,6 +431,16 @@ def advance_quotes(db, rows, previous, selected_ids, input_json, *, dashboard_ch
                 if prior_scope and (not delivery or (prior_scope['family'], prior_scope['line'])
                                     != (delivery['family'], delivery['line'])):
                     dashboard_changes.append((prior_scope, facts))
+        elif audit is not None:
+            if row['id'] in closures:
+                audit[row['id']] = ('unchanged', closures[row['id']], 'confirmed_closed')
+            else:
+                reason = 'quote_non_authoritative'
+                if facts.get('unavailable_reason') == 'conflicting observations at exact line':
+                    reason = 'conflicting_exact_line'
+                elif row['source_order'] is not None and Decimal(row['source_order']) > Decimal(row['received_order']):
+                    reason = 'source_after_receipt'
+                audit[row['id']] = ('excluded', None, reason)
     if not selected_ids:
         return len(confirmed)
     all_selected = len(selected_ids) == len(rows)
@@ -917,7 +940,7 @@ def _prepare_frames(page, rows):
     return frames
 
 
-def upsert_frames(db, frames):
+def upsert_frames(db, frames, *, accepted=None):
     """Write only newer page witnesses under the source-ingress transaction."""
     if not isinstance(frames, list) or len(frames) > 100 or len(encoded(frames)) > MAX_BYTES:
         raise ValueError('sgo frame page capacity')
@@ -974,6 +997,8 @@ def upsert_frames(db, frames):
             WHERE EXCLUDED.received_order > sgo_event_evidence.received_order''',
             (frame['event_id'], frame['received_order'], frame['expires_at'], len(encoded(frame['facts'])), Jsonb(frame['facts'])))
         changed += result.rowcount
+        if result.rowcount and accepted is not None:
+            accepted.add(frame['event_id'])
         if result.rowcount and frame['event_id'] in previous:
             replaced.append(previous[frame['event_id']])
     archive_revisions(db, 'frame', replaced)

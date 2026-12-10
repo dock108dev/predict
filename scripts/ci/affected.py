@@ -18,6 +18,7 @@ from lane_targets import (
     CURRENT_MARKET_SQL,
     DASHBOARD_FOCUS_SQL,
     DASHBOARD_WORKSPACE_BROWSER,
+    RECEIPT_AUDIT_SQL,
     SGO_EXPERIMENT_SQL,
     SGO_MONITOR_SQL,
     SQL_BROWSER,
@@ -58,6 +59,7 @@ SELECTABLE_SQL = (
     | CURRENT_MARKET_SQL
     | {
         DASHBOARD_FOCUS_SQL,
+        RECEIPT_AUDIT_SQL,
         "tests/test_database_roles_sql.py",
     }
 )

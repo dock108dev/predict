@@ -330,6 +330,7 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
                                           root=worker.original_response_root, protected=late))
         timings['original_retention_finished_at'] = worker.now().isoformat()
         worker.metrics['experiment_original_receipt'] = receipt
+        return dict(receipt, retention_lane='protected_tminus10' if late else 'ordinary')
 
     async def reserved_check(params):
         return await check(params, own_reserved=True)
@@ -352,7 +353,9 @@ async def acquire(worker, task, *, eligible=None, request_locked=False, batch=No
                 timings['manifest_ready_at'] = worker.now().isoformat()
             while True:
                 try:
-                    page = await collector.fetch(params, worker.key, pull_id=pull_id)
+                    page = await collector.fetch(params, worker.key, pull_id=pull_id,
+                        member_pull_ids=tuple(item['_pull_id'] for item in batch) if batch else (),
+                        lane=f"checkpoint_{task['checkpoint']}")
                     break
                 except RuntimeError as exc:
                     # A rejected rate reservation is provably pre-dispatch.

@@ -1,0 +1,179 @@
+"""Bounded receipt metadata written by the owning collection transactions."""
+
+from datetime import timedelta
+from functools import wraps
+from collections import Counter
+
+from psycopg import errors, sql
+from psycopg.types.json import Jsonb
+
+from app.collection.current_storage_policy import MIB, SQL_BYTE_CAP, sql_usage
+from app.storage.store import encoded
+
+# Six hours covers a typical slate inspection. At the measured busy-hour
+# publication rate, one compact set of input IDs per revision fits the
+# separate 64 MiB evidence ceiling with room for item and attempt metadata.
+RETENTION = timedelta(hours=6)
+CAP = 64 * MIB
+TABLES = ('receipt_audit_native', 'receipt_audit_item', 'receipt_audit_use')
+MAX_FACT_BYTES = 12 * 1024
+MAX_ITEMS = 256
+
+
+def gap(db, source, boundary, reason, count):
+    if count:
+        db.execute('''INSERT INTO public.receipt_audit_gap(source,boundary,reason,occurrences)
+            VALUES(%s,%s,%s,%s) ON CONFLICT(source,boundary,reason) DO UPDATE
+            SET last_at=transaction_timestamp(),occurrences=receipt_audit_gap.occurrences+excluded.occurrences''',
+                   (source, boundary, reason, count))
+
+
+def _has_room(db, estimated):
+    # Leave available shared runway for the existing collection owners.
+    # Postgres can reuse retired pages, but this margin also accounts for
+    # indexes, TOAST and concurrent allocation between checks.
+    physical = db.execute('''SELECT sum(pg_total_relation_size(('public.'||name)::regclass)) AS n
+                            FROM unnest(%s::text[]) AS name''', (list(TABLES),)).fetchone()['n']
+    return physical + estimated < CAP and sql_usage(db) + estimated + CAP < SQL_BYTE_CAP
+
+
+def optional_write(boundary):
+    def decorate(write):
+        @wraps(write)
+        def run(db, *args, **kwargs):
+            try:
+                with db.transaction():
+                    return write(db, *args, **kwargs)
+            except (errors.DiskFull, errors.QueryCanceled, errors.LockNotAvailable):
+                try:
+                    with db.transaction():
+                        gap(db, 'all', boundary, 'write_unavailable', 1)
+                except (errors.DiskFull, errors.QueryCanceled, errors.LockNotAvailable):
+                    # No diagnostic may overturn the surrounding admission.
+                    return
+        return run
+    return decorate
+
+
+@optional_write('items')
+def record_items(db, receipt_id, items):
+    if not items:
+        return
+    source = receipt_id.split(':', 1)[0]
+    bounded = []
+    for item in items[:MAX_ITEMS]:
+        if len(encoded(item.get('destinations', []))) > MAX_FACT_BYTES:
+            continue
+        bounded.append(dict(receipt_id=receipt_id, destinations=[]) | item)
+    gap(db, source, 'items', 'item_bound', len(items) - len(bounded))
+    if not bounded:
+        return
+    if not _has_room(db, 3 * len(encoded(bounded))):
+        gap(db, source, 'items', 'storage_capacity', len(bounded))
+        return
+    _insert_items(db, bounded)
+
+
+def _insert_items(db, rows):
+    db.execute('''INSERT INTO public.receipt_audit_item
+        (receipt_id,locator,game_id,disposition,reason,last_stage,destinations)
+        SELECT receipt_id,locator,game_id,disposition,reason,last_stage,destinations FROM
+        jsonb_to_recordset(%s) AS j(receipt_id text,locator text,game_id text,disposition text,
+                                    reason text,last_stage text,destinations jsonb)
+        ON CONFLICT (receipt_id,locator) DO NOTHING''', (Jsonb(rows),))
+
+
+def record_native(db, receipts):
+    rows, items, dropped = [], [], Counter()
+    for row in receipts:
+        facts = {key: value for key, value in row.items()
+                 if key not in ('receipt_id', 'source', 'lane', 'received_at', 'digest', 'items')}
+        if len(encoded(facts)) > MAX_FACT_BYTES:
+            dropped[row['source']] += 1
+            continue
+        rows.append({key: row.get(key) for key in ('receipt_id', 'source', 'lane', 'received_at', 'digest')}
+                    | {'facts': facts})
+        for item in row.get('items', ()):
+            items.append(dict(receipt_id=row['receipt_id'], destinations=[]) | item)
+    for source, count in dropped.items():
+        gap(db, source, 'receipt', 'item_bound', count)
+    if not rows:
+        return
+    if not _has_room(db, 3 * (len(encoded(rows)) + len(encoded(items)))):
+        for source, count in Counter(row['source'] for row in rows).items():
+            gap(db, source, 'receipt', 'storage_capacity', count)
+        return
+    db.execute('''INSERT INTO public.receipt_audit_native (receipt_id,source,lane,received_at,digest,facts)
+        SELECT receipt_id,source,lane,received_at,digest,facts FROM jsonb_to_recordset(%s)
+        AS j(receipt_id text,source text,lane text,received_at timestamptz,digest text,facts jsonb)
+        ON CONFLICT(receipt_id) DO NOTHING''', (Jsonb(rows),))
+    if items:
+        _insert_items(db, items)
+
+
+def inputs(book, reference, trigger=None, *, include_revision=False):
+    """Read physical keys from the actual evidence embedded in a revision."""
+    from app.comparison.native_observation import revision
+
+    book_revision = revision(book) if book and include_revision else None
+    for proof in book.get('receipts') or ():
+        yield dict(kind='venue', source=book.get('venue'), receipt_id=proof.get('receipt_id'),
+                   input_id=proof.get('book_id') or book.get('market_id'),
+                   received_at=proof.get('received_at') or book.get('received_at'),
+                   source_at=book.get('source_at'), input_revision=proof.get('revision') or book_revision,
+                   digest=proof.get('sha256'))
+    reference = reference or {}
+    for price in reference.get('required_input_prices') or reference.get('prices') or ():
+        acquisition = price.get('acquisition') or {}
+        attempt = acquisition.get('attempt_id')
+        yield dict(kind='reference', source='sportsgameodds',
+                   receipt_id=f'sgo:{attempt}' if attempt else None, input_id=price.get('input_id'),
+                   received_at=price.get('received_at') or acquisition.get('received_at'),
+                   source_at=price.get('source_at'), input_revision=price.get('input_revision'),
+                   digest=acquisition.get('receipt_sha256'))
+    if trigger and trigger.get('receipt_id'):
+        witness = dict(kind='reference_update', source='sportsgameodds', receipt_id=trigger['receipt_id'],
+                       received_at=trigger.get('received_at'), digest=trigger.get('receipt_sha256'))
+        if include_revision and trigger.get('inputs'):
+            for input_id, change in sorted(trigger['inputs'].items()):
+                yield dict(witness, input_id=input_id, input_revision=change.get('revision'),
+                           disposition=change.get('kind'))
+        else:
+            yield witness
+
+
+@optional_write('publication')
+def record_publication(db, rows, outcomes):
+    if not rows and not outcomes:
+        return
+    if not _has_room(db, 3 * (len(encoded(rows)) + len(encoded(outcomes)))):
+        for source, count in Counter(row['source'] for row in [*rows, *outcomes]).items():
+            gap(db, source, 'publication', 'storage_capacity', count)
+        return
+    if outcomes:
+        db.execute('''INSERT INTO public.receipt_audit_item AS prior
+            (receipt_id,locator,game_id,disposition,reason,last_stage,destinations)
+            SELECT receipt_id,locator,game_id,disposition,reason,last_stage,destinations
+            FROM jsonb_to_recordset(%s) AS j(receipt_id text,locator text,game_id text,disposition text,
+                                        reason text,last_stage text,destinations jsonb)
+            ON CONFLICT (receipt_id,locator) DO UPDATE SET disposition=excluded.disposition,
+                reason=excluded.reason,last_stage=excluded.last_stage,game_id=excluded.game_id,
+                destinations=excluded.destinations
+            WHERE prior.last_stage='validation' OR prior.disposition='pending'
+            ''', (Jsonb(outcomes),))
+    db.execute('''INSERT INTO public.receipt_audit_use(revision,published_at,receipts)
+        SELECT revision,published_at,receipts FROM jsonb_to_recordset(%s)
+        AS j(revision text,published_at timestamptz,receipts text[]) ON CONFLICT(revision) DO NOTHING''',
+        (Jsonb(rows),))
+
+
+def prune(db, at):
+    for table, clock, keys in (
+        ('receipt_audit_native', 'received_at', ('receipt_id',)),
+        ('receipt_audit_item', 'recorded_at', ('receipt_id', 'locator')),
+        ('receipt_audit_use', 'published_at', ('revision',)),
+    ):
+        columns = sql.SQL(',').join(map(sql.Identifier, keys))
+        db.execute(sql.SQL('''DELETE FROM public.{table} WHERE ({keys}) IN
+            (SELECT {keys} FROM public.{table} WHERE {clock}<%s ORDER BY {clock} LIMIT 4096)''').format(
+            table=sql.Identifier(table), keys=columns, clock=sql.Identifier(clock)), (at-RETENTION,))

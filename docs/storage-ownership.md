@@ -80,6 +80,25 @@ adding working facts. Exact refreshes settle their pull in the same
 transaction. Discovery retains the accepted page and its cursor hash while
 the traversal owner still decides the final pull status.
 
+### SportsGameOdds receipt audit
+
+| Lane | Physical receipt and parse | Admission, matching, and downstream use | Original and accounting |
+| --- | --- | --- | --- |
+| Monitor, ordinary event refresh, discovery | The guarded SQLite request trace records the physical attempt, allowed request scope, HTTP response, and typed parser result. A main-only fallback has its own attempt with the malformed alternate attempt as its parent. A discovery traversal can own several attempts through its accepted cursor chain. | PostgreSQL `market_pull_receipt` owns accepted membership. The working transaction records event and reference dispositions in `receipt_audit_item`. The offer snapshot retains the exact reference inputs and their own receipt times, while `receipt_audit_use` indexes the resulting offer revision. | The ordinary manifest owns the original body and its own availability. SQLite reservation, breakdown, and settlement continue to own provider charges. |
+| Paid early and protected checkpoint acquisition | The same guarded request trace records one physical attempt even when a batch projects onto several logical checkpoint pulls. The trace holds those logical member IDs independently of the attempt. | A paid early response can enter the same working ingress before research admission. The logical `market_pull` and accepted membership carry each member's research disposition separately. Paper only gains an exact-consumption link when the frozen trail names the offer revision. | The original manifest belongs to the ordinary or protected T−10 archive according to the capture lane. Ledger settlement survives both original retention and research refusals. |
+
+A receipt ID uses the guarded attempt key. A digest identifies body content
+and can be shared by multiple attempts. A whole-body JSON failure records
+its known transport and parser facts without an accepted membership row.
+Valid empty responses record zero returned events and accepted membership.
+For an identifiable failed event, the parser records its structural position
+without exposing provider text. SportsGameOdds counts provider events; their
+working reference and offer links may have different outcomes within the
+same event. An oversized link list carries a count of omitted destinations.
+The item index and exact publication links expire under the shared receipt
+audit window and may be refused at its capacity boundary. Retained source
+records still provide their own clocks and exact joins where available.
+
 When a fee or settlement review invalidates a current calculation, the
 collector keeps the original in conditional history before publishing the
 refusal. These records count against the observation allowance and the
@@ -131,3 +150,18 @@ Native metadata conversion proceeds in bounded maintenance turns. Legacy inline
 rows remain readable while they convert. Existing capacity limits still apply.
 The number of inline rows remaining can be checked with `metadata_id IS NULL`
 in `current_acquisition_market` and `current_native_market_recovery`.
+
+### Native Dashboard books
+
+| Lane | Receipt and validation owner | Working and historical evidence |
+| --- | --- | --- |
+| Novig HTTP book | The public book client issues one physical ID at dispatch. The Dashboard validates the exact market, source clock and depth. | The receipt audit retains safe transport and validation facts. The native writer records accepted, unchanged, rejected or withdrawn outcomes and exact snapshot use. |
+| Kalshi HTTP book batch | The shared HTTP client gives the response one physical ID. The validator distinguishes returned tickers from missing requests and duplicate returned entries. | Receipt counts use physical returned entries. The book and exact offer snapshot retain the consumed input and its original time. |
+| Polymarket US stream and HTTP fallback | The Dashboard stream owns image arrival, subscription and connection context, and continuity. The HTTP fallback issues its own physical ID. | The existing writer selects eligible stream or HTTP evidence. Exact offer snapshots retain which proof they used. Stream item identity uses the image's slug and keeps the resolved market ID separately. |
+
+Native raw provider bodies have no ordinary archive. The bounded audit
+stores metadata only. History predating the audit can supply immutable
+offer, book and reference revisions with their actual clocks, with a gap
+where retained data lacks a physical receipt identity. The installed
+Dashboard book workers have their own venue acquisition policy and run
+independently of the general direct-source configuration flags.

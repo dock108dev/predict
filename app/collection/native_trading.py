@@ -20,6 +20,7 @@ from app.storage.store import connect, stamp
 from .current_policy import DEFAULT, aggregate_scope, native_markets, source_paused
 from .dashboard_kalshi import Catalog
 from .dashboard_pmus import read as pmus
+from .native_receipt_audit import observation_receipts, physical
 from .native_trading_novig import discover as novig_discover, bindings as novig_bindings
 from .native_trading_pmus_stream import distant_identity_scope as pmus_distant_scope, subscriptions as pmus_subscriptions
 from .novig_experiment_depth import BOOK_FRESH_SECONDS, REQUEST_SPACING_SECONDS, book_depth
@@ -83,6 +84,8 @@ class NativeTrading:
         self.pending_publications = {}
         self.prophetx = None
         self.stream = None
+        self.receipt_evidence = defaultdict(dict)
+        self.receipt_gaps = Counter()
         self.progress = dict(
             state="starting",
             source_authority="official_venue_apis",
@@ -203,7 +206,38 @@ class NativeTrading:
                 self.last_pruned = at
             return result
 
+    def note_receipt(self, row):
+        if row:
+            lane = self.receipt_evidence[row['source']]
+            if len(lane) >= 1024 and row['receipt_id'] not in lane:
+                self.receipt_gaps[row['source']] += 1
+            else:
+                lane[row['receipt_id']] = row
+
+    def _write_receipts(self, receipts, dropped, source):
+        from app.storage.receipt_audit import gap, record_native
+
+        with self.connector() as db:
+            record_native(db, receipts)
+            gap(db, source, 'receipt', 'buffer_capacity', dropped)
+
+    async def flush_receipts(self, venue):
+        from .bulk_checkpoint import owned_thread
+
+        pending = self.receipt_evidence[venue]
+        dropped = self.receipt_gaps.pop(venue, 0)
+        if pending or dropped:
+            self.receipt_evidence[venue] = {}
+            try:
+                await owned_thread(self._write_receipts, list(pending.values()), dropped, venue)
+            except Exception as error:
+                failure(__name__, 'native_receipt_audit', error)
+                # This diagnostic write has no authority over the book.
+                self.receipt_gaps[venue] += dropped + len(pending)
+
     async def save(self, observations, *, timing=None, wait_for_sgo_turn=True):
+        for row in observation_receipts(observations):
+            self.note_receipt(row)
         for book in observations.values():
             self._note_feed_responses(book["venue"], book.get("receipts") or ())
 
@@ -967,6 +1001,9 @@ class NativeTrading:
                     ready[cid] = dict(book, _record=base['_record'])
                 elif outcome['reason'] is None:
                     outcome['reason'] = book['reason']
+            if detail.receipt:
+                self.note_receipt(physical('novig', detail.receipt, market=mid, event=eid,
+                    reason=detail.reason or outcome['reason'], observations=tuple(ready.items())))
             if ready:
                 outcome['valid_until'] = max(stamp(book['valid_until']) for book in ready.values())
                 outcome['reason'] = None
@@ -1144,6 +1181,7 @@ class NativeTrading:
                 await self.publish_exchange_books(
                     native, stream, plan, stream_pmus, cutoff
                 )
+            await self.flush_receipts(venue)
             worker["last_completed_at"] = self.now().isoformat()
             pause = TURN_PAUSE_SECONDS
             if venue == 'novig' and self.novig_priority_turn:
@@ -1202,6 +1240,7 @@ class NativeTrading:
             now=self.now,
             allowed=lambda: self.enabled("polymarket_us"),
             may_subscribe=lambda: not self.protected(),
+            receipt_observer=self.note_receipt,
         )
 
         async def supervise(name, work, *args):

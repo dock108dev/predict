@@ -1057,6 +1057,8 @@ function renderEvidence(row, evidence, signal, archived, follow, initialAnchor) 
     });
     const actions = node('div', undefined, 'dashboard-evidence-actions');
     actions.append(originalHistory, currentHistory);
+    if (row.revision) actions.append(link('Trace this offer revision',
+      '/admin?' + new URLSearchParams({section: 'data-flow', revision: row.revision})));
     const saved = row.savedSnapshot || follow ? facts([
       ['Saved venue price', venuePrice(row)], ['Saved fair odds', row.display.fair_odds || 'Unavailable'],
       ['Saved EV', ev(row)],

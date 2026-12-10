@@ -13,6 +13,7 @@ from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
 from app.comparison.native_observation import PMUS_STREAM, terms_revision
 from app.storage.store import exact_time, stamp
 
+from .native_receipt_audit import physical
 from .native_experiment_depth import ERRORS, polymarket_ladders
 from .venue_access import load_credentials
 
@@ -100,12 +101,14 @@ def distant_identity_scope(bindings, *, at, subscribed, attempted, lead):
 
 
 class DashboardMarketStream:
-    def __init__(self, *, now, allowed, may_subscribe=lambda: True, credentials=None, transport=None):
+    def __init__(self, *, now, allowed, may_subscribe=lambda: True, credentials=None, transport=None,
+                 receipt_observer=None):
         self.now, self.allowed = now, allowed
         self.may_subscribe = may_subscribe
         self.credentials = credentials or (lambda: load_credentials(['polymarket_us'])['polymarket_us'])
         self.transport = transport or (lambda credential: AuthenticatedTransport(
             credential.signer, allow_connection=True)())
+        self.receipt_observer = receipt_observer
         self.wanted = frozenset()
         self.wanted_markets = {}
         self.images = {}
@@ -281,6 +284,7 @@ class DashboardMarketStream:
 
     async def _read_connection(self, socket, credential):
         subscribed, request = {}, None
+        connection_id = uuid4().hex
         while self.wanted and self.allowed():
             if self.wanted_markets != subscribed and self.may_subscribe():
                 self._lose_images()
@@ -303,7 +307,8 @@ class DashboardMarketStream:
                 break
             try:
                 async with asyncio.timeout(.25):
-                    raw, data = await self._frame(socket, credential)
+                    raw, data = await self._frame(socket, credential, connection_id=connection_id,
+                                                  subscription_id=request, requested_at=requested_at)
             except TimeoutError:
                 continue
             if data.get('requestId') != request:
@@ -319,18 +324,34 @@ class DashboardMarketStream:
             slug = book['marketSlug']
             if subscribed[slug] == self.wanted_markets.get(slug):
                 self._image(book, raw, requested_at, market_identity=subscribed[slug],
-                            subscription_id=request)
+                            subscription_id=request, connection_id=connection_id)
 
-    @staticmethod
-    async def _frame(socket, credential):
+    async def _frame(self, socket, credential, *, connection_id=None, subscription_id=None, requested_at=None):
         raw = await socket.recv()
         raw = raw.encode() if isinstance(raw, str) else raw
-        credential.check(raw)
-        return raw, pmus.decode(raw)
+        try:
+            credential.check(raw)
+            return raw, pmus.decode(raw)
+        except ERRORS:
+            self._note_image(self._proof(raw, requested_at, subscription_id, connection_id),
+                             reason='invalid_response')
+            raise
 
-    def _image(self, book, raw, requested_at, *, market_identity=None, subscription_id=None):
+    def _proof(self, raw, requested_at, subscription_id, connection_id, *, slug=None, received=None):
+        return dict(source_url=WS_URL, market_slug=slug, source=PMUS_STREAM,
+                    sha256=sha256(raw).hexdigest(), subscription_id=subscription_id,
+                    connection_id=connection_id, receipt_id=f'polymarket_us:{uuid4().hex}',
+                    runtime_id=self.runtime_id, requested_at=requested_at,
+                    received_at=received or self.now().isoformat())
+
+    def _note_image(self, proof, *, reason=None):
+        if self.receipt_observer is not None:
+            self.receipt_observer(physical('polymarket_us', proof, reason=reason, market=proof.get('market_slug')))
+
+    def _image(self, book, raw, requested_at, *, market_identity=None, subscription_id=None, connection_id=None):
         slug = book['marketSlug']
         received = self.now().isoformat()
+        proof = self._proof(raw, requested_at, subscription_id, connection_id, slug=slug, received=received)
         try:
             source = book['transactTime']
             state = pmus.state(book['state']).value
@@ -343,6 +364,7 @@ class DashboardMarketStream:
             if order[0] > exact_time(received):
                 raise ValueError('native_stream_future_source_clock')
             if prior is not None and order <= prior[0] and not reimage:
+                self._note_image(proof, reason='stream_image_already_seen')
                 return
             if state == 'active':
                 levels, original = polymarket_ladders(book)
@@ -351,8 +373,10 @@ class DashboardMarketStream:
                 reason = 'native_market_halted'
                 levels, original = dict(Long=[], Short=[]), dict(bids=[], offers=[])
             else:
+                self._note_image(proof, reason='native_market_open_unverified')
                 return
         except ERRORS:
+            self._note_image(proof, reason='native_book_invalid')
             if subscription_id is not None:
                 # An invalid image on the owned subscription breaks trust in
                 # its book. The connection loop revokes and reimages it.
@@ -362,7 +386,6 @@ class DashboardMarketStream:
         self.images[slug] = dict(source_order=order, source_at=source, received_at=received,
             market_identity=market_identity,
             reason=reason, levels=levels, native_book=dict(marketSlug=slug, state=book['state'],
-                transactTime=source, **original), receipt=dict(source_url=WS_URL, market_slug=slug,
-                source=PMUS_STREAM, sha256=sha256(raw).hexdigest(), subscription_id=subscription_id,
-                runtime_id=self.runtime_id, requested_at=requested_at, received_at=received))
+                transactTime=source, **original), receipt=proof)
+        self._note_image(proof, reason=reason)
         self.incoming.set()

@@ -1,0 +1,121 @@
+"""Safe receipt projections at the native book parser and validator boundaries."""
+
+from collections import Counter, defaultdict
+import re
+
+from app.comparison.native_observation import PMUS_STREAM, STREAM_GAP, WITHDRAWALS
+
+
+_SAFE = re.compile(r'[A-Za-z0-9_.:/-]{1,128}')
+_PARSE_ERRORS = frozenset(('invalid_response', 'native_book_invalid'))
+_SINGLE_BOOK = frozenset(('novig', 'kalshi', 'polymarket_us'))
+
+
+def identifier(value):
+    if value is not None and _SAFE.fullmatch(str(value)):
+        return str(value)
+    return None
+
+
+def outcome(reason):
+    if reason == 'stream_image_already_seen':
+        return 'excluded'
+    if reason in WITHDRAWALS:
+        return 'withdrawn'
+    if reason == STREAM_GAP:
+        return 'rejected'
+    return 'rejected' if reason else 'pending'
+
+
+def observation_receipts(observations):
+    grouped = defaultdict(dict)
+    proofs = {}
+    for cid, book in observations.items():
+        for proof in book.get('receipts') or ():
+            receipt_id = proof.get('receipt_id')
+            if not receipt_id or proof.get('source') == PMUS_STREAM:
+                continue
+            proofs[receipt_id] = proof
+            grouped[receipt_id][cid] = book
+    for receipt_id, books in grouped.items():
+        pairs = list(books.items())
+        first = pairs[0][1]
+        yield physical(first['venue'], proofs[receipt_id], observations=pairs)
+
+
+def physical(source, proof, *, observations=(), reason=None, event=None, market=None):
+    receipt_id = proof.get('receipt_id')
+    if source not in _SINGLE_BOOK or not receipt_id:
+        return None
+    stream = proof.get('source') == PMUS_STREAM
+    has_response = proof.get('status') is not None or stream
+    batch = '_audit_members' in proof
+    lane = 'stream' if stream else 'http_book'
+    if source == 'polymarket_us' and not stream:
+        lane = 'http_fallback'
+    if batch:
+        lane = 'http_book_batch'
+    known_reason = identifier(reason or (observations[0][1].get('reason') if observations else None))
+    selected = defaultdict(list)
+    for cid, book in observations:
+        if market_id := identifier(book.get('market_id')):
+            selected[market_id].append((cid, book))
+    if batch:
+        members = proof['_audit_members']
+        total = proof['_audit_member_count']
+    elif has_response and (selected or market) and (proof.get('sha256') or stream) and known_reason not in _PARSE_ERRORS:
+        members = [market or next(iter(selected))]
+        total = len(members)
+    else:
+        members, total = [], None
+    repetition = Counter(members)
+    items = []
+    for index, key in enumerate(members):
+        native_id = identifier(key)
+        matching = selected[native_id]
+        resolved_event = identifier(event or (matching[0][1].get('event_id') if matching else None))
+        locator = native_id if native_id and repetition[key] == 1 else f'position:{index}'
+        if not native_id or repetition[key] > 1:
+            item = dict(disposition='rejected', reason='duplicate_market' if native_id else 'market_identity_invalid')
+        elif not matching:
+            item = dict(disposition='pending', reason='awaiting_book_use') if stream and not reason else dict(
+                        disposition=outcome(reason) if reason else 'unmatched', reason=reason or 'market_not_selected')
+        else:
+            states = [outcome(book.get('reason')) for _, book in matching]
+            item = dict(disposition=states[0] if len(set(states)) == 1 else 'mixed',
+                        reason=matching[0][1].get('reason') if len(set(states)) == 1 else 'mixed_outcomes')
+        items.append(dict(locator=locator, game_id=resolved_event, last_stage='validation', **item,
+            destinations=[dict(kind='offer', offer_id=cid, market_id=native_id,
+                               side=identifier(book.get('native_side')), outcome_id=identifier(book.get('outcome_id')),
+                               disposition=outcome(book.get('reason')), reason=identifier(book.get('reason')))
+                          for cid, book in matching]))
+    states = {item['disposition'] for item in items}
+    if not has_response or proof.get('status') not in (None, 200):
+        parsed = 'not_parsed'
+    elif known_reason in _PARSE_ERRORS and not items:
+        parsed = 'rejected'
+    elif total == 0:
+        parsed = 'valid_empty'
+    elif len(states) > 1 or 'mixed' in states:
+        parsed = 'mixed'
+    elif states == {'rejected'} or known_reason in _PARSE_ERRORS:
+        parsed = 'rejected'
+    else:
+        parsed = 'accepted' if total is not None else 'unknown'
+    scope = {name: value for name, raw in (
+        ('market', market or proof.get('market_slug') or (next(iter(selected)) if len(selected) == 1 else None)),
+        ('game', event),
+        ('subscription', proof.get('subscription_id')),
+        ('connection', proof.get('connection_id')),
+        ('sequence', proof.get('sequence')),
+    ) if (value := identifier(raw))}
+    if batch:
+        scope['requested_markets'] = sorted(selected)[:64]
+        scope['missing_markets'] = sorted(set(selected).difference(members))[:64]
+    return dict(receipt_id=receipt_id, source=source, lane=lane, received_at=proof['received_at'],
+                attempt_id=receipt_id.split(':', 1)[1], pull_id=proof.get('subscription_id') or receipt_id,
+                scope=scope, digest=proof.get('sha256'), http_status=proof.get('status'),
+                parse_disposition=parsed, parse_reason=known_reason, item_count=total,
+                transport_disposition='received' if has_response else 'response_unavailable',
+                retention=dict(state='body_unavailable', reason='native_raw_body_not_retained'),
+                pending_owner='native_book_publication' if 'pending' in states else None, items=items)

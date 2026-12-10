@@ -105,3 +105,65 @@ Mount the future read route within the existing private Admin boundary. Run the
 reader under bounded read admission and return its typed states without invoking
 acquisition, accounting recovery, or paper writes. This assignment supplies the
 runner; there is no new Admin endpoint to call yet.
+
+## Private receipt audit
+
+**Settings → Diagnostics → Data-flow audit** opens
+`/admin?section=data-flow`. Existing Admin links and `/admin?section=t-10`
+keep their existing destinations. An exact Dashboard offer can open this same
+workspace at `/admin?section=data-flow&revision=<offer-revision>`.
+
+`GET /api/admin/data-flow` returns `predict-receipt-audit-1`. It shares the
+owner access boundary and restricted, read-only database role. It opens
+the accounting and original manifests read-only and checks exact original
+file presence. Provider bodies and local browser evidence files stay outside
+the HTTP interface. The existing CLI command and its version remain supported.
+
+| Query | Meaning |
+| --- | --- |
+| `start`, `end` | ISO 8601 timestamps with explicit offsets. Supply both for a fixed start-inclusive, end-exclusive interval. Default to the latest 15 minutes. Limit to 24 hours. |
+| `source`, `disposition`, `game` | Filter incoming receipts by source, parse or transport disposition, and any exactly resolved or requested game. Omit game to find responses without game identity. |
+| `identity` | Exact incoming attempt, receipt, pull or digest within the selected interval. Equal digests can return several physical receipts. |
+| `receipt` | Open one physical receipt by its namespaced ID. A raw SportsGameOdds attempt UUID is also accepted. Exact lookup is independent of the incoming time filter. |
+| `revision` | Reverse-trace an exact 64-character offer snapshot revision, including a retained superseded revision. Mutually exclusive with `receipt`. |
+| `page`, `limit` | Incoming or selected evidence page, up to 20 pages and 50 rows per page. Results are ordered by receipt time and exact ID, item locator, or committed revision time and identity. |
+
+`sections.incoming` lists physical receipts. Receipt mode returns
+`sections.receipt`, `sections.items`, and `sections.uses`. Reverse mode
+returns the selected offer, `sections.reverse`, `sections.paper`, and the
+prepared-board witness when it contains the exact revision. Board publication
+and browser visibility have independent evidence. Each section carries its
+state, reason, rows, and next page where applicable.
+
+Receipt outcomes separate transport, parse and accepted membership. The
+denominator counts physical returned events for SportsGameOdds and returned
+book entries on the native batch path. A malformed body can have an unknown
+denominator. Valid empty, accepted membership and zero downstream writes
+are separate facts. An absent requested ticker stays in scope evidence.
+`accounted_count`, `unaccounted_count`, `pending_count` and `last_stage`
+describe the evidence retained for the denominator. A destination names an
+exact revision only when the owning transaction or an immutable input
+supports it. Reverse inputs can have different receipt and source clocks.
+A frozen paper ticket joins by its recorded quote revision.
+
+Accounting status and timestamps come from the provider ledger. Original
+availability comes from the exact manifest and body-file metadata. A paid
+checkpoint keeps its independent research outcome and can reach working
+publication when the research save is refused. Historical SportsGameOdds
+ledger entries and accepted membership remain readable. Historical native
+snapshots can expose the book revision and original clocks with a physical
+receipt identity gap.
+
+The web reader uses Admin's statement, lock and temporary-file bounds.
+Responses are limited to 512 KiB. A response cap or expired read gives a
+typed error. The workspace keeps the last successful report dated and
+scoped after a failed refresh, and ignores superseded responses. Export
+downloads the exact successful response bytes, including page, scope and gaps.
+The hosted reporting path makes no provider calls, schedules no
+calculations, and submits no controls.
+
+The collector caps new PostgreSQL audit relations at 64 MiB of measured
+physical allocation and normally rotates supporting rows after six hours.
+A dedicated gap record covers capacity or observed writer refusal. The
+original stores, accounting ledger, working prices, and frozen paper
+records have their existing retention owners and clocks.

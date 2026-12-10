@@ -25,9 +25,10 @@ class RejectedCursor(RuntimeError):
 class InvalidProviderPage(TransportFailure):
     """A successful HTTP response could not be parsed as an odds page."""
 
-    def __init__(self, message, *, stage='unknown'):
+    def __init__(self, message, *, stage='unknown', attempt_id=None):
         super().__init__(message)
         self.stage = stage
+        self.attempt_id = attempt_id
 
 
 PARSE_FAILURE_STAGES = {
@@ -156,9 +157,10 @@ class GuardedPageCollector:
         value = check(params)
         return await value if inspect.isawaitable(value) else value
 
-    async def fetch(self, params, api_key, *, now=None, pull_id=None):
+    async def fetch(self, params, api_key, *, now=None, pull_id=None, member_pull_ids=(), lane=None):
         try:
-            page = await self._fetch(params, api_key, now=now, pull_id=pull_id)
+            page = await self._fetch(params, api_key, now=now, pull_id=pull_id,
+                                     member_pull_ids=member_pull_ids, lane=lane)
         except AccountAdmissionDelayed as exc:
             if self.account_health is not None:
                 self.account_health(exc)
@@ -174,9 +176,10 @@ class GuardedPageCollector:
             self.account_health(None)
         return page
 
-    async def _fetch(self, params, api_key, *, now, pull_id):
+    async def _fetch(self, params, api_key, *, now, pull_id, member_pull_ids, lane):
         params = validate_params(params)
-        pull_id = pull_id or getattr(self, 'pull_id', None)
+        pull_id = pull_id or getattr(self, 'pull_id', None) or str(uuid4())
+        lane = lane or getattr(self, 'lane', None) or ('discovery' if 'leagueID' in params else 'event_refresh')
         if self.eligible and not await self._eligible(params):
             raise PregameWindowClosed()
         control = self.controls()
@@ -234,7 +237,9 @@ class GuardedPageCollector:
         self.ledger.reserve(self.window_id, attempt, objects=params['limit'], now=at,
                             stopped=control['stopped'], source_paused=control['source_paused'],
                             category='discovery' if 'leagueID' in params else 'event_refresh',
-                            league=params.get('leagueID'), request=params, usage=observed, **protected)
+                            league=params.get('leagueID'), request=params, usage=observed, **protected,
+                            pull_id=pull_id, parent_attempt_id=getattr(self, 'parent_attempt_id', None),
+                            member_pull_ids=member_pull_ids, lane=lane)
         # Eligibility can now await durable owner authority. Nothing has been
         # dispatched here: error/cancellation is provably free, and Stop/pause
         # must be read again after that await rather than using an old snapshot.
@@ -247,69 +252,95 @@ class GuardedPageCollector:
                 _provider_admission(observed, at=dispatch_at, objects=params['limit'],
                                     protected_objects=protected_objects, protected_requests=protected_requests)
         except BaseException:
-            self.ledger.resolve(attempt, charged=0, evidence='eligibility interrupted before transport dispatch', now=clock())
+            self.ledger.resolve(attempt, charged=0, evidence='eligibility interrupted before transport dispatch',
+                                now=clock(), trace=dict(transport_outcome='not_dispatched',
+                                                       transport_reason='eligibility_interrupted'))
             raise
         if control['stopped'] or control['source_paused']:
-            self.ledger.resolve(attempt, charged=0, evidence='control revoked before dispatch', now=clock())
+            self.ledger.resolve(attempt, charged=0, evidence='control revoked before dispatch', now=clock(),
+                                trace=dict(transport_outcome='not_dispatched', transport_reason='source_control_revoked'))
             raise RuntimeError('collection stopped or source paused')
         if not eligible:
-            self.ledger.resolve(attempt, charged=0, evidence='pregame window closed before dispatch', now=clock())
+            self.ledger.resolve(attempt, charged=0, evidence='pregame window closed before dispatch', now=clock(),
+                                trace=dict(transport_outcome='not_dispatched', transport_reason='pregame_window_closed'))
             raise PregameWindowClosed()
         deadline = self.request_deadline() if self.request_deadline is not None else None
         remaining = (deadline-clock()).total_seconds() if deadline is not None else None
         if remaining is not None and remaining <= 0:
-            self.ledger.resolve(attempt, charged=0, evidence='ordinary turn expired before dispatch', now=clock())
+            self.ledger.resolve(attempt, charged=0, evidence='ordinary turn expired before dispatch', now=clock(),
+                                trace=dict(transport_outcome='not_dispatched', transport_reason='ordinary_turn_expired'))
             raise AccountAdmissionDelayed('sgo_ordinary_turn_expired', retry_at=clock())
+        dispatched_at = datetime.now(timezone.utc)
+        response = None
+        evidence = {}
         try:
-            request_started_at = datetime.now(timezone.utc).isoformat()
             try:
                 # Bound the outstanding HTTP request. Once it returns, finish
                 # recording its charge, receipt and page outside that deadline.
                 async with asyncio.timeout(remaining):
                     response = await self.transport.fetch(params, api_key)
             except TimeoutError:
-                raise TransportFailure('ordinary request exceeded its turn deadline') from None
+                raise TransportFailure('ordinary request exceeded its turn deadline', reason='turn_deadline') from None
             tick = monotonic()
-            self.ledger.record_response(attempt, response)
+            self.ledger.record_response(attempt, response, dispatched_at=dispatched_at)
             timings = dict(ledger_response_seconds=monotonic()-tick)
             tick = monotonic()
             if self.receipt_retainer is not None:
                 retained = self.receipt_retainer(params, response)
                 if inspect.isawaitable(retained):
-                    await retained
+                    retained = await retained
+                if isinstance(retained, dict):
+                    evidence.update(retention_state=retained.get('state'), retention_reason=retained.get('reason'),
+                                    retained_at=datetime.now(timezone.utc).timestamp(), original_id=retained.get('id'),
+                                    retention_lane=retained.get('retention_lane', 'ordinary'))
             timings['archive_retention_seconds'] = monotonic()-tick
-            page = self._accept(attempt, params, response, at, timings)
-            return replace(page, pull_id=pull_id or attempt, attempt_id=attempt,
+            page = self._accept(attempt, params, response, at, timings, evidence)
+            return replace(page, pull_id=pull_id, attempt_id=attempt,
                            request_scope=dict(params), received_at=response.received_at,
-                           http_seconds=response.http_seconds, request_started_at=request_started_at,
+                           http_seconds=response.http_seconds, request_started_at=dispatched_at.isoformat(),
                            receipt_timings=timings)
         except asyncio.CancelledError:
-            self.ledger.interrupt(attempt, evidence='request cancelled before accounting completed')
+            if response is None:
+                evidence.update(dispatch_at=dispatched_at.timestamp(), transport_outcome='outcome_unknown',
+                                transport_reason='request_cancelled')
+            self.ledger.interrupt(attempt, evidence='request cancelled before accounting completed', trace=evidence)
             raise
         except DiscoveryScopeMismatch:
             # The response and its known charge have already been recorded.
             raise
-        except (TransportFailure, RuntimeError, ValueError):
-            self.ledger.interrupt(attempt, evidence='scan ended without a verifiable object charge')
+        except (RuntimeError, ValueError) as exc:
+            if response is None:
+                incomplete = getattr(exc, 'response', None)
+                if incomplete is not None:
+                    self.ledger.record_response(attempt, incomplete, dispatched_at=dispatched_at)
+                evidence.update(dispatch_at=dispatched_at.timestamp(),
+                                transport_outcome='incomplete' if incomplete is not None else 'outcome_unknown',
+                                transport_reason=getattr(exc, 'reason', None) or 'transport_unverified')
+            self.ledger.interrupt(attempt, evidence='scan ended without a verifiable object charge', trace=evidence)
             raise
 
-    def _accept(self, attempt, params, response, now, timings):
+    def _accept(self, attempt, params, response, now, timings, evidence):
         if response.status == 429:
+            evidence['transport_reason'] = 'provider_rate_limited'
             received = datetime.fromisoformat(response.received_at.replace('Z','+00:00'))
             retry = received + timedelta(seconds=response.retry_after_seconds or 60)
             self.ledger.note_rate_limit(self.window_id, retry_after=retry, now=received)
             raise AccountAdmissionDelayed('sgo_provider_rate_limited', retry_at=retry, message='provider rate limited')
         if response.status == 400 and response.invalid_cursor and 'cursor' in params:
+            evidence['transport_reason'] = 'provider_cursor_rejected'
             raise RejectedCursor('provider rejected cursor')
         if response.status != 200:
+            evidence['transport_reason'] = 'provider_http_error'
             raise RuntimeError('provider response unsuccessful')
         venues = set(params['bookmakerID'].split(',')) if 'bookmakerID' in params else None
         tick = monotonic()
         try:
-            page = parse_page(response.body, response.received_at, venues=venues)
+            page = parse_page(response.body, response.received_at, venues=venues, validation=evidence)
         except ValueError as exc:
             stage = PARSE_FAILURE_STAGES.get(str(exc), 'unknown')
-            raise InvalidProviderPage('provider page could not be parsed', stage=stage) from exc
+            evidence.update(parse_state='rejected', parse_reason=stage,
+                            parsed_at=datetime.now(timezone.utc).timestamp())
+            raise InvalidProviderPage('provider page could not be parsed', stage=stage, attempt_id=attempt) from exc
         timings['parse_seconds'] = monotonic()-tick
         tick = monotonic()
         charged = response_object_charge(len(page.events))
@@ -322,10 +353,19 @@ class GuardedPageCollector:
         if not page.events:
             breakdown[(params.get('leagueID', 'unknown'), 'unknown')] = 1
         leagues = set(params.get('leagueID', '').split(',')) if 'leagueID' in params else None
-        wrong_league = leagues is not None and any(event['league'] not in leagues for event in page.events)
+        wrong_index = next((index for index, event in enumerate(page.events)
+                            if leagues is not None and event['league'] not in leagues), None)
+        wrong_league = wrong_index is not None
+        evidence.update(parse_state='rejected' if wrong_league else 'accepted' if page.events else 'valid_empty',
+                        parse_reason='discovery_league_mismatch' if wrong_league else None,
+                        parsed_at=datetime.now(timezone.utc).timestamp())
+        if wrong_league:
+            evidence['item_locator'] = f'/data/{wrong_index}'
         self.ledger.resolve(attempt, charged=charged, now=now, breakdown=dict(breakdown),
-                            evidence='provider discovery league mismatch' if wrong_league else 'parsed provider response')
+                            evidence='provider discovery league mismatch' if wrong_league else 'parsed provider response',
+                            trace=evidence)
         timings['ledger_settlement_seconds'] = monotonic()-tick
         if wrong_league:
-            raise DiscoveryScopeMismatch('provider discovery page returned outside requested league')
+            raise DiscoveryScopeMismatch('provider discovery page returned outside requested league',
+                                         attempt_id=attempt)
         return page

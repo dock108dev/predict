@@ -47,7 +47,7 @@ class NativePublicationDeferred(Exception):
     """Abort an optional native write batch without rejecting sportsbook evidence."""
 
 
-def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None):
+def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, receipt_id=None):
     """Calculate only affected exact heads and commit their witness with the page.
 
     An unchanged exact check has already advanced the quote's receipt clock.
@@ -102,6 +102,9 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
     observed = stamp(received_at).isoformat()
     delivery = {cid: dict(received_at=observed, receipt_sha256=receipt_sha256, inputs=inputs)
                 for cid, inputs in eligible.items()}
+    if receipt_id is not None:
+        for witness in delivery.values():
+            witness['receipt_id'] = receipt_id
     observations = {row["id"]: dict(row["book"], _record=row["record"]) for row in db.execute(
         "SELECT id,book,record FROM public.native_trading_offer WHERE id=ANY(%s) ORDER BY id",
         (list(delivery),))}

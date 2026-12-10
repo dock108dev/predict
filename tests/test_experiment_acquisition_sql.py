@@ -200,6 +200,14 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertEqual(scheduler.progress['last_failure']['reason'], 'research_retention_capacity')
         self.assertEqual(worker.metrics['early_checkpoint_working_admission']['state'], 'committed')
         self.assertEqual(worker.metrics['experiment_original_receipt']['reason'], 'receipt_count_cap')
+        import sqlite3
+
+        with sqlite3.connect(worker.ledger.path) as ledger_db:
+            self.assertEqual(ledger_db.execute('''SELECT t.lane,t.parse_state,t.item_count,t.retention_state,
+                t.retention_reason,t.retention_lane,r.status,r.charged
+                FROM sgo_request_trace t JOIN sgo_object_reservation r ON r.id=t.reservation_id
+                WHERE t.reservation_id=?''', (paid_page.attempt_id,)).fetchone(),
+                ('checkpoint_early','accepted',1,'not_retained','receipt_count_cap','ordinary','resolved',1))
         self.assertEqual(original_receipts.lookup(paid_page.receipt_sha256,
             root=worker.original_response_root)['reason'], 'original_response_not_recorded')
         self.assertGreater(paid_page.received_at, original.events[0]['received_at'])
@@ -222,6 +230,20 @@ class ExperimentAcquisitionSQL(PregameFixture):
                 JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id''').fetchone()
             self.assertNotEqual(head['snapshot_id'], baseline['snapshot_id'])
             self.assertEqual(head['payload']['sgo_delivery']['receipt_sha256'], paid_page.receipt_sha256)
+            receipt_id = f'sgo:{paid_page.attempt_id}'
+            self.assertEqual(head['payload']['sgo_delivery']['receipt_id'], receipt_id)
+            item = db.execute('''SELECT disposition,destinations FROM public.receipt_audit_item
+                WHERE receipt_id=%s AND locator=%s''', (receipt_id, event_id)).fetchone()
+            self.assertEqual(item['disposition'], 'admitted')
+            reference_destinations = {(link['id'],link['revision']) for link in item['destinations']['links']
+                                      if link['kind']=='reference' and link['revision']}
+            prices = head['payload']['reference']['required_input_prices']
+            paid_inputs = {(price['input_id'],price['input_revision']) for price in prices
+                           if price.get('acquisition', {}).get('attempt_id') == paid_page.attempt_id}
+            self.assertTrue(paid_inputs)
+            self.assertTrue(paid_inputs <= reference_destinations)
+            self.assertEqual(db.execute('SELECT receipts FROM public.receipt_audit_use WHERE revision=%s',
+                                        (head['snapshot_id'],)).fetchone()['receipts'], [receipt_id])
             now = worker.now()
             dashboard = native_trading.dashboard(db, at=now, until=start + timedelta(minutes=1),
                 live_projection=True, focused=True, view='upcoming', pins=[baseline['id']])

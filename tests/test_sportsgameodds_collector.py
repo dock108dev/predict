@@ -112,6 +112,34 @@ async def test_successful_empty_page_accounts_minimum(tmp_path):
     with sqlite3.connect(ledger.path) as db:
         assert db.execute('SELECT category, league FROM sgo_reservation_context').fetchall() == [('discovery', 'NBA')]
         assert db.execute('SELECT league, phase, objects FROM sgo_charge_breakdown').fetchall() == [('NBA', 'unknown', 1)]
+        assert db.execute('''SELECT reservation_id,pull_id,transport_outcome,parse_state,item_count,item_locator
+            FROM sgo_request_trace''').fetchall() == [
+                (page.attempt_id, page.pull_id, 'received', 'valid_empty', 0, None)]
+        assert page.pull_id != page.attempt_id
+
+
+@run_async
+async def test_identical_rejections_have_distinct_attempts_and_safe_parse_locator(tmp_path):
+    payload = b'{"success":true,"data":[{}]}'
+    collector, ledger, _, _ = setup(tmp_path, PageResponse(200, payload, NOW.isoformat(), None))
+    collector.receipt_retainer = lambda *_: dict(state='not_retained', reason='receipt_count_cap')
+    parent = None
+    for _ in range(2):
+        collector.parent_attempt_id = parent
+        with pytest.raises(TransportFailure) as error:
+            await collector.fetch(dict(PARAMS, limit=1), 'private', now=NOW, pull_id='fixture-pull')
+        assert error.value.stage == 'field_identity'
+        parent = error.value.attempt_id
+    with sqlite3.connect(ledger.path) as db:
+        rows = db.execute('''SELECT reservation_id,pull_id,parent_attempt_id,response_sha256,parse_state,
+            parse_reason,item_count,item_locator,retention_state,retention_reason
+            FROM sgo_request_trace ORDER BY rowid''').fetchall()
+    first, retry = rows
+    assert first[0] != retry[0] == error.value.attempt_id
+    assert first[1] == retry[1] == 'fixture-pull'
+    assert first[2] is None and retry[2] == first[0]
+    assert first[3:] == retry[3:]
+    assert first[4:] == ('rejected', 'field_identity', 1, '/data/0', 'not_retained', 'receipt_count_cap')
 
 
 @run_async

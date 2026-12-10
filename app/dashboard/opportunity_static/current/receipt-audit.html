@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Predict · Data-flow audit</title>
+  <link rel="icon" href="/view/current/predict-icon.png">
+  <link rel="stylesheet" href="/view/current/pregame.css">
+  <link rel="stylesheet" href="/view/current/research.css">
+  <link rel="stylesheet" href="/view/current/research-workspace.css">
+  <link rel="stylesheet" href="/view/current/workbench-shell.css">
+  <link rel="stylesheet" href="/view/current/decision-workspace.css">
+  <link rel="stylesheet" href="/view/current/receipt-audit.css">
+  <script type="module" src="/view/current/workspace-nav.js"></script>
+  <script type="module" src="/view/current/receipt-audit.js"></script>
+</head>
+<body class="research-page workbench-page decision-workspace">
+  <a class="skip" href="#main-content">Skip to data-flow audit</a>
+  <header class="masthead"><span class="decision-brand">Predict</span><nav aria-label="Main" data-workspace-nav></nav></header>
+  <main id="main-content" class="board-wrap">
+    <header class="board-heading">
+      <h1>Data-flow audit</h1>
+      <a href="/settings#diagnostics">Settings diagnostics</a>
+    </header>
+    <details id="audit-filter-panel">
+    <summary>Filters</summary>
+    <form id="audit-filters" class="catalog-filters" action="/admin">
+      <input name="section" type="hidden" value="data-flow">
+      <label>Received after <input name="start" type="datetime-local" step="1" aria-describedby="audit-zone"></label>
+      <label>Received before <input name="end" type="datetime-local" step="1" aria-describedby="audit-zone"></label>
+      <label>Source
+        <select name="source">
+          <option value="">All sources</option>
+          <option value="sportsgameodds">SportsGameOdds</option>
+          <option value="novig">Novig</option>
+          <option value="kalshi">Kalshi</option>
+          <option value="polymarket_us">Polymarket US</option>
+        </select>
+      </label>
+      <label>Disposition
+        <select name="disposition">
+          <option value="">All dispositions</option>
+          <option value="accepted">Accepted</option>
+          <option value="valid_empty">Valid empty</option>
+          <option value="mixed">Mixed</option>
+          <option value="rejected">Rejected</option>
+          <option value="not_parsed">No parse</option>
+          <option value="response_unavailable">Response unavailable</option>
+          <option value="not_dispatched">Not dispatched</option>
+          <option value="received">Received</option>
+          <option value="unknown">Missing evidence</option>
+        </select>
+      </label>
+      <label>Game ID <input name="game" maxlength="128"></label>
+      <label>Exact identity <input name="identity" maxlength="128" placeholder="Receipt, pull, attempt or digest"></label>
+      <button type="submit">Apply filters</button>
+    </form>
+    <p id="audit-zone" class="research-muted"></p>
+    </details>
+    <div class="audit-actions">
+      <button id="audit-refresh" type="button">Refresh report</button>
+      <button id="audit-export" type="button" disabled>Export report</button>
+      <button id="audit-narrow" type="button" hidden>Read fewer rows</button>
+      <a id="audit-incoming" href="/admin?section=data-flow" hidden>Back to incoming data</a>
+    </div>
+    <p id="audit-status" role="status">Reading audit evidence…</p>
+    <p id="audit-scope" class="research-muted"></p>
+    <div id="audit-results" class="workspace-panel">
+      <h2>Incoming data</h2>
+    </div>
+    <nav id="audit-pages" class="audit-actions" aria-label="Audit pages" hidden></nav>
+  </main>
+</body>
+</html>

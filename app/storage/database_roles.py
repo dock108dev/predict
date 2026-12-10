@@ -111,6 +111,9 @@ def _grant_policy(db):
         grant(db, 'INSERT', 'public', ('ev_experiment_depth_shadow',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.current_pregame_depth') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT, UPDATE, DELETE', 'public', ('current_pregame_depth',), COLLECTOR)
+    if db.execute("SELECT to_regclass('public.receipt_audit_native') IS NOT NULL AS present").fetchone()['present']:
+        grant(db, 'INSERT, UPDATE, DELETE', 'public', ('receipt_audit_native', 'receipt_audit_item',
+              'receipt_audit_use', 'receipt_audit_gap'), COLLECTOR)
     if db.execute("SELECT to_regclass('public.native_trading_offer') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT, UPDATE, DELETE', 'public', ('native_trading_offer',), COLLECTOR)
         grant(db, 'INSERT, DELETE', 'public', ('native_trading_snapshot',), COLLECTOR)
