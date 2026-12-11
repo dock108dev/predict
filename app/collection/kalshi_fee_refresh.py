@@ -61,6 +61,12 @@ def _digest(text):
     return sha256(' '.join(text.split()).encode()).hexdigest()
 
 
+def _rounding_section(text):
+    # The Markdown endpoint prepends machine-readable site navigation.
+    _, heading, body = text.partition('\n# Fee Rounding\n')
+    return _digest(heading + body) if heading else None
+
+
 def _rendered(body, approval, nonce, started, receipt, evidence):
     try:
         payload = _object(body)
@@ -179,10 +185,13 @@ async def qualify(approval, state, evidence, retrieve, allowed, clock):
             if (series_history != _history(approved['series_changes'], scope)
                     or _history(events, scope, events=True) != _history(approved['event_changes'], scope, events=True)):
                 raise ReviewRequired('kalshi_market_terms_changed')
-            # The fixed, reviewed rounding text is served from a CDN. Keep its
-            # receipt age and require byte-independent equality with that review.
+            # The fixed, reviewed rounding text is served from a CDN.
             rounding = await public(ROUNDING, 'rounding_document', fresh=False)
-            if _digest(rounding.decode()) != _digest(approved['rounding_document']):
+            section = _rounding_section(rounding.decode())
+            evidence['rounding_section_sha256'] = section
+            allowed_sections = (_rounding_section(approved['rounding_document']),
+                                approval['rounding_section_sha256'])
+            if not section or section not in allowed_sections:
                 raise ReviewRequired('kalshi_rounding_terms_changed')
             # The current series baseline is re-dated on renewal. If a reviewed
             # transition has come due, require review of that new baseline.

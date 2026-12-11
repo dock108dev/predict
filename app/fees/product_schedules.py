@@ -14,6 +14,8 @@ from .public_reasons import public_reason_fields
 from .schedule_lifecycle import REVIEW_REQUIRED
 
 ROOT = Path(__file__).resolve().parents[2]
+# Reviewed December 11 against the venue's fee-rate and Standard Trading sections.
+PMUS_STRAIGHT_TERMS_SHA256 = '3455a6b7f98d0ec4da896cab749b42a6727010ac5c64b69d536dd736a8bda46a'
 PRODUCTS = {
     'novig:pregame_straight': dict(venue='novig', product='pregame_straight',
         url='https://support.novig.com/en/articles/16195057-fees-on-novig',
@@ -24,7 +26,7 @@ PRODUCTS = {
         alternate_receipt_sha256='a6a61f9ec8fcc42ad9eef70f419e59155630f955479fc67a104627243159a323'),
     'polymarket_us:standard_sports': dict(venue='polymarket_us', product='standard_sports',
         url='https://docs.polymarket.us/fees', reference='app/fixtures/polymarket-us-fees-review-20261110.html',
-        tag='main', phase=None, method='direct official HTML; complete normalized page text',
+        tag='main', phase=None, method='direct official HTML; standard taker rates and straight-trade rules',
         review_receipt='app/fixtures/polymarket-us-standard-fees-review-20261208.json',
         review_receipt_sha256='df44efa53aa8b4f1d2473acb914a5a24ff376474e593449b08539ff5e204485d',
         alternate_receipt='app/fixtures/polymarket-us-standard-fees-review-20261115.json',
@@ -93,6 +95,11 @@ def approved(key):
                 normalized_sha256=sha256(text.encode()).hexdigest() if text else None)
     if 'rendered_sha256' in spec:
         approval.update(normalized_sha256=spec['rendered_sha256'], rendered_pages=spec['rendered_pages'])
+    if key == 'kalshi:exchange':
+        # The December 11 rounding text adds a direct-account clarification.
+        approval['rounding_section_sha256'] = '9394f237ce76806e9868d852706d118c6c2f1fe3fe940f65fe1d52b18dcdf67e'
+    if key == 'polymarket_us:standard_sports':
+        approval['straight_terms_sha256'] = PMUS_STRAIGHT_TERMS_SHA256
     if 'review_receipt' in spec:
         digest, receipt = _receipt(spec['review_receipt'], spec['review_receipt_sha256'], spec['url'])
         approval.update(normalized_sha256=digest, reviewed_receipt=receipt)
@@ -100,6 +107,17 @@ def approved(key):
         digest, receipt = _receipt(spec['alternate_receipt'], spec['alternate_receipt_sha256'], spec['url'])
         approval.update(alternate_normalized_sha256=digest, alternate_reviewed_receipt=receipt)
     return approval
+
+
+def straight_terms_digest(text):
+    start = ' Taker fee rates Taker fees differ'
+    end = ' Combo Trading Maker Fees The combo maker fee is:'
+    if text.count(start) == text.count(end) == 1:
+        _, header, sections = text.partition(start)
+        standard, next_section, _ = sections.partition(end)
+        if next_section:
+            return sha256((header.lstrip() + standard).encode()).hexdigest()
+    return None
 
 
 def read_all(db):

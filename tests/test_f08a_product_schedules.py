@@ -181,6 +181,35 @@ def test_current_polymarket_review_renews_dashboard_and_ordinary_rate(monkeypatc
     assert audit['entry_fees'] == '2.75'
 
 
+def test_polymarket_rechecks_straight_terms_independently_of_combo_and_deposits(monkeypatch):
+    from app.collection import native_experiment_depth as depth
+
+    key = 'polymarket_us:standard_sports'
+    reviewed = products.approved(key)
+    at = stamp('2026-12-11T23:30:00Z')
+    body = (
+        b'<main>Fee Schedule Taker fee rates Taker fees differ. '
+        b'Standard retail fee coefficient is 0.11. '
+        + b'Standard trade rules. ' * 55
+        + b'Combo Trading Maker Fees The combo maker fee is: 0.03. '
+        b'Deposit Fees 2.00%.</main>'
+    )
+    scope = products.straight_terms_digest(products.normalized(body, 'main'))
+    assert scope
+    reviewed = dict(reviewed, straight_terms_sha256=scope)
+    monkeypatch.setattr(products, 'approved', lambda _: reviewed)
+    monkeypatch.setattr(depth, 'PMUS_STRAIGHT_TERMS_SHA256', scope)
+    old_state = dict(review_required=dict(approval='prior-page-approval', detected_at=at.isoformat()))
+    changed_combo = body.replace(b'0.03.', b'0.04.').replace(b'2.00%', b'2.50%')
+    verified = attempt(key, changed_combo, at=at, state=old_state)
+    assert verified['last_attempt']['state'] == 'verified'
+    assert depth._pmus_fee({key: verified}, at, dashboard=True)['coefficient'] == '0.11'
+    changed_straights = changed_combo.replace(b'0.11.', b'0.12.')
+    rejected = attempt(key, changed_straights, at=at + timedelta(hours=6), state=verified)
+    assert rejected['last_attempt']['error'] == 'public_product_schedule_changed'
+    assert rejected['last_verified'] == verified['last_verified']
+
+
 def test_ordinary_projection_withholds_changed_terms_but_keeps_frozen_capture(monkeypatch):
     from app.storage import ordinary_publication as live
     from app.storage.current_rows import contract_id

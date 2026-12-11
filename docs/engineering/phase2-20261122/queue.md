@@ -1,5 +1,21 @@
 # Phase 2 completion and deferred backlog
 
+## December 11 full-slate fee inputs
+
+The stored 24-hour slate had 2,146 active Kalshi offers and 2,960 active
+Polymarket US offers. Neither venue had a calculated EV. Of those offers,
+238 Kalshi and 272 Polymarket US already had fair odds and a fee rejection.
+The Kalshi fee product had been in review since December 2 and Polymarket
+US since December 8 Eastern. Novig continued publishing calculated EV.
+
+Kalshi added direct-account guidance to the rounding page and added site
+metadata before the article. The worker recognizes the reviewed article
+and still checks current series and event fee metadata. Polymarket US
+changed combo and deposit terms. Its published standard rates and
+straight-trade rules matched the December 8 review exactly. Predict now
+checks that straight-trade section and retains the full document receipt.
+A change to the reviewed straight or rounding rules still requires review.
+
 ## December 11 Upcoming markets warnings and missing reference odds
 
 At 6:11 PM Eastern the board showed a Novig delay and missing fair odds for

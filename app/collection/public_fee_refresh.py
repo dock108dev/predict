@@ -193,11 +193,15 @@ async def refresh_product(key, state, retrieve, *, clock=now, allowed=lambda: Tr
             async with asyncio.timeout(16):
                 body, evidence['document'] = await retrieve(url, INDEX_BYTES)
             text = products.normalized(body, products.PRODUCTS[key]['tag'])
-            evidence['normalized_sha256'] = sha256(text.encode()).hexdigest()
+            digest = evidence['normalized_sha256'] = sha256(text.encode()).hexdigest()
             evidence['method'] = approval['method']
-            if evidence['normalized_sha256'] not in (approval['normalized_sha256'], approval.get('alternate_normalized_sha256')):
+            straight_match = False
+            if expected := approval.get('straight_terms_sha256'):
+                evidence['straight_terms_sha256'] = products.straight_terms_digest(text)
+                straight_match = evidence['straight_terms_sha256'] == expected
+            if not straight_match and digest not in (approval['normalized_sha256'], approval.get('alternate_normalized_sha256')):
                 raise ReviewRequired('public_product_schedule_changed')
-            receipt = (approval.get('reviewed_receipt') if evidence['normalized_sha256'] == approval['normalized_sha256']
+            receipt = (approval.get('reviewed_receipt') if straight_match or digest == approval['normalized_sha256']
                        else approval.get('alternate_reviewed_receipt'))
             if receipt:
                 evidence['reviewed_receipt'] = receipt

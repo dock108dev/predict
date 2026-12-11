@@ -22,7 +22,7 @@ from app.comparison.snapshot_fee_outcome import reviews
 from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
 from app.dashboard.current_contract import price
 from app.dashboard.session_projection import stable
-from app.fees.product_schedules import for_offer, read_all
+from app.fees.product_schedules import PMUS_STRAIGHT_TERMS_SHA256, for_offer, read_all
 from app.storage import current_native_desk, experiment_depth, native_market_metadata
 from app.storage.current_rows import event_id as current_event_id
 from app.storage.store import exact_time, stamp
@@ -86,7 +86,8 @@ def _pmus_fee(products, at, *, dashboard=False):
             evidence = (state.get('last_verified') or {}).get('retrieval') or evidence
         doc = evidence.get('document') or {}
         digest = evidence.get('normalized_sha256')
-        if (digest not in (PMUS_CURRENT_HASH, PMUS_PRIOR_CURRENT_HASH)
+        reviewed_terms = evidence.get('straight_terms_sha256') == PMUS_STRAIGHT_TERMS_SHA256
+        if ((not reviewed_terms and digest not in (PMUS_CURRENT_HASH, PMUS_PRIOR_CURRENT_HASH))
                 or doc.get('url') != PMUS_TERMS or doc.get('http_status') != 200):
             raise ValueError('polymarket_us_current_terms_unreviewed')
         retrieved = stamp(doc['retrieved_at'])

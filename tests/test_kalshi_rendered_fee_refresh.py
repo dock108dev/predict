@@ -202,6 +202,17 @@ def test_unavailable_pdf_allows_scoped_unchanged_terms_only(sources, monkeypatch
     assert products.for_offer({kalshi.KEY: revised}, {'venue': 'kalshi'}, AT)['unavailable_reason'] == products.REVIEW_REQUIRED
 
 
+def test_rounding_page_metadata_can_change_without_changing_reviewed_terms(sources):
+    sources[kalshi.ROUNDING] = '---\nsearch: Updated navigation\n---\n' + sources[kalshi.ROUNDING]
+    verified = attempt(sources, None)
+    assert verified['last_attempt']['state'] == 'verified'
+
+    sources[kalshi.ROUNDING] = sources[kalshi.ROUNDING].replace('ceil_6dp(model_fee)', 'floor_6dp(model_fee)')
+    changed = attempt(sources, verified)
+    assert changed['last_attempt']['error'] == 'kalshi_rounding_terms_changed'
+    assert changed['last_verified'] == verified['last_verified']
+
+
 def test_direct_pdf_is_compared_before_market_checks(sources, monkeypatch):
     from app.collection import kalshi_fee_renderer
 
