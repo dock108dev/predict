@@ -64,6 +64,22 @@ def roles(markets, league):
     return canonical, labels, subjects
 
 
+def _schedule_matchup(description, league, canonical, subjects):
+    if not isinstance(description, str) or len(description) > 256:
+        return None
+    away, at, home = description.partition(" @ ")
+    if not at or " @ " in home or not away.strip() or not home.strip():
+        return None
+    names = dict(away=away.strip(), home=home.strip())
+    teams = {side: resolve_team(dict(id=subjects[side], name=name), league, "novig")
+             for side, name in names.items()}
+    if (not all(teams.values()) or teams["home"] == teams["away"]
+            or any(canonical[side] not in (team, "novig:team:" + subjects[side])
+                   for side, team in teams.items())):
+        return None
+    return dict(teams, title=names["away"] + " at " + names["home"])
+
+
 def bindings(event, markets, event_proof, *, at, dashboard=False):
     league, eid = event["league"], event["eventId"]
     if event.get("status") != "OPEN_PREGAME" or _fresh(
@@ -72,6 +88,9 @@ def bindings(event, markets, event_proof, *, at, dashboard=False):
         return {}
     members = {mid: m for mid, m in markets.items() if m["eventId"] == eid}
     canonical, labels, subjects = roles(members, league)
+    # Keep the verified market roles and odds labels as admitted. The full
+    # event name can resolve the schedule when those labels are abbreviations.
+    matchup = _schedule_matchup(event.get("description"), league, canonical, subjects) if dashboard else None
     start = datetime.fromtimestamp(event["startsTs"] / 1000, timezone.utc)
     external = event.get("ids") or {}
     shared = {}
@@ -96,6 +115,7 @@ def bindings(event, markets, event_proof, *, at, dashboard=False):
             vendor_ids=shared,
             source_url="https://docs.novig.com/api/catalog",
             receipt=event_proof,
+            **({"schedule_matchup": matchup} if matchup else {}),
         ),
     )
     output = {}

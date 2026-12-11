@@ -591,7 +591,8 @@ def current_games(db, *, at, until, sport=None, family=None, venue=None, search=
                 e.facts->>'home' home, e.facts->>'away' away,
                 e.facts->>'game_number' game_number, NULL::jsonb teams,
                 e.native_event_id trail_event_id,
-                e.facts#>>'{shared_provider_ids,novig_event}' linked_novig, NULL::jsonb novig_link
+                e.facts#>>'{shared_provider_ids,novig_event}' linked_novig, NULL::jsonb novig_link,
+                NULL::text schedule_title
             FROM public.current_event e
             WHERE e.provider='sportsgameodds' AND NOT COALESCE("""
         + phase_closed("e")
@@ -603,7 +604,7 @@ def current_games(db, *, at, until, sport=None, family=None, venue=None, search=
                        f.facts#>>'{event_context,teams,home,name}') title,
                 NULL,NULL,f.facts#>>'{event_context,game_number}',
                 f.facts#>'{event_context,teams}',f.event_id,NULL,
-                f.facts#>'{event_context,bookmaker_event_links,novig}'
+                f.facts#>'{event_context,bookmaker_event_links,novig}',NULL
             FROM public.current_sgo_event_frame f
             CROSS JOIN LATERAL (SELECT f.facts->'event_context' AS facts) context
             WHERE f.facts#>>'{event_context,phase}'='pregame'
@@ -632,9 +633,11 @@ def current_games(db, *, at, until, sport=None, family=None, venue=None, search=
             WHERE %s::boolean OR o.event_id IS NOT NULL
             UNION ALL
             SELECT o.event_id,o.league,o.kickoff,head.record#>>'{event,title}',
-                head.record#>>'{event,home}',head.record#>>'{event,away}',
+                COALESCE(head.record#>>'{event,native_role_evidence,schedule_matchup,home}',head.record#>>'{event,home}'),
+                COALESCE(head.record#>>'{event,native_role_evidence,schedule_matchup,away}',head.record#>>'{event,away}'),
                 head.record#>>'{event,game_number}',NULL,
-                head.game_link->>'sgo_event_id',NULL,NULL,true
+                head.game_link->>'sgo_event_id',NULL,NULL,
+                head.record#>>'{event,native_role_evidence,schedule_matchup,title}',true
             FROM offered o JOIN public.native_trading_offer head ON head.id=o.offer_id
             WHERE NOT EXISTS (SELECT 1 FROM schedule s WHERE s.event_id=o.event_id)
         )
@@ -694,7 +697,8 @@ def schedule_display(games, represented=None, *, represented_only=False):
             continue
         trails = {game['trail_event_id'] for game in sources if game.get('trail_event_id')}
         picked = next((game for game in sources if game.get('trail_event_id')), sources[0])
-        item = {key: picked[key] for key in ('event_id', 'league', 'title')}
+        item = dict(event_id=picked['event_id'], league=picked['league'],
+                    title=picked.get('schedule_title') or picked['title'])
         item.update(kickoff=kickoff.isoformat(), trail_event_id=next(iter(trails)) if len(trails) == 1 else None)
         schedule.append(item)
         if not has_offers:

@@ -21,6 +21,13 @@ behind each offer, so an occurrence represented by a native book leaves the
 schedule-only list. Financial matching continues to use the existing exact
 offer, book, and reference identities.
 
+Installed phone WebKit exposed a second case. A Novig market could label the
+same game “Grand Canyon at MEM” while the event resource already said
+“Grand Canyon @ Memphis.” The collector now retains the resolved full names
+for the schedule when both team roles resolve and any known market role
+agrees. It keeps the original market labels, participant IDs, and sizing
+inputs. The same catalog read supplies the full names.
+
 The publisher keeps the existing 30-second refresh status and enforces its
 existing 150-second prepared Dashboard lifetime on live fallbacks. A newer
 GET cannot extend an expired board. A cold browser receives a waiting state.
