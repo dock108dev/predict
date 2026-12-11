@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app.dashboard.prepared_views import MAX_INDEX_BYTES, PreparedViews
+from app.dashboard.prepared_views import MAX_INDEX_BYTES, VIEW_TTL, PreparedViews
 from app.dashboard.dashboard_worktable import DashboardWorktable
 from app.dashboard.dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot
 
@@ -91,6 +91,13 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             assert delayed.status == 200
             assert json.loads(delayed.body)['snapshot_state'] == 'delayed'
             assert json.loads(delayed.body)['rows'] == old_body['rows']
+            observed_at = NOW + timedelta(seconds=VIEW_TTL['dashboard'])
+            expired = response(worktable, old.headers['ETag'])
+            assert expired.status == 200
+            assert json.loads(expired.body) == dict(worktable=True, snapshot_state='expired',
+                                                    served_at=observed_at.isoformat())
+            assert json.loads(response(DashboardWorktable(prepared, build)).body) == json.loads(expired.body)
+            assert prepared.frame('dashboard', at=observed_at)['rows'] == old_body['rows']
             frames.put_nowait(dict(rows=[quote('new', 'NBA')], read_at=observed_at.isoformat()))
             await asyncio.sleep(0)
             latest = response(worktable, old.headers['ETag'])
@@ -107,6 +114,36 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
           patch('app.dashboard.dashboard_worktable.monotonic', side_effect=lambda: elapsed),
           patch('app.dashboard.dashboard_worktable.REFRESH_SECONDS', 0)):
         asyncio.run(check())
+
+
+def test_dashboard_schedule_groups_participants_and_kickoff_before_selecting_missing_games():
+    kickoff = NOW + timedelta(hours=1)
+
+    def game(event_id, title, **overrides):
+        return dict(dict(event_id=event_id, title=title, league='NCAAB', kickoff=kickoff.isoformat(),
+                         home='portland', away='lamar'), **overrides)
+
+    quote = dict(id='spread', league='NCAAB', family='spread', venue='kalshi', game='LAM at Portland',
+                 canonical_game_id='source:kalshi:moneyline', native_source=dict(native_event_id='spread'),
+                 kickoff=kickoff.isoformat(), posted=dict(native_price_probability='1/2'),
+                 calculation=dict(net_ev_ratio='1/10'), book_status='fresh')
+    novig_id = '01a251f9-b036-7311-969e-db918c1fb7dd'
+    games = [game('kalshi:moneyline', 'LAM at Portland'), game('kalshi:spread', 'Lamar at Portland'),
+             game('polymarket_us:game', 'Lamar at Portland'),
+             game(f'novig:{novig_id}', 'LAM at Portland', away='novig:team:lam'),
+             game('sgo-game', 'Lamar Cardinals at Portland', trail_event_id='sgo-game',
+                  novig_link=dict(host='novig.com', path=f'/event-markets/{novig_id}/sportsgameodds')),
+             game('rematch', 'Lamar Cardinals at Portland', kickoff=(kickoff + timedelta(hours=1)).isoformat()),
+             game('numbered', 'Lamar Cardinals at Portland', game_number='2'),
+             game('other', 'Lamar at Portland', away='different-lamar')]
+    board = DashboardSnapshot(dict(rows=[quote], read_at=NOW.isoformat(), scheduled_games=games))
+    packet = board.select(None, None, None, **DEFAULT_VIEW)
+    assert [row['event_id'] for row in packet['scheduled_games']] == ['sgo-game', 'rematch', 'numbered', 'other']
+    assert packet['scheduled_games'][0]['trail_event_id'] == 'sgo-game'
+    assert [row['event_id'] for row in packet['schedule_only']] == ['rematch', 'numbered', 'other']
+    narrow = board.select('NCAAB', 'spread', 'kalshi', **DEFAULT_VIEW)
+    assert [row['event_id'] for row in narrow['scheduled_games']] == ['sgo-game']
+    assert not narrow['schedule_only']
 
 
 def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_path):

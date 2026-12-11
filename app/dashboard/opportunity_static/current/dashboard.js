@@ -406,12 +406,19 @@ function deliveryDue(packet = snapshot, now = dashboardClock.now()) {
   return Date.parse(packet?.delivery_due_at || packet?.snapshot_valid_until) <= now;
 }
 
+function expiredWorktable(packet = snapshot, now = dashboardClock.now()) {
+  return packet?.worktable && (packet.snapshot_state === 'expired' || Date.parse(packet.snapshot_expires_at) <= now);
+}
+
+const expiredBoardMessage = 'Board refresh delayed. Waiting for an updated board.';
+
 function verificationRank(row) {
   return liveEV(row) ? 0 : row.last_seen ? 2 : 1;
 }
 
 function savedBoard() {
-  return boardReadFailed || ['refreshing', 'deferred'].includes(snapshot?.snapshot_state) || delayedSnapshot() || deliveryDue();
+  return boardReadFailed || ['refreshing', 'deferred'].includes(snapshot?.snapshot_state) ||
+    delayedSnapshot() || deliveryDue() || expiredWorktable();
 }
 
 function savedLiveRow(row) {
@@ -1282,7 +1289,7 @@ function renderSchedule(games = [], slate = false) {
   scheduleOnly.hidden = !upcoming.length;
   scheduleGames.replaceChildren(...upcoming.map(game => {
     const item = node('li', `${game.title} · ${game.league} · ${dateTime(game.kickoff)}`);
-    if (game.event_id) item.append(' · ', t10TrailLink({event_id: game.event_id}));
+    if (game.trail_event_id) item.append(' · ', t10TrailLink({event_id: game.trail_event_id}));
     return item;
   }));
 }
@@ -1775,12 +1782,15 @@ function showBoardStatus(message, state = 'checked') {
 
 function render(packet) {
   const scrollY = window.scrollY;
+  const now = dashboardClock.now();
+  const expired = expiredWorktable(packet, now);
+  if (expired) packet = {...packet, rows: [], scheduled_games: [], schedule_only: [], positive_offers: [],
+    venue_books: [], valuation_coverage: undefined, total: 0, live_total: 0};
   renderVenueBooks(packet.venue_books);
   renderFollow();
   showAppliedFilters(packet.filters || requestedThresholds);
   renderSnapshotClock(packet);
   renderBoardCoverage(packet);
-  const now = dashboardClock.now();
   const ranked = rankedView();
   const currentRanking = !packet.worktable && ranked && !offset ? (packet.ranked_offers || [])
     .filter(liveEV)
@@ -1838,7 +1848,9 @@ function render(packet) {
     (!venue || entry.venue === venue) && entry.access && priceUpdatesDelayed(entry.access));
   const feedMessage = delayedVenues.length
     ? `${delayedVenues.map(entry => bookName(entry.venue)).join(', ')} price updates delayed.` : '';
-  if (!boardReadFailed) {
+  if (expired) {
+    showBoardStatus(expiredBoardMessage, 'unavailable');
+  } else if (!boardReadFailed) {
     const due = deliveryDue(packet, now);
     if (delayedSnapshot(packet) || (!packet.worktable && due)) {
       showBoardStatus([feedMessage, 'Board refresh delayed. Showing last published offers.'].filter(Boolean).join(' '), 'saved');
@@ -1849,7 +1861,7 @@ function render(packet) {
     } else if (failedSports.size) showBoardStatus(`Live updates delayed for ${[...failedSports.keys()].join(', ')}.`, 'saved');
     else showBoardStatus([feedMessage, message].filter(Boolean).join(' '), feedMessage ? 'saved' : 'checked');
   }
-  pages.hidden = !currentRows.length && !offset;
+  pages.hidden = expired || (!currentRows.length && !offset);
   previous.hidden = next.hidden = !offset && !packet.landing_sampled && packet.total <= pageSize();
   const pageStatus = byId('dashboard-page');
   const range = page.length ? `${packet.offset + 1}–${packet.offset + page.length}` +
@@ -1885,7 +1897,8 @@ function scheduleDisplay() {
   // A recorded quote changes on publication. Only actual market lifecycle
   // boundaries need a local redraw without a new receipt.
   const lifecycle = [...quotes.map(marketDeadline),
-    ...(snapshot.scheduled_games || []).map(game => Date.parse(game.kickoff))];
+    ...(snapshot.scheduled_games || []).map(game => Date.parse(game.kickoff)),
+    Date.parse(snapshot.snapshot_expires_at)];
   const deadline = Math.min(...lifecycle.filter(at => at > now));
   if (!Number.isFinite(deadline)) return;
   displayTimer = setTimeout(() => {
@@ -2336,12 +2349,24 @@ async function refresh(resetOrder = false, manual = false) {
       usingWorktable = true;
       stopFocusedRead();
     }
+    if (packet.snapshot_state === 'expired') {
+      retryDelay = worktableReadDelay;
+      snapshotWaiting = !snapshot;
+      if (snapshot?.worktable) {
+        snapshot = {...snapshot, snapshot_state: 'expired'};
+        if (!observeClock()) render(snapshot);
+      } else {
+        showBoardStatus(expiredBoardMessage, 'unavailable');
+      }
+      return;
+    }
     if (packet.snapshot_state === 'preparing' || packet.snapshot_state === 'unavailable') {
       snapshotWaiting = !snapshot;
       retryDelay = usingWorktable ? worktableReadDelay : snapshotWaitingDelay;
       boardReadFailed = Boolean(snapshot);
       if (snapshot) render(snapshot);
-      const message = snapshot ? 'Board refresh delayed. Showing last published offers.'
+      const message = expiredWorktable() ? expiredBoardMessage
+        : snapshot ? 'Board refresh delayed. Showing last published offers.'
         : packet.snapshot_state === 'preparing' ? 'Preparing the market list…'
         : 'Market list temporarily unavailable.';
       showBoardStatus(message, snapshot ? 'saved' : packet.snapshot_state);
@@ -2436,7 +2461,8 @@ async function refresh(resetOrder = false, manual = false) {
       : 'Live offers could not be read.';
     if (preserve) render(snapshot);
     const nextStep = preserve ? ' Showing the last successful read.' : broad ? '' : ' Refresh to try again.';
-    showBoardStatus(failure + nextStep, preserve ? 'saved' : 'unavailable');
+    const expired = expiredWorktable();
+    showBoardStatus(expired ? expiredBoardMessage : failure + nextStep, preserve && !expired ? 'saved' : 'unavailable');
     recovery.hidden = !broad;
     restoreDashboardWindow(Boolean(returnQuotePosition));
     if (preserve && !usingWorktable) recoverBoardScopes();

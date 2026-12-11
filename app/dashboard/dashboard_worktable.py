@@ -14,7 +14,7 @@ from app.diagnostics import failure
 from app.storage.store import hashed, stamp
 from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot, apply_saved_availability, page_etag
 from .local_security import HEADERS
-from .prepared_views import MAX_FRAME_BYTES, _encoded, utc
+from .prepared_views import MAX_FRAME_BYTES, VIEW_TTL, _encoded, utc
 
 
 # A visible Dashboard polls the published page every five seconds. Leave
@@ -100,6 +100,12 @@ class DashboardWorktable:
                 packet = saved
         overdue = page.started is not None and monotonic() - page.started >= SLOW_BUILD_SECONDS
         delayed = page.failed or overdue
+        expires = None
+        if packet is not None:
+            expires = stamp(packet['snapshot_built_at']) + timedelta(seconds=VIEW_TTL['dashboard'])
+            if at >= expires:
+                return web.json_response(dict(worktable=True, snapshot_state='expired',
+                                              served_at=at.isoformat()), headers=HEADERS)
         if packet is None:
             state = 'unavailable' if delayed else 'preparing'
             return web.json_response(dict(worktable=True, snapshot_state=state), headers=HEADERS)
@@ -128,6 +134,7 @@ class DashboardWorktable:
                                       availability_revision=availability_revision,
                                       publication_revision=packet['read_at'], delivery_due_at=deadline.isoformat(),
                                       snapshot_valid_until=deadline.isoformat(),
+                                      snapshot_expires_at=expires.isoformat(),
                                       served_at=at.isoformat()), headers=headers)
 
     async def run(self):

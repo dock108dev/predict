@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 import re
 
 from app.storage.current_pregame_depth import unknown
-from app.storage.native_trading_dashboard import BOOK_GAP, _stored_calculation, dashboard_price
+from app.storage.native_trading_dashboard import BOOK_GAP, _stored_calculation, dashboard_price, schedule_display
 from app.storage.store import hashed, stamp
 
 
@@ -80,7 +80,10 @@ class DashboardSnapshot:
                             last_priced[row['venue']] = max(last_priced.get(row['venue'], ''), received)
                 if venue and row.get('venue') != venue:
                     continue
-                represented.add(event)
+                native_event = native.get('native_event_id')
+                covered_event = row.get('source_event_id') or (
+                    f"{row['venue']}:{native_event}" if native_event else event)
+                represented.add((covered_event, kickoff))
                 visible_offers += 1
                 unavailable += bool(row.get('_valuation_unavailable'))
                 in_band = price is not None and earliest <= price <= latest
@@ -108,7 +111,6 @@ class DashboardSnapshot:
         options.sort(key=lambda group: _order(group[0], view, sort))
         for kickoff, game in self.schedule:
             if (upcoming and kickoff <= until and (not sport or sport == game['league'])
-                    and (not (family or venue) or game['event_id'] in represented)
                     and _search(term, game['title'], game['event_id'])):
                 schedule.append(game)
         rows = []
@@ -130,6 +132,7 @@ class DashboardSnapshot:
                                     expiries=[dict(at=at, count=count) for at, count in sorted(expiries.items())]))
             venue_summary.append(dict(venue=name, confirmed_priced_markets=len(book_markets[name]),
                                       next_expiry_at=min(expiries, default=None)))
+        schedule, schedule_only = schedule_display(schedule, represented, represented_only=bool(family or venue))
         return dict(
             self.packet, rows=rows, total=len(options), offset=offset, stored_offers=visible_offers,
             live_total=sum(group[0][2] is not None for group in options) if ranked else 0,
@@ -139,7 +142,7 @@ class DashboardSnapshot:
                                     current_reference=referenced, modeled=modeled, execution_recheck=rechecks),
             availability=dict(price_available=bool(priced), inputs_unavailable=bool(unavailable),
                               pull_incomplete=False),
-            scheduled_games=schedule, schedule_only=[game for game in schedule if game['event_id'] not in represented],
+            scheduled_games=schedule, schedule_only=schedule_only,
             positive_offers=[_display(row, view, True, False) for row in candidates],
             venue_books=venue_books,
             confirmed_venue_books=dict(scope=dict(sport=sport, family=family,

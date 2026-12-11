@@ -1576,6 +1576,10 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
             if failed:
                 route.fulfill(status=503)
                 return
+            if state == 'expired':
+                route.fulfill(json=dict(worktable=True, snapshot_state=state,
+                                        served_at=(at + timedelta(seconds=served_after)).isoformat()))
+                return
             if route.request.headers.get('if-none-match') == f'"{revision}"' and state == 'ready':
                 route.fulfill(status=304)
                 return
@@ -1588,6 +1592,7 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
                 publication_revision=built.isoformat(),
                 served_at=(at + timedelta(seconds=served_after)).isoformat(), snapshot_built_at=built.isoformat(),
                 snapshot_valid_until=(built + timedelta(seconds=30)).isoformat(),
+                snapshot_expires_at=(built + timedelta(seconds=150)).isoformat(),
                 focused_updates=True, focused_scopes=True, ranked_offers=[second],
                 venue_books=[dict(venue='novig', access=dict(activity=dict(state=feed_state)))],
                 rows=rows, total=len(rows), offset=0))
@@ -1662,6 +1667,28 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
             refresh.click()
         expect(refresh).to_be_enabled()
         expect(rows.first).to_have_attribute('data-bet', 'c')
+        failed = True
+        page.clock.fast_forward(152_000)
+        expired = page.get_by_text('Board refresh delayed. Waiting for an updated board.', exact=True)
+        expect(expired).to_be_visible()
+        expect(rows).to_have_count(0)
+        failed = False
+        state = 'expired'
+        served_after = 182
+        refresh.click()
+        expect(expired).to_be_visible()
+        expect(rows).to_have_count(0)
+        cold = browser.new_page(viewport={'width': width, 'height': 844})
+        cold.route('**/*', serve)
+        cold.goto('http://predict.fixture/')
+        expect(cold.get_by_text(expired.inner_text(), exact=True)).to_be_visible()
+        expect(cold.locator('#dashboard-rows tr')).to_have_count(0)
+        cold.close()
+        revision = served_after = 183
+        state = 'ready'
+        refresh.click()
+        expect(rows.first).to_have_attribute('data-bet', 'c')
+        expect(expired).to_be_hidden()
         assert page.evaluate('window.boardInstance')
         assert {path for path, _ in requests} == {"/api/research/dashboard"}
         browser.close()

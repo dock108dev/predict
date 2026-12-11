@@ -1,5 +1,33 @@
 # Phase 2 completion and deferred backlog
 
+## December 11 Dashboard fallback expiry and schedule display
+
+The attached iPhone screenshot was captured December 10 at 10:32 AM Eastern
+and showed the previous evening's board. This predates the uninterrupted
+publisher installed that afternoon. On December 11 the signed-in 390 px WebKit
+baseline read a board built 3.8 seconds earlier. It still listed 113 schedule
+entries and treated all 113 as missing venue offers. Lamar–Oregon State appeared
+three times, and Grand Canyon–Memphis appeared four times. The native sources
+had exact team roles and start times. Kalshi also recorded a shared occurrence
+across its moneyline, spread, and total event IDs.
+
+The Dashboard groups schedule entries by the stored team roles and exact
+kickoff and honors the retained Novig event link at that same kickoff. The
+December 10 SportsGameOdds frame supplies Lamar–Portland's roles and exact
+Novig event link. A replay with those retained facts reduces the abbreviated
+and full titles to one entry with the actual T−10 trail. It preserves rematches
+and numbered games. Coverage uses the actual source event ID and kickoff
+behind each offer, so an occurrence represented by a native book leaves the
+schedule-only list. Financial matching continues to use the existing exact
+offer, book, and reference identities.
+
+The publisher keeps the existing 30-second refresh status and enforces its
+existing 150-second prepared Dashboard lifetime on live fallbacks. A newer
+GET cannot extend an expired board. A cold browser receives a waiting state.
+An open tab also removes expired rows and schedule entries while offline and
+adopts the next successful publication on the same page. The expiry check
+does not modify retained views.
+
 ## December 11 Novig transport recovery
 
 The 8:01 AM Eastern Dashboard showed the Denver–UTSA Novig moneyline last

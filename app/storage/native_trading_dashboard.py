@@ -1,6 +1,6 @@
 """Passive current-board, exact-offer and coverage reads from committed native storage."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from copy import deepcopy
 from datetime import timedelta, timezone
 from fractions import Fraction as F
@@ -587,7 +587,11 @@ def current_games(db, *, at, until, sport=None, family=None, venue=None, search=
     games = db.execute(
         """WITH schedule AS (
             SELECT e.native_event_id event_id, e.competition league,
-                e.scheduled_start::timestamptz kickoff, e.facts->>'title' title
+                e.scheduled_start::timestamptz kickoff, e.facts->>'title' title,
+                e.facts->>'home' home, e.facts->>'away' away,
+                e.facts->>'game_number' game_number, NULL::jsonb teams,
+                e.native_event_id trail_event_id,
+                e.facts#>>'{shared_provider_ids,novig_event}' linked_novig, NULL::jsonb novig_link
             FROM public.current_event e
             WHERE e.provider='sportsgameodds' AND NOT COALESCE("""
         + phase_closed("e")
@@ -596,7 +600,10 @@ def current_games(db, *, at, until, sport=None, family=None, venue=None, search=
             SELECT f.event_id, f.facts#>>'{event_context,league}' league,
                 (f.facts->>'starts_at')::timestamptz kickoff,
                 concat(f.facts#>>'{event_context,teams,away,name}', ' at ',
-                       f.facts#>>'{event_context,teams,home,name}') title
+                       f.facts#>>'{event_context,teams,home,name}') title,
+                NULL,NULL,f.facts#>>'{event_context,game_number}',
+                f.facts#>'{event_context,teams}',f.event_id,NULL,
+                f.facts#>'{event_context,bookmaker_event_links,novig}'
             FROM public.current_sgo_event_frame f
             CROSS JOIN LATERAL (SELECT f.facts->'event_context' AS facts) context
             WHERE f.facts#>>'{event_context,phase}'='pregame'
@@ -624,11 +631,14 @@ def current_games(db, *, at, until, sport=None, family=None, venue=None, search=
             SELECT s.*,o.event_id IS NOT NULL has_offers FROM schedule s LEFT JOIN offered o USING(event_id)
             WHERE %s::boolean OR o.event_id IS NOT NULL
             UNION ALL
-            SELECT o.event_id,o.league,o.kickoff,head.record#>>'{event,title}',true
+            SELECT o.event_id,o.league,o.kickoff,head.record#>>'{event,title}',
+                head.record#>>'{event,home}',head.record#>>'{event,away}',
+                head.record#>>'{event,game_number}',NULL,
+                head.game_link->>'sgo_event_id',NULL,NULL,true
             FROM offered o JOIN public.native_trading_offer head ON head.id=o.offer_id
             WHERE NOT EXISTS (SELECT 1 FROM schedule s WHERE s.event_id=o.event_id)
         )
-        SELECT event_id,league,kickoff,title,has_offers FROM games
+        SELECT * FROM games
         WHERE kickoff>%s AND kickoff<=%s AND league=ANY(%s)
           AND (%s::text IS NULL OR event_id=%s)
           AND """
@@ -638,6 +648,58 @@ def current_games(db, *, at, until, sport=None, family=None, venue=None, search=
          at, until, [sport] if sport else list(SPORTS), event, event, *terms),
     ).fetchall()
     return games
+
+
+def schedule_display(games, represented=None, *, represented_only=False):
+    """Group known schedule occurrences without changing any offer identities."""
+    from app.collection.native_trading_identity import _roles
+    from app.collection.sportsgameodds_current_rows import linked_event_ids, participant_ids
+    from app.normalization.college_registry import sgo_registry
+
+    occurrences, linked = [], defaultdict(list)
+    for game in games:
+        league, kickoff, event_id = game['league'], stamp(game['kickoff']), game['event_id']
+        home, away = game.get('home'), game.get('away')
+        teams = game.get('teams')
+        if isinstance(teams, dict) and all(
+            isinstance(teams.get(side), dict) and isinstance(teams[side].get('name'), str)
+            for side in ('home', 'away')
+        ):
+            roles = participant_ids(teams, league, event_id, sgo_registry())
+            event = dict(roles, id=event_id, competition=league, scheduled_start=kickoff,
+                         participants={teams[side]['name']: roles[side] for side in ('home', 'away')})
+            roles, _ = _roles(event, 'sportsgameodds')
+            home, away = roles['home'], roles['away']
+        matchup = (home, away, game.get('game_number')) if home and away else (event_id,)
+        occurrences.append((league, kickoff, matchup, game))
+        novig = game.get('linked_novig')
+        if not novig and isinstance(game.get('novig_link'), dict):
+            novig = linked_event_ids({'novig': game['novig_link']}).get('novig_event')
+        if novig:
+            linked[league, kickoff, f'novig:{novig}'].append(matchup)
+
+    groups = {}
+    for league, kickoff, matchup, game in occurrences:
+        # The retained exact Novig link also covers an abbreviated display name.
+        anchors = linked.get((league, kickoff, game['event_id']), ())
+        if len(anchors) == 1:
+            matchup = anchors[0]
+        groups.setdefault((league, kickoff, matchup), []).append(game)
+
+    schedule, missing = [], []
+    for (_, kickoff, _), sources in groups.items():
+        has_offers = any(game['has_offers'] if represented is None else
+                         (game['event_id'], kickoff) in represented for game in sources)
+        if represented_only and not has_offers:
+            continue
+        trails = {game['trail_event_id'] for game in sources if game.get('trail_event_id')}
+        picked = next((game for game in sources if game.get('trail_event_id')), sources[0])
+        item = {key: picked[key] for key in ('event_id', 'league', 'title')}
+        item.update(kickoff=kickoff.isoformat(), trail_event_id=next(iter(trails)) if len(trails) == 1 else None)
+        schedule.append(item)
+        if not has_offers:
+            missing.append(item)
+    return schedule, missing
 
 
 def _first_page_heads(db, *, at, until, limit):
@@ -1359,13 +1421,10 @@ def dashboard(
         schedule = current_games(
             db, at=at, until=parameters["until"], sport=sport, family=family, venue=venue, search=search,
         )
-        packet["scheduled_games"] = [
-            dict(event_id=game["event_id"], league=game["league"],
-                 kickoff=game["kickoff"].isoformat(), title=game["title"])
-            for game in schedule
-        ]
-        packet["schedule_only"] = [game for game, status in zip(packet["scheduled_games"], schedule)
-                                   if not status["has_offers"]]
+        if worktable:
+            packet["scheduled_games"] = schedule
+        else:
+            packet["scheduled_games"], packet["schedule_only"] = schedule_display(schedule)
         timings["schedule_only"] = (monotonic() - start) * 1000
     return packet
 
