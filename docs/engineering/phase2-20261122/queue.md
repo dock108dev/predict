@@ -1,5 +1,22 @@
 # Phase 2 completion and deferred backlog
 
+## December 11 Upcoming markets warnings and missing reference odds
+
+At 6:11 PM Eastern the board showed a Novig delay and missing fair odds for
+Rangers–Red Wings. The working tables had exchange offers for the game but
+no SportsGameOdds occurrence. The 5:50 PM discovery run had accepted four
+events before a request already in flight ended the run ahead of NHL.
+
+An ordinary discovery page now waits on pre-dispatch request contention
+and protected T−10 work, keeping its original cursor and slot deadline.
+The existing account and storage admission still govern each dispatch.
+Dashboard feed health uses recent transport and publication progress when
+checking for a stalled turn. A recent response with overdue price
+admission is a processing delay and does not interrupt all Novig books.
+Upcoming markets requires a sustained collector problem and no qualified
+stored prices in scope before raising a collection banner. The ranking
+summary leaves pricing and EV exclusions to the individual offer evidence.
+
 ## December 11 SportsGameOdds usage block
 
 At 5:00 PM Eastern the authenticated account endpoint reported 0 of 100,000

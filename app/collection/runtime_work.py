@@ -29,6 +29,9 @@ def dashboard_feeds(progress, at):
         worker = supervision.get('native_books_' + venue, {})
         state, reason = detail.get('state', 'starting'), detail.get('reason')
         access = progress.get('access_gaps', {}).get(venue)
+        checked = detail.get('checked_at')
+        response = detail.get('last_response_at')
+        publication = detail.get('last_publication_at')
         if progress.get('state') == 'failed':
             state, reason = 'failed', progress.get('reason')
         elif owner.get('state') in ('retrying', 'failed'):
@@ -41,12 +44,15 @@ def dashboard_feeds(progress, at):
             state, reason = discovery['state'], discovery.get('reason')
         elif not detail.get('bindings') and detail.get('discovery_error'):
             state, reason = 'unavailable', 'venue_discovery_failed'
-        elif (checked := detail.get('checked_at')) and stamp(checked) + deadline < at:
+        elif checked and max(stamp(value) for value in (checked, response, publication) if value) + deadline < at:
             state, reason = 'stalled', 'venue_turn_overdue'
         elif state in ('running', 'receiving') and (tried := detail.get('last_attempt_at')):
             accepted = detail.get('last_accepted_at', detail.get('first_attempt_at', tried))
             if stamp(accepted) + deadline < at:
-                state, reason = 'stalled', 'venue_receipt_overdue'
+                if response and stamp(response) + deadline >= at:
+                    state, reason = 'deferred', 'venue_price_admission_overdue'
+                else:
+                    state, reason = 'stalled', 'venue_receipt_overdue'
         attempts = [detail.get(key) for key in ('last_attempt_at', 'last_discovery_attempt_at')]
         detail.update(provider=venue, owner='dashboard_collector', state=state, reason=reason,
                       last_attempt_at=max(filter(None, attempts), default=None),

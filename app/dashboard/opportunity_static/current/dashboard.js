@@ -1268,7 +1268,7 @@ function dashboardState(packet, hasRows) {
     if (!counts.in_odds_range) return 'Posted prices fall outside the applied odds range.';
     if (!counts.at_price_minimum) return 'Fresh books do not show the required executable amount at posted odds or better.';
     if (!counts.current_reference) return 'Offers at the required size lack a current sportsbook reference for the exact line.';
-    return 'Current offers could not be evaluated with verified fees and settlement.';
+    return 'No offers qualify for EV ranking. Open an offer to see its pricing and EV details.';
   }
   if (hasRows) {
     if (state.pull_incomplete) return 'Some odds pulls are incomplete.';
@@ -1710,6 +1710,7 @@ function renderVenueBooks(venues = []) {
     const health = access.collection === 'source_paused' ? 'Paused'
       : access.collection === 'collection_stopped' ? 'Collection stopped'
       : priceUpdatesDelayed(access) ? 'Price updates delayed'
+      : feed?.reason === 'venue_price_admission_overdue' ? 'Price processing delayed'
       : access.reason === 'prophetx_production_affiliate_key_and_tournament_ids_required' ||
         access.reason === 'prophetx_market_data_entitlement_denied' ? 'Access needed'
         : access.reason ? readable(access.reason) : streamGap ? 'Stream interrupted'
@@ -1845,9 +1846,11 @@ function render(packet) {
     : dashboardState(packet, page.length && !(onlyUnranked && packet.live_total === 0));
   const venue = field('venue').value;
   const delayedVenues = savedView() ? [] : (packet.venue_books || []).filter(entry =>
-    (!venue || entry.venue === venue) && entry.access && priceUpdatesDelayed(entry.access));
+    (!venue || entry.venue === venue) && entry.known_markets && entry.access &&
+    priceUpdatesDelayed(entry.access) && entry.access.activity.state !== 'retrying' &&
+    !entry.expiries?.some(bucket => bucket.count > 0 && Date.parse(bucket.at) > now));
   const feedMessage = delayedVenues.length
-    ? `${delayedVenues.map(entry => bookName(entry.venue)).join(', ')} price updates delayed.` : '';
+    ? `Predict collection delayed for ${delayedVenues.map(entry => bookName(entry.venue)).join(', ')}.` : '';
   if (expired) {
     showBoardStatus(expiredBoardMessage, 'unavailable');
   } else if (!boardReadFailed) {

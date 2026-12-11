@@ -408,11 +408,18 @@ class ActivityCollector:
                 self.monitor = await self.new_job('monitor', status)
         if self.refresh_references is not None and await self.refresh_references(status):
             return
-        if self.monitor is not None:
+        if self.monitor is not None and at >= self.monitor.get('retry_at', at):
             try:
                 await self.monitor_turn(status)
             except (ActivityBudgetDelayed, AccountAdmissionDelayed) as exc:
                 reason = exc.reason_code if isinstance(exc, AccountAdmissionDelayed) else str(exc)
+                if isinstance(exc, ActivityBudgetDelayed) and reason in (
+                    'sgo_request_in_flight', 'protected_tminus10_capture_due'
+                ):
+                    # Neither guard dispatched a request. Keep the paid pages
+                    # and cursor in this slot while the other lane finishes.
+                    self.monitor['retry_at'] = exc.retry_at
+                    return
                 self.record_skip(reason, at)
                 await self.end_monitor(reason)
                 if interrupted := getattr(self.worker, 'record_reference_interruption', None):

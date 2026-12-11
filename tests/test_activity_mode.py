@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -154,6 +155,40 @@ def test_monitor_keeps_service_available_after_storage_interruption(monkeypatch)
         await owner.tick()
         assert len(store.runs) == 2
         assert worker.calls
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reason", ["sgo_request_in_flight", "protected_tminus10_capture_due"])
+def test_monitor_retries_same_cursor_after_predispatch_deferral(monkeypatch, reason):
+    async def scenario():
+        store, worker = Store(), Worker()
+        fetch = worker._fetch
+        attempted = []
+
+        async def interrupted(params):
+            attempted.append(deepcopy(params))
+            if len(attempted) == 1:
+                return replace(await fetch(params), next_cursor='second-page')
+            if len(attempted) == 2:
+                raise ActivityBudgetDelayed(reason, worker.now() + timedelta(seconds=4))
+            return replace(await fetch(params), events=[])
+
+        monkeypatch.setattr(worker, '_fetch', interrupted)
+        owner = ActivityCollector(worker, store=store)
+        await owner.tick()
+        assert store.updates[-1][1]['progress']['cursor'] == 'second-page'
+        await owner.tick()
+        assert store.updates[-1][1]['state'] == 'running'
+        worker.at += timedelta(seconds=1)
+        await owner.tick()
+        assert len(attempted) == 2
+        worker.at += timedelta(seconds=3)
+        await owner.tick()
+        assert attempted[1] == attempted[2]
+        assert len(store.runs) == 1
+        assert store.updates[-1][1]['state'] == 'complete'
+        assert store.updates[-1][1]['event_count'] == 1
 
     asyncio.run(scenario())
 
