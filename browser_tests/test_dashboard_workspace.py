@@ -4732,7 +4732,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         loading = page.locator("#dashboard-loading")
         snapshot_clock = page.locator("#dashboard-saved-as-of")
         board_coverage = page.locator("#dashboard-board-coverage")
-        reference_estimate = page.locator("#dashboard-reference-estimate")
+        expect(page.get_by_role("link", name="No recent sportsbook reference in Predict")).to_be_visible()
         expect(status).to_have_text("Preparing the market list…")
         expect(table).to_be_hidden()
         expect(loading).to_be_visible()
@@ -4741,7 +4741,6 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         expect(page.locator("#dashboard-rows tr")).to_have_count(0)
         expect(snapshot_clock).to_be_hidden()
         expect(board_coverage).to_be_hidden()
-        expect(reference_estimate).to_be_hidden()
         assert len(reads) == 1
 
         page.clock.run_for(15_000)
@@ -4764,11 +4763,10 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         if legacy_frame:
             expect(table.get_by_text("Size unavailable", exact=True)).to_have_count(21)
             expect(page.locator("#dashboard-ranked-count")).to_be_hidden()
-            expect(reference_estimate).to_be_hidden()
         else:
             expect(table.get_by_text("$125.00 supported", exact=True)).to_have_count(21)
             expect(page.locator("#dashboard-ranked-count")).to_have_text("21 ranked")
-            expect(reference_estimate).to_be_visible()
+            expect(table.get_by_text("EV using last-known sportsbook odds")).to_have_count(0)
 
         page.evaluate("document.activeElement.blur(); window.scrollTo(0, 420)")
         with page.expect_request("**/api/research/dashboard?*"):

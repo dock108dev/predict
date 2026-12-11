@@ -52,7 +52,6 @@ const recentList = byId('dashboard-recent-quotes');
 const coverage = byId('dashboard-liquidity-coverage');
 const support = byId('dashboard-support');
 const boardCoverage = byId('dashboard-board-coverage');
-const referenceEstimate = byId('dashboard-reference-estimate');
 const coverageStatus = byId('dashboard-liquidity-status');
 const coverageContent = byId('dashboard-liquidity-content');
 const coverageRefresh = byId('dashboard-liquidity-refresh');
@@ -1811,7 +1810,6 @@ function render(packet) {
   displayedRows = currentRows;
   const rankedHere = currentRows.filter(liveEV);
   rankedCount.hidden = !ranked || !rankedHere.length;
-  referenceEstimate.hidden = rankedCount.hidden;
   if (!rankedCount.hidden) {
     const count = `${rankedHere.length} ranked`;
     rankedCount.textContent = count;
@@ -2454,7 +2452,7 @@ async function refresh(resetOrder = false, manual = false) {
       rememberRemoved([]);
       rows.replaceChildren();
       renderVenueBooks();
-      feeNote.hidden = savedAsOf.hidden = rankedCount.hidden = boardCoverage.hidden = referenceEstimate.hidden = true;
+      feeNote.hidden = savedAsOf.hidden = rankedCount.hidden = boardCoverage.hidden = true;
       table.hidden = true;
       pages.hidden = true;
     }
@@ -2527,7 +2525,7 @@ function refreshSelection(resubscribe = true) {
   rows.replaceChildren();
   if (resubscribe) renderSchedule();
   if (resubscribe && !matchesVenueBookScope(confirmedVenueBooks)) renderVenueBooks();
-  feeNote.hidden = savedAsOf.hidden = rankedCount.hidden = boardCoverage.hidden = referenceEstimate.hidden = true;
+  feeNote.hidden = savedAsOf.hidden = rankedCount.hidden = boardCoverage.hidden = true;
   openSnapshot.hidden = true;
   table.hidden = true;
   pages.hidden = true;

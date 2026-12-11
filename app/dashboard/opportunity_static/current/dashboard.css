@@ -138,9 +138,6 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
 .dashboard-support > summary { font-weight: 650; }
 .dashboard-support .workspace-reference-collection { margin-block: .55rem; }
 #dashboard-board-coverage { margin-block: 8px; color: var(--muted); }
-#dashboard-reference-estimate { flex-basis: 100%; }
-#dashboard-reference-estimate { display: none; color: var(--decision-warning); }
-.dashboard-board:has([data-reference-collection]:not([hidden])) #dashboard-reference-estimate:not([hidden]) { display: block; }
 .dashboard-diagnostics { margin-block: .55rem; }
 .dashboard-diagnostics ul { margin: .35rem 0; padding-left: 1.25rem; }
 .dashboard-liquidity-coverage { margin-top: .8rem; }

@@ -6,6 +6,11 @@ At 6:11 PM Eastern the board showed a Novig delay and missing fair odds for
 Rangers–Red Wings. The working tables had exchange offers for the game but
 no SportsGameOdds occurrence. The 5:50 PM discovery run had accepted four
 events before a request already in flight ended the run ahead of NHL.
+The 6:20 PM scheduled run stored the exact game, and the signed-in phone
+board showed Rangers +119 and Detroit −118 fair odds. At 6:21 PM the old
+collector still briefly warned about Novig while it was publishing books.
+Its warning used the start of the read turn even though the latest
+publication was only 29 seconds old.
 
 An ordinary discovery page now waits on pre-dispatch request contention
 and protected T−10 work, keeping its original cursor and slot deadline.
@@ -16,6 +21,8 @@ admission is a processing delay and does not interrupt all Novig books.
 Upcoming markets requires a sustained collector problem and no qualified
 stored prices in scope before raising a collection banner. The ranking
 summary leaves pricing and EV exclusions to the individual offer evidence.
+The sportsbook status link describes the references available in Predict,
+and individual offers keep their dated-reference labels.
 
 ## December 11 SportsGameOdds usage block
 

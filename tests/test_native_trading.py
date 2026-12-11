@@ -140,6 +140,9 @@ def test_novig_transport_and_publication_progress_do_not_fence_current_books():
     feed['last_response_at'] = AT.isoformat()
     assert read() == ('stalled', 'venue_turn_overdue', AT.isoformat())
     feed['last_publication_at'] = later.isoformat()
+    assert read() == ('deferred', 'venue_price_admission_overdue', None)
+    feed['last_publication_at'] = AT.isoformat()
+    feed['checked_at'] = later.isoformat()
     assert read() == ('stalled', 'venue_receipt_overdue', AT.isoformat())
 
 

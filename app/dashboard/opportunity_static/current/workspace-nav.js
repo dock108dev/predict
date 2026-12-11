@@ -65,7 +65,7 @@ const referenceReasons = {
 
 const referenceIssueLabels = {
   blocked: 'Sportsbook updates blocked',
-  stale: 'Sportsbook odds are stale',
+  stale: 'No recent sportsbook reference in Predict',
   paused: 'Sportsbook updates paused',
   retired: 'Sportsbook source retired',
   stopped: 'Sportsbook updates stopped',

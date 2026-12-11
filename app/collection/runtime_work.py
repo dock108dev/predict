@@ -32,6 +32,7 @@ def dashboard_feeds(progress, at):
         checked = detail.get('checked_at')
         response = detail.get('last_response_at')
         publication = detail.get('last_publication_at')
+        delivery_progress = max((stamp(value) for value in (response, publication) if value), default=None)
         if progress.get('state') == 'failed':
             state, reason = 'failed', progress.get('reason')
         elif owner.get('state') in ('retrying', 'failed'):
@@ -44,12 +45,13 @@ def dashboard_feeds(progress, at):
             state, reason = discovery['state'], discovery.get('reason')
         elif not detail.get('bindings') and detail.get('discovery_error'):
             state, reason = 'unavailable', 'venue_discovery_failed'
-        elif checked and max(stamp(value) for value in (checked, response, publication) if value) + deadline < at:
+        elif (checked and stamp(checked) + deadline < at
+              and (delivery_progress is None or delivery_progress + deadline < at)):
             state, reason = 'stalled', 'venue_turn_overdue'
         elif state in ('running', 'receiving') and (tried := detail.get('last_attempt_at')):
             accepted = detail.get('last_accepted_at', detail.get('first_attempt_at', tried))
             if stamp(accepted) + deadline < at:
-                if response and stamp(response) + deadline >= at:
+                if delivery_progress is not None and delivery_progress + deadline >= at:
                     state, reason = 'deferred', 'venue_price_admission_overdue'
                 else:
                     state, reason = 'stalled', 'venue_receipt_overdue'
