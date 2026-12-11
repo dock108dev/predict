@@ -138,12 +138,40 @@ def test_dashboard_schedule_groups_participants_and_kickoff_before_selecting_mis
              game('other', 'Lamar at Portland', away='different-lamar')]
     board = DashboardSnapshot(dict(rows=[quote], read_at=NOW.isoformat(), scheduled_games=games))
     packet = board.select(None, None, None, **DEFAULT_VIEW)
-    assert [row['event_id'] for row in packet['scheduled_games']] == ['sgo-game', 'rematch', 'numbered', 'other']
+    assert [row['event_id'] for row in packet['scheduled_games']] == ['sgo-game', 'numbered', 'other', 'rematch']
     assert packet['scheduled_games'][0]['trail_event_id'] == 'sgo-game'
-    assert [row['event_id'] for row in packet['schedule_only']] == ['rematch', 'numbered', 'other']
+    assert [row['event_id'] for row in packet['schedule_only']] == ['numbered', 'other', 'rematch']
     narrow = board.select('NCAAB', 'spread', 'kalshi', **DEFAULT_VIEW)
     assert [row['event_id'] for row in narrow['scheduled_games']] == ['sgo-game']
     assert not narrow['schedule_only']
+
+
+def test_dashboard_schedule_accepts_fifteen_minutes_without_chaining_occurrences():
+    kickoff = NOW + timedelta(hours=1)
+
+    def game(event_id, minutes, **fields):
+        return dict(dict(event_id=event_id, title='San Antonio Spurs at Boston Celtics', league='NBA',
+                         home='NBA:BOS', away='NBA:SAS',
+                         kickoff=(kickoff + timedelta(minutes=minutes)).isoformat(), has_offers=False), **fields)
+
+    quote = dict(id='offer', league='NBA', family='moneyline', venue='novig', native_source=dict(native_event_id='game'),
+                 kickoff=game('novig:game', 5)['kickoff'], book_status='fresh')
+    board = DashboardSnapshot(dict(rows=[quote], read_at=NOW.isoformat(), scheduled_games=[
+        game('rematch', 16),
+        game('sportsbook', 15, trail_event_id='sportsbook'),
+        game('kalshi:game', 0),
+        game('novig:game', 5),
+        game('game-two', 5, game_number='2'),
+        game('reverse-roles', 5, home='NBA:SAS', away='NBA:BOS'),
+        game('unknown-teams', 5, home=None),
+    ]))
+    packet = board.select(None, None, None, **DEFAULT_VIEW)
+    assert [g['event_id'] for g in packet['scheduled_games']] == [
+        'game-two', 'reverse-roles', 'unknown-teams', 'sportsbook', 'rematch',
+    ]
+    assert packet['scheduled_games'][-2]['kickoff'] == game('sportsbook', 15)['kickoff']
+    assert packet['scheduled_games'][-2]['trail_event_id'] == 'sportsbook'
+    assert [g['event_id'] for g in packet['schedule_only']] == ['game-two', 'reverse-roles', 'unknown-teams', 'rematch']
 
 
 def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_path):

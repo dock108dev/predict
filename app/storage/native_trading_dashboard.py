@@ -653,6 +653,9 @@ def current_games(db, *, at, until, sport=None, family=None, venue=None, search=
     return games
 
 
+SCHEDULE_KICKOFF_TOLERANCE = timedelta(minutes=15)
+
+
 def schedule_display(games, represented=None, *, represented_only=False):
     """Group known schedule occurrences without changing any offer identities."""
     from app.collection.native_trading_identity import _roles
@@ -681,28 +684,38 @@ def schedule_display(games, represented=None, *, represented_only=False):
         if novig:
             linked[league, kickoff, f'novig:{novig}'].append(matchup)
 
-    groups = {}
-    for league, kickoff, matchup, game in occurrences:
+    groups = []
+    latest = {}
+    for league, kickoff, matchup, game in sorted(occurrences, key=lambda occurrence: occurrence[1]):
         # The retained exact Novig link also covers an abbreviated display name.
         anchors = linked.get((league, kickoff, game['event_id']), ())
         if len(anchors) == 1:
             matchup = anchors[0]
-        groups.setdefault((league, kickoff, matchup), []).append(game)
+        key = league, matchup
+        sources = latest.get(key)
+        # Bound the whole group so a chain of small offsets cannot join distant games.
+        if sources is None or kickoff - sources[0][0] > SCHEDULE_KICKOFF_TOLERANCE:
+            sources = latest[key] = []
+            groups.append(sources)
+        sources.append((kickoff, game))
 
     schedule, missing = [], []
-    for (_, kickoff, _), sources in groups.items():
+    for sources in groups:
         has_offers = any(game['has_offers'] if represented is None else
-                         (game['event_id'], kickoff) in represented for game in sources)
+                         (game['event_id'], kickoff) in represented for kickoff, game in sources)
         if represented_only and not has_offers:
             continue
-        trails = {game['trail_event_id'] for game in sources if game.get('trail_event_id')}
-        picked = next((game for game in sources if game.get('trail_event_id')), sources[0])
+        trails = {game['trail_event_id'] for _, game in sources if game.get('trail_event_id')}
+        kickoff, picked = next(((kickoff, game) for kickoff, game in sources if game.get('trail_event_id')),
+                               sources[0])
         item = dict(event_id=picked['event_id'], league=picked['league'],
                     title=picked.get('schedule_title') or picked['title'])
         item.update(kickoff=kickoff.isoformat(), trail_event_id=next(iter(trails)) if len(trails) == 1 else None)
         schedule.append(item)
         if not has_offers:
             missing.append(item)
+    schedule.sort(key=lambda game: stamp(game['kickoff']))
+    missing.sort(key=lambda game: stamp(game['kickoff']))
     return schedule, missing
 
 

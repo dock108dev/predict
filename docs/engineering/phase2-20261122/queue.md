@@ -1,5 +1,17 @@
 # Phase 2 completion and deferred backlog
 
+## December 11 Dashboard kickoff tolerance
+
+The hosted schedule showed Spurs–Celtics at both 8:00 PM and 8:05 PM Eastern.
+The teams and league agreed. The Dashboard now groups schedule rows for the
+same verified home and away teams and game number when the earliest and latest
+reported kickoffs are no more than 15 minutes apart. It displays the linked
+sportsbook schedule time when available and the earliest reported time
+otherwise. Each source record keeps its original time for offer coverage.
+The grouping test covers the exact 15-minute boundary, a 16-minute rematch
+that could chain through an intermediate row, a numbered doubleheader,
+reversed home and away, and an unresolved team.
+
 ## December 11 Dashboard fallback expiry and schedule display
 
 The attached iPhone screenshot was captured December 10 at 10:32 AM Eastern
