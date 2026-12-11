@@ -309,6 +309,8 @@ class SportsGameOddsWorker:
             self.record_account_admission(delayed)
             raise delayed from exc
         self.request_limit = observed['requests_per_minute']
+        if self.metrics.get('account_admission', {}).get('reason_code') == 'sgo_account_usage_unreconciled':
+            self.record_account_admission(None)
         return observed, window
 
     async def dispatch_usage(self):

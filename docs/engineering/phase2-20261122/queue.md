@@ -1,5 +1,24 @@
 # Phase 2 completion and deferred backlog
 
+## December 11 SportsGameOdds usage block
+
+At 5:00 PM Eastern the authenticated account endpoint reported 0 of 100,000
+monthly objects and supplied no reset timestamp. The last reconciled reading
+was 91,540. The final paid request returned three events and brought the local
+settled floor to 91,543. The 160 interrupted reservations covering 194 objects
+remain outstanding. The hosted collector checked usage each minute with
+dispatch enabled and no Stop or source pause. The signed-in Dashboard at
+390 and 1,360 px showed the December 10 3:47:48 PM Eastern last valid receipt.
+
+The collector retries the usage meter and can resume once it reconciles the
+active window or verifies a reset under the existing contract. The configured
+two-reading recovery window opens December 12 at midnight Eastern. That date
+is a local billing estimate. A disposable restart replay with the observed
+counts reproduced a stale blocked diagnostic after the ledger had verified a
+reset. The worker now clears that specific block on successful reconciliation,
+before the next event request. The live board still requires a fresh exact-line
+receipt to calculate fair odds and EV.
+
 ## December 11 earliest confirmed pregame start
 
 For a confirmed matchup with reported starts up to 15 minutes apart, the

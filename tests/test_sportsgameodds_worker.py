@@ -658,6 +658,54 @@ def test_worker_reopens_above_target_window_only_after_expected_authenticated_ze
     asyncio.run(scenario())
 
 
+def test_startup_clears_usage_block_after_verified_reset_before_first_event_request(tmp_path):
+    from app.collection.sportsgameodds_collector import AccountAdmissionDelayed
+    from app.collection.sportsgameodds_ledger import ObjectLedger
+
+    async def scenario():
+        boundary = datetime(2026, 12, 12, 5, tzinfo=timezone.utc)
+        moment = boundary - timedelta(days=1, hours=8)
+        used = 91540
+
+        def observed():
+            return dict(tier='rookie', limit=100000, used=used, requests_per_minute=50,
+                        reset_at=None, at=moment, intervals={'per-month': dict(
+                            max_objects=100000, used_objects=used, used_requests=None)})
+
+        ledger = ObjectLedger(tmp_path / 'quota.sqlite')
+        original = ledger.select_account_window(observed(), initialize=True, now=moment)
+        ledger.apply_managed_account_buffer(original, expected_limit=100000, buffer=5000,
+                                            observed=observed(), now=moment)
+        ledger.reserve(original, 'uncertain', objects=2, now=moment)
+        ledger.interrupt('uncertain', evidence='No confirmed transport outcome')
+        ledger.reserve(original, 'last-page', objects=3, now=moment)
+        ledger.resolve('last-page', charged=3, evidence='Three returned events', now=moment)
+        unresolved = ledger.interruptions(original)
+
+        service = SimpleNamespace(config=deepcopy(DEFAULT), dispatch=True, globally_stopped=False,
+                                  paused_sources=set(), database_mode=True, activity_mode_enabled=True)
+        transport = SimpleNamespace(fetch=AsyncMock(), close=AsyncMock())
+        worker = SportsGameOddsWorker(service, key_loader=lambda:'fixture-secret',
+            usage_reader=AsyncMock(side_effect=lambda _: observed()), transport=transport,
+            ledger_path=ledger.path, study_path=tmp_path/'study.sqlite', now=lambda:moment)
+
+        used = 0
+        for moment in (boundary-timedelta(minutes=2), boundary-timedelta(minutes=1), boundary):
+            with pytest.raises(AccountAdmissionDelayed) as blocked:
+                await worker.initialize()
+            assert blocked.value.fact == 'provider_usage_below_ledger_floor'
+
+        moment = boundary + timedelta(seconds=61)
+        await worker.initialize()
+        assert worker.window_id == worker.collector.window_id != original
+        assert worker.metrics['account_admission'] == dict(state='ready', at=moment.isoformat())
+        assert ledger.status(original)['charged'] == 3
+        assert ledger.interruptions(worker.window_id) == unresolved
+        transport.fetch.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
 def test_owner_buffer_and_eastern_day_pace_allow_a_fresh_turn_with_recent_rolling_spend(tmp_path):
     from app.collection.sportsgameodds_ledger import ObjectLedger
     from app.collection.sportsgameodds_transport import PageResponse
