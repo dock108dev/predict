@@ -929,7 +929,11 @@ def test_novig_native_discovery_binds_both_roles_and_enumerates_unrepresented_li
         novig_bindings(native, {raw["marketId"]: wrong}, proof, at=CUTOFF)
 
 
-def test_novig_schedule_uses_exact_catalog_names_without_rebinding_the_market():
+@pytest.mark.parametrize("description,away,home,title", [
+    ("Grand Canyon @ Memphis", "NCAAB:M:D1:NCAA1104", "NCAAB:M:D1:NCAA404", "Grand Canyon at Memphis"),
+    ("Miami Ohio @ High Point", "NCAAB:M:D1:MIAOH", "NCAAB:M:D1:NCAA19651", "Miami (OH) at High Point"),
+])
+def test_novig_schedule_uses_exact_catalog_names_without_rebinding_the_market(description, away, home, title):
     chosen = dict(binding(line="-10.5"), selected_side="away", league="NCAAB")
     raw = novig_market(chosen, dict(price="0.75", qty=2000))
     proof = dict(novig_receipt(), status=200)
@@ -937,7 +941,7 @@ def test_novig_schedule_uses_exact_catalog_names_without_rebinding_the_market():
     raw["outcomes"][0]["name"] = "GC -10.5"
     raw["outcomes"][1]["name"] = "MEM +10.5"
     native = dict(eventId=uid(1), league="NCAAB", status="OPEN_PREGAME", startsTs=raw["startsTs"],
-                  description="Grand Canyon @ Memphis")
+                  description=description)
     markets = {raw["marketId"]: raw}
     original = novig_bindings(dict(native, description=None), markets, proof, at=CUTOFF, dashboard=True)
     enriched = novig_bindings(native, markets, proof, at=CUTOFF, dashboard=True)
@@ -946,8 +950,7 @@ def test_novig_schedule_uses_exact_catalog_names_without_rebinding_the_market():
         event = book["_record"]["event"]
         assert event["title"] == original[cid]["_record"]["event"]["title"] == "GC at MEM"
         assert book["contract"] == original[cid]["contract"]
-        assert event["native_role_evidence"]["schedule_matchup"] == dict(
-            home="NCAAB:M:D1:NCAA404", away="NCAAB:M:D1:NCAA1104", title="Grand Canyon at Memphis")
+        assert event["native_role_evidence"]["schedule_matchup"] == dict(home=home, away=away, title=title)
 
     # Keep the outcome authority if the two descriptions disagree.
     raw["outcomes"][0]["name"] = "Lamar -10.5"

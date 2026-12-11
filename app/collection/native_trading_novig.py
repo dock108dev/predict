@@ -71,6 +71,9 @@ def _schedule_matchup(description, league, canonical, subjects):
     if not at or " @ " in home or not away.strip() or not home.strip():
         return None
     names = dict(away=away.strip(), home=home.strip())
+    if league == "NCAAB":
+        # Novig's event catalog uses this spelling for the Ohio RedHawks.
+        names = {side: "Miami (OH)" if name == "Miami Ohio" else name for side, name in names.items()}
     teams = {side: resolve_team(dict(id=subjects[side], name=name), league, "novig")
              for side, name in names.items()}
     if (not all(teams.values()) or teams["home"] == teams["away"]

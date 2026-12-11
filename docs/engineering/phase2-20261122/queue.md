@@ -27,6 +27,10 @@ same game “Grand Canyon at MEM” while the event resource already said
 for the schedule when both team roles resolve and any known market role
 agrees. It keeps the original market labels, participant IDs, and sizing
 inputs. The same catalog read supplies the full names.
+The Miami–High Point witness uses Novig's “Miami Ohio” spelling. The
+schedule projects it to the existing Miami (OH) identity. The official
+[Miami game center](https://miamiredhawks.com/game-center/21094) confirms
+the same December 12 opponent and start time.
 
 The publisher keeps the existing 30-second refresh status and enforces its
 existing 150-second prepared Dashboard lifetime on live fallbacks. A newer
