@@ -848,6 +848,7 @@ version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
+    { name = "anyio" },
     { name = "httpx" },
     { name = "orjson" },
     { name = "psycopg", extra = ["binary"] },
@@ -866,6 +867,7 @@ stream = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.12,<4" },
+    { name = "anyio", specifier = ">=4,<5" },
     { name = "cryptography", marker = "extra == 'stream'", specifier = ">=50.0.0,<52" },
     { name = "httpx", specifier = ">=0.28,<0.30" },
     { name = "keyring", marker = "extra == 'stream'", specifier = ">=25,<26" },

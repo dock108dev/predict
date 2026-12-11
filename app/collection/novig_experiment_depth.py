@@ -12,6 +12,7 @@ import re
 import time
 from uuid import uuid4
 
+import anyio
 import httpx
 
 from app.comparison.experiment_depth_execution import NOVIG_PHASE_FEE_VERSION, NOVIG_RETAIL_FEE_VERSION
@@ -96,6 +97,7 @@ class NovigExperimentDepth:
         self._checkpoint_slates = {}
         self._inflight = {}
         self._read_waiters = Counter()
+        self._closed = False
 
     async def __aenter__(self):
         return self
@@ -104,25 +106,30 @@ class NovigExperimentDepth:
         await self.close()
 
     async def close(self):
-        tasks = [task for task in (*self._checkpoint_slates.values(), *self._inflight.values()) if not task.done()]
-        for task in tasks:
+        self._closed = True
+        slates = [task for task in self._checkpoint_slates.values() if not task.done()]
+        for task in slates:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*slates, *self._read_waiters, return_exceptions=True)
         await self.client.aclose()
 
     async def _read(self, path, params, cutoff, *, read_not_found=False, on_dispatch=None):
+        if self._closed:
+            return None, None, 'source_disabled'
         remaining = (cutoff - self.clock()).total_seconds()
         if remaining <= 0:
             return None, None, 'after_cutoff'
         key=path,tuple(sorted(params.items())),read_not_found
         task=self._inflight.get(key)
-        if task is None or task.cancelling():
+        if task is None or task.done() or not self._read_waiters[task]:
             task=asyncio.create_task(self._read_owned(path,params,cutoff,read_not_found=read_not_found,
                                                        on_dispatch=on_dispatch))
             self._inflight[key]=task
             def finished(done):
                 if self._inflight.get(key) is done:
                     self._inflight.pop(key,None)
+                if not self._read_waiters[done]:
+                    self._read_waiters.pop(done, None)
             task.add_done_callback(finished)
         self._read_waiters[task] += 1
         try:
@@ -132,10 +139,8 @@ class NovigExperimentDepth:
             return None,None,'after_cutoff'
         finally:
             self._read_waiters[task] -= 1
-            if not self._read_waiters[task]:
-                del self._read_waiters[task]
-                if not task.done():
-                    task.cancel()
+            if task.done() and not self._read_waiters[task]:
+                self._read_waiters.pop(task, None)
         if receipt and stamp(receipt['received_at'])>cutoff:
             return None,None,'after_cutoff'
         return value,receipt,reason
@@ -146,7 +151,10 @@ class NovigExperimentDepth:
             return None, None, 'after_cutoff'
         receipt = None
         try:
-            async with asyncio.timeout(min(remaining, REQUEST_TIMEOUT)):
+            # Let the transport's shielded cleanup finish even when a caller
+            # reaches its cutoff. Cancelling the task directly can strand a
+            # socket that httpcore still counts against the pool limit.
+            with anyio.fail_after(min(remaining, REQUEST_TIMEOUT)):
                 async with self._requests:
                     async with self._start_lock:
                         if time.monotonic() < self._retry_at:
@@ -159,6 +167,8 @@ class NovigExperimentDepth:
                         requested = self.clock()
                         if requested >= cutoff:
                             return None, None, 'after_cutoff'
+                        if self._closed or not self._read_waiters[asyncio.current_task()]:
+                            return None, None, 'source_disabled'
                         if on_dispatch is not None and on_dispatch(requested) is False:
                             return None, None, 'source_disabled'
                         self._next_start = time.monotonic() + REQUEST_SPACING_SECONDS

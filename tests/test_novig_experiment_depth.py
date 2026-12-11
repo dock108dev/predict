@@ -364,6 +364,62 @@ def test_cutoff_cancels_inflight_and_never_sends_after_deadline():
     assert len(calls) == 1
 
 
+def test_expired_reader_leaves_http_pool_cleanup_intact(monkeypatch):
+    monkeypatch.setattr(novig, 'REQUEST_TIMEOUT', 0.1)
+    monkeypatch.setattr(novig, 'REQUEST_SPACING_SECONDS', 0)
+
+    async def read():
+        cleanup_started = asyncio.Event()
+        finish_cleanup = asyncio.Event()
+        first_socket_closed = asyncio.Event()
+
+        async def serve(reader, writer):
+            try:
+                request = await reader.readuntil(b'\r\n\r\n')
+                if uid(1).encode() in request:
+                    await reader.read()
+                    first_socket_closed.set()
+                    return
+                body = f'{{"marketId":"{uid(2)}","seq":1,"orders":{{}}}}'.encode()
+                writer.write(b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: '
+                             + str(len(body)).encode() + b'\r\n\r\n' + body)
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        class TracedTransport(httpx.AsyncHTTPTransport):
+            async def handle_async_request(self, request):
+                async def trace(name, _):
+                    if name == 'http11.response_closed.started':
+                        cleanup_started.set()
+                        await finish_cleanup.wait()
+
+                if uid(1) in request.url.path:
+                    request.extensions['trace'] = trace
+                return await super().handle_async_request(request)
+
+        async with await asyncio.start_server(serve, '127.0.0.1', 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            monkeypatch.setattr(novig, 'HOST', f'http://127.0.0.1:{port}')
+            transport = TracedTransport(limits=httpx.Limits(max_connections=1))
+            async with novig.NovigExperimentDepth(transport=transport) as client:
+                cutoff = datetime.now(timezone.utc) + timedelta(seconds=0.25)
+                try:
+                    result = await client.read_book(uid(1), cutoff)
+                finally:
+                    finish_cleanup.set()
+                assert result.reason == 'after_cutoff'
+                assert result.receipt is None
+                assert cleanup_started.is_set()
+
+                follow = await client.read_book(uid(2), datetime.now(timezone.utc) + timedelta(seconds=1))
+                assert follow.reason is None
+                await asyncio.wait_for(first_socket_closed.wait(), timeout=1)
+
+    asyncio.run(read())
+
+
 def test_book_dispatch_gate_keeps_spacing_and_rechecks_source_authority():
     attempts = []
 

@@ -1,5 +1,36 @@
 # Phase 2 completion and deferred backlog
 
+## December 11 Novig transport recovery
+
+The 8:01 AM Eastern Dashboard showed the Denver–UTSA Novig moneyline last
+received at 12:11:02 AM. PostgreSQL matched Denver +133 and UTSA −138 exactly.
+The collector kept scheduling reads, but dispatched requests expired without
+HTTP headers and other selected books missed dispatch. From the same running
+container, a fresh client read the exact event, book, and catalog in 126–304 ms.
+The collector process held 101 peer-closed sockets to the Novig endpoint.
+
+A collector-only restart recovered ordinary receipt and publication activity.
+The exact 8:05:53 AM book stored Denver +115 and UTSA −117. At 8:07 AM
+signed-in 1,360 px and 390 px Chromium showed both updated prices from the
+8:06:52 AM receipt. The 160 unresolved SportsGameOdds reservations covering
+194 credits and the sampled frozen decisions matched their existing records.
+The collection controls reported dispatch enabled with no Stop or source pause.
+
+The Novig HTTP task now owns its deadline through transport cleanup. A reader
+still returns on its own cutoff. An abandoned queued read checks that a reader
+is still waiting before dispatch, and shutdown joins the outstanding HTTP
+work. A one-connection HTTP/1.1 regression reproduced a second request timing
+out after the first reader cancelled cleanup. With the fix, the socket closes
+and the next request succeeds. The local selected gate passed 476 portable and
+39 PostgreSQL cases.
+
+SportsGameOdds still reports zero monthly usage with no reset timestamp. The
+last accepted ledger meter was 91,540 of 100,000. The configured December 12
+Eastern window permits the existing two-reading recovery only when its
+reservation checks also pass. A reconciled provider meter can independently
+unblock dispatch. Until current exact-line sportsbook inputs arrive, the
+Denver–UTSA rows can display Novig asks while fair odds and EV stay unavailable.
+
 ## December 10 data-flow repair and Admin audit preparation
 
 **Active assignment.** At the December 10 baseline, local `main` and hosted
