@@ -18,6 +18,7 @@ from app.collection.native_trading_identity import (
 )
 from app.collection.native_trading_novig import bindings as novig_bindings
 from app.storage import native_trading
+from app.storage.store import stamp
 from tests.test_dashboard_pmus import (
     AT,
     KICKOFF,
@@ -604,6 +605,21 @@ def test_separate_meetings_and_doubleheaders_cannot_merge_by_team_labels():
     first["event"]["competition"] = "MLB"
     first["event"]["shared_provider_ids"] = {}
     assert link(event, [first])["status"] == "unresolved"
+
+
+def test_timing_only_link_accepts_fifteen_minutes_and_rejects_ambiguity():
+    event = native()
+    saved = anchor(event)
+    saved["event"].update(scheduled_start=(stamp(KICKOFF) + timedelta(minutes=15)).isoformat(),
+                          shared_provider_ids={})
+    assert link(event, [saved])["status"] == "unresolved"
+    assert link(event, [saved], for_timing=True)["method"] == "unique_nearby_schedule_and_both_roles"
+    other = dict(saved, event=dict(saved["event"], id="different-occurrence", scheduled_start=KICKOFF))
+    assert link(event, [saved, other], for_timing=True)["reason"] == "ambiguous_occurrence"
+    assert link(dict(event, game_number=2), [saved], for_timing=True)["status"] == "unresolved"
+    assert link(event, [dict(saved, event=dict(saved["event"],
+        scheduled_start=(stamp(KICKOFF) + timedelta(minutes=16)).isoformat()))],
+        for_timing=True)["status"] == "unresolved"
 
 
 def test_exact_clock_does_not_override_a_contradictory_typed_venue_link():

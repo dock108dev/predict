@@ -1,5 +1,16 @@
 # Phase 2 completion and deferred backlog
 
+## December 11 earliest confirmed pregame start
+
+For a confirmed matchup with reported starts up to 15 minutes apart, the
+collector uses the earliest start to schedule the protected T−10 capture.
+Paper opens its decision window at the same T−10 and closes it at that start.
+The timing match uses ordered team roles, league and game number. Sportsbook
+odds lookup and grading keep the original source event and start. Later
+observations for that occurrence cannot move the clock back or reopen a
+frozen decision. A game with no SportsGameOdds occurrence still shows its
+venue schedule and has no sportsbook T−10 capture.
+
 ## December 11 Dashboard kickoff tolerance
 
 The hosted schedule showed Spurs–Celtics at both 8:00 PM and 8:05 PM Eastern.

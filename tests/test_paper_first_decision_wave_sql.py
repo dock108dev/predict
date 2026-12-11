@@ -27,7 +27,7 @@ from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSION
 from app.dashboard import data_upcoming, paper_t10_api, receipt_audit
 from app.research import experiment, paper, paper_board, paper_campaigns, paper_depth, paper_ledger, paper_live_results, paper_result_worker, workspace
-from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_report_archive, paper_t10_trail
+from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_report_archive, paper_t10_trail, pregame_clock
 from app.storage import native_trading_dashboard, native_trading_paper
 from app.storage.store import encoded, hashed, stamp
 from tests.latest_board_fixture import SOCKET, LatestBoardFixture
@@ -326,6 +326,79 @@ class WaveFixture(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class FirstDecisionWaveSQL(WaveFixture):
+    async def test_earlier_confirmed_start_drives_capture_trail_and_paper_cutoff(self):
+        target = experiment.utc() - timedelta(seconds=1)
+        kickoff = target + timedelta(minutes=10)
+        source_target = target + timedelta(minutes=15)
+        early = target - timedelta(minutes=2)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target, live_net=True)
+            traced_campaign = fixture_campaign(db, target, name='native capture trace')
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (early,))
+            game = seed_dashboard_wave(self, db, early, source_target, discover=False)
+            experiment.discover(db, [game], at=early)
+            early_claim, = experiment.due(db, at=early)
+            fixture_capture(db, early_claim, early)
+            _, book = native_book(db, early)
+            record = book['_record']
+            record['event']['scheduled_start'] = kickoff.isoformat()
+            market = 'earlier-native-start'
+            book['market_id'] = record['quote']['source']['native_market_id'] = market
+            book['contract'].update(expected(record))
+            self.assertEqual(native_trading.publish(db, {market: book}, at=early)['published'], 1)
+            clock = db.execute('SELECT * FROM public.pregame_clock').fetchone()
+            self.assertEqual((clock['starts_at'], clock['source_starts_at']), (kickoff, stamp(game['starts_at'])))
+            link = db.execute('SELECT game_link FROM public.native_trading_offer WHERE native_market_id=%s',
+                              (market,)).fetchone()['game_link']
+            self.assertEqual(link['status'], 'unresolved')
+
+            experiment.advance_pending_late_windows(db, at=target)
+            pressure = experiment.late_schedule_pressure(db, at=target, through=target)
+            self.assertEqual(pressure['windows'], {(target, target + timedelta(minutes=1)): 1})
+            late_claim, = experiment.due(db, at=target, late_only=True)
+            self.assertEqual(stamp(late_claim['target_at']), target)
+            self.assertEqual(late_claim['event']['starts_at'], game['starts_at'])
+            self.assertTrue(experiment.task_authorized(db, late_claim['token'], at=target))
+            self.assertFalse(experiment.task_authorized(db, late_claim['token'], at=source_target))
+            fixture_capture(db, late_claim, target)
+
+            paper_t10_trail.record_sportsbook(db, [(game['source_event_id'], game['starts_at'])],
+                                             received_at=target, at=target)
+            trail = db.execute('SELECT * FROM public.paper_t10_trail WHERE campaign_id=%s AND target_at=%s',
+                               (traced_campaign, target)).fetchone()
+            self.assertEqual(trail['sportsbook_received_at'], target)
+            self.assertEqual(paper_board._due(db, target - timedelta(microseconds=1)), [])
+            row = next(row for row in paper_board._due(db, target) if row['campaign_id'] == campaign)
+            self.assertEqual((row['target_at'], row['decision_deadline'], row['starts_at']),
+                             (target, kickoff, stamp(game['starts_at'])))
+            self.assertTrue(paper_board._within_read_window(row, kickoff - timedelta(microseconds=1)))
+            self.assertFalse(paper_board._within_read_window(row, kickoff))
+            later = kickoff + timedelta(minutes=5)
+            pregame_clock.record(db, {(game['source_event_id'], stamp(game['starts_at'])): (later, 'novig', 'later')})
+            row = next(row for row in paper_board._due(db, later) if row['campaign_id'] == campaign)
+            self.assertEqual(row['decision_deadline'], kickoff)
+
+    async def test_worker_closes_paper_at_earlier_start_and_keeps_that_frozen_decision(self):
+        kickoff = experiment.utc() - timedelta(seconds=1)
+        target = kickoff - timedelta(minutes=10)
+        source_target = target + timedelta(minutes=14)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target - timedelta(minutes=2), live_net=True)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s',
+                       (target - timedelta(minutes=2),))
+            game = seed_dashboard_wave(self, db, kickoff, source_target, main_spread='first-main',
+                                       quotes=[('first-main', '.30', '5000')])
+            key = game['source_event_id'], stamp(game['starts_at'])
+            pregame_clock.record(db, {key: (kickoff, 'novig', 'confirmed')})
+            self.assertEqual(paper_board.publish(db), 1)
+            row, = committed_rows(db, campaign)
+            self.assertEqual((row['state'], row['reason']), ('pass', 'pregame_window_closed_without_trade'))
+            self.assertEqual((row['target_at'], row['deadline_at'], row['board_read_at']), (target, kickoff, None))
+            pregame_clock.record(db, {key: (kickoff - timedelta(minutes=1), 'kalshi', 'earlier-confirmed')})
+            self.assertEqual(paper_board.publish(db), 0)
+            final, = committed_rows(db, campaign)
+            self.assertEqual((final['target_at'], final['decided_at']), (target, row['decided_at']))
+
     async def test_after_fee_worker_uses_same_accepted_main_quote_beyond_http_receipt_deadline(self):
         now = experiment.utc()
         receipt = now - timedelta(seconds=35)

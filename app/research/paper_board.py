@@ -11,7 +11,7 @@ from psycopg import DataError
 from psycopg.errors import LockNotAvailable, QueryCanceled, SerializationFailure
 from psycopg.types.json import Jsonb
 
-from app.storage import paper_t10_trail
+from app.storage import paper_t10_trail, pregame_clock
 from app.collection.odds_http import BudgetStop
 from app.collection.runtime_status import AUTHORITY_LOCK, RUNTIME_LOCK
 from app.comparison.event_links import provider_key
@@ -43,7 +43,7 @@ NET_EXECUTION_RULE = 'dashboard-win-target-after-fees-1'
 AUDIT_PUBLISHED = '''WITH recent_books AS MATERIALIZED (
         SELECT offer_id,sgo_event_id,sgo_start,league,active
         FROM public.native_trading_book_summary
-        WHERE sgo_start>%(at)s+%(lead)s-%(status_window)s AND sgo_start<=%(at)s+%(lead)s
+        WHERE sgo_start>%(at)s+%(lead)s-%(status_window)s AND sgo_start<=%(at)s+%(lead)s+%(skew)s
           AND sgo_event_id IS NOT NULL
     ), occurrences_in_scope AS (
         SELECT DISTINCT sgo_event_id,sgo_start FROM recent_books
@@ -81,7 +81,7 @@ DISPATCH_PUBLISHED = ('''WITH published AS MATERIALIZED (
         JOIN public.native_trading_book_summary b ON b.offer_id=o.id
         LEFT JOIN public.current_event e ON e.provider='sportsgameodds' AND e.native_event_id=b.sgo_event_id
         WHERE o.starts_at>(%(at)s) AND b.sgo_start>(%(at)s)
-          AND b.sgo_start<=%(at)s+%(lead)s
+          AND b.sgo_start<=%(at)s+%(lead)s+%(skew)s
           AND (%(event)s::text IS NULL OR b.sgo_event_id=%(event)s)
           AND o.published_at<=%(at)s AND o.game_link->>'status'='matched'
           AND NOT COALESCE((e.scheduled_start::timestamptz<>b.sgo_start OR ('''
@@ -111,13 +111,15 @@ def _due(db, at, *, audit=False, game=None):
                 AS observed_unqualified,
             count(*) FILTER (WHERE reason='dashboard_sizing_failed') AS sizing_failed
         FROM public.paper_first_decision decision
-        WHERE (decision.campaign_id,decision.game_id,decision.target_at)=(c.id,d.game_id,d.target_at)
+        WHERE (decision.campaign_id,decision.game_id)=(c.id,d.game_id)
+            AND (decision.schedule_id=d.schedule_id OR decision.target_at=d.target_at)
     ) saved ON true''' if audit else ''
     live_net = "c.payload->>'depth_policy'=%(live_net)s"
     window = ('d.target_at>=%(at)s-%(status_window)s' if audit else
               f'({live_net} OR d.target_at+%(window)s>=%(at)s OR d.deadline_at+%(finish)s<%(at)s)')
     pending = '' if audit else '''AND NOT EXISTS (SELECT 1 FROM public.paper_first_decision decision
-        WHERE (decision.campaign_id,decision.game_id,decision.target_at)=(c.id,d.game_id,d.target_at))'''
+        WHERE (decision.campaign_id,decision.game_id)=(c.id,d.game_id)
+            AND (decision.schedule_id=d.schedule_id OR decision.target_at=d.target_at))'''
     published = AUDIT_PUBLISHED if audit else DISPATCH_PUBLISHED
     event, start = game if game else (None, None)
     return db.execute(published + ''', occurrences AS (
@@ -148,17 +150,21 @@ def _due(db, at, *, audit=False, game=None):
         LEFT JOIN public.ev_experiment_game g ON (g.provider,g.source_event_id)=(e.provider,e.native_event_id)
         WHERE e.provider='sportsgameodds' AND (%(event)s::text IS NULL OR e.native_event_id=%(event)s)
             AND e.scheduled_start::timestamptz>%(at)s+%(lead)s-%(status_window)s
-            AND e.scheduled_start::timestamptz<=%(at)s+%(lead)s
+            AND e.scheduled_start::timestamptz<=%(at)s+%(lead)s+%(skew)s
             AND e.facts->>'home' IS NOT NULL AND e.facts->>'away' IS NOT NULL
             AND NOT COALESCE((''' + phase_closed('e') + ''') AND e.scheduled_start::timestamptz>%(at)s,false)
             AND NOT EXISTS (SELECT 1 FROM published p WHERE p.source_event_id=e.native_event_id)
             AND (g.id IS NULL OR (g.event->>'starts_at')::timestamptz<>e.scheduled_start::timestamptz)
+    ), timed AS (
+        SELECT occurrence.*,COALESCE(clock.starts_at,occurrence.starts_at) AS pregame_start
+        FROM occurrences occurrence LEFT JOIN public.pregame_clock clock
+            ON (clock.source_event_id,clock.source_starts_at)=(occurrence.source_event_id,occurrence.starts_at)
     ), due AS (
-        SELECT *,starts_at-%(lead)s AS target_at,starts_at-%(lead)s+%(capture_window)s AS deadline_at
-        FROM occurrences
+        SELECT *,pregame_start-%(lead)s AS target_at,pregame_start-%(lead)s+%(capture_window)s AS deadline_at
+        FROM timed
     )
-    SELECT CASE WHEN ''' + live_net + ''' THEN d.starts_at ELSE d.deadline_at END AS decision_deadline,
-        CASE WHEN ''' + live_net + ''' THEN d.starts_at ELSE d.target_at+%(window)s END AS read_until,
+    SELECT CASE WHEN ''' + live_net + ''' THEN d.pregame_start ELSE d.deadline_at END AS decision_deadline,
+        CASE WHEN ''' + live_net + ''' THEN d.pregame_start ELSE d.target_at+%(window)s END AS read_until,
         ''' + ('d.target_at,saved.*' if audit else 'd.*,c.id AS campaign_id,c.payload AS config') + '''
     FROM due d
     JOIN public.paper_campaign c ON (d.starts_at AT TIME ZONE 'America/New_York')::date
@@ -170,10 +176,10 @@ def _due(db, at, *, audit=False, game=None):
         AND (%(start)s::timestamptz IS NULL OR d.starts_at=%(start)s)
         AND c.payload->'leagues' ? d.league
         AND (CASE WHEN ''' + live_net + ''' THEN
-            GREATEST(c.created_at,(c.payload->>'prospective_start_at')::timestamptz)<d.starts_at
+            GREATEST(c.created_at,(c.payload->>'prospective_start_at')::timestamptz)<d.pregame_start
             AND GREATEST(c.created_at,(c.payload->>'prospective_start_at')::timestamptz)<=%(at)s
-            AND (retired.cutoff_at IS NULL OR LEAST(%(at)s,d.starts_at)<=retired.cutoff_at
-                AND (d.starts_at<=%(at)s OR %(at)s<retired.cutoff_at))
+            AND (retired.cutoff_at IS NULL OR LEAST(%(at)s,d.pregame_start)<=retired.cutoff_at
+                AND (d.pregame_start<=%(at)s OR %(at)s<retired.cutoff_at))
             ELSE c.payload->>'depth_policy'=%(policy)s AND NOT d.source_only AND NOT d.invalidated
                 AND d.target_at>=(c.payload->>'prospective_start_at')::timestamptz AND c.created_at<=d.target_at
                 AND (retired.cutoff_at IS NULL OR d.target_at<retired.cutoff_at) END)
@@ -181,6 +187,7 @@ def _due(db, at, *, audit=False, game=None):
         ''' + pending + '''
     ORDER BY (d.target_at+%(window)s>=%(at)s) DESC,d.target_at,d.source_event_id,c.created_at,c.id''',
         dict(at=at, live_net=paper_depth.LIVE_NET_POLICY, lead=timedelta(seconds=experiment.LATE_SECONDS),
+             skew=pregame_clock.KICKOFF_TOLERANCE,
              capture_window=timedelta(seconds=experiment.LATE_TOLERANCE_SECONDS),
              window=READ_WINDOW, finish=DECISION_GRACE, status_window=STATUS_WINDOW,
              policy=paper_depth.NATIVE_CAMPAIGN_POLICY, event=event, start=start)).fetchall()
@@ -457,7 +464,7 @@ def _read_occurrence(db, game, rows, at, *, observed=False):
 
 def _lock_current_quote(db, row, offer, *, lock_aliases=False):
     # Keep unrelated venue publications out of the decision's critical path.
-    # When resolving journal aliases, also freeze new links for this read.
+    # Freeze new links for journal aliases and this game's clock through commit.
     stream = stream_witness(offer['book'])
     locks = [records.CURRENT_LOCK]
     if lock_aliases:
@@ -468,14 +475,19 @@ def _lock_current_quote(db, row, offer, *, lock_aliases=False):
         for lock in locks:
             if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s) AS held', (lock,)).fetchone()['held']:
                 raise QuoteAuthorityBusy
+        if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s,hashtext(%s)) AS held',
+                          (pregame_clock.CLOCK_LOCK, row['source_event_id'])).fetchone()['held']:
+            raise QuoteAuthorityBusy
         db.execute('SELECT id FROM public.native_trading_offer WHERE id=%s FOR SHARE NOWAIT', (offer['offer_id'],))
         if stream or offer['book']['venue'] == 'novig':
             db.execute('SELECT singleton FROM public.data_runtime WHERE singleton FOR SHARE')
         if stream:
             db.execute('''SELECT id FROM public.data_runtime_command
                 WHERE action IN ('stop','pause') AND created_at>=%s FOR SHARE''', (offer['book']['received_at'],))
-        now = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
-        return (_within_read_window(row, now) and current_paper_revision(
+        now, kickoff = db.execute("""SELECT clock_timestamp() AS at, COALESCE(
+            (SELECT starts_at FROM public.pregame_clock WHERE (source_event_id,source_starts_at)=(%s,%s)),%s
+        ) AS kickoff""", (row['source_event_id'], row['starts_at'], row['starts_at'])).fetchone().values()
+        return (kickoff == row['decision_deadline'] and _within_read_window(row, now) and current_paper_revision(
             db, game=(row['source_event_id'], row['starts_at']), offer=offer, at=now))
 
 

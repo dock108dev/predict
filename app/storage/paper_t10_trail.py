@@ -15,13 +15,16 @@ ASSESSMENT_CLOCKS = ('woke_at', 'due_selected_at', 'snapshot_at', 'input_read_st
 # Include the ordinary and early checkpoint working pages before a decision.
 LOOKAHEAD = timedelta(hours=24)
 OCCURRENCES = """
-    SELECT c.id AS campaign_id,g.id AS game_id,g.schedule_id,occurrence.target_at,g.source_event_id
+    SELECT c.id AS campaign_id,g.id AS game_id,g.schedule_id,occurrence.target_at,
+        g.source_event_id,occurrence.source_starts_at
     FROM public.ev_experiment_game g
+    LEFT JOIN public.pregame_clock clock ON (clock.source_event_id,clock.source_starts_at)=
+        (g.source_event_id,(g.event->>'starts_at')::timestamptz)
     CROSS JOIN LATERAL (
-        SELECT (g.event->>'starts_at')::timestamptz AS starts_at,
-               (g.event->>'starts_at')::timestamptz-%(lead)s AS target_at
+        SELECT (g.event->>'starts_at')::timestamptz AS source_starts_at,
+               COALESCE(clock.starts_at,(g.event->>'starts_at')::timestamptz)-%(lead)s AS target_at
     ) occurrence
-    JOIN public.paper_campaign c ON (occurrence.starts_at AT TIME ZONE 'America/New_York')::date
+    JOIN public.paper_campaign c ON (occurrence.source_starts_at AT TIME ZONE 'America/New_York')::date
         BETWEEN (c.payload->>'start_date')::date AND (c.payload->>'end_date')::date
     CROSS JOIN public.paper_first_decision_epoch epoch
     LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
@@ -51,7 +54,7 @@ def record_sportsbook(db, occurrences, *, received_at, at):
         INSERT INTO public.paper_t10_trail AS trail ({KEY},sportsbook_received_at,
             sportsbook_written_at,working_disposition)
         SELECT {KEY},%(received)s,clock_timestamp(),'working_admitted' FROM ({OCCURRENCES}) scope
-        WHERE (scope.source_event_id,scope.target_at+%(lead)s) IN
+        WHERE (scope.source_event_id,scope.source_starts_at) IN
             (SELECT * FROM unnest(%(events)s::text[],%(starts)s::timestamptz[]))
         ON CONFLICT ({KEY}) DO UPDATE SET sportsbook_received_at=excluded.sportsbook_received_at,
             sportsbook_written_at=excluded.sportsbook_written_at,working_disposition=excluded.working_disposition
@@ -82,7 +85,7 @@ def record_offer(db, offers, *, at):
         SELECT {KEY},image.venue,image.market_id,image.started_at,image.response_at,image.http_status,
                image.valid_until,image.match_status,image.revision,clock_timestamp(),image.posted_odds
         FROM ({OCCURRENCES}) scope
-        JOIN images image ON (scope.source_event_id,scope.target_at+%(lead)s)=(image.event_id,image.starts_at)
+        JOIN images image ON (scope.source_event_id,scope.source_starts_at)=(image.event_id,image.starts_at)
         ON CONFLICT ({KEY}) DO UPDATE SET venue=excluded.venue,market_id=excluded.market_id,
             response_at=excluded.response_at,valid_until=excluded.valid_until,match_status=excluded.match_status,
             offer_revision=excluded.offer_revision,offer_committed_at=excluded.offer_committed_at,
@@ -197,7 +200,7 @@ def _record_attempt(db, event_id, starts_at, selected, attempt):
             request_started_at,response_at,http_status,valid_until,not_started_reason,book_attempts)
         SELECT {KEY},'novig',%(market)s,%(selected)s,%(started)s,%(response)s,%(status)s,%(valid)s,
             %(not_started)s,%(fact)s FROM ({OCCURRENCES}) scope
-        WHERE scope.target_at+%(lead)s=%(starts)s
+        WHERE scope.source_starts_at=%(starts)s
         ON CONFLICT ({KEY}) DO UPDATE SET
             book_attempts=(SELECT jsonb_agg(fact ORDER BY (fact->>1)::timestamptz DESC,fact->>0)
                 FROM (SELECT * FROM (

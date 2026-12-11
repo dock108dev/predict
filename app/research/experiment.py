@@ -25,6 +25,8 @@ MAX_ACTIVE_GAMES = 512
 RECORD_BYTE_CAP = 1024 * 1024
 LATE_SECONDS = 600
 LATE_TOLERANCE_SECONDS = 60
+LATE_LEAD = timedelta(seconds=LATE_SECONDS)
+LATE_WINDOW = timedelta(seconds=LATE_TOLERANCE_SECONDS)
 OUTCOME_OFFSETS = (3 * 3600, 4 * 3600, 6 * 3600, 12 * 3600, 24 * 3600)
 OUTCOME_WINDOW_SECONDS = 900
 CLAIM_TIMEOUT_SECONDS = 120
@@ -262,11 +264,21 @@ def _game_identity(event):
                    event["league"], event["home"], event["away"]])
 
 
-def _schedule_value(event, *, at, previous=None):
+def _pregame_start(db, event):
     starts = stamp(event["starts_at"])
+    if event["provider"] != "sportsgameodds":
+        return starts
+    row = db.execute("""SELECT starts_at FROM public.pregame_clock
+        WHERE (source_event_id,source_starts_at)=(%s,%s)""", (event["source_event_id"], starts)).fetchone()
+    return row["starts_at"] if row else starts
+
+
+def _schedule_value(db, event, *, at, previous=None):
+    starts = stamp(event["starts_at"])
+    kickoff = _pregame_start(db, event)
     return dict(event=event, observed_at=clock(at), previous_schedule_id=previous,
-                starts_at=clock(starts), target_at=clock(starts-timedelta(seconds=LATE_SECONDS)),
-                deadline_at=clock(starts-timedelta(seconds=LATE_SECONDS-LATE_TOLERANCE_SECONDS)),
+                starts_at=clock(starts), pregame_starts_at=clock(kickoff), target_at=clock(kickoff-LATE_LEAD),
+                deadline_at=clock(kickoff-LATE_LEAD+LATE_WINDOW),
                 cancelled=event["status"].get("cancelled") is True)
 
 
@@ -280,7 +292,7 @@ def record_board_schedule(db, event, tracked, *, at):
     if not policy["policy_id"]:
         policy["policy_id"] = activate(db, at=at)["id"]
     previous = tracked["tracked_schedule_id"] if tracked else None
-    schedule = _schedule_value(event, at=at, previous=previous)
+    schedule = _schedule_value(db, event, at=at, previous=previous)
     schedule_id, size = _write(db, "schedule", schedule, game_id=game_id)
     if not tracked:
         db.execute("""INSERT INTO public.ev_experiment_game
@@ -334,7 +346,7 @@ def discover(db, events, *, at=None):
                     game_id = _game_identity(event)
                     if row and row["id"] != game_id:
                         raise ValueError("experiment_event_identity_changed")
-                    schedule = _schedule_value(event, at=at, previous=row["schedule_id"] if row else None)
+                    schedule = _schedule_value(db, event, at=at, previous=row["schedule_id"] if row else None)
                     growth = GAME_METADATA_BYTES if schedule["cancelled"] else 2 * GAME_METADATA_BYTES
                     schedule_id, size = _write(db, "schedule", schedule, game_id=game_id, reserve=growth)
                     state = "cancelled" if schedule["cancelled"] else "tracking"
@@ -370,7 +382,7 @@ def discover(db, events, *, at=None):
                     changed = stamp(event["starts_at"]) != stamp(row["event"]["starts_at"])
                     if not changed and cancelled == old_cancel:
                         continue
-                    schedule = _schedule_value(event, at=at, previous=row["schedule_id"])
+                    schedule = _schedule_value(db, event, at=at, previous=row["schedule_id"])
                     growth = GAME_METADATA_BYTES if not cancelled and not row["metadata_reserved"] else 0
                     if cancelled or at > stamp(schedule["deadline_at"]):
                         db.execute("UPDATE public.ev_experiment_game SET late_reserved_bytes=0 WHERE id=%s", (row["id"],))
@@ -417,6 +429,42 @@ def discover(db, events, *, at=None):
                 _account_refusal(db, exc, event["source_event_id"], at)
             result["refused"] += 1
     return result
+
+
+PENDING_EARLIER_CLOCK = """FROM public.pregame_clock clock
+    JOIN public.ev_experiment_game g ON g.provider='sportsgameodds'
+        AND (g.source_event_id,(g.event->>'starts_at')::timestamptz)=(clock.source_event_id,clock.source_starts_at)
+    JOIN public.ev_experiment_task t ON (t.game_id,t.schedule_id)=(g.id,g.schedule_id)
+    WHERE t.checkpoint='late' AND t.state='pending' AND clock.starts_at-%(lead)s<t.target_at
+"""
+
+
+def advance_pending_late_windows(db, *, at):
+    """Move untouched tasks earlier and release reservations for missed windows."""
+    params = dict(at=at, lead=LATE_LEAD, window=LATE_WINDOW)
+    if not db.execute("SELECT 1 " + PENDING_EARLIER_CLOCK + "LIMIT 1", params).fetchone():
+        return
+    with db.transaction():
+        _lock(db)
+        db.execute("""WITH earlier AS MATERIALIZED (
+            SELECT t.game_id,clock.starts_at-%(lead)s AS target_at,
+                clock.starts_at-%(lead)s+%(window)s AS deadline_at,g.early_id
+            """ + PENDING_EARLIER_CLOCK + """
+        ), moved AS (
+            UPDATE public.ev_experiment_task t SET target_at=e.target_at,deadline_at=e.deadline_at,
+                state=CASE WHEN miss.reason IS NULL THEN 'pending' ELSE 'missed' END,
+                last_reason=COALESCE(miss.reason,'earlier_confirmed_pregame_start'),updated_at=clock_timestamp()
+            FROM earlier e LEFT JOIN public.ev_experiment_record early ON early.id=e.early_id
+            CROSS JOIN LATERAL (SELECT CASE
+                WHEN COALESCE((early.payload#>>'{summary,known_at}')::timestamptz,early.recorded_at)>=e.target_at
+                    THEN 'early_baseline_after_target'
+                WHEN e.deadline_at<%(at)s THEN 'checkpoint_window_missed'
+            END AS reason) miss
+            WHERE t.game_id=e.game_id AND t.checkpoint='late'
+            RETURNING t.game_id,t.state
+        )
+        UPDATE public.ev_experiment_game g SET late_reserved_bytes=0
+        FROM moved WHERE moved.game_id=g.id AND moved.state='missed'""", params)
 
 
 def reserved_late_objects(db, *, at=None, through=None):
@@ -472,9 +520,7 @@ def task_authorized(db, token, *, at=None):
         JOIN public.ev_experiment_game g ON g.id=t.game_id WHERE t.token=%s AND t.state='claimed'""", (token,)).fetchone()
     return bool(row and row["schedule_id"] == row["current_schedule"]
                 and not row["event"].get("status", {}).get("cancelled")
-                and (row["checkpoint"] != "late" or not db.execute(
-                    "SELECT 1 FROM public.ev_experiment_task WHERE game_id=%s AND checkpoint='early' AND state IN ('pending','claimed')",
-                    (row["game_id"],)).fetchone())
+                and (row["checkpoint"] != "late" or token in authorized_late_tokens(db, (token,), at=at))
                 and row["target_at"] <= at <= row["deadline_at"])
 
 
@@ -485,9 +531,12 @@ def authorized_late_tokens(db, tokens, *, at):
         WHERE t.token=ANY(%s) AND t.state='claimed' AND t.checkpoint='late'
           AND t.schedule_id=g.schedule_id AND t.target_at<=%s AND t.deadline_at >=%s
           AND g.event#>'{status,cancelled}' IS DISTINCT FROM 'true'::jsonb
+          AND NOT EXISTS (SELECT 1 FROM public.pregame_clock clock
+              WHERE g.provider='sportsgameodds' AND (clock.source_event_id,clock.source_starts_at)=
+                  (g.source_event_id,(g.event->>'starts_at')::timestamptz) AND clock.starts_at<t.target_at+%s)
           AND NOT EXISTS (SELECT 1 FROM public.ev_experiment_task early WHERE early.game_id=t.game_id
                           AND early.checkpoint='early' AND early.state IN ('pending','claimed'))
-        """, (list(tokens), at, at))}
+        """, (list(tokens), at, at, LATE_LEAD))}
 
 
 def _advance_outcome(db, task, event, at, *, reason=None):
@@ -829,11 +878,15 @@ def capture(db, game_id, checkpoint, snapshot, *, token=None, requested_at=None,
                 raise ValueError("experiment_early_outside_24h_window")
             if not task["target_at"] <= requested or now > task["deadline_at"]:
                 raise ValueError("experiment_checkpoint_window_missed")
+            source_start = stamp(game["event"]["starts_at"])
+            kickoff = task["target_at"] + LATE_LEAD if checkpoint == "late" else source_start
+            if checkpoint == "late" and _pregame_start(db, game["event"]) < kickoff:
+                raise ValueError("experiment_checkpoint_window_missed")
             event = snapshot.get("event") or {}
             if (event.get("home"), event.get("away"), event.get("competition")) != (
                     game["event"]["home"], game["event"]["away"], game["event"]["league"]):
                 raise ValueError("experiment_checkpoint_event_identity")
-            if stamp(event["scheduled_start"]) != stamp(game["event"]["starts_at"]):
+            if stamp(event["scheduled_start"]) != source_start:
                 raise ValueError("experiment_schedule_changed")
             source = snapshot.get("source_event") or {}
             if source and source.get("event_id") != game["source_event_id"]:
@@ -841,6 +894,8 @@ def capture(db, game_id, checkpoint, snapshot, *, token=None, requested_at=None,
             frozen = dict(snapshot)
             frozen["schedule"] = dict(id=game["schedule_id"], starts_at=game["event"]["starts_at"],
                 target_at=clock(task["target_at"]), deadline_at=clock(task["deadline_at"]))
+            if kickoff != source_start:
+                frozen["schedule"]["pregame_starts_at"] = clock(kickoff)
             value = dict(status="captured", checkpoint=checkpoint, schedule_id=game["schedule_id"],
                 target_at=clock(task["target_at"]), deadline_at=clock(task["deadline_at"]),
                 requested_at=clock(requested), received_at=clock(received), known_at=clock(known),
@@ -850,7 +905,7 @@ def capture(db, game_id, checkpoint, snapshot, *, token=None, requested_at=None,
                 discovery_kind=game["event"].get("discovery_kind") or "policy_activation_existing_game",
                 capture_lag_seconds=str((received-game["first_observed_at"]).total_seconds()),
                 observation_to_capture_lag_seconds=str((known-game["first_observed_at"]).total_seconds()),
-                seconds_to_start=str((stamp(game["event"]["starts_at"])-received).total_seconds()),
+                seconds_to_start=str((kickoff-received).total_seconds()),
                 scope=scope or snapshot.get("request_scope"), snapshot=frozen)
             if snapshot.get("fee_mode") is not None:
                 value["fee_mode"] = deepcopy(snapshot["fee_mode"])
@@ -865,7 +920,7 @@ def capture(db, game_id, checkpoint, snapshot, *, token=None, requested_at=None,
                     coverage=deepcopy(snapshot.get("coverage") or {}),
                     **({"fee_mode":deepcopy(snapshot["fee_mode"])} if snapshot.get("fee_mode") is not None else {})))
             if checkpoint == "early":
-                late_target = stamp(game["event"]["starts_at"])-timedelta(seconds=LATE_SECONDS)
+                late_target = _pregame_start(db, game["event"]) - LATE_LEAD
                 reserve = 0
                 if known < late_target:
                     # The late transaction must retain both immutable research
@@ -875,7 +930,12 @@ def capture(db, game_id, checkpoint, snapshot, *, token=None, requested_at=None,
                                   paired_bytes + max(MIN_CHECKPOINT_RUNWAY, paired_bytes // 4))
                     _admit(db, market_publication_bytes, reserve=reserve)
                 else:
-                    db.execute("UPDATE public.ev_experiment_task SET state='missed',token=NULL,last_reason=CASE WHEN last_reason='late_discovery_no_pre_target_baseline' THEN last_reason ELSE 'early_baseline_after_target' END,updated_at=clock_timestamp() WHERE game_id=%s AND checkpoint='late' AND state<>'captured'", (game_id,))
+                    db.execute("""UPDATE public.ev_experiment_task SET state='missed',token=NULL,
+                        target_at=LEAST(target_at,%s),deadline_at=LEAST(deadline_at,%s),
+                        last_reason=CASE WHEN last_reason='late_discovery_no_pre_target_baseline'
+                            THEN last_reason ELSE 'early_baseline_after_target' END,updated_at=clock_timestamp()
+                        WHERE game_id=%s AND checkpoint='late' AND state<>'captured'""",
+                        (late_target, late_target + LATE_WINDOW, game_id))
                 db.execute("UPDATE public.ev_experiment_game SET late_reserved_bytes=%s WHERE id=%s", (reserve,game_id))
             row = db.execute("SELECT recorded_at FROM public.ev_experiment_record WHERE id=%s",
                              (identity,)).fetchone()

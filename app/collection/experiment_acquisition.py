@@ -500,7 +500,10 @@ class ExperimentAcquisition:
             return dict(discovered=discovered, status=experiment.status(db))
 
     def _pressure(self, at):
+        from app.research import experiment
+
         with self.connector() as db:
+            experiment.advance_pending_late_windows(db, at=at)
             return checkpoint_pressure(db, at)
 
     def _claim(self, at, *, protected=False):

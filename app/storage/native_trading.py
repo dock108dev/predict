@@ -284,13 +284,14 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
     from app.collection.sgo_capabilities import CURRENT_BOOKS
     from app.collection.odds_http import BudgetStop
     from .store import ROOT
-    from . import paper_t10_trail, receipt_audit
+    from . import paper_t10_trail, pregame_clock, receipt_audit
 
     setup_started = monotonic()
     with db.transaction():
         db.execute("SELECT pg_advisory_xact_lock(%s)", (PUBLICATION_LOCK,))
         if prune:
             receipt_audit.prune(db, at)
+            db.execute("DELETE FROM public.pregame_clock WHERE source_starts_at<=%s", (at - PAST_OFFER_AGE,))
             db.execute(
                 "DELETE FROM public.native_trading_offer WHERE starts_at<=%s",
                 (at - PAST_OFFER_AGE,),
@@ -361,7 +362,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
 
         mode = read_fee_mode(db)
         cached = {}
-        links = {}
+        links, timing_links, pregame_clocks = {}, {}, {}
         registered = {game["event"]["id"] for game in games if game["registered"]}
         count = 0
         refs, reference_main_lines, priced_expiries = {}, {}, {}
@@ -518,6 +519,14 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 game_link.pop("reference_publication_reason", None)
                 links[match_key] = game_link
             game_link = links[match_key]
+            if match_key not in timing_links:
+                timing_link = game_link
+                if game_link.get("reason") == "occurrence_unmatched":
+                    timing_link = link(record["event"], games, for_timing=True)
+                timing_links[match_key] = timing_link
+                if timing_link["status"] == "matched":
+                    pregame_clock.note(pregame_clocks, timing_link, venue=receipt["venue"],
+                                       native_event_id=record["quote"]["source"]["native_event_id"])
             eid = game_link.get("sgo_event_id")
             if eid not in cached:
                 rows = (
@@ -737,8 +746,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     confirmation["last_unchanged_price_at"] = max(
                         confirmation.get("last_unchanged_price_at", received), received)
         receipt_audit.record_publication(db, audit_uses, list(audit_outcomes.values()))
+        pregame_clock.record(db, pregame_clocks)
         paper_t10_trail.record_offer(db, [image for _, image in trail_offers.values()], at=at)
-        if any(at < stamp(start) <= at + paper_t10_trail.LEAD for _, start in trail_offers):
+        if (any(at < stamp(start) <= at + paper_t10_trail.LEAD for _, start in trail_offers)
+                or any(at < native <= at + paper_t10_trail.LEAD for native, _, _ in pregame_clocks.values())):
             db.execute("SELECT pg_notify(%s, '')", (paper_t10_trail.UPDATES_CHANNEL,))
         if notices:
             # One committed invalidation per filter scope is enough to re-read the board.

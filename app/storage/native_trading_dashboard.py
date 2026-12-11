@@ -15,6 +15,7 @@ from app.comparison.native_observation import IDENTITY, STREAM_BOOK_SOURCES
 from app.comparison.pregame_valuation import decimal_display
 from app.comparison.snapshot_fee_outcome import VENUES
 from .current_pregame_depth import unknown
+from .pregame_clock import KICKOFF_TOLERANCE
 from .pregame_known_withdrawals import phase_closed, reference_known_unavailable
 from .store import hashed, stamp
 from .native_trading_values import (
@@ -653,9 +654,6 @@ def current_games(db, *, at, until, sport=None, family=None, venue=None, search=
     return games
 
 
-SCHEDULE_KICKOFF_TOLERANCE = timedelta(minutes=15)
-
-
 def schedule_display(games, represented=None, *, represented_only=False):
     """Group known schedule occurrences without changing any offer identities."""
     from app.collection.native_trading_identity import _roles
@@ -694,7 +692,7 @@ def schedule_display(games, represented=None, *, represented_only=False):
         key = league, matchup
         sources = latest.get(key)
         # Bound the whole group so a chain of small offsets cannot join distant games.
-        if sources is None or kickoff - sources[0][0] > SCHEDULE_KICKOFF_TOLERANCE:
+        if sources is None or kickoff - sources[0][0] > KICKOFF_TOLERANCE:
             sources = latest[key] = []
             groups.append(sources)
         sources.append((kickoff, game))

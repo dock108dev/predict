@@ -6,6 +6,7 @@ from functools import lru_cache
 import json
 from pathlib import Path
 
+from app.storage.pregame_clock import KICKOFF_TOLERANCE
 from app.storage.store import hashed, stamp
 
 
@@ -238,12 +239,8 @@ def _novig_role_proof(event, anchor, source_roles, native_roles):
     return proof
 
 
-def link(event, anchors, *, prior=None):
-    """Both roles and one occurrence must agree; nearby kickoffs alone never join.
-
-    Typed venue links can explain provider schedule skew, with both original
-    clocks retained. The canonical/Paper clock always remains the SGO clock.
-    """
+def link(event, anchors, *, prior=None, for_timing=False):
+    """Resolve one sportsbook occurrence using ordered roles and schedule evidence."""
     exact_candidates, strong_candidates, conflicts = [], [], {}
     native = event.get("shared_provider_ids") or {}
     native_start = stamp(event["scheduled_start"])
@@ -269,6 +266,8 @@ def link(event, anchors, *, prior=None):
             key for key in shared.keys() & native.keys() if shared[key] and native[key]
         }
         same_time = stamp(source["scheduled_start"]) == native_start
+        nearby = (for_timing and abs(stamp(source["scheduled_start"]) - native_start) <= KICKOFF_TOLERANCE
+                  and event.get("game_number") == source.get("game_number"))
         retained = source["id"] == previous_sgo
         same_typed_id = bool(venue_id and str(venue_id) in venue_ids) or any(
             str(shared[key]) == str(native[key]) for key in common
@@ -278,11 +277,11 @@ def link(event, anchors, *, prior=None):
             and str(venue_id) not in venue_ids
             or any(str(shared[key]) != str(native[key]) for key in common)
         ):
-            if retained or same_typed_id or same_time and _roles(source, "sportsgameodds")[0] == native_roles:
+            if retained or same_typed_id or (same_time or nearby) and _roles(source, "sportsgameodds")[0] == native_roles:
                 conflicts[source["id"]] = "typed_event_id_conflict"
             continue
         typed = bool(venue_id or common)
-        if not (typed or same_time or retained):
+        if not (typed or same_time or retained or nearby):
             continue
         # Baseball needs an occurrence number or a shared event ID. A time
         # match cannot distinguish a separately listed doubleheader game.
@@ -317,6 +316,8 @@ def link(event, anchors, *, prior=None):
             if typed
             else "retained_source_event_and_both_roles"
             if retained and not same_time
+            else "unique_nearby_schedule_and_both_roles"
+            if not same_time
             else "unique_exact_schedule_and_both_roles"
         )
         (strong_candidates if typed or retained else exact_candidates).append(
