@@ -306,6 +306,7 @@ class ObjectLedger:
         first_at = _time(first['at'])
         _, first_limit, first_used, first_rate, first_reset = _usage_observation(first, first_at)
         boundary = _time(expected_boundary)
+        recovery_seconds = 3 * 86400
         for reading in (first, observed):
             monthly = reading.get('intervals', {}).get('per-month', {})
             if (monthly.get('used_objects') != 0 or monthly.get('max_objects') != limit
@@ -313,7 +314,7 @@ class ObjectLedger:
                 raise RuntimeError(USAGE_ERROR)
         if (used or first_used or reset is not None or first_reset is not None
                 or (first_limit, first_rate) != (limit, rate) or not 60 <= seen-first_at <= 180
-                or not boundary <= first_at <= seen < boundary + 3 * 86400):
+                or not boundary <= first_at <= seen < boundary + recovery_seconds):
             raise RuntimeError(USAGE_ERROR)
         with self._connect() as db:
             db.row_factory = sqlite3.Row
@@ -332,6 +333,10 @@ class ObjectLedger:
                 (account, len(prefix), prefix, first_at)).fetchone()
             if unverified:
                 raise RuntimeError('unresolved object reservation')
+            # A corrected estimate can overlap the previous recovery window.
+            if db.execute('''SELECT 1 FROM sgo_verified_zero_reset WHERE expected_boundary>? LIMIT 1''',
+                          (boundary - recovery_seconds,)).fetchone():
+                raise RuntimeError(USAGE_ERROR)
             window = f'{prefix}verified-zero:{expected_boundary.date().isoformat()}'
             if db.execute('SELECT 1 FROM sgo_object_window WHERE id=?', (window,)).fetchone():
                 raise RuntimeError(USAGE_ERROR)

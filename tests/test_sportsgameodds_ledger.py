@@ -386,6 +386,33 @@ def test_authenticated_zero_epoch_keeps_unresolved_exposure_and_rejects_unconfir
             verified, window, boundary.timestamp(), first['at'].timestamp(), at.timestamp())
 
 
+def test_adjusted_expected_reset_cannot_reopen_an_overlapping_recovery_window(tmp_path):
+    book = ObjectLedger(tmp_path / 'overlapping-reset.sqlite')
+    boundary = datetime(2026, 12, 11, 16, 53, tzinfo=timezone.utc)
+    before = boundary - timedelta(days=1)
+    book.select_account_window(usage(before, used=80), initialize=True, now=before)
+
+    def observe_zero_pair(expected):
+        readings = []
+        for offset in (1, 2):
+            at = expected + timedelta(minutes=offset)
+            reading = usage(at, used=0)
+            readings.append(dict(reading, intervals={'per-month': dict(
+                used_objects=0, max_objects=reading['limit'], used_requests=None)}))
+        return readings
+
+    first, second = observe_zero_pair(boundary)
+    window = book.reconcile_expected_zero_reset(first, second, expected_boundary=boundary, now=second['at'])
+    after = second['at'] + timedelta(minutes=1)
+    book.select_account_window(usage(after, used=1), now=after)
+
+    configured_boundary = datetime(2026, 12, 12, 5, tzinfo=timezone.utc)
+    first, second = observe_zero_pair(configured_boundary)
+    with pytest.raises(RuntimeError, match='usage evidence'):
+        book.reconcile_expected_zero_reset(first, second, expected_boundary=configured_boundary, now=second['at'])
+    assert book.select_account_window(usage(second['at'], used=1), now=second['at']) == window
+
+
 def test_managed_account_buffer_change_is_scoped_and_reversible(tmp_path):
     book = ObjectLedger(tmp_path / 'owner-buffer.sqlite')
     observed = usage(NOW, used=82914, limit=100000, rate=50)

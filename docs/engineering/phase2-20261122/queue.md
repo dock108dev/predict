@@ -19,6 +19,18 @@ reset. The worker now clears that specific block on successful reconciliation,
 before the next event request. The live board still requires a fresh exact-line
 receipt to calculate fair odds and EV.
 
+The November 11 Rookie ledger already records settled usage at 11:53:14 AM
+Eastern. The provider's documented 30-day window therefore puts the latest
+first-use estimate on December 11. Two authenticated zero readings at
+5:14:27 PM and 5:15:29 PM met the existing reset guard against that estimate.
+The one-time reconciliation opened a new window while retaining the 5,000
+object reserve, all 160 interrupted reservations, and the three sampled
+frozen records. The collector reported account admission ready at 5:15:40 PM.
+The signed-in phone advanced from blocked to stale while awaiting an ordinary
+receipt. The ledger now rejects overlapping zero-read recovery windows so
+the former estimate cannot open a second window for the same cycle.
+[Provider quota policy](https://sportsgameodds.com/docs/faq)
+
 ## December 11 earliest confirmed pregame start
 
 For a confirmed matchup with reported starts up to 15 minutes apart, the
