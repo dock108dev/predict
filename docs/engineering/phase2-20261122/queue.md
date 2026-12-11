@@ -31,6 +31,9 @@ The Miami–High Point witness uses Novig's “Miami Ohio” spelling. The
 schedule projects it to the existing Miami (OH) identity. The official
 [Miami game center](https://miamiredhawks.com/game-center/21094) confirms
 the same December 12 opponent and start time.
+When the first Miami heads refreshed, sixteen carried the resolved name while
+older heads still carried the abbreviation. The schedule now takes the latest
+committed record for the event so it can use the first eligible newer witness.
 
 The publisher keeps the existing 30-second refresh status and enforces its
 existing 150-second prepared Dashboard lifetime on live fallbacks. A newer

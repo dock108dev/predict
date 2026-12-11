@@ -627,7 +627,7 @@ def current_games(db, *, at, until, sport=None, family=None, venue=None, search=
                    OR source_event.scheduled_start::timestamptz=o.sgo_start)
               AND NOT """
         + _game_closed()
-        + """ ORDER BY event_id,o.starts_at,o.offer_id
+        + """ ORDER BY event_id,o.starts_at,o.published_at DESC,o.offer_id
         ), games AS (
             SELECT s.*,o.event_id IS NOT NULL has_offers FROM schedule s LEFT JOIN offered o USING(event_id)
             WHERE %s::boolean OR o.event_id IS NOT NULL

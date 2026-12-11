@@ -527,6 +527,32 @@ class NativeTradingSQL(PregameFixture):
             db.execute("DELETE FROM native_trading_offer")
             self.assertEqual(db.execute("SELECT count(*) AS n FROM native_trading_book_summary").fetchone()["n"], 0)
 
+    async def test_schedule_uses_newest_admitted_offer_for_an_unlinked_event(self):
+        at = stamp(AT)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            _, home = native_book(db, at)
+            event = home["_record"]["event"]
+            market = home["market_id"]
+            away_record = record("novig", event, market, "away-outcome", "buy",
+                                 "spread", "away", "1.5", settlement={}, main=True)
+            away = dict(home, outcome_id="away-outcome", _record=away_record,
+                        contract={**home["contract"], **expected(away_record)})
+            self.assertEqual(native_trading.publish(db, {"home": home, "away": away}, at=at)["published"], 2)
+            # Exercise the native-only schedule branch with one older sibling.
+            db.execute("UPDATE native_trading_offer SET game_link=game_link - 'sgo_event_id'")
+            newer = db.execute("SELECT id FROM native_trading_offer ORDER BY id DESC LIMIT 1").fetchone()["id"]
+            later = at + timedelta(seconds=1)
+            matchup = dict(home=event["home"], away=event["away"], title="Full Away Name at Home")
+            db.execute("""
+                UPDATE native_trading_offer SET published_at=%s,
+                    record=jsonb_set(record,'{event,native_role_evidence,schedule_matchup}',%s)
+                WHERE id=%s
+                """, (later, Jsonb(matchup), newer))
+            (game,) = native_trading_dashboard.current_games(
+                db, at=later, until=later + native_trading.HORIZON, event="novig:" + event["id"])
+            self.assertEqual(game["schedule_title"], matchup["title"])
+
     async def test_upcoming_retains_exact_dated_negative_values_beyond_snapshot_rotation(self):
         at = stamp(AT)
         with self.connect() as db, db.transaction(force_rollback=True):
