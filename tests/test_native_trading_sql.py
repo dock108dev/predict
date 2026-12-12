@@ -209,9 +209,9 @@ class NativeTradingSQL(PregameFixture):
                     'source_at': at.isoformat(), 'received_at': at.isoformat(),
                 }]), checked + timedelta(hours=1), None)
 
-            def board(when):
+            def board(when, venue=None):
                 packet = native_trading.dashboard(db, at=when, until=when + native_trading.HORIZON,
-                                                  view='upcoming', live_projection=True, worktable=True)
+                                                  view='upcoming', live_projection=True, worktable=True, venue=venue)
                 return {item['native_source']['native_market_id']: item
                         for group in packet['rows'] for item in (group, *group['other_quotes'])}
 
@@ -233,7 +233,9 @@ class NativeTradingSQL(PregameFixture):
 
             with patch('app.storage.native_trading.reference', return_value=reference('0.54')):
                 native_trading.publish(db, books, at=checked, reference_only=True)
-                after = board(checked)
+                with patch.object(native_trading_dashboard, 'DASHBOARD_WORKTABLE_HEAD_BATCH', 1):
+                    after = board(checked)
+                self.assertEqual(after, board(checked, 'kalshi') | board(checked, 'novig'))
                 self.assertEqual(after['peer']['calculation']['status'], 'positive')
                 for market in ('buffalo', 'nashville'):
                     row = after[market]

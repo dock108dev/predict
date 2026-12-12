@@ -1,5 +1,25 @@
 # Phase 2 completion and deferred backlog
 
+## December 11 Dashboard publication under a full slate
+
+At 8:30 PM Eastern the signed-in Dashboard was serving a board about 90
+seconds old while new fee-inclusive calculations were reaching PostgreSQL.
+The all-slate eligibility statement repeatedly hit its 10-second budget.
+A live plan expanded the same Novig confirmation lookup nearly 12,000 times.
+
+The publisher fixes offer membership inside one read-only repeatable-read
+transaction and reads it in batches of at most 1,536 offer heads. It reads
+the Novig confirmation and row evidence from the snapshot already joined
+for eligibility, then checks distinct sportsbook input sets on that same
+transaction. The completed board still owns sorting, paging and venue
+counts. Tests exercise a Novig interruption across separate head batches
+and confirm it leaves the Kalshi peer and saved evidence intact.
+
+On the 8:39 PM Eastern hosted read-only comparison, the previous eligibility
+statement timed out. The candidate completed all 13,884 offers and its
+slowest head batch took 2.9 seconds. The worktable publishes only after the
+complete read succeeds.
+
 ## December 11 full-slate fee inputs
 
 The stored 24-hour slate had 2,146 active Kalshi offers and 2,960 active

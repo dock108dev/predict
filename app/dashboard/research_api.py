@@ -100,7 +100,8 @@ def _dashboard_packet(connector, selection, options, *, timings, focused=False, 
         if update_scope := options.get('update_scope'):
             packet['update_scope'] = update_scope
         packet.update(dashboard_books(db, at=at, sport=selection['sport'], family=selection['family'],
-                                      focused=focused, timings=timings, horizon=horizon))
+                                      focused=focused, timings=timings, horizon=horizon,
+                                      worktable=options.get('worktable', False)))
         if not focused and not publication and 'positive_offers' in packet:
             packet.update(focused_updates=True, focused_scopes=True)
         return packet

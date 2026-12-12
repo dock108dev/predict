@@ -6,6 +6,8 @@ from datetime import timedelta, timezone
 from fractions import Fraction as F
 from time import monotonic
 
+from psycopg.types.json import Jsonb
+
 from app.collection.native_trading_identity import expected
 from app.collection.runtime_status import HEARTBEAT_SECONDS, NOVIG_WATERMARK_SQL
 from app.comparison.cashflows import exact_wire as wire
@@ -32,6 +34,7 @@ from .native_trading_values import (
 DASHBOARD_LIVE_MAX_HEADS = 512
 DASHBOARD_LIVE_MAX_BYTES = 512 * 1024
 DASHBOARD_PAGE_SIZE = 50
+DASHBOARD_WORKTABLE_HEAD_BATCH = 1536
 
 
 BOOK_GAP = "native_book_gap"
@@ -60,12 +63,13 @@ def _dashboard_stream_interrupted(book, *, at):
             f" OR {_novig_interrupted(venue, received, 'o.snapshot_id')})")
 
 
-def _novig_interrupted(venue, received, snapshot_id):
+def _novig_interrupted(venue, received, snapshot_id, *, confirmation=None):
     watermark = f"(SELECT {NOVIG_WATERMARK_SQL} FROM public.data_runtime WHERE singleton)"
+    if confirmation is None:
+        confirmation = ("(SELECT (s.payload#>>'{book_evidence,confirmed_at}')::timestamptz "
+                        f"FROM public.native_trading_snapshot s WHERE s.id={snapshot_id})")
     return (f"(CASE WHEN ({venue})='novig' AND {watermark} IS NOT NULL THEN "
-            f"COALESCE(({received}) <= {watermark},true) OR COALESCE((SELECT "
-            "(s.payload#>>'{book_evidence,confirmed_at}')::timestamptz "
-            f"FROM public.native_trading_snapshot s WHERE s.id={snapshot_id}) <= {watermark},true) "
+            f"COALESCE(({received}) <= {watermark},true) OR COALESCE({confirmation} <= {watermark},true) "
             "ELSE false END)")
 
 
@@ -748,27 +752,30 @@ def _wire_ratio_bound(field, op, name):
             f"%({name}_numerator)s * COALESCE(NULLIF(split_part({field}, '/', 2), '')::numeric, 1)")
 
 
+def _dashboard_witness_columns(saved, view, witness_scope='true'):
+    return f""" ,{saved}.dashboard_last_known,{saved}.book->>'reason' snapshot_book_reason,
+            {saved}.book#>>'{{levels,0,quantity}}' observed_quantity,
+            CASE WHEN {view}->>'reference_as_of' IS NULL
+                AND {view}#>>'{{display,fair_odds}}' IS NOT NULL
+                THEN {saved}.reference END legacy_reference,
+            CASE WHEN {witness_scope} THEN ARRAY(
+                SELECT original.id FROM public.native_trading_snapshot original WHERE original.id = ANY(ARRAY[
+                    {saved}.dashboard_last_known#>>'{{last_calculation,revision}}',
+                    {saved}.dashboard_last_known#>>'{{saved_price,revision}}',
+                    {saved}.dashboard_last_known#>>'{{saved_reference,revision}}'
+                ])
+            ) END available_dashboard_witnesses
+            """
+
+
 def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_reference=False,
                          include_inputs=False, exact=False):
     if not ids:
         return {}
-    # The array supports one indexed probe for the three saved links. An IN
-    # list of outer-row expressions can become a per-offer scan of snapshots.
-    # Focused updates attach saved links only to tracked offers.
+    # Focused updates attach saved links only to tracked offers. The array
+    # supports one indexed probe for the three saved links.
     witness_scope = 'true' if witness_ids is None else 's.id=ANY(%s::text[])'
-    witnesses = f""" ,s.dashboard_last_known,s.book->>'reason' snapshot_book_reason,
-            s.book#>>'{{levels,0,quantity}}' observed_quantity,
-            CASE WHEN s.view->>'reference_as_of' IS NULL
-                AND s.view#>>'{{display,fair_odds}}' IS NOT NULL
-                THEN s.reference END legacy_reference,
-            CASE WHEN {witness_scope} THEN ARRAY(
-                SELECT original.id FROM public.native_trading_snapshot original WHERE original.id = ANY(ARRAY[
-                    s.dashboard_last_known#>>'{{last_calculation,revision}}',
-                    s.dashboard_last_known#>>'{{saved_price,revision}}',
-                    s.dashboard_last_known#>>'{{saved_reference,revision}}'
-                ])
-            ) END available_dashboard_witnesses
-            """ if show_witnesses else ""
+    witnesses = _dashboard_witness_columns('s', 's.view', witness_scope) if show_witnesses else ""
     params = (list(ids), list(witness_ids)) if show_witnesses and witness_ids is not None else (list(ids),)
     # Alternate offers can share exactly the same reference witnesses. Check
     # each contributing set once in the caller's repeatable-read transaction.
@@ -799,6 +806,29 @@ def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_r
         row["view"]["main_line_verified"] = verified_main_line(
             row["view"].get("line_role"), {"main_line_evidence": row["reference_main_line"]})
     return {row["id"]: row for row in snapshots}
+
+
+def _worktable_reference_checks(db, rows):
+    # Offers across venues and alternate lines share exact reference inputs.
+    # Batch distinct witnesses across the whole publication and keep their
+    # checks on the same transaction snapshot as the offer heads.
+    inputs = {}
+    for row in rows:
+        witnesses = row.pop("reference_inputs")
+        row["reference_checked_at"] = None
+        if witnesses:
+            inputs.setdefault(hashed(witnesses), (Jsonb(witnesses), []))[1].append(row)
+        row["view"]["main_line_verified"] = verified_main_line(
+            row["view"].get("line_role"), {"main_line_evidence": row.pop("reference_main_line")})
+    groups = list(inputs.values())
+    for start in range(0, len(groups), DASHBOARD_LIVE_MAX_HEADS):
+        batch = groups[start:start + DASHBOARD_LIVE_MAX_HEADS]
+        checks = db.execute(f"""SELECT ordinal, {_reference_check('inputs')} checked
+            FROM unnest(%s::jsonb[]) WITH ORDINALITY witness_set(inputs,ordinal)""",
+            ([value for value, _ in batch],))
+        for check in checks:
+            for row in batch[check["ordinal"] - 1][1]:
+                row["reference_checked_at"] = check["checked"]
 
 
 def _dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted, *, ranked=()):
@@ -850,7 +880,7 @@ def _current_market_heads(
     db, *, parameters, at, timings, event=None, games=None, ids=None, pins=(),
     search=None, update_scope=None, focused=False, compact=None,
     qualified=True, stake=None, shortest=None, longest=None, filter_odds=False, priced_only=False, main_only=False,
-    paper=False, observed=False, include_recheck=False,
+    paper=False, observed=False, include_recheck=False, worktable=False,
 ):
     """Read and classify the committed offer, book and valuation together.
 
@@ -909,7 +939,8 @@ def _current_market_heads(
             update_filter += " AND starts_with(o.id,%(update_prefix)s)"
     horizon_filter = "o.starts_at>%(at)s AND o.starts_at<=%(until)s"
     schedule_changed = _schedule_changed("o.game_link")
-    book_eligible = f"(o.book_reason IS NULL AND COALESCE(o.lifecycle_until>%(at)s,true) AND NOT {schedule_changed})"
+    reason_column = "checked_book.reason" if worktable else "o.book_reason"
+    book_eligible = f"({reason_column} IS NULL AND COALESCE(o.lifecycle_until>%(at)s,true) AND NOT {schedule_changed})"
     execution_until = _execution_deadline_sql('o.book', 'o.receipt_source')
     if focused:
         # A scope notification only invalidates the previous read. It can
@@ -969,7 +1000,27 @@ def _current_market_heads(
     # Read committed book facts for both; load depth only to classify an unpriced current offer.
     head_strategy = "MATERIALIZED" if focused or compact or paper else "NOT MATERIALIZED"
     book_strategy = "MATERIALIZED" if priced_only else "NOT MATERIALIZED"
-    book_reason = f"COALESCE(book.reason, CASE WHEN {interrupted} THEN '{BOOK_GAP}' END)"
+    book_reason = "book.reason" if worktable else f"COALESCE(book.reason, CASE WHEN {interrupted} THEN '{BOOK_GAP}' END)"
+    snapshot_payload = "s.payload" if worktable else f"""CASE WHEN %(show_all)s OR %(show_upcoming)s
+                OR o.id=ANY(%(pins)s) OR (o.active AND {book_eligible}) THEN s.payload END"""
+    checked_book = ""
+    worktable_fields = ""
+    if worktable:
+        # The exact confirmation lives in the same snapshot already joined for
+        # valuation. Read it once and reuse the result for every projection.
+        interruption = _novig_interrupted(
+            "o.venue", "o.received_at::timestamptz", "o.snapshot_id",
+            confirmation="(snap.book_evidence->>'confirmed_at')::timestamptz",
+        )
+        checked_book = f"""LEFT JOIN LATERAL (
+            SELECT COALESCE(o.book_reason, CASE WHEN {interruption} THEN '{BOOK_GAP}' END) reason
+            OFFSET 0
+        ) checked_book ON true"""
+        worktable_fields = f""",snap."row" AS view, snap.game_link->>'sgo_event_id' source_event_id,
+            snap.reference->'main_line_evidence' reference_main_line,
+            {_reference_witnesses('snap.reference')} reference_inputs,
+            true show_witnesses
+            {_dashboard_witness_columns('snap', 'snap."row"')}"""
     # Paper needs scalar selection inputs and the identity/clock of its ledger
     # witness. Full depth, contracts, and reference documents stay in PostgreSQL
     # until a head clears the exact before-fee screen.
@@ -987,16 +1038,19 @@ def _current_market_heads(
     snapshot_join = """JOIN LATERAL (
         SELECT payload FROM public.native_trading_snapshot WHERE id=o.snapshot_id LIMIT 1
     ) s ON true""" if paper else "JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id"
-    rows = db.execute(
+    head_batches = ""
+    if worktable:
+        head_batches = " AND o.id=ANY(%(worktable_heads)s)"
+    query = (
         f"""WITH scoped_heads AS {head_strategy} (
           SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.published_at,o.starts_at,o.line_role,
                  o.game_link,o.native_event_id,o.league,o.family,o.venue,o.book
           FROM public.native_trading_offer o
-          WHERE o.published_at<=%(at)s AND ({candidate_heads})
+          WHERE o.published_at<=%(at)s AND ({candidate_heads}){head_batches}
         ), book_heads AS {book_strategy} (
           SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.published_at,o.starts_at,o.line_role,
                  o.game_link,o.native_event_id,o.league,o.family,o.venue,
-                 o.book, book.lifecycle_until, book.priced,book.receipt_source,
+                 o.book, book.lifecycle_until, book.priced,book.receipt_source,book.received_at,
                  {book_reason} book_reason
           FROM scoped_heads o JOIN public.native_trading_book_summary book ON book.offer_id=o.id
           {priced_filter}
@@ -1004,7 +1058,7 @@ def _current_market_heads(
         SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.published_at,
         {schedule_changed} schedule_changed,
         CASE WHEN {schedule_changed} THEN 'native_schedule_changed'
-             ELSE o.book_reason END book_reason,
+             ELSE {reason_column} END book_reason,
         CASE WHEN o.priced THEN true
              WHEN %(qualified)s AND o.active AND {book_eligible}
                   AND NULLIF(rank.posted->>'native_price_probability', '') IS NULL
@@ -1041,21 +1095,33 @@ def _current_market_heads(
         + _game_closed("o.game_link", "%(at)s")
         + """ game_closed,
         o.starts_at<=%(at)s OR o.starts_at>%(until)s outside_window
-        """ + in_scope + paper_fields + " FROM book_heads o " + snapshot_join
+        """ + in_scope + paper_fields + worktable_fields + " FROM book_heads o " + snapshot_join
         + _source_event("o.game_link")
-        + f""" LEFT JOIN LATERAL jsonb_to_record(
-            CASE WHEN %(show_all)s OR %(show_upcoming)s OR o.id=ANY(%(pins)s)
-                OR (o.active AND {book_eligible})
-                THEN s.payload END
-        ) snap("row" jsonb, fee_mode jsonb, reference jsonb,
-               {'book jsonb' if paper else 'dashboard_depth jsonb, dashboard_calculation jsonb'}) ON true
+        + f""" LEFT JOIN LATERAL jsonb_to_record({snapshot_payload})
+        snap("row" jsonb, fee_mode jsonb, reference jsonb,
+             {'book_evidence jsonb,book jsonb,game_link jsonb,dashboard_last_known jsonb,' if worktable else ''}
+             {'book jsonb' if paper else 'dashboard_depth jsonb, dashboard_calculation jsonb'}) ON true
+        {checked_book}
         LEFT JOIN LATERAL jsonb_to_record(snap."row")
             rank(bet_id text,kickoff text,calculation jsonb,display jsonb,game text,times jsonb,
                  posted jsonb,liquidity jsonb) ON true
         """
-        + membership,
-        parameters,
-    ).fetchall()
+        + membership
+    )
+    if worktable:
+        # Fix membership in the caller's repeatable-read snapshot, then
+        # hydrate bounded sets regardless of how large any venue grows.
+        heads = [row["id"] for row in db.execute(f"""SELECT o.id FROM public.native_trading_offer o
+            WHERE o.published_at<=%(at)s AND ({candidate_heads})
+            ORDER BY o.venue,o.league,o.native_event_id,o.id""", parameters)]
+        rows = [
+            row
+            for start in range(0, len(heads), DASHBOARD_WORKTABLE_HEAD_BATCH)
+            for row in db.execute(query, dict(parameters,
+                worktable_heads=heads[start:start + DASHBOARD_WORKTABLE_HEAD_BATCH])).fetchall()
+        ]
+    else:
+        rows = db.execute(query, parameters).fetchall()
     timings["eligibility"] = (monotonic() - start) * 1000
     if focused and len(rows) > read_limit:
         raise DashboardLiveCapacity
@@ -1209,7 +1275,7 @@ def dashboard(
         db, parameters=parameters, at=at, timings=timings, pins=pins, search=search,
         update_scope=update_scope, focused=focused, compact=first_page_heads,
         qualified=qualified, stake=stake, shortest=shortest, longest=longest, filter_odds=filter_odds,
-        observed=True,
+        observed=True, worktable=worktable,
     )
     start = monotonic()
     price_available = any(
@@ -1353,11 +1419,8 @@ def dashboard(
     ids = {row["snapshot_id"] for group in page for row in group}
     ids.update(row["snapshot_id"] for row in (*tracked.values(), *positive))
     if worktable:
-        displayed = {}
-        identities = sorted(ids)
-        for start_index in range(0, len(identities), DASHBOARD_LIVE_MAX_HEADS):
-            displayed.update(_dashboard_displayed(db, identities[start_index:start_index + DASHBOARD_LIVE_MAX_HEADS],
-                                                  show_witnesses=True))
+        displayed = {row["snapshot_id"]: row for row in (*visible, *tracked.values())}
+        _worktable_reference_checks(db, displayed.values())
     else:
         displayed = _dashboard_displayed(db, ids, show_witnesses=upcoming or (live_projection and qualified))
     reference_interrupted = bool(displayed) and _reference_interrupted(db, at)
@@ -1382,7 +1445,7 @@ def dashboard(
         for row in group:
             saved = displayed[row["snapshot_id"]]
             quote = _dashboard_row(
-                deepcopy(saved["view"]),
+                saved["view"] if worktable else deepcopy(saved["view"]),
                 {**row, **saved, "show_saved": parameters["show_all"] or worktable, "show_upcoming": upcoming,
                  "reference_interrupted": reference_interrupted},
             )
@@ -1753,8 +1816,14 @@ def fresh_books(db, *, at, until, sport=None, family=None):
                                 last_priced_received=last_priced_received)
 
 
-def dashboard_books(db, *, at, sport, family, focused, timings, horizon=HORIZON):
+def dashboard_books(db, *, at, sport, family, focused, timings, horizon=HORIZON, worktable=False):
     """Attach current counts to the same transaction that read Dashboard offers."""
+    if worktable:
+        # DashboardSnapshot counts the rows that survive each request's scope
+        # and current Novig interruption check. It only needs collector status
+        # from this read.
+        access = _coverage_access(db, sport=sport)
+        return dict(venue_books=[dict(venue=venue, access=access[venue]) for venue in VENUES])
     scope = dict(at=at, until=at + horizon, sport=sport, family=family)
     start = monotonic()
     expiries, known, last_priced_received = _venue_book_facts(
