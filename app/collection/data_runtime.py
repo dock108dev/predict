@@ -128,8 +128,18 @@ class DataRuntime:
             accounting=await self.service.status_accounting_async(self.account_projection)
         else:accounting=await owned_thread(self.service.status_accounting)
         self.prepare_status()
-        value=self.state.snapshot(self.service, paused_sources=self.paused_sources,
-                                  global_stopped=self.global_stopped,accounting=accounting)
+        try:
+            value=self.state.snapshot(self.service, paused_sources=self.paused_sources,
+                                      global_stopped=self.global_stopped,accounting=accounting)
+        except RuntimeError as exc:
+            if str(exc) not in ('dictionary changed size during iteration',
+                                'dictionary keys changed during iteration',
+                                'Set changed size during iteration'):
+                raise
+            # Ingress workers update diagnostic containers on their threads.
+            # Keep the last complete status and try again on the next tick.
+            failure(__name__, 'data_runtime_status_snapshot_busy', exc)
+            return False
         return await owned_thread(self.state.write_snapshot, value, heartbeat=True)
 
     async def start(self):

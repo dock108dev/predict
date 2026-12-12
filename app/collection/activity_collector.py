@@ -477,4 +477,5 @@ class ActivityCollector:
                 await self.tick()
                 await asyncio.sleep(1)
         finally:
-            await self.end_monitor('source_stopped_or_paused')
+            stopped = getattr(self.worker.service, 'globally_stopped', False) or self.worker.controls()['source_paused']
+            await self.end_monitor('source_stopped_or_paused' if stopped else 'collector_interrupted')

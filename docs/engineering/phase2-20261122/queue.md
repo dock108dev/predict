@@ -16,6 +16,13 @@ straight-trade rules matched the December 8 review exactly. Predict now
 checks that straight-trade section and retains the full document receipt.
 A change to the reviewed straight or rounding rules still requires review.
 
+The 6:50 PM sportsbook discovery run waited for protected captures and
+admitted 15 events. At 6:59:53 PM a concurrent diagnostic dictionary update
+failed the status snapshot and restarted the collector. The recorded
+source controls showed dispatch enabled with zero source pauses. The
+heartbeat now retains the previous complete diagnostic snapshot when a
+concurrent mutation prevents a copy and retries on its next tick.
+
 ## December 11 Upcoming markets warnings and missing reference odds
 
 At 6:11 PM Eastern the board showed a Novig delay and missing fair odds for

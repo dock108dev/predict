@@ -133,7 +133,7 @@ def project(service, raw, *, accounting=None):
         active_sources.append((provider, ['novig', 'prophetx']))
     for provider, venues in active_sources:
         worker=service.workers.get(provider)
-        metrics=deepcopy(getattr(worker,'metrics',{}))
+        metrics=(raw.get('metrics') or {}).get(provider, {})
         quotes=[x['quote'] for x in index.values() if x['quote']['venue'] in venues]
         source_times=[q['times']['source_at'] for q in quotes if q['times'].get('source_at')]
         receipt_times=[q['times']['received_at'] for q in quotes if q['times'].get('received_at')]

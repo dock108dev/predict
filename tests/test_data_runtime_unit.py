@@ -540,6 +540,26 @@ class CalculationIsolation(unittest.IsolatedAsyncioTestCase):
         finally:
             release.set();task.cancel();await asyncio.gather(task,return_exceptions=True)
 
+    async def test_status_snapshot_race_keeps_collection_and_retries(self):
+        import asyncio
+        from types import SimpleNamespace
+        from app.collection.data_runtime import DataRuntime
+
+        service = SimpleNamespace(runtime_id='runtime', status_accounting=lambda: {}, background_calculations={})
+        runtime = DataRuntime(service=service)
+        runtime.lock_connection = Mock()
+        runtime.resource_guard = Mock()
+        runtime.state = Mock()
+        runtime.state.snapshot.side_effect = [RuntimeError('dictionary changed size during iteration'), {'complete': True}]
+        loop = asyncio.get_running_loop()
+        runtime.state.write_snapshot.side_effect = lambda *args, **kwargs: loop.call_soon_threadsafe(runtime.stopping.set)
+        with self.assertLogs('app.collection.data_runtime', level='ERROR') as logs:
+            await asyncio.wait_for(runtime.heartbeat(), timeout=4)
+        self.assertTrue(any('data_runtime_status_snapshot_busy' in line for line in logs.output))
+        self.assertFalse(runtime.failed)
+        self.assertGreaterEqual(runtime.state.renew_heartbeat.call_count, 2)
+        runtime.state.write_snapshot.assert_called_once_with({'complete': True}, heartbeat=True)
+
     async def test_failed_calculation_task_does_not_stop_healthy_collection(self):
         import asyncio
         from types import SimpleNamespace
