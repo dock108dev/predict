@@ -282,6 +282,10 @@ separate modules. The SGO worker owns event cursors,
 in-flight pages, Stop handling and admission acknowledgement. Transport,
 scheduling, accounting and measurement logic have separate owners.
 
+The native book writer uses the confirmation owner's canonical seal. The
+comparison read projection uses bounded gzip JSON. The reader also accepts
+saved `PJ1` gzip projections and retained LZMA snapshots.
+
 - Keep source Stop, synchronization, and socket shutdown in the transport
   lifecycle. Exact book persistence acknowledges the active generation before
   downstream publication. Catalog selection and diagnostic helpers live in
@@ -332,6 +336,8 @@ wire examples with their contracts. Preserve the packaged frontend assets and
 the exact sources and guard receipts required by sealed tools. Each `SOURCE.zip`
 under `scripts/v1_coverage_package` and `scripts/v1_counterpart_package` has an
 exact digest in its seal and is used by offline tests or the package launcher.
+The Markdown files in `tests/fixtures/comparison-oracles` are also checked by
+digest. Their original links are part of the archived inputs.
 To find paths already tracked despite ignore rules, run
 `git ls-files -ci --exclude-standard`.
 

@@ -14,15 +14,18 @@ import tempfile
 
 from lane_targets import (
     BROWSER_SETUP,
+    DATA_FLOW_AUDIT_TEST,
     CURRENT_MARKET_SOURCES,
     CURRENT_MARKET_SQL,
     DASHBOARD_FOCUS_SQL,
     DASHBOARD_WORKSPACE_BROWSER,
+    RECEIPT_AUDIT_API,
     RECEIPT_AUDIT_SQL,
     SGO_EXPERIMENT_SQL,
     SGO_MONITOR_SQL,
     SQL_BROWSER,
     native_dashboard_path,
+    receipt_audit_backend_path,
     workspace_browser,
 )
 
@@ -61,6 +64,7 @@ SELECTABLE_SQL = (
         DASHBOARD_FOCUS_SQL,
         RECEIPT_AUDIT_SQL,
         "tests/test_database_roles_sql.py",
+        "tests/test_storage_maintenance_sql.py",
     }
 )
 BOARD_BROWSER = [
@@ -197,6 +201,10 @@ def plan(root, paths, *, full=False):
         elif path in SELECTABLE_SQL:
             sql.add(path)
             reasons.append(f"Changed SQL test {path}")
+        elif receipt_audit_backend_path(path):
+            unit.update({RECEIPT_AUDIT_API, DATA_FLOW_AUDIT_TEST})
+            sql.add(RECEIPT_AUDIT_SQL)
+            reasons.append(f"Receipt audit API, storage and evidence: {path}")
         elif native_dashboard_path(path) or path in CURRENT_MARKET_SOURCES:
             unit.update(
                 portable

@@ -10,9 +10,13 @@ from browser_tests.test_pregame_current import ASSETS
 from browser_tests.test_research_workspace import research_http_fixture
 
 
-@pytest.mark.parametrize(("fees_included", "width"), [(False, 390), (True, 390), (True, 1280)])
+@pytest.mark.parametrize(
+    ("fees_included", "width"), [(False, 390), (True, 390), (True, 1280)]
+)
 def test_default_experiments_shows_only_committed_paper_trades(fees_included, width):
-    campaign = dict(id="a" * 64, name="Win $25 · Official Liquidity", fees_included=fees_included)
+    campaign = dict(
+        id="a" * 64, name="Win $25 · Official Liquidity", fees_included=fees_included
+    )
     previous = dict(
         id="d" * 64,
         name="Win $25 · Official Liquidity · Dec 3, 7:50 PM ET · Original campaign revision",
@@ -47,9 +51,15 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
     )
     if fees_included:
         game["tickets"][0].update(
-            posted_odds="+115", ev="6089471/172253029", stake_usd="22.39",
-            fair_odds="+104", probability="903/1846", cash_commitment_usd="22.39476",
-            win_profit_usd="25.01", fee_usd="0.35376", returns=dict(win="47.4", loss="0"),
+            posted_odds="+115",
+            ev="6089471/172253029",
+            stake_usd="22.39",
+            fair_odds="+104",
+            probability="903/1846",
+            cash_commitment_usd="22.39476",
+            win_profit_usd="25.01",
+            fee_usd="0.35376",
+            returns=dict(win="47.4", loss="0"),
         )
     responses = iter([[], [game], None, None, [game]])
     requests = []
@@ -105,12 +115,14 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
         page.goto(base + "/experiments?view=trades&trade_capture=retained_replay")
         assert page.url == base + "/experiments"
         expect(page.get_by_role("link", name="Replay results")).to_have_count(0)
-        expect(page.get_by_text("No qualifying paper trades recorded yet.")).to_be_visible()
-        if fees_included:
-            expect(page.get_by_text("Above 3% EV after fees", exact=False)).to_be_visible()
         expect(
-            page.get_by_role("link", name="Review games")
-        ).to_have_attribute(
+            page.get_by_text("No qualifying paper trades recorded yet.")
+        ).to_be_visible()
+        if fees_included:
+            expect(
+                page.get_by_text("Above 3% EV after fees", exact=False)
+            ).to_be_visible()
+        expect(page.get_by_role("link", name="Review games")).to_have_attribute(
             "href", f"/experiments?campaign={campaign['id']}&view=audit"
         )
         page.clock.fast_forward(11000)
@@ -131,20 +143,29 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
         assert page.locator("body").evaluate("(body) => body.scrollWidth") == width
         address = page.url
         rows.get_by_text("+115" if fees_included else "+245", exact=True).click()
-        expect(rows.get_by_text("How fair odds were calculated", exact=True)).to_be_visible()
+        expect(
+            rows.get_by_text("How fair odds were calculated", exact=True)
+        ).to_be_visible()
         if fees_included:
             expect(rows.locator(".price-math")).to_contain_text("48.9166%")
             expect(rows.locator(".price-math")).to_contain_text("Modeled fees $0.35376")
-            expect(rows.locator(".price-math")).to_contain_text("EV = expected profit ÷ $22.39476 = +3.54%.")
-            expect(rows.locator(".price-math")).to_contain_text("original two sportsbook prices are unavailable")
+            expect(rows.locator(".price-math")).to_contain_text(
+                "EV = expected profit ÷ $22.39476 = +3.54%."
+            )
+            expect(rows.locator(".price-math")).to_contain_text(
+                "original two sportsbook prices are unavailable"
+            )
         expect(rows.get_by_role("link", name="Capture log")).to_be_hidden()
         rows.get_by_text("Source records", exact=True).click()
         expect(rows.get_by_role("link", name="Capture log")).to_have_attribute(
-            "href", f"/admin?section=t-10&campaign_id={campaign['id']}&game_id={game['game_id']}&target_at=2026-12-05T21%3A50%3A00Z"
+            "href",
+            f"/admin?section=t-10&campaign_id={campaign['id']}&game_id={game['game_id']}&target_at=2026-12-05T21%3A50%3A00Z",
         )
         assert page.url == address
         rows.get_by_text("View math", exact=True).press("Space")
-        expect(rows.get_by_text("How fair odds were calculated", exact=True)).to_be_hidden()
+        expect(
+            rows.get_by_text("How fair odds were calculated", exact=True)
+        ).to_be_hidden()
         page.clock.fast_forward(11000)
         expect(page.locator("#experiments-status")).to_contain_text(
             "Showing the last saved paper trades."
@@ -159,8 +180,8 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
             "The experiment could not be loaded."
         )
         page.get_by_role("button", name="Retry experiment").click()
-        expect(
-            page.get_by_role("region", name="Game decisions")
-        ).to_contain_text("No game decisions recorded")
+        expect(page.get_by_role("region", name="Game decisions")).to_contain_text(
+            "No game decisions recorded"
+        )
         expect(page.get_by_role("button", name="Retry experiment")).to_be_hidden()
         browser.close()

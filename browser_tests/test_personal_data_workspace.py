@@ -127,10 +127,21 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
         elif url.path == "/api/research/data/results":
             query = parse_qs(url.query)
             score_reads.append(query)
-            rows = [] if query.get("tracked_game") else [
-                dict(id="fixture-result", title="Away at Home", league="NCAAB", event={},
-                     outcome=dict(data=dict(home_score=79, away_score=68, final=True)))
-            ]
+            rows = (
+                []
+                if query.get("tracked_game")
+                else [
+                    dict(
+                        id="fixture-result",
+                        title="Away at Home",
+                        league="NCAAB",
+                        event={},
+                        outcome=dict(
+                            data=dict(home_score=79, away_score=68, final=True)
+                        ),
+                    )
+                ]
+            )
             route.fulfill(json=dict(rows=rows, offset=0))
         elif url.path == "/api/admin/status":
             route.fulfill(

@@ -6,7 +6,8 @@ from collections import Counter, defaultdict
 import re
 
 from app.storage.current_pregame_depth import unknown
-from app.storage.native_trading_dashboard import BOOK_GAP, _stored_calculation, dashboard_price, schedule_display
+from app.storage.native_trading_dashboard import BOOK_GAP, _stored_calculation, dashboard_price
+from app.storage.native_trading_schedule import schedule_display
 from app.storage.store import hashed, stamp
 
 

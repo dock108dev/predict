@@ -49,8 +49,12 @@ class StorageMaintenanceSQL(LatestBoardFixture):
                 target = at + timedelta(minutes=1)
                 late, = experiment.due(db, at=target, limit=1)
                 self.assertEqual(late['checkpoint'], 'late')
-                reserved = experiment.next_late_storage_reservation(db, at=target)
+                reservation_sql = 'SELECT late_reserved_bytes FROM public.ev_experiment_game WHERE id=%s'
+                reserved = db.execute(reservation_sql, (late['game_id'],)).fetchone()['late_reserved_bytes']
                 self.assertGreater(reserved, 0)
+                commitments = experiment.late_storage_commitments(db, at=target)
+                self.assertEqual(commitments['scheduled_bytes'], 0)
+                self.assertGreater(commitments['protected_bytes'], 0)
                 protected = db.execute('SELECT * FROM ev_experiment_record ORDER BY id').fetchall()
                 db.execute('CREATE EXTENSION IF NOT EXISTS pgstattuple')
                 # Keep the measured heap for the successor's rewrite even if
@@ -156,7 +160,8 @@ deadline.cancel()
                 self.assertEqual(db.execute('SELECT * FROM pressure_fixture ORDER BY id').fetchall(), exact)
                 self.assertEqual(db.execute('SELECT * FROM ev_experiment_record ORDER BY id').fetchall(), protected)
                 self.assertTrue(experiment.task_authorized(db, late['token'], at=target))
-                self.assertEqual(experiment.next_late_storage_reservation(db, at=target), reserved)
+                self.assertEqual(db.execute(reservation_sql, (late['game_id'],)).fetchone()['late_reserved_bytes'], reserved)
+                self.assertEqual(experiment.late_storage_commitments(db, at=target), commitments)
                 db.execute('DROP TABLE pressure_fixture')
                 db.execute('UPDATE data_runtime SET global_stopped=true WHERE singleton')
             stopped = await launch('stopped')

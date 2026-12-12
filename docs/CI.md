@@ -129,6 +129,9 @@ execution uses disposable fixtures. Set `PG_CONFIG` to PostgreSQL 16's
 locked Playwright environment and Chromium from the Full validation setup.
 Browser lock and hosted setup edits select a Chromium smoke. The local affected
 selector runs SQL-backed browser targets inside the disposable PostgreSQL harness.
+Receipt-audit backend changes select the API and evidence-reader tests in the
+portable lane, the receipt and revision joins in PostgreSQL, and the owner
+audit journey in Chromium.
 Full and focused validation require both Dashboard win-target cases to execute
 in the PostgreSQL-backed Chromium lane. The two reports for Full validation
 retain the offline browser cases and the separate disposable SQL browser cases.

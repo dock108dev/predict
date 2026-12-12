@@ -1,5 +1,6 @@
 """Ordered bounded CPU reconstruction; transport, credentials and SQL stay parent-owned."""
 import asyncio
+import json
 import time
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
@@ -17,29 +18,18 @@ _LEVEL_IMAGES={}
 _PARTITION=(0,1)
 
 
-def current_wire(value):
-    import orjson
-    from app.adapters.kalshi_stream import encode
-    try:raw=orjson.dumps(value)
-    except TypeError:return encode(value)  # Legacy exact Decimal JSON numbers.
-    return raw.decode() if raw.isascii() else encode(value)
-
-
 def pack_native_image(value):
     """Pack the validated native string-valued price schema, preserving its seal."""
-    import orjson,zlib
-    from hashlib import sha256
+    import zlib
+
     from .current_confirmation import content
-    material={k:value[k] for k in ('outcomes','state','sync','quantity_unit')}
-    proof=orjson.dumps(material,option=orjson.OPT_SORT_KEYS)
-    # Native prices, quantities, sides and enums are strings, never floats.
-    # The existing seal escapes non-ASCII; retain its exact historical bytes.
-    digest=sha256(proof).hexdigest() if proof.isascii() else content(value)
-    raw=orjson.dumps(value)
-    if len(raw)>=1024:
-        compressed=zlib.compress(raw,1)
-        if len(compressed)+1<len(raw):raw=b'\0'+compressed
-    return digest,raw
+
+    raw = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()
+    if len(raw) >= 1024:
+        compressed = zlib.compress(raw, 1)
+        if len(compressed) + 1 < len(raw):
+            raw = b'\0' + compressed
+    return content(value), raw
 
 
 def current_kalshi_image(raw,sides,*,depth,sync,sequence,source_progress):
@@ -87,7 +77,7 @@ def initialize(venue,markets,connection,request,highwater,market_requests=None,p
     _VENUE=venue;_MARKETS={m.raw.ref.market_id:m for m in markets};_REQUEST=request
     if venue=='kalshi':
         from app.adapters.kalshi_stream import BookReconstructor
-        _ENGINE=BookReconstructor(markets,maximum_markets=None,materializer=current_kalshi_image,wire_encoder=current_wire)
+        _ENGINE=BookReconstructor(markets,maximum_markets=None,materializer=current_kalshi_image)
         _ENGINE.source_highwater=highwater
         _ENGINE.begin(connection);_GENERATION=_ENGINE.generation
     else:
@@ -120,7 +110,7 @@ def reconfigure(markets, market_requests, retired):
 
 
 def reconstruct(batch,compact=False):
-    import json,os,resource,sys,time
+    import os,resource,sys,time
     from . import native_payload
     from .native_semantics import current_purchase_book
     from .native_book_value import book_value

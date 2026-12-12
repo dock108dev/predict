@@ -753,9 +753,11 @@
     "name": "workspace-data-and-settings",
     "tests": [
       "tests/test_catalog_admission.py",
+      "tests/test_data_flow_audit.py",
       "tests/test_data_workspace_client.py",
       "tests/test_market_snapshot_presentation.py",
       "tests/test_market_workspace_client.py",
+      "tests/test_receipt_audit_api.py",
       "tests/test_workspace_capture_client.py",
       "tests/test_workspace_fee_mode_api.py",
       "tests/test_workspace_sessions.py",

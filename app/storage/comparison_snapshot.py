@@ -6,8 +6,6 @@ import gzip
 import lzma
 import zlib
 import json
-import math
-import orjson
 from time import monotonic
 from uuid import uuid4
 from psycopg.types.json import Jsonb
@@ -111,26 +109,8 @@ def defer_details(result):
 
 
 def pack_read(result):
-    """Strict fast JSON for the replaceable read projection, with exact fallback.
-
-    Arbitrary-size integers in retained source evidence must never be decoded as
-    doubles. OPT_STRICT_INTEGER rejects them before this format is marked; older
-    and nonconforming payloads continue through the original exact JSON codec.
-    """
-    pending=[result]
-    while pending:
-        item=pending.pop()
-        if isinstance(item,dict):pending.extend(item.values())
-        elif isinstance(item,list):pending.extend(item)
-        elif isinstance(item,float) and not math.isfinite(item):
-            raise ValueError('Non-finite snapshot number')
-    try:
-        raw=orjson.dumps(result,option=orjson.OPT_SORT_KEYS|orjson.OPT_STRICT_INTEGER)
-    except TypeError:
-        return pack(result,fast=True)
-    content=b'PJ1'+gzip.compress(raw,compresslevel=6,mtime=0)
-    if len(content)>96*1024*1024:raise SnapshotOperationError('Snapshot storage capacity reached')
-    return content
+    """Write the read projection with the bounded exact JSON codec."""
+    return pack(result, fast=True)
 
 
 def _decode(value):
@@ -138,11 +118,10 @@ def _decode(value):
         from .member_packet import read
         return read(value)
     if value.startswith(b'PJ1'):
-        result=orjson.loads(gzip.decompress(value[3:]))
-    else:
-        decompress=gzip.decompress if value.startswith(b"\x1f\x8b") else lzma.decompress
-        result=json.loads(decompress(value))
-    return result
+        # Older projections add a prefix to the same gzip JSON payload.
+        value = value[3:]
+    decompress = gzip.decompress if value.startswith(b'\x1f\x8b') else lzma.decompress
+    return json.loads(decompress(value))
 
 
 def unpack(value, *, lazy=False, db=None, previous=None):

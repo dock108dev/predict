@@ -29,7 +29,7 @@ ASSETS = ROOT / 'opportunity_static/current'
 WORKSPACE_ASSETS = frozenset("""
     admin-database.css admin-database.js barlow-semi-condensed-600.ttf
     board-client.js board-contract.js board-elements.js board-read.js board-values.js
-    comparison-board.js dashboard-committed.js dashboard-follow.js dashboard-pairs.js dashboard-position.js
+    comparison-board.js dashboard-committed.js dashboard-delivery.js dashboard-follow.js dashboard-pairs.js dashboard-position.js
     dashboard-price-evidence.js dashboard-win-target.js
     dashboard.css dashboard.js data-browser.css data-captures.js
     data-evidence.js data-market.js data-sessions.js data-upcoming.js data-workbench.js data.js decision-workspace.css

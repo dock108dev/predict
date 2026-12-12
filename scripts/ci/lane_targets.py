@@ -19,8 +19,14 @@ PAPER_FIRST_DECISION_BROWSER = "browser_tests/test_paper_first_decision_wave.py"
 PAPER_FIRST_DECISION_SQL = "tests/test_paper_first_decision_wave_sql.py"
 SGO_DASHBOARD_DELIVERY_BROWSER = "browser_tests/test_sgo_dashboard_delivery.py"
 SGO_DASHBOARD_DELIVERY_SQL = "tests/test_sgo_delivery_sql.py"
+SGO_RECEIPT_RETRY_CASE = (
+    "tests.test_sportsgameodds_ingress_sql.SportsGameOddsAtomicIngress",
+    "test_sql_timeout_after_receipt_index_retries_without_another_request",
+)
 RECEIPT_AUDIT_BROWSER = "browser_tests/test_receipt_audit.py"
+RECEIPT_AUDIT_API = "tests/test_receipt_audit_api.py"
 RECEIPT_AUDIT_SQL = "tests/test_receipt_audit_sql.py"
+DATA_FLOW_AUDIT_TEST = "tests/test_data_flow_audit.py"
 CURRENT_MARKET_SQL = {PAPER_FIRST_DECISION_SQL, SGO_DASHBOARD_DELIVERY_SQL}
 CURRENT_MARKET_BROWSER = DATA_BROWSER | {
     DASHBOARD_WORKSPACE_BROWSER,
@@ -73,6 +79,7 @@ CURRENT_MARKET_SOURCES = {
     "app/storage/native_trading_dashboard.py",
     "app/storage/native_trading_sgo_publication.py",
     "app/storage/native_trading_paper.py",
+    "app/storage/native_trading_schedule.py",
     "app/storage/native_trading_values.py",
 }
 
@@ -81,16 +88,35 @@ def native_dashboard_path(path):
     return path.startswith("app/storage/native_trading")
 
 
+def receipt_audit_backend_path(path):
+    return path in {
+        "app/dashboard/data_flow_audit.py",
+        "app/dashboard/receipt_audit.py",
+        "app/dashboard/receipt_audit_api.py",
+        "app/storage/receipt_audit.py",
+    }
+
+
 def workspace_browser(path):
     targets = set()
-    if path.startswith((CURRENT + "receipt-audit.", "app/dashboard/receipt_audit")) or path in {
-        "app/dashboard/workspace_app.py", "app/dashboard/workspace_routes.py",
-        CURRENT + "settings.html", "app/storage/receipt_audit.py",
-    }:
+    if (
+        receipt_audit_backend_path(path)
+        or path.startswith(CURRENT + "receipt-audit.")
+        or path
+        in {
+            "app/dashboard/workspace_app.py",
+            "app/dashboard/workspace_routes.py",
+            CURRENT + "settings.html",
+        }
+    ):
         targets.add(RECEIPT_AUDIT_BROWSER)
     if path in CURRENT_MARKET_SOURCES:
         targets.update(CURRENT_MARKET_BROWSER)
-    if path in {CURRENT + "dashboard.js", CURRENT + "data-upcoming.js"}:
+    if path in {
+        CURRENT + "dashboard.js",
+        CURRENT + "dashboard-delivery.js",
+        CURRENT + "data-upcoming.js",
+    }:
         targets.add(SGO_DASHBOARD_DELIVERY_BROWSER)
     if path in WIN_TARGET_SOURCES:
         targets.add(DASHBOARD_WIN_TARGET_BROWSER)

@@ -4,7 +4,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 from urllib.parse import urlparse
 
 from aiohttp import ClientSession
@@ -123,7 +123,7 @@ class DashboardLoopback(IsolatedAsyncioTestCase):
         )
         book_status.assert_called_once_with(
             self.db, at=AT, sport="NCAAB", family="spread", focused=False,
-            timings=self.read.call_args.kwargs["timings"], horizon=HORIZON,
+            timings=self.read.call_args.kwargs["timings"], horizon=HORIZON, worktable=False,
         )
         self.db.transaction.assert_called_once_with()
         self.assertEqual(
@@ -195,6 +195,10 @@ class DashboardLandingRead(IsolatedAsyncioTestCase):
         connect = self.enterContext(patch('app.dashboard.research_api.connect', return_value=connection))
         self.enterContext(patch('app.collection.mens_d1_jobs._late_capture_due', return_value=False))
         self.enterContext(patch('app.storage.native_trading.dashboard_books', return_value={}))
+        # A MagicMock connection has no blocking LISTEN iterator. Leave the
+        # periodic notification and availability owners to their SQL tests.
+        self.enterContext(patch('app.dashboard.research_api.DashboardUpdates.start'))
+        self.enterContext(patch('app.dashboard.research_api.DashboardWorktable.refresh_availability', new_callable=AsyncMock))
         quote = dict(id='offer', league='NCAAB', family='spread', venue='novig',
                      posted=dict(native_price_probability='4/9'), display=dict(posted_odds='+125'))
         read = self.enterContext(patch('app.storage.native_trading.dashboard', return_value=

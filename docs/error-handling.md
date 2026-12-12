@@ -22,10 +22,12 @@ data runtime recovers that game from current SQL. Other games proceed. A failed
 provider page does not delete complete pregame opportunities or renew source
 clocks. Partial pages preserve omitted observations.
 
-The dashboard only displays complete committed calculations. Refresh and
-inspection are read-only; HTTP 503 records a read failure internally and leaves
-the rendered browser board intact. Retired amount/mode API requests return 410.
-The UI has no calculation-progress or missing-calculation placeholders.
+The Dashboard publishes complete boards with committed prices and their
+available calculations. Refresh and inspection read stored evidence. A failed
+refresh leaves the last completed board visible through its 150-second
+publication lifetime. The screen then waits for a new board. A missing
+calculation is shown on its own quote. Retired amount and mode requests return
+HTTP 410.
 
 Use `/api/health` for bounded database/current-read availability. Collector health
 checks heartbeat, dispatch, deliberate Stop/disabled state and specific failed

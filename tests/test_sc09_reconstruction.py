@@ -21,15 +21,6 @@ class Batch:
 
 
 class CompactChildState(IsolatedAsyncioTestCase):
-    async def test_current_wire_matches_legacy_exact_decimal_and_unicode_encoding(self):
-        from decimal import Decimal
-        from app.adapters.kalshi_stream import encode
-        from app.collection.native_reconstruction import current_wire
-        for value in ({'side':'yes','price':'0.123456789012345678901','quantity':123},
-                      {'unicode':'é 🎯'}, {'quantity':10**80},
-                      {'price':Decimal('0.123456789012345678901')}):
-            self.assertEqual(current_wire(value),encode(value))
-
     async def test_native_packing_preserves_decimal_strings_unicode_and_existing_seal(self):
         from app.collection.native_reconstruction import pack_native_image
         from app.collection.current_confirmation import content

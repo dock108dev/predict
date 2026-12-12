@@ -171,15 +171,14 @@ def test_ordinary_chunk_encoding_preserves_exact_unicode_and_fraction_strings():
 
 
 def test_read_codec_preserves_large_integers_and_rejects_nonfinite_numbers():
+    import gzip
     from app.storage.comparison_snapshot import pack_read,unpack
     value=dict(rows=[dict(price='129/400',name='NO — équipe',integer=2**90)])
     packed=pack_read(value)
-    assert not packed.startswith(b'PJ1')
+    assert packed.startswith(b'\x1f\x8b')
     assert unpack(packed)==value
-    value['rows'][0]['integer']=123
-    packed=pack_read(value)
-    assert packed.startswith(b'PJ1')
-    assert unpack(packed)==value
+    retained = b'PJ1' + gzip.compress(b'{"rows":[{"price":"129/400","integer":123}]}')
+    assert unpack(retained) == {'rows': [{'price': '129/400', 'integer': 123}]}
     value['rows'][0]['integer']=float('nan')
     with pytest.raises(ValueError):pack_read(value)
 

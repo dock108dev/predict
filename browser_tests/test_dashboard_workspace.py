@@ -1559,48 +1559,97 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
     has_novig_prices = False
 
     def quote(identity, league, ev):
-        return dict(offer(), id=identity * 64, bet_id=identity, league=league,
-                    kickoff=(at + timedelta(hours=1)).isoformat(), book_status="fresh",
-                    calculation=dict(status="positive", net_ev_percent=ev),
-                    dashboard_depth=dict(status="full_size", available_purchase_usd="99"))
+        return dict(
+            offer(),
+            id=identity * 64,
+            revision=identity * 64,
+            bet_id=identity,
+            league=league,
+            kickoff=(at + timedelta(hours=1)).isoformat(),
+            book_status="fresh",
+            calculation=dict(status="positive", net_ev_percent=ev),
+            dashboard_depth=dict(status="full_size", available_purchase_usd="99"),
+        )
 
     first, second = quote("a", "NCAAB", "2"), quote("b", "NHL", "8")
+    first["other_quotes"] = [dict(quote("d", "NCAAB", "1"), bet_id="a", venue="novig")]
     replacement = quote("c", "NBA", "6")
 
     def serve(route):
         url = urlparse(route.request.url)
         path = url.path
         if path == "/":
-            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+            # Keep one primary quote in the viewport and the other below it.
+            style = """<style>
+                [data-bet="a"] > td > button[data-exact-quote] {position: fixed; top: 50px; left: 20px}
+                [data-bet="b"] > td > button[data-exact-quote] {position: fixed; top: 1800px; left: 20px}
+            </style>"""
+            html = (
+                (ASSETS / "dashboard.html")
+                .read_text()
+                .replace("</head>", style + "</head>")
+            )
+            route.fulfill(body=html, content_type="text/html")
         elif path == "/api/research/dashboard":
-            requests.append((path, route.request.headers.get('if-none-match')))
+            requests.append((path, route.request.headers.get("if-none-match")))
             if failed:
                 route.fulfill(status=503)
                 return
-            if state == 'expired':
-                route.fulfill(json=dict(worktable=True, snapshot_state=state,
-                                        served_at=(at + timedelta(seconds=served_after)).isoformat()))
+            if state == "expired":
+                route.fulfill(
+                    json=dict(
+                        worktable=True,
+                        snapshot_state=state,
+                        served_at=(at + timedelta(seconds=served_after)).isoformat(),
+                    )
+                )
                 return
-            if (route.request.headers.get('if-none-match') == f'"{revision}"'
-                    and state == 'ready' and not has_novig_prices and feed_state == 'failed'):
+            if (
+                route.request.headers.get("if-none-match") == f'"{revision}"'
+                and state == "ready"
+                and not has_novig_prices
+                and feed_state == "failed"
+            ):
                 route.fulfill(status=304)
                 return
             built = at + timedelta(seconds=revision)
             rows = [first, second] if revision == 0 else [replacement]
-            if sport := parse_qs(url.query).get('sport'):
-                rows = [row for row in rows if row['league'] == sport[0]]
-            route.fulfill(json=dict(worktable=True, schema="predict-dashboard-1",
-                snapshot_version=str(revision), snapshot_state=state, read_at=built.isoformat(),
-                publication_revision=built.isoformat(),
-                availability_revision=f'{feed_state}:{has_novig_prices}',
-                served_at=(at + timedelta(seconds=served_after)).isoformat(), snapshot_built_at=built.isoformat(),
-                snapshot_valid_until=(built + timedelta(seconds=30)).isoformat(),
-                snapshot_expires_at=(built + timedelta(seconds=150)).isoformat(),
-                focused_updates=True, focused_scopes=True, ranked_offers=[second],
-                venue_books=[dict(venue='novig', known_markets=2,
-                    expiries=[dict(count=1, at=(at + timedelta(hours=1)).isoformat())] if has_novig_prices else [],
-                    access=dict(activity=dict(state=feed_state)))],
-                rows=rows, total=len(rows), offset=0))
+            if sport := parse_qs(url.query).get("sport"):
+                rows = [row for row in rows if row["league"] == sport[0]]
+            route.fulfill(
+                json=dict(
+                    worktable=True,
+                    schema="predict-dashboard-1",
+                    operation_id=f"{len(requests):032x}",
+                    snapshot_version=str(revision),
+                    snapshot_state=state,
+                    read_at=built.isoformat(),
+                    publication_revision=built.isoformat(),
+                    availability_revision=f"{feed_state}:{has_novig_prices}",
+                    served_at=(at + timedelta(seconds=served_after)).isoformat(),
+                    snapshot_built_at=built.isoformat(),
+                    snapshot_valid_until=(built + timedelta(seconds=30)).isoformat(),
+                    snapshot_expires_at=(built + timedelta(seconds=150)).isoformat(),
+                    focused_updates=True,
+                    focused_scopes=True,
+                    ranked_offers=[second],
+                    venue_books=[
+                        dict(
+                            venue="novig",
+                            known_markets=2,
+                            expiries=[
+                                dict(count=1, at=(at + timedelta(hours=1)).isoformat())
+                            ]
+                            if has_novig_prices
+                            else [],
+                            access=dict(activity=dict(state=feed_state)),
+                        )
+                    ],
+                    rows=rows,
+                    total=len(rows),
+                    offset=0,
+                )
+            )
         elif path == "/api/research/dashboard-live":
             requests.append((path, None))
             route.fulfill(status=503)
@@ -1611,19 +1660,41 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
+        witness = browser.new_page(viewport={"width": width, "height": 844})
+        witness.add_init_script("window.EventSource = class {close(){}};")
+        witness.route("**/*", serve)
+        witness.goto("http://predict.fixture/")
+        alternate = witness.locator('#dashboard-rows [data-bet="a"] details')
+        expect(alternate.locator("button[data-exact-quote]")).to_have_count(1)
+        expect(alternate).not_to_have_attribute("open", "")
+        observed = witness.wait_for_function(
+            """() => performance.getEntriesByName('predict-dashboard-visible')[0]
+            ?.detail.revisions""",
+            timeout=5000,
+        ).json_value()
+        assert observed == ["a" * 64]
+        witness.close()
+        requests.clear()
         page = browser.new_page(viewport={"width": width, "height": 844})
         page.clock.install()
-        page.add_init_script("window.EventSource = class {constructor(){window.stream=this;} close(){}};")
+        page.add_init_script(
+            "window.EventSource = class {constructor(){window.stream=this;} close(){}};"
+        )
         page.route("**/*", serve)
         page.goto("http://predict.fixture/")
-        page.evaluate('window.boardInstance = true')
+        page.evaluate("window.boardInstance = true")
         rows = page.locator("#dashboard-rows tr[data-bet]")
         expect(rows).to_have_count(2)
-        feed_warning = page.get_by_text('Predict collection delayed for Novig.', exact=True)
+        feed_warning = page.get_by_text(
+            "Predict collection delayed for Novig.", exact=True
+        )
         expect(feed_warning).to_be_visible()
-        expect(rows.locator('.dashboard-quoted-ev')).to_have_text(['+2.00%', '+8.00%'])
-        expect(rows.locator('.dashboard-book-cue').first).to_contain_text('$99')
-        assert rows.evaluate_all("(rows) => rows.map(row => row.dataset.bet)") == ["a", "b"]
+        expect(rows.locator(".dashboard-quoted-ev")).to_have_text(["+2.00%", "+8.00%"])
+        expect(rows.locator(".dashboard-book-cue").first).to_contain_text("$99")
+        assert rows.evaluate_all("(rows) => rows.map(row => row.dataset.bet)") == [
+            "a",
+            "b",
+        ]
         page.get_by_label("Sport", exact=True).select_option("NHL")
         expect(rows).to_have_count(1)
         expect(rows.first).to_have_attribute("data-bet", "b")
@@ -1634,33 +1705,44 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         refresh.click()
         expect(feed_warning).to_be_hidden()
         has_novig_prices = False
-        feed_state = 'retrying'
+        feed_state = "retrying"
         refresh.click()
         expect(feed_warning).to_be_hidden()
-        feed_state = 'failed'
+        feed_state = "failed"
         served_after = 31
         state = "refreshing"
         refresh.click()
-        updating = page.get_by_text("Predict collection delayed for Novig. Updating board. Showing last published offers.", exact=True)
+        updating = page.get_by_text(
+            "Predict collection delayed for Novig. Updating board. Showing last published offers.",
+            exact=True,
+        )
         expect(updating).to_be_visible()
         expect(page.get_by_text("Last published board", exact=True)).to_be_visible()
         expect(rows).to_have_count(2)
-        expect(rows.locator('.dashboard-quoted-ev')).to_have_text(['+2.00%', '+8.00%'])
-        expect(rows.locator('.dashboard-book-cue').first).to_contain_text('$99')
+        expect(rows.locator(".dashboard-quoted-ev")).to_have_text(["+2.00%", "+8.00%"])
+        expect(rows.locator(".dashboard-book-cue").first).to_contain_text("$99")
         state = "deferred"
         refresh.click()
-        paused = page.get_by_text("Predict collection delayed for Novig. Board updates paused for scheduled capture. Showing last published offers.", exact=True)
+        paused = page.get_by_text(
+            "Predict collection delayed for Novig. Board updates paused for scheduled capture. Showing last published offers.",
+            exact=True,
+        )
         expect(paused).to_be_visible()
         expect(rows).to_have_count(2)
         state = "delayed"
         refresh.click()
-        delayed = page.get_by_text("Predict collection delayed for Novig. Board refresh delayed. Showing last published offers.", exact=True)
+        delayed = page.get_by_text(
+            "Predict collection delayed for Novig. Board refresh delayed. Showing last published offers.",
+            exact=True,
+        )
         expect(delayed).to_be_visible()
         expect(rows).to_have_count(2)
-        page.evaluate("stream.onmessage({data:JSON.stringify({sports:['NCAAB','NHL','MLB']})})")
+        page.evaluate(
+            "stream.onmessage({data:JSON.stringify({sports:['NCAAB','NHL','MLB']})})"
+        )
         state = "ready"
         served_after = revision = 32
-        feed_state = 'receiving'
+        feed_state = "receiving"
         page.clock.run_for(5_100)
         expect(rows).to_have_count(1)
         expect(rows.first).to_have_attribute("data-bet", "c")
@@ -1668,41 +1750,51 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         expect(feed_warning).to_be_hidden()
         failed = True
         page.clock.run_for(5_100)
-        expect(page.get_by_text('Couldn’t refresh the board. Showing the last successful read.')).to_be_visible()
-        expect(rows.first).to_have_attribute('data-bet', 'c')
+        expect(
+            page.get_by_text(
+                "Couldn’t refresh the board. Showing the last successful read."
+            )
+        ).to_be_visible()
+        expect(rows.first).to_have_attribute("data-bet", "c")
         failed = False
-        with page.expect_response('**/api/research/dashboard?*'):
+        with page.expect_response("**/api/research/dashboard?*"):
             page.evaluate("dispatchEvent(new Event('online'))")
         assert requests[-1][1] is None
-        expect(page.get_by_text('Couldn’t refresh the board. Showing the last successful read.')).to_be_hidden()
+        expect(
+            page.get_by_text(
+                "Couldn’t refresh the board. Showing the last successful read."
+            )
+        ).to_be_hidden()
         revision = 0
-        with page.expect_response('**/api/research/dashboard?*'):
+        with page.expect_response("**/api/research/dashboard?*"):
             refresh.click()
         expect(refresh).to_be_enabled()
-        expect(rows.first).to_have_attribute('data-bet', 'c')
+        expect(rows.first).to_have_attribute("data-bet", "c")
         failed = True
         page.clock.fast_forward(152_000)
-        expired = page.get_by_text('Board refresh delayed. Waiting for an updated board.', exact=True)
+        expired = page.get_by_text(
+            "Board refresh delayed. Waiting for an updated board.", exact=True
+        )
         expect(expired).to_be_visible()
         expect(rows).to_have_count(0)
         failed = False
-        state = 'expired'
+        state = "expired"
         served_after = 182
         refresh.click()
         expect(expired).to_be_visible()
         expect(rows).to_have_count(0)
-        cold = browser.new_page(viewport={'width': width, 'height': 844})
-        cold.route('**/*', serve)
-        cold.goto('http://predict.fixture/')
+        cold = browser.new_page(viewport={"width": width, "height": 844})
+        cold.route("**/*", serve)
+        cold.goto("http://predict.fixture/")
         expect(cold.get_by_text(expired.inner_text(), exact=True)).to_be_visible()
-        expect(cold.locator('#dashboard-rows tr')).to_have_count(0)
+        expect(cold.locator("#dashboard-rows tr")).to_have_count(0)
         cold.close()
         revision = served_after = 183
-        state = 'ready'
+        state = "ready"
         refresh.click()
-        expect(rows.first).to_have_attribute('data-bet', 'c')
+        expect(rows.first).to_have_attribute("data-bet", "c")
         expect(expired).to_be_hidden()
-        assert page.evaluate('window.boardInstance')
+        assert page.evaluate("window.boardInstance")
         assert {path for path, _ in requests} == {"/api/research/dashboard"}
         browser.close()
 
@@ -4732,7 +4824,9 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         loading = page.locator("#dashboard-loading")
         snapshot_clock = page.locator("#dashboard-saved-as-of")
         board_coverage = page.locator("#dashboard-board-coverage")
-        expect(page.get_by_role("link", name="No recent sportsbook reference in Predict")).to_be_visible()
+        expect(
+            page.get_by_role("link", name="No recent sportsbook reference in Predict")
+        ).to_be_visible()
         expect(status).to_have_text("Preparing the market list…")
         expect(table).to_be_hidden()
         expect(loading).to_be_visible()
@@ -4766,7 +4860,9 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         else:
             expect(table.get_by_text("$125.00 supported", exact=True)).to_have_count(21)
             expect(page.locator("#dashboard-ranked-count")).to_have_text("21 ranked")
-            expect(table.get_by_text("EV using last-known sportsbook odds")).to_have_count(0)
+            expect(
+                table.get_by_text("EV using last-known sportsbook odds")
+            ).to_have_count(0)
 
         page.evaluate("document.activeElement.blur(); window.scrollTo(0, 420)")
         with page.expect_request("**/api/research/dashboard?*"):

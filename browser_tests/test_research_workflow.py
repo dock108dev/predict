@@ -116,7 +116,9 @@ def test_data_keeps_failed_pull_separate_from_previous_captured_evidence(tmp_pat
         expect(page.locator("[data-workspace-nav] a")).to_have_text(
             ["Dashboard", "Data", "Experiments"]
         )
-        page.get_by_role("row").filter(has_text="failed").get_by_role("cell").first.click()
+        page.get_by_role("row").filter(has_text="failed").get_by_role(
+            "cell"
+        ).first.click()
         expect(page.locator("#pull-status")).to_have_text("Recorded pull is failed.")
         expect(
             page.get_by_text(

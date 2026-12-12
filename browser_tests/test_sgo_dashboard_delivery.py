@@ -765,7 +765,9 @@ class SGODashboardDelivery(PregameFixture):
                 history.get_by_text("Published Dashboard EV", exact=True)
             ).to_be_visible()
             await expect(
-                history.locator(".market-inspector-summary").get_by_text(published_ev, exact=True)
+                history.locator(".market-inspector-summary").get_by_text(
+                    published_ev, exact=True
+                )
             ).to_be_visible()
             await history.close()
             async with tab.expect_response(

@@ -432,7 +432,7 @@ class ReadinessSignalsTests(unittest.TestCase):
                 '<testsuite tests="2"><testcase classname="tests.test_broad_native_matrix_sql.BroadNativeMatrixSQL" '
                 'name="test_current_read_failure_recovers_without_discarding_stored_values"/>'
                 '<testcase classname="tests.test_ordinary_publication_sql.OrdinarySQL" '
-                'name="test_posted_native_quote_survives_rotation_and_loses_execution_authority"><failure/>'
+                'name="test_current_native_quote_expires_and_rotation_preserves_only_the_stored_price"><failure/>'
                 "</testcase></testsuite>"
             )
             context = dict(base_sha=None, baseline=None, slowest=None, health=None)

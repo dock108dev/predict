@@ -1,5 +1,47 @@
 # Phase 2 completion and deferred backlog
 
+## December 11 cleanup and verification
+
+The cleanup removed orjson from native reconstruction and comparison
+snapshot storage after the locked release failed the dependency audit.
+Native book seals still use the existing confirmation owner. New comparison
+projections use exact gzip JSON, and existing `PJ1` and LZMA snapshots remain
+readable. Both regenerated lock surfaces passed the vulnerability audit.
+
+Receipt-audit backend changes now select API, disposable PostgreSQL and
+browser cases in focused validation. CI reports point to the executed receipt
+retry and stale-price cases, with a check that both report catalogs name
+existing tests. The storage-pressure restart test now
+reaches the shutdown and recovery sequence and checks the exact reservation
+on the claimed game plus the scheduler's shared allowance. Foreground
+Dashboard instrumentation records a response revision only when its quote
+control intersects the viewport. The previous browser code included the
+collapsed alternate and offscreen quote in the same test.
+
+The local app was restarted on port 8786. The repository changes are local.
+The hosted baseline remains [CI for `d1c11efe`](https://github.com/dock108dev/predict/actions/runs/48914382288).
+
+The offline suite and three focused replays accounted for 4,573 passing test
+cases. The nine cases that require PostgreSQL passed in its disposable lane.
+The original sweep retains failures from two altered oracle fixtures and a
+stale Dashboard test. The replays verify the original fixture digests and the
+publication branch after isolating the mocked listener. The CI tooling suite
+passed 274 cases, with its Linux descriptor check skipped on macOS.
+
+| Flow | Evidence from this pass | Remaining boundary |
+| --- | --- | --- |
+| Dashboard, Follow, Data | One sportsbook change and withdrawal replay joined the receipt to the current offer and saved historical revision. Desktop and phone tests excluded offscreen and collapsed quotes from foreground delivery evidence. | A natural slate and a durable join through provider retries and coalesced notices. |
+| Receipt audit | Chromium opened the audit from Settings and exported the exact displayed bytes at both widths. Disposable SQL proved separate attempts for identical and malformed responses. | A replay that joins each applicable upstream attempt and downstream browser consumption path. |
+| Paper and controls | Disposable tests traced a committed paper decision into Experiments and a collector restart through the claimed storage reservation, source pause, Stop, and SQLite ledger. | A naturally qualifying trade and a naturally skewed kickoff. |
+| Saved comparisons | PostgreSQL publication, pruning and leases passed with the exact gzip codec. A retained `PJ1` fixture reopened and the new wheel installed in a fresh environment. | Hosted rollout and full-slate throughput with the new runtime image. |
+
+Dashboard schedule grouping now lives in `native_trading_schedule.py`, shared
+by the live reader and the saved worktable. The remaining large Dashboard and
+collector modules retain the existing request and synchronization lifecycles.
+A useful next structural boundary is to separate SQL-backed browser journeys
+from routed fixture-only journeys in `test_dashboard_workspace.py`, with the
+test selectors updated alongside the split.
+
 ## December 11 Dashboard publication under a full slate
 
 At 8:30 PM Eastern the signed-in Dashboard was serving a board about 90

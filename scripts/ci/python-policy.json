@@ -2,6 +2,7 @@
   "deferred": {
     "tests/test_database_roles_sql.py": "Required disposable PostgreSQL lane: verify bootstrap and migration ownership, service access, intended writes and role transitions.",
     "tests/test_data_workspace_sql.py": "Required disposable PostgreSQL lane: passive game grouping and exact retained reads in a single bounded snapshot.",
+    "tests/test_receipt_audit_sql.py": "Required in scripts/ci/postgres.py against disposable PostgreSQL: distinct intake attempts, exact judgment and publication references, and passive audit reads.",
     "tests/test_fee_mode_sql.py": "Required disposable PostgreSQL lane: default zero-fee economics, durable owner opt-in and calculation invalidation.",
     "tests/test_mens_d1_coverage_sql.py": "Required disposable PostgreSQL lane: retained dated coverage, occurrence identity and source evidence.",
     "tests/test_paper_campaigns_sql.py": "Required disposable PostgreSQL lane: scheduled daily publication, immutable inputs and passive weekly rollups.",
@@ -172,7 +173,7 @@
   },
   "archival_nodes": {
     "tests/test_moneyline.py::CapturedMoneylineTests": "Historical production listing/rule hashes require removed capture corpus; synthetic matcher and settlement classes remain required.",
-    "tests/test_kalshi.py::RESTTests": "September 12 public capture replay; adapter parsing/reconstruction/mocked HTTP transport remain required.",
+    "tests/test_kalshi.py::RESTTests::test_live_capture_replay_contract_offline": "September 12 public capture replay requires uncatalogued response bodies; adjacent adapter, mocked HTTP and stream tests remain required.",
     "tests/test_polymarket_us.py::Parsing::test_preserved_samples_and_original_provenance": "Phase 0 production-response provenance oracle; authored market/parser/clock/stream controls remain required.",
     "tests/test_polymarket_us_hardening.py::HardeningTests::test_replayed_reconnect_source_is_repeated_despite_recent_receipt": "Archived authenticated-frame replay; synthetic submicrosecond reconnect/clock regressions remain required.",
     "tests/test_native_integration.py::Semantics::test_us_retained_short_fractional_native_identity": "Archived Phase 0 depth replay; synthetic complement/units and ordinary native lifecycle remain required.",

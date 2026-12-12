@@ -9,6 +9,7 @@ from statistics import median
 import subprocess
 from xml.etree.ElementTree import ParseError
 
+from lane_targets import SGO_RECEIPT_RETRY_CASE
 from reporting import case_status, junit
 
 
@@ -17,7 +18,7 @@ CONTRACTS = {
         (
             "storage",
             "tests.test_ordinary_publication_sql.OrdinarySQL",
-            "test_posted_native_quote_survives_rotation_and_loses_execution_authority",
+            "test_current_native_quote_expires_and_rotation_preserves_only_the_stored_price",
         ),
     ),
     "Unsupported fee or settlement inputs withhold finance": (
@@ -50,11 +51,7 @@ CONTRACTS = {
             "tests.test_sportsgameodds_ledger",
             "test_holds_survive_restart_and_only_evidence_resolves",
         ),
-        (
-            "storage",
-            "tests.test_sportsgameodds_ingress_sql.SportsGameOddsAtomicIngress",
-            "test_sql_timeout_after_frame_retries_the_settled_page_without_another_request",
-        ),
+        ("storage", *SGO_RECEIPT_RETRY_CASE),
     ),
     "SQL read failures recover without changing stored prices": (
         (

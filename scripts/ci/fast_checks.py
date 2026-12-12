@@ -17,16 +17,19 @@ from zipfile import BadZipFile, ZipFile
 from lane_targets import (
     CURRENT_MARKET_SOURCES,
     CURRENT_MARKET_SQL,
+    DATA_FLOW_AUDIT_TEST,
     DASHBOARD_FOCUS_SQL,
     DASHBOARD_PAIR_BROWSER,
     DATA_BROWSER,
     PAPER_FIRST_DECISION_BROWSER,
     PAPER_FIRST_DECISION_SQL,
+    RECEIPT_AUDIT_API,
     RECEIPT_AUDIT_SQL,
     SGO_DASHBOARD_DELIVERY_SQL,
     SGO_EXPERIMENT_SQL,
     SGO_MONITOR_SQL,
     native_dashboard_path,
+    receipt_audit_backend_path,
     required_browser_targets,
     workspace_browser,
 )
@@ -177,6 +180,16 @@ def plan(root, paths, *, broad=False):
         ):
             continue
         browser.update(workspace_browser(path))
+        if receipt_audit_backend_path(path):
+            pure.update({RECEIPT_AUDIT_API, DATA_FLOW_AUDIT_TEST})
+            sql.add(RECEIPT_AUDIT_SQL)
+        if path == "app/collection/native_reconstruction.py":
+            pure.add("tests/test_sc09_reconstruction.py")
+        if path == "app/storage/comparison_snapshot.py":
+            pure.add("tests/test_l02_native_finance.py")
+            sql.add(
+                "tests/test_ordinary_publication_sql.py::OrdinarySQL::test_reused_root_fragments_equal_full_member_composition"
+            )
         if (
             path.startswith(("tests/test_", "browser_tests/test_"))
             and candidate.suffix == ".py"

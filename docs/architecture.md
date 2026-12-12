@@ -90,6 +90,7 @@ transient sizing.
 | `GET /api/comparison-snapshot`, `GET /api/comparison-snapshot/details` | Read a retained comparison and its exact captured inputs |
 | `/api/workspace/mens-d1` and its evidence routes | Dated schedule, capture and result coverage |
 | `/admin?section=t-10` | T−10 trail |
+| `/admin?section=data-flow`, `GET /api/admin/data-flow` | Read-only owner audit of incoming receipts, processing dispositions and exact offer revisions |
 | `/ev`, `/browse-odds`, `/game`, `/odds`, `/raw-odds`, `/replay`, `/research`, `/admin`, `/coverage` | Compatibility bookmarks. Their context determines the [workspace destination](personal-data-workspace.md#bookmarks-and-preserved-capabilities). |
 | `/arbs`, `/scanner`, `/my-bets`, `/about`, `/trading-fees` | HTTP 410 retirement pages with links to current workspace destinations |
 

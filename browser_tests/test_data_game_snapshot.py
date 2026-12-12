@@ -189,8 +189,12 @@ class DataGameSnapshot(PregameFixture):
                     address = page.url
                     await rows.first.locator(".data-main-odds").first.click()
                     math = page.locator("#data-price-dialog")
-                    await expect(math.get_by_text("How fair odds were calculated")).to_be_visible()
-                    await expect(math.get_by_text("How EV was calculated")).to_be_visible()
+                    await expect(
+                        math.get_by_text("How fair odds were calculated")
+                    ).to_be_visible()
+                    await expect(
+                        math.get_by_text("How EV was calculated")
+                    ).to_be_visible()
                     assert page.url == address
                     await math.get_by_role("button", name="Close").click()
                     await rows.first.locator("div > small").first.click()
@@ -205,8 +209,12 @@ class DataGameSnapshot(PregameFixture):
                 ).to_contain_text("-8")
                 if width == 1180:
                     await page.get_by_role("link", name="View game history").click()
-                    await page.get_by_role("link", name="Back to game", exact=True).click()
-                    await expect(page.get_by_role("heading", name=title)).to_be_visible()
+                    await page.get_by_role(
+                        "link", name="Back to game", exact=True
+                    ).click()
+                    await expect(
+                        page.get_by_role("heading", name=title)
+                    ).to_be_visible()
                 await page.get_by_role("button", name="Back to games").click()
                 await expect(rows.first.get_by_role("link")).to_be_focused()
                 await expect(form.get_by_label("Max odds")).to_have_value("+300")
@@ -226,10 +234,16 @@ class DataGameSnapshot(PregameFixture):
             await expect(main_line).to_have_attribute(
                 "data-offer-revision", a_line["revision"]
             )
-            a_evidence = "/data?" + urlencode(dict(
-                view="captures", upcoming_game="event", market=a_line["market_id"],
-                pull=a_line["pull_id"], offer=a_line["offer_id"], revision=a_line["revision"],
-            ))
+            a_evidence = "/data?" + urlencode(
+                dict(
+                    view="captures",
+                    upcoming_game="event",
+                    market=a_line["market_id"],
+                    pull=a_line["pull_id"],
+                    offer=a_line["offer_id"],
+                    revision=a_line["revision"],
+                )
+            )
             await alternates.click()
             sportsbook = page.get_by_text("Sportsbook main lines", exact=True)
             await sportsbook.click()
@@ -301,7 +315,9 @@ class DataGameSnapshot(PregameFixture):
             await expect(saved).to_have_attribute(
                 "href", re.compile("revision=" + a_line["revision"])
             )
-            await expect(page.locator("#game-content .price-math")).to_contain_text("25% implied")
+            await expect(page.locator("#game-content .price-math")).to_contain_text(
+                "25% implied"
+            )
             await page.get_by_role("link", name="Back to game").click()
             await expect(main_line).to_have_attribute(
                 "data-offer-revision", b_line["revision"]
@@ -310,30 +326,56 @@ class DataGameSnapshot(PregameFixture):
             await main_line.locator(".data-main-odds").click()
             dialog = page.locator("#data-price-dialog")
             await dialog.get_by_text("Source records", exact=True).click()
-            await expect(dialog.get_by_role(
-                "link", name="Export this exact observation"
-            )).to_have_attribute(
-                "href", re.compile("revision=" + b_line["revision"])
-            )
+            await expect(
+                dialog.get_by_role("link", name="Export this exact observation")
+            ).to_have_attribute("href", re.compile("revision=" + b_line["revision"]))
             await expect(dialog.locator(".price-math")).to_contain_text("+233")
             assert page.url == address
 
             from app.collection.runtime_status import RuntimeState
 
             with self.connect() as db:
-                status = dict(worker_health=dict(feeds=[dict(provider='novig', owner='dashboard_collector',
-                    state='stalled', last_accepted_at=changed.isoformat())]))
-                RuntimeState()._write_authority(db, dict(runtime_id='data-ui-stall', state='running', status=status,
-                    config={}, states={}, dispatch=True, fingerprint='fixture', paused_sources=[], global_stopped=False))
+                status = dict(
+                    worker_health=dict(
+                        feeds=[
+                            dict(
+                                provider="novig",
+                                owner="dashboard_collector",
+                                state="stalled",
+                                last_accepted_at=changed.isoformat(),
+                            )
+                        ]
+                    )
+                )
+                RuntimeState()._write_authority(
+                    db,
+                    dict(
+                        runtime_id="data-ui-stall",
+                        state="running",
+                        status=status,
+                        config={},
+                        states={},
+                        dispatch=True,
+                        fingerprint="fixture",
+                        paused_sources=[],
+                        global_stopped=False,
+                    ),
+                )
             for width in (1180, 390):
-                stalled = await browser.new_page(viewport={'width': width, 'height': 760})
-                await stalled.goto(str(server.make_url('/data?upcoming_game=event')))
-                witness = stalled.get_by_text('Last observed venue offers', exact=True).locator('..')
-                await expect(witness).to_contain_text('+233')
-                await expect(witness).to_contain_text('Recorded EV')
-                await expect(witness).to_contain_text('Observed size')
-                await expect(witness.locator('.data-positive-ev')).to_have_count(0)
-                await expect(witness.locator('.data-main-line')).to_have_attribute('data-offer-revision', b_line['revision'])
+                stalled = await browser.new_page(
+                    viewport={"width": width, "height": 760}
+                )
+                await stalled.goto(str(server.make_url("/data?upcoming_game=event")))
+                witness = stalled.get_by_text(
+                    "Last observed venue offers", exact=True
+                ).locator("..")
+                await expect(witness).to_contain_text("+233")
+                await expect(witness).to_contain_text("Recorded EV")
+                await expect(witness).to_contain_text("Observed size")
+                await expect(witness.locator(".data-positive-ev")).to_have_count(0)
+                await expect(witness.locator(".data-main-line")).to_have_attribute(
+                    "data-offer-revision", b_line["revision"]
+                )
                 await stalled.close()
             await browser.close()
 
@@ -890,7 +932,11 @@ class DataGameSnapshot(PregameFixture):
             await market.get_by_role("link", name="Offers & history").click()
             detail = page.locator("#game-content")
             await detail.get_by_role("button", name="Inspect").click()
-            await page.get_by_role("dialog").get_by_text("Source records", exact=True).click()
+            await (
+                page.get_by_role("dialog")
+                .get_by_text("Source records", exact=True)
+                .click()
+            )
             dialog = page.get_by_role("dialog")
             export = dialog.get_by_role(
                 "link", name="Export this exact offer & supporting calculation"

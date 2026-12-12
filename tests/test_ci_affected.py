@@ -203,6 +203,18 @@ class AffectedSelection(unittest.TestCase):
             self.assertEqual(len(owners), 1)
             self.assertIn("scripts/ci/postgres.py", owners[0])
 
+    def test_receipt_audit_backend_selects_the_api_storage_and_browser(self):
+        root = Path(__file__).resolve().parents[1]
+        selected = self.module.plan(root, ["app/dashboard/receipt_audit_api.py"])
+        self.assertFalse(selected["fallback"])
+        portable, storage, browser = selected["commands"]
+        self.assertIn("tests/test_data_flow_audit.py", portable)
+        self.assertIn("tests/test_receipt_audit_api.py", portable)
+        self.assertIn("scripts/ci/postgres.py", storage)
+        self.assertIn("tests/test_receipt_audit_sql.py", storage)
+        self.assertIn("scripts/ci/postgres.py", browser)
+        self.assertIn("browser_tests/test_receipt_audit.py", browser)
+
     def test_shared_market_reader_selects_web_and_paper_with_postgres(self):
         root = Path(__file__).resolve().parents[1]
         selected = self.module.plan(root, ["app/storage/native_trading_dashboard.py"])

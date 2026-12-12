@@ -1,5 +1,6 @@
 import {ageNode, updateRelativeAges} from './board-elements.js';
 import {betKey, compareReadTimes, mergeCommittedOffers, venueOfferKey, withLiveRanking, withPreparedCompatibility} from './dashboard-committed.js';
+import {inViewport, markDelivery, noteDeliveryResponse} from './dashboard-delivery.js';
 import {adoptFollow, followPreview, followVenueZero, previewDeadline} from './dashboard-follow.js';
 import {opposingLegs} from './dashboard-pairs.js';
 import {calculationReason, lastKnownSportsbookEV} from './dashboard-price-evidence.js';
@@ -1551,7 +1552,10 @@ async function refreshFollow() {
       else requestRefresh();
     }
     renderFollow();
-    markDelivery('follow', packet, 'visible', () => followed === state && state.result === packet.result);
+    markDelivery('follow', packet, 'visible', {
+      current: () => followed === state && state.result === packet.result && inViewport(followCurrent),
+      revisions: () => [packet.result.preview_offer?.revision],
+    });
   } catch {
     if (followed !== state || attempt.signal.aborted || document.hidden) return;
     state.error = 'Could not read the latest offer';
@@ -2227,32 +2231,12 @@ async function get(path, params, signal, knownVersion) {
   return packet;
 }
 
-function noteDeliveryResponse(packet) {
-  if (packet?.operation_id) packet.deliveryResponse = {clock: new Date().toISOString(), monotonic: performance.now()};
-}
-
-function markDelivery(surface, packet, outcome, stillVisible = () => true) {
-  if (!/^[0-9a-f]{32}$/.test(packet?.operation_id || '')) return;
-  const name = `predict-${surface}-${outcome}`;
-  const mark = () => {
-    // Keep a bounded browser-local register, available to a foreground audit.
-    const earlier = performance.getEntriesByName(name, 'mark');
-    if (earlier.length >= 16) performance.clearMarks(name);
-    const revisions = surface === 'follow' ? [packet.result?.preview_offer?.revision]
-      : displayedRows.flatMap(row => [row, ...row.other_quotes]).map(row => row.revision);
-    performance.mark(name, {detail: {operation_id: packet.operation_id, publication_id: packet.snapshot_version,
-      read_at: packet.read_at, served_at: packet.served_at, observed_at: new Date().toISOString(),
-      response_at: packet.deliveryResponse?.clock, response_to_visible_ms: outcome === 'visible' && packet.deliveryResponse
-        ? performance.now() - packet.deliveryResponse.monotonic : undefined,
-      revisions: outcome === 'visible' ? revisions.filter(Boolean).slice(0, 64) : []}});
-  };
-  if (outcome === 'visible') {
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (!document.hidden && stillVisible()) mark();
-    }));
-  } else {
-    mark();
-  }
+function visibleBoardRevisions(packet) {
+  const published = new Set(packet.rows.flatMap(row => [row, ...(row.other_quotes || [])]).map(row => row.revision));
+  return [...rows.querySelectorAll('button[data-exact-quote]')]
+    .filter(inViewport)
+    .map(button => activationOffers.get(button)?.revision)
+    .filter(revision => published.has(revision));
 }
 
 function renderCoverage(packet, scope) {
@@ -2438,7 +2422,10 @@ async function refresh(resetOrder = false, manual = false) {
     focusedReadSport = undefined;
     fullReconciliation = undefined;
     if (!observeClock()) render(packet);
-    markDelivery('dashboard', packet, 'visible', () => snapshot === packet);
+    markDelivery('dashboard', packet, 'visible', {
+      current: () => snapshot === packet,
+      revisions: () => visibleBoardRevisions(packet),
+    });
     scheduleDisplay();
   } catch (error) {
     if (!currentRequest()) return;

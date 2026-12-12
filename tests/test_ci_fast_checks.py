@@ -505,6 +505,28 @@ def test_exact_audit_path_mappings_run_in_the_owning_lane():
     assert module.DASHBOARD_PAIR_SQL in command(dashboard, "postgres")
 
 
+def test_receipt_audit_backend_selects_the_api_storage_and_browser():
+    for path in ("app/dashboard/receipt_audit_api.py", "app/storage/receipt_audit.py"):
+        plan = selected(path)
+        assert {
+            "tests/test_receipt_audit_api.py",
+            "tests/test_data_flow_audit.py",
+        } <= set(command(plan, "portable"))
+        assert "tests/test_receipt_audit_sql.py" in command(plan, "postgres")
+        assert "browser_tests/test_receipt_audit.py" in plan["browser"]
+
+
+def test_codec_changes_select_reconstruction_and_publication_contracts():
+    native = selected("app/collection/native_reconstruction.py")
+    assert "tests/test_sc09_reconstruction.py" in command(native, "portable")
+    projection = selected("app/storage/comparison_snapshot.py")
+    assert "tests/test_l02_native_finance.py" in command(projection, "portable")
+    assert (
+        "tests/test_ordinary_publication_sql.py::OrdinarySQL::test_reused_root_fragments_equal_full_member_composition"
+        in command(projection, "postgres")
+    )
+
+
 def test_native_trading_selects_dashboard_focus_in_exact_and_broadened_plans():
     module = load("fast_checks")
     target = "tests/test_dashboard_focus_sql.py"

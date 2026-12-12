@@ -10,6 +10,7 @@ import platform
 import sys
 import xml.etree.ElementTree as ET
 
+from lane_targets import SGO_RECEIPT_RETRY_CASE
 from reporting import (
     behavior_table,
     case_id,
@@ -73,10 +74,8 @@ STORAGE_BEHAVIOR = (
     (
         "Retry a settled page after SQL timeout without fetching it again",
         "Prevents duplicate provider calls and partial writes on admission retry",
-        "tests.test_sportsgameodds_ingress_sql.SportsGameOddsAtomicIngress",
-        (
-            "test_sql_timeout_after_frame_retries_the_settled_page_without_another_request",
-        ),
+        SGO_RECEIPT_RETRY_CASE[0],
+        (SGO_RECEIPT_RETRY_CASE[1],),
     ),
     (
         "Archive staging rolls back with admission and preserves exact quotes",

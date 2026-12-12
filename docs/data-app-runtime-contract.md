@@ -333,6 +333,12 @@ timer opens and closes quiet windows. The trade is a model at observed size.
 | Dashboard delivery | Worktable age, failure and scheduled capture deferral change delivery text. The publication revision orders packets. The displayed board keeps its values and original times until its next accepted publication or sporting boundary. Ordinary filters project the published basis. | `test_dashboard_workspace.py` worktable refresh and ordering at desktop and phone widths |
 | Saved policy and read resources | Historical paper and cutoff replays keep their original HTTP and sportsbook cutoff semantics. Prepared-view retention, Data/raw read leases and exact Follow anchors govern resources and reopening. | `test_paper_first_decision_wave_sql.py`, `test_prepared_views.py`, `test_data_workspace_sql.py` read-lease recovery, and `test_native_trading_sql.py` Follow anchor checks |
 
+Foreground delivery marks record exact response revisions whose quote controls
+intersect the browser viewport after the board adopts the response. Collapsed
+alternate quotes and offscreen rows leave no visible revision witness. Follow
+records its result when the current quote panel intersects the viewport. These
+marks are bounded to the foreground browser session.
+
 ## Independent ordinary raw reads
 
 The app now reads received acquisition values directly for Odds/Original Inputs.

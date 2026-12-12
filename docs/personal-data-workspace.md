@@ -18,11 +18,12 @@ its other venue quotes. Open a quote for its acquisition, reference odds, fee,
 cashflow and saved source evidence. Use Diagnostics for Men’s D1 coverage and
 job details.
 
-With Venue set to **Novig**, the open Dashboard receives update notices for
-the selected sport and bet type. A notice causes a read of committed prices.
-If the stream drops, the board keeps polling and reconnects. The saved pull and
-native book clocks remain available in the quote inspector during reconnect.
-The stream follows committed storage and incurs no provider calls from the page.
+The open Dashboard listens for update notices for the selected sport and bet
+type. The board polls the published worktable. An open quote or Follow can
+refresh its exact stored evidence as notices arrive. If the stream drops, the
+board keeps polling and reconnects. The saved pull and native book clocks remain
+available in the quote inspector during reconnect. These reads incur no provider
+calls from the page.
 Open a fresh ranked native offer to model a $25, $50 or $100 net win at its
 posted ask. The inspector shows the required stake and displayed liquidity at
 that price, including a shortage when the target exceeds supported size.
@@ -51,9 +52,19 @@ records remain visible. An original download requires the verified exact bytes.
 
 Dashboard reads one published board for the current modeled stake. Sport,
 bet type, venue, odds, time and pagination select rows from that same version.
-Changing the modeled stake can require new calculations. A delayed
-publication keeps the last completed board and its time visible. Follow
-checks the selected quote when updates arrive.
+Changing the modeled stake can require a new publication. A delayed
+publication keeps the last completed board and its time visible for up to
+150 seconds from publication. Once that board expires, Dashboard waits for an
+updated board. Follow checks the selected quote when updates arrive.
+
+## Data-flow audit
+
+In **Settings**, expand **Diagnostics** and open **Data-flow audit**. Filter
+incoming receipts by time, source, and disposition. Open a receipt to see which
+working rows it changed and what was rejected, missing, or still pending.
+**Trace this offer revision** in the Dashboard quote inspector opens the audit
+at that revision. **Export report** downloads the report currently shown for the
+selected page. Missing receipt or browser evidence is shown as a gap.
 
 ## Experiments
 

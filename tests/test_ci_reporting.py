@@ -26,9 +26,20 @@ def browser_cases():
 
 class ReportingTests(unittest.TestCase):
     def test_behavior_rows_name_existing_test_cases(self):
-        module = load("quality_report")
+        quality = load("quality_report")
+        signals = load("signals_evidence")
         root = Path(__file__).resolve().parents[1]
-        for _, _, location, cases in module.BROWSER_BEHAVIOR + module.STORAGE_BEHAVIOR:
+        locations = [
+            (location, cases)
+            for _, _, location, cases in quality.BROWSER_BEHAVIOR
+            + quality.STORAGE_BEHAVIOR
+        ]
+        locations.extend(
+            (location, (case,))
+            for group in signals.CONTRACTS.values()
+            for _, location, case in group
+        )
+        for location, cases in locations:
             package, file, *classes = location.split(".")
             nodes = ast.parse((root / package / f"{file}.py").read_text()).body
             for class_name in classes:
