@@ -23,6 +23,13 @@ source controls showed dispatch enabled with zero source pauses. The
 heartbeat now retains the previous complete diagnostic snapshot when a
 concurrent mutation prevents a copy and retries on its next tick.
 
+Fresh Kalshi rows exposed a second, narrower gap after the fee review
+cleared. The men's college basketball winner series still resolved through
+an old achievement-contract pointer. The exact retained series response
+and the current Kalshi series metadata point to the basketball winner
+rules. The scoring manifest now carries the reviewed full-game series
+evidence and its overtime scope.
+
 ## December 11 Upcoming markets warnings and missing reference odds
 
 At 6:11 PM Eastern the board showed a Novig delay and missing fair odds for

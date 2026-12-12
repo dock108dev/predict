@@ -55,11 +55,11 @@ def test_alternate_stop_is_not_retried():
 def test_reviewed_scoring_rules_are_exact_type_bound():
     from app.comparison.native_scoring_scope import source_rules
     rules=source_rules()
-    for name in ('KXNBAGAME','KXNBASPREAD','KXNBATOTAL','KXNCAAMBSPREAD','KXNCAAMBTOTAL'):
+    for name in ('KXNBAGAME','KXNBASPREAD','KXNBATOTAL','KXNCAAMBGAME','KXNCAAMBSPREAD','KXNCAAMBTOTAL'):
         rule=next(r for r in rules if r['native_type']==name)
         assert rule['overtime']=='included' and rule['evidence_available']
-    # A different governing document must not inherit basketball winner rules.
-    assert next(r for r in rules if r['native_type']=='KXNCAAMBGAME')['overtime']=='unknown'
+    college = next(r for r in rules if r['native_type'] == 'KXNCAAMBGAME')
+    assert college['contract_terms_url'] == 'https://assets.kalshi.com/contract_terms/BASKETBALLGAMEWIN.pdf'
     assert all(r['overtime']=='included' for r in rules if r['provider']=='polymarket_us' and r['period']=='full_game')
 
 

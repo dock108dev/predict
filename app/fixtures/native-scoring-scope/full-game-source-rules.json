@@ -109,8 +109,20 @@
       "league": "NCAAB",
       "family": "moneyline",
       "period": "full_game",
-      "defaults": {},
-      "evidence": null
+      "defaults": {
+        "overtime": "included"
+      },
+      "evidence": {
+        "path": "app/fixtures/native-scoring-scope/kalshi-college-basketball-winner-20261211.md",
+        "sha256": "4406ed352a8ba4e90f05fe98402f3dd6de71b1741a47da0855ef7cb7882f5370",
+        "contract_terms_url": "https://assets.kalshi.com/contract_terms/BASKETBALLGAMEWIN.pdf",
+        "series_response": {
+          "path": "app/fixtures/kalshi-fees-review-20261110.json",
+          "sha256": "37c5790a27b6b5964579ba398feb69baab79b92291ee20ed4e8b92578845d8bf"
+        },
+        "reviewed_at": "2026-12-12T00:06:56+00:00",
+        "clause": "A full NCAA game includes overtime. Individual listings can specify a different period. Exceptional settlement remains source-local."
+      }
     },
     {
       "provider": "kalshi",
