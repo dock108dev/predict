@@ -127,5 +127,16 @@
     --decision-nav-gap: 8px;
   }
   .workbench-page.decision-workspace .workspace-collection summary { max-width: 5.8rem; }
+  .workbench-page.decision-workspace .masthead nav {
+    order: 1;
+    flex: 0 0 100%;
+    display: grid;
+    grid-template-columns: repeat(5, auto);
+    justify-content: space-between;
+    gap: 0;
+    border-top: 1px solid #ffffff29;
+  }
+  .workbench-page.decision-workspace .masthead nav a { min-height: 44px; }
+  .workbench-page.decision-workspace .workspace-collection > div { z-index: 25; }
   .decision-workspace :is(input, select, textarea) { font-size: 1rem; }
 }

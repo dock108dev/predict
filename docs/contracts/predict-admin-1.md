@@ -148,10 +148,11 @@ accounting recovery, or paper writes.
 
 ## Private receipt audit
 
-**Settings → Diagnostics → Data-flow audit** opens
-`/admin?section=data-flow`. Existing Admin links and `/admin?section=t-10`
-keep their existing destinations. An exact Dashboard offer can open this same
-workspace at `/admin?section=data-flow&revision=<offer-revision>`.
+**Audit** in the main navigation and **Data-flow audit** in Settings open
+`/admin?section=data-flow`. The incoming view summarizes the current page,
+and each receipt shows its response, parse, admission, and publication
+evidence. Open **T−10 trail** for paper decisions by game. An exact Dashboard
+offer can open the audit at `/admin?section=data-flow&revision=<offer-revision>`.
 
 `GET /api/admin/data-flow` returns `predict-receipt-audit-1`. It shares the
 owner access boundary and restricted, read-only database role. It opens

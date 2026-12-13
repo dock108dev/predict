@@ -1,5 +1,23 @@
 # Phase 2 completion and deferred backlog
 
+## December 13 venue recovery and Audit navigation
+
+The hosted Dashboard had zero Kalshi and Polymarket US price rows with
+dispatch running and neither source paused. The Dashboard collector last
+confirmed Kalshi on December 12 at 3:23 PM Eastern and Polymarket US on
+December 13 at 12:59 PM Eastern. Both public catalogs returned fresh inventory
+from a separate bounded read on the same host. A collector-only restart on
+the installed revision restored exact prices through the ordinary Dashboard
+API. At 6:44 PM Eastern, PostgreSQL had 372 priced Kalshi and 158 priced
+Polymarket US selections with fresh accepted clocks. The failure inside the
+previous collector remains unresolved. Its status exposed empty inventory
+and generic discovery retries without the specific catalog disposition.
+
+The shared navigation now exposes Audit and Settings on desktop and phone.
+The audit displays incoming receipt counts and outcomes, then opens a stage
+view for transport, parsing, working admission and publication. Exact IDs,
+saved revisions, evidence gaps, and the original export remain available.
+
 ## December 11 cleanup and verification
 
 The cleanup removed orjson from native reconstruction and comparison

@@ -14,14 +14,15 @@
   <script type="module" src="/view/current/workspace-nav.js"></script>
   <script type="module" src="/view/current/receipt-audit.js"></script>
 </head>
-<body class="research-page workbench-page decision-workspace">
+<body class="research-page workbench-page decision-workspace audit-page">
   <a class="skip" href="#main-content">Skip to data-flow audit</a>
   <header class="masthead"><span class="decision-brand">Predict</span><nav aria-label="Main" data-workspace-nav></nav></header>
   <main id="main-content" class="board-wrap">
     <header class="board-heading">
       <h1>Data-flow audit</h1>
-      <a href="/settings#diagnostics">Settings diagnostics</a>
+      <a class="audit-secondary" href="/admin?section=t-10">T−10 trail</a>
     </header>
+    <div class="audit-toolbar">
     <details id="audit-filter-panel">
     <summary>Filters</summary>
     <form id="audit-filters" class="catalog-filters" action="/admin">
@@ -63,9 +64,10 @@
       <button id="audit-narrow" type="button" hidden>Read fewer rows</button>
       <a id="audit-incoming" href="/admin?section=data-flow" hidden>Back to incoming data</a>
     </div>
+    </div>
     <p id="audit-status" role="status">Reading audit evidence…</p>
-    <p id="audit-scope" class="research-muted"></p>
-    <div id="audit-results" class="workspace-panel">
+    <div id="audit-scope" class="audit-scope"></div>
+    <div id="audit-results">
       <h2>Incoming data</h2>
     </div>
     <nav id="audit-pages" class="audit-actions" aria-label="Audit pages" hidden></nav>

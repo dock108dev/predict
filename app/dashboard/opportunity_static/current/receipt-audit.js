@@ -20,6 +20,9 @@ const formatTime = new Intl.DateTimeFormat('en-US', {
   year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
   second: '2-digit', fractionalSecondDigits: 3, timeZoneName: 'short',
 });
+const formatRange = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+});
 
 const labels = {
   empty: 'Valid empty',
@@ -140,9 +143,13 @@ function reportScope(report) {
     scope.source && source(scope.source), scope.disposition && description(scope.disposition),
     scope.game && `Game ${scope.game}`, scope.identity && `Identity ${scope.identity}`,
   ].filter(Boolean);
-  const interval = scope.receipt ? `Receipt ${scope.receipt}` : scope.revision ? `Revision ${scope.revision}` :
-    [clock(scope.start) + ' to ' + clock(scope.end), ...filters].join(' · ');
-  return `Read ${clock(report.generated_at)} · ${interval} · Page ${scope.page}`;
+  const selected = scope.receipt || scope.revision;
+  const interval = [Date.parse(scope.start), Date.parse(scope.end)];
+  const period = selected || !interval.every(Number.isFinite) ? null :
+    node('strong', formatRange.formatRange(...interval));
+  const read = node('div', `Read ${clock(report.generated_at)} · Page ${scope.page}`, 'audit-meta');
+  const activeFilters = filters.length ? node('div', filters.join(' · '), 'audit-meta') : null;
+  return [period, read, activeFilters].filter(Boolean);
 }
 
 function scopeSummary(value) {
@@ -168,9 +175,41 @@ function sectionLimit(part) {
     'research-muted');
 }
 
-function receiptOutcome(row) {
-  return description(row.outcome || (row.parse_disposition === 'not_parsed'
-    ? row.transport_disposition : row.parse_disposition) || row.transport_disposition);
+function receiptState(row) {
+  return row.outcome || (row.parse_disposition === 'not_parsed'
+    ? row.transport_disposition : row.parse_disposition) || row.transport_disposition;
+}
+
+function outcomeBadge(state) {
+  const badge = node('span', description(state), 'audit-badge');
+  badge.dataset.state = state || 'unknown';
+  return badge;
+}
+
+function metrics(values) {
+  return pairs(values, 'workspace-stats audit-metrics');
+}
+
+function receiptFlow(row, uses) {
+  const stages = [
+    ['Response', row.transport_disposition, row.received_at, row.http_status && `HTTP ${row.http_status}`],
+    ['Parse', row.parse_disposition, row.parsed_at, row.parse_reason && description(row.parse_reason)],
+    ['Working admission', row.admission_disposition, null, row.pending_owner && description(row.pending_owner)],
+    ['Publication', null, uses.rows[0]?.published_at, uses.rows.length
+      ? `${count(uses.rows.length)} linked on this page` : 'No linked offer on this page'],
+  ];
+  const flow = node('ol', undefined, 'audit-flow');
+  flow.setAttribute('aria-label', 'Receipt stages');
+  for (const [label, state, at, note] of stages) {
+    const stage = node('li');
+    stage.append(node('strong', label));
+    if (state) stage.append(outcomeBadge(state));
+    if (note) stage.append(node('span', note));
+    if (at) stage.append(node('small', clock(at)));
+    if (!state && !note && !at) stage.append(node('small', 'No retained evidence'));
+    flow.append(stage);
+  }
+  return flow;
 }
 
 function incomingList(report, part) {
@@ -180,21 +219,29 @@ function incomingList(report, part) {
   for (const row of part.rows) {
     const entry = node('li');
     entry.dataset.receiptId = row.receipt_id;
-    const name = node('span');
+    const name = node('div', undefined, 'audit-receipt-source');
     name.append(node('strong', source(row.source)));
     if (row.lane) name.append(node('small', description(row.lane)));
     const scope = scopeSummary(row.scope);
-    const outcome = node('span', receiptOutcome(row));
+    const outcome = node('div', undefined, 'audit-receipt-result');
+    outcome.append(outcomeBadge(receiptState(row)));
     if (row.parse_reason) outcome.append(node('small', description(row.parse_reason)));
-    const items = node('span', row.item_count == null ? 'Item count unknown' :
-      `${count(row.item_count)} ${row.item_count === 1 ? 'item' : 'items'}`);
+    const items = node('div', row.item_count == null ? 'Item count unknown' :
+      `${count(row.item_count)} ${row.item_count === 1 ? 'item' : 'items'}`, 'audit-receipt-items');
     if (row.unaccounted_count) items.append(node('small', `${count(row.unaccounted_count)} without item evidence`));
     const open = linked('Open receipt', drilldown(report.scope, 'receipt', row.receipt_id));
     open.setAttribute('aria-label', `Open receipt ${row.receipt_id}`);
-    entry.append(name, node('span', clock(row.received_at)), node('span', scope), outcome, items, open);
+    entry.append(name, node('time', clock(row.received_at), 'audit-receipt-clock'),
+      node('div', scope, 'audit-receipt-scope'), outcome, items, open);
     list.append(entry);
   }
-  return [heading, list, sectionLimit(part)].filter(Boolean);
+  const sourceCount = new Set(part.rows.map(row => row.source).filter(Boolean)).size;
+  const missing = part.rows.reduce((total, row) => total + (row.unaccounted_count || 0), 0);
+  return [heading, metrics({
+    'Receipts on this page': count(part.rows.length),
+    'Sources on this page': count(sourceCount),
+    'Reported items without evidence': count(missing),
+  }), list, sectionLimit(part)].filter(Boolean);
 }
 
 function facts(values) {
@@ -225,31 +272,30 @@ function receiptDetails(report, detail, items, uses) {
   const sourceLine = [source(row.source), row.lane && description(row.lane), clock(row.received_at)]
     .filter(Boolean).join(' · ');
   const parsed = ['accepted', 'valid_empty', 'empty', 'mixed', 'rejected'].includes(row.parse_disposition);
-  summary.append(node('h3', receiptOutcome(row)), node('p', sourceLine), facts({
-    'Scope': scopeSummary(row.scope),
+  const headingLine = node('div', undefined, 'audit-card-heading');
+  headingLine.append(node('h3', sourceLine), outcomeBadge(receiptState(row)));
+  summary.append(headingLine, metrics({
     'Returned items': row.item_count == null ? 'Unknown' : count(row.item_count),
     'Items accounted for': row.accounted_count == null ? 'Unknown' : count(row.accounted_count),
     'Items without evidence': row.unaccounted_count == null ? 'Unknown' : count(row.unaccounted_count),
+  }), receiptFlow(row, uses));
+  const metadata = node('details', undefined, 'audit-metadata');
+  metadata.append(node('summary', 'Receipt IDs and evidence'), facts({
+    'Scope': scopeSummary(row.scope),
     'Pending items': row.pending_count == null ? null : count(row.pending_count),
-    'Transport': row.transport_disposition && description(row.transport_disposition),
     'Dispatch': row.dispatched_at && clock(row.dispatched_at),
     'Transport reason': row.transport_reason && description(row.transport_reason),
-    'HTTP status': row.http_status,
-    'Parse result': row.parse_disposition && description(row.parse_disposition),
-    'Parsed': row.parsed_at && clock(row.parsed_at),
-    'Reason': row.parse_reason && description(row.parse_reason),
     'Safe field or item': row.item_locator || row.parse_locator,
-    'Working admission': row.admission_disposition && description(row.admission_disposition),
     'Downstream writes': row.downstream_write_count == null ? null : count(row.downstream_write_count),
     'Last proven stage': row.last_stage ? description(row.last_stage) :
       parsed && (row.unaccounted_count || row.parse_disposition === 'rejected') ? 'Parse' : null,
-    'Pending owner': row.pending_owner && description(row.pending_owner),
     'Receipt': row.receipt_id,
     'Logical pull': row.pull_id,
     'Physical attempt': row.attempt_id,
     'Preceding attempt': row.parent_attempt_id,
     'Digest': row.digest || row.receipt_sha256,
   }));
+  summary.append(metadata);
   const breakdown = node('section', undefined, 'audit-items');
   breakdown.append(node('h3', 'Items'));
   if (!items.rows.length) {
@@ -329,15 +375,22 @@ function itemDetails(item, scope) {
 }
 
 function reverseTrace(report, part, paper) {
-  const blocks = [node('h2', 'Offer revision'), node('p', report.scope.revision)];
-  if (report.offer) blocks.push(facts({
+  const blocks = [node('h2', 'Offer revision')];
+  const summary = node('section', undefined, 'workspace-card');
+  if (report.offer) summary.append(metrics({
     'Venue': source(report.offer.venue),
     'Published': clock(report.offer.created_at),
     'Match': report.offer.matching && description(report.offer.matching),
-    'Market family': report.offer.family && description(report.offer.family),
-    'Side': report.offer.side,
-    'Ask': report.offer.ask,
   }));
+  const metadata = node('details', undefined, 'audit-metadata');
+  metadata.append(node('summary', 'Exact offer details'), facts({
+    'Revision': report.scope.revision,
+    'Market family': report.offer?.family && description(report.offer.family),
+    'Side': report.offer?.side,
+    'Ask': report.offer?.ask,
+  }));
+  summary.append(metadata);
+  blocks.push(summary);
   if (report.board) {
     const board = node('details', undefined, 'workspace-card');
     board.append(node('summary', 'Prepared Dashboard publication'), facts({
@@ -346,8 +399,10 @@ function reverseTrace(report, part, paper) {
       'Published': report.board.published_at && clock(report.board.published_at),
       'Publication ID': report.board.publication_id,
     }));
+    if (report.board.state !== 'observed') board.open = true;
     blocks.push(board);
   }
+  blocks.push(node('h3', 'Inputs'));
   if (!part.rows.length) blocks.push(emptySection(part, 'No input evidence is available for this revision.'));
   for (const row of part.rows) {
     const item = node('article', undefined, 'workspace-card');
@@ -434,7 +489,7 @@ function render(report) {
   }
   pagination.replaceChildren(...links);
   pagination.hidden = links.length === 0;
-  scopeLine.textContent = reportScope(report);
+  scopeLine.replaceChildren(...reportScope(report));
 }
 
 function explain(error) {
@@ -480,7 +535,7 @@ async function load(query, navigation = 'replace') {
       const heading = results.querySelector('h2');
       heading.tabIndex = -1;
       heading.focus({preventScroll:true});
-      heading.scrollIntoView({block:'start'});
+      window.scrollTo({top:0});
     } else {
       history.replaceState(null, '', url(adopted));
     }

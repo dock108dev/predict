@@ -139,11 +139,19 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         )
         for width in (320, 393):
             page.set_viewport_size({"width": width, "height": 850})
-            nav_bounds = page.get_by_role("navigation", name="Main").bounding_box()
+            nav = page.get_by_role("navigation", name="Main")
+            nav_bounds = nav.bounding_box()
             collection_bounds = collection.bounding_box()
             popover_bounds = page.locator(".workspace-collection > div").bounding_box()
-            assert nav_bounds["y"] <= collection_bounds["y"]
+            assert collection_bounds["y"] <= nav_bounds["y"]
             assert nav_bounds["x"] < collection_bounds["x"]
+            for name, href in (
+                ("Audit", "/admin?section=data-flow"),
+                ("Settings", "/settings"),
+            ):
+                item = nav.get_by_role("link", name=name, exact=True)
+                expect(item).to_be_in_viewport()
+                expect(item).to_have_attribute("href", href)
             assert 0 <= popover_bounds["x"]
             assert popover_bounds["x"] + popover_bounds["width"] <= width
             assert page.evaluate("document.documentElement.scrollWidth") == width

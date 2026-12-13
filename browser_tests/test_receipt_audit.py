@@ -216,17 +216,32 @@ class ReceiptAuditBrowser(LatestBoardFixture):
                         lambda request: requests.append((request.method, request.url)),
                     )
                     tab.on("pageerror", lambda error: errors.append(str(error)))
-                    await tab.goto(base + "/settings#diagnostics")
+                    await tab.goto(base + "/")
+                    main_nav = tab.get_by_role("navigation", name="Main")
+                    await main_nav.get_by_role("link", name="Settings").click()
                     await tab.get_by_role("link", name="Data-flow audit").click()
                     await expect(
                         tab.get_by_role("heading", name="Incoming data")
                     ).to_be_visible()
+                    await expect(
+                        main_nav.get_by_role("link", name="Audit")
+                    ).to_have_attribute("aria-current", "page")
+                    await expect(
+                        tab.get_by_text("Receipts on this page")
+                    ).to_be_visible()
+                    self.assertEqual(
+                        await tab.evaluate("document.documentElement.scrollWidth"),
+                        width,
+                    )
                     await tab.get_by_role(
                         "link", name=f"Open receipt {REJECTED}"
                     ).click()
                     detail = tab.locator("#audit-results")
                     await expect(
                         detail.get_by_role("heading", name="Receipt detail")
+                    ).to_be_visible()
+                    await expect(
+                        tab.get_by_role("list", name="Receipt stages")
                     ).to_be_visible()
                     await expect(detail).to_contain_text("Invalid JSON")
                     await expect(detail).to_contain_text("Accounting")

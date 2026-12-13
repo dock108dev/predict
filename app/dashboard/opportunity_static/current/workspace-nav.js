@@ -4,6 +4,8 @@ export const workspaceNavigation = Object.freeze([
   {href:'/', label:'Dashboard'},
   {href:'/data', label:'Data'},
   {href:'/experiments', label:'Experiments'},
+  {href:'/admin?section=data-flow', label:'Audit'},
+  {href:'/settings', label:'Settings'},
 ]);
 
 const dashboardScanKey = 'predict-dashboard-scan';
@@ -27,7 +29,11 @@ function renderNavigation(nav) {
     const link = document.createElement('a');
     link.href = href === '/' && location.pathname !== '/' ? dashboardHref() : href;
     link.textContent = label;
-    if (location.pathname === href) link.setAttribute('aria-current', 'page');
+    const target = new URL(link.href);
+    if (location.pathname === target.pathname &&
+        (!target.search || target.searchParams.get('section') === new URLSearchParams(location.search).get('section'))) {
+      link.setAttribute('aria-current', 'page');
+    }
     return link;
   }));
 }

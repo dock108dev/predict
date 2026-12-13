@@ -222,9 +222,9 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(f"<title>{title}</title>", html)
                 self.assertIn('data-workspace-nav', html)
             navigation = await (await client.get('/view/current/workspace-nav.js')).text()
-            for title in ('Dashboard', 'Data', 'Experiments'):
+            for title in ('Dashboard', 'Data', 'Experiments', 'Audit', 'Settings'):
                 self.assertIn(f"label:'{title}'", navigation)
-            self.assertNotIn("label:'Settings'", navigation)
+            self.assertIn("href:'/admin?section=data-flow'", navigation)
             response = await client.get('/view/current/predict-icon.png')
             self.assertTrue((await response.read()).startswith(b"\x89PNG\r\n\x1a\n"))
 
