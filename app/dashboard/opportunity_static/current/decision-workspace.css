@@ -20,7 +20,13 @@
   --p-line: var(--decision-line);
   --p-accent: var(--decision-accent);
   --p-focus: var(--decision-accent);
-  --p-controlLine: light-dark(#767676, #898989);
+  --p-controlLine: light-dark(#848d99, #737e8c);
+  --control-radius: .5rem;
+  --control-height: 2.75rem;
+  --control-field: light-dark(#f8f9fb, #202224);
+  --control-hover: light-dark(#edf2f8, #292e35);
+  --control-strong-hover: light-dark(#08439a, #a6c9ff);
+  --control-strong-text: light-dark(#fff, #101d30);
   --research-positive: var(--decision-positive);
   --research-negative: var(--decision-negative);
   background: var(--p-bg);
@@ -37,11 +43,6 @@
 }
 
 .decision-workspace [hidden] { display:none !important; }
-
-.decision-workspace :is(input,textarea)::placeholder {
-  color: var(--muted);
-  opacity: 1;
-}
 
 .workbench-page.decision-workspace .masthead {
   position: relative;
@@ -103,8 +104,159 @@
   inset-inline-end: var(--workbench-gutter);
 }
 
-.decision-workspace :is(.board-wrap, .masthead) :is(button:not(.skip), select, input:not([type=checkbox], [type=radio], [type=range]), .research-button) {
-  border-radius: .125rem;
+.decision-workspace :is(select,textarea,input:not([type=hidden],[type=checkbox],[type=radio],[type=range],
+    [type=file],[type=color],[type=button],[type=submit],[type=reset])) {
+  min-block-size: var(--control-height);
+  min-inline-size: 0;
+  padding: .55rem .8rem;
+  border: 1px solid var(--p-controlLine);
+  border-radius: var(--control-radius);
+  background-color: var(--control-field);
+  color: var(--ink);
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 450;
+  box-shadow: none;
+}
+
+.decision-workspace :is(input,textarea)::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.decision-workspace select:not([multiple],[size]) {
+  appearance: none;
+  padding-inline-end: 2rem;
+  background-image: linear-gradient(45deg, transparent 47%, var(--muted) 48%, var(--muted) 69%, transparent 70%),
+                    linear-gradient(135deg, transparent 30%, var(--muted) 31%, var(--muted) 52%, transparent 53%);
+  background-position: right 1.05rem center, right .74rem center;
+  background-size: .33rem .33rem;
+  background-repeat: no-repeat;
+}
+
+.decision-workspace :is(input[type=checkbox],input[type=radio],input[type=range]) {
+  accent-color: var(--p-accent);
+}
+
+.decision-workspace button,
+.decision-workspace a.research-button {
+  min-block-size: var(--control-height);
+  padding: .55rem .9rem;
+  border-radius: var(--control-radius);
+  background-color: var(--control-field);
+  font-size: .9rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.decision-workspace :is(button,.research-button):where(:not(:disabled,.dashboard-bet,.dashboard-follow,.row-open)):hover {
+  background-color: var(--control-hover);
+}
+
+.decision-workspace :is(button,a.research-button).control-primary:not(:disabled) {
+  color: var(--control-strong-text);
+  background-color: var(--p-accent);
+  border-color: var(--p-accent);
+}
+
+.decision-workspace :is(button,a.research-button).control-primary:hover:not(:disabled) {
+  background-color: var(--control-strong-hover);
+  border-color: var(--control-strong-hover);
+}
+
+.decision-workspace .control-quiet {
+  color: var(--p-accent);
+  background-color: transparent;
+  border-color: transparent;
+}
+
+.decision-workspace :is(button,input,select,textarea):disabled {
+  color: var(--muted);
+  background-color: var(--p-alternate);
+  border-color: var(--line);
+  cursor: not-allowed;
+}
+
+.decision-workspace :is(input,select,textarea,button,.research-button,summary.control-disclosure):focus-visible {
+  outline: 2px solid var(--p-focus);
+  outline-offset: 2px;
+}
+
+.control-search {
+  display: block;
+  position: relative;
+  min-inline-size: 0;
+  color: var(--muted);
+}
+
+.decision-workspace .control-search input {
+  inline-size: 100%;
+  padding-inline-start: 2.2rem;
+}
+
+.control-search::before,
+.control-search::after {
+  position: absolute;
+  inset-block-start: 50%;
+  box-sizing: border-box;
+  content: '';
+  pointer-events: none;
+}
+
+.control-search::before {
+  inset-inline-start: .88rem;
+  inline-size: .66rem;
+  block-size: .66rem;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  transform: translateY(-65%);
+}
+
+.control-search::after {
+  inset-inline-start: 1.39rem;
+  inline-size: .34rem;
+  border-block-start: 1.5px solid currentColor;
+  transform: translateY(.18rem) rotate(45deg);
+}
+
+.decision-workspace summary.control-disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: .6rem;
+  min-block-size: var(--control-height);
+  padding-inline: .75rem;
+  border-radius: var(--control-radius);
+  color: var(--p-accent);
+  cursor: pointer;
+  font-size: .9rem;
+  font-weight: 600;
+  list-style: none;
+}
+
+summary.control-disclosure::-webkit-details-marker { display: none; }
+
+summary.control-disclosure::after {
+  content: '';
+  inline-size: .4em;
+  block-size: .4em;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-.12em) rotate(45deg);
+}
+
+details[open] > summary.control-disclosure::after {
+  transform: translateY(.12em) rotate(225deg);
+}
+
+.decision-workspace summary.control-disclosure:hover { background-color: var(--control-hover); }
+
+@media (forced-colors: active) {
+  .decision-workspace select:not([multiple],[size]) {
+    appearance: auto;
+    background-image: none;
+    padding-inline-end: .8rem;
+  }
+  .decision-workspace :is(button,a.research-button).control-primary:not(:disabled) { border-color: ButtonText; }
 }
 
 .decision-workspace main a:not(.research-button):hover { text-decoration: underline; text-underline-offset:.18em; }
@@ -150,5 +302,4 @@
   }
   .workbench-page.decision-workspace .masthead nav a { min-height:44px; max-width:100%; overflow-wrap:anywhere; }
   .workbench-page.decision-workspace .workspace-collection > div { z-index: 25; }
-  .decision-workspace :is(input, select, textarea) { font-size: 1rem; }
 }

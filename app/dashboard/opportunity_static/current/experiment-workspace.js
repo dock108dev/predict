@@ -195,7 +195,7 @@ function ledgerFilters(campaign, query) {
   const form = node('form', undefined, 'experiment-filters');
   const advanced = node('details', undefined, 'experiment-filter-details');
   const filters = node('div', undefined, 'experiment-filter-fields');
-  advanced.append(node('summary', 'More filters'), filters);
+  advanced.append(node('summary', 'More filters', 'control-disclosure'), filters);
   advanced.open = ['league','venue','family'].some(name => query.get(name)) || query.get('sort') === 'oldest';
   for (const [name, title, options] of [
     ['search','Game'], ['league','League'], ['venue','Venue', [['','All venues'], ['novig','Novig'],
@@ -219,10 +219,15 @@ function ledgerFilters(campaign, query) {
     }
     if (current) input.value = current;
     input.name = name;
-    label.append(input);
+    if (name === 'search') {
+      input.placeholder = 'Team or matchup';
+      const search = node('span', undefined, 'control-search');
+      search.append(input);
+      label.append(search);
+    } else label.append(input);
     (name === 'search' ? form : filters).append(label);
   }
-  const apply = node('button', 'Apply filters');
+  const apply = node('button', 'Apply filters', 'control-primary');
   form.append(apply);
   if (advanced.open || query.get('search') || query.get('trade'))
     form.append(link('Clear', url({campaign:campaign.id, view:'ledger'})));
@@ -344,7 +349,7 @@ function openForm(campaign) {
     fields.append(wrapper);
     inputs[key]=input;
   }
-  const save=node('button','Start experiment');
+  const save=node('button','Start experiment','control-primary');
   save.type='submit';
   form.append(fields,save);
   form.onsubmit=async event=>{

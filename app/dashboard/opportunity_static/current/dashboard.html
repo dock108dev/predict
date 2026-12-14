@@ -38,17 +38,17 @@
     <div class="dashboard-results">
       <form id="dashboard-filters" class="dashboard-filters" aria-label="Opportunity filters">
         <div class="dashboard-primary-filters">
-          <div class="dashboard-find-game"><label for="dashboard-search">Game</label><div><input id="dashboard-search" name="search" type="search" maxlength="120" placeholder="Team or matchup"><button type="submit">Search</button></div></div>
+          <div class="dashboard-find-game"><label for="dashboard-search">Game</label><div><span class="control-search"><input id="dashboard-search" name="search" type="search" maxlength="120" placeholder="Team or matchup"></span><button type="submit" class="control-primary">Search</button></div></div>
           <div><label for="dashboard-sport">Sport</label><select id="dashboard-sport" name="sport"><option value="">All sports</option><option>NFL</option><option>NCAAF</option><option>NBA</option><option>NCAAB</option><option>MLB</option><option>NHL</option></select></div>
           <div><label for="dashboard-time">Game time</label><select id="dashboard-time" name="horizon_hours"><option value="">Next 24 hours</option><option value="1">Next hour</option><option value="3">Next 3 hours</option><option value="6">Next 6 hours</option><option value="12">Next 12 hours</option></select></div>
         </div>
         <details class="dashboard-more-filters">
-          <summary>More filters</summary>
+          <summary class="control-disclosure">More filters</summary>
           <div class="dashboard-filter-fields">
             <div id="dashboard-live-filters" class="dashboard-odds-range" role="group" aria-label="American odds range">
               <div><label for="dashboard-odds-min">Min odds</label><input id="dashboard-odds-min" name="odds_min" type="number" min="-100000" max="100000" step="1" value="-300" required></div>
               <div><label for="dashboard-odds-max">Max odds</label><input id="dashboard-odds-max" name="odds_max" type="number" min="-100000" max="100000" step="1" value="300" required></div>
-              <button id="dashboard-apply-thresholds" type="submit" aria-label="Apply odds range">Apply</button>
+              <button id="dashboard-apply-thresholds" type="submit" class="control-primary" aria-label="Apply odds range">Apply</button>
             </div>
             <div><label for="dashboard-view">Show</label><select id="dashboard-view" name="view"><option value="">All upcoming</option><option value="ranked">Ranked EV</option><option value="all">Latest saved snapshot</option><option value="fresh">Posted prices</option><option value="unavailable">Posted prices with EV unavailable</option></select></div>
             <div><label for="dashboard-family">Bet type</label><select id="dashboard-family" name="family"><option value="">All bet types</option><option value="moneyline">Moneyline</option><option value="spread">Spread</option><option value="total">Total</option></select></div>
@@ -58,7 +58,7 @@
             <div id="dashboard-depth-filter"><label for="dashboard-min-depth">Minimum size ($)</label><input id="dashboard-min-depth" name="min_depth_usd" type="number" min="0.01" max="1000000" step="0.01" value="25" required></div>
           </div>
         </details>
-        <button id="dashboard-clear" type="button" hidden>Clear filters</button>
+        <button id="dashboard-clear" class="control-quiet" type="button" hidden>Clear filters</button>
       </form>
       <div class="dashboard-board-meta">
         <p id="dashboard-applied" class="dashboard-applied"></p>
