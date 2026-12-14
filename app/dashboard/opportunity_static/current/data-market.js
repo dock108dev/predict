@@ -10,6 +10,76 @@ function cell(row,label,...values){const cell=node('td');cell.dataset.label=labe
 const venueName=offer=>venue(offer.venue||offer.represented_venue||offer.book);
 const offerPrice=offer=>odds(offer.price,offer.price_units,offer.calculation_payload?.display?.posted_odds);
 const storedEV=offer=>percent(offer?.calculation?.net_ev_percent);
+
+function priceHistory(root, points, exact, bounded) {
+ const values=points.map(point=>({...point,x:Date.parse(point.observed_at),y:number(point.price_probability)}))
+  .filter(point=>Number.isFinite(point.x)&&point.y!==null&&point.y>0&&point.y<1);
+ if(!values.length){root.replaceChildren(node('p','No retained prices for this exact offer.'));return;}
+ const first=values[0],last=values.at(-1);
+ const start=first.x,end=last.x;
+ const prob=value=>new Intl.NumberFormat('en-US',{style:'percent',maximumFractionDigits:2}).format(value);
+ const plot=node('div',undefined,'market-history-plot');
+ plot.setAttribute('role','img');
+ plot.setAttribute('aria-label',values.length===1 ? `1 recorded venue price at ${prob(first.y)}.` :
+  `${values.length} recorded venue prices. First ${prob(first.y)} and last ${prob(last.y)}.`);
+ const dots=node('div',undefined,'market-history-points');
+ dots.setAttribute('aria-hidden','true');
+ for(const point of values){
+  const dot=node('span');
+  dot.style.setProperty('--point-x',`${start===end?50:100*(point.x-start)/(end-start)}%`);
+  dot.style.setProperty('--point-y',`${100*point.y}%`);
+  dot.title=`${dateTime(point.observed_at)} · ${point.posted_odds}`;
+  dots.append(dot);
+ }
+ const scale=node('div',undefined,'market-history-scale');
+ scale.setAttribute('aria-hidden','true');
+ scale.append(node('span','100%'),node('span','50%'),node('span','0%'));
+ const dates=node('div',undefined,'market-history-dates');
+ dates.append(node('span',dateTime(first.observed_at)));
+ if(start!==end)dates.append(node('span',dateTime(last.observed_at)));
+ plot.append(scale,dots,dates);
+ const prices=node('details');
+ prices.append(node('summary',`Recorded prices (${values.length})`));
+ const list=node('ul',undefined,'market-history-values');
+ for(const point of [...values].reverse()){
+  const entry=node('li'), anchor=node('a',`${point.posted_odds} · ${prob(point.y)}`);
+  const query=new URLSearchParams({market:exact.get('market_id'),offer:exact.get('offer_id'),
+   revision:point.revision,pull:'native:'+point.revision});
+  anchor.href='/games?'+query;
+  entry.append(node('span',dateTime(point.observed_at)+(point.clock_basis==='receipt'?' (receipt time)':'')),anchor);
+  list.append(entry);
+ }
+ prices.append(list);
+ const caption=node('p',bounded?'Latest retained price observations through this revision.':'Recorded venue prices through this revision.','research-muted');
+ root.replaceChildren(caption,plot,prices);
+}
+
+export function nativeHistoryPanel(exact) {
+ const panel=node('details',undefined,'market-history-panel');
+ const status=node('div');
+ panel.append(node('summary','Price history'),status);
+ let requested=false;
+ panel.addEventListener('toggle',async()=>{
+  if(!panel.open||requested)return;
+  requested=true;
+  status.textContent='Reading retained prices…';
+  status.setAttribute('role','status');
+  try{
+   const response=await fetch('/api/research/native-market-history?'+exact,
+    {cache:'no-store',signal:AbortSignal.timeout(5000)});
+   if(!response.ok)throw Error();
+   const value=await response.json();
+   if(!Array.isArray(value.points))throw Error();
+   status.removeAttribute('role');
+   priceHistory(status,value.points,exact,value.bounded);
+  }catch{
+   requested=false;
+   status.textContent='Could not read retained prices. Close and reopen Price history to retry.';
+  }
+ });
+ return panel;
+}
+
 export function capturedOdds(offer, reference=offer?.calculation_payload?.reference||offer?.reference) {
  if(storedEV(offer)===null)return {};
  return comparisonOdds(offer,reference);
@@ -378,5 +448,5 @@ export function renderNativeObservation(root, evidence, exact){
  record.append(node('summary','Native book and exact observation identifiers'),node('pre',JSON.stringify(saved,null,2)));
  const source=node('details',undefined,'price-math-source');
  source.append(node('summary','Source records'),quote,reference,download,record);
- root.replaceChildren(node('h3',selection(row)),nativePriceMath(saved),source);
+ root.replaceChildren(node('h3',selection(row)),nativePriceMath(saved),nativeHistoryPanel(exact),source);
 }

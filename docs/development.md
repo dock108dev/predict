@@ -37,9 +37,10 @@ Follow the [README quickstart](../README.md#requirements-and-quickstart) to
 start the web app without starting a collector. Use `--role app` or
 `--role data` with the launcher to manage each process independently.
 Stopping the web app leaves collection and shared calculations running.
-Open Dashboard at `/`, Experiments at `/experiments`, Data at `/data` and
-Settings at `/settings`.
-Settings controls acquisition. A successful Stop confirms collector cleanup.
+Open Markets at `/`, Games at `/games`, Experiments at `/experiments`,
+Watchlist at `/watchlist` and Settings at `/settings`. Existing `/data` links
+continue to resolve. Administration at `/admin` links collection controls,
+coverage and source evidence. A successful Stop confirms collector cleanup.
 Restarting either role preserves explicit pauses and accounting holds.
 [Operation](configuration.md#start-and-stop) ·
 [Runtime contract](data-app-runtime-contract.md)
@@ -60,10 +61,12 @@ Synthetic replay fixtures belong to development tests.
 
 ## Interface review
 
-For an app-wide pass, run the [Predict interface audit prompt](#predict-interface-audit-prompt).
+Follow the [Predict design system](../DESIGN.md). For an app-wide pass, run the
+[Predict interface audit prompt](#predict-interface-audit-prompt).
 
-- Start with the decision each screen supports. On Dashboard, make the bet,
-  venue, ask, fair odds, EV, usable size and quote age easy to scan. Use plain
+- Start with the decision each screen supports. On Markets, make the bet,
+  venue, posted odds, effective odds, fair odds and selected book, net EV,
+  observed size and quote age easy to scan. Use plain
   action labels and remove copy that repeats a heading or control.
 - Give stale or saved prices, unavailable calculations, fee assumptions,
   collection problems, and empty results clear text. Keep recovery actions and

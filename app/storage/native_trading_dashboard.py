@@ -238,6 +238,8 @@ def _current_reference(row):
 def _dashboard_row(row, found):
     if event_id := found.get('source_event_id'):
         row['source_event_id'] = event_id
+    if book := found.get('reference_book'):
+        row['reference_book'] = book
     if (until := found.get('execution_valid_until')) and not found.get('observed'):
         row['execution_valid_until'] = until.astimezone(timezone.utc).isoformat()
     if found.get("show_upcoming") or found.get("show_witnesses"):
@@ -251,6 +253,8 @@ def _dashboard_row(row, found):
             state["evidence_available"] = (state["revision"] == row["revision"]
                                            or state["revision"] in found["available_dashboard_witnesses"])
         if saved_reference := values.get("saved_reference"):
+            if saved_reference['revision'] == row['revision'] and found.get('reference_book'):
+                saved_reference['book'] = found['reference_book']
             saved_reference["valid_until"] = (
                 found["ranked_until"].isoformat()
                 if saved_reference["revision"] == row["revision"] and not _current_reference(found) else None
@@ -732,6 +736,7 @@ def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_r
         )
         SELECT s.id,s.view,s.source_event_id,
             s.reference->'main_line_evidence' AS reference_main_line,
+            s.reference->>'book' AS reference_book,
             checked.reference_checked_at {witnesses}
             {",s.reference" if include_reference else ""}
             {",s.book,s.record" if include_inputs else ""}
@@ -806,6 +811,7 @@ def _dashboard_live_packet(tracked, positive, displayed, last_calculations, refe
             reference_as_of=offer.get("reference_as_of"),
             reference_checked_at=offer.get("reference_checked_at"),
             reference_status=offer["reference_status"],
+            reference_book=saved['reference_book'],
             display=dict(offer["display"], net_ev=decimal_display(ev * 100) + "%"),
             calculation=row.get("published_calculation") or dashboard_calculation(row["dashboard_depth"]),
         ))
@@ -955,6 +961,7 @@ def _current_market_heads(
         ) checked_book ON true"""
         worktable_fields = f""",snap."row" AS view, snap.game_link->>'sgo_event_id' source_event_id,
             snap.reference->'main_line_evidence' reference_main_line,
+            snap.reference->>'book' reference_book,
             {_reference_witnesses('snap.reference')} reference_inputs,
             true show_witnesses
             {_dashboard_witness_columns('snap', 'snap."row"')}"""

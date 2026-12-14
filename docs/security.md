@@ -41,7 +41,7 @@ comparison ceilings, current revision cursors and coverage filters. Admin contro
 require a JSON object before action selection; arrays, scalars and null return 422
 without invoking Stop, refresh, pause or recovery.
 
-**Data → Diagnostics → Tables** uses the same single-user loopback boundary.
+**Settings → Administration → Database tables** uses the same single-user loopback boundary.
 The fixed catalog,
 structure, row and cell routes use one concurrent PostgreSQL read-only transaction
 with statement and lock deadlines. PostgreSQL checks schema and relation privileges.

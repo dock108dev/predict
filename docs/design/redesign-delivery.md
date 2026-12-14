@@ -14,14 +14,14 @@ Predict serves static HTML and native browser modules through aiohttp from the s
 
 | Workstream | Owner | Depends on | Engineering status |
 | --- | --- | --- | --- |
-| Baseline, shell, Settings and Administration | Lead engineer | Installed app and route inventory | In progress |
-| Reference research, workflow inventory, design exploration | Design lead | Baseline and owner examples | In progress |
-| Markets, game context, followed observations | Markets implementation | Retained quote contracts and selected design | In progress |
-| Analytics, population lineage, model validation | Quantitative implementation | Immutable decisions and exact grades | In progress |
-| Results, Analysis, Ledger and Comparison | Lead engineer | Analytics contract and selected design | In progress |
-| Independent prototype and two rendered review cycles | Independent design reviewer | Rendered alternatives, then integrated surfaces | Pending alternatives |
-| Independent numerical and operational review | Independent quantitative reviewer | Implemented models and synthetic cases | Pending models |
-| Regression, accessibility, responsive and release | Lead engineer and independent reviewers | Integration and review findings | Baseline captured |
+| Baseline, shell, Settings and Administration | Lead engineer | Installed app and route inventory | Integrated and verified locally |
+| Reference research, workflow inventory, design exploration | Design lead | Baseline and owner examples | Integrated and verified locally |
+| Markets, game context, followed observations | Markets implementation | Retained quote contracts and selected design | Integrated and verified locally |
+| Analytics, population lineage, model validation | Quantitative implementation | Immutable decisions and exact grades | Integrated and verified locally |
+| Results, Analysis, Ledger and Comparison | Lead engineer | Analytics contract and selected design | Integrated and verified locally |
+| Independent prototype and two rendered review cycles | Independent design reviewer | Rendered alternatives, then integrated surfaces | Two integrated cycles closed at 89/100 |
+| Independent numerical and operational review | Independent quantitative reviewer | Implemented models and synthetic cases | Five findings closed on independent re-review |
+| Regression, accessibility, responsive and release | Lead engineer and independent reviewers | Integration and review findings | Baseline, scoped regression, and release preparation complete |
 
 ## Decisions and risks
 
@@ -35,4 +35,8 @@ Predict serves static HTML and native browser modules through aiohttp from the s
 
 ## Review evidence
 
-See [design research](research.md) and the [canonical specification](../../DESIGN.md) as they land. Record route, viewport, workflow, severity, evidence, and remediation for every independent finding. Record review status separately from owner acceptance.
+The [canonical specification](../../DESIGN.md) applies to the installed routes. The [design research](research.md) records alternatives, and the [design review](reviews.md) records the two integrated cycles. The [quantitative review](../research/independent-review.md) documents exact population reconciliation and numerical remediation. [Market data contract](../data/market-observations.md) · [Analytics data contract](../data/experiment-analytics-contract.md)
+
+Chromium reviewed the integrated product at phone, foldable, tablet and desktop widths, with light and dark themes and a 200% text reflow probe. WebKit replayed Results, original ledger math and Analysis at 390, 768 and 1440 CSS pixels. A chart redraw triggered an undelivered ResizeObserver warning in WebKit. Scheduling redraws with animation frames closed that case across all three widths.
+
+The owner’s private review package retains the exact hosted metrics and before-and-after captures. Qualifying late market comparisons and complete schedule coverage remain dependent on retained evidence. All engineering review statuses remain separate from owner acceptance.

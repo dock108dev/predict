@@ -25,8 +25,9 @@ HTML_DESTINATIONS = {
     'index.html': '/', 'pregame.html': '/data', 'desk.html': '/data',
     'stored.html': '/data', 'raw-odds.html': '/data',
 }
-PAGES = {'/': 'dashboard.html', '/data': 'data.html',
-         '/experiments': 'experiment-workspace.html', '/settings': 'settings.html'}
+PAGES = {'/': 'dashboard.html', '/data': 'data.html', '/games': 'data.html',
+         '/watchlist': 'watchlist.html', '/experiments': 'experiment-workspace.html',
+         '/settings': 'settings.html'}
 
 
 def destination(request):
@@ -64,6 +65,10 @@ def destination(request):
         target = '/data?evidence=mens-d1'
     elif path == '/admin':
         section = request.query.get('section')
+        if section is None:
+            return None if request.path == path else path
+        if section in ('operations', 'market-coverage'):
+            return None if request.path == path else '/admin?' + urlencode({'section': section})
         if section in ('t-10', 'data-flow'):
             if request.path == path:
                 return None
@@ -85,7 +90,7 @@ def destination(request):
         name = Path(path).name
         target = '/data' if name == 'dashboard.html' and request.query.get('capture') else HTML_DESTINATIONS.get(name)
         if target in ('/admin', '/research'):
-            return destination(SimpleNamespace(path=target, query=request.query))
+            return destination(SimpleNamespace(path=target, query=request.query)) or target
         if target is None:
             return 'retired'
     elif path in RETIRED_PATHS:
@@ -148,7 +153,10 @@ def mount(app, static_root):
         app.router.add_get(route, page)
 
     async def admin_page(request):
-        page_name = 'receipt-audit.html' if request.query.get('section') == 'data-flow' else 'paper-t10-admin.html'
+        page_name = {'data-flow': 'receipt-audit.html', 't-10': 'paper-t10-admin.html',
+                     'operations': 'settings.html', 'market-coverage': 'dashboard.html'}.get(
+            request.query.get('section'), 'administration.html',
+        )
         return web.FileResponse(
             static_root / 'opportunity_static/current' / page_name, headers=HEADERS
         )

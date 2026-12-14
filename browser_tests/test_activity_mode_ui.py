@@ -254,7 +254,7 @@ def test_settings_can_retry_stop_after_watchdog_revokes_dispatch():
             browser = await pw.chromium.launch()
             page = await browser.new_page()
             await page.route("**/*", serve)
-            await page.goto("https://predict.fixture/settings")
+            await page.goto("https://predict.fixture/settings#collection")
             retry = page.get_by_role("button", name="Retry Stop")
             await expect(retry).to_be_visible()
             await expect(page.locator("#collection-state")).to_contain_text(
@@ -365,7 +365,7 @@ def test_settings_reports_dashboard_owners_and_independent_paper_health():
             browser = await pw.chromium.launch()
             page = await browser.new_page()
             await page.route("**/*", serve)
-            await page.goto("https://predict.fixture/settings")
+            await page.goto("https://predict.fixture/settings#collection")
             await expect(page.locator("#collection-state")).to_have_text("Running")
             await expect(page.locator("#collection-problem")).to_have_text(
                 "Physical maintenance requires the migration role"
@@ -465,7 +465,7 @@ def test_settings_keeps_acknowledged_controls_after_an_older_read(action, stale_
             browser = await pw.chromium.launch()
             page = await browser.new_page()
             await page.route("**/*", serve)
-            await page.goto("https://predict.fixture/settings")
+            await page.goto("https://predict.fixture/settings#collection")
             collection = page.locator("#collection-state")
             await expect(collection).to_contain_text(
                 "Stopped" if action == "recover" else "Running"

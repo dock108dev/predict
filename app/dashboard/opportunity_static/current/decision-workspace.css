@@ -1,41 +1,42 @@
-:root:has(body.decision-workspace) {
-  background: #18314b;
-}
-
 :root .research-page.workbench-page.decision-workspace {
-  --decision-navy: light-dark(#18314b, #b9d5f0);
-  --decision-ink: light-dark(#171717, #f1f5fb);
-  --decision-muted: light-dark(#4e5862, #c4cfdd);
-  --decision-line: light-dark(#dbe2e9, #414e60);
-  --decision-wash: light-dark(#eef4f9, #2b3a55);
-  --decision-positive: light-dark(#166443, #9fe0c0);
-  --decision-negative: light-dark(#9b342e, #ffb3bd);
+  --decision-ink: light-dark(#20291f, #e9eee5);
+  --decision-muted: light-dark(#465348, #b7c3b7);
+  --decision-line: light-dark(#b4beb0, #536453);
+  --decision-wash: light-dark(#e8ece1, #29372c);
+  --decision-accent: light-dark(#843c27, #ffba9d);
+  --decision-positive: light-dark(#206244, #a5dbb3);
+  --decision-negative: light-dark(#922f2b, #ffa9a1);
   --decision-warning: light-dark(#774c17, #ebc58a);
-  --workbench-gutter: 24px;
-  --decision-nav-gap: 16px;
+  --workbench-gutter: clamp(.8rem, 3vw, 2.75rem);
+  --decision-nav-gap: clamp(.65rem, 2vw, 1.55rem);
   --workbench-warning: var(--decision-warning);
-  --p-bg: light-dark(#fff, #121924);
-  --p-surface: light-dark(#fff, #1b2432);
-  --p-alternate: light-dark(#f5f7f9, #212d3e);
+  --p-bg: light-dark(#f6f6ef, #171f18);
+  --p-surface: light-dark(#fafaf5, #202b22);
+  --p-alternate: var(--decision-wash);
   --p-active: var(--decision-wash);
   --p-hover: var(--decision-wash);
   --p-ink: var(--decision-ink);
   --p-muted: var(--decision-muted);
   --p-line: var(--decision-line);
-  --p-accent: var(--decision-navy);
-  --p-focus: light-dark(#355c84, #b9d5f0);
-  --p-controlLine: light-dark(#8795a4, #8a9aaf);
+  --p-accent: var(--decision-accent);
+  --p-focus: var(--decision-accent);
+  --p-controlLine: light-dark(#63725f, #97a793);
   --research-positive: var(--decision-positive);
   --research-negative: var(--decision-negative);
   background: var(--p-bg);
   color: var(--ink);
-  font: 1rem/1.4 Arial, Helvetica, sans-serif;
+  font: 1rem/1.45 'IBM Plex Sans', system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
 }
 
 .workbench-page.decision-workspace h1 {
-  font: 700 clamp(1.6rem, 3.8vw, 2rem)/1.15 Arial, Helvetica, sans-serif;
+  font: 650 clamp(1.65rem, 3.8vw, 2.35rem)/1.12 'IBM Plex Sans', system-ui, sans-serif;
+  letter-spacing: -.025em;
+  min-inline-size:0;
+  overflow-wrap:anywhere;
 }
+
+.decision-workspace [hidden] { display:none !important; }
 
 .decision-workspace :is(input,textarea)::placeholder {
   color: var(--muted);
@@ -47,16 +48,20 @@
   flex-wrap: wrap;
   justify-content: flex-start;
   gap: 0 var(--decision-nav-gap);
-  min-height: 48px;
-  padding: 0 var(--workbench-gutter);
-  border: 0;
-  background: #18314b;
-  color: #fff;
+  min-height: 62px;
+  padding: 0 max(var(--workbench-gutter), calc((100% - var(--workbench-width)) / 2 + var(--workbench-gutter)));
+  border-block-end: 1px solid var(--line);
+  background: var(--p-bg);
+  color: var(--ink);
 }
 
 .decision-brand {
-  font-size: 1.05rem;
+  font-size: 1.25rem;
   font-weight: 700;
+  letter-spacing: -.045em;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
 }
 
 .workbench-page.decision-workspace .masthead nav {
@@ -67,16 +72,17 @@
   padding: 0;
   gap: 0 var(--decision-nav-gap);
   font-size: clamp(.8rem, 2.3vw, .925rem);
+  flex-wrap:wrap;
 }
 
 .workbench-page.decision-workspace .masthead nav a {
   min-height: 48px;
-  color: #e8eff6;
+  color: var(--ink);
 }
 
-.workbench-page.decision-workspace .masthead nav a:is(:hover,[aria-current=page]) { color: #fff; }
-.workbench-page.decision-workspace .masthead nav a[aria-current=page]::after { background: #dbe9f7; }
-.workbench-page.decision-workspace .masthead nav a:focus-visible { outline-color: #fff; outline-offset: -4px; }
+.workbench-page.decision-workspace .masthead nav a:is(:hover,[aria-current=page]) { color: var(--p-accent); }
+.workbench-page.decision-workspace .masthead nav a[aria-current=page]::after { background: currentColor; height:2px; }
+.workbench-page.decision-workspace .masthead nav a:focus-visible { outline-color: var(--p-focus); outline-offset: -2px; }
 
 .workbench-page.decision-workspace .workspace-collection {
   position: static;
@@ -96,6 +102,12 @@
   inset-block-start: 100%;
   inset-inline-end: var(--workbench-gutter);
 }
+
+.decision-workspace :is(.board-wrap, .masthead) :is(button:not(.skip), select, input:not([type=checkbox], [type=radio], [type=range]), .research-button) {
+  border-radius: .125rem;
+}
+
+.decision-workspace main a:not(.research-button):hover { text-decoration: underline; text-underline-offset:.18em; }
 
 .workspace-open-row { cursor: pointer; }
 .workspace-open-row:is(:hover,:focus-within) { background: var(--decision-wash); }
@@ -130,13 +142,13 @@
   .workbench-page.decision-workspace .masthead nav {
     order: 1;
     flex: 0 0 100%;
-    display: grid;
-    grid-template-columns: repeat(5, auto);
+    display:flex;
+    flex-wrap:wrap;
     justify-content: space-between;
-    gap: 0;
-    border-top: 1px solid #ffffff29;
+    gap: 0 .35rem;
+    border-top: 1px solid var(--line);
   }
-  .workbench-page.decision-workspace .masthead nav a { min-height: 44px; }
+  .workbench-page.decision-workspace .masthead nav a { min-height:44px; max-width:100%; overflow-wrap:anywhere; }
   .workbench-page.decision-workspace .workspace-collection > div { z-index: 25; }
   .decision-workspace :is(input, select, textarea) { font-size: 1rem; }
 }

@@ -3,7 +3,8 @@ import {mountDatabase} from './admin-database.js';
 import {byId, count, details, label, link, makeRowClickable, node, pairs, readJSON, stack, table, time} from './workspace-ui.js';
 import {odds, percent, selection, venue} from './workspace-format.js';
 import {coverageURL, renderCoverage} from './mens-d1-coverage.js';
-import {isUpcomingData} from './data-upcoming.js';
+import {gameResearch, isUpcomingData} from './data-upcoming.js';
+import {watchButton} from './watchlist.js';
 
 const views = ['observations', 'pulls', 'checkpoints', 'populations', 'mens-d1', 'tables'];
 const filters = ['date', 'sport', 'search', 'event_id', 'provider', 'original_bookmaker_id', 'family'];
@@ -23,7 +24,8 @@ function select(query, keys) {
 }
 
 function dataHref(query) {
-  return '/data' + (query.size ? '?' + query : '');
+  const path = location.pathname === '/games' ? '/games' : '/data';
+  return path + (query.size ? '?' + query : '');
 }
 
 function optionLink(title, query, values = {}, cleared = []) {
@@ -228,7 +230,11 @@ async function loadResults(query, version) {
         link('Odds pulls', dataHref(new URLSearchParams({evidence:'pulls', tracked_game:game.id})), 'research-button'),
         link('Captures', dataHref(new URLSearchParams({evidence:'checkpoints', tracked_game:game.id})), 'research-button'),
       );
+      if (game.source_event_id && result.source && game.starts_at) actions.append(watchButton({kind:'game',
+        identity:result.source+':'+game.source_event_id, title:game.title, sport:game.league,
+        startsAt:game.starts_at, historyId:game.source_event_id, source:result.source}));
       if (actions.childElementCount) box.append(actions);
+      if (game.outcome_id && game.source_event_id && game.starts_at) box.append(gameResearch(game.source_event_id, game.starts_at));
       box.append(details('Source record', {game:game.event, result:game.outcome}));
       return [stack(game.title, `${game.league} · ${time(game.starts_at)}`),
         stack(result.final ? 'Final' : label(result.result), score),
@@ -252,7 +258,8 @@ function syncNavigation(query) {
     else anchor.removeAttribute('aria-current');
     const next = new URLSearchParams(shared);
     if (!['observations', 'upcoming'].includes(target)) next.set('evidence', target);
-    if (target === 'observations') next.set('view', next.get('provider') || next.get('original_bookmaker_id') ? 'history' : 'captures');
+    if (target === 'observations') next.set('view', location.pathname === '/games' ||
+      next.get('provider') || next.get('original_bookmaker_id') ? 'history' : 'captures');
     if (target === 'upcoming') for (const key of ['provider', 'original_bookmaker_id', 'event_id']) next.delete(key);
     if (target === 'populations') {
       for (const key of ['original_bookmaker_id', 'family']) next.delete(key);

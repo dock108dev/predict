@@ -10,6 +10,270 @@ from app.dashboard.workspace_app import ASSETS, WORKSPACE_ASSETS
 from app.dashboard.workspace_routes import PAGES
 
 
+def test_market_price_provenance_and_watchlist_across_widths():
+    from datetime import datetime, timedelta, timezone
+
+    from browser_tests.test_pregame_current import offer
+
+    now = datetime.now(timezone.utc)
+    starts = (now + timedelta(hours=2)).isoformat()
+    witnessed = now.isoformat()
+    latest = "b" * 64
+    depth = dict(
+        fee_mode=dict(enabled=True),
+        full_size_supported=True,
+        size_status="full_size",
+        status="full_size",
+        intended_stake_usd="25",
+        modeled_stake_usd="25",
+        modeled_fee_usd="1.80",
+        modeled_win_profit_usd="73.20",
+        available_purchase_usd="96.25",
+        modeled_net_ev="0.1735103734",
+        valid_until=starts,
+        reference_valid_until=starts,
+    )
+    row = dict(
+        offer(),
+        id="a" * 64,
+        revision=latest,
+        pull_id="native:" + latest,
+        market_id="fixture|spread|full_game",
+        game="Milwaukee Bucks at Orlando Magic",
+        league="NBA",
+        venue="novig",
+        native_source={"provider": "novig"},
+        kickoff=starts,
+        eligible_until=starts,
+        book_status="fresh",
+        reference_book="fanduel",
+        posted=dict(native_price_probability="0.25"),
+        times=dict(received_at=witnessed),
+        display=dict(posted_odds="+300", fair_odds="+235", net_ev="+17.35%"),
+        liquidity=depth,
+        dashboard_depth=depth,
+        calculation=dict(status="positive", net_ev_percent="17.35103734"),
+    )
+    prices = [
+        dict(venue=book, side=side, price_american=value, source_at=witnessed)
+        for book, pair in [
+            ("fanduel", ("+225", "-260")),
+            ("draftkings", ("+200", "-250")),
+        ]
+        for side, value in zip(("home", "away"), pair, strict=True)
+    ]
+    reference = dict(
+        book="fanduel",
+        fair_odds="+235",
+        probability="72/241",
+        selected_outcome="home",
+        candidate_probabilities={"fanduel": "72/241", "draftkings": "7/22"},
+        prices=prices[:2],
+        required_input_prices=prices,
+        selection_policy="lowest-no-vig-two-trusted-books-2",
+    )
+    game = dict(
+        id="fixture-game",
+        title=row["game"],
+        sport="NBA",
+        starts_at=starts,
+        markets=dict(
+            moneyline=dict(main=[]),
+            spread=dict(
+                main=[
+                    dict(
+                        book="novig",
+                        side="home",
+                        label="Orlando Magic",
+                        line="-1.5",
+                        american=300,
+                        fair_odds="+235",
+                        ev=".1735",
+                    )
+                ]
+            ),
+            total=dict(main=[]),
+        ),
+    )
+    reads = []
+
+    def serve(route):
+        url = urlsplit(route.request.url)
+        reads.append(url.path)
+        if url.path in PAGES:
+            route.fulfill(path=ASSETS / PAGES[url.path], content_type="text/html")
+        elif (
+            url.path.startswith("/view/current/")
+            and Path(url.path).name in WORKSPACE_ASSETS
+        ):
+            route.fulfill(path=ASSETS / Path(url.path).name)
+        elif url.path == "/api/research/dashboard":
+            route.fulfill(json=dict(rows=[row], total=1, read_at=witnessed, offset=0))
+        elif url.path == "/api/research/market-export":
+            route.fulfill(
+                json=dict(
+                    native_offer=dict(row=row, reference=reference, book={}),
+                    provider_requests=0,
+                )
+            )
+        elif url.path == "/api/research/dashboard-liquidity":
+            route.fulfill(
+                json=dict(
+                    result=dict(liquidity=dict(reason="native_book_unverified")),
+                    provider_requests=0,
+                )
+            )
+        elif url.path == "/api/research/native-market-history":
+            route.fulfill(
+                json=dict(
+                    points=[
+                        dict(
+                            observed_at=witnessed,
+                            clock_basis="receipt",
+                            price_probability="0.25",
+                            posted_odds="+300",
+                            revision=latest,
+                        )
+                    ],
+                    bounded=False,
+                )
+            )
+        elif url.path == "/api/research/data-upcoming":
+            detail = "event" in parse_qs(url.query)
+            route.fulfill(
+                json=dict(
+                    rows=[game],
+                    total=1 if detail else 26,
+                    read_at=witnessed,
+                    offset=0,
+                    page_size=25,
+                    next_offset=None if detail else 25,
+                )
+            )
+        elif url.path == "/api/research/game-research":
+            assert parse_qs(url.query) == dict(
+                event_id=["fixture-game"], kickoff=[starts]
+            )
+            route.fulfill(
+                json=dict(
+                    decisions=[
+                        dict(
+                            campaign_id="f" * 64,
+                            campaign="Pregame paper study",
+                            state="trade",
+                            tickets=[
+                                dict(
+                                    id="ticket-example",
+                                    side="home",
+                                    label="Orlando Magic",
+                                    line="-1.5",
+                                    family="spread",
+                                    venue="novig",
+                                    posted_odds="+300",
+                                )
+                            ],
+                        )
+                    ]
+                )
+            )
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch(
+            executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+        )
+        for width in (320, 768, 1360):
+            page = browser.new_page(
+                viewport={"width": width, "height": 900}, has_touch=width == 320
+            )
+            page.route("**/*", serve)
+            page.goto("http://predict.fixture/")
+            quote = page.locator("#dashboard-rows tr")
+            for field, value in [
+                ("posted", "+300"),
+                ("effective", "+293"),
+                ("fair", "FanDuel"),
+                ("ev", "+17.35%"),
+            ]:
+                expect(quote.locator(".market-" + field)).to_contain_text(value)
+            expect(quote.locator(".market-age")).to_contain_text("old")
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            if width == 320:
+                page.evaluate("document.documentElement.style.fontSize = '32px'")
+                assert page.evaluate(
+                    'document.querySelector("main").scrollWidth <= innerWidth'
+                )
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth === innerWidth"
+                )
+                page.evaluate("document.documentElement.style.fontSize = ''")
+            opener = quote.get_by_role("button", name="View details", exact=False)
+            opener.press("Enter")
+            detail = page.get_by_role("dialog")
+            detail.get_by_text("Sportsbook references (2)", exact=True).click()
+            option = detail.get_by_role("row").filter(has_text="DraftKings")
+            expect(option).to_contain_text("+200")
+            expect(option).to_contain_text("-250")
+            detail.get_by_text("Price history", exact=True).click()
+            expect(detail.get_by_role("img")).to_have_attribute(
+                "aria-label", "1 recorded venue price at 25%."
+            )
+            detail.get_by_role("button", name="Save market", exact=True).click()
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            detail.get_by_role("button", name="Close").click()
+            expect(opener).to_be_focused()
+            seen = len(reads)
+            page.get_by_role("link", name="Watchlist", exact=True).click()
+            expect(
+                page.get_by_role("link", name="Orlando Magic -1.5 · Novig")
+            ).to_have_attribute(
+                "href",
+                "/games?market=fixture%7Cspread%7Cfull_game&pull=native%3A"
+                + latest
+                + "&offer="
+                + "a" * 64
+                + "&revision="
+                + latest
+                + "&sport=NBA&family=spread",
+            )
+            assert "/api/research/dashboard" not in reads[seen:]
+            page.get_by_role("button", name="Remove Orlando Magic -1.5 · Novig").click()
+            expect(page.get_by_role("link", name="Browse markets")).to_be_visible()
+            page.get_by_role("link", name="Browse games").click()
+            if width == 320:
+                expect(page.locator(".data-positive-ev")).to_have_text("+17.35% EV")
+                expect(page.get_by_role("button", name="Next games")).to_be_visible()
+                page.evaluate("document.documentElement.style.fontSize = '32px'")
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth === innerWidth"
+                )
+                page.evaluate("document.documentElement.style.fontSize = ''")
+            page.get_by_role("link", name=row["game"]).click()
+            expect(
+                page.get_by_text("Some market details are unavailable.", exact=False)
+            ).to_be_visible()
+            page.get_by_text("Experiment participation", exact=True).click()
+            expect(
+                page.get_by_text("Paper trade recorded", exact=False)
+            ).to_be_visible()
+            expect(
+                page.get_by_role("link", name="Orlando Magic -1.5 · Novig · +300")
+            ).to_have_attribute(
+                "href",
+                "/experiments?campaign="
+                + "f" * 64
+                + "&view=ledger&trade=ticket-example",
+            )
+            page.get_by_role("button", name="Save game").click()
+            page.get_by_role("link", name="Watchlist", exact=True).click()
+            expect(page.get_by_role("link", name=row["game"])).to_have_attribute(
+                "href", "/games?upcoming_game=fixture-game&sport=NBA"
+            )
+            page.close()
+        browser.close()
+
+
 def test_reference_block_stays_separate_from_native_books_and_retains_last_status():
     from datetime import datetime, timedelta, timezone
 
@@ -29,6 +293,7 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
     )
     collection_responses = iter(
         [
+            (200, reference),
             (200, reference),
             (503, None),
             (
@@ -52,8 +317,13 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
     )
 
     def serve(route):
-        path = urlsplit(route.request.url).path
-        if path in PAGES:
+        url = urlsplit(route.request.url)
+        path = url.path
+        if path == "/admin" and parse_qs(url.query).get("section") == [
+            "market-coverage"
+        ]:
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif path in PAGES:
             route.fulfill(path=ASSETS / PAGES[path], content_type="text/html")
         elif path == "/api/workspace/collection":
             status, reported = next(collection_responses)
@@ -99,7 +369,12 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         page.goto("http://predict.fixture/")
         reference_issue = page.locator("#dashboard-reference-issue")
         expect(reference_issue).to_have_text("Sportsbook updates blocked")
+        expect(page.get_by_role("region", name="Venue markets")).to_have_count(0)
         reference_issue.click()
+        expect(
+            page.get_by_role("heading", name="Market coverage", exact=True)
+        ).to_be_visible()
+        expect(page.get_by_role("table", name="Market coverage")).to_have_count(0)
         native_books = page.get_by_role("region", name="Venue markets")
         expect(native_books).to_contain_text("1 market with a stored price")
         banner = page.locator("[data-reference-collection]")
@@ -146,7 +421,7 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
             assert collection_bounds["y"] <= nav_bounds["y"]
             assert nav_bounds["x"] < collection_bounds["x"]
             for name, href in (
-                ("Audit", "/admin?section=data-flow"),
+                ("Watchlist", "/watchlist"),
                 ("Settings", "/settings"),
             ):
                 item = nav.get_by_role("link", name=name, exact=True)

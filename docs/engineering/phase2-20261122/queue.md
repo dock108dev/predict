@@ -1,5 +1,7 @@
 # Phase 2 completion and deferred backlog
 
+The [Predict redesign delivery tracker](../../design/redesign-delivery.md) records the Markets, Games and quantitative research assignment. This queue retains the operational pipeline and release history.
+
 ## December 13 results recovery and worker isolation
 
 The hosted preflight found 165 recent outcomes refused before dispatch.

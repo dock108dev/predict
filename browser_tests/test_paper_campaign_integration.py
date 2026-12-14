@@ -98,6 +98,10 @@ class LiveExperimentIntegration(LatestBoardFixture):
                     await page.goto(
                         str(server.make_url("/experiments?campaign=" + campaign))
                     )
+                    navigation = page.get_by_role(
+                        "navigation", name="Experiment", exact=True
+                    )
+                    await navigation.get_by_role("link", name="Ledger").click()
                     trade = page.get_by_role("list", name="Recorded paper trades")
                     await trade.get_by_text("View math", exact=True).click()
                     await expect(
@@ -107,7 +111,8 @@ class LiveExperimentIntegration(LatestBoardFixture):
                         trade.get_by_text("Modeled fees", exact=False)
                     ).to_be_visible()
                     await expect(trade.get_by_text("Awaiting result")).to_be_visible()
-                    await page.get_by_role("link", name="Review games").click()
+                    await navigation.get_by_role("link", name="Games").click()
+                    await page.get_by_text("Why games were skipped", exact=True).click()
                     await expect(
                         page.get_by_text("Full-game main line unverified", exact=False)
                     ).to_be_visible()
@@ -158,7 +163,9 @@ class LiveExperimentIntegration(LatestBoardFixture):
                 await page.get_by_label("End date (Eastern)").fill(end)
                 await page.get_by_role("button", name="Start experiment").click()
                 await expect(
-                    page.get_by_text("No qualifying paper trades recorded yet.")
+                    page.get_by_text(
+                        "No settled trade has both a saved paper result and expectation."
+                    )
                 ).to_be_visible()
                 with self.connect() as db:
                     (campaign,) = [
@@ -200,13 +207,14 @@ class LiveExperimentIntegration(LatestBoardFixture):
                     )
                     self.assertEqual(response.status, 410)
 
-                await page.get_by_role("link", name="Review games").click()
-                await page.get_by_text("Manage experiment", exact=True).click()
+                await page.get_by_role("link", name="Configuration").click()
                 await page.get_by_role("link", name="Revise experiment").click()
                 await page.get_by_role("textbox", name="Name").fill(name + " revised")
                 await page.get_by_role("button", name="Start experiment").click()
                 await expect(
-                    page.get_by_text("No qualifying paper trades recorded yet.")
+                    page.get_by_text(
+                        "No settled trade has both a saved paper result and expectation."
+                    )
                 ).to_be_visible()
                 with self.connect() as db:
                     (revised,) = [
@@ -214,12 +222,11 @@ class LiveExperimentIntegration(LatestBoardFixture):
                         for item in paper_campaigns.index(db)
                         if item.get("supersedes") == original
                     ]
-                await page.get_by_role("link", name="Review games").click()
-                await page.get_by_text("Manage experiment", exact=True).click()
+                await page.get_by_role("link", name="Configuration").click()
                 await page.get_by_text("End experiment", exact=True).click()
                 await page.get_by_role("button", name="End experiment now").click()
-                await expect(page.locator(".experiment-campaign-dates")).to_have_text(
-                    name + " revised · Ended"
+                await expect(page.locator(".experiment-header")).to_contain_text(
+                    "Ended"
                 )
                 with self.connect() as db:
                     assert db.execute(

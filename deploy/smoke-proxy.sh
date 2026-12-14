@@ -78,13 +78,15 @@ check() {
     fi
 }
 
-for path in / /data /experiments /opportunities /ev /arbs /browse-odds /game /replay /about /trading-fees \
+for path in / /data /games /watchlist /experiments /opportunities /ev /arbs /browse-odds /game /replay /about /trading-fees \
             /research /admin /my-bets /raw-odds /odds /coverage /current/coverage /scanner \
+            '/admin?section=operations' '/admin?section=market-coverage' '/admin?section=data-flow' \
             /api/trading-fees /api/pregame /api/pregame/updates /api/health \
             /api/comparison-current /api/comparison-current/updates /api/comparison-current/selection \
             /api/comparison-snapshot/details /api/odds-replay /api/odds-replay/details \
             /api/research/catalog /api/research/input /api/research/export /api/research/coverage /api/research/data/pulls \
             /api/research/cohorts /api/research/experiment /api/research/workspace/landing \
+            /api/research/workspace/experiment-comparison /api/research/workspace/campaigns/example/analytics \
             /api/research/dashboard /api/research/markets /api/bet-journal /api/admin/status \
             /view/current/desk.js /view/current/research.js /view/current/admin.html \
             /view/current/raw-odds.html /view/current/predict-icon.png /view/current/sora-400.ttf \
@@ -111,10 +113,10 @@ check 403 POST /api/admin/current -u "fixture:$password" -H 'Origin: https://unr
 
 # The fixture backend returns 500 if credentials leak upstream, the loopback Host
 # binding changes, or the public Origin is not rewritten for the app boundary.
-for path in / /data /experiments /research /opportunities /api/pregame /api/health /api/research/catalog /api/research/data/pulls \
+for path in / /data /games /watchlist /experiments /research /opportunities /api/pregame /api/health /api/research/catalog /api/research/data/pulls \
             /api/research/experiment /api/research/export /api/research/workspace/landing \
             /api/research/dashboard /api/research/markets /my-bets /api/bet-journal \
-            /admin /api/admin/status /view/current/research.js /view/current/predict-icon.png \
+            /admin '/admin?section=operations' '/admin?section=market-coverage' /api/admin/status /view/current/research.js /view/current/predict-icon.png \
             /manifest.webmanifest /future/private/feature; do
     check 200 GET "$path" -u "fixture:$password"
 done

@@ -1,33 +1,26 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Data</title><link rel="icon" href="/view/current/predict-icon.png">
+<title>Games · Predict</title><link rel="icon" href="/view/current/predict-icon.png">
 <link rel="stylesheet" href="/view/current/pregame.css"><link rel="stylesheet" href="/view/current/research.css">
 <link rel="stylesheet" href="/view/current/workbench-shell.css"><link rel="stylesheet" href="/view/current/research-workspace.css">
 <link rel="stylesheet" href="/view/current/decision-workspace.css">
 <link rel="stylesheet" href="/view/current/admin-database.css"><link rel="stylesheet" href="/view/current/data-browser.css">
+<link rel="stylesheet" href="/view/current/market-evidence.css">
 <script type="module" src="/view/current/workspace-nav.js"></script>
 <script type="module" src="/view/current/data-workbench.js"></script>
 <script type="module" src="/view/current/data.js"></script>
 </head><body class="research-page workbench-page decision-workspace">
-<a class="skip" href="#data-main">Skip to Data</a>
-<header class="masthead"><span class="decision-brand">Predict</span><nav aria-label="Main" data-workspace-nav><a href="/">Dashboard</a><a href="/data" aria-current="page">Data</a><a href="/experiments">Experiments</a></nav></header>
+<a class="skip" href="#data-main">Skip to Games</a>
+<header class="masthead"><span class="decision-brand">Predict</span><nav aria-label="Main" data-workspace-nav><a href="/">Markets</a><a href="/games" aria-current="page">Games</a><a href="/experiments">Experiments</a></nav></header>
 <main class="board-wrap" id="data-main">
 <div class="workspace-page-heading">
-<header class="board-heading"><h1>Data</h1></header>
-<nav class="workspace-sections" aria-label="Data sections">
-<a href="/data" data-evidence-view="upcoming" aria-current="page">Upcoming games</a>
-<a href="/data?view=captures" data-evidence-view="observations">Market history</a>
-<a href="/data?evidence=populations" data-evidence-view="populations">Game scores</a>
+<header class="board-heading"><h1>Games</h1></header>
+<nav class="workspace-sections" aria-label="Game sections">
+<a href="/games" data-evidence-view="upcoming" aria-current="page">Upcoming games</a>
+<a href="/games?evidence=populations" data-evidence-view="populations">Game scores</a>
+<a href="/games?view=history" data-evidence-view="observations">Market history</a>
 </nav>
-<details id="data-diagnostics">
-<summary>Diagnostics</summary>
-<nav aria-label="Data diagnostics">
-<a href="/experiments?view=audit">Experiment game review</a>
-<a href="/data?evidence=mens-d1&amp;scope=mens-d1" data-evidence-view="mens-d1">Men’s D1 reconciliation</a>
-<a href="/data?evidence=tables" data-evidence-view="tables">Tables</a>
-</nav>
-</details>
 </div>
 <div id="data-observations">
 <section id="data-upcoming" aria-label="Upcoming games">
@@ -128,7 +121,7 @@
 </section>
 </div>
 <section id="data-populations" class="workspace-panel" hidden aria-labelledby="populations-title">
-<h2 id="populations-title">Game scores</h2>
+<h2 id="populations-title">Completed games</h2>
 <form id="data-result-filters" class="workspace-form data-browser-filters">
 <label>Game date (Eastern)<input name="date" type="date"></label>
 <label>Sport<select name="sport"><option value="">All sports</option><option>NFL</option><option>NCAAF</option><option>NBA</option><option>NCAAB</option><option>MLB</option><option>NHL</option></select></label>

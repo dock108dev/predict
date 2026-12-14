@@ -1,6 +1,7 @@
 """Game grouping and exact retained reads use one bounded passive snapshot."""
 
 from copy import deepcopy
+from datetime import timedelta
 from pathlib import Path
 from unittest import TestCase, skipUnless
 from unittest.mock import MagicMock, patch
@@ -9,10 +10,11 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from psycopg.types.json import Jsonb
 
+from app.dashboard.data_upcoming import research_for_game
 from app.dashboard.research_api import CatalogReads, mount
 from app.dashboard.request_guard import dashboard_guard
 from app.research import experiment
-from app.storage import research_catalog
+from app.storage import native_market_history, research_catalog
 from app.storage.store import stamp
 from tests.latest_board_fixture import SOCKET
 from tests.pregame_fixture import AT, PregameFixture, page
@@ -28,6 +30,65 @@ class DataWorkspaceSQL(PregameFixture):
         with self.connect() as db:
             db.execute('TRUNCATE public.ev_experiment_record CASCADE')
             db.execute('INSERT INTO public.ev_experiment_accounting(singleton) VALUES(true)')
+
+    async def test_native_market_history_keeps_exact_observation_cutoff(self):
+        at = stamp(AT)
+        kickoff = (at + timedelta(hours=1)).isoformat()
+        market = 'fixture|spread|full_game'
+        offer, anchor = 'a' * 64, 'b' * 64
+
+        def save(db, revision, second, probability, *, source=None, occurrence=kickoff, reason=None):
+            created = at + timedelta(seconds=second)
+            observed = at + timedelta(seconds=source if source is not None else second)
+            payload = dict(book=dict(reason=reason), row=dict(market_id=market, kickoff=occurrence,
+                posted=dict(native_price_probability=probability), display=dict(posted_odds='+150'),
+                times=dict(source_at=observed.isoformat(), received_at=created.isoformat())))
+            db.execute('INSERT INTO public.native_trading_snapshot VALUES (%s,%s,%s,%s,%s)',
+                       (revision, offer, created, 100, Jsonb(payload)))
+
+        with self.connect() as db:
+            save(db, 'c' * 64, -30, '0.32')
+            save(db, 'd' * 64, -20, '0.32', source=-30)  # Revaluation of the same venue observation.
+            save(db, 'e' * 64, -15, '0.58', occurrence=(at + timedelta(days=1)).isoformat())
+            save(db, 'f' * 64, -10, '0.63', reason='native_book_gap')
+            save(db, anchor, 0, '0.40')
+            save(db, '1' * 64, 5, '0.45')
+        query = dict(market_id=market, revision=anchor, offer_id=offer)
+        result = native_market_history.read(self.connect, query)
+        self.assertEqual([point['price_probability'] for point in result['points']], ['0.32', '0.40'])
+        self.assertEqual(result['points'][0]['revision'], 'd' * 64)
+        self.assertEqual(result['points'][-1]['revision'], anchor)
+        self.assertEqual(result['provider_requests'], 0)
+        self.assertIsNone(native_market_history.read(self.connect, dict(query, market_id='different')))
+
+    async def test_game_research_preserves_occurrence_and_filters_hidden_campaigns(self):
+        start = stamp(AT) + timedelta(hours=1)
+        target = start - timedelta(minutes=10)
+        event = 'fixture-participation-game'
+        ticket = dict(id='exact-fixture-ticket', family='spread', label='Orlando Magic',
+                      side='home', line='-1.5', posted_odds='+130', venue='novig')
+        with self.connect() as db:
+            policy, _ = experiment._write(db, 'policy', {'fixture': 'game research'})
+            schedule, _ = experiment._write(db, 'schedule', dict(
+                starts_at=start.isoformat(), occurrence_metadata='x' * 350), game_id=event)
+            db.execute('''INSERT INTO public.ev_experiment_game
+                (id,policy_id,provider,source_event_id,event,discovered_at,first_observed_at,schedule_id)
+                VALUES(%s,%s,'sportsgameodds',%s,%s,%s,%s,%s)''',
+                (event, policy, event, Jsonb({'starts_at': start.isoformat()}), target, target, schedule))
+            for campaign, discoverable in [('fixture-visible-campaign', True), ('fixture-hidden-campaign', False)]:
+                db.execute('''INSERT INTO public.paper_campaign (id,payload,payload_bytes)
+                    VALUES(%s,%s,100) ON CONFLICT DO NOTHING''',
+                    (campaign, Jsonb(dict(name='Fixture study', discoverable=discoverable))))
+                db.execute('''INSERT INTO public.paper_first_decision
+                    (campaign_id,game_id,schedule_id,target_at,deadline_at,decided_at,board_read_at,
+                     quote_expires_at,state,reason,payload)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'trade','fixture',%s)''',
+                    (campaign, event, schedule, target, target, target, target, start, Jsonb(dict(tickets=[ticket]))))
+        exact = research_for_game(self.connect, event, start)
+        self.assertEqual(len(exact['decisions']), 1)
+        self.assertEqual(exact['decisions'][0]['tickets'], [ticket])
+        self.assertEqual(exact['provider_requests'], 0)
+        self.assertFalse(research_for_game(self.connect, event, start + timedelta(days=1))['decisions'])
 
     async def test_games_group_before_pagination_and_selected_game_keeps_exact_evidence(self):
         with self.connect() as db:

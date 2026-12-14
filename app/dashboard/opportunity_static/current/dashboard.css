@@ -1,4 +1,5 @@
-.workbench-page .dashboard-heading { display: flex; align-items: start; justify-content: space-between; flex-wrap: nowrap; gap: .6rem; }
+.workbench-page .dashboard-heading { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: .6rem; }
+.dashboard-heading > div { min-width: 0; }
 #dashboard-fee-note { color: var(--decision-warning); font-size: inherit; }
 .dashboard-heading-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: .16rem .65rem; margin-top: .3rem; font-size: .8rem; }
 .dashboard-snapshot-clock { margin: 0; color: var(--muted); }
@@ -125,7 +126,7 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
 .dashboard-other-venues li { padding: .25rem 0; border-top: 1px solid var(--line); cursor: default; }
 .dashboard-other-venues li > span { display: block; }
 .dashboard-other-venues li small { white-space: normal; }
-.dashboard-pages { display: flex; align-items: center; gap: .6rem; white-space: nowrap; font-size: .875rem; }
+.dashboard-pages { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; font-size: .875rem; }
 
 .dashboard-support {
   border-top: 1px solid var(--line);
@@ -168,7 +169,7 @@ body:has(.dashboard-followed:not([hidden])) #dashboard-main { padding-bottom: 11
 html:has(#dashboard-main) { overflow-anchor: none; }
 .dashboard-board, .dashboard-offer-pane { min-width: 0; }
 .dashboard-board { container: dashboard-board / inline-size; }
-.dashboard-panes { max-width: 70rem; margin-inline: auto; }
+.dashboard-panes { max-width: 78rem; margin-inline: auto; }
 .workbench-page .dashboard-heading { padding-block: .85rem .25rem; border: 0; margin-bottom: .5rem; }
 .dashboard-heading #dashboard-reload { flex: none; font-size: .85rem; }
 .dashboard-filters > div, .dashboard-filter-fields > div { min-width: 0; }
@@ -191,120 +192,109 @@ html:has(#dashboard-main) { overflow-anchor: none; }
 .dashboard-table, .dashboard-table :is(thead,tbody) { display: block; width: 100%; }
 .dashboard-table tr {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 3rem 3.25rem 6.5rem;
-  gap: 4px 8px;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.2fr) minmax(0, .8fr) repeat(4, minmax(4.4rem, .68fr)) minmax(6rem, .85fr) minmax(5.5rem, .85fr);
+  gap: .25rem .65rem;
   align-items: start;
-  position: relative;
   width: 100%;
   box-sizing: border-box;
-  padding: .42rem .45rem;
+  padding: .65rem .5rem;
   margin: 0;
   border: 0;
   border-block-end: 1px solid var(--line);
   border-radius: 0;
   background: var(--paper);
 }
-.dashboard-table thead tr { border-block-start: 1px solid var(--line); color: var(--muted); font-size: .78rem; }
+.dashboard-table thead tr { border-block-start: 1px solid var(--line); color: var(--muted); font-size: .8rem; }
 .dashboard-table :is(th,td) { display: block; border: 0; padding: 0; min-width: 0; }
-.dashboard-table td:first-child { min-width: 0; }
 .dashboard-table td::before { content: none; }
-.dashboard-table :is(th,td):nth-child(2) { grid-area: 1 / 1; }
-.dashboard-table td:nth-child(1) { grid-area: 2 / 1; }
-.dashboard-table td:nth-child(3) { grid-area: 3 / 1; }
-.dashboard-table :is(th,td):nth-child(4) { grid-area: 1 / 2; }
-.dashboard-table :is(th,td):nth-child(5) { grid-area: 1 / 3; }
-.dashboard-table :is(th,td):nth-child(6) { grid-area: 1 / 4; }
-.dashboard-table td:nth-child(7) { grid-area: 2 / 2 / auto / -1; align-self: start; text-align: end; }
-.dashboard-table td:nth-child(8) { grid-area: 3 / 2 / auto / -1; align-self: start; text-align: end; color: var(--muted); font-size: .75rem; }
-.dashboard-table :is(th,td):is(:nth-child(4),:nth-child(5),:nth-child(6)) { font-variant-numeric: tabular-nums; text-align: end; }
-#dashboard-ev-heading[aria-sort="descending"]::after { content: ' ↓'; }
-.dashboard-table :is(th:nth-child(1),th:nth-child(3),th:nth-child(7),th:nth-child(8)) {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-.dashboard-table td:is(:nth-child(4),:nth-child(5),:nth-child(6)) small { max-width: 6.5rem; margin-inline-start: auto; }
-.dashboard-american-equivalent, .dashboard-odds-unavailable { color: var(--muted); font-size: .75rem; }
-.dashboard-posted-price { font-weight: 650; white-space: nowrap; }
-.dashboard-fair-value { white-space: nowrap; }
-.dashboard-posted-price .dashboard-american-equivalent { display: block; margin: 0; font-weight: 400; }
-.dashboard-table td:nth-child(1) strong { color: var(--muted); font-size: .75rem; margin-block: .12rem; }
-.dashboard-table td:nth-child(1) small { font-size: .72rem; margin: 0; }
-.dashboard-table td:nth-child(3) > strong { display: none; }
-.dashboard-table td:nth-child(2) > small { display: inline; font-size: .72rem; margin: 0; }
-.dashboard-table td:nth-child(3) details { font-size: .75rem; }
-.dashboard-table .dashboard-follow { font-size: .72rem; }
-.dashboard-table button.dashboard-bet { display: block; color: var(--ink); font-weight: 700; text-decoration: none; }
-.dashboard-table tr[data-bet] { padding-inline-end: 22px; }
-.dashboard-table tr[data-bet]::after {
-  content: "";
-  position: absolute;
-  inset-inline-end: 8px;
-  inset-block-start: 50%;
-  width: 7px;
-  height: 7px;
-  border: solid var(--p-accent);
-  border-width: 1.5px 1.5px 0 0;
-  transform: translateY(-50%) rotate(45deg);
-  pointer-events: none;
-}
+.dashboard-table :is(.market-price,.market-size,.market-age) { font-variant-numeric: tabular-nums; text-align: end; }
+.dashboard-table :is(td small,.market-age,.dashboard-book-cue) { font-size: .8rem; color: var(--muted); }
+.dashboard-table .market-price small { display: block; margin: .15rem 0 0; overflow-wrap: anywhere; }
+.dashboard-table .market-game small { display: block; margin: .15rem 0 0; }
+.dashboard-table .market-bet small { display: inline; }
+.dashboard-table .market-bet .dashboard-follow { padding-inline: .2rem; }
+.dashboard-inline-venue { display: none; }
+.dashboard-posted-price, .dashboard-effective-value, .dashboard-fair-value { font-weight: 650; }
+.dashboard-odds-unavailable { color: var(--muted); }
+.dashboard-table button.dashboard-bet { display: block; color: var(--ink); font-weight: 680; text-decoration: none; }
 .dashboard-table tbody tr:is(:hover,:focus-within,[data-selected]) { background: var(--decision-wash); }
-.dashboard-table tbody tr[data-selected] { box-shadow: inset 3px 0 var(--decision-navy); }
 .dashboard-table tbody tr:is(:hover,:focus-within) td { background: transparent; }
+.dashboard-table tr[data-selected] { box-shadow: inset 3px 0 var(--decision-navy); }
 .dashboard-quoted-ev[data-sign="negative"] { color: var(--decision-negative); }
-.dashboard-table .dashboard-last-calculated { display: grid; justify-items: end; margin-block: 4px; }
-.dashboard-table td .dashboard-last-calculated :is(strong,small) { margin: 0; max-width: none; }
-.dashboard-table td .dashboard-last-calculated small { font-size: .75rem; }
-.dashboard-table .dashboard-last-calculated strong { font-size: .875rem; }
-.dashboard-table td:nth-child(6) > small { margin-block-end: 4px; font-size: .75rem; }
-.dashboard-table td .dashboard-calculation-time a:focus-visible { outline-offset: 2px; }
-.dashboard-table td:nth-child(7) .dashboard-book-cue { font-size: .75rem; }
-.dashboard-table td:nth-child(7) > :not(.dashboard-book-cue) { font-size: .75rem; }
-@container dashboard-board (width < 880px) {
-  .dashboard-executable-amount::before { content: 'At ask '; }
-}
+#dashboard-ev-heading[aria-sort="descending"]::after { content: ' ↓'; }
 .dashboard-skeleton { pointer-events: none; }
-.dashboard-skeleton .landing-skeleton-row { min-block-size: 112px; padding-block: 12px; }
-.dashboard-skeleton .landing-skeleton-line { inline-size: min(80%, 120px); }
-.dashboard-skeleton .landing-skeleton-line + .landing-skeleton-line { inline-size: 56%; margin-block-start: 8px; }
-.dashboard-skeleton td:nth-child(n+4) .landing-skeleton-line { inline-size: 64%; margin-inline-start: auto; }
+.dashboard-skeleton .landing-skeleton-row { min-height: 4.5rem; }
+.dashboard-find-game > div { display: flex; gap: .35rem; }
+.dashboard-find-game input { min-width: 0; }
+.dashboard-find-game button { flex: none; }
+.dashboard-odds-range { grid-column: 1 / -1; }
+.dashboard-odds-range:not([hidden]) { grid-template-columns: repeat(2,minmax(0, 6rem)) auto; justify-content: start; }
 
-@container dashboard-board (width < 880px) {
-  .dashboard-table tr { grid-template-columns: minmax(0, 1fr) 2.75rem 3.5rem 4.75rem; }
-  .dashboard-table td:nth-child(1) { grid-area: 2 / 1 / 4 / 3; }
-  .dashboard-table td:nth-child(3) { grid-area: 4 / 1 / auto / -1; }
-  .dashboard-table td:nth-child(3):not(:has(details)) { display: none; }
-  .dashboard-table td:nth-child(7), .dashboard-table td:nth-child(8) { grid-column: 3 / -1; }
+@container dashboard-board (width < 875px) {
+  .dashboard-table tr { grid-template-columns: minmax(0, 1.6fr) repeat(4, minmax(4rem, .75fr)); }
+  .dashboard-table .market-bet { grid-area: 1 / 1; }
+  .dashboard-table .market-game { grid-area: 2 / 1 / 4 / 2; }
+  .dashboard-table .market-posted { grid-area: 1 / 2; }
+  .dashboard-table .market-effective { grid-area: 1 / 3; }
+  .dashboard-table .market-fair { grid-area: 1 / 4; }
+  .dashboard-table .market-ev { grid-area: 1 / 5; }
+  .dashboard-table .market-venue { grid-area: 4 / 1 / auto / -1; }
+  .dashboard-table .market-size { grid-area: 2 / 2 / auto / -1; }
+  .dashboard-table .market-age { grid-area: 3 / 2 / auto / -1; }
+  .dashboard-table :is(th.market-game,th.market-venue,th.market-size,th.market-age) {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .dashboard-table :is(.market-venue > strong,.market-venue:not(:has(details))) { display: none; }
+  .dashboard-inline-venue { display: inline; }
 }
 
-@container dashboard-board (width >= 880px) {
+@container dashboard-board (width < 620px) {
+  .dashboard-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .dashboard-table tr {
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(5rem, .55fr) 4rem 4rem 7rem 7.5rem 7rem;
-    column-gap: 12px;
-    padding: 8px 12px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-areas: 'bet bet bet bet' 'game game game game' 'posted effective fair ev' 'size size age age' 'venues venues venues venues';
+    gap: .35rem .55rem;
+    padding: .55rem .15rem;
   }
-  .dashboard-table tr[data-bet] { padding-inline-end: 26px; }
-  .dashboard-table tr > :nth-child(n) { grid-area: auto; }
-  .dashboard-table :is(th:nth-child(1),th:nth-child(3),th:nth-child(7),th:nth-child(8)) {
-    position: static;
-    width: auto;
-    height: auto;
-    overflow: visible;
-    clip-path: none;
-    white-space: normal;
+  .dashboard-table tbody tr:first-child { border-block-start: 1px solid var(--line); }
+  .dashboard-table .market-bet { grid-area: bet; }
+  .dashboard-table .market-game { grid-area: game; }
+  .dashboard-table .market-posted { grid-area: posted; }
+  .dashboard-table .market-effective { grid-area: effective; }
+  .dashboard-table .market-fair { grid-area: fair; }
+  .dashboard-table .market-ev { grid-area: ev; }
+  .dashboard-table .market-venue { grid-area: venues; }
+  .dashboard-table .market-size { grid-area: size; text-align: start; }
+  .dashboard-table .market-age { grid-area: age; }
+  .dashboard-table .market-price { text-align: start; }
+  .dashboard-table .market-price::before {
+    content: attr(data-label);
+    display: block;
+    margin: 0 0 .18rem;
+    padding: 0;
+    color: var(--muted);
+    font-size: .75rem;
+    font-weight: 550;
   }
-  .dashboard-table td:nth-child(3) > strong { display: block; }
-  .dashboard-inline-venue { display: none; }
-  .dashboard-table td:nth-child(7), .dashboard-table td:nth-child(8) { text-align: start; }
-  .dashboard-table td:nth-child(6) > small { max-width: none; }
-  .dashboard-table .dashboard-last-calculated { display: flex; flex-wrap: wrap; justify-content: end; align-items: baseline; column-gap: 4px; }
-  .dashboard-table .dashboard-calculation-time { flex-basis: 100%; }
-  .dashboard-skeleton .landing-skeleton-row { min-block-size: 72px; }
-  .dashboard-skeleton td:nth-child(n+7) .landing-skeleton-line { margin-inline-start: 0; }
+  .dashboard-table :is(.market-size,.market-age) { border-block-start: 1px solid var(--line); padding-block-start: .3rem; }
+  .dashboard-table .market-game strong { font-size: .875rem; }
+  .dashboard-primary-filters {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%),1fr));
+    width: 100%;
+  }
+  .dashboard-find-game { grid-column: 1 / -1; }
+  .dashboard-skeleton .landing-skeleton-row { min-height: 6rem; }
 }
+@container dashboard-board (width < 19rem) {
+  .dashboard-table tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas: 'bet bet' 'game game' 'posted effective' 'fair ev' 'size age' 'venues venues';
+  }
+  .dashboard-odds-range:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dashboard-odds-range button { justify-self: start; }
+}
+.market-coverage-page :is(#dashboard-table,#dashboard-loading,#dashboard-pages,#dashboard-new-offers,#dashboard-schedule-only,#dashboard-recent-evidence,#dashboard-open-snapshot) { display: none; }
 
 .dashboard-offer-pane { display: none; }
 #dashboard-inspector {
@@ -315,11 +305,10 @@ html:has(#dashboard-main) { overflow-anchor: none; }
   max-width: none;
   max-height: none;
   margin: 0;
-  padding: 0 .85rem .8rem;
+  padding: .5rem 0 1rem;
   color: var(--ink);
   background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: .6rem;
+  border: 0;
   box-shadow: none;
   overflow: auto;
   overflow-anchor: none;
@@ -337,14 +326,14 @@ html:has(#dashboard-main) { overflow-anchor: none; }
 #dashboard-inspector-meta, #dashboard-inspector-status { margin-block: .2rem .65rem; }
 .dashboard-odds-comparison {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: .4rem;
-  margin: .3rem 0 .65rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .55rem;
+  margin: .4rem 0 .75rem;
   padding-block: .35rem;
   border-block: 1px solid var(--line);
 }
 .dashboard-odds-comparison div { min-width: 0; }
-.dashboard-odds-comparison dt { color: var(--muted); font-size: .75rem; }
+.dashboard-odds-comparison :is(dt,small) { color: var(--muted); font-size: .8rem; }
 .dashboard-odds-comparison dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
 #dashboard-inspector .dashboard-odds-comparison .dashboard-american-equivalent { display: inline; }
 #dashboard-inspector-details {
@@ -428,32 +417,11 @@ html:has(#dashboard-main) { overflow-anchor: none; }
 .dashboard-amount-result-status[data-pass] { color: var(--decision-warning); }
 .dashboard-inspector #dashboard-inspector-content .amount-research { margin-block: .6rem; border-block: 0; padding-block: 0; }
 .dashboard-inspector :is(.dashboard-facts,.liquidity-details dl) { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
-@container dashboard (width < 600px) {
-  .dashboard-board:has(+ .dashboard-offer-pane .dashboard-inspector[open]) { display: none; }
-  .dashboard-offer-pane:has(.dashboard-inspector[open]) { display: block; }
-  #dashboard-inspector { border: 0; padding-inline: 0; }
-}
-@container dashboard-board (width < 470px) {
-  .dashboard-find-game { flex-basis: 100%; }
-}
-@container dashboard (width >= 600px) {
-  .dashboard-panes:has(.dashboard-inspector[open]) {
-    display: grid;
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-    gap: .9rem;
-    align-items: start;
-    max-width: none;
-  }
-  .dashboard-offer-pane:has(.dashboard-inspector[open]) {
-    display: block;
-    position: sticky;
-    top: .5rem;
-    margin-block-start: .75rem;
-  }
-  #dashboard-inspector { max-height: calc(100svh - 1rem); }
-}
-@media (max-width: 630px) {
-  body:has(.dashboard-inspector[open]) .dashboard-followed { position: relative; inset: auto; margin: .5rem auto; }
+.dashboard-board:has(+ .dashboard-offer-pane .dashboard-inspector[open]) { display: none; }
+.dashboard-offer-pane:has(.dashboard-inspector[open]) { display: block; max-width: 65rem; margin-inline: auto; }
+.dashboard-inspector + .dashboard-followed, body:has(.dashboard-inspector[open]) .dashboard-followed { position: relative; inset: auto; margin: .5rem auto; }
+@container dashboard (width < 480px) {
+  .dashboard-odds-comparison { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (pointer: coarse) {
   .dashboard-layout :is(button,input,select,summary) { min-height: 44px; }

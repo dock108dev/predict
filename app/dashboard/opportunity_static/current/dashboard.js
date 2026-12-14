@@ -3,8 +3,9 @@ import {betKey, compareReadTimes, mergeCommittedOffers, venueOfferKey, withLiveR
 import {inViewport, markDelivery, noteDeliveryResponse} from './dashboard-delivery.js';
 import {adoptFollow, followPreview, followVenueZero, previewDeadline} from './dashboard-follow.js';
 import {opposingLegs} from './dashboard-pairs.js';
-import {calculationReason, lastKnownSportsbookEV} from './dashboard-price-evidence.js';
+import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, referenceComparisons} from './dashboard-price-evidence.js';
 import {targetProfitSummary} from './dashboard-win-target.js';
+import {nativeHistoryPanel} from './data-market.js';
 import {clock} from './desk-preferences.js';
 import {t10TrailLink} from './paper-t10-link.js';
 import {isRowClick} from './workspace-ui.js';
@@ -17,6 +18,7 @@ import {nativeVenuePrice} from './pregame-prices.js';
 import {amountResearch, lastAmountEvaluation} from './research-tools.js';
 import {dateTime, number, percent, priceWithAmerican, readable, selection} from './workspace-format.js';
 import {rememberDashboardScan} from './workspace-nav.js';
+import {watchButton} from './watchlist.js';
 
 const byId = id => document.getElementById(id);
 const rows = byId('dashboard-rows');
@@ -44,6 +46,10 @@ const inspectorVenues = byId('dashboard-inspector-venues');
 const inspectorVenueList = inspectorVenues.querySelector('ul');
 const inspectorMeta = byId('dashboard-inspector-meta');
 const inspectorOdds = byId('dashboard-odds-comparison');
+const inspectorActions = byId('dashboard-inspector-actions');
+const inspectorReferences = byId('dashboard-reference-comparison');
+const inspectorPricing = byId('dashboard-pricing-evidence');
+const inspectorHistory = byId('dashboard-inspector-history');
 const inspectorBack = byId('dashboard-back');
 const content = byId('dashboard-inspector-content');
 const inspectorDetails = byId('dashboard-inspector-details');
@@ -75,7 +81,7 @@ const renderedQuotes = new WeakMap();
 const activationOffers = new WeakMap();
 const recentQuotes = new Map();
 const recentQuoteLimit = 12;
-const filterNames = ['sport', 'horizon_hours', 'family', 'venue', 'view'];
+const filterNames = ['sport', 'horizon_hours', 'family', 'venue', 'view', 'sort'];
 const liveDefaults = Object.freeze({min_depth_usd: '25', odds_min: '-300', odds_max: '300'});
 const thresholdNames = Object.keys(liveDefaults);
 const defaultPageSize = '50';
@@ -90,6 +96,9 @@ const pageSize = () => Number(field('rows').value);
 const savedView = () => field('view').value === 'all';
 const upcomingView = () => !field('view').value;
 const rankedView = () => upcomingView() || field('view').value === 'ranked';
+const sortsByEV = () => rankedView() && !field('sort').value;
+const searchText = () => field('search').value.trim();
+const isMarketCoverage = location.pathname === '/admin' || location.hash === '#diagnostics';
 const dashboardWindowKey = 'predict-dashboard-window-v1';
 let restoreWindow;
 try { restoreWindow = JSON.parse(sessionStorage.getItem(dashboardWindowKey)); } catch {}
@@ -185,12 +194,7 @@ function writeThresholdInputs() {
 
 function readLocation() {
   const query = new URLSearchParams(location.search);
-  if (query.has('board_search') || query.has('board_sort')) {
-    for (const name of ['board_search', 'board_sort', 'board_offset']) query.delete(name);
-    const url = new URL(location.href);
-    url.search = query.toString();
-    history.replaceState(null, '', url);
-  }
+  field('search').value = (query.get('board_search') || '').slice(0, 120);
   for (const name of [...filterNames, 'rows']) {
     const control = field(name);
     const value = query.get('board_' + name);
@@ -204,6 +208,15 @@ function readLocation() {
     [name, query.get('board_' + name) || liveDefaults[name]]))) || {...liveDefaults};
   writeThresholdInputs();
   updateHeading();
+  rememberMarketNavigation(query);
+}
+
+function rememberMarketNavigation(query) {
+  if (isMarketCoverage) return;
+  const coverage = new URLSearchParams({section:'market-coverage'});
+  for (const [name, value] of query) if (name.startsWith('board_')) coverage.set(name, value);
+  coverage.delete('board_offset');
+  byId('dashboard-reference-issue').href = '/admin?' + coverage;
   rememberDashboardScan(query);
 }
 
@@ -224,10 +237,10 @@ function showAppliedFilters(effective = requestedThresholds) {
 
 function updateHeading() {
   const labels = {ranked: 'Ranked EV', all: 'Latest saved snapshot', fresh: 'Posted prices', unavailable: 'Offers with EV unavailable'};
-  byId('dashboard-opportunities').textContent = labels[field('view').value] || 'Upcoming markets';
+  byId('dashboard-opportunities').textContent = isMarketCoverage ? 'Market coverage' : labels[field('view').value] || 'Upcoming markets';
   const saved = savedView();
   byId('dashboard-venue-heading').textContent = saved || upcomingView() ? 'Venue' : 'Best venue';
-  byId('dashboard-posted-heading').textContent = saved ? 'Saved odds' : 'Ask';
+  byId('dashboard-posted-heading').textContent = saved ? 'Saved odds' : 'Posted';
   byId('dashboard-fair-heading').textContent = saved ? 'Saved fair odds' : 'Fair odds';
   evHeading.textContent = saved ? 'Saved EV' : upcomingView() ? 'Recorded EV' : 'Net EV';
   evHeading.setAttribute('aria-label', evHeading.textContent);
@@ -235,16 +248,15 @@ function updateHeading() {
   liveFilterControls.hidden = !rankedView();
   for (const name of thresholdNames) field(name).disabled = !rankedView();
   byId('dashboard-depth-filter').hidden = !rankedView();
-  clear.hidden = !filterOdds && !filterNames.some(name => field(name).value) &&
+  clear.hidden = !searchText() && !filterOdds && !filterNames.some(name => field(name).value) &&
     thresholdNames.every(name => requestedThresholds[name] === liveDefaults[name]);
   showAppliedFilters();
 }
 
 function writeLocation(replace = false) {
   const url = new URL(location.href);
-  url.searchParams.delete('board_search');
-  url.searchParams.delete('board_sort');
   for (const [name, value] of [...filterNames.map(name => [name, field(name).value]),
+    ['search', searchText()],
     ['rows', field('rows').value === defaultPageSize ? '' : field('rows').value], ['offset', offset],
     ['filter_odds', filterOdds ? '1' : ''], ...thresholdNames.map(name =>
       [name, requestedThresholds[name] === liveDefaults[name] ? '' : requestedThresholds[name]])]) {
@@ -252,7 +264,7 @@ function writeLocation(replace = false) {
     else url.searchParams.delete('board_' + name);
   }
   if (url.href !== location.href) history[replace ? 'replaceState' : 'pushState'](null, '', url);
-  rememberDashboardScan(url.searchParams);
+  rememberMarketNavigation(url.searchParams);
 }
 
 function node(tag, text, className) {
@@ -266,6 +278,9 @@ function cell(tr, heading, ...values) {
   const td = node('td');
   td.dataset.label = heading;
   td.setAttribute('role', 'cell');
+  td.className = ['market-game', 'market-bet', 'market-venue', 'market-price market-posted',
+    'market-price market-effective', 'market-price market-fair', 'market-price market-ev',
+    'market-size', 'market-age'][tr.cells.length];
   td.append(...values);
   tr.append(td);
 }
@@ -290,20 +305,110 @@ function referencePrice(reference) {
     priceWithAmerican(price.price_american, 'american_odds');
 }
 
-function showOddsComparison(row, {reference, fair = row.display?.fair_odds, saved = false, fairSaved = saved} = {}) {
+function priceBasis(depth) {
+  const budget = number(depth?.intended_stake_usd);
+  const profit = number(depth?.target_profit_usd);
+  return profit !== null ? `To win ${cash.format(profit)}` : budget !== null ? `${cash.format(budget)} budget` : null;
+}
+
+function showReferences(reference) {
+  const options = referenceComparisons(reference);
+  const signature = JSON.stringify([options, reference?.selection_policy]);
+  if (inspectorReferences.dataset.signature === signature) return;
+  inspectorReferences.dataset.signature = signature;
+  if (!options.length) {
+    inspectorReferences.replaceChildren();
+    return;
+  }
+  const details = node('details', undefined, 'dashboard-references');
+  details.open = inspectorReferences.querySelector('details')?.open || false;
+  details.append(node('summary', `Sportsbook references (${options.length})`));
+  const grid = node('table', undefined, 'dashboard-reference-table');
+  const header = node('thead'), headings = node('tr'), body = node('tbody');
+  for (const label of ['Sportsbook', 'This side', 'Other side', 'Fair odds', 'Price time']) {
+    const column = node('th', label);
+    column.scope = 'col';
+    headings.append(column);
+  }
+  header.append(headings);
+  const chance = new Intl.NumberFormat('en-US', {style:'percent', maximumFractionDigits:4});
+  for (const choice of options) {
+    const entry = node('tr'), book = node('th', bookName(choice.book));
+    book.scope = 'row';
+    if (choice.selected) book.append(node('small', 'Selected'));
+    const side = price => {
+      const cell = node('td', price ? priceWithAmerican(price.price_american) : 'Unavailable');
+      if (price?.side) cell.append(node('small', readable(price.side)));
+      return cell;
+    };
+    const probability = number(choice.probability);
+    const fair = node('td', choice.odds || 'Unavailable');
+    if (probability !== null) fair.append(node('small', chance.format(probability)));
+    const clocks = node('td');
+    for (const price of [choice.take, choice.opposite].filter(Boolean)) {
+      const clock = price.price_source_at || price.source_at;
+      clocks.append(node('small', `${readable(price.side)} · ${dateTime(clock)}`));
+    }
+    if (!clocks.childElementCount) clocks.textContent = 'Unavailable';
+    entry.append(book, side(choice.take), side(choice.opposite), fair, clocks);
+    body.append(entry);
+  }
+  grid.append(header, body);
+  details.append(grid, node('p', reference.selection_policy === 'lowest-no-vig-two-trusted-books-2'
+    ? 'Each pair’s implied win probabilities are divided by their sum. Predict uses the lowest eligible fair win probability.'
+    : 'Fair probability is calculated from the two recorded prices for the same line.', 'research-muted'));
+  inspectorReferences.replaceChildren(details);
+}
+
+function showPricingMath(depth) {
+  const amount = value => {
+    const dollars = number(value);
+    return dollars === null ? null : cash.format(dollars);
+  };
+  const win = depth?.modeled_cashflows?.win;
+  const fee = amount(win?.total_fee_usd || depth?.modeled_fee_usd);
+  const options = [
+    ['Sizing basis', priceBasis(depth)],
+    ['Cash committed', amount(depth?.modeled_stake_usd)],
+    ['Gross payout on a win', amount(win?.gross_receipt_usd)],
+    ['Fees on a win', fee && (depth.fee_is_upper_bound ? 'Up to ' : '') + fee],
+    ['Entry fee', amount(depth?.modeled_entry_fee_usd)],
+    ['Net payout on a win', amount(win?.net_receipt_usd || depth?.modeled_win_receipt_usd)],
+    ['Net profit on a win', amount(win?.net_profit_usd || depth?.modeled_win_profit_usd)],
+    ['Expected profit', amount(depth?.modeled_expected_profit_usd)],
+  ].filter(([, value]) => value !== null);
+  const signature = JSON.stringify(options);
+  if (inspectorPricing.dataset.signature === signature) return;
+  inspectorPricing.dataset.signature = signature;
+  const details = node('details', undefined, 'dashboard-references');
+  details.open = inspectorPricing.querySelector('details')?.open || false;
+  if (options.length > 1) details.append(node('summary', 'Pricing calculation'), facts(options));
+  inspectorPricing.replaceChildren(...(details.childElementCount ? [details] : []));
+}
+
+function showOddsComparison(row, {reference, fair = row.display?.fair_odds, saved = false, fairSaved = saved,
+  depth = row.savedLiquidity || row.liquidity, value = ev(row)} = {}) {
   const label = saved ? 'Saved ask' : 'Venue ask';
+  const selectedBook = reference?.book || (fair && (row.fair_is_saved ? row.saved_reference?.book : row.reference_book));
+  const effective = afterFeeOdds(depth);
+  const feeMode = depth?.fee_mode?.enabled;
+  const feeBasis = feeMode === false ? 'Fees excluded' : effective ? priceBasis(depth) : null;
   const comparison = [
     [label, postedPriceNode(row)],
-    [reference?.book ? bookName(reference.book) + (fairSaved ? ' saved odds' : ' odds') : 'Sportsbook odds',
-      referencePrice(reference) || 'Unavailable'],
-    [fairSaved ? 'Saved fair odds' : 'Fair odds', reference?.fair_odds || fair || 'Unavailable'],
+    ['After fees', effective || 'Unavailable', feeBasis],
+    [fairSaved ? 'Saved fair odds' : 'Fair odds', reference?.fair_odds || fair || 'Unavailable',
+      selectedBook ? bookName(selectedBook) : fair ? 'Reference unavailable' : null],
+    [feeMode === false ? 'EV before fees' : feeMode === true ? 'Net EV' : 'Recorded EV', value || 'Unavailable'],
   ];
-  inspectorOdds.replaceChildren(...comparison.map(([label, value]) => {
+  inspectorOdds.replaceChildren(...comparison.map(([label, value, note]) => {
     const item = node('div'), detail = node('dd');
     detail.append(value);
     item.append(node('dt', label), detail);
+    if (note) item.append(node('small', note));
     return item;
   }));
+  showReferences(reference);
+  showPricingMath(depth);
 }
 
 function bet(row) {
@@ -506,6 +611,7 @@ function compareSelectedVenues() {
 }
 
 function saveDashboardWindow(selection = selectedQuote) {
+  if (isMarketCoverage) return;
   const offer = row => row && {...row, other_quotes: undefined};
   const saved = {
     search: location.search,
@@ -845,7 +951,13 @@ function offerRow(row, expanded) {
   cell(tr, row.savedSnapshot ? 'Saved odds' : 'Posted odds', postedPriceNode(row),
     ...(saved && !row.price_is_saved ? [node('small', 'Saved quote', 'dashboard-read-saved')] : []),
     ...(row.price_is_saved ? [historicalClock('Saved price', row.saved_price_at, row, row.saved_price)] : []));
+  const depth = row.savedLiquidity || row.liquidity;
+  const effective = row.price_is_saved || row.last_seen ? null : afterFeeOdds(depth);
+  const effectiveNote = effective ? priceBasis(depth) : depth?.fee_mode?.enabled === false ? 'Fees excluded' : 'Unavailable';
+  cell(tr, 'After fees', node('span', effective || '—', 'dashboard-effective-value'),
+    ...(effectiveNote ? [node('small', effectiveNote)] : []));
   const fairSaved = row.display.fair_odds && (row.fair_is_saved || saved || row.last_seen);
+  const book = row.fair_is_saved ? row.saved_reference?.book : row.reference_book || row.reference?.book;
   const fair = node('span', row.display.fair_odds, 'dashboard-fair-value');
   if (fairSaved) fair.append(savedFairBadge(row));
   if (!row.display.fair_odds) {
@@ -854,6 +966,7 @@ function offerRow(row, expanded) {
     fair.append(dash, node('span', 'Fair odds unavailable', 'sr-only'));
   }
   cell(tr, row.savedSnapshot ? 'Saved fair odds' : 'Fair odds', fair,
+    ...(row.display.fair_odds ? [node('small', book ? bookName(book) : 'Reference unavailable')] : []),
     ...(row.observed_board && (!row.display.fair_odds || row.fair_is_saved) && row.referenceIssue
       ? [node('small', row.referenceIssue)] : []));
   const value = ev(row);
@@ -895,7 +1008,20 @@ function updateOfferRow(element, replacement) {
         activationOffers.set(currentFollow, activationOffers.get(replacementFollow));
       } else if (replacementFollow) cell.append(replacementFollow);
       else currentFollow?.remove();
-    } else if (cell.innerHTML !== next.innerHTML && !cell.contains(activation?.element)) cell.replaceChildren(...next.childNodes);
+    } else if (cell.innerHTML !== next.innerHTML && !cell.contains(activation?.element)) {
+      // Chromium can lose a pointer click when its starting text element is
+      // removed before release. Keep the visible EV element for the pinned row.
+      const quote = cell.classList.contains('market-ev') && activation?.element === element
+        ? cell.querySelector('.dashboard-quoted-ev') : null;
+      const nextQuote = quote && next.querySelector('.dashboard-quoted-ev');
+      if (nextQuote) {
+        quote.textContent = nextQuote.textContent;
+        quote.dataset.sign = nextQuote.dataset.sign;
+        quote.title = nextQuote.title;
+        for (const note of [...cell.children]) if (note !== quote) note.remove();
+        for (const note of [...next.childNodes]) if (note !== nextQuote) cell.append(note);
+      } else cell.replaceChildren(...next.childNodes);
+    }
   }
 }
 
@@ -977,7 +1103,10 @@ function nativeDecision(section, native, row, modeled, archived, follow) {
   const comparisonQuote = preview?.posted?.native_price_probability != null ? preview : original;
   const comparisonReference = usable ? (fairUsable ? reference : null)
     : comparisonQuote === preview ? preview.reference : native.reference;
-  showOddsComparison(comparisonQuote, {reference: comparisonReference,
+  const priceDepth = usable ? depth : row.savedLiquidity || native.dashboard_depth || native.row?.liquidity;
+  const net = number(priceDepth?.modeled_net_ev);
+  showOddsComparison(comparisonQuote, {reference: comparisonReference, depth: priceDepth,
+    value: usable && !fairUsable || net === null ? 'Unavailable' : percent(net * 100),
     fair: usable && !fairUsable ? null : comparisonQuote.display?.fair_odds, saved: !usable});
   if (follow) return;
   const fee = depthFeeAssumption(modeled.liquidity_book_inactive ? native.row?.liquidity || {fee_mode: native.fee_mode} : depth);
@@ -989,7 +1118,7 @@ function nativeDecision(section, native, row, modeled, archived, follow) {
 }
 
 function nativeHistoryUrl(row, exact = row) {
-  return '/data?' + new URLSearchParams({market: exact.market_id, pull: exact.pull_id, offer: exact.id,
+  return '/games?' + new URLSearchParams({market: exact.market_id, pull: exact.pull_id, offer: exact.id,
     revision: exact.revision, sport: row.league, family: row.family});
 }
 
@@ -1040,7 +1169,7 @@ function renderEvidence(row, evidence, signal, archived, follow, initialAnchor) 
         liquidity_evidence: archived ? native.book : evidence.liquidity_evidence};
     const summary = node('section', undefined, 'native-quote-summary');
     const originalHistory = quoteHistoryLink('View market history', nativeHistoryUrl(row));
-    const currentHistory = quoteHistoryLink('Current quote in Data', nativeHistoryUrl(row));
+    const currentHistory = quoteHistoryLink('Current quote evidence', nativeHistoryUrl(row));
     currentHistory.hidden = true;
     if (archived || !follow) nativeDecision(summary, native, row, book, archived, follow);
     const size = archived ? savedLiquidity({...row, ...book}) : follow ? amountResearch('dashboard', {...row, ...book}, (output, modeled) => {
@@ -1051,10 +1180,10 @@ function renderEvidence(row, evidence, signal, archived, follow, initialAnchor) 
         if (follow && preview?.revision && preview.revision !== row.revision) {
           currentHistory.href = nativeHistoryUrl(row, preview);
           currentHistory.hidden = false;
-          currentHistory.textContent = 'Current quote in Data';
-          originalHistory.textContent = 'Original quote in Data';
+          currentHistory.textContent = 'Current quote evidence';
+          originalHistory.textContent = 'Original quote evidence';
         } else if (!currentHistory.hidden) {
-          currentHistory.textContent = 'Last checked quote in Data';
+          currentHistory.textContent = 'Last checked quote evidence';
         }
         if (follow) inspector.scrollTop = scroll;
       }, {signal, clock: dashboardClock, follow, initialAnchor, targetProfit: true}) : null;
@@ -1064,6 +1193,7 @@ function renderEvidence(row, evidence, signal, archived, follow, initialAnchor) 
     });
     const actions = node('div', undefined, 'dashboard-evidence-actions');
     actions.append(originalHistory, currentHistory);
+    if (row.source_event_id) actions.append(t10TrailLink({event_id: row.source_event_id}));
     if (row.revision) actions.append(link('Trace this offer revision',
       '/admin?' + new URLSearchParams({section: 'data-flow', revision: row.revision})));
     const saved = row.savedSnapshot || follow ? facts([
@@ -1083,7 +1213,7 @@ function renderEvidence(row, evidence, signal, archived, follow, initialAnchor) 
   const offer = evidence.selected_offer;
   const stored = offer?.calculation_payload;
   const history = offer ? quoteHistoryLink('View market history', nativeHistoryUrl(row))
-    : link('View odds pull in Data', '/data?' + new URLSearchParams({evidence: 'pulls', pull: row.pull_id}));
+    : link('View original odds pull', '/data?' + new URLSearchParams({evidence: 'pulls', pull: row.pull_id}));
   inspectorEvidence.replaceChildren(history);
   if (!stored || !['positive', 'negative', 'zero'].includes(offer.calculation?.status)) {
     if (row.savedSnapshot && offer) {
@@ -1154,13 +1284,21 @@ async function inspect(row, lastStatus, origin) {
   updateInspectorStatus();
   byId('dashboard-inspector-title').textContent = `${bet(row)} · ${bookName(row.venue)}`;
   inspectorMeta.textContent = `${row.game} · ${dateTime(row.kickoff)}`;
-  if (row.source_event_id) inspectorMeta.append(' · ', t10TrailLink({event_id: row.source_event_id}));
   showOddsComparison(row, {saved: Boolean(savedLiveRow(row) || row.savedSnapshot || row.price_is_saved || row.last_seen),
     fairSaved: Boolean(savedLiveRow(row) || row.savedSnapshot || row.fair_is_saved || row.last_seen)});
   const progress = node('p', 'Loading quote details…');
   progress.setAttribute('role', 'status');
   content.replaceChildren(progress);
   inspectorEvidence.replaceChildren();
+  inspectorHistory.replaceChildren();
+  const game = row.source_event_id ? link('View game', '/games?' + new URLSearchParams({upcoming_game:row.source_event_id,
+    sport:row.league})) : null;
+  inspectorActions.replaceChildren(...[game, row.native_source && watchButton({kind:'market', identity: instrumentKey(row),
+    title: bet(row) + ' · ' + bookName(row.venue), subtitle: row.game, sport: row.league,
+    observedAt: row.times?.source_at || row.times?.received_at,
+    observation:{market:row.market_id, pull:row.pull_id, offer:row.id, revision:row.revision,
+      sport:row.league, family:row.family},
+  })].filter(Boolean));
   if (!inspector.open) {
     inspector.show();
     inspectorBack.focus({preventScroll: true});
@@ -1172,6 +1310,7 @@ async function inspect(row, lastStatus, origin) {
   evidenceRead = controller;
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
   const query = new URLSearchParams({market_id: row.market_id, pull_id: row.pull_id, offer_id: row.id, revision: row.revision});
+  if (row.native_source) inspectorHistory.append(nativeHistoryPanel(query));
   try {
     const params = new URLSearchParams(query);
     if (!lastStatus && !follow) params.set('liquidity', '1');
@@ -1201,7 +1340,7 @@ async function inspect(row, lastStatus, origin) {
     content.replaceChildren(progress, ...[lastCalculatedEV(row)].filter(Boolean), retry);
     inspectorEvidence.replaceChildren(row.native_source
       ? quoteHistoryLink('View market history', nativeHistoryUrl(row))
-      : link('View odds pull in Data', '/data?' + new URLSearchParams({evidence: 'pulls', pull: row.pull_id})));
+      : link('View original odds pull', '/data?' + new URLSearchParams({evidence: 'pulls', pull: row.pull_id})));
   }
 }
 
@@ -1288,8 +1427,9 @@ function renderSchedule(games = [], slate = false) {
     : 'Scheduled games without venue offers';
   scheduleOnly.hidden = !upcoming.length;
   scheduleGames.replaceChildren(...upcoming.map(game => {
-    const item = node('li', `${game.title} · ${game.league} · ${dateTime(game.kickoff)}`);
-    if (game.trail_event_id) item.append(' · ', t10TrailLink({event_id: game.trail_event_id}));
+    const item = node('li');
+    item.append(link(game.title, '/games?' + new URLSearchParams({upcoming_game: game.event_id, sport: game.league})),
+      ` · ${game.league} · ${dateTime(game.kickoff)}`);
     return item;
   }));
 }
@@ -1359,7 +1499,7 @@ function retainedPosition(prior, candidate, tracked, now) {
 function stablePage(page, packet, now) {
   const protectedBets = new Set();
   if (!displayedRows.length) return {page, protectedBets};
-  const ranked = rankedView();
+  const ranked = sortsByEV();
   const active = document.activeElement;
   const activating = activation?.element.closest('tr[data-bet]');
   const priorSlots = [...rows.children];
@@ -1631,7 +1771,7 @@ function reconcileRows(groups, protectedBets) {
   const byBet = new Map(groups.map(row => [betKey(row), row]));
   const ordered = groups.every((row, index) => !index || compareRankedOffers(groups[index - 1], row) <= 0);
   const hasLive = !rankedView() || groups.some(row => liveEV(row));
-  const evOrder = hasLive && ordered && rankedView() ? 'descending' : 'none';
+  const evOrder = hasLive && ordered && sortsByEV() ? 'descending' : 'none';
   if (evHeading.getAttribute('aria-sort') !== evOrder) evHeading.setAttribute('aria-sort', evOrder);
 
   const existing = new Map([...rows.children].map(row => [row.dataset.bet, row]));
@@ -1736,6 +1876,15 @@ function renderVenueBooks(venues = []) {
       open.type = 'button';
       open.setAttribute('aria-label', `Show posted ${bookName(venue)} prices`);
       open.onclick = () => {
+        if (isMarketCoverage) {
+          const query = new URLSearchParams({board_view:'fresh', board_venue:venue});
+          for (const name of ['sport', 'family', 'horizon_hours', 'sort']) {
+            if (field(name).value) query.set('board_' + name, field(name).value);
+          }
+          if (searchText()) query.set('board_search', searchText());
+          location.assign('/?' + query);
+          return;
+        }
         field('venue').value = venue;
         field('view').value = 'fresh';
         field('venue').closest('details').open = true;
@@ -1796,18 +1945,19 @@ function render(packet) {
   renderSnapshotClock(packet);
   renderBoardCoverage(packet);
   const ranked = rankedView();
-  const currentRanking = !packet.worktable && ranked && !offset ? (packet.ranked_offers || [])
+  const rankLocally = !packet.worktable && sortsByEV();
+  const currentRanking = rankLocally && !offset ? (packet.ranked_offers || [])
     .filter(liveEV)
     .map(row => upcomingView() ? {...row, upcoming: true} : row) : [];
   const publishedRows = packet.worktable ? packet.rows : withLiveRanking(packet.rows, currentRanking);
   const page = publishedRows.flatMap(group => {
     const quotes = [group, ...(group.other_quotes || [])].map(row => visibleQuote(row, now)).filter(Boolean);
     if (!quotes.length) return [];
-    if (ranked && !packet.worktable) quotes.sort(compareRankedOffers);
+    if (rankLocally) quotes.sort(compareRankedOffers);
     const [first, ...other_quotes] = quotes;
     return [{...first, other_quotes}];
   });
-  if (ranked && !packet.worktable) page.sort(compareRankedOffers);
+  if (rankLocally) page.sort(compareRankedOffers);
   if (currentRanking.length) page.splice(pageSize());
   const {page: currentRows, protectedBets} = packet.worktable ? {page, protectedBets: new Set()}
     : stablePage(page, packet, now);
@@ -1935,12 +2085,13 @@ function refreshCurrentDetail() {
 }
 
 function supportsFocusedUpdates() {
-  return Boolean(!usingWorktable && snapshot?.focused_updates && rankedView());
+  return Boolean(!isMarketCoverage && !usingWorktable && snapshot?.focused_updates && sortsByEV() && !searchText());
 }
 
 function dashboardParams() {
   const params = {limit: pageSize(), offset};
   for (const name of filterNames) if (field(name).value) params[name] = field(name).value;
+  if (searchText()) params.search = searchText();
   if (upcomingView()) params.view = 'upcoming';
   if (rankedView() && filterOdds) params.filter_odds = '1';
   if (rankedView()) for (const name of thresholdNames) {
@@ -2536,11 +2687,6 @@ function toggleCoverage() {
 }
 coverage.addEventListener('toggle', toggleCoverage);
 support.addEventListener('toggle', toggleCoverage);
-byId('dashboard-reference-issue').onclick = event => {
-  event.preventDefault();
-  support.open = true;
-  support.querySelector('summary').focus();
-};
 coverageRefresh.onclick = refreshCoverage;
 filters.addEventListener('submit', event => {
   event.preventDefault();
@@ -2560,10 +2706,10 @@ filters.addEventListener('submit', event => {
   changeSelection();
 });
 filters.addEventListener('change', event => {
-  if (!thresholdNames.includes(event.target.name)) changeSelection();
+  if (event.target.name !== 'search' && !thresholdNames.includes(event.target.name)) changeSelection();
 });
 clear.onclick = () => {
-  for (const name of filterNames) field(name).value = '';
+  for (const name of [...filterNames, 'search']) field(name).value = '';
   filterOdds = false;
   requestedThresholds = {...liveDefaults};
   writeThresholdInputs();
@@ -2634,9 +2780,13 @@ window.addEventListener('pageshow', event => {
 returnQuotePosition = takeQuotePosition();
 if (returnQuotePosition && restoreWindow) restoreWindow.selection = null;
 readLocation();
-if (location.hash === '#diagnostics') {
+if (isMarketCoverage) {
+  document.body.classList.add('market-coverage-page');
+  document.title = 'Market coverage · Predict';
+  restoreWindow = null;
+  support.hidden = false;
   support.open = true;
-  byId('diagnostics').open = true;
+  if (location.hash === '#diagnostics') byId('diagnostics').open = true;
 }
 watchUpdates();
 refresh();

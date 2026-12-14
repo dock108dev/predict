@@ -18,6 +18,7 @@ DOCUMENTS = (
     "docs/research/experiment-analysis-validation.md",
     "docs/research/independent-review.md",
     "docs/data/experiment-analytics-contract.md",
+    "docs/data/market-observations.md",
     "docs/personal-data-workspace.md",
     "docs/liquidity.md",
     "docs/monitor-live.md",

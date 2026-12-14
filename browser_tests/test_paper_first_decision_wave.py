@@ -310,7 +310,7 @@ class FirstDecisionBrowser(WaveFixture):
                     f"[data-first-decision-game='{timeout['game_id']}']"
                 )
                 await expect(slow_game).to_contain_text(
-                    "Evidence failure · The committed offer read timed out"
+                    "Evaluation incomplete · The committed offer read timed out"
                 )
                 await slow_game.get_by_text("Decision details", exact=True).click()
                 await slow_game.get_by_role("link", name="Capture log").click()
@@ -384,7 +384,7 @@ class FirstDecisionBrowser(WaveFixture):
                     campaign = fixture_campaign(
                         db, experiment.utc() - timedelta(seconds=3)
                     )
-                await page.goto(str(server.make_url("/experiments")))
+                await page.goto(str(server.make_url("/experiments?view=ledger")))
                 empty = page.get_by_text("No qualifying paper trades recorded yet.")
                 await expect(empty).to_be_visible()
                 now = experiment.utc()

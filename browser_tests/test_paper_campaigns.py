@@ -1,6 +1,7 @@
 """The live ledger shows only committed tickets and their saved grades."""
 
 from pathlib import Path
+import re
 from urllib.parse import urlsplit
 
 import pytest
@@ -13,7 +14,7 @@ from browser_tests.test_research_workspace import research_http_fixture
 @pytest.mark.parametrize(
     ("fees_included", "width"), [(False, 390), (True, 390), (True, 1280)]
 )
-def test_default_experiments_shows_only_committed_paper_trades(fees_included, width):
+def test_ledger_shows_only_committed_paper_trades(fees_included, width):
     campaign = dict(
         id="a" * 64, name="Win $25 · Official Liquidity", fees_included=fees_included
     )
@@ -113,18 +114,10 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
         page = browser.new_page(viewport=dict(width=width, height=844))
         page.clock.install()
         page.goto(base + "/experiments?view=trades&trade_capture=retained_replay")
-        assert page.url == base + "/experiments"
         expect(page.get_by_role("link", name="Replay results")).to_have_count(0)
         expect(
             page.get_by_text("No qualifying paper trades recorded yet.")
         ).to_be_visible()
-        if fees_included:
-            expect(
-                page.get_by_text("Above 3% EV after fees", exact=False)
-            ).to_be_visible()
-        expect(page.get_by_role("link", name="Review games")).to_have_attribute(
-            "href", f"/experiments?campaign={campaign['id']}&view=audit"
-        )
         page.clock.fast_forward(11000)
         rows = page.get_by_role("list", name="Recorded paper trades")
         for value in (
@@ -138,14 +131,13 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
             "$25.00 paper P&L",
         ):
             expect(rows).to_contain_text(value)
-        expect(page.get_by_text("Expected P&L")).to_be_visible()
-        expect(page.get_by_text("$1.17", exact=True)).to_be_visible()
         assert page.locator("body").evaluate("(body) => body.scrollWidth") == width
         address = page.url
         rows.get_by_text("+115" if fees_included else "+245", exact=True).click()
         expect(
             rows.get_by_text("How fair odds were calculated", exact=True)
         ).to_be_visible()
+        expect(page.get_by_text("$1.17", exact=True)).to_be_visible()
         if fees_included:
             expect(rows.locator(".price-math")).to_contain_text("48.9166%")
             expect(rows.locator(".price-math")).to_contain_text("Modeled fees $0.35376")
@@ -172,7 +164,9 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
         )
         expect(rows).to_contain_text("Stetson at Miami (FL)")
         assert requests == ["/api/research/workspace/paper-trades"] * 3
-        page.get_by_role("link", name="Review games").click()
+        page.get_by_role("navigation", name="Experiment").get_by_role(
+            "link", name="Games"
+        ).click()
         expect(
             page.get_by_role("heading", name="Game-by-game review", level=1)
         ).to_be_visible()
@@ -184,4 +178,150 @@ def test_default_experiments_shows_only_committed_paper_trades(fees_included, wi
             "No game decisions recorded"
         )
         expect(page.get_by_role("button", name="Retry experiment")).to_be_hidden()
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [320, 390, 768, 1440])
+def test_experiment_results_show_paired_values_and_keep_the_ledger_reachable(width):
+    campaign = dict(
+        id="a" * 64,
+        name="Win $25 · After fees · Dec 8",
+        start_date="2026-12-08",
+        end_date="2026-12-31",
+        active=True,
+    )
+    other = dict(campaign, id="b" * 64, name="Earlier campaign")
+    summary = dict(
+        recorded_trades=3,
+        settled_trades=2,
+        comparable_trades=2,
+        pending_trades=1,
+        traded_games=3,
+        settled_games=2,
+        unresolved_trades=0,
+        wins=1,
+        losses=1,
+        pushes=0,
+        voids=0,
+        committed_usd="30",
+        comparable_stake_usd="20",
+        actual_pnl_usd="5",
+        expected_pnl_usd="2",
+        pnl_delta_usd="3",
+        actual_roi=0.25,
+        expected_roi=0.1,
+        roi_delta=0.15,
+        win_rate_trades=2,
+        actual_win_rate=0.5,
+        expected_win_rate=0.52,
+        average_actual_profit_usd="2.5",
+        average_expected_profit_usd="1",
+        max_drawdown_usd="5",
+    )
+    points = [
+        dict(
+            label="1",
+            at="2026-12-09T00:00:00+00:00",
+            trades=1,
+            actual_pnl_usd="-5",
+            expected_pnl_usd="1",
+        ),
+        dict(
+            label="2",
+            at="2026-12-10T00:00:00+00:00",
+            trades=2,
+            actual_pnl_usd="5",
+            expected_pnl_usd="2",
+        ),
+    ]
+
+    def serve(route):
+        path = urlsplit(route.request.url).path
+        if path.startswith("/view/current/"):
+            route.fulfill(path=ASSETS / Path(path).name)
+        elif path == "/experiments":
+            route.fulfill(path=ASSETS / "experiment-workspace.html")
+        elif path == "/api/research/workspace/paper-trades":
+            route.fulfill(
+                json=dict(
+                    campaign=campaign,
+                    campaigns=[campaign, other],
+                    rows=[],
+                    has_next=False,
+                )
+            )
+        elif path.endswith("/analytics"):
+            route.fulfill(
+                json=dict(
+                    campaign=campaign,
+                    summary=summary,
+                    series=dict(game=points, trade=points, date=points),
+                    assessment=dict(
+                        text="Settled paper P&L is above the recorded expectation."
+                    ),
+                    participation=dict(
+                        coverage="retained_campaign_decisions",
+                        verified_passes=1,
+                        unevaluated_games=1,
+                    ),
+                    analysis=dict(
+                        predictive=dict(
+                            state="unavailable",
+                            reason="Same-game tickets can share an outcome.",
+                        )
+                    ),
+                    calculated_at="2026-12-10T00:00:00+00:00",
+                )
+            )
+        elif path.endswith("/experiment-comparison"):
+            route.fulfill(
+                json=dict(
+                    state="available",
+                    left=dict(campaign=campaign, summary=summary, matched=summary),
+                    right=dict(campaign=other, summary=summary, matched=summary),
+                    overlap=dict(
+                        shared_games=1, shared_selections=0, comparable_games=1
+                    ),
+                    inference=dict(
+                        reason="Shared games can produce dependent results."
+                    ),
+                )
+            )
+        elif path == "/api/workspace/collection":
+            route.fulfill(json=dict(state="Collecting"))
+        else:
+            route.fulfill(status=404)
+
+    with research_http_fixture(serve) as base, sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport=dict(width=width, height=900))
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(base + "/experiments")
+        pnl = page.get_by_role("row").filter(has_text="P&L")
+        expect(pnl.get_by_text("$5.00", exact=True)).to_be_in_viewport()
+        expect(pnl.get_by_text("$2.00", exact=True)).to_be_in_viewport()
+        expect(pnl.get_by_text("$3.00", exact=True)).to_be_in_viewport()
+        expect(
+            page.get_by_text("2 comparable trades · $20.00 committed")
+        ).to_be_visible()
+        point = page.get_by_role("slider", name="Inspect a point")
+        point.press("Home")
+        expect(point).to_have_attribute(
+            "aria-valuetext", re.compile(r"\-\$5\.00 actual")
+        )
+        nav = page.get_by_role("navigation", name="Experiment", exact=True)
+        nav.get_by_role("link", name="Analysis").click()
+        expect(
+            page.get_by_text("Same-game tickets can share an outcome.")
+        ).to_be_visible()
+        nav.get_by_role("link", name="Compare").click()
+        expect(page.get_by_role("heading", name="Matched games")).to_be_visible()
+        nav.get_by_role("link", name="Ledger").click()
+        expect(page.get_by_role("heading", name="Paper trade ledger")).to_be_visible()
+        expect(
+            page.get_by_text("No qualifying paper trades recorded yet.")
+        ).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth") == width
+        assert errors == []
         browser.close()

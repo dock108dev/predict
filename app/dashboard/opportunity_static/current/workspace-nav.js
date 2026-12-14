@@ -1,10 +1,10 @@
 import {applyTheme, clock} from './desk-preferences.js';
 
 export const workspaceNavigation = Object.freeze([
-  {href:'/', label:'Dashboard'},
-  {href:'/data', label:'Data'},
+  {href:'/', label:'Markets'},
+  {href:'/games', label:'Games'},
   {href:'/experiments', label:'Experiments'},
-  {href:'/admin?section=data-flow', label:'Audit'},
+  {href:'/watchlist', label:'Watchlist'},
   {href:'/settings', label:'Settings'},
 ]);
 
@@ -29,9 +29,11 @@ function renderNavigation(nav) {
     const link = document.createElement('a');
     link.href = href === '/' && location.pathname !== '/' ? dashboardHref() : href;
     link.textContent = label;
-    const target = new URL(link.href);
-    if (location.pathname === target.pathname &&
-        (!target.search || target.searchParams.get('section') === new URLSearchParams(location.search).get('section'))) {
+    const active = location.pathname === href ||
+      (href === '/games' && location.pathname === '/data' && !new URLSearchParams(location.search).has('evidence')) ||
+      (href === '/settings' && (location.pathname === '/admin' ||
+        location.pathname === '/data' && new URLSearchParams(location.search).has('evidence')));
+    if (active) {
       link.setAttribute('aria-current', 'page');
     }
     return link;
@@ -154,7 +156,7 @@ function mountCollectionStatus(nav) {
   const referenceDetail = document.createElement('p');
   referenceDetail.hidden = true;
   const controls = document.createElement('a');
-  controls.href = '/settings#collection';
+  controls.href = '/admin?section=operations#collection';
   controls.textContent = 'Collection controls';
   tooltip.append(state, times, problem, referenceDetail, controls);
   panel.append(summary, tooltip);

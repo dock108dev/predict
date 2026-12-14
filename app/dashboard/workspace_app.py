@@ -33,15 +33,15 @@ WORKSPACE_ASSETS = frozenset("""
     dashboard-price-evidence.js dashboard-win-target.js
     dashboard.css dashboard.js data-browser.css data-captures.js
     data-evidence.js data-market.js data-sessions.js data-upcoming.js data-workbench.js data.js decision-workspace.css
-    desk-preferences.js experiment-depth.js experiment-populations.js experiment-workspace.css
-    experiment-workspace.js experiment.js ibm-plex-sans.woff2 manrope.ttf
+    desk-preferences.js experiment-analysis.js experiment-depth.js experiment-populations.js experiment-workspace.css
+    experiment-workspace.js experiment.js ibm-plex-sans.woff2 manrope.ttf market-evidence.css
     mens-d1-coverage.js paper-t10-admin.js paper-t10-evidence.js paper-t10-link.js predict-icon.png pregame-evidence.js
     pregame-labels.js pregame-liquidity.js pregame-prices.js pregame.css price-math.js
     receipt-audit.css receipt-audit.js
     research-campaigns.js research-issues.js research-quality.js research-tools.js
     research-run.js research-workspace.css research.css
     settings-accounting.js settings.css settings.js workbench-shell.css
-    workspace-format.js workspace-nav.js workspace-scope.js workspace-ui.js
+    watchlist.js workspace-format.js workspace-nav.js workspace-scope.js workspace-ui.js
 """.split())
 _WORKSPACE_ASSET_PATHS = {name: ASSETS / name for name in WORKSPACE_ASSETS}
 

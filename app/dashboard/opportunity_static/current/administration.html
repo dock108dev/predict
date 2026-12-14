@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Administration</title>
+  <link rel="icon" href="/view/current/predict-icon.png">
+  <link rel="stylesheet" href="/view/current/pregame.css">
+  <link rel="stylesheet" href="/view/current/research.css">
+  <link rel="stylesheet" href="/view/current/workbench-shell.css">
+  <link rel="stylesheet" href="/view/current/decision-workspace.css">
+  <link rel="stylesheet" href="/view/current/settings.css">
+  <script type="module" src="/view/current/workspace-nav.js"></script>
+</head>
+<body class="research-page workbench-page decision-workspace settings-page">
+  <a class="skip" href="#administration">Skip to administration</a>
+  <header class="masthead">
+    <a class="decision-brand" href="/">Predict</a>
+    <nav aria-label="Main" data-workspace-nav></nav>
+  </header>
+  <main class="board-wrap administration" id="administration">
+    <header class="board-heading"><h1>Administration</h1><a href="/settings">Settings</a></header>
+    <section>
+      <h2>Collection</h2>
+      <ul>
+        <li><a href="/admin?section=operations#collection">Collection health and controls</a></li>
+        <li><a href="/admin?section=operations#sources">Source health and pauses</a></li>
+        <li><a href="/admin?section=operations#credits">API usage, credits and holds</a></li>
+        <li><a href="/admin?section=operations#storage">Storage and retention</a></li>
+        <li><a href="/admin?section=operations#diagnostics">Jobs and operating records</a></li>
+      </ul>
+    </section>
+    <section>
+      <h2>Coverage</h2>
+      <ul>
+        <li><a href="/data?evidence=mens-d1&amp;scope=mens-d1">Men’s D1 reconciliation</a></li>
+        <li><a href="/admin?section=market-coverage">Market and liquidity coverage</a></li>
+        <li><a href="/data?evidence=populations">Experiment game coverage</a></li>
+        <li><a href="/data?evidence=checkpoints">Capture coverage</a></li>
+        <li><a href="/data?view=captures">Capture history and attempts</a></li>
+      </ul>
+    </section>
+    <section>
+      <h2>Audit and source records</h2>
+      <ul>
+        <li><a href="/admin?section=data-flow">Data-flow audit</a></li>
+        <li><a href="/admin?section=t-10">T−10 decision trails</a></li>
+        <li><a href="/data?evidence=pulls">Original odds pulls</a></li>
+        <li><a href="/data?evidence=tables">Database tables</a></li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

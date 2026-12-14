@@ -120,8 +120,11 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
 
     def serve(route):
         url = urlparse(route.request.url)
-        if url.path in ("/data", "/settings"):
-            route.fulfill(path=ASSETS / (url.path[1:] + ".html"))
+        if url.path in ("/data", "/games", "/settings", "/admin"):
+            asset = {"/games": "data.html", "/admin": "settings.html"}.get(
+                url.path, url.path[1:] + ".html"
+            )
+            route.fulfill(path=ASSETS / asset)
         elif url.path.startswith("/view/current/"):
             route.fulfill(path=ASSETS / Path(url.path).name)
         elif url.path == "/api/research/data/results":
@@ -220,9 +223,8 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
         expect(result.get_by_text("Source record", exact=True)).to_be_visible()
         expect(result.locator("pre")).to_be_hidden()
 
-        page.goto(base + "/settings")
+        page.goto(base + "/admin?section=operations")
         expect(page.get_by_role("button", name="Stop collection")).to_be_enabled()
-        expect(page.get_by_role("checkbox", name="Include fees")).not_to_be_checked()
         expect(page.locator("#retention-readiness")).to_have_text(
             "Capture storage is full."
         )
@@ -243,19 +245,24 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
         expect(storage.get_by_text("47 of 512", exact=True)).to_be_visible()
         page.get_by_role("link", name="Inspect unresolved request evidence").click()
         expect(page.locator("#hold-evidence")).to_contain_text('"reserved_exposure": 2')
-        page.goto(base + "/settings#mens-d1-jobs")
+        page.goto(base + "/admin?section=operations#mens-d1-jobs")
         expect(
             page.get_by_role("link", name="Open Men’s D1 reconciliation")
         ).to_be_visible()
         assert page.evaluate(
             "document.documentElement.scrollWidth === window.innerWidth"
         )
+        page.goto(base + "/settings")
+        expect(page.get_by_role("checkbox", name="Include fees")).not_to_be_checked()
         appearance = page.get_by_label("Appearance")
         appearance.select_option("dark")
         expect(page.locator("body")).to_have_css("color-scheme", "dark")
-        page.get_by_role("link", name="Data", exact=True).click()
+        dark_background = page.locator("body").evaluate(
+            "body => getComputedStyle(body).backgroundColor"
+        )
+        page.get_by_role("link", name="Games", exact=True).click()
         expect(page.locator("body")).to_have_css("color-scheme", "dark")
-        expect(page.locator("body")).to_have_css("background-color", "rgb(18, 25, 36)")
+        expect(page.locator("body")).to_have_css("background-color", dark_background)
         browser.close()
 
 
@@ -388,21 +395,14 @@ def test_data_game_exact_export_checkpoint_and_back():
         expect(page.locator("#catalog-status")).to_contain_text("1 game")
         expect(
             page.get_by_role("navigation", name="Main").get_by_role("link")
-        ).to_have_text(["Dashboard", "Data", "Experiments", "Audit", "Settings"])
+        ).to_have_text(["Markets", "Games", "Experiments", "Watchlist", "Settings"])
         expect(
-            page.get_by_role("navigation", name="Data sections").get_by_role("link")
-        ).to_have_text(["Upcoming games", "Market history", "Game scores"])
-        expect(page.get_by_role("link", name="Men’s D1 reconciliation")).to_be_hidden()
-        page.get_by_text("Diagnostics", exact=True).click()
-        expect(
-            page.get_by_role("link", name="Men’s D1 reconciliation")
-        ).to_have_attribute(
-            "href", "/data?evidence=mens-d1&scope=mens-d1&date=2026-11-22&view=history"
+            page.get_by_role("navigation", name="Game sections").get_by_role("link")
+        ).to_have_text(["Upcoming games", "Game scores", "Market history"])
+        expect(page.get_by_role("link", name="Men’s D1 reconciliation")).to_have_count(
+            0
         )
-        expect(page.get_by_role("link", name="Tables", exact=True)).to_have_attribute(
-            "href", "/data?evidence=tables"
-        )
-        page.get_by_text("Diagnostics", exact=True).click()
+        expect(page.get_by_role("link", name="Tables", exact=True)).to_have_count(0)
         expect(
             page.get_by_role("link", name="Create experiment from these filters")
         ).to_have_count(0)

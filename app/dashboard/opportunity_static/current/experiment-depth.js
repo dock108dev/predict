@@ -166,9 +166,11 @@ const captureReasons={
 const cutTime=value=>validCutoff(value) ? decisionCutoff(value) : 'Not recorded';
 export const captureReason=code=>code.split('; ').map(part=>captureReasons[part] || coverageReason(part)).join(' · ');
 
-const firstStates={trade:'Paper trade',pass:'Pass',source_failure:'Source failure',
+const firstStates={trade:'Paper trade',pass:'Recorded pass',verified_pass:'Verified pass',excluded:'Excluded',
+  unevaluated:'Evaluation incomplete',source_failure:'Source failure',
   evidence_failure:'Evidence failure',deadline_miss:'Decision deadline missed'};
-const firstStateCounts={trade:['paper trade'],pass:['verified pass','verified passes'],
+const firstStateCounts={trade:['paper trade'],verified_pass:['verified pass','verified passes'],
+  excluded:['excluded game'],unevaluated:['incomplete evaluation'],pass:['pass without verification','passes without verification'],
   evidence_failure:['lacked evidence','lacked evidence'],source_failure:['sportsbook capture failure'],
   deadline_miss:['missed the processing deadline','missed the processing deadline']};
 const firstReasons={ev_below_floor:'Below the minimum EV',qualified_paper_trade:'Met the experiment rules',
@@ -210,7 +212,7 @@ function firstDecisionRows(rows, campaign) {
     item.dataset.firstDecisionAt=row.decided_at;
     const detail=node('div');
     const reason=firstReasons[row.reason] || captureReason(row.reason);
-    detail.append(node('strong',row.title),node('p',`${firstStates[row.state]} · ${reason}`));
+    detail.append(node('strong',row.title),node('p',`${firstStates[row.evaluation] || firstStates[row.state]} · ${reason}`));
     const evidence=row.payload?.window_evidence;
     if (evidence?.state==='unobserved' || row.reason==='pregame_window_closed_without_trade' && !evidence) {
       detail.append(node('p','Pregame checks unobserved.'));
@@ -283,8 +285,8 @@ export function verifiedDecisionWave(rows) {
 function firstDecisionSummary(rows, date, truncated) {
   if (!rows.length) return `No game decisions recorded ${date ? 'for this game date' : 'since yesterday'} (Eastern time).`;
   const totals=Object.fromEntries(Object.keys(firstStateCounts).map(state=>[state,0]));
-  for (const {state} of rows) totals[state]++;
-  const values=Object.entries(firstStateCounts).filter(([state])=>state==='trade' || state==='pass' || totals[state])
+  for (const {state,evaluation} of rows) totals[evaluation || state]++;
+  const values=Object.entries(firstStateCounts).filter(([state])=>state==='trade' || state==='verified_pass' || totals[state])
     .map(([state,labels])=>captureCount(totals[state],...labels));
   const population=Object.values(totals).reduce((sum,value)=>sum+value,0);
   const window=date ? 'for this date' : 'since yesterday';
@@ -339,8 +341,9 @@ export function firstDecisions(endpoint,campaign,date) {
       }
       rendered=revision;
       known=new Set(identities);
-      const decided=current.filter(row=>row.state==='trade' || row.state==='pass');
-      const failed=current.filter(row=>row.state!=='trade' && row.state!=='pass');
+      const evaluated=row=>row.state==='trade' || row.evaluation==='verified_pass';
+      const decided=current.filter(evaluated);
+      const failed=current.filter(row=>!evaluated(row));
       outcomes.replaceChildren(...firstDecisionGroups(decided,campaign));
       skipped.hidden=!failed.length;
       skipped.replaceChildren(skippedTitle,...firstDecisionGroups(failed,campaign));

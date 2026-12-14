@@ -313,6 +313,14 @@ def plan(root, paths, *, broad=False):
                 }
             )
         if path in (
+            "app/research/experiment_analytics.py",
+            "app/research/experiment_models.py",
+            "app/dashboard/research_workspace_api.py",
+            "app/dashboard/opportunity_static/current/experiment-analysis.js",
+        ):
+            pure.update({"tests/test_experiment_analytics.py", "tests/test_paper_results_api.py"})
+            browser.add("browser_tests/test_paper_campaigns.py")
+        if path in (
             "app/collection/original_receipts.py",
             "tests/test_original_receipts.py",
         ):

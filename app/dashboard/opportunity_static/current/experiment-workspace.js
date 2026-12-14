@@ -1,8 +1,10 @@
-import {byId,count,link,makeRowClickable,node,pairs,pct,readJSON,usd} from './workspace-ui.js';
+import {byId,link,makeRowClickable,node,pairs,pct,readJSON,time,usd} from './workspace-ui.js';
 import {firstDecisions} from './experiment-depth.js';
-import {odds,selection,venue} from './workspace-format.js';
+import {fairOdds,number,odds,selection,venue} from './workspace-format.js';
 import {t10TrailHref} from './paper-t10-link.js';
 import {priceMath} from './price-math.js';
+import {rational} from './comparison-board.js';
+import {showAnalysis,showComparison,showResults} from './experiment-analysis.js';
 
 const endpoint='/api/research/workspace';
 const root=byId('experiment-view');
@@ -13,9 +15,9 @@ const tradeReadTimeout=6500;
 const easternClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',
   day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
 const easternDay=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
-const paperTradeFields=['campaign','page'];
+const paperTradeFields=['campaign','page','search','league','venue','family','trade','sort'];
 const outcomeNames={win:'Won',loss:'Lost',pending:'Awaiting result',unresolved:'Result unverified',
-  conflicting:'Conflicting result',cancelled:'Game cancelled'};
+  conflicting:'Conflicting result',cancelled:'Game cancelled',push:'Push',void:'Void'};
 let requestVersion=0, stopLanding=null;
 
 function url(values={}) {
@@ -33,6 +35,81 @@ function showReadRetry(label) {
   retry.type='button';
   retry.onclick=()=>render();
   root.replaceChildren(retry);
+}
+
+const views = [['results','Results'], ['analysis','Analysis'], ['ledger','Ledger'],
+  ['games','Games'], ['compare','Compare'], ['configuration','Configuration']];
+
+function campaignNav(campaign, campaigns, active) {
+  const header = node('header', undefined, 'experiment-header');
+  const identity = node('div');
+  identity.append(node('h2', campaign.name));
+  if (campaign.start_date && campaign.end_date) identity.append(node('p',
+    [campaign.start_date + ' to ' + campaign.end_date + ' ET', campaign.active === false ? 'Ended' : 'Paper experiment'].join(' · ')));
+  header.append(identity);
+  if (campaigns.length > 1) {
+    const label = node('label', 'Experiment');
+    const select = campaignSelect(campaigns, campaign.id);
+    select.onchange = () => navigate({campaign:select.value, ...(active === 'results' ? {} : {view:active})});
+    label.append(select);
+    header.append(label);
+  }
+  const nav = node('nav', undefined, 'experiment-nav');
+  nav.setAttribute('aria-label', 'Experiment');
+  for (const [view, label] of views) {
+    const tab = link(label, url({campaign:campaign.id, ...(view === 'results' ? {} : {view})}));
+    if (view === active) tab.setAttribute('aria-current', 'page');
+    nav.append(tab);
+  }
+  return [header, nav];
+}
+
+function campaignSelect(campaigns, selected) {
+  const select = node('select');
+  for (const choice of campaigns) {
+    const option = node('option', choice.name + (choice.active === false ? ' · Ended' : ''));
+    option.value = choice.id;
+    select.append(option);
+  }
+  select.value = selected;
+  return select;
+}
+
+function openStudy(campaign, campaigns, view) {
+  const [header, nav] = campaignNav(campaign, campaigns, view);
+  const layout = node('div', undefined, 'experiment-study');
+  const content = node('div', undefined, 'experiment-content');
+  layout.append(nav, content);
+  root.replaceChildren(header, layout);
+  return content;
+}
+
+function emptyCampaign() {
+  root.replaceChildren(node('h2','No experiments yet'),
+    node('p','Create an experiment to record paper trades before games start.'));
+}
+
+function effectiveOdds(ticket) {
+  if (ticket.cash_commitment_usd == null || ticket.returns?.win == null) return 'Unavailable';
+  try {
+    const [cost, costScale] = rational(String(ticket.cash_commitment_usd));
+    const [payout, payoutScale] = rational(String(ticket.returns.win));
+    return fairOdds(`${cost * payoutScale}/${payout * costScale}`) ?? 'Unavailable';
+  } catch {
+    return 'Unavailable';
+  }
+}
+
+function expectedProfit(ticket, grade) {
+  if (number(grade?.expected_usd) != null) return usd(grade.expected_usd);
+  if (ticket.cash_commitment_usd == null || ticket.ev == null) return 'Unavailable';
+  try {
+    const [cash, cashScale] = rational(String(ticket.cash_commitment_usd));
+    const [edge, edgeScale] = rational(String(ticket.ev));
+    return usd(`${cash * edge}/${cashScale * edgeScale}`);
+  } catch {
+    return 'Unavailable';
+  }
 }
 
 function paperTradeRow(row,campaignId,openRows) {
@@ -54,6 +131,9 @@ function paperTradeRow(row,campaignId,openRows) {
       wager.append(node('strong',selection({...ticket,outcome:ticket.label})),node('small',venue(ticket.venue)));
       const quote=node('div');
       quote.append(node('strong',odds(ticket.posted_odds)));
+      if (row.fees_included) quote.append(node('small', effectiveOdds(ticket) + ' after fees'));
+      if (ticket.fair_odds != null) quote.append(node('small',
+        [odds(ticket.fair_odds) + ' fair', ticket.reference_math?.book && venue(ticket.reference_math.book)].filter(Boolean).join(' · ')));
       if (ticket.ev!=null) quote.append(node('small',pct(ticket.ev)+(row.fees_included
         ? ' EV after fees' : row.board_read_at ? ' EV before fees' : ' EV'),'experiment-paper-ev'));
       const stake=node('div');
@@ -80,6 +160,17 @@ function paperTradeRow(row,campaignId,openRows) {
   details.append(summary);
   for (const ticket of row.tickets || []) {
     if (row.tickets.length>1) details.append(node('h3',selection({...ticket,outcome:ticket.label})));
+    const grade = row.result?.tickets?.[ticket.id];
+    const paid = number(ticket.returns?.win);
+    details.append(pairs({
+      'Market': ticket.family,
+      'Selected sportsbook': ticket.reference_math?.book ? venue(ticket.reference_math.book) : 'Unavailable',
+      'Reference observed': time(ticket.evidence?.reference_as_of),
+      'Modeled expected profit': expectedProfit(ticket,grade),
+      'Effective odds after fees': row.fees_included ? effectiveOdds(ticket) : 'Fees excluded by this experiment',
+      'Net receipt on win': paid != null ? usd(paid) : 'Unavailable',
+      'Result receipt': time(row.result_recorded_at),
+    }));
     details.append(priceMath({
       posted:ticket.posted_odds, postedProbability:ticket.evidence?.posted_probability,
       fair:ticket.fair_odds, fairProbability:ticket.probability, reference:ticket.reference_math,
@@ -100,62 +191,76 @@ function paperTradeRow(row,campaignId,openRows) {
   return item;
 }
 
-function paintPaperTrades({campaign,campaigns,rows,summary,has_next:hasNext},page) {
+function ledgerFilters(campaign, query) {
+  const form = node('form', undefined, 'experiment-filters');
+  for (const [name, title, options] of [
+    ['search','Game'], ['league','League'], ['venue','Venue', [['','All venues'], ['novig','Novig'],
+      ['kalshi','Kalshi'], ['polymarket_us','Polymarket US'], ['prophetx','ProphetX']]],
+    ['family','Market', [['','All markets'], ['moneyline','Moneyline'], ['spread','Spread'], ['total','Total']]],
+    ['sort','Order', [['newest','Newest first'], ['oldest','Oldest first']]],
+  ]) {
+    const label = node('label', title);
+    const input = options ? node('select') : node('input');
+    const current = query.get(name);
+    if (options) {
+      if (current && !options.some(([key]) => key === current)) options.push([current, current]);
+      for (const [value, text] of options) {
+        const option = node('option', text);
+        option.value = value;
+        input.append(option);
+      }
+    } else {
+      input.type = 'search';
+      input.maxLength = 200;
+    }
+    if (current) input.value = current;
+    input.name = name;
+    label.append(input);
+    form.append(label);
+  }
+  const apply = node('button', 'Apply filters');
+  form.append(apply, link('Clear', url({campaign:campaign.id, view:'ledger'})));
+  form.onsubmit = event => {
+    event.preventDefault();
+    const fields = Object.fromEntries([...new FormData(form)].filter(([, value]) => value));
+    navigate({campaign:campaign.id, view:'ledger', ...fields});
+  };
+  return form;
+}
+
+function paintPaperTrades({campaign,campaigns,rows,has_next:hasNext},page,query) {
   const openRows=new Set([...root.querySelectorAll('details[open][data-paper-trade]')]
     .map(details=>details.dataset.paperTrade));
   root.replaceChildren();
   if (!campaign) {
-    root.append(node('h2','No experiments yet'),node('p','Create an experiment to track practice bets before games start.'));
+    emptyCampaign();
     return;
   }
+  const content = openStudy(campaign,campaigns,'ledger');
   const header=node('div',undefined,'experiment-paper-heading');
-  const title=node('div');
-  const name=campaign.active===false ? campaign.name+' · Ended' : campaign.name;
-  title.append(node('h2','Paper trades'),
-    node('p',name,'experiment-campaign-dates'));
-  if (campaign.fees_included) title.append(node('p',
-    'Final 10 minutes · Above 3% EV after fees · −300 to +300 · Main lines · One trade per game'));
-  header.append(title);
-  if (campaigns.length>1) {
-    const field=node('label','Experiment'), select=node('select');
-    for (const choice of campaigns) {
-      const option=node('option',choice.name+(choice.active===false ? ' · Ended' : ''));
-      option.value=choice.id;
-      select.append(option);
-    }
-    select.value=campaign.id;
-    select.onchange=()=>navigate({campaign:select.value});
-    field.append(select);
-    header.append(field);
-  }
-  const review=url({campaign:campaign.id,view:'audit',...(page>1 ? {page} : {})});
-  if (rows.length || page>1) header.append(link('Review games',review,'research-button'));
-  root.append(header);
-  if (summary?.trades) {
-    const graded=summary.wins+summary.losses;
-    root.append(node('p',`${count(summary.trades)} recorded · ${count(graded)} with results`,'experiment-paper-summary'));
-    if (summary.priced_grades) root.append(pairs({
-      'Paper P&L':usd(summary.pnl_usd),'Expected P&L':usd(summary.expected_usd),
-      'Trades in P&L comparison':count(summary.priced_grades),
-    },'workspace-stats'));
-  }
+  header.append(node('h2','Paper trade ledger'));
+  if (rows.length) header.append(link('Export this page', endpoint + '/paper-trades?' +
+    new URLSearchParams({...Object.fromEntries(query), campaign:campaign.id, export:'1'}),'research-button'));
+  content.append(header, ledgerFilters(campaign,query));
   if (rows.length) {
     const trades=node('ul',undefined,'experiment-paper-list');
     trades.setAttribute('aria-label','Recorded paper trades');
     trades.append(...rows.map(row=>paperTradeRow(row,campaign.id,openRows)));
-    root.append(trades);
+    content.append(trades);
   } else {
     const empty=node('div',undefined,'experiment-paper-empty');
-    empty.append(node('p',page>1 ? 'No more paper trades.' : 'No qualifying paper trades recorded yet.'));
-    if (page===1) empty.append(link('Review games',review,'research-button'));
-    root.append(empty);
+    const filtered = ['search','league','venue','family','trade'].some(key => query.get(key));
+    empty.append(node('p',page>1 ? 'No more paper trades.' : filtered ? 'No paper trades match these filters.' :
+      'No qualifying paper trades recorded yet.'));
+    content.append(empty);
   }
   if (page>1 || hasNext) {
     const nav=node('nav',undefined,'catalog-pagination');
     nav.setAttribute('aria-label','Paper trade pages');
-    if (page>1) nav.append(link('Previous',url({campaign:campaign.id,page:page-1})));
-    if (hasNext) nav.append(link('Next',url({campaign:campaign.id,page:page+1})));
-    root.append(nav);
+    const selection = {...Object.fromEntries(query),campaign:campaign.id,view:'ledger'};
+    if (page>1) nav.append(link('Previous',url({...selection,page:page-1})));
+    if (hasNext) nav.append(link('Next',url({...selection,page:page+1})));
+    content.append(nav);
   }
 }
 
@@ -190,7 +295,7 @@ async function renderPaperTrades(query,version) {
       if (version!==requestVersion) return;
       const key=JSON.stringify(value);
       if (last!==key && (!last || !root.contains(document.activeElement))) {
-        paintPaperTrades(value,page);
+        paintPaperTrades(value,page,params);
         last=key;
       }
       setStatus();
@@ -253,20 +358,51 @@ function openForm(campaign) {
   root.replaceChildren(node('p',campaign?.fees_included
     ? 'Win $25 after fees · Final 10 minutes · Above 3% EV after fees · One main-line trade per game.'
     : 'Win $25 · 4% minimum EV · One side and one total per game.'),
-    form,link('Back to paper trades',url(campaign ? {campaign:campaign.id} : {})));
+    form,link('Back to experiment',url(campaign ? {campaign:campaign.id,view:'configuration'} : {})));
 }
 
-async function showAudit(campaign,page) {
-  heading.textContent='Game-by-game review';
+async function showAudit(campaign,campaigns,date) {
   const id=campaign.id;
-  const path=endpoint+'/campaigns/'+id;
-  root.replaceChildren(link('Back to paper trades',url({campaign:id,...(page ? {page} : {})}),'research-button'),
-    node('h2',campaign.name));
-  const decisions=firstDecisions(path+'/first-decisions',id);
+  const content = openStudy(campaign,campaigns,'games');
+  const form = node('form',undefined,'experiment-filters');
+  const label = node('label','Game date (Eastern)');
+  const input = node('input');
+  input.type = 'date';
+  input.value = date || '';
+  label.append(input);
+  form.append(label,node('button','Show decisions'),link('Recent decisions',url({campaign:id,view:'games'})));
+  form.onsubmit = event => {
+    event.preventDefault();
+    navigate({campaign:id,view:'games',...(input.value ? {date:input.value} : {})});
+  };
+  const decisions=firstDecisions(endpoint+'/campaigns/'+id+'/first-decisions'+
+    (date ? '?'+new URLSearchParams({date}) : ''),id,date);
   stopLanding=decisions.close;
-  root.append(decisions.section);
+  content.append(form,decisions.section);
+  await decisions.refresh();
+}
+
+function showConfiguration(content,campaign) {
+  const config = campaign.configuration || {};
+  const id = campaign.id;
+  const path=endpoint+'/campaigns/'+id;
+  const panel = node('section', undefined, 'experiment-section');
+  panel.append(node('h2','Recorded rules'), pairs({
+    'Start date': campaign.start_date, 'End date': campaign.end_date,
+    'Started taking decisions': time(config.prospective_start_at),
+    'Fees': campaign.fees_included ? 'Included' : 'Excluded',
+    'Target win': config.target_profit_usd == null ? 'Unavailable' : usd(config.target_profit_usd),
+    'Minimum recorded EV': pct(config.minimum_ev),
+    'Portfolio': ({main_first_one_per_game:'One trade per game', main_first_side_and_total:'One side and one total per game'})[config.portfolio_rule] || 'Unavailable',
+  }));
+  if (Object.keys(config).length) {
+    const rules = node('details');
+    rules.append(node('summary','Saved configuration'), node('pre',JSON.stringify(config,null,2)));
+    panel.append(rules);
+  }
+  content.append(panel);
   if (campaign.active) {
-    const management=node('details');
+    const management=node('section',undefined,'experiment-section');
     const edit=link('Revise experiment',url({campaign:id,view:'revise'}),'research-button');
     const stop=node('details');
     const submit=node('button','End experiment now');
@@ -283,15 +419,78 @@ async function showAudit(campaign,page) {
         submit.disabled=false;
       }
     };
-    management.append(node('summary','Manage experiment'),edit,stop);
-    root.append(management);
+    management.append(node('h2','Manage experiment'),edit,stop);
+    content.append(management);
   }
-  await decisions.refresh();
 }
 
 function navigate(params) {
   history.pushState(null,'',url(params));
   void render();
+}
+
+async function researchView(view, query, version, signal) {
+  const id = query.get('campaign');
+  const params = new URLSearchParams(id ? {campaign:id} : {});
+  const {campaign, campaigns} = await readJSON(endpoint+'/paper-trades?'+params,{signal});
+  if (version !== requestVersion) return;
+  if (!campaign) {
+    setStatus();
+    emptyCampaign();
+    return;
+  }
+  if (view === 'revise' && campaign.active) {
+    setStatus();
+    openForm(campaign);
+    return;
+  }
+  if (view === 'games') {
+    setStatus();
+    await showAudit(campaign,campaigns,query.get('date'));
+    return;
+  }
+  const content = openStudy(campaign,campaigns,view === 'revise' ? 'configuration' : view);
+  if (view === 'configuration' || view === 'revise') {
+    setStatus();
+    showConfiguration(content,campaign);
+    return;
+  }
+  if (view === 'compare') {
+    const alternatives = campaigns.filter(choice => choice.id !== campaign.id);
+    if (!alternatives.length) {
+      setStatus();
+      content.append(node('p','Record a second experiment to compare results.'));
+      return;
+    }
+    const label = node('label','Compare with', 'experiment-compare-select');
+    const other = alternatives.some(choice => choice.id === query.get('with')) ? query.get('with') : alternatives[0].id;
+    const select = campaignSelect(alternatives, other);
+    select.onchange = () => navigate({campaign:campaign.id,view:'compare',with:select.value});
+    label.append(select);
+    content.append(label);
+    const result = await readJSON(endpoint+'/experiment-comparison?'+new URLSearchParams({left:campaign.id,right:other}),{signal});
+    if (version !== requestVersion) return;
+    setStatus();
+    showComparison(content,result);
+    return;
+  }
+  const analytics = endpoint+'/campaigns/'+encodeURIComponent(campaign.id)+'/analytics';
+  const result = await readJSON(analytics,{signal});
+  if (version !== requestVersion) return;
+  setStatus();
+  const rendered = node('div',undefined,'experiment-analytics');
+  content.append(rendered);
+  if (result.state === 'unavailable') {
+    rendered.append(node('p', result.reason));
+    return;
+  }
+  const close = view === 'analysis' ? showAnalysis(rendered,result,url) : showResults(rendered,result,url);
+  if (close) {
+    const abort = stopLanding;
+    stopLanding = () => { abort?.(); close(); };
+  }
+  rendered.append(node('p', 'Calculated ' + time(result.calculated_at), 'experiment-note'));
+  rendered.append(link('Export analysis', analytics+'?export=1','research-button'));
 }
 
 async function render() {
@@ -300,41 +499,30 @@ async function render() {
   stopLanding=null;
   setStatus();
   const query=new URLSearchParams(location.search);
-  const view=query.get('view');
-  const id=query.get('campaign');
-  heading.textContent=view==='audit' ? 'Game-by-game review' : view==='revise' ? 'Revise experiment' : 'Experiments';
-  create.hidden=['audit','revise','create','schedule'].includes(view);
+  const requested = query.get('view');
+  const view = ({audit:'games',trades:'ledger'})[requested] || requested ||
+    (query.has('page') || query.has('trade') ? 'ledger' : 'results');
+  heading.textContent=view==='games' ? 'Game-by-game review' : view==='revise' ? 'Revise experiment' : 'Experiments';
+  create.hidden=['games','revise','create','schedule'].includes(view);
   if (view==='create' || view==='schedule') {
     openForm();
-  } else if (view==='audit' || view==='revise') {
+  } else if (view==='ledger') {
+    await renderPaperTrades(query,version);
+  } else {
+    const active = views.some(([key]) => view === key) || view === 'revise' ? view : 'results';
     root.replaceChildren();
     setStatus('Loading experiment…');
     const request=new AbortController();
     stopLanding=()=>request.abort();
     try {
-      const signal=AbortSignal.any([request.signal,AbortSignal.timeout(tradeReadTimeout)]);
-      const value=await readJSON(endpoint+'/paper-trades?'+new URLSearchParams(id ? {campaign:id} : {}),{signal});
-      if (version!==requestVersion) return;
-      setStatus();
-      if (!value.campaign) {
-        create.hidden=false;
-        paintPaperTrades(value,1);
-      } else if (view==='revise' && value.campaign.active) {
-        openForm(value.campaign);
-      } else {
-        await showAudit(value.campaign,query.get('page'));
-      }
+      const signal=AbortSignal.any([request.signal,AbortSignal.timeout(15000)]);
+      await researchView(active,query,version,signal);
     } catch(error) {
       if (version===requestVersion) {
         setStatus(error.name==='TimeoutError' ? 'The experiment took too long to load.' : 'The experiment could not be loaded.');
         showReadRetry('Retry experiment');
       }
     }
-  } else {
-    const legacy=[...query.keys()].some(key=>!paperTradeFields.includes(key));
-    const filters=legacy ? new URLSearchParams(id ? {campaign:id} : {}) : query;
-    if (legacy) history.replaceState(null,'',url(Object.fromEntries(filters)));
-    await renderPaperTrades(filters,version);
   }
 }
 

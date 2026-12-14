@@ -248,12 +248,13 @@ async function refreshAdminStatus(){
 }
 async function refresh(){
  if(busy)return;
- void refreshAdminStatus();
+ const operations=!$('settings-operations').hidden;
+ if(operations)void refreshAdminStatus();
  if(refreshing)return;
  refreshing=true;renderFeeMode(feeMode);
- void refreshDailyCoverage();
+ if(operations)void refreshDailyCoverage();
  await Promise.allSettled([
-  request('/api/admin/activity-mode').then(renderMode,()=>{$('collection-schedule').textContent='Collection schedule unavailable.';}),
+  ...(operations?[request('/api/admin/activity-mode').then(renderMode,()=>{$('collection-schedule').textContent='Collection schedule unavailable.';})]:[]),
   request('/api/workspace/status').then(renderWorkspace,()=>{
   $('storage-state').textContent='Storage status is unavailable. Collection still enforces existing storage limits.';
   $('retention-readiness').textContent='Capture readiness unavailable.';$('retention-gaps').replaceChildren();
@@ -286,12 +287,23 @@ document.addEventListener('click',async event=>{
 });
 function revealDiagnostic(){
  const section=$(location.hash.slice(1)), diagnostics=$('diagnostics');
- if(!section||!diagnostics.contains(section))return;
- diagnostics.open=true;
- if(section.tagName==='DETAILS')section.open=true;
- requestAnimationFrame(()=>section.scrollIntoView({block:'start'}));
+ const operational=$('settings-operations');
+ const operations=location.pathname==='/admin'||Boolean(section&&operational.contains(section));
+ const changed=operational.hidden===operations;
+ operational.hidden=!operations;
+ $('settings-preferences').hidden=operations;
+ $('settings-admin-link').hidden=operations;
+ $('settings-refresh').hidden=!operations;
+ $('settings-heading').textContent=operations?'Collection operations':'Settings';
+ document.title=$('settings-heading').textContent;
+ if(section&&diagnostics.contains(section)){
+  diagnostics.open=true;
+  if(section.tagName==='DETAILS')section.open=true;
+ }
+ if(section&&operations)requestAnimationFrame(()=>section.scrollIntoView({block:'start'}));
+ if(changed)void refresh();
 }
 window.addEventListener('hashchange',revealDiagnostic);
 revealDiagnostic();
 for(const zone of [...new Set(['UTC',Intl.DateTimeFormat().resolvedOptions().timeZone,...(Intl.supportedValuesOf?.('timeZone')||[])])].sort())$('timezone').append(new Option(zone.replaceAll('_',' '),zone));for(const key of ['theme','timezone']){$(key).value=readPreference(key);$(key).onchange=()=>{savePreference(key,$(key).value);applyTheme();};}$('display-form').onsubmit=event=>event.preventDefault();
-refresh();setInterval(()=>{if(!document.hidden)refresh();},15000);
+refresh();setInterval(()=>{if(!document.hidden&&!$('settings-operations').hidden)refresh();},15000);

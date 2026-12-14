@@ -126,15 +126,23 @@ def _venue_line(mark):
         label=quote['selection_label'], side=quote['side'], line=quote['line'],
         american=int(price), book=quote['venue'], role=role, period=quote['period'],
         fair_odds=display.get('fair_odds'), ev=calculation.get('net_ev_ratio'),
+        reference_book=(mark['reference'] or {}).get('book'),
         basis=calculation, reference_status=quote.get('reference_status'),
         reference_as_of=quote.get('reference_as_of'), reference_checked_at=quote.get('reference_checked_at'),
         price_at=clocks.get('source_at') or clocks.get('received_at'),
         checked_at=clocks.get('confirmed_at') or clocks.get('received_at'),
         published_at=mark['published_at'].isoformat(), offer_id=quote['id'],
         revision=mark['snapshot_id'], market_id=quote['market_id'], pull_id=quote['pull_id'])
+    depth = quote['liquidity']
+    if depth.get('full_size_supported') and depth.get('fee_mode'):
+        value['fee_quote'] = {key: depth.get(key) for key in (
+            'fee_mode', 'fee_is_upper_bound', 'full_size_supported', 'intended_stake_usd',
+            'modeled_fee_usd', 'modeled_stake_usd', 'modeled_win_profit_usd',
+        )}
     if saved:
         value.update(last_observed=True, american=int(saved['odds']), price_at=saved['as_of'],
                      fair_odds=(quote.get('saved_reference') or {}).get('odds'), ev=None,
+                     reference_book=(quote.get('saved_reference') or {}).get('book'),
                      observed_purchase_usd=saved.get('observed_purchase_usd'),
                      recorded_ev=(quote.get('last_calculation') or {}).get('net_ev_percent'))
     return value
@@ -196,3 +204,31 @@ def read(connector, query, *, at=None):
     return dict(rows=values[offset:offset+page_size], total=total, offset=offset, page_size=page_size,
                 next_offset=offset+page_size if offset+page_size < total else None,
                 read_at=at.isoformat(), provider_requests=0, scheduled_calculations=0)
+
+
+def research_for_game(connector, event_id, kickoff):
+    """Expose recorded decisions for the exact odds-provider game occurrence."""
+    with connector() as db, db.transaction():
+        db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        db.execute("SET LOCAL statement_timeout='3s'")
+        rows = db.execute('''
+            SELECT d.campaign_id, c.payload->>'name' campaign, d.state, d.decided_at,
+                   d.payload->'tickets' tickets
+            FROM public.ev_experiment_game g
+            JOIN public.paper_first_decision d ON d.game_id=g.id
+            JOIN public.ev_experiment_record schedule ON schedule.id=d.schedule_id
+            LEFT JOIN public.ev_experiment_record blob
+                ON blob.id=schedule.payload#>>'{value,$ev_checkpoint_ref}' AND blob.kind='blob'
+            JOIN public.paper_campaign c ON c.id=d.campaign_id
+            WHERE g.provider='sportsgameodds' AND g.source_event_id=%s
+                AND COALESCE(schedule.payload#>>'{value,starts_at}',
+                    blob.payload#>>'{value,starts_at}')::timestamptz=%s
+                AND c.payload->'discoverable'='true'::jsonb
+            ORDER BY d.decided_at DESC LIMIT 101
+            ''', (event_id, kickoff)).fetchall()
+    return dict(decisions=[dict(
+        campaign_id=row['campaign_id'], campaign=row['campaign'], state=row['state'],
+        decided_at=row['decided_at'].isoformat(),
+        tickets=[{key: ticket.get(key) for key in ('id', 'label', 'family', 'side', 'line', 'venue', 'posted_odds')}
+                 for ticket in (row['tickets'] or [])],
+    ) for row in rows[:100]], bounded=len(rows) > 100, provider_requests=0)

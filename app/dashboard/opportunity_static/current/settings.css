@@ -66,3 +66,28 @@
   }
   #source-rows td:last-child { align-self:end; justify-self:end; }
 }
+
+#settings-preferences > section, #settings-operations > :is(section,details),
+.administration > section {
+  border-block-start:1px solid var(--line);
+  padding-block:.8rem;
+}
+#settings-preferences h2, #settings-operations h2, .administration h2 {
+  margin-block:0 .45rem;
+  font-size:1.15rem;
+}
+.workbench-page.settings-page .administration > section {
+  border:0;
+  border-block-start:1px solid var(--line);
+  border-radius:0;
+  padding-inline:0;
+  background:transparent;
+}
+.administration ul { list-style:none; margin:0; padding:0; }
+.administration li + li { border-block-start:1px solid var(--line); }
+.administration li a {
+  display:flex;
+  align-items:center;
+  min-height:44px;
+  color:var(--p-accent);
+}

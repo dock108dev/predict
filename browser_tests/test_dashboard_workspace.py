@@ -19,6 +19,17 @@ ASSETS = (
 INSPECTOR_DETAILS = "#dashboard-inspector-details > summary"
 
 
+def market_coverage_url(url):
+    parsed = urlparse(url)
+    filters = parse_qs(parsed.query)
+    filters.pop("board_offset", None)
+    return parsed._replace(
+        path="/admin",
+        query=urlencode(dict(filters, section=["market-coverage"]), doseq=True),
+        fragment="",
+    ).geturl()
+
+
 def open_advanced_sizing(dialog):
     dialog.locator(INSPECTOR_DETAILS).click()
     dialog.get_by_text("Advanced sizing", exact=True).click()
@@ -173,8 +184,9 @@ class DashboardUpcoming(PregameFixture):
             )
             await expect(quiet).to_contain_text("EV unavailable")
             thin = offers.filter(has_text="Orlando Magic -4.5")
-            await expect(thin.locator('td[data-label="Fair odds"]')).to_have_text(
-                "+300"
+            await expect(thin.locator(".dashboard-fair-value")).to_have_text("+300")
+            await expect(thin.locator('td[data-label="Fair odds"]')).to_contain_text(
+                "Pinnacle"
             )
             await expect(thin.locator('td[data-label="Recorded EV"]')).to_contain_text(
                 "0.00%"
@@ -197,6 +209,7 @@ class DashboardUpcoming(PregameFixture):
             )
             self.assertTrue(outside["upcoming_unranked"])
             self.assertEqual(outside["display"]["fair_odds"], "+400")
+            self.assertEqual(outside["reference_book"], "pinnacle")
             self.assertEqual(outside["calculation"]["net_ev_percent"], "-20")
             self.assertNotIn("dashboard_depth", outside)
             filtered = await tab.request.get(
@@ -218,6 +231,7 @@ class DashboardUpcoming(PregameFixture):
             self.assertFalse(narrowed["schedule_only"])
             await quiet.get_by_role("button", name=re.compile("View details")).click()
             dialog = tab.get_by_role("dialog")
+            await dialog.locator(INSPECTOR_DETAILS).click()
             await expect(
                 dialog.get_by_role("link", name="T−10 trail")
             ).to_have_attribute(
@@ -227,7 +241,6 @@ class DashboardUpcoming(PregameFixture):
                     dict(section="t-10", event_id=schedule["data"][0]["eventID"])
                 ),
             )
-            await dialog.locator("#dashboard-inspector-details > summary").click()
             await expect(
                 dialog.locator("#dashboard-odds-comparison").get_by_text("Saved ask")
             ).to_have_count(0)
@@ -238,8 +251,8 @@ class DashboardUpcoming(PregameFixture):
             await expect(games.get_by_role("listitem")).to_have_count(1)
             await expect(games).to_contain_text("Schedule Only at Orlando Magic")
             await expect(
-                games.get_by_role("link", name="T−10 trail")
-            ).to_have_attribute("href", "/admin?section=t-10&event_id=Schedule-Only")
+                games.get_by_role("link", name="Schedule Only at Orlando Magic")
+            ).to_have_attribute("href", "/games?upcoming_game=Schedule-Only&sport=NBA")
             await tab.clock.fast_forward(15_000)
             await expect(observed.locator('td[data-label="Posted odds"]')).to_have_text(
                 observed_price
@@ -788,9 +801,14 @@ class DashboardFollowBooks(PregameFixture):
                     if price["side"] == reference["selected_outcome"]
                 )
                 comparison = dialog.locator("#dashboard-odds-comparison dd")
-                await expect(comparison).to_have_text(
-                    ["25% (+300)", sportsbook["price_american"], reference["fair_odds"]]
-                )
+                await expect(comparison.nth(0)).to_have_text("25% (+300)")
+                await expect(comparison.nth(2)).to_have_text(reference["fair_odds"])
+                references = dialog.locator("#dashboard-reference-comparison")
+                await references.locator("summary").click()
+                await expect(
+                    references.get_by_role("row").filter(has_text="Selected")
+                ).to_contain_text(sportsbook["price_american"])
+                await references.locator("summary").click()
                 await selected_budget(500, 25)
                 hundred = await selected_budget(100, 25)
                 assert hundred["size_status"] == "partial_size"
@@ -880,10 +898,10 @@ class DashboardFollowBooks(PregameFixture):
                 assert (await final_export.json())["native_offer"] == opening_native
 
                 current_history = dialog.get_by_role(
-                    "link", name="Current quote in Data"
+                    "link", name="Current quote evidence"
                 )
                 original_history = dialog.get_by_role(
-                    "link", name="Original quote in Data"
+                    "link", name="Original quote evidence"
                 )
                 original_href = await original_history.get_attribute("href")
                 assert parse_qs(urlparse(original_href).query)["revision"] == [
@@ -916,7 +934,7 @@ class DashboardFollowBooks(PregameFixture):
                     assert abs((await button.bounding_box())["y"] - row_top) <= 24
                     await expect(
                         tab.get_by_role("searchbox", name="Game")
-                    ).to_have_count(0)
+                    ).to_have_value("")
                     await expect(tab.locator("#dashboard-view")).to_have_value(view)
                 else:
                     await tab.get_by_role(
@@ -1047,16 +1065,18 @@ class DashboardCommittedBooks(LatestBoardFixture):
                     "() => dashboardNotices.some(notice => notice.ready)"
                 )
                 await expect(page.locator("#dashboard-rows > tr")).to_have_count(0)
-                await page.locator("#dashboard-support > summary").click()
-                venue_books = page.get_by_role("region", name="Venue markets")
-                await expect(venue_books.get_by_role("listitem")).to_have_count(4)
-                coverage = page.locator("#dashboard-liquidity-coverage")
+                venue_books = page.locator("#dashboard-venue-books")
+                await expect(venue_books.locator("li")).to_have_count(4)
+                admin = await page.context.new_page()
+                await admin.goto(market_coverage_url(page.url))
+                coverage = admin.locator("#dashboard-liquidity-coverage")
                 control = coverage.get_by_text("Liquidity coverage", exact=True)
                 await control.click()
                 await expect(
                     coverage.get_by_text("No stored offers", exact=True)
                 ).to_have_count(len(venues))
                 await control.click()
+                await admin.close()
                 table = page.get_by_role("table", name="Latest saved snapshot")
                 for venue in venues:
                     event = native_event(
@@ -1319,7 +1339,7 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
 
     def serve(route):
         url = urlparse(route.request.url)
-        if url.path == "/":
+        if url.path in ("/", "/admin"):
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/research/dashboard-live":
             if send_wrong_scope:
@@ -1368,7 +1388,6 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
         };""")
         page.route("**/*", serve)
         page.goto("http://predict.fixture/?board_sport=NBA")
-        page.locator("#dashboard-support > summary").click()
         card = page.locator('[data-venue="novig"]')
         count = card.locator(".dashboard-venue-price-count")
         arrivals = page.locator("#dashboard-new-list button")
@@ -1502,7 +1521,7 @@ def test_focused_board_ranks_new_offers_outside_prepared_rows():
 
     def serve(route):
         url = urlparse(route.request.url)
-        if url.path == "/":
+        if url.path in ("/", "/admin"):
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/research/dashboard":
             route.fulfill(json=full)
@@ -1839,7 +1858,7 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
     def serve(route):
         nonlocal hockey_updates
         url = urlparse(route.request.url)
-        if url.path == "/":
+        if url.path in ("/", "/admin"):
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/research/dashboard":
             full_reads.append(route.request.url)
@@ -2284,7 +2303,7 @@ def test_prepared_dashboard_reconciles_missed_withdrawal_on_reconnect(interrupti
 
     def serve(route):
         url = urlparse(route.request.url)
-        if url.path == "/":
+        if url.path in ("/", "/admin"):
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/research/dashboard":
             full_reads.append(route.request.url)
@@ -2918,7 +2937,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
             route.abort()
             return
         requests.append(url.path)
-        if url.path == "/":
+        if url.path in ("/", "/admin"):
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/research/dashboard":
             if mode["state"] == "failed":
@@ -3029,10 +3048,8 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         expect(
             table.get_by_role("columnheader", name="Recorded EV", exact=True)
         ).to_have_attribute("aria-sort", "descending")
-        for value in ("+100", "+120"):
-            expect(
-                table.get_by_role("cell", name=re.compile(re.escape(value) + "$"))
-            ).to_be_visible()
+        expect(table.locator(".dashboard-fair-value")).to_have_text("+100")
+        expect(table.locator(".dashboard-posted-price")).to_have_text("+120")
         expect(
             table.locator('td[data-label="Recorded EV"], td[data-label="EV"]')
         ).to_have_text(re.compile(r"^\+\d+(?:\.\d+)?%$"))
@@ -3092,11 +3109,12 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         expect(table).to_be_visible()
         coverage = page.locator("#dashboard-liquidity-coverage")
         expect(coverage).to_be_hidden()
-        page.locator("#dashboard-support > summary").click()
+        page.goto(market_coverage_url(page.url))
         coverage.get_by_text("Liquidity coverage", exact=True).click()
         expect(coverage.get_by_role("cell", name="30.0%", exact=True)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         coverage.get_by_text("Liquidity coverage", exact=True).click()
+        page.go_back()
 
         expect(page.get_by_label("Rows per page")).to_have_value("50")
         page.locator(".dashboard-more-filters > summary").click()
@@ -3171,12 +3189,7 @@ def test_dashboard_keeps_board_and_reads_the_exact_offer(width):
         page.get_by_role("button", name="Refresh Dashboard").click()
         expect(status).to_have_text("Some odds pulls are incomplete.")
         expect(other_trigger).to_be_visible()
-        page.locator("#dashboard-support > summary").click()
-        diagnostics = page.locator("#diagnostics")
-        diagnostics.get_by_text("Diagnostics", exact=True).click()
-        expect(
-            diagnostics.get_by_role("link", name="Men’s D1 collection jobs")
-        ).to_have_attribute("href", "/settings#mens-d1-jobs")
+        expect(page.locator("#dashboard-support")).to_be_hidden()
         page.get_by_role("button", name="Clear filters").click()
         expect(table).to_be_visible()
 
@@ -3304,7 +3317,7 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
 
     def serve(route):
         url = urlparse(route.request.url)
-        if url.path == "/":
+        if url.path in ("/", "/admin"):
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/research/dashboard":
             assert parse_qs(url.query)["view"] == ["all"]
@@ -3465,7 +3478,7 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
         )
         dialog.get_by_role("button", name="Close", exact=True).click()
         coverage = page.locator("#dashboard-liquidity-coverage")
-        page.locator("#dashboard-support > summary").click()
+        page.goto(market_coverage_url(page.url))
         coverage.get_by_text("Liquidity coverage", exact=True).click()
         expect(coverage.get_by_text("24-hour slate and next 2 hours")).to_be_visible()
         expect(
@@ -3687,7 +3700,7 @@ def test_open_dashboard_amount_retains_through_cache_window_then_rechecks_same_s
         if native:
             summary = dialog.locator(".native-quote-summary")
             comparison = dialog.locator("#dashboard-odds-comparison")
-            expect(comparison).to_contain_text("Caesars odds")
+            expect(comparison).to_contain_text("Caesars")
             expect(comparison.locator("dd").nth(2)).to_have_text("+105")
             expect(summary).not_to_contain_text("FanDuel")
             expect(summary).to_contain_text("$24.80 of $25.00 modeled")
@@ -4125,7 +4138,7 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
         ):
             failures.append((url.path, route.request.method))
             route.abort()
-        elif url.path == "/":
+        elif url.path in ("/", "/admin"):
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/research/dashboard":
             route.fulfill(
@@ -4203,6 +4216,7 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
         expect(
             page.locator('[data-venue="polymarket_us"] .dashboard-venue-price-count')
         ).to_have_text("6 markets with a stored price")
+        top = table.evaluate("el => el.getBoundingClientRect().top + scrollY")
         winner_button.click()
         dialog = page.get_by_role("dialog")
         expect(
@@ -4213,24 +4227,24 @@ def test_norfolk_polymarket_quiet_book_and_live_replacement_rank():
         expect(
             dialog.get_by_role("link", name="View market history")
         ).to_have_attribute("href", re.compile("revision="))
-        top = table.evaluate("el => el.getBoundingClientRect().top + scrollY")
-
         page.clock.run_for(10_000)
         expect(
             page.locator('[data-venue="polymarket_us"] .dashboard-venue-price-count')
         ).to_have_text("6 markets with a stored price")
+        hidden_rows = page.locator("#dashboard-rows > tr")
+        hidden_winner = page.locator('#dashboard-rows > tr[data-bet="washington"]')
         expect(
-            winner.locator('[data-label="Recorded EV"], [data-label="EV"]')
+            hidden_winner.locator('[data-label="Recorded EV"], [data-label="EV"]')
         ).to_contain_text("-0.43%")
-        expect(winner).to_contain_text("$252.50")
-        expect(rows.first).to_have_attribute("data-bet", "washington")
+        expect(hidden_winner).to_contain_text("$252.50")
+        expect(hidden_rows.first).to_have_attribute("data-bet", "washington")
         expect(
             dialog.get_by_role("heading", name=re.compile("Polymarket US"))
         ).to_be_visible()
-        assert table.evaluate("el => el.getBoundingClientRect().top + scrollY") == top
         assert evidence[0]["revision"] == [washington["revision"]]
         assert len(evidence) == 1
         dialog.get_by_role("button", name="Close", exact=True).click()
+        assert table.evaluate("el => el.getBoundingClientRect().top + scrollY") == top
         page.get_by_role("button", name="Refresh Dashboard").focus()
         page.clock.run_for(5_000)
         expect(rows.first).to_have_attribute("data-bet", "washington")
@@ -4265,8 +4279,8 @@ def test_dashboard_resumes_filtered_game_time_and_narrows_failed_read():
 
     def serve(route):
         url = urlparse(route.request.url)
-        if url.path in ("/", "/data"):
-            asset = "dashboard.html" if url.path == "/" else "data.html"
+        if url.path in ("/", "/admin", "/data", "/games"):
+            asset = "dashboard.html" if url.path in ("/", "/admin") else "data.html"
             route.fulfill(path=ASSETS / asset, content_type="text/html")
         elif url.path == "/api/research/dashboard":
             query = {key: value[0] for key, value in parse_qs(url.query).items()}
@@ -4308,9 +4322,9 @@ def test_dashboard_resumes_filtered_game_time_and_narrows_failed_read():
         page.goto(
             "http://predict.fixture/?board_sport=NBA&board_family=moneyline&board_search=Chicago&board_sort=oldest"
         )
-        expect(page.get_by_role("searchbox")).to_have_count(0)
+        expect(page.get_by_role("searchbox")).to_have_value("Chicago")
         expect(page.get_by_role("button", name="Quote age")).to_have_count(0)
-        assert "board_search" not in page.url and "board_sort" not in page.url
+        assert "board_search=Chicago" in page.url and "board_sort=oldest" in page.url
         page.get_by_label("Game time", exact=True).select_option("3")
         page.locator(".dashboard-more-filters > summary").click()
         expect(page.get_by_label("Show", exact=True)).to_have_value("")
@@ -4337,23 +4351,25 @@ def test_dashboard_resumes_filtered_game_time_and_narrows_failed_read():
             family="moneyline",
             view="fresh",
             horizon_hours="3",
+            search="Chicago",
+            sort="oldest",
         )
 
         page.get_by_role("button", name="Next", exact=True).click()
         expect(page.locator("#dashboard-page")).to_have_text("51–51 of 99 bets")
-        page.get_by_role("link", name="Data", exact=True).click()
-        page.get_by_role("link", name="Dashboard", exact=True).click()
+        page.get_by_role("link", name="Games", exact=True).click()
+        page.get_by_role("link", name="Markets", exact=True).click()
         expect(table).to_be_visible()
         expect(page.get_by_label("Game time", exact=True)).to_have_value("3")
         expect(page.locator("#dashboard-page")).to_have_text("51–51 of 99 bets")
-        assert reads[-1]["horizon_hours"] == "3" and "sort" not in reads[-1]
+        assert reads[-1]["horizon_hours"] == "3" and reads[-1]["sort"] == "oldest"
         expect(page.get_by_label("Show", exact=True)).to_have_value("fresh")
 
-        page.locator("#dashboard-support > summary").click()
+        page.goto(market_coverage_url(page.url))
         page.get_by_role("button", name="Show posted Novig prices").click()
         expect(page.get_by_label("Venue", exact=True)).to_have_value("novig")
         expect(table).to_be_visible()
-        assert reads[-1]["venue"] == "novig" and "search" not in reads[-1]
+        assert reads[-1]["venue"] == "novig" and reads[-1]["search"] == "Chicago"
 
 
 def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
@@ -4443,7 +4459,7 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
     def serve(route):
         url = urlparse(route.request.url)
         query = {key: value[0] for key, value in parse_qs(url.query).items()}
-        if url.path == "/":
+        if url.path in ("/", "/admin"):
             route.fulfill(path=ASSETS / "dashboard.html")
         elif url.path == "/api/research/dashboard":
             reads.append(query)
@@ -4531,8 +4547,9 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
                 re.compile(r"^\$134\.91(?: observed)?$"),
             ]
         )
-        expect(page.get_by_label("Min odds", exact=True)).to_be_visible()
+        expect(page.get_by_label("Min odds", exact=True)).to_be_hidden()
         page.locator(".dashboard-more-filters > summary").click()
+        expect(page.get_by_label("Min odds", exact=True)).to_be_visible()
         page.locator("#dashboard-min-depth").fill("50.50")
         page.locator("#dashboard-odds-min").fill("-250")
         page.locator("#dashboard-odds-max").fill("250")
@@ -4616,7 +4633,7 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
 
     def serve(route):
         url = urlparse(route.request.url)
-        if url.path == "/":
+        if url.path in ("/", "/admin"):
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/research/dashboard":
             broad_requests.append(parse_qs(url.query))
@@ -4668,7 +4685,7 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
         assert all(query["view"] == ["all"] for query in broad_requests)
 
         coverage = page.locator("#dashboard-liquidity-coverage")
-        page.locator("#dashboard-support > summary").click()
+        page.goto(market_coverage_url(page.url))
         coverage.get_by_text("Liquidity coverage", exact=True).click()
         status = coverage.get_by_role("status")
         retry = coverage.get_by_role("button", name="Refresh coverage")
@@ -4759,7 +4776,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
 
     def serve(route):
         url = urlparse(route.request.url)
-        if url.path == "/":
+        if url.path in ("/", "/admin"):
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/workspace/collection":
             route.fulfill(
@@ -4847,8 +4864,6 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         )
         expect(table.get_by_text("+120", exact=True)).to_be_visible()
         expect(board_coverage).to_be_hidden()
-        page.locator("#dashboard-support > summary").click()
-        expect(board_coverage).to_be_visible()
         expect(board_coverage).to_have_text(
             "At board check · 11 priced offers reviewed · 8 without current venue confirmation"
         )
@@ -4954,7 +4969,7 @@ def test_exact_native_amount_check_reopens_without_reviving_interrupted_depth():
 
     def serve(route):
         url = urlparse(route.request.url)
-        if url.path == "/":
+        if url.path in ("/", "/admin"):
             route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
         elif url.path == "/api/research/dashboard":
             route.fulfill(

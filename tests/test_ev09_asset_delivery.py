@@ -13,8 +13,9 @@ from tests.current_fixture import InjectedTestProvider
 from tests.test_current_state import owner
 
 
-PUBLIC_DESK_PAGES = {"/": "Dashboard", "/data": "Data", "/experiments": "Experiments",
-                     "/settings": "Settings"}
+PUBLIC_DESK_PAGES = {"/": "Markets · Predict", "/data": "Games · Predict", "/games": "Games · Predict",
+                     "/watchlist": "Watchlist · Predict", "/experiments": "Experiments",
+                     "/settings": "Settings", "/admin": "Administration"}
 
 
 class Assets(unittest.IsolatedAsyncioTestCase):
@@ -222,9 +223,9 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(f"<title>{title}</title>", html)
                 self.assertIn('data-workspace-nav', html)
             navigation = await (await client.get('/view/current/workspace-nav.js')).text()
-            for title in ('Dashboard', 'Data', 'Experiments', 'Audit', 'Settings'):
+            for title in ('Markets', 'Games', 'Experiments', 'Watchlist', 'Settings'):
                 self.assertIn(f"label:'{title}'", navigation)
-            self.assertIn("href:'/admin?section=data-flow'", navigation)
+            self.assertNotIn("label:'Audit'", navigation)
             response = await client.get('/view/current/predict-icon.png')
             self.assertTrue((await response.read()).startswith(b"\x89PNG\r\n\x1a\n"))
 

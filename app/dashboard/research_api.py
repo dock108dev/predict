@@ -434,6 +434,20 @@ def mount(app, *, prepared=None):
             value = await joined(data_upcoming.read, reads.connector, dict(request.query))
         return web.json_response(value, headers=HEADERS)
 
+    async def game_research(request):
+        query = request.query
+        if set(query) != {'event_id', 'kickoff'} or not 0 < len(query['event_id']) <= 256:
+            raise PublicRequestError('An exact game event and kickoff are required.')
+        try:
+            kickoff = datetime.fromisoformat(query['kickoff'])
+            if kickoff.tzinfo is None:
+                raise ValueError()
+        except ValueError:
+            raise PublicRequestError('A timestamp with a timezone is required.') from None
+        async with admission():
+            value = await joined(data_upcoming.research_for_game, reads.connector, query['event_id'], kickoff)
+        return web.json_response(value, headers=HEADERS)
+
     async def dashboard(request):
         request_started = monotonic()
         from app.collection.current_aggregate_policy import MARKET_FAMILIES
@@ -610,6 +624,21 @@ def mount(app, *, prepared=None):
             return web.Response(text=json.dumps(value, sort_keys=True, indent=2, allow_nan=False)+'\n',
                 content_type='application/json', headers=headers)
         add_follow_anchor(value, query)
+        return web.json_response(value, headers=HEADERS)
+
+    async def native_market_history(request):
+        from app.storage.native_market_history import read
+
+        query = dict(request.query)
+        if (set(query) != offer_keys or not query['market_id'] or len(query['market_id']) > 1024
+                or not re.fullmatch(r'[0-9a-f]{64}', query['offer_id'])
+                or not re.fullmatch(r'[0-9a-f]{64}', query['revision'])
+                or query['pull_id'] != 'native:' + query['revision']):
+            raise PublicRequestError('An exact native market, pull, offer and revision are required.')
+        async with admission():
+            value = await joined(read, reads.connector, query)
+        if value is None:
+            raise web.HTTPNotFound(reason='The selected native observation is no longer retained.')
         return web.json_response(value, headers=HEADERS)
 
     async def dashboard_liquidity(request):
@@ -852,6 +881,8 @@ def mount(app, *, prepared=None):
     app.router.add_get('/api/research/markets', markets)
     app.router.add_get('/api/research/data-upcoming', upcoming_games)
     app.router.add_get('/api/research/market-history-last-seen', last_seen)
+    app.router.add_get('/api/research/native-market-history', native_market_history)
+    app.router.add_get('/api/research/game-research', game_research)
     app.router.add_get('/api/research/dashboard', dashboard)
     app.router.add_get('/api/research/dashboard-live', dashboard)
     app.router.add_get('/api/research/dashboard-updates', updates.stream)
