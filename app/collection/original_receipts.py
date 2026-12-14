@@ -28,8 +28,9 @@ from .sgo_capabilities import supported_odd
 FORMAT = 'predict-original-response-1'
 PARSER_VERSION = 'sgo-full-game-points-1'
 # A storage allocation, not a coverage/completion target. No automatic deletion.
-MAX_COMPRESSED_BYTES = 128 * 1024 * 1024
-MAX_RECEIPTS = 16_384
+# Temporary recovery runway sized from the recorded 4,093-receipt busy day.
+MAX_COMPRESSED_BYTES = 224 * 1024 * 1024
+MAX_RECEIPTS = 32_768
 MANIFEST_RUNWAY = 64 * 1024
 # December campaign runway, separate from the ordinary archive allocation.
 # The prior eight days averaged under 10 KiB per full-alt event and the

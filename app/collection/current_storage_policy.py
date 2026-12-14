@@ -22,10 +22,12 @@ LOCAL_SQL_BYTE_CAP = 2 * GIB
 
 
 def database_byte_cap(gib):
+    if gib == '4.75':
+        return 4 * GIB + 3 * GIB // 4
     if gib == '4.5':
         return 4 * GIB + GIB // 2
     if gib not in ('2', '3', '4'):
-        raise ValueError('PREDICT_DATABASE_CAP_GIB must be 2, 3, 4, or 4.5')
+        raise ValueError('PREDICT_DATABASE_CAP_GIB must be 2, 3, 4, 4.5, or 4.75')
     return int(gib) * GIB
 
 

@@ -26,7 +26,8 @@ ORDINARY_LEASE_METADATA_BYTES = 128
 ORDINARY_PAGE_LEASE = timedelta(minutes=2)
 # Working discovery and exact-reference reads retain only manifests and
 # membership here. Leave a bounded reserve for them if saved research fills up.
-ORDINARY_INTAKE_RESERVE_BYTES = 64 * 1024 * 1024
+# Recovery runway while the oldest retained intake moves to verified archive.
+ORDINARY_INTAKE_RESERVE_BYTES = 96 * 1024 * 1024
 
 # Acquisition history predates the safe projection. Match known producer
 # values exactly so old exception messages cannot pass as reason codes.

@@ -72,7 +72,7 @@ def test_retention_cap_reports_gap_without_deleting_prior_evidence(tmp_path, lim
 
 
 def test_retention_resumes_after_previous_count_cap_without_rewriting_history(tmp_path):
-    previous_cap = 4096
+    previous_cap = 16_384
     raw = receipt()
     saved = capture(PARAMS, raw, root=tmp_path, max_receipts=previous_cap)
     start = datetime.fromisoformat(raw.received_at)
@@ -88,7 +88,7 @@ def test_retention_resumes_after_previous_count_cap_without_rewriting_history(tm
     with writable(tmp_path) as manifest:
         manifest.executemany('INSERT INTO receipt VALUES (?,?,?,?)', existing_receipts())
 
-    missed = replace(raw, body=raw.body + b' ', received_at=(start + timedelta(hours=2)).isoformat())
+    missed = replace(raw, body=raw.body + b' ', received_at=(start + timedelta(hours=5)).isoformat())
     with (patch('app.collection.original_receipts.gzip.compress') as compress,
           patch('app.collection.original_receipts.Path.glob') as scan):
         refusal = capture(PARAMS, missed, root=tmp_path, max_receipts=previous_cap)
@@ -96,7 +96,7 @@ def test_retention_resumes_after_previous_count_cap_without_rewriting_history(tm
         assert refusal['fields'] == saved['fields']
         compress.assert_not_called()
         scan.assert_not_called()
-    next_raw = replace(raw, body=raw.body + b'  ', received_at=(start + timedelta(hours=3)).isoformat())
+    next_raw = replace(raw, body=raw.body + b'  ', received_at=(start + timedelta(hours=6)).isoformat())
     recovered = capture(PARAMS, next_raw, root=tmp_path)
 
     assert recovered['state'] == 'retained'
@@ -105,7 +105,7 @@ def test_retention_resumes_after_previous_count_cap_without_rewriting_history(tm
     assert lookup(sha256(missed.body).hexdigest(), root=tmp_path)['state'] == 'not_recorded'
     current = status(root=tmp_path)
     assert current['captured_receipts'] == previous_cap + 1
-    assert current['receipt_cap'] == 16_384
+    assert current['receipt_cap'] == 32_768
     assert [(gap['reason'], gap['count']) for gap in current['gaps']] == [('receipt_count_cap', 1)]
 
 

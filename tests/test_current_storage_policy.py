@@ -26,6 +26,7 @@ class Policy(unittest.TestCase):
         for gib in (2, 3, 4):
             self.assertEqual(database_byte_cap(str(gib)), gib * GIB)
         self.assertEqual(database_byte_cap('4.5'), 4 * GIB + GIB // 2)
+        self.assertEqual(database_byte_cap('4.75'), 4 * GIB + 3 * GIB // 4)
         for invalid in ('', '1', '4.1', '5', 'unlimited'):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'PREDICT_DATABASE_CAP_GIB'):
                 database_byte_cap(invalid)

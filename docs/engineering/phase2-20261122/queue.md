@@ -2,6 +2,84 @@
 
 The [Predict redesign delivery tracker](../../design/redesign-delivery.md) records the Markets, Games and quantitative research assignment. This queue retains the operational pipeline and release history.
 
+## Active assignment — SportsGameOdds storage recovery and retention
+
+On December 14 the hosted 1:20 PM Eastern monitor completed part of its scope
+and hit `research_retention_capacity`. The following scheduled runs returned
+zero events through 4:50 PM Eastern. The displayed 1:50 PM receipt came from
+a one-event T−10 response that failed persistence. Hosted status was still
+stale at 4:58 PM Eastern. From November 30 through this incident, hosted run
+history records 57 scheduled monitor runs with this reason across six dates.
+
+The measured 64 MiB ordinary intake reserve had 2,467,905 bytes available for
+a 2,468,224-byte page reservation. Including protected checkpoint commitments,
+the shared logical allowance was about 56 MiB over its limit. The physical SQL
+allowance still had about 360 MiB under its 4.5 GiB ceiling and the server
+filesystem had about 13 GiB free. Recheck all three limits before recovery.
+The recorded baseline is local `main` and hosted web at `cebdbd4e`, hosted
+collector and archive at `6da8c11b`, and schema `147_pregame_clock.sql`.
+
+The lead owns one assignment with two delivery checkpoints.
+
+1. Restore hosted collection under measured logical, physical SQL and disk
+   allowances. Trace a normal scheduled SGO request through an accepted
+   receipt, committed reference prices and the owner-facing read. Preserve
+   existing source controls, account limits, holds and experiment history.
+2. Give live intake and due T−10 captures protected capacity, with optional
+   research yielding under pressure. Reclaim eligible PostgreSQL history in
+   verified, replayable batches, including historical reader cutover before
+   any reclaim. Check the separate original-response stores and include their
+   bounds in the storage lifecycle. Report committed quote freshness, the
+   specific capacity blocker and archive backlog in Settings. Exercise full
+   research, archive interruption and restart, due T−10 persistence, exact
+   historical replay and a reclaim cycle in disposable integration before
+   following a scheduled refresh, eligible checkpoint and archive cycle on
+   the installed release.
+
+Use the [storage ownership contract](../../storage-ownership.md),
+[archive verification](../../odds-archive-operations.md) and
+[hosted release runbook](../../hetzner.md). Record the implementation and
+verified outcome here. Recovery and implementation were pending at the
+read-only 4:58 PM Eastern hosted check.
+
+### Recovery preflight at 5:41 PM Eastern
+
+Installed revisions and schema matched the baseline. The 5:20 PM scheduled
+Monitor reported zero events and `research_retention_capacity`. The latest
+accepted ordinary receipt was at 1:21:14 PM Eastern. Dispatch was enabled and
+the runtime reported no global Stop or source pauses.
+
+| Meter | Measured before recovery | Managed recovery allocation |
+| --- | ---: | ---: |
+| Ordinary metadata headroom, with zero active page leases | 2,467,905 B | 36,022,337 B at the same footprint |
+| Ordinary page and lease reservation | 2,468,224 B | Same |
+| Shared logical usage before held and future obligations | 2,657,176,369 B | Cap raised from 2,632 to 2,728 MiB |
+| Shared reservations and additional eligible commitments | 80,123,904 B held + 81,002,496 B additional | 42,212,559 B unreserved after both at the same footprint |
+| Durable PostgreSQL usage | 4,403,977,239 B of 4.5 GiB | 4.75 GiB |
+| Original ordinary bodies | 16,384 entries, 98,332,749 compressed B | 32,768 entries and 224 MiB |
+| Original T−10 bodies | 115 entries, 3,982,971 compressed B | 4,096 entries and 256 MiB, unchanged |
+
+The busiest recent SQL metadata day used 8,582,411 estimated bytes. The
+ordinary store recorded 19,263 count-cap gaps, with a busy day of 4,093
+receipts and 28,463,573 bytes before the cap. The protected store had no
+recorded gaps. Both their paths, the database including WAL, archive and
+working staging, and the backup spool and migration directories share
+the root device. It had 13,305,806,848 bytes available. WAL already used
+654,323,712 bytes and the odds archive occupied 3,055,554,560 bytes with
+zero staged odds bytes. The online backup preflight required 10,764,498,967
+bytes. The two verified on-host rollback copies were 2,100,891,454 and
+2,176,868,757 bytes. The recovery release has no migration workspace
+requirement. Recheck the shared disk before schema maintenance.
+
+At the existing three-times SQL admission estimate, the captured slate's
+held and future storage would use 482,082,816 bytes and previously exceed
+the durable cap by 62,610,455 bytes including the fixed allowance. The
+new cap leaves about 196 MiB after those commitments. The backup margin
+is about 2.54 GB before future writes. The immediate evidence stops at
+one normal scheduled dispatch joined to accepted membership, committed
+quotes, and the authenticated Markets or Games view and Market Coverage,
+with continued Kalshi, Polymarket US and Novig pricing.
+
 ## December 13 results recovery and worker isolation
 
 The hosted preflight found 165 recent outcomes refused before dispatch.
