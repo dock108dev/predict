@@ -6,6 +6,7 @@ import {nativePriceMath, priceMath} from './price-math.js';
 import {compareReadTimes} from './dashboard-committed.js';
 import {adjustViewport, visibleDashboardRow} from './dashboard-position.js';
 import {watchButton} from './watchlist.js';
+import {isTradingVenue} from './workspace-scope.js';
 
 const families = {moneyline: 'Moneyline', spread: 'Spread', total: 'Total'};
 const fields = ['search', 'sport', 'hours', 'date', 'family', 'odds_min', 'odds_max'];
@@ -116,7 +117,8 @@ function lineSummary(offer, family) {
   const item = node('span', undefined, 'data-main-line');
   if (offer.revision) item.dataset.offerRevision = offer.revision;
   item.append(node('strong', offerLabel(offer, family)), node('span', odds(offer.american), 'data-main-odds'));
-  const meta = node('small', [venue(offer.book), offer.reference && 'Sportsbook reference',
+  const source = offer.reference ? (isTradingVenue(offer.book) ? 'SportsGameOdds quote' : 'Sportsbook reference') : null;
+  const meta = node('small', [venue(offer.book), source,
     offer.fair_odds && (offer.last_observed ? 'Saved fair ' : 'Fair ') + odds(offer.fair_odds),
     offer.reference_book && venue(offer.reference_book)].filter(Boolean).join(' · '));
   const ev = number(offer.ev);
@@ -291,7 +293,8 @@ function renderGame(game, query, navigate, disclosureState, focusHeading, resear
     if (market.main.length) section.append(offerList(market.main, family));
     else if (!references.length) section.append(node('p', 'No current main lines.', 'research-muted'));
     if (references.length) {
-      section.append(disclosure(family + ':references', 'Sportsbook main lines',
+      const label = references.some(offer => isTradingVenue(offer.book)) ? 'SportsGameOdds main lines' : 'Sportsbook main lines';
+      section.append(disclosure(family + ':references', label,
         offerList(references, family), disclosureState, !market.main.length));
     }
     if (alternates.length) {
@@ -345,6 +348,7 @@ export function cancelUpcoming() {
 
 export function showUpcoming(query, navigate) {
   cancelUpcoming();
+  if (query.get('hours') === '24') query.delete('hours');
   const event = query.get('upcoming_game');
   form.hidden = Boolean(event);
   for (const name of fields) form.elements.namedItem(name).value = query.get(name) || '';

@@ -33,6 +33,7 @@ def test_upcoming_game_retry_leaves_the_error_visible_until_prices_recover():
                     dict(id="fixture", title="Away at Home", sport="NBA",
                          starts_at=(now + timedelta(hours=1)).isoformat(),
                          markets=dict(spread=dict(main=[
+                             dict(book="novig", side="away", line="2.5", american=110, reference=True),
                              dict(book="fanduel", side="home", line="-2.5", american=-110, reference=True),
                          ]))),
                 ]
@@ -54,8 +55,9 @@ def test_upcoming_game_retry_leaves_the_error_visible_until_prices_recover():
         """)
         page.clock.install()
         page.route("**/*", serve)
-        page.goto("http://predict.test/games?odds_min=-110")
+        page.goto("http://predict.test/games?hours=24&odds_min=-110")
         status = page.locator("#data-upcoming-status")
+        expect(page.get_by_label("Game time")).to_have_value("")
         expect(status).to_have_text("Stored data reads are busy. Retry shortly.")
         page.evaluate("gameStream.onmessage()")
         page.clock.fast_forward(1000)
@@ -64,6 +66,8 @@ def test_upcoming_game_retry_leaves_the_error_visible_until_prices_recover():
         page.clock.fast_forward(5000)
         expect(status).to_have_text("Trading prices delayed. 1 game from available prices")
         expect(page.get_by_role("link", name="Away at Home")).to_be_visible()
+        expect(page.get_by_text("Novig · SportsGameOdds quote", exact=True)).to_be_visible()
+        expect(page.get_by_text("FanDuel · Sportsbook reference", exact=True)).to_be_visible()
         expect(page.locator("[data-upcoming-id]")).to_contain_text("-110")
         assert reads == 2
         page.get_by_role("button", name="Reload prices").click()
