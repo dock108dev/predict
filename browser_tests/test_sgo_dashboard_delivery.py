@@ -315,7 +315,10 @@ class SGODashboardDelivery(PregameFixture):
             fair = row.locator('td[data-label="Fair odds"]')
             ev = row.locator('td[data-label="Recorded EV"]')
             await expect(evidence).to_have_attribute("data-exact-quote", exact(initial))
-            await expect(fair).to_have_text(initial["display"]["fair_odds"])
+            await expect(fair.locator(".dashboard-fair-value")).to_have_text(
+                initial["display"]["fair_odds"]
+            )
+            await expect(fair.get_by_text("FanDuel", exact=True)).to_be_visible()
             first_page, second_page = [
                 await (
                     await tab.request.get(
