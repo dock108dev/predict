@@ -386,7 +386,9 @@ def test_data_game_exact_export_checkpoint_and_back():
             "&provider=sportsgameodds&reference_scope=selected"
         )
         expect(page.locator("#catalog-status")).to_contain_text("1 game")
-        expect(page.locator("nav[aria-label=Main] a")).to_have_count(3)
+        expect(
+            page.get_by_role("navigation", name="Main").get_by_role("link")
+        ).to_have_text(["Dashboard", "Data", "Experiments", "Audit", "Settings"])
         expect(
             page.get_by_role("navigation", name="Data sections").get_by_role("link")
         ).to_have_text(["Upcoming games", "Market history", "Game scores"])
