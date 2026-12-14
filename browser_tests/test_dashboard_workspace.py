@@ -168,7 +168,7 @@ class DashboardUpcoming(PregameFixture):
             await expect(observed).to_contain_text("-20.00%")
             await expect(
                 observed.locator('td[data-label="Observed size"]')
-            ).to_contain_text("observed")
+            ).to_have_text(re.compile(r"^\$[\d,.]+$"))
             observed_price = await observed.locator(
                 'td[data-label="Posted odds"]'
             ).inner_text()
@@ -193,7 +193,7 @@ class DashboardUpcoming(PregameFixture):
             )
             await expect(
                 thin.locator('td[data-label="Observed size"]')
-            ).to_contain_text("observed")
+            ).to_have_text(re.compile(r"^\$[\d,.]+$"))
             bounded = await tab.request.get(
                 str(
                     server.make_url(
@@ -266,7 +266,7 @@ class DashboardUpcoming(PregameFixture):
             )
             await expect(
                 thin.locator('td[data-label="Observed size"]')
-            ).to_contain_text("observed")
+            ).to_have_text(re.compile(r"^\$[\d,.]+$"))
             await tab.locator(".dashboard-more-filters > summary").click()
             await tab.get_by_label("Show", exact=True).select_option("ranked")
             await expect(
@@ -1961,7 +1961,7 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
             notice("NBA", "NHL")
         expect(status).to_have_text("Live updates delayed for NBA.")
         expect(page.locator("#dashboard-saved-as-of")).to_contain_text(
-            "Board read" if full_failure else "Board snapshot"
+            "Board read" if full_failure else "Board updated"
         )
         expect(basketball.get_by_text("+8.00%", exact=True)).to_be_visible()
         expect(basketball.get_by_text("$125.00 supported", exact=True)).to_be_visible()
@@ -4857,7 +4857,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         page.clock.run_for(15_000)
         expect(loading).to_be_hidden()
         expect(snapshot_clock).to_contain_text(
-            "Last published board" if legacy_frame else "Board snapshot"
+            "Last published board" if legacy_frame else "Board updated"
         )
         expect(snapshot_clock.locator("time")).to_have_attribute(
             "datetime", built.isoformat()
@@ -4893,7 +4893,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         expect(table.get_by_text("+115", exact=True)).to_be_visible()
         expect(table.get_by_text("+7.50%", exact=True)).to_be_visible()
         expect(positive.first).to_have_text("+8.00%")
-        expect(snapshot_clock).to_contain_text("Board snapshot")
+        expect(snapshot_clock).to_contain_text("Board updated")
         assert page.evaluate("window.scrollY") == 420
         assert all(
             "pins" not in parse_qs(urlparse(route.request.url).query) for route in reads

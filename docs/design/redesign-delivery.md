@@ -40,3 +40,10 @@ The [canonical specification](../../DESIGN.md) applies to the installed routes. 
 Chromium reviewed the integrated product at phone, foldable, tablet and desktop widths, with light and dark themes and a 200% text reflow probe. WebKit replayed Results, original ledger math and Analysis at 390, 768 and 1440 CSS pixels. A chart redraw triggered an undelivered ResizeObserver warning in WebKit. Scheduling redraws with animation frames closed that case across all three widths.
 
 The owner’s private review package retains the exact hosted metrics and before-and-after captures. Qualifying late market comparisons and complete schedule coverage remain dependent on retained evidence. All engineering review statuses remain separate from owner acceptance.
+
+## Owner feedback on December 14
+
+- Adopted the white and neutral gray workspace in `DESIGN.md` with blue for navigation, actions and focus. The earlier rendered reviews describe their respective candidates.
+- Upcoming Games pages the schedule before reading prices unless an odds filter determines membership. Unknown venue lines need a published sportsbook reference before the query reads the snapshot for main-line evidence. A slower source can time out independently while the schedule and prices from the other source remain available.
+- The Markets board shares a common fee budget across rows when the amounts match. The study shows the prediction range beside its assessment, shortens the ledger labels and exposes market-history calculation counts on demand.
+- The active campaign’s missing late-price and sportsbook-dispersion statistics trace to unavailable exact book evidence in the current snapshot store. Its two pending grades traced to outcome requests refused before dispatch by the retained-evidence capacity guard. Both require their original evidence for analysis or grading.

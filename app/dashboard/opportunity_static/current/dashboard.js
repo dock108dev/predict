@@ -33,6 +33,7 @@ const next = byId('dashboard-next');
 const filters = byId('dashboard-filters');
 const applied = byId('dashboard-applied');
 const rankedCount = byId('dashboard-ranked-count');
+const effectiveBasis = byId('dashboard-effective-basis');
 const liveFilterControls = byId('dashboard-live-filters');
 const savedAsOf = byId('dashboard-saved-as-of');
 const snapshotLabel = savedAsOf.querySelector('span');
@@ -706,7 +707,7 @@ function recentButton(key) {
 
 function quoteAge(row) {
   if (row.observed_board) return ageNode(row.saved_price?.as_of || row.times?.confirmed_at ||
-    row.times?.received_at || row.times?.source_at, 'Last seen ', dashboardClock.now());
+    row.times?.received_at || row.times?.source_at, '', dashboardClock.now());
   if (row.price_is_saved && row.saved_price_at) return ageNode(row.saved_price_at, 'Last seen ', dashboardClock.now());
   if (row.times?.confirmed_at) {
     const now = dashboardClock.now();
@@ -732,8 +733,8 @@ function bookCue(row) {
     const quantity = number(price?.observed_quantity);
     const size = purchase ?? (row.venue === 'prophetx' ? quantity : null);
     const modeled = number(row.liquidity?.modeled_stake_usd);
-    const known = size !== null ? `${cash.format(size)} observed` : quantity !== null
-      ? `${quantity.toLocaleString('en-US', {maximumFractionDigits: 6})} units observed`
+    const known = size !== null ? cash.format(size) : quantity !== null
+      ? `${quantity.toLocaleString('en-US', {maximumFractionDigits: 6})} units`
       : modeled !== null ? `${cash.format(modeled)} supported` : 'Size not recorded';
     const cue = node('span', known, 'dashboard-book-cue');
     if (row.last_seen || row.book_status === 'withdrawn') cue.append(node('small', quoteStatus(row)));
@@ -929,7 +930,7 @@ function savedFairBadge(row) {
   return badge;
 }
 
-function offerRow(row, expanded) {
+function offerRow(row, expanded, sharedBasis) {
   const tr = node('tr', undefined, 'workspace-open-row');
   tr.dataset.bet = betKey(row);
   tr.setAttribute('role', 'row');
@@ -955,7 +956,7 @@ function offerRow(row, expanded) {
   const effective = row.price_is_saved || row.last_seen ? null : afterFeeOdds(depth);
   const effectiveNote = effective ? priceBasis(depth) : depth?.fee_mode?.enabled === false ? 'Fees excluded' : 'Unavailable';
   cell(tr, 'After fees', node('span', effective || '—', 'dashboard-effective-value'),
-    ...(effectiveNote ? [node('small', effectiveNote)] : []));
+    ...(effectiveNote && effectiveNote !== sharedBasis ? [node('small', effectiveNote)] : []));
   const fairSaved = row.display.fair_odds && (row.fair_is_saved || saved || row.last_seen);
   const book = row.fair_is_saved ? row.saved_reference?.book : row.reference_book || row.reference?.book;
   const fair = node('span', row.display.fair_odds, 'dashboard-fair-value');
@@ -1768,6 +1769,12 @@ unfollow.onclick = () => {
 inspectorFollow.onclick = () => { if (selectedQuote) followOffer(selectedQuote.row); };
 
 function reconcileRows(groups, protectedBets) {
+  const bases = groups.filter(row => !row.price_is_saved && !row.last_seen &&
+    afterFeeOdds(row.savedLiquidity || row.liquidity))
+    .map(row => priceBasis(row.savedLiquidity || row.liquidity));
+  const sharedBasis = bases.length > 1 && bases[0] && bases.every(basis => basis === bases[0]) ? bases[0] : null;
+  effectiveBasis.hidden = !sharedBasis;
+  effectiveBasis.textContent = sharedBasis ? `After fees · ${sharedBasis}` : '';
   const byBet = new Map(groups.map(row => [betKey(row), row]));
   const ordered = groups.every((row, index) => !index || compareRankedOffers(groups[index - 1], row) <= 0);
   const hasLive = !rankedView() || groups.some(row => liveEV(row));
@@ -1779,7 +1786,7 @@ function reconcileRows(groups, protectedBets) {
   let nextRow = null;
   for (const row of [...groups].reverse()) {
     const key = betKey(row);
-    const signature = JSON.stringify([row, ...[row, ...row.other_quotes].map(quote => quoteStatus(quote))]);
+    const signature = JSON.stringify([row, sharedBasis, ...[row, ...row.other_quotes].map(quote => quoteStatus(quote))]);
     const previousRow = existing.get(key);
     let element = previousRow;
     if (!previousRow || renderedQuotes.get(previousRow) !== signature) {
@@ -1787,7 +1794,7 @@ function reconcileRows(groups, protectedBets) {
         .map(item => item.dataset.lastSeen));
       const expanded = previousRow?.querySelector('details[open]') ||
         row.other_quotes.some(quote => quote.last_seen && !priorAlternates.has(focusKey(quote)));
-      const replacement = offerRow(row, Boolean(expanded));
+      const replacement = offerRow(row, Boolean(expanded), sharedBasis);
       if (element && (rankedView() || protectedBets.has(key))) updateOfferRow(element, replacement);
       else {
         element = replacement;
@@ -1912,7 +1919,7 @@ function renderSnapshotClock(packet) {
   if (savedAsOf.hidden) return;
   savedAsOf.dataset.state = savedBoard() ? 'saved' : 'checked';
   snapshotLabel.textContent = savedView() ? 'Snapshot read' : savedBoard() ? 'Last published board'
-    : packet?.snapshot_built_at ? 'Board snapshot built' : 'Board read';
+    : packet?.snapshot_built_at ? 'Board updated' : 'Board read';
   snapshotTime.dateTime = at;
   snapshotTime.title = evidenceClock(at);
   snapshotTime.textContent = dateTime(at);

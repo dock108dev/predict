@@ -1,17 +1,17 @@
 :root .research-page.workbench-page.decision-workspace {
-  --decision-ink: light-dark(#20291f, #e9eee5);
-  --decision-muted: light-dark(#465348, #b7c3b7);
-  --decision-line: light-dark(#b4beb0, #536453);
-  --decision-wash: light-dark(#e8ece1, #29372c);
-  --decision-accent: light-dark(#843c27, #ffba9d);
-  --decision-positive: light-dark(#206244, #a5dbb3);
-  --decision-negative: light-dark(#922f2b, #ffa9a1);
-  --decision-warning: light-dark(#774c17, #ebc58a);
+  --decision-ink: light-dark(#141414, #f2f2f2);
+  --decision-muted: light-dark(#505050, #b8b8b8);
+  --decision-line: light-dark(#c9c9c9, #4c4c4c);
+  --decision-wash: light-dark(#f2f2f2, #262626);
+  --decision-accent: light-dark(#064fba, #8ab8ff);
+  --decision-positive: light-dark(#006340, #65dca4);
+  --decision-negative: light-dark(#a61326, #ff929e);
+  --decision-warning: light-dark(#834000, #ffc275);
   --workbench-gutter: clamp(.8rem, 3vw, 2.75rem);
   --decision-nav-gap: clamp(.65rem, 2vw, 1.55rem);
   --workbench-warning: var(--decision-warning);
-  --p-bg: light-dark(#f6f6ef, #171f18);
-  --p-surface: light-dark(#fafaf5, #202b22);
+  --p-bg: light-dark(#ffffff, #141414);
+  --p-surface: light-dark(#ffffff, #1b1b1b);
   --p-alternate: var(--decision-wash);
   --p-active: var(--decision-wash);
   --p-hover: var(--decision-wash);
@@ -20,7 +20,7 @@
   --p-line: var(--decision-line);
   --p-accent: var(--decision-accent);
   --p-focus: var(--decision-accent);
-  --p-controlLine: light-dark(#63725f, #97a793);
+  --p-controlLine: light-dark(#767676, #898989);
   --research-positive: var(--decision-positive);
   --research-negative: var(--decision-negative);
   background: var(--p-bg);
