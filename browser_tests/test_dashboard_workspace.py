@@ -1067,7 +1067,7 @@ class DashboardCommittedBooks(LatestBoardFixture):
                 await expect(page.locator("#dashboard-rows > tr")).to_have_count(0)
                 venue_books = page.locator("#dashboard-venue-books")
                 await expect(venue_books.locator("li")).to_have_count(4)
-                admin = await page.context.new_page()
+                admin = await browser.new_page()
                 await admin.goto(market_coverage_url(page.url))
                 coverage = admin.locator("#dashboard-liquidity-coverage")
                 control = coverage.get_by_text("Liquidity coverage", exact=True)
