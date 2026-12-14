@@ -281,10 +281,10 @@ async function refresh(reload=false){
  if(refreshing)return;
  refreshing=true;renderFeeMode(feeMode);
  if(operations)void refreshDailyCoverage();
+ void request('/api/workspace/collection').then(renderSportsbook,()=>{$('sportsbook-clocks').textContent='Sportsbook reference status unavailable.';});
+ if(operations)void request('/api/admin/storage').then(renderRunway,()=>{$('collection-runway').textContent='Collection capacity unavailable.';});
  await Promise.allSettled([
   ...(operations?[request('/api/admin/activity-mode').then(renderMode,()=>{$('collection-schedule').textContent='Collection schedule unavailable.';})]:[]),
-  ...(operations?[request('/api/admin/storage').then(renderRunway,()=>{$('collection-runway').textContent='Collection capacity unavailable.';})]:[]),
-  request('/api/workspace/collection').then(renderSportsbook,()=>{$('sportsbook-clocks').textContent='Sportsbook reference status unavailable.';}),
   request('/api/workspace/status').then(value=>{
   if(reload)feeNotice=null;
   renderWorkspace(value);

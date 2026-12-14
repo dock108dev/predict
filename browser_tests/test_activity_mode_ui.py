@@ -386,7 +386,7 @@ def test_settings_reports_dashboard_owners_and_independent_paper_health():
             await expect(paper).to_contain_text("T−10 decision window missed")
             await expect(paper).to_contain_text("3 / 2")
             await expect(paper).to_contain_text("Latest retained final available")
-            await expect(paper).to_contain_text("research sql runway")
+            await expect(paper).to_contain_text("PostgreSQL storage limit")
             await kalshi_row.get_by_role("button", name="Pause source").click()
             await expect(
                 kalshi_row.get_by_role("button", name="Paused")

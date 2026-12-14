@@ -17,7 +17,7 @@ const mode=(enabled,revision)=>({enabled,revision,version:'fixture-fee-mode-1',a
 (async()=>{
  assert.equal($('include-fees').checked,false);
  assert.equal($('include-fees').disabled,true,'cannot change an unconfirmed setting');
- assert.deepEqual(calls.map(call=>call.url),['/api/workspace/status']);
+ assert.deepEqual(calls.map(call=>call.url),['/api/workspace/collection','/api/workspace/status']);
  await reply('/api/workspace/status',{storage:{},reference_scope:{books:[]},fee_mode:mode(false,'off')});
  assert.equal($('include-fees').disabled,false);
  assert.equal($('include-fees').checked,false);assert.match($('fee-mode-status').textContent,/zero fees/i);
