@@ -26,7 +26,7 @@ from app.comparison import fee_mode
 from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSION
 from app.dashboard import data_upcoming, paper_t10_api, receipt_audit
-from app.research import experiment, paper, paper_board, paper_campaigns, paper_depth, paper_ledger, paper_live_results, paper_result_worker, workspace
+from app.research import experiment, experiment_analytics, paper, paper_board, paper_campaigns, paper_depth, paper_ledger, paper_live_results, paper_result_worker, workspace
 from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_report_archive, paper_t10_trail, pregame_clock
 from app.storage import native_trading_dashboard, native_trading_paper
 from app.storage.store import encoded, hashed, stamp
@@ -1119,6 +1119,9 @@ class FirstDecisionWaveSQL(WaveFixture):
             ledger = paper_ledger.read_paper_trades(db, campaign)
             self.assertEqual(ledger['summary']['trades'], 2)
             self.assertIsNotNone(ledger['rows'][0]['board_read_at'])
+            filtered = paper_ledger.read_paper_trades(db, campaign, filters={'family': 'spread', 'trade': ticket['id']})
+            self.assertEqual([saved['id'] for record in filtered['rows'] for saved in record['tickets']], [ticket['id']])
+            self.assertEqual(paper_ledger.read_paper_trades(db, campaign, filters={'family': 'total', 'trade': ticket['id']})['rows'], [])
             self.assertEqual(paper_board.publish(db), 0)
             later = fixture_campaign(db, target, name='Later fixture')
             self.assertEqual(paper_board.publish(db), 1)
@@ -1330,6 +1333,9 @@ class FirstDecisionWaveSQL(WaveFixture):
             before = paper_ledger.read_paper_trades(db, campaign)
             self.assertEqual(before['rows'][0]['pull_id'], hashed([claim['event']['source_event_id'], 'pull']))
             self.assertIsNone(before['rows'][0]['result'])
+            pending_analysis = experiment_analytics.read(db, campaign)
+            self.assertEqual(pending_analysis['summary']['pending_trades'], 1)
+            self.assertIsNone(pending_analysis['summary']['expected_pnl_usd'])
             stored, = original['tickets']
             at = stamp(claim['event']['starts_at']) + timedelta(hours=3)
             source = dict(claim['event'], source='sportsgameodds', event_id=claim['event']['source_event_id'],
@@ -1345,6 +1351,12 @@ class FirstDecisionWaveSQL(WaveFixture):
                 self.assertEqual(live['summary']['pnl_usd'], grade['pnl_usd'])
                 self.assertEqual(live['summary']['expected_usd'], grade['expected_usd'])
                 self.assertEqual(live['summary']['priced_grades'], 1)
+                analysis = experiment_analytics.read(db, campaign)
+                self.assertEqual(analysis['summary']['actual_pnl_usd'], live['summary']['pnl_usd'])
+                self.assertEqual(analysis['summary']['expected_pnl_usd'], live['summary']['expected_usd'])
+                self.assertEqual(analysis['summary']['actual_roi'], -1)
+                self.assertEqual(analysis['analysis']['predictive']['state'], 'unavailable')
+                self.assertNotEqual(analysis['population_id'], pending_analysis['population_id'])
                 self.assertEqual(paper_live_results.publish(db), 0)
                 at += timedelta(minutes=2)
                 source.update(home_score=80, away_score=110, receipt_sha256=hashed('corrected final'),
@@ -1352,10 +1364,12 @@ class FirstDecisionWaveSQL(WaveFixture):
                 self.assertEqual(experiment.observe_outcomes(db, [source], at=at)['matched'], 1)
                 stale = paper_ledger.read_paper_trades(db, campaign)
                 self.assertIsNone(stale['rows'][0]['result'])
+                self.assertEqual(experiment_analytics.read(db, campaign)['summary']['comparable_trades'], 0)
                 self.assertEqual(paper_live_results.publish(db), 1)
                 updated = paper_ledger.read_paper_trades(db, campaign)
                 self.assertEqual(updated['rows'][0]['result']['tickets'][stored['id']]['state'],
                                  'loss' if grade['state'] == 'win' else 'win')
+                self.assertEqual(experiment_analytics.read(db, campaign)['summary']['actual_pnl_usd'], '25.00')
             self.assertEqual(committed_rows(db, campaign)[0]['payload'], original)
 
     async def test_checkpoint_witness_wave_survives_commit_before_acknowledgement(self):

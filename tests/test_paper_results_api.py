@@ -17,6 +17,47 @@ from app.dashboard.workspace_routes import compatibility_middleware, destination
 from app.storage.store import hashed
 
 
+def test_analytics_reads_and_exports_remain_read_only_and_validate_the_cohort():
+    left, right = 'a' * 64, 'b' * 64
+    statements = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def transaction(self):
+            return nullcontext()
+
+        def execute(self, statement, parameters=()):
+            statements.append(statement)
+
+    async def check():
+        app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
+        mount(app)
+        projection = dict(campaign={'id':left}, state='available', summary={'recorded_trades':0})
+        with patch('app.dashboard.research_workspace_api.connect', side_effect=Connection), \
+                patch('app.research.experiment_analytics.read', return_value=projection), \
+                patch('app.research.experiment_analytics.compare', return_value={'state':'available'}):
+            async with TestClient(TestServer(app)) as client:
+                base = f'{BASE}/campaigns/{left}/analytics'
+                response = await client.get(base)
+                assert response.status == 200 and await response.json() == projection
+                exported = await client.get(base + '?export=1')
+                assert exported.headers['Content-Disposition'] == 'attachment; filename="predict-analysis-aaaaaaaaaaaa.json"'
+                assert await exported.json() == projection
+                assert (await client.get(base + '?export=1&other=1')).status == 422
+                assert (await client.get(f'{BASE}/campaigns/unknown/analytics')).status == 422
+                pair = f'{BASE}/experiment-comparison?left={left}&right='
+                assert (await client.get(pair + right)).status == 200
+                assert (await client.get(pair + left)).status == 422
+                assert statements.count('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY') == 3
+
+    asyncio.run(check())
+
+
 def test_result_status_history_and_exact_variant_exports():
     run, latest, older, evidence = (character * 64 for character in "abce")
     url = f"{BASE}/runs/{run}/results"

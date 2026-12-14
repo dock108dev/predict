@@ -2,9 +2,43 @@
 
 from datetime import datetime, timedelta
 
+from app.storage.store import stamp
+
 from . import experiment, paper_depth, workspace
 
 DECISION_GRACE = timedelta(seconds=30)
+SCREENED_EXCLUSIONS = frozenset(('ev_below_minimum', 'insufficient_size', 'odds_outside_range'))
+
+
+def decision_evaluation(row):
+    """Interpret a recorded disposition using the evidence retained at commitment."""
+    state, reason = row['state'], row['reason']
+    payload = row.get('payload') or {}
+    if state == 'trade':
+        return 'trade' if payload.get('tickets') else 'unevaluated'
+    if state != 'pass':
+        return 'unevaluated'
+    if reason in ('pregame_game_invalidated', 'game_already_has_recorded_bet'):
+        return 'excluded'
+    if reason == 'no_nonconflicting_dashboard_trade':
+        return 'verified_pass' if (payload.get('board') or {}).get('usable', 0) > 0 else 'unevaluated'
+    if reason != 'pregame_window_closed_without_trade':
+        return 'unevaluated'
+    evidence = payload.get('window_evidence') or {}
+    assessment = evidence.get('assessment') or {}
+    reasons = evidence.get('reasons') or {}
+    assessed = evidence.get('checked_at')
+    failure = (evidence.get('latest_read_failure') or {}).get('checked_at')
+    try:
+        observed_at = stamp(assessed)
+        valid_clock = not failure or stamp(failure) < observed_at
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        valid_clock = False
+    if (valid_clock and assessment.get('state') == 'observed' and assessment.get('matched', 0) > 0
+            and assessment.get('with_reference', 0) > 0 and assessment.get('main', 0) > 0
+            and assessment.get('qualified') == 0 and SCREENED_EXCLUSIONS.intersection(reasons)):
+        return 'verified_pass'
+    return 'unevaluated'
 
 
 def reference_math(reference):
@@ -48,6 +82,7 @@ def read_first_decisions(db, identity, *, day=None):
         ORDER BY d.target_at DESC,d.game_id LIMIT 513''', (identity, day, day, day)).fetchall()
     decisions = [
         dict({key: value.isoformat() if isinstance(value, datetime) else value for key, value in row.items()},
+             evaluation=decision_evaluation(row),
              decision_deadline_at=(row['deadline_at'] if row['payload'].get('decision_policy') == paper_depth.LIVE_NET_POLICY
                                    else row['deadline_at'] + DECISION_GRACE).isoformat())
         for row in rows[:512]
@@ -55,7 +90,7 @@ def read_first_decisions(db, identity, *, day=None):
     return dict(campaign_id=identity, date=day, decisions=decisions, truncated=len(rows) > 512)
 
 
-def read_paper_trades(db, identity=None, *, page=1):
+def read_paper_trades(db, identity=None, *, page=1, filters=None, oldest=False):
     """A ledger of committed T−10 paper trades, independent of replay results."""
     from . import paper_campaigns
 
@@ -77,13 +112,26 @@ def read_paper_trades(db, identity=None, *, page=1):
                 next((item for item in choices if item['active']), next(iter(choices), None)))
     if campaign is None:
         return dict(campaign=None, campaigns=choices, rows=[], has_next=False)
+    config = current or next(item for item in discovered if item['id'] == campaign['id'])
+    campaign = dict(campaign, configuration={key: config[key] for key in (
+        'prospective_start_at', 'minimum_ev', 'target_profit_usd', 'portfolio_rule', 'scope', 'leagues',
+        'sizing_mode', 'depth_policy', 'portfolios', 'start_date', 'end_date',
+    ) if key in config})
+    filters = filters or {}
+    search = filters.get('search', '')
+    league = filters.get('league', '')
+    venue = filters.get('venue', '')
+    family = filters.get('family', '')
+    trade = filters.get('trade', '')
+    order = 'ASC' if oldest else 'DESC'
     size = 25
-    rows = db.execute('''SELECT d.game_id,d.schedule_id,d.target_at,d.checkpoint_id,d.decided_at,d.board_read_at,
+    rows = db.execute(f'''SELECT d.game_id,d.schedule_id,d.target_at,d.checkpoint_id,d.decided_at,d.board_read_at,
             d.payload->>'title' title,d.payload->>'league' league,d.payload->'tickets' tickets,
             d.payload->'fees_included' fees_included,
-            w.pull_id,w.received_at,grade.payload AS result
+            w.pull_id,w.received_at,grade.payload AS result,outcome.recorded_at AS result_recorded_at
         FROM public.paper_first_decision d
         JOIN public.ev_experiment_game g ON g.id=d.game_id
+        LEFT JOIN public.ev_experiment_record outcome ON outcome.id=g.outcome_id
         LEFT JOIN public.paper_first_decision_grade grade ON
           (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,grade.outcome_id)
           =(d.campaign_id,d.game_id,d.schedule_id,d.target_at,g.outcome_id)
@@ -91,8 +139,21 @@ def read_paper_trades(db, identity=None, *, page=1):
           AND (w.game_id,w.schedule_id,w.target_at,w.commit_observed_at)
             =(d.game_id,d.schedule_id,d.target_at,d.source_commit_at)
         WHERE d.campaign_id=%s AND d.state='trade'
-        ORDER BY d.target_at DESC,d.game_id,d.schedule_id LIMIT %s OFFSET %s''',
-        (campaign['id'], size + 1, (page - 1) * size)).fetchall()
+          AND (%s = '' OR strpos(lower(d.payload->>'title'),lower(%s))>0)
+          AND (%s = '' OR lower(d.payload->>'league')=lower(%s))
+          AND (%s OR EXISTS (SELECT 1 FROM jsonb_array_elements(d.payload->'tickets') ticket
+               WHERE (%s = '' OR lower(ticket->>'venue')=lower(%s))
+                 AND (%s = '' OR lower(ticket->>'family')=lower(%s))
+                 AND (%s = '' OR ticket->>'id'=%s)))
+        ORDER BY d.target_at {order},d.game_id,d.schedule_id LIMIT %s OFFSET %s''',
+        (campaign['id'], search, search, league, league, not (venue or family or trade),
+         venue, venue, family, family, trade, trade, size + 1, (page - 1) * size)).fetchall()
+    if venue or family or trade:
+        for row in rows:
+            row['tickets'] = [ticket for ticket in row['tickets']
+                              if (not venue or str(ticket.get('venue')).lower() == venue.lower())
+                              and (not family or str(ticket.get('family')).lower() == family.lower())
+                              and (not trade or ticket.get('id') == trade)]
     summary = db.execute('''SELECT count(*) AS trades,
           count(*) FILTER (WHERE result->>'state'='win') AS wins,
           count(*) FILTER (WHERE result->>'state'='loss') AS losses,

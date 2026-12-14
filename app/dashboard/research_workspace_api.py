@@ -8,7 +8,7 @@ from aiohttp import web
 
 from app.collection.odds_http import BudgetStop
 from app.owned_work import joined_thread
-from app.research import workspace
+from app.research import experiment_analytics, workspace
 from app.research import paper_campaigns, paper_capture_health, paper_ledger
 from app.storage.store import connect, encoded
 from . import paper_results_view
@@ -62,6 +62,7 @@ def workspace_work():
 def mount(app):
     work = workspace_work()
     first_decision_gate = asyncio.Semaphore(1)
+    analytics_gate = asyncio.Semaphore(1)
     dated_export = asyncio.Lock()
 
     async def campaigns(request):
@@ -75,11 +76,19 @@ def mount(app):
     async def paper_trades(request):
         query = request.query
         page = query.get('page', '1')
-        if (set(query) - {'campaign', 'page'} or len(query) != len(set(query))
-                or not re.fullmatch(r'[1-9][0-9]{0,3}', page)):
-            raise PublicRequestError('Choose a valid paper trade page.')
+        filter_fields = {'search', 'league', 'venue', 'family', 'trade'}
+        if (set(query) - {'campaign', 'page', 'sort', 'export'} - filter_fields
+                or len(query) != len(set(query)) or not re.fullmatch(r'[1-9][0-9]{0,3}', page)
+                or query.get('sort', 'newest') not in ('newest', 'oldest')
+                or query.get('export', '0') not in ('0', '1')
+                or any(len(query[key]) > 200 for key in filter_fields & set(query))):
+            raise PublicRequestError('Choose valid paper trade filters.')
         identity = _identity(query['campaign']) if 'campaign' in query else None
-        return _response(await work(paper_ledger.read_paper_trades, identity, page=int(page), timeout=5))
+        value = await work(paper_ledger.read_paper_trades, identity, page=int(page), timeout=5,
+                           filters={key: query[key].strip() for key in filter_fields & set(query)},
+                           oldest=query.get('sort') == 'oldest')
+        filename = f'predict-paper-trades-page-{page}.json' if query.get('export') == '1' else None
+        return _response(value, filename=filename)
 
     async def retire_campaign(request):
         if request.query:
@@ -103,6 +112,23 @@ def mount(app):
         value = await work(paper_ledger.read_first_decisions, _identity(request.match_info['campaign_id']),
                            day=query.get('date'), timeout=5, lane=first_decision_gate)
         return _response(value)
+
+    async def campaign_analytics(request):
+        query = request.query
+        if query and (len(query) != 1 or query.get('export') != '1'):
+            raise PublicRequestError('Select a retained experiment or export its analysis.')
+        identity = _identity(request.match_info['campaign_id'])
+        value = await work(experiment_analytics.read, identity, timeout=12, lane=analytics_gate)
+        return _response(value, filename=f'predict-analysis-{identity[:12]}.json' if query else None)
+
+    async def compare_experiments(request):
+        query = request.query
+        if len(query) != 2 or set(query) != {'left', 'right'}:
+            raise PublicRequestError('Select two experiments to compare.')
+        left, right = _identity(query['left']), _identity(query['right'])
+        if left == right:
+            raise PublicRequestError('Select two different experiments to compare.')
+        return _response(await work(experiment_analytics.compare, left, right, timeout=12, lane=analytics_gate))
 
     async def run(request):
         query = dict(request.query)
@@ -208,6 +234,8 @@ def mount(app):
     app.router.add_post(BASE + '/campaigns/{campaign_id}/retire', retire_campaign)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/capture-health', campaign_capture_health)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/first-decisions', campaign_first_decisions)
+    app.router.add_get(BASE + '/campaigns/{campaign_id}/analytics', campaign_analytics)
+    app.router.add_get(BASE + '/experiment-comparison', compare_experiments)
     app.router.add_get(BASE + "/result-evidence/{result_id}", result_evidence)
     app.router.add_get(BASE + "/runs/{run_id}", run)
     app.router.add_get(BASE + "/runs/{run_id}/official-shadow/{game_id}", official_shadow)
