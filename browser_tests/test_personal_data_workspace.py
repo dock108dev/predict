@@ -236,7 +236,7 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
         )
         assert not page.locator("#diagnostics").evaluate("element => element.open")
         page.get_by_text("Diagnostics", exact=True).click()
-        page.get_by_text("Research retention", exact=True).click()
+        page.get_by_text("Storage and archive", exact=True).click()
         storage = page.locator("#storage-state")
         expect(
             storage.get_by_text("Retained tracked games", exact=True)

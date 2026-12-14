@@ -1067,7 +1067,7 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
 
     async def test_smaller_receipts_pass_capacity_limited_decision_then_campaign_replays_original(self):
         from app.collection import current_storage_policy, mens_d1_jobs
-        from app.research import paper_campaigns, workspace
+        from app.research import paper_campaigns, records, workspace
 
         with self.connect() as db, self.connect() as writer:
             task, _ = self.fixture_game(db, with_replay=True)
@@ -1087,7 +1087,8 @@ class ExperimentDepthRecoverySQL(LatestBoardFixture):
                 _, payload = self.stage_decision(other)
                 small.append(payload)
             original = {row['receipt_id']: row for row in self.staged()}
-            cap = current_storage_policy.sql_usage(db) + experiment.sql_runway_bytes(64 * 1024)
+            collection_runway = experiment.optional_write_reservation(records.retention_usage(db, protect_late=True))
+            cap = current_storage_policy.sql_usage(db) + experiment.sql_runway_bytes(collection_runway + 64 * 1024)
             now = task['deadline_at'] + timedelta(seconds=1)
             owner = collector.ExperimentDepth(SimpleNamespace(), connector=self.connect,
                                               now=lambda: now, stage_path=self.stage_path)
