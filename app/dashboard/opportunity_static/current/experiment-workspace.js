@@ -135,13 +135,13 @@ function paperTradeRow(row,campaignId,openRows) {
       if (ticket.fair_odds != null) quote.append(node('small',
         [odds(ticket.fair_odds) + ' fair', ticket.reference_math?.book && venue(ticket.reference_math.book)].filter(Boolean).join(' · ')));
       if (ticket.ev!=null) quote.append(node('small',pct(ticket.ev)+(row.fees_included
-        ? ' EV after fees' : row.board_read_at ? ' EV before fees' : ' EV'),'experiment-paper-ev'));
+        ? ' net EV' : row.board_read_at ? ' gross EV' : ' EV'),'experiment-paper-ev'));
       const stake=node('div');
-      if (ticket.stake_usd!=null) stake.append(node('strong',usd(ticket.stake_usd)),node('small','Paper stake'));
+      if (ticket.stake_usd!=null) stake.append(node('strong',usd(ticket.stake_usd)),node('small','Stake'));
       if (row.board_read_at && ticket.win_profit_usd!=null) stake.append(node('small','To win '+usd(ticket.win_profit_usd)));
       const result=node('div');
       result.append(node('strong',outcomeNames[grade?.state] || (grade ? 'Result unverified' : 'Awaiting result')));
-      if (grade?.pnl_usd!=null) result.append(node('small',usd(grade.pnl_usd)+' paper P&L'));
+      if (grade?.pnl_usd!=null) result.append(node('small',usd(grade.pnl_usd)+' P&L'));
       else if (grade?.reason==='saved_cashflow_unavailable') result.append(node('small','P&L unavailable'));
       entry.append(wager,quote,stake,result);
     }

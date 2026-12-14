@@ -9,6 +9,22 @@ const pp = value => number(value) == null ? missing : (number(value) * 100).toFi
 const interval = (lower, upper, format = pct) =>
   number(lower) == null || number(upper) == null ? missing : format(lower) + ' to ' + format(upper);
 
+function duration(value) {
+  const seconds = number(value);
+  if (seconds == null) return missing;
+  const rounded = Math.round(Math.abs(seconds));
+  const minutes = Math.floor(rounded / 60);
+  const rest = (minutes ? minutes + 'm ' : '') + (rounded % 60) + 's';
+  return seconds < 0 && rounded ? '−' + rest : rest;
+}
+
+function predictivePercentile(model) {
+  const format = model.draws ? value => Math.round(value * 100) + '%' : pct;
+  const lower = format(model.actual_percentile_lower);
+  const upper = format(model.actual_percentile_upper);
+  return lower === upper ? (model.draws ? '≈' : '') + lower : lower + ' to ' + upper;
+}
+
 function section(title, ...children) {
   const element = node('section', undefined, 'experiment-section');
   element.append(node('h2', title), ...children);
@@ -220,13 +236,21 @@ function performanceFigure(series) {
 }
 
 export function showResults(target, result, url) {
-  const {summary, participation, series, assessment, campaign} = result;
+  const {summary, participation, series, assessment, campaign, analysis} = result;
   const performance = section('Actual and expected', resultsTable(summary),
     node('p', `${asCount(summary.comparable_trades)} comparable trades · ${asMoney(summary.comparable_stake_usd)} committed`,
       'experiment-note'));
-  if (summary.win_rate_trades != null) performance.append(node('p',
+  if (summary.win_rate_trades != null && summary.win_rate_trades !== summary.comparable_trades) performance.append(node('p',
     `Win rates use ${count(summary.win_rate_trades)} settled binary trades with saved probabilities.`, 'experiment-note'));
-  if (assessment?.text) performance.append(node('p', assessment.text, 'experiment-assessment'));
+  if (assessment?.text) {
+    const note = node('p', assessment.text, 'experiment-assessment');
+    const model = analysis?.predictive;
+    if (assessment.state === 'model_comparison' && model?.state === 'available') {
+      note.textContent = assessment.text.replace(/\.$/, '') +
+        ` (${interval(model.lower_usd, model.upper_usd, asMoney)}).`;
+    }
+    performance.append(note);
+  }
   const chart = (series?.game?.length || series?.trade?.length || series?.date?.length) ? performanceFigure(series) : null;
   if (chart) performance.append(chart.figure);
   else performance.append(node('p', 'A cumulative series becomes available after the first comparable settlement.', 'experiment-note'));
@@ -265,8 +289,8 @@ export function showResults(target, result, url) {
 function analyticalSection(title, model, render) {
   const content = section(title);
   if (model?.state === 'available') render(content, model);
-  if (model?.population) content.append(node('p', model.population, 'experiment-note'));
-  if (model?.assumption) content.append(node('p', model.assumption, 'experiment-note'));
+  const method = [model?.population, model?.assumption].filter(Boolean);
+  if (method.length) content.append(node('p', method.join(' '), 'experiment-note'));
   if (model?.reason) content.append(node('p', model.reason, 'experiment-note'));
   else if (model?.state !== 'available') content.append(node('p', 'This analysis is unavailable for the recorded population.'));
   return content;
@@ -313,33 +337,33 @@ export function showAnalysis(target, result, url) {
   const description = analysis.descriptive;
   if (description?.distributions) {
     const names = {posted_decimal_odds:'Posted decimal odds', fair_probability:'Fair probability', recorded_ev:'Recorded EV',
-      stake:'Stake', net_win_receipt:'Net win receipt', realized_return:'Booked return on stake',
+      stake:'Stake', net_win_receipt:'Net win receipt', realized_return:'Settled return on stake',
       observed_liquidity:'Observed liquidity', lead_time:'Decision lead time'};
     const units = {ratio:pct, usd:asMoney, decimal_multiplier:value => value == null ? missing : decimal(value) + '×',
-      seconds:value => value == null ? missing : decimal(value) + ' s'};
+      seconds:duration};
     const distribution = Object.entries(description.distributions).map(([key,row]) => {
       const format = units[row.unit] || decimal;
       return [names[key] || key, asCount(row.n), asCount(row.missing), format(row.min), format(row.median), format(row.max), format(row.mean)];
     });
     const gameROI = description.game_weighted_realized_roi;
-    const optional = gameROI?.n ? [node('p',`${pct(gameROI.mean)} mean ROI with equal weight per game across ${count(gameROI.n)} games.`,
-      'experiment-note')] : [];
+    const optional = gameROI?.n ? [node('p',
+      `Equal-weight game ROI ${pct(gameROI.mean)} · ${count(gameROI.n)} games` +
+      (gameROI.missing ? ` · ${count(gameROI.missing)} missing complete cash flows` : ''), 'experiment-note')] : [];
     target.append(section('Recorded trade distributions', table(['Measure', 'Observed', 'Missing', 'Minimum', 'Median', 'Maximum', 'Mean'],
-      distribution), node('p','Each distribution weights observed trades equally. Booked return uses comparable settlements and divides P&L saved to the cent by exact stake. Rounding can move a full loss slightly below −100%.',
-      'experiment-note'), ...optional));
+      distribution), node('p', 'Settled returns use exact saved cash flows and stakes.', 'experiment-note'), ...optional));
   }
   target.append(
     analyticalSection('Segments', {state:'available', ...analysis}, element =>
       segmentation(element, analysis.segments ?? {}, campaign.id, url)),
     analyticalSection('Predictive outcomes', analysis.predictive, (element, model) => {
-      element.append(node('p', `${asCount(model.n)} trades under the recorded model`),
+      element.append(node('p', `${asCount(model.n)} trades`),
         table(['Model output', 'Value'], [
           ['95% model prediction interval', interval(model.lower_usd, model.upper_usd, asMoney)],
           ['Median modeled paper P&L', asMoney(model.median_usd)], ['Modeled probability of profit', pct(model.profit_probability)],
           ['Mean modeled paper P&L', asMoney(model.modeled_mean_usd)],
-          ['Actual percentile under the recorded model', interval(model.actual_percentile_lower, model.actual_percentile_upper)],
+          ['Actual P&L percentile', predictivePercentile(model)],
           ['Standard deviation', asMoney(model.standard_deviation_usd)],
-          ['Actual P&L in standard deviations from the mean', decimal(model.standardized_deviation)],
+          ['Distance from mean (SD)', decimal(model.standardized_deviation)],
         ]));
       if (model.draws) element.append(node('p',`${count(model.draws)} reproducible draws. Up to ${pp(model.probability_error_95)} sampling error for an individual probability at 95%.`, 'experiment-note'));
       else if (model.method === 'exact_enumeration') element.append(node('p','Every possible outcome in this population was included.', 'experiment-note'));
@@ -393,17 +417,27 @@ export function showAnalysis(target, result, url) {
     analyticalSection('Market behavior', analysis.market_behavior, (element, model) => {
       const movement = model.closing_line_value;
       const agreement = model.reference_agreement;
-      element.append(table(['Evidence', 'Value'], [
-        ['Trades with entry liquidity', asCount(model.entry_liquidity_n)],
-        ['Median observed entry liquidity', asMoney(model.entry_liquidity_median_usd)],
+      const metrics = [
+        ['Median entry liquidity', model.entry_liquidity_n ?
+          `${asMoney(model.entry_liquidity_median_usd)} across ${count(model.entry_liquidity_n)} trades` : missing],
         ['Matched late asks', movement?.n == null ? missing : `${count(movement.n)} of ${count(movement.checked)} checked`],
-        ['Median pre-start price movement', movement?.state === 'available' ? pct(movement.median_before_fee_clv) : movement?.reason || missing],
-        ['Positive pre-start movement', pct(movement?.share_positive)],
-        ['Median sportsbook probability spread', agreement?.state === 'available' ?
-          pp(agreement.median_probability_span) + ` across ${count(agreement.n)} trades` : agreement?.reason || missing],
-        ['Price persistence', model.price_persistence?.reason || missing],
-      ]));
+      ];
+      if (movement?.state === 'available') metrics.push(
+        ['Median pre-start price movement', pct(movement.median_before_fee_clv)],
+        ['Positive pre-start movement', pct(movement.share_positive)]);
+      if (agreement?.state === 'available') metrics.push(['Median sportsbook probability spread',
+        pp(agreement.median_probability_span) + ` across ${count(agreement.n)} trades`]);
+      element.append(table(['Evidence', 'Value'], metrics));
+      if (movement?.state !== 'available' && movement?.checked)
+        element.append(node('p', 'The checked trades had no retained same-venue ask in the closing window.', 'experiment-note'));
       if (movement?.assumption) element.append(node('p',movement.assumption,'experiment-note'));
+      const limits = [agreement?.reason, model.price_persistence?.reason].filter(Boolean);
+      if (limits.length) {
+        const coverage = node('details');
+        coverage.append(node('summary', 'Market evidence limits'),
+          ...limits.map(reason => node('p', reason, 'experiment-note')));
+        element.append(coverage);
+      }
     }),
   );
 }

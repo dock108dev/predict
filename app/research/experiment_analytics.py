@@ -13,7 +13,7 @@ from . import experiment, paper, paper_campaigns, paper_ledger, workspace
 from .experiment_models import analyze, unavailable
 from .paper_report_stats import RESOLVED
 
-VERSION = 'paper-experiment-analytics-1'
+VERSION = 'paper-experiment-analytics-2'
 MAX_DECISIONS = 10_000
 MAX_TICKETS = 4_000
 MAX_SERIES_POINTS = 300
@@ -266,26 +266,38 @@ def _distribution(values, count, unit):
                 mean=float(sum(present)/len(present)) if present else None)
 
 
+def _exact_settled_pnl(ticket):
+    receipt = ticket.returns.get(ticket.state)
+    if receipt is not None and receipt >= 0:
+        pnl = receipt - ticket.cash
+        if money(pnl) == money(ticket.pnl):
+            return pnl
+    return None
+
+
 def _descriptive(tickets):
     count = len(tickets)
     comparable = [item for item in tickets if item.comparable]
+    settlements = [(item, _exact_settled_pnl(item)) for item in comparable]
     populations = (
         ('posted_decimal_odds', (_decimal_odds(item.terms.get('posted_odds')) for item in tickets), count, 'decimal_multiplier'),
         ('fair_probability', (item.probability for item in tickets), count, 'ratio'),
         ('recorded_ev', (number(item.terms.get('ev')) for item in tickets), count, 'ratio'),
         ('stake', (item.cash for item in tickets), count, 'usd'),
         ('net_win_receipt', (item.returns.get('win') for item in tickets), count, 'usd'),
-        ('realized_return', (item.pnl/item.cash for item in comparable), len(comparable), 'ratio'),
+        ('realized_return', (pnl/item.cash for item, pnl in settlements if pnl is not None),
+         len(comparable), 'ratio'),
         ('observed_liquidity', (_depth(item) for item in tickets), count, 'usd'),
         ('lead_time', (_lead_time(item) for item in tickets), count, 'seconds'),
     )
     per_game = defaultdict(list)
-    for item in comparable:
-        per_game[item.game].append(item)
-    game_roi = [sum(item.pnl for item in group) / sum(item.cash for item in group) for group in per_game.values()]
+    for item, pnl in settlements:
+        per_game[item.occurrence].append((pnl, item.cash))
+    game_roi = [sum(pnl for pnl, _ in group) / sum(cash for _, cash in group)
+                for group in per_game.values() if all(pnl is not None for pnl, _ in group)]
     return dict(weighting='trade_weighted', distributions={key:_distribution(values, size, unit)
                 for key, values, size, unit in populations},
-                game_weighted_realized_roi=_distribution(game_roi, len(game_roi), 'ratio'))
+                game_weighted_realized_roi=_distribution(game_roi, len(per_game), 'ratio'))
 
 
 def _dimensions(item):
@@ -409,15 +421,11 @@ def _selection(item):
 def _assessment(summary, result):
     if summary['comparable_trades'] == 0:
         return dict(state='insufficient_evidence', text='No settled trade has both a saved paper result and expectation.')
-    signed = Fraction(summary['pnl_delta_usd'])
-    comparison = 'above' if signed > 0 else 'below' if signed < 0 else 'equal to'
     if result['state'] == 'available':
         within = Fraction(result['lower_usd']) <= Fraction(summary['actual_pnl_usd']) <= Fraction(result['upper_usd'])
         interval = 'inside' if within else 'outside'
-        return dict(state='model_comparison', text=f'Settled paper P&L is {comparison} the recorded expectation and '
-                    f'{interval} the conditional 95% prediction interval.')
-    return dict(state='descriptive', text=f'Settled paper P&L is {comparison} the recorded expectation. '
-                'The available records cannot support a prediction interval for this population.')
+        return dict(state='model_comparison', text=f'Actual P&L is {interval} the 95% model prediction interval.')
+    return dict(state='descriptive', text='A prediction interval is unavailable for these trades.')
 
 
 def _campaign(campaign, now):

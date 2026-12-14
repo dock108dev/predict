@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 
@@ -109,8 +110,6 @@ def test_sequential_read_waits_for_the_earlier_unpaired_decision():
 
 
 def test_sequential_read_uses_commit_order_when_pregame_targets_overlap():
-    from dataclasses import replace
-
     settled = ticket(0)
     pending = ticket(1, state='pending')
     settled = replace(settled, decision_at=pending.decision_at + timedelta(seconds=25))
@@ -139,6 +138,22 @@ def test_descriptive_sample_labels_exclude_pending_from_realized_returns():
     assert result['distributions']['recorded_ev']['missing'] == 2
     assert result['distributions']['realized_return']['n'] == 1
     assert result['game_weighted_realized_roi']['mean'] == pytest.approx(1/3)
+
+
+def test_settled_returns_use_exact_cash_flows_reconciled_to_the_grade():
+    full_loss = ticket(0, state='loss', cash='20.236')
+    partial_loss = ticket(1, state='loss', cash='20.236', loss='1')
+    missing_terms = replace(ticket(2), returns={})
+    conflicts_with_grade = replace(ticket(3), pnl=Fraction(11))
+
+    result = analytics._descriptive([full_loss, partial_loss, missing_terms, conflicts_with_grade])
+    returns = result['distributions']['realized_return']
+    assert full_loss.pnl == Fraction('-20.24')
+    assert returns['min'] == -1
+    assert returns['max'] == pytest.approx(1/20.236 - 1)
+    assert (returns['n'], returns['missing']) == (2, 2)
+    assert result['game_weighted_realized_roi'] == returns
+    assert analytics.summarize([full_loss])['actual_pnl_usd'] == '-20.24'
 
 
 def test_posterior_direction_changes_and_prior_changes_interval():

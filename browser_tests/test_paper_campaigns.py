@@ -124,11 +124,11 @@ def test_ledger_shows_only_committed_paper_trades(fees_included, width):
             "Stetson at Miami (FL)",
             "Stetson +28.5",
             "+115" if fees_included else "+245",
-            "3.54% EV after fees" if fees_included else "11.43% EV before fees",
+            "3.54% net EV" if fees_included else "11.43% gross EV",
             "$22.39" if fees_included else "$10.20",
             "To win $25.01" if fees_included else "To win $25.00",
             "Won",
-            "$25.00 paper P&L",
+            "$25.00 P&L",
         ):
             expect(rows).to_contain_text(value)
         assert page.locator("body").evaluate("(body) => body.scrollWidth") == width

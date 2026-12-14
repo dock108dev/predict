@@ -63,9 +63,9 @@ def _calibration(tickets):
                          observed_rate_lower=max(0, rate-width), observed_rate_upper=min(1, rate+width)))
     return _available(**_calibration_scores(binary), bins=rows, level=LEVEL,
                       by_reference=[dict(book=book, **_calibration_scores(points)) for book, points in sorted(by_reference.items())],
-                      population='Unique selected game/market/side with retained win/loss and probability',
-                      assumption='Five fixed bins. Snapshot uncertainty allows dependence within games and '
-                      'assumes independent games. Selected book cohorts can differ.')
+                      population='Distinct selections with a saved win probability and outcome.',
+                      assumption='Five fixed bins. Intervals allow dependence within games and '
+                      'assume independence across games. Sportsbook cohorts can differ.')
 
 
 def _calibration_scores(points):
@@ -157,8 +157,8 @@ def _predictive(validated, seed):
     return _available(n=count, method=method, level=LEVEL, seed=seed if count > EXACT_GAMES else None,
                       draws=DRAWS if count > EXACT_GAMES else None,
                       probability_error_95=sqrt(log(40) / (2 * DRAWS)) if count > EXACT_GAMES else None,
-                      population='Paired settled binary tickets, one per game, independent games assumed',
-                      assumption='Conditional on the recorded win probabilities and the binary settlement cohort.',
+                      population='One settled win or loss per game with a matching saved probability and paper result.',
+                      assumption='Uses saved win probabilities and assumes independence across games.',
                       lower_usd=dollars(_percentile(ordered, Fraction(1, 40))), median_usd=dollars(_percentile(ordered, Fraction(1, 2))),
                       upper_usd=dollars(_percentile(ordered, Fraction(39, 40))), standard_deviation_usd=sqrt(variance),
                       modeled_mean_usd=expectation, standardized_deviation=(actual/100 - expectation)/sqrt(variance) if variance else None,
