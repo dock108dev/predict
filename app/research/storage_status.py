@@ -32,7 +32,7 @@ def report(db, at):
         count(*) FILTER (WHERE a.verified_at IS NOT NULL) AS awaiting_reclaim,
         COALESCE(sum(e.allocation_bytes) FILTER (WHERE a.pull_id IS NULL),0)::bigint AS unexported_bytes
         FROM public.market_pull_evidence e LEFT JOIN public.market_evidence_archive a USING(pull_id)''').fetchone()
-    odds = odds_archive_status(db)['usage']
+    odds = odds_archive_status(db)
     optional = max(0, records.TOTAL_BYTE_CAP - used['total'] - used['reserved'])
     return dict(
         ordinary_page_bytes=page, ordinary_leased_bytes=used.get('market_page_reserved_bytes', 0),

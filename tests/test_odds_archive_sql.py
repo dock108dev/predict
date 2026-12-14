@@ -86,6 +86,8 @@ def test_stage_rolls_back_with_admission_and_compacts_unchanged_quotes(db):
 
 
 def test_capacity_gap_keeps_admission_and_allows_exact_witness_recovery(db):
+    from app.research.storage_status import report
+
     first, second = quote(), quote('0.52', minute=1)
     with db.transaction():
         record(db, FEED, [first])
@@ -98,6 +100,9 @@ def test_capacity_gap_keeps_admission_and_allows_exact_witness_recovery(db):
     assert refused['gap_reason'] == 'archive_staging_limit'
     assert refused['skipped'] == 1
     assert refused['first_gap_at'] <= refused['last_gap_at']
+    meters = report(db, db.execute('SELECT clock_timestamp() at').fetchone()['at'])
+    assert meters['odds_archive']['staged_bytes'] == first['bytes']
+    assert meters['ordinary_blocker'] is None
 
     record(db, FEED, [second])
     assert [row['id'].hex() for row in staged(db)] == [first['id'], second['id']]
