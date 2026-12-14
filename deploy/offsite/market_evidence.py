@@ -48,7 +48,10 @@ def _market_space():
     return json.loads(_sql("""SELECT json_build_object(
         'allocated_bytes',pg_total_relation_size(c.oid),
         'toast_allocated_bytes',pg_relation_size(c.reltoastrelid),
-        'toast_fsm_bytes',pg_relation_size(c.reltoastrelid,'fsm')
+        'toast_fsm_bytes',pg_relation_size(c.reltoastrelid,'fsm'),
+        'heap_vacuumed_at',pg_stat_get_last_vacuum_time(c.oid),
+        'toast_vacuumed_at',pg_stat_get_last_vacuum_time(c.reltoastrelid),
+        'dead_tuples',pg_stat_get_dead_tuples(c.oid)+pg_stat_get_dead_tuples(c.reltoastrelid)
         ) FROM pg_class c WHERE c.oid='public.market_pull_evidence'::regclass"""))
 
 
@@ -57,12 +60,17 @@ def _vacuum(digest):
     # VACUUM runs outside the acknowledgement and delete transactions.
     command = database_command('psql', '-Xq', '-v', 'ON_ERROR_STOP=1',
                                '-c', "SET lock_timeout='100ms'; SET statement_timeout='60s'",
-                               '-c', 'VACUUM (VERBOSE, TRUNCATE FALSE) public.market_pull_evidence')
+                               '-c', 'VACUUM (VERBOSE, INDEX_CLEANUP ON, TRUNCATE FALSE) public.market_pull_evidence')
     result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=65)
     after = _market_space()
-    _sql(f"""UPDATE public.market_evidence_archive SET vacuumed_at=clock_timestamp()
-        WHERE batch_sha256='{digest}' AND reclaimed_at IS NOT NULL AND vacuumed_at IS NULL""")
-    return dict(before=before, after=after, statistics=[
+    observed = all(after[key] and after[key] != before[key] for key in ('heap_vacuumed_at', 'toast_vacuumed_at'))
+    complete = observed and after['dead_tuples'] == 0
+    # A reader can still see the removed rows when VACUUM exits successfully.
+    # Keep the batch pending until PostgreSQL reports both relations cleaned.
+    if complete:
+        _sql(f"""UPDATE public.market_evidence_archive SET vacuumed_at=clock_timestamp()
+            WHERE batch_sha256='{digest}' AND reclaimed_at IS NOT NULL AND vacuumed_at IS NULL""")
+    return dict(state='completed' if complete else 'pending', before=before, after=after, statistics=[
         line.strip() for line in result.stderr.splitlines()
         if line.startswith(('INFO:', 'pages:', 'tuples:', 'WAL usage:'))
     ])

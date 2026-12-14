@@ -137,7 +137,9 @@ verified batch and rerun the same reads. The database records verification
 before atomically removing the online bodies. PostgreSQL vacuum runs in a
 separate step so freed TOAST space can be reused. Check the reclaimed
 accounted bytes, vacuum statistics and subsequent archived-body allocation
-as new captures commit. Verified originals commit their archive pointer
+as new captures commit. If a running SQL reader keeps the deleted bodies
+visible, the vacuum status stays pending and the next pass retries the
+same batch. Verified originals commit their archive pointer
 before removing hot files. An interruption retries the same pack.
 
 ```sh

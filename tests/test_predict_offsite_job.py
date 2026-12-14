@@ -106,6 +106,27 @@ def test_market_reclaim_waits_for_the_exact_r2_receipt(tmp_path, job, monkeypatc
     assert written[1] == 'reclaimed'
 
 
+def test_market_vacuum_stays_pending_while_a_reader_keeps_dead_rows(job, monkeypatch):
+    market = importlib.import_module('market_evidence')
+    samples = iter([
+        dict(heap_vacuumed_at=None, toast_vacuumed_at=None, dead_tuples=118),
+        dict(heap_vacuumed_at='first', toast_vacuumed_at='first', dead_tuples=118),
+        dict(heap_vacuumed_at='first', toast_vacuumed_at='first', dead_tuples=118),
+        dict(heap_vacuumed_at='second', toast_vacuumed_at='second', dead_tuples=0),
+    ])
+    monkeypatch.setattr(market, '_market_space', lambda: next(samples))
+    monkeypatch.setattr(market, 'database_command', lambda *args: args)
+    monkeypatch.setattr(market.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(stderr=''))
+    written = []
+    monkeypatch.setattr(market, '_sql', written.append)
+
+    assert market._vacuum('a' * 64)['state'] == 'pending'
+    assert written == []
+    assert market._vacuum('a' * 64)['state'] == 'completed'
+    assert len(written) == 1
+    assert 'SET vacuumed_at' in written[0]
+
+
 def test_insufficient_dump_space_does_not_report_a_completed_backup(tmp_path, job, monkeypatch):
     state = tmp_path / 'r2'
     state.mkdir()
