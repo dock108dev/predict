@@ -208,7 +208,11 @@ export function recentCaptureRow(row,query,onNavigate,token){
   capture.append(open);
   makeRowClickable(tr,open);
  }
- if(row.checkpoints||row.last_seen)capture.append(auditPoints(row,query,onNavigate));
+ if(row.checkpoint_game_id&&row.checkpoints){
+  const trail=node('details',undefined,'data-capture-trail');
+  trail.append(node('summary','Capture trail'),auditPoints(row,query,onNavigate));
+  capture.append(trail);
+ }
  if(row.last_seen&&token)capture.append(lastSeenDetails(row,token));
  if(row.checkpoints&&!offer){
   const attemptedAt=Date.parse(row.received_at||row.requested_at);

@@ -343,14 +343,22 @@ export function showAnalysis(target, result, url) {
       seconds:duration};
     const distribution = Object.entries(description.distributions).map(([key,row]) => {
       const format = units[row.unit] || decimal;
-      return [names[key] || key, asCount(row.n), asCount(row.missing), format(row.min), format(row.median), format(row.max), format(row.mean)];
+      const name = node('span', names[key] || key);
+      if (row.missing) name.append(node('small', `${count(row.missing)} missing`, 'experiment-measure-count'));
+      return [name, format(row.median), format(row.mean), interval(row.min, row.max, format)];
     });
+    const returns = description.distributions.realized_return;
     const gameROI = description.game_weighted_realized_roi;
     const optional = gameROI?.n ? [node('p',
       `Equal-weight game ROI ${pct(gameROI.mean)} · ${count(gameROI.n)} games` +
       (gameROI.missing ? ` · ${count(gameROI.missing)} missing complete cash flows` : ''), 'experiment-note')] : [];
-    target.append(section('Recorded trade distributions', table(['Measure', 'Observed', 'Missing', 'Minimum', 'Median', 'Maximum', 'Mean'],
-      distribution), node('p', 'Settled returns use exact saved cash flows and stakes.', 'experiment-note'), ...optional));
+    const sample = result.summary?.recorded_trades;
+    const sampleText = [sample != null && `${count(sample)} recorded trades`,
+      returns && `${count(returns.n + returns.missing)} comparable settlements`].filter(Boolean).join(' · ');
+    const measures = alignedTable(['Measure', 'Median', 'Mean', 'Range'], distribution);
+    measures.classList.add('experiment-distributions');
+    target.append(section('Recorded trade distributions', ...(sampleText ? [node('p', sampleText, 'experiment-note')] : []),
+      measures, node('p', 'Settled returns use exact saved cash flows and stakes.', 'experiment-note'), ...optional));
   }
   target.append(
     analyticalSection('Segments', {state:'available', ...analysis}, element =>

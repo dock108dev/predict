@@ -64,7 +64,12 @@
 #catalog .data-audit-link { display: inline-flex; align-items: center; min-height: 24px; }
 #catalog a.data-audit-link { text-decoration: underline; }
 #catalog .data-last-seen { margin-top: .5rem; overflow-wrap: anywhere; }
-#catalog .data-last-seen summary { min-height: 32px; align-content: center; cursor: pointer; }
+#catalog :is(.data-last-seen,.data-capture-trail) > summary {
+  width: fit-content;
+  min-height: 44px;
+  align-content: center;
+  cursor: pointer;
+}
 #catalog .data-last-seen ul { margin: .5rem 0 0; padding: 0; list-style: none; }
 #catalog .data-last-seen li + li { margin-top: .5rem; }
 #catalog-loading .landing-skeleton-row { align-items: start; }

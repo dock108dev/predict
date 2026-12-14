@@ -789,8 +789,7 @@ class DataGameSnapshot(PregameFixture):
                     working = page.locator("#catalog-rows tr").filter(
                         has_text="Last-seen-only game"
                     )
-                    await expect(working).to_contain_text("First seen")
-                    await expect(working).to_contain_text("T−10")
+                    await expect(working.get_by_text("Capture trail", exact=True)).to_have_count(0)
                     await expect(working).to_contain_text("No checkpoint capture saved")
                     failed_spread = (
                         page.locator("#catalog-rows tr")
@@ -805,6 +804,8 @@ class DataGameSnapshot(PregameFixture):
                         "No matching reference"
                     )
                     await expect(failed_spread).to_contain_text("Earlier saved")
+                    await expect(failed_spread.locator(".data-audit-points")).to_be_hidden()
+                    await failed_spread.get_by_text("Capture trail", exact=True).click()
                     await expect(
                         failed_spread.get_by_role("link", name="First seen")
                     ).to_have_attribute("href", re.compile(re.escape(f"pull={early}")))
@@ -844,6 +845,7 @@ class DataGameSnapshot(PregameFixture):
                     await page.reload()
                     await working.get_by_text("Last seen", exact=True).click()
                     await expect(working).to_contain_text("-105")
+                    await failed_spread.get_by_text("Capture trail", exact=True).click()
                     await expect(
                         failed_spread.get_by_role("link", name="First seen")
                     ).to_have_attribute("href", re.compile(re.escape(f"pull={early}")))

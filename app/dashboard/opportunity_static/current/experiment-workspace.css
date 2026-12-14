@@ -153,6 +153,13 @@
 .experiment-filters label { flex:1 1 8rem; }
 .experiment-filters :is(input,select) { width:100%; min-height:44px; }
 .experiment-filters a { min-height:44px; display:inline-flex; align-items:center; padding-inline:.55rem; }
+.experiment-filter-details[open] { flex:1 1 100%; }
+.experiment-filter-details summary { width:fit-content; min-height:44px; align-content:center; cursor:pointer; }
+.experiment-filter-fields {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr));
+  gap:.55rem .7rem;
+}
 .experiment-compare-select { width:min(100%,26rem); margin-bottom:1rem; }
 
 @media (min-width:960px) {
@@ -202,6 +209,8 @@
 .experiment-filters > * { min-inline-size:0; }
 .experiment-header label { flex:0 1 25rem; }
 .experiment-counts dd { overflow-wrap:anywhere; }
+.experiment-distributions .workspace-table td:last-child { white-space:normal; }
+.experiment-measure-count { display:block; color:var(--muted); font-weight:400; }
 
 @container (max-width:14rem) {
   .experiment-aligned .workspace-table,

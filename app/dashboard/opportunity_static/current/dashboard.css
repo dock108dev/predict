@@ -219,7 +219,7 @@ html:has(#dashboard-main) { overflow-anchor: none; }
 .dashboard-table button.dashboard-bet { display: block; color: var(--ink); font-weight: 680; text-decoration: none; }
 .dashboard-table tbody tr:is(:hover,:focus-within,[data-selected]) { background: var(--decision-wash); }
 .dashboard-table tbody tr:is(:hover,:focus-within) td { background: transparent; }
-.dashboard-table tr[data-selected] { box-shadow: inset 3px 0 var(--decision-navy); }
+.dashboard-table tr[data-selected] { box-shadow: inset 3px 0 var(--p-accent); }
 .dashboard-quoted-ev[data-sign="negative"] { color: var(--decision-negative); }
 #dashboard-ev-heading[aria-sort="descending"]::after { content: ' ↓'; }
 .dashboard-skeleton { pointer-events: none; }
@@ -243,6 +243,11 @@ html:has(#dashboard-main) { overflow-anchor: none; }
   .dashboard-table .market-age { grid-area: 3 / 2 / auto / -1; }
   .dashboard-table :is(th.market-game,th.market-venue,th.market-size,th.market-age) {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .dashboard-table td.market-size::before {
+    content: attr(data-label) " ";
+    color: var(--muted);
+    font-size: .75rem;
   }
   .dashboard-table :is(.market-venue > strong,.market-venue:not(:has(details))) { display: none; }
   .dashboard-inline-venue { display: inline; }
