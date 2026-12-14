@@ -433,10 +433,17 @@ function setStatus(message) {
   if (status.textContent !== message) status.textContent = message;
 }
 
+function delayedPriceLabel(packet) {
+  const sources = packet.price_sources_delayed || [];
+  if (!sources.length) return '';
+  const name = sources.length > 1 ? 'Prices' : sources[0] === 'trading' ? 'Trading prices' : 'Sportsbook prices';
+  return `${name} delayed.`;
+}
+
 function renderUpcoming(state, packet) {
   const {event, query, navigate} = state;
-  const delayed = packet.price_sources_delayed || [];
-  const key = JSON.stringify([packet.rows, packet.total, packet.offset, packet.next_offset, delayed]);
+  const delayed = delayedPriceLabel(packet);
+  const key = JSON.stringify([packet.rows, packet.total, packet.offset, packet.next_offset, packet.total_is_partial, delayed]);
   if (state.rendered === key) return state.message;
   const active = document.activeElement?.dataset.upcomingControl;
   const anchor = [...results.querySelectorAll('[data-upcoming-anchor]')].find(visibleDashboardRow);
@@ -460,7 +467,8 @@ function renderUpcoming(state, packet) {
     const family = query.get('family');
     if (family) view.dataset.family = family;
     results.append(view);
-    message = packet.total + (packet.total === 1 ? ' game' : ' games');
+    message = packet.total + (packet.total === 1 ? ' game' : ' games') +
+      (packet.total_is_partial ? ' from available prices' : '');
     pageButtons(packet, query, navigate);
     if (returnToGame) {
       const row = [...view.querySelectorAll('[data-upcoming-id]')].find(item => item.dataset.upcomingId === returnToGame);
@@ -468,14 +476,10 @@ function renderUpcoming(state, packet) {
       returnToGame = null;
     }
   } else {
-    message = delayed.length ? '' : packet.total ? 'No games on this page.' : fields.some(name => query.get(name))
+    message = delayed ? '' : packet.total ? 'No games on this page.' : fields.some(name => query.get(name))
       ? 'No upcoming games match these filters.'
       : 'No upcoming games in the next 24 hours.';
     if (packet.offset) pageButtons(packet, query, navigate);
-  }
-  if (delayed.length) {
-    const prices = delayed.length > 1 ? 'Prices' : delayed[0] === 'trading' ? 'Trading prices' : 'Sportsbook prices';
-    message = [`${prices} delayed.`, message].filter(Boolean).join(' ');
   }
   if (state.packet) {
     const sameAnchor = anchor && [...results.querySelectorAll('[data-upcoming-anchor]')]
@@ -485,7 +489,7 @@ function renderUpcoming(state, packet) {
     adjustViewport(top, sameAnchor, y);
   }
   state.rendered = key;
-  return message;
+  return [delayed, message].filter(Boolean).join(' ');
 }
 
 async function readUpcoming(state) {
@@ -515,9 +519,14 @@ async function readUpcoming(state) {
       throw Error(state.event ? 'Game details are incomplete.' : 'The game list is incomplete.');
     }
     if (compareReadTimes(packet.read_at, state.packet?.read_at) < 0) return;
+    state.retryAt = packet.price_sources_delayed?.length ? Date.now() + 5000 : 0;
+    if (packet.total_is_partial && state.packet && !state.packet.total_is_partial) {
+      setStatus(delayedPriceLabel(packet) + ' Showing the last complete set of matches.');
+      refresh.textContent = 'Retry prices';
+      return;
+    }
     state.message = renderUpcoming(state, packet);
     state.packet = packet;
-    state.retryAt = packet.price_sources_delayed?.length ? Date.now() + 5000 : 0;
     clearTimeout(state.kickoff);
     const next = Math.min(...packet.rows.map(game => Date.parse(game.starts_at))
       .filter(kickoff => kickoff > Date.parse(packet.read_at)));

@@ -223,8 +223,10 @@ def read(connector, query, *, at=None):
             values.append(game)
     total = len(values) if schedule_total is None else schedule_total
     rows = values[offset:offset + PAGE_SIZE] if schedule_total is None else values
+    total_is_partial = bool(delayed and not event and (minimum is not None or maximum is not None))
     return dict(rows=rows, total=total, offset=offset, page_size=PAGE_SIZE,
-                next_offset=offset + PAGE_SIZE if offset + PAGE_SIZE < total else None,
+                total_is_partial=total_is_partial,
+                next_offset=offset + PAGE_SIZE if not total_is_partial and offset + PAGE_SIZE < total else None,
                 read_at=at.isoformat(), price_sources_delayed=delayed, provider_requests=0, scheduled_calculations=0)
 
 

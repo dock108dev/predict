@@ -160,11 +160,12 @@ function gameRow(game) {
   refCell.append(books);
  }
  const evidence=cell(tr,'Historical evidence',`${game.records} saved prices`,dateTime(game.latest_received_at));
- const counts=game.calculation_counts;
- if(counts && (counts.positive||counts.negative||counts.unavailable)){
+ const counts=game.calculation_counts||{};
+ const breakdownLabels=[['positive','positive'],['negative','negative'],['zero','break-even'],['unavailable','unavailable']]
+  .filter(([key])=>counts[key]).map(([key,label])=>`${counts[key]} ${label}`);
+ if(breakdownLabels.length){
   const breakdown=node('details');
-  breakdown.append(node('summary','EV coverage'),
-   node('p',`${counts.positive||0} positive · ${counts.negative||0} negative · ${counts.unavailable||0} unavailable`));
+  breakdown.append(node('summary','EV coverage'),node('p',breakdownLabels.join(' · ')));
   evidence.append(breakdown);
  }
  const query=state();

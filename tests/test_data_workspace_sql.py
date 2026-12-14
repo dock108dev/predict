@@ -65,8 +65,12 @@ class DataWorkspaceSQL(PregameFixture):
 
         with patch.object(data_upcoming, 'current_offers', timed_out):
             packet = data_upcoming.read(self.connect, {}, at=stamp(AT))
+            filtered = data_upcoming.read(self.connect, {'odds_min': '-100000'}, at=stamp(AT))
         self.assertEqual(packet['price_sources_delayed'], ['trading'])
         self.assertEqual(packet['total'], 1)
+        self.assertFalse(packet['total_is_partial'])
+        self.assertTrue(filtered['total_is_partial'])
+        self.assertIsNone(filtered['next_offset'])
         self.assertTrue(any(offer['reference'] for market in packet['rows'][0]['markets'].values()
                             for offer in market['main']))
 

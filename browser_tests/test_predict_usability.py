@@ -28,14 +28,17 @@ def test_upcoming_game_retry_leaves_the_error_visible_until_prices_recover():
             if reads == 1:
                 route.fulfill(status=503, json={"error": "Stored data reads are busy. Retry shortly."})
             else:
+                delayed = reads in (2, 4)
+                rows = [] if reads == 4 else [
+                    dict(id="fixture", title="Away at Home", sport="NBA",
+                         starts_at=(now + timedelta(hours=1)).isoformat(),
+                         markets=dict(spread=dict(main=[
+                             dict(book="fanduel", side="home", line="-2.5", american=-110, reference=True),
+                         ]))),
+                ]
                 route.fulfill(json=dict(
-                    rows=[dict(id="fixture", title="Away at Home", sport="NBA",
-                               starts_at=(now + timedelta(hours=1)).isoformat(),
-                               markets=dict(spread=dict(main=[
-                                   dict(book="fanduel", side="home", line="-2.5", american=-110, reference=True),
-                               ])))],
-                    total=1, read_at=now.isoformat(), offset=0, page_size=25, next_offset=None,
-                    price_sources_delayed=["trading"],
+                    rows=rows, total=len(rows), read_at=now.isoformat(), offset=0, page_size=25, next_offset=None,
+                    price_sources_delayed=["trading"] if delayed else [], total_is_partial=delayed,
                 ))
         else:
             route.fulfill(json={})
@@ -51,7 +54,7 @@ def test_upcoming_game_retry_leaves_the_error_visible_until_prices_recover():
         """)
         page.clock.install()
         page.route("**/*", serve)
-        page.goto("http://predict.test/games")
+        page.goto("http://predict.test/games?odds_min=-110")
         status = page.locator("#data-upcoming-status")
         expect(status).to_have_text("Stored data reads are busy. Retry shortly.")
         page.evaluate("gameStream.onmessage()")
@@ -59,10 +62,16 @@ def test_upcoming_game_retry_leaves_the_error_visible_until_prices_recover():
         expect(status).to_have_text("Stored data reads are busy. Retry shortly.")
         assert reads == 1
         page.clock.fast_forward(5000)
-        expect(status).to_have_text("Trading prices delayed. 1 game")
+        expect(status).to_have_text("Trading prices delayed. 1 game from available prices")
         expect(page.get_by_role("link", name="Away at Home")).to_be_visible()
         expect(page.locator("[data-upcoming-id]")).to_contain_text("-110")
         assert reads == 2
+        page.get_by_role("button", name="Reload prices").click()
+        expect(status).to_have_text("1 game")
+        page.get_by_role("button", name="Reload prices").click()
+        expect(status).to_have_text("Trading prices delayed. Showing the last complete set of matches.")
+        expect(page.locator("[data-upcoming-id]")).to_contain_text("-110")
+        assert reads == 4
         browser.close()
 
 
