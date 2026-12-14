@@ -1,0 +1,28 @@
+# Predict design system
+
+Predict is a research workspace for comparing recorded odds and studying paper trades. The workspace gives the user a scan path through a shared market comparison, a game, and an experiment. Selected values carry their source or comparison population. Read the [design alternatives](docs/design/decisions.md) and [independent review](docs/design/reviews.md) for the selection evidence and screenshots.
+
+## Visual and layout rules
+
+- Use IBM Plex Sans from the packaged font, with a system fallback. Keep headings proportional to the task, use weight for selected measures, and use tabular figures on prices, percentages, stakes and sample counts.
+- The light palette uses a neutral paper canvas, olive-black ink, and rust for selected navigation, links and focus. Dark mode uses a low-luminance neutral canvas with lighter equivalents. Use `decision-workspace.css` for shared tokens. The `--p-*` aliases support retained components.
+- Use major spacing of 12, 24 and 48 CSS pixels and 4 or 8 pixels for related labels. A horizontal rule separates cohorts or sections. Reserve tints for selection, chart keys, table headings, and warnings. Use 2-pixel control corners and avoid repeated boxed sections.
+- The shell carries Markets, Games, Experiments, Watchlist and Settings. Show navigation inline on desktop. On narrow screens use a full-width navigation line and keep market metrics readable in the row. Collection material to interpretation stays reachable in the header. Operational evidence and controls belong under Settings and Administration.
+- The study has a local navigation rail at 960 CSS pixels and above and reflows to tabs at smaller widths. At narrow phone sizes the tabs wrap as a grid. Preserve clear selection and focus indicators. The main workspace width is capped at 1440 CSS pixels.
+- Keep headings, rows, summaries, links and buttons semantic. Hover offers a redundant cue. Target 44 CSS pixels for important touch actions, use a clear focus outline, and avoid sole reliance on color. Verify visible actions and contrast in both supported themes.
+
+## Market and study patterns
+
+- Align Posted, After fees, Fair and Net EV in a single comparison strip. Show the selected sportsbook beside fair odds. Associate every modeled after-fee number with its sizing assumption and make the original observed price reachable. Use the actual observation clock for quote age and label any separate board build clock.
+- Prefer a single reading pane for detailed investigation. Keep the original row or a back link reachable and restore its position and focus. Make the two original sportsbook sides and selection policy reviewable in-place. Retain exact evidence locations in the admin links.
+- In Results, use a paired actual, expected and difference table. Show the comparable sample and stake denominator with the measures. Give outcome counts, unique game counts, and gaps in participation their own groups. Use the existing ledger for individual decisions and evidence.
+- Use concise filtering with labeled controls and a reachable Apply action. Keep filters in the URL where possible. Keep first-load, empty, partial, stale and error states differentiated. Loading status describes the data being read. Empty states tell the user whether the scope returned nothing or required coverage is missing.
+- Use American odds with a signed integer for comparison. Store exact fractions and decimal strings with source evidence. Display two decimal places for currency and percentage rates and use percentage points for a difference of rates. Explicitly say “Unavailable” for absent measures, and show “0” only when the data supports it. Label date and time bases based on source or user preference.
+
+## Charts
+
+Use a cumulative chart for the recorded comparable paper population. Title the measure and provide currency units, an actual/expected distinction by line style and text, and exact values through keyboard-accessible inspection. Use sequence labels for observed groups, show genuine observed price points, and preserve missing intervals. Give any modeled results a named interval and population, with assumptions beside the result. Calibrate chart contrast in both themes. A short table is appropriate when it supports the comparison directly.
+
+## Review
+
+Review the populated and sparse cases at narrow phone, foldable, tablet and desktop widths. Check keyboard entry and return, native form controls, visible focus, status changes, and the interpretation of unavailable values. Use the funded or statistical evidence specific to the displayed population. The [review register](docs/design/reviews.md) records issues, changes and evidence across revisions.

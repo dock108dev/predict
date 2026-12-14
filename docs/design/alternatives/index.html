@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Predict design alternatives</title>
+  <link rel="stylesheet" href="prototype.css">
+  <script src="prototype.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#work">Skip to workspace</a>
+  <aside class="prototype" aria-label="Prototype controls">
+    <strong>Predict design study</strong>
+    <label>Direction <select id="direction">
+      <option value="terminal">Financial terminal</option>
+      <option value="research" selected>Research workspace</option>
+      <option value="editorial">Editorial analysis</option>
+    </select></label>
+    <small>Illustrative data · Dec 14, 2026</small>
+  </aside>
+  <div id="app" data-design="research">
+    <header class="shell">
+      <a class="wordmark" href="#markets">Predict<span aria-hidden="true">.</span></a>
+      <button class="mobile-menu" type="button" aria-controls="product-nav" aria-expanded="false">Sections</button>
+      <nav id="product-nav" aria-label="Product"></nav>
+      <span class="shell-context">Market &amp; experiment research</span>
+    </header>
+    <main id="work" tabindex="-1"></main>
+  </div>
+</body>
+</html>

@@ -9,6 +9,15 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parents[2]
 DOCUMENTS = (
     "README.md",
+    "DESIGN.md",
+    "docs/design/research.md",
+    "docs/design/decisions.md",
+    "docs/design/reviews.md",
+    "docs/design/redesign-delivery.md",
+    "docs/research/experiment-analysis.md",
+    "docs/research/experiment-analysis-validation.md",
+    "docs/research/independent-review.md",
+    "docs/data/experiment-analytics-contract.md",
     "docs/personal-data-workspace.md",
     "docs/liquidity.md",
     "docs/monitor-live.md",

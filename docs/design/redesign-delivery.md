@@ -1,0 +1,38 @@
+# Predict redesign delivery
+
+The assignment covers the operating product, its research methods, and the evidence needed to review both. Engineering status and owner acceptance are recorded separately. Owner acceptance is pending for every workstream.
+
+## Baseline
+
+The starting checkout is clean on `main` at `18b325b3`. The [hosted release workflow](https://github.com/dock108dev/predict/actions/runs/49182866998) succeeded for this revision. An unsigned request to the hosted app returned HTTP 401. The local read-only workspace on port 8784 returned HTTP 200 for Markets, Data, Experiments and Settings. It had acquisition disabled and no discovered paper campaign. The owner’s hosted screenshots establish the populated before state. Local Playwright viewport captures are in `.local/predict-redesign/before` for 390, 768 and 1440 CSS pixels.
+
+Before changes, `pytest -q tests/test_paper_results.py tests/test_paper_first_decisions.py tests/test_paper_campaigns.py tests/test_dashboard_security.py tests/test_ev09_asset_delivery.py` passed 52 tests and six subtests. These cover retained paper results, first decisions, campaigns, browser request guards and installed assets. They do not establish fresh provider collection or a naturally qualifying trade.
+
+Predict serves static HTML and native browser modules through aiohttp from the same checkout. PostgreSQL holds the current board, source receipts and immutable paper decisions. The ledger joins decisions to grades for the same game, schedule, target and current outcome. Caddy authenticates the single hosted owner before proxying. The operating tracker is `docs/engineering/phase2-20261122/queue.md`. [Local security](../security.md)
+
+## Work breakdown
+
+| Workstream | Owner | Depends on | Engineering status |
+| --- | --- | --- | --- |
+| Baseline, shell, Settings and Administration | Lead engineer | Installed app and route inventory | In progress |
+| Reference research, workflow inventory, design exploration | Design lead | Baseline and owner examples | In progress |
+| Markets, game context, followed observations | Markets implementation | Retained quote contracts and selected design | In progress |
+| Analytics, population lineage, model validation | Quantitative implementation | Immutable decisions and exact grades | In progress |
+| Results, Analysis, Ledger and Comparison | Lead engineer | Analytics contract and selected design | In progress |
+| Independent prototype and two rendered review cycles | Independent design reviewer | Rendered alternatives, then integrated surfaces | Pending alternatives |
+| Independent numerical and operational review | Independent quantitative reviewer | Implemented models and synthetic cases | Pending models |
+| Regression, accessibility, responsive and release | Lead engineer and independent reviewers | Integration and review findings | Baseline captured |
+
+## Decisions and risks
+
+- Keep the existing Python and browser stack. Use the sole `main` checkout, the existing app runtime, and disposable fixtures for reproduction.
+- Preserve deep links to retained observations, exact receipts and original decisions. The product navigation can change without changing evidence identities.
+- Compare actual and expected P&L on the same priced, settled population. Show non-comparable, pending and unevaluated records explicitly. Existing scheduled decisions, grades, and fee calculations own historical semantics.
+- Treat observed size and any paper return as research evidence. Price charts require timed observations and exact identity. Broader market calibration, matched comparisons, and closing-price research require their own corresponding coverage.
+- The hosted deployment authenticates the only owner. The local app uses the established trusted loopback boundary. Dedicated administration routes and navigation must preserve both boundaries.
+- The assignment's two independent design cycles and 85/100 score apply to delivery readiness. A design cycle ends when a reviewer has exercised the required rendered routes and recorded evidence and disposition. Functional evidence uses the shortest reproduction of the changed behavior. No fixed live observation period is needed for isolated presentation or analytical changes.
+- Pushes to `main` trigger hosted release. Keep local checkpoint commits reviewable and run release checks before publishing the integrated product.
+
+## Review evidence
+
+See [design research](research.md) and the [canonical specification](../../DESIGN.md) as they land. Record route, viewport, workflow, severity, evidence, and remediation for every independent finding. Record review status separately from owner acceptance.
