@@ -7,7 +7,7 @@ for(const action of ['stop','recover']){controls[action]=new Element('button');c
 document.querySelector=selector=>selector.includes('"stop"')?controls.stop:selector.includes('"recover"')?controls.recover:null;
 document.querySelectorAll=selector=>selector==='[data-control]'?Object.values(controls):document.body.querySelectorAll(selector);
 document.addEventListener=()=>{};
-const context={document,window:{addEventListener(){}},location:{hash:''},AbortSignal,Date,JSON,Number,String,Error,Set,console,setInterval(){},Intl:{DateTimeFormat:Intl.DateTimeFormat,supportedValuesOf:()=>['UTC']},Option:function(text,value){const item=new Element('option');item.textContent=text;item.value=value;return item;},
+const context={document,window:{addEventListener(){}},location:{pathname:'/settings',hash:''},AbortSignal,Date,JSON,Number,String,Error,Set,console,setInterval(){},Intl:{DateTimeFormat:Intl.DateTimeFormat,supportedValuesOf:()=>['UTC']},Option:function(text,value){const item=new Element('option');item.textContent=text;item.value=value;return item;},
  accountingFacts:()=>[],accountingEvidence:()=>({sportsgameodds:{object_holds:[],interrupted_scans:[]},the_odds_api:{}}),applyTheme(){},readPreference:()=>'',savePreference(){},timezone:()=> 'UTC',
  fetch:(url,options={})=>new Promise(resolve=>calls.push({url,options,resolve,settled:false}))};
 vm.runInNewContext(fs.readFileSync('app/dashboard/opportunity_static/current/settings.js','utf8').replace(/^import .*;\n/gm,''),context,{filename:'settings.js'});
@@ -17,8 +17,7 @@ const mode=(enabled,revision)=>({enabled,revision,version:'fixture-fee-mode-1',a
 (async()=>{
  assert.equal($('include-fees').checked,false);
  assert.equal($('include-fees').disabled,true,'cannot change an unconfirmed setting');
- await reply('/api/admin/status',{config:{enabled:true,aggregate_provider:'sportsgameodds'},data_runtime:{healthy:true,paused_sources:[]},dispatch_enabled:true,sources:[]});
- await reply('/api/admin/activity-mode',{settings:{monitor_interval_seconds:1800,monitor_phase_seconds:1200,monitor_horizon_seconds:86400}});
+ assert.deepEqual(calls.map(call=>call.url),['/api/workspace/status']);
  await reply('/api/workspace/status',{storage:{},reference_scope:{books:[]},fee_mode:mode(false,'off')});
  assert.equal($('include-fees').disabled,false);
  assert.equal($('include-fees').checked,false);assert.match($('fee-mode-status').textContent,/zero fees/i);
@@ -31,6 +30,10 @@ const mode=(enabled,revision)=>({enabled,revision,version:'fixture-fee-mode-1',a
  $('include-fees').checked=false;$('include-fees').onchange();await reply('/api/workspace/fees',{error:'Fixture storage is unavailable'},503);
  assert.equal($('include-fees').checked,true,'failed save restores the last confirmed persisted setting');
  assert.match($('fee-mode-status').textContent,/could not|not confirmed/i);
+ $('settings-refresh').onclick();
+ await reply('/api/workspace/status',{storage:{},reference_scope:{books:[]},fee_mode:mode(true,'on')});
+ assert.equal($('include-fees').checked,true);
+ assert.match($('fee-mode-status').textContent,/existing fee models/i);
  assert.deepEqual(calls.filter(call=>call.options.method).map(call=>call.url),['/api/workspace/fees','/api/workspace/fees']);
  console.log('Settings fee switch passed: confirmed default off, protected boolean write, saved on, failed save retains confirmation.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

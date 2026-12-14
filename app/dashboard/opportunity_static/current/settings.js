@@ -31,7 +31,7 @@ function facts(root,values){const grid=node('dl');grid.className='research-detai
 function renderFeeMode(value){
  if(value&&typeof value.enabled==='boolean')feeMode=value;
  const checkbox=$('include-fees');checkbox.checked=feePending?feeRequested:feeMode?.enabled===true;checkbox.disabled=!feeMode||busy||refreshing||feePending;
- $('fee-mode-status').textContent=feeNotice||(feeMode?(feeMode.enabled?'On · calculations use the existing fee models.':'Off · calculations assume zero fees.'):'Fee setting unavailable. Refresh status to retry.');
+ $('fee-mode-status').textContent=feeNotice||(feeMode?(feeMode.enabled?'On · calculations use the existing fee models.':'Off · calculations assume zero fees.'):'Fee setting unavailable. Reload settings to retry.');
 }
 function renderPaper(paper) {
  const decisions=paper?.decisions,grading=paper?.grading;
@@ -246,7 +246,7 @@ async function refreshAdminStatus(){
   $('settings-status').textContent=lastStatus+' Refresh status to use collection controls.';
  }finally{if(adminRead===read)adminRead=null;}
 }
-async function refresh(){
+async function refresh(reload=false){
  if(busy)return;
  const operations=!$('settings-operations').hidden;
  if(operations)void refreshAdminStatus();
@@ -255,19 +255,23 @@ async function refresh(){
  if(operations)void refreshDailyCoverage();
  await Promise.allSettled([
   ...(operations?[request('/api/admin/activity-mode').then(renderMode,()=>{$('collection-schedule').textContent='Collection schedule unavailable.';})]:[]),
-  request('/api/workspace/status').then(renderWorkspace,()=>{
+  request('/api/workspace/status').then(value=>{
+  if(reload)feeNotice=null;
+  renderWorkspace(value);
+  },()=>{
+  if(!operations && reload)feeNotice='Fee setting could not be refreshed. Reload settings to retry.';
   $('storage-state').textContent='Storage status is unavailable. Collection still enforces existing storage limits.';
   $('retention-readiness').textContent='Capture readiness unavailable.';$('retention-gaps').replaceChildren();
   }),
  ]);
  refreshing=false;renderFeeMode(feeMode);
 }
-$('settings-refresh').onclick=refresh;
+$('settings-refresh').onclick=()=>refresh(true);
 $('include-fees').onchange=async()=>{
  if(!feeMode||busy||refreshing||feePending){renderFeeMode(feeMode);return;}
  feeRequested=$('include-fees').checked;feePending=true;busy=true;feeNotice='Saving fee setting…';renderFeeMode(feeMode);
  try{const saved=await request('/api/workspace/fees',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:feeRequested})});if(typeof saved.enabled!=='boolean')throw Error('The saved fee setting could not be verified.');feeMode=saved;feeNotice=(saved.enabled?'Fees included.':'Zero fees assumed.')+' Calculation setting updated without collecting prices.';}
- catch(error){feeNotice='Fee setting was not confirmed. Refresh status before retrying. '+error.message;}
+ catch(error){feeNotice='Fee setting was not confirmed. Reload settings before retrying. '+error.message;}
  finally{feePending=false;busy=false;render();renderFeeMode(feeMode);}
 };
 
@@ -293,7 +297,7 @@ function revealDiagnostic(){
  operational.hidden=!operations;
  $('settings-preferences').hidden=operations;
  $('settings-admin-link').hidden=operations;
- $('settings-refresh').hidden=!operations;
+ $('settings-refresh').textContent=operations?'Refresh status':'Reload settings';
  $('settings-heading').textContent=operations?'Collection operations':'Settings';
  document.title=$('settings-heading').textContent;
  if(section&&diagnostics.contains(section)){

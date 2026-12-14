@@ -122,10 +122,15 @@ class DashboardWinTarget(PregameFixture):
                     packet["provider_requests"] == packet["scheduled_calculations"] == 0
                 )
                 dialog = tab.get_by_role("dialog")
+                stake = dialog.locator(".dashboard-amount-summary > div").filter(
+                    has=tab.get_by_text("Required stake", exact=True)
+                )
                 await expect(
-                    dialog.get_by_text("$1.01 Kalshi direct entry fee included")
+                    stake.get_by_text(
+                        "$1.01 Kalshi direct entry fee included", exact=True
+                    )
                 ).to_be_visible()
-                await expect(dialog.get_by_text("$33.46")).to_be_visible()
+                await expect(stake.get_by_text("$33.46", exact=True)).to_be_visible()
             finally:
                 await browser.close()
 
@@ -250,15 +255,14 @@ class DashboardWinTarget(PregameFixture):
                 assert (
                     "Choose a $25, $50, or $100 win target" in await unsupported.text()
                 )
+                summary = dialog.locator(".dashboard-amount-summary")
                 await expect(
-                    dialog.get_by_text(
+                    summary.get_by_text(
                         "Net EV" if include_fees else "EV before fees", exact=True
                     )
                 ).to_be_visible()
                 if include_fees:
-                    await expect(
-                        dialog.locator(".dashboard-amount-summary")
-                    ).to_contain_text("$25.77")
+                    await expect(summary).to_contain_text("$25.77")
                 else:
                     await expect(depth).to_contain_text("$55.00 left")
                 await expect(depth).to_contain_text("$80.00 total displayed")
