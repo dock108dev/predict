@@ -131,6 +131,8 @@ class ObjectLedger:
                     provider_request_id TEXT,
                     response_sha256 TEXT
                 );
+                CREATE INDEX IF NOT EXISTS sgo_trace_last_http ON sgo_request_trace(response_at)
+                    WHERE http_status IS NOT NULL AND response_at IS NOT NULL;
                 CREATE TABLE IF NOT EXISTS sgo_charge_breakdown (
                     reservation_id TEXT NOT NULL REFERENCES sgo_object_reservation(id),
                     league TEXT NOT NULL, phase TEXT NOT NULL, objects INTEGER NOT NULL,

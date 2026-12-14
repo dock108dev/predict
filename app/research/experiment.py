@@ -120,13 +120,31 @@ def _value(row, index):
 
 
 def _admit(db, size, *, reserve=0, ordinary=False, committed=False):
-    used = records.retention_usage(db, protect_late=not committed and size + reserve > 0)
-    charged = max(0, size - used["ordinary_intake_headroom_bytes"]) if ordinary else size
-    # Intake covered by its own reserve adds nothing to the shared allowance.
-    within_ordinary_reserve = ordinary and charged == 0 and reserve == 0
-    if not within_ordinary_reserve and used["total"] + used["reserved"] + charged + reserve > records.TOTAL_BYTE_CAP:
+    if ordinary or committed:
+        from app.storage.acquisition_snapshot import ORDINARY_PAGE_LEASE
+
+        runway = late_storage_commitments(db, horizon=ORDINARY_PAGE_LEASE, include_holds=True)
+        sibling_bytes = runway["capacity_bytes"]
+        if committed:
+            sibling_bytes += ordinary_page_runway()
+        _storage_runway(db, size + reserve + sibling_bytes)
+        return
+    used = records.retention_usage(db, protect_late=True)
+    if used["total"] + used["reserved"] + size + reserve > records.TOTAL_BYTE_CAP:
         raise ValueError("research_retention_capacity")
-    _storage_runway(db, size + reserve)
+    _storage_runway(db, size + reserve + optional_write_reservation(used))
+
+
+def ordinary_page_runway():
+    from app.storage.acquisition_snapshot import ORDINARY_LEASE_METADATA_BYTES, ORDINARY_PAGE_BYTES
+
+    # The provider request owner serializes ordinary pages. Preserve a full
+    # page's physical write budget through lease, dispatch and receipt.
+    return ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES
+
+
+def optional_write_reservation(usage):
+    return ordinary_page_runway() + usage.get("late_capacity_bytes", 0)
 
 
 def sql_runway_bytes(size):
@@ -490,7 +508,7 @@ def late_schedule_pressure(db, *, at, through):
     return dict(windows=windows, objects=sum(windows.values()))
 
 
-def late_storage_commitments(db, *, at=None):
+def late_storage_commitments(db, *, at=None, horizon=LATE_STORAGE_FORECAST_HORIZON, include_holds=False):
     """Return claim top-ups and the shared allowance to leave for them."""
     at = at or utc()
     rows = db.execute("""SELECT late.state,late.target_at,late.deadline_at,
@@ -502,18 +520,22 @@ def late_storage_commitments(db, *, at=None):
           AND g.event#>'{status,cancelled}' IS DISTINCT FROM 'true'::jsonb
           AND NOT EXISTS (SELECT 1 FROM public.ev_experiment_task early WHERE early.game_id=late.game_id
                           AND early.checkpoint='early' AND early.state IN ('pending','claimed'))
-        ORDER BY late.target_at,late.deadline_at""", (at, at + LATE_STORAGE_FORECAST_HORIZON))
-    next_group = total = 0
+        ORDER BY late.target_at,late.deadline_at""", (at, at + horizon))
+    next_group = total = held = 0
     through = None
     for row in rows:
         additional = late_storage_top_up(row['league'], row['late_reserved_bytes'],
                                          claimed=row['state'] == 'claimed')
         total += additional
+        held += row['late_reserved_bytes']
         if through is None or row['target_at'] <= through:
             through = max(through or at, row['deadline_at'])
             next_group += additional
     metadata = LATE_STORAGE_METADATA_RUNWAY if through is not None else 0
-    return dict(next_group_bytes=next_group, scheduled_bytes=total, protected_bytes=total + metadata)
+    plan = dict(next_group_bytes=next_group, scheduled_bytes=total, protected_bytes=total + metadata)
+    if include_holds:
+        plan['capacity_bytes'] = total + metadata + held
+    return plan
 
 
 def task_authorized(db, token, *, at=None):
@@ -623,6 +645,9 @@ def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
                 _advance_outcome(db, task, task["event"], at, reason="missed_postgame_window" if task["state"] == "pending" else "interrupted_postgame_attempt")
             else:
                 why = "interrupted_after_claim; no_automatic_refetch" if task["state"] == "claimed" else "checkpoint_window_missed"
+                if task["state"] == "pending" and task["last_reason"] in (
+                        "research_sql_runway", "current_observation_disk_free_floor"):
+                    why = task["last_reason"]
                 db.execute("UPDATE public.ev_experiment_task SET state='missed',last_reason=%s,token=NULL,updated_at=clock_timestamp() WHERE game_id=%s AND checkpoint=%s",
                            (why, task["game_id"], task["checkpoint"]))
                 if task["checkpoint"] == "late":
@@ -636,8 +661,8 @@ def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
             ORDER BY CASE t.checkpoint WHEN 'late' THEN 0 WHEN 'early' THEN 1 ELSE 2 END,t.deadline_at,t.game_id
             LIMIT %s FOR UPDATE OF t SKIP LOCKED""", (at, at, late_only, limit))
         policies = {}
-        usage = records.retention_usage(db)
-        protected_top_up = None
+        optional_usage = None
+        checked_protected_runway = False
         window = None
         for row in rows:
             if late_only:
@@ -652,20 +677,34 @@ def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
             own_reservation = row["late_reserved_bytes"] if late else 0
             if late:
                 additional = late_storage_top_up(row["event"]["league"], own_reservation, claimed=False)
+                if not checked_protected_runway:
+                    from app.collection.odds_http import BudgetStop
+                    from app.storage.acquisition_snapshot import ORDINARY_PAGE_LEASE
+
+                    runway = late_storage_commitments(db, at=at, horizon=ORDINARY_PAGE_LEASE, include_holds=True)
+                    try:
+                        _storage_runway(db, runway["capacity_bytes"] + ordinary_page_runway())
+                    except (ValueError, BudgetStop) as error:
+                        if not records._retention_failure(error):
+                            raise
+                        db.execute("""UPDATE public.ev_experiment_task t SET last_reason=%s
+                            WHERE checkpoint='late' AND state='pending' AND target_at<=%s AND deadline_at>=%s
+                              AND last_reason IS DISTINCT FROM %s AND NOT EXISTS (
+                                SELECT 1 FROM public.ev_experiment_task early
+                                WHERE early.game_id=t.game_id AND early.checkpoint='early'
+                                  AND early.state IN ('pending','claimed'))""", (str(error), at, at, str(error)))
+                        break
+                    checked_protected_runway = True
             else:
-                if protected_top_up is None:
-                    protected_top_up = late_storage_commitments(db, at=at)['protected_bytes']
-                additional = MIN_CHECKPOINT_RUNWAY + protected_top_up
-            if usage["total"] + usage["reserved"] + additional > records.TOTAL_BYTE_CAP:
-                db.execute("UPDATE public.ev_experiment_task SET state='refused',refusals=refusals+1,first_refused_at=COALESCE(first_refused_at,%s),last_refused_at=%s,last_reason=%s WHERE game_id=%s AND checkpoint=%s", (at,at,OUTCOME_CAPACITY_REFUSAL,row["game_id"],row["checkpoint"]))
-                if late:
-                    db.execute("UPDATE public.ev_experiment_game SET late_reserved_bytes=0 WHERE id=%s", (row["game_id"],))
-                    usage["reserved"] -= own_reservation
-                continue
+                if optional_usage is None:
+                    optional_usage = records.retention_usage(db, protect_late=True, at=at)
+                if optional_usage["total"] + optional_usage["reserved"] + MIN_CHECKPOINT_RUNWAY > records.TOTAL_BYTE_CAP:
+                    db.execute("UPDATE public.ev_experiment_task SET state='refused',refusals=refusals+1,first_refused_at=COALESCE(first_refused_at,%s),last_refused_at=%s,last_reason=%s WHERE game_id=%s AND checkpoint=%s", (at,at,OUTCOME_CAPACITY_REFUSAL,row["game_id"],row["checkpoint"]))
+                    continue
+                additional = 0
             if late and additional:
                 db.execute("UPDATE public.ev_experiment_game SET late_reserved_bytes=%s WHERE id=%s",
                            (own_reservation + additional, row["game_id"]))
-                usage["reserved"] += additional
             token = uuid4().hex
             db.execute("UPDATE public.ev_experiment_task SET state='claimed',token=%s,claimed_at=%s,attempts=attempts+1,updated_at=clock_timestamp() WHERE game_id=%s AND checkpoint=%s",
                        (token, at, row["game_id"], row["checkpoint"]))
@@ -739,7 +778,7 @@ def fail_checkpoint(db, game_id, checkpoint, reason, *, token=None, at=None, dis
                 identity, size = _write(db, "attempt", dict(reason=str(reason)[:160],
                     at=clock(at), dispatched=bool(dispatched), details=details,
                     schedule_id=game["schedule_id"], attempt=task["attempts"]), game_id=game_id,
-                    checkpoint=checkpoint, committed=dispatched)
+                    checkpoint=checkpoint, committed=dispatched and checkpoint == "late")
                 db.execute("UPDATE public.ev_experiment_game SET unique_payload_bytes=unique_payload_bytes+%s WHERE id=%s", (size, game_id))
         except Exception as exc:
             if not records._retention_failure(exc):

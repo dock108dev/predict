@@ -1,6 +1,8 @@
 """Compact committed collection status and the existing owner controls."""
 
+from contextlib import closing
 from datetime import datetime, timezone
+import sqlite3
 
 from aiohttp import web
 from .current_state import SelectionError
@@ -20,6 +22,24 @@ def _iso(value):
         return stamp(value).isoformat() if value else None
     except (AttributeError, TypeError, ValueError):
         return None
+
+
+def _latest_provider_response():
+    from app.collection.original_receipts import directory
+    from .receipt_audit import _sqlite
+
+    path = directory().parent / 'sportsgameodds-ledger.sqlite3'
+    try:
+        with closing(_sqlite(path)) as ledger:
+            response = ledger.execute('''SELECT response_at,http_status FROM sgo_request_trace
+                WHERE http_status IS NOT NULL AND response_at IS NOT NULL
+                ORDER BY response_at DESC LIMIT 1''').fetchone()
+        if response:
+            return dict(last_provider_response_at=datetime.fromtimestamp(response['response_at'], timezone.utc).isoformat(),
+                        last_provider_response_status=response['http_status'])
+    except (sqlite3.Error, OSError, ValueError, OverflowError):
+        pass
+    return {}
 
 
 def _sportsbook_reference(current, runtime, sources, active, paused):
@@ -71,6 +91,7 @@ def _sportsbook_reference(current, runtime, sources, active, paused):
     if state == 'blocked' and admission.get('state') == 'blocked' and admission.get('fact'):
         result['admission_fact'] = admission['fact']
         result['usage_observed_at'] = _iso(admission.get('usage_observed_at'))
+    result.update(_latest_provider_response())
     if plan:
         result.update(expected_reset_at=_iso(plan.get('expected_reset_at')), account_target=plan.get('account_target'),
                       planning_headroom=plan.get('planning_headroom'), hard_headroom=plan.get('hard_headroom'),
@@ -78,20 +99,22 @@ def _sportsbook_reference(current, runtime, sources, active, paused):
     return result
 
 
-def _fresh_pregame_reference(db, at):
+def _pregame_reference_clocks(db, at):
     # Feed liveness needs one supported quote. Only the normal per-contract
     # selector can verify exact settlement, lines and opposing sportsbook pairs.
-    return db.execute("""SELECT EXISTS (
-        SELECT 1 FROM public.sgo_quote_revision quote
-        WHERE is_current AND expires_at>%s AND COALESCE(checked_order,received_order)>%s
+    return db.execute("""SELECT
+        to_timestamp(max(COALESCE(checked_order,received_order))) committed_at,
+        COALESCE(bool_or(expires_at>%s AND COALESCE(checked_order,received_order)>%s
+            AND (facts->>'starts_at')::timestamptz>%s),false) fresh
+        FROM public.sgo_quote_revision quote
+        WHERE is_current
           AND source_order<=received_order AND COALESCE(checked_order,received_order)<=%s
           AND NOT EXISTS(SELECT 1 FROM public.sgo_line_presence p WHERE p.quote_id=quote.id AND p.expired)
           AND bookmaker_id=ANY(%s) AND facts->>'phase'='pregame'
           AND facts->>'period'='game' AND facts->>'partition' IS DISTINCT FROM 'three_way'
           AND facts->'available'='true'::jsonb AND facts->>'price_american' IS NOT NULL
-          AND (facts->>'starts_at')::timestamptz>%s
-        ) fresh""", (at, exact_time((at-REFERENCE_AGE).isoformat()), exact_time(at.isoformat()),
-                     list(BEST_BOOKS), at)).fetchone()['fresh']
+        """, (at, exact_time((at-REFERENCE_AGE).isoformat()), at, exact_time(at.isoformat()),
+              list(BEST_BOOKS))).fetchone()
 
 
 def status(provider):
@@ -137,33 +160,41 @@ def status(provider):
 
     next_pull_at = None
     reference_blocked = aggregate == 'sportsgameodds' and reference and reference['state'] == 'blocked'
-    if active and not retired and not reference_blocked and aggregate not in paused and problem not in (
-            'Odds worker stopped', 'Odds source unavailable', 'Waiting on a credit hold'):
+    scheduling = active and not retired and not reference_blocked and aggregate not in paused and problem not in (
+        'Odds worker stopped', 'Odds source unavailable', 'Waiting on a credit hold')
+    if scheduling or (reference and not retired and getattr(provider, 'database_mode', False)):
         at = datetime.now(timezone.utc)
         with connect() as db, db.transaction():
             db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
             db.execute("SET LOCAL statement_timeout='3s'")
-            schedule = read_status(db, at=at)
-            next_discovery = stamp(schedule['next_monitor_at'])
-            checkpoint = db.execute("""SELECT min(target_at) AS at
-                FROM ev_experiment_task
-                WHERE state='pending' AND checkpoint IN ('early','late')
-                AND deadline_at>=%s""", (at,)).fetchone()['at']
-            next_pull_at = min(next_discovery, max(at, checkpoint)) if checkpoint else next_discovery
-            if (aggregate == 'sportsgameodds' and reference and reference['state'] in ('ready', 'checking')
-                    and not _fresh_pregame_reference(db, at)):
+            if scheduling:
+                schedule = read_status(db, at=at)
+                next_discovery = stamp(schedule['next_monitor_at'])
+                checkpoint = db.execute("""SELECT min(target_at) AS at
+                    FROM ev_experiment_task
+                    WHERE state='pending' AND checkpoint IN ('early','late')
+                    AND deadline_at>=%s""", (at,)).fetchone()['at']
+                next_pull_at = min(next_discovery, max(at, checkpoint)) if checkpoint else next_discovery
+            if aggregate == 'sportsgameodds' and reference:
+                clocks = _pregame_reference_clocks(db, at)
+                reference.update(last_committed_quote_at=_iso(clocks.get('committed_at')),
+                                 committed_quotes_fresh=clocks['fresh'])
+            if (reference and reference['state'] in ('ready', 'checking')
+                    and reference.get('committed_quotes_fresh') is False):
                 reference.update(state='stale', reason_code='sgo_pregame_reference_quotes_stale')
-                monitor = schedule.get('runs', {}).get('monitor', {})
+                monitor = schedule.get('runs', {}).get('monitor', {}) if scheduling else {}
                 completed = _iso(monitor.get('completed_at'))
-                receipt = reference['last_valid_receipt_at']
+                committed = reference['last_committed_quote_at']
                 if (monitor.get('state') == 'partial'
-                        and monitor.get('reason') in ('research_retention_capacity', 'research_sql_runway')
-                        and completed and (not receipt or stamp(completed) >= stamp(receipt))):
+                        and monitor.get('reason') in ('research_retention_capacity', 'research_sql_runway',
+                                                     'current_observation_disk_free_floor')
+                        and completed and (not committed or stamp(completed) >= stamp(committed))):
                     reference.update(reason_code=monitor['reason'], observed_at=completed)
-        retry_at = source.get('metrics', {}).get('next_refresh_at')
-        if problem and retry_at:
-            next_pull_at = max(next_pull_at, stamp(retry_at))
-        next_pull_at = next_pull_at.isoformat()
+        if next_pull_at is not None:
+            retry_at = source.get('metrics', {}).get('next_refresh_at')
+            if problem and retry_at:
+                next_pull_at = max(next_pull_at, stamp(retry_at))
+            next_pull_at = next_pull_at.isoformat()
     return dict(state=state, last_pull_at=last_pull_at, next_pull_at=next_pull_at,
                 problem=problem, sportsbook_reference=reference, provider_requests=0)
 
@@ -174,6 +205,21 @@ def mount(app, provider):
             raise PublicRequestError('Collection status takes no filters.')
         value = await joined_thread(__name__, 'collection_status_after_cancellation',
                                     lambda: status(provider))
+        return web.json_response(value)
+
+    async def storage(request):
+        if request.query:
+            raise PublicRequestError('Storage status takes no filters.')
+        from app.research.storage_status import report
+
+        def read():
+            with connect() as db, db.transaction():
+                db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+                db.execute("SET LOCAL statement_timeout='3s'")
+                db.execute("SET LOCAL jit='off'")
+                return report(db, datetime.now(timezone.utc))
+
+        value = await joined_thread(__name__, 'storage_status_after_cancellation', read)
         return web.json_response(value)
 
     async def controls(request):
@@ -199,6 +245,7 @@ def mount(app, provider):
         return web.json_response(value)
 
     app.router.add_get('/api/workspace/collection', compact)
+    app.router.add_get('/api/admin/storage', storage)
     app.router.add_get('/api/admin/status', controls)
     app.router.add_get('/api/admin/current', controls)
     app.router.add_post('/api/admin/current', controls)

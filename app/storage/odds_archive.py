@@ -291,19 +291,23 @@ INPUT = '''SELECT ord, decode(id,'hex') id, decode(identity,'hex') identity,
                               received_at timestamptz,expires_at timestamptz,bytes integer,body jsonb)'''
 
 
-def _append(db, feed, rows, limit):
+def _append(db, feed, rows, limit, collection_runway):
     """Current-row lock owns admission order. The usage row serializes only ack."""
-    from app.collection.current_storage_policy import BOARD_SQL_BYTE_CAP, SQL_BYTE_CAP, sql_allocation_usage
+    from app.collection.current_storage_policy import BOARD_SQL_BYTE_CAP, SQL_BYTE_CAP, disk_capacity, sql_allocation_usage
+    from .store import ROOT
 
     # Duplicates in a batch must preserve successive moves. Partition them in
     # the caller, where receipt order is the exact source writer's order.
     with db.transaction():
         staged_bytes = db.execute('SELECT staged_bytes FROM odds_archive_usage WHERE singleton FOR UPDATE').fetchone()['staged_bytes']
         total_bytes, shared_bytes, _ = sql_allocation_usage(db)
+        disk = disk_capacity(ROOT / '.local/postgres', collection_runway)
+        runway = max(SQL_RUNWAY, collection_runway)
         allowances = {
             'archive_staging_limit': limit - staged_bytes,
-            'archive_shared_sql_headroom': (SQL_BYTE_CAP - SQL_RUNWAY - shared_bytes) // 3,
-            'archive_combined_sql_headroom': (SQL_BYTE_CAP + BOARD_SQL_BYTE_CAP - SQL_RUNWAY - total_bytes) // 3,
+            'archive_shared_sql_headroom': (SQL_BYTE_CAP - runway - shared_bytes) // 3,
+            'archive_combined_sql_headroom': (SQL_BYTE_CAP + BOARD_SQL_BYTE_CAP - runway - total_bytes) // 3,
+            'archive_disk_headroom': (disk['free_bytes'] - disk['required_bytes']) // 3,
         }
         bound = min(allowances, key=allowances.get)
         allowance = max(0, allowances[bound])
@@ -348,6 +352,10 @@ def record(db, feed, items, *, limit=STAGING_MAX):
     size = 0
     try:
         with archive_write(db):
+            from app.research.experiment import late_storage_commitments, ordinary_page_runway, sql_runway_bytes
+
+            late = late_storage_commitments(db, include_holds=True)
+            collection_runway = sql_runway_bytes(late['capacity_bytes'] + ordinary_page_runway())
             # Preserve per-identity order, but avoid writing repeated event
             # definitions seen on every side of a page.
             for item in items:
@@ -355,13 +363,13 @@ def record(db, feed, items, *, limit=STAGING_MAX):
                 if prior and prior['material'] == item['material']:
                     continue
                 if prior or len(pending) >= MAX_BATCH_ROWS or pending and size + item['bytes'] > MAX_BATCH_BYTES:
-                    _append(db, feed, list(pending.values()), limit)
+                    _append(db, feed, list(pending.values()), limit, collection_runway)
                     pending.clear()
                     size = 0
                 pending[item['identity']] = dict(item, ord=len(pending))
                 size += item['bytes']
             if pending:
-                _append(db, feed, list(pending.values()), limit)
+                _append(db, feed, list(pending.values()), limit, collection_runway)
     except Exception:
         # An archive statement failure rolls back its savepoint, while normal
         # source admission keeps its own independently guarded transaction.

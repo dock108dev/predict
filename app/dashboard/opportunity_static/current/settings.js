@@ -19,6 +19,9 @@ const workerReasons={
  grade_commit_failed:'Grade could not commit',decision_commit_failed:'Decision could not commit',
  database_permission_denied:'Database permission denied',database_unavailable:'Database unavailable',
  paper_database_unavailable:'Paper database session unavailable',venue_turn_overdue:'Book refresh worker has stopped advancing',
+ research_sql_runway:'PostgreSQL storage limit',
+ current_observation_disk_free_floor:'Working filesystem free-space floor',
+ research_retention_capacity:'Research storage limit',
  venue_receipt_overdue:'Book attempts have no new accepted receipt',vacuum_requires_migration_role:'Physical maintenance requires the migration role'
 };
 const reasonText=value=>workerReasons[value]||words(value);
@@ -246,6 +249,31 @@ async function refreshAdminStatus(){
   $('settings-status').textContent=lastStatus+' Refresh status to use collection controls.';
  }finally{if(adminRead===read)adminRead=null;}
 }
+function renderSportsbook(value){
+ const reference=value.sportsbook_reference;
+ if(!reference){$('sportsbook-clocks').textContent='Sportsbook reference status unavailable.';return;}
+ facts($('sportsbook-clocks'),[
+  ['Latest committed quote check',clock(reference.last_committed_quote_at)],
+  reference.last_provider_response_at
+   ? ['Last provider response',clock(reference.last_provider_response_at)+' · HTTP '+reference.last_provider_response_status]
+   : ['Last valid provider response',clock(reference.last_valid_receipt_at)],
+  ['Reference status',[words(reference.state),reasonText(reference.reason_code)].filter(Boolean).join(' · ')],
+ ]);
+}
+function renderRunway(value){
+ const odds=value.odds_archive, market=value.market_evidence;
+ facts($('collection-runway'),[
+  ['Scheduled sportsbook intake',value.ordinary_blocker?reasonText(value.ordinary_blocker):'Storage available'],
+  ['Due T−10 captures',value.due_capture_blocker?reasonText(value.due_capture_blocker):'Storage available'],
+  ['Optional saves',value.optional_blocker?reasonText(value.optional_blocker):'Storage available'],
+  ['Reserved for upcoming T−10 captures',bytes(value.scheduled_capture_bytes)],
+  ['PostgreSQL runway after due captures and one ordinary page',bytes(value.sql_headroom_after_due_bytes)],
+  ['Working filesystem runway after due captures and one ordinary page',bytes(value.disk_headroom_after_due_bytes)],
+  ['Odds archive queue',bytes(odds.staged_bytes)+' of '+bytes(odds.max_bytes)],
+  ['Market captures awaiting export',market.awaiting_export+' · '+bytes(market.unexported_bytes)],
+  ['Market captures awaiting verification / reclaim',market.awaiting_verification+' / '+market.awaiting_reclaim],
+ ]);
+}
 async function refresh(reload=false){
  if(busy)return;
  const operations=!$('settings-operations').hidden;
@@ -255,6 +283,8 @@ async function refresh(reload=false){
  if(operations)void refreshDailyCoverage();
  await Promise.allSettled([
   ...(operations?[request('/api/admin/activity-mode').then(renderMode,()=>{$('collection-schedule').textContent='Collection schedule unavailable.';})]:[]),
+  ...(operations?[request('/api/admin/storage').then(renderRunway,()=>{$('collection-runway').textContent='Collection capacity unavailable.';})]:[]),
+  request('/api/workspace/collection').then(renderSportsbook,()=>{$('sportsbook-clocks').textContent='Sportsbook reference status unavailable.';}),
   request('/api/workspace/status').then(value=>{
   if(reload)feeNotice=null;
   renderWorkspace(value);

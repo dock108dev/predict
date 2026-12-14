@@ -53,6 +53,7 @@ PULL_FAILURE_REASONS = frozenset({
     'protected_original_storage_unavailable',
     'research_disposition_capacity', 'research_record_capacity',
     'research_retention_capacity', 'research_sql_runway', 'transport_does_not_retain_error_bodies',
+    'ordinary_page_storage_already_reserved',
     'sgo_account_object_allowance', 'sgo_account_request_limit', 'sgo_account_reservation_pending',
     'sgo_account_usage_unreconciled', 'sgo_daily_pacing', 'sgo_protected_checkpoint_headroom',
     'sgo_ordinary_account_planning_limit', 'sgo_ordinary_daily_planning_limit', 'sgo_ordinary_turn_expired',
@@ -151,7 +152,7 @@ def start(db, params, *, at, pull_id=None, event=None, started_order=None, late_
                 RETURNING g.id''', (charged, late_task['game_id'], charged, late_task['token'])).fetchone()
             if not debited:
                 raise ValueError('experiment_authority_or_window_closed')
-            _admit(db, 0)
+            _admit(db, 0, committed=True)
     return pull_id
 
 
@@ -176,8 +177,9 @@ def begin(db, params, *, at):
                 pull_id = row['pull_id']
         # A traversal without its authentic manifest remains uncertain.
         pull_id = pull_id or start(db, params, at=at, ordinary=True)
-        if db.execute('''SELECT 1 FROM public.market_pull WHERE pull_id=%s
-            AND (details->>'ordinary_page_lease_until')::timestamptz > clock_timestamp()''', (pull_id,)).fetchone():
+        if db.execute('''SELECT 1 FROM public.market_pull WHERE state='in_progress'
+            AND details ? 'ordinary_page_lease_until'
+            AND (details->>'ordinary_page_lease_until')::timestamptz > clock_timestamp() LIMIT 1''').fetchone():
             raise ValueError('ordinary_page_storage_already_reserved')
         _admit(db, ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES, ordinary=True)
         db.execute('''UPDATE public.market_pull
@@ -189,7 +191,7 @@ def begin(db, params, *, at):
 
 def renew_ordinary_page(db, pull_id):
     """Verify the storage lease again after the financial reservation."""
-    from app.research.experiment import _lock, _storage_runway
+    from app.research.experiment import _admit as admit, _lock
 
     with db.transaction():
         _lock(db)
@@ -199,7 +201,7 @@ def renew_ordinary_page(db, pull_id):
               AND (details->>'ordinary_page_lease_until')::timestamptz > clock_timestamp()
             RETURNING pull_id''', (ORDINARY_PAGE_LEASE, pull_id)).fetchone()
         if held:
-            _storage_runway(db, ORDINARY_PAGE_BYTES)
+            admit(db, ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES, ordinary=True)
     return bool(held)
 
 
@@ -219,7 +221,7 @@ def receipt_index(page):
                 next_cursor_hash=sha256(page.next_cursor.encode()).hexdigest() if page.next_cursor else None)
 
 
-def _accept_receipt(db, receipt, *, final_details=None, ordinary=False, release_lease=False):
+def _accept_receipt(db, receipt, *, final_details=None, ordinary=False, committed=False, release_lease=False):
     from app.research.experiment import _admit as admit, _lock
 
     pull_id, attempt_id = receipt['pull_id'], receipt['attempt_id']
@@ -243,7 +245,7 @@ def _accept_receipt(db, receipt, *, final_details=None, ordinary=False, release_
         details_bytes = len(encoded(final_details)) * 2 + 256 if final_details else 0
         if ordinary:
             details_bytes += len(encoded(cursor_mark)) + 16
-        admit(db, 2 * len(encoded(membership)) + 256 + details_bytes, ordinary=ordinary)
+        admit(db, 2 * len(encoded(membership)) + 256 + details_bytes, ordinary=ordinary, committed=committed)
         db.execute('''INSERT INTO public.market_pull_receipt
             (pull_id,attempt_id,receipt_sha256,received_at,membership) VALUES(%s,%s,%s,%s,%s)''',
             (pull_id, attempt_id, digest, received_at, Jsonb(membership)))
@@ -252,9 +254,9 @@ def _accept_receipt(db, receipt, *, final_details=None, ordinary=False, release_
     return True
 
 
-def accept(db, page):
+def accept(db, page, *, committed=False):
     """Store the child ledger attempt and exact accepted response membership."""
-    _accept_receipt(db, receipt_index(page))
+    _accept_receipt(db, receipt_index(page), committed=committed)
 
 
 def accept_working_receipt(db, receipt, *, checkpoint=False, retrieval=None):
@@ -458,8 +460,16 @@ class SnapshotEvidenceUnavailable(ValueError):
 def _snapshot_body(db, pull_id):
     row = db.execute('SELECT body,sha256,raw_bytes FROM public.market_pull_evidence WHERE pull_id=%s',
                      (pull_id,)).fetchone()
-    if not row:
-        raise SnapshotEvidenceUnavailable('market_snapshot_evidence_missing')
+    if row is None:
+        from .market_evidence_archive import read
+
+        row = read(db, pull_id)
+        if row is None:
+            raise SnapshotEvidenceUnavailable('market_snapshot_evidence_missing')
+    return decode_snapshot_body(row)
+
+
+def decode_snapshot_body(row):
     from app.research.records import EVIDENCE_RESPONSE_BYTE_CAP
     if not 0 < row['raw_bytes'] <= EVIDENCE_RESPONSE_BYTE_CAP:
         raise SnapshotEvidenceUnavailable('market_snapshot_evidence_capacity')
@@ -540,7 +550,7 @@ def publish(db, page, snapshot, *, details=None, prepared=None, committed=False)
     prepared = prepared or prepare_publication(page, snapshot, details=details)
     with db.transaction():
         _admit(db, prepared.allocation_bytes, committed=committed)
-        accept(db, page)
+        accept(db, page, committed=committed)
         store_evidence(db, pull_id, snapshot, prepared=prepared, committed=committed)
         source = snapshot['source_event']
         for family, (scope_coverage, market_snapshot) in prepared.scope_rows.items():

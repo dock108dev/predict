@@ -193,9 +193,6 @@ class SportsGameOddsWorker:
                 status = (self.activity_reader or read_control)(at=self.now())
             except Exception:
                 raise RuntimeError('activity control unavailable') from None
-            if status.get('staged_bytes',0) >= 32*1024*1024:
-                from .activity_collector import ActivityBudgetDelayed
-                raise ActivityBudgetDelayed('archive_backlog', self.now()+timedelta(seconds=30))
             if 'leagueID' in params:
                 return params.get('started') is False and params.get('live') is False and 'startsAfter' in params
             if self.collection_run and self.collection_run['kind'] == 'live':
@@ -658,7 +655,8 @@ class SportsGameOddsWorker:
         from psycopg import OperationalError
         from psycopg.errors import LockNotAvailable, QueryCanceled
 
-        from .activity_collector import ActivityBudgetDelayed, budget_admit, check_monitor_window
+        from .activity_collector import ActivityBudgetDelayed, bounded_failure_reason, budget_admit, check_monitor_window
+        from .odds_http import BudgetStop
 
         page_pickup_at = clock().isoformat()
         if not await self.request_in_scope_async(params):
@@ -776,8 +774,13 @@ class SportsGameOddsWorker:
                 publish_timings = await self._publish(admitted_page, **options)
                 if isinstance(publish_timings, dict):
                     trace.update(publish_timings)
-            except (ValueError, OperationalError, QueryCanceled) as exc:
+            except (ValueError, BudgetStop, OperationalError, QueryCanceled) as exc:
                 failure(__name__, 'sgo_page_admission_interrupted', exc)
+                reason = bounded_failure_reason(exc)
+                if reason in ('research_sql_runway', 'current_observation_disk_free_floor'):
+                    self.metrics['last_commit_error'] = reason
+                    trace.update(reason=reason)
+                    raise
                 self.metrics['last_commit_error'] = 'source_commit_failed'
                 raise RuntimeError('provider page admission interrupted') from exc
             admitted_at = self.now()
@@ -824,7 +827,7 @@ class SportsGameOddsWorker:
                 if pull_id:
                     await owned_thread(self._fail_pull, pull_id,
                         'cancelled' if isinstance(exc, asyncio.CancelledError) else 'failed',
-                    type(exc).__name__, bool(params.get('cursor')) and not isinstance(exc, RejectedCursor)
+                    bounded_failure_reason(exc), bool(params.get('cursor')) and not isinstance(exc, RejectedCursor)
                     and not getattr(self.service, 'activity_mode_enabled', False))
             raise
         finally:

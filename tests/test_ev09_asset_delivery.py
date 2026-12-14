@@ -43,6 +43,8 @@ class Assets(unittest.IsolatedAsyncioTestCase):
         provider.status = lambda: raw
         app = create_app(owner=owner(), sessions={}, current_provider=provider)
         with patch('app.dashboard.workspace_collection.connect') as connect:
+            db = connect.return_value.__enter__.return_value
+            db.execute.return_value.fetchone.return_value = {'fresh': False, 'committed_at': None}
             async with TestClient(TestServer(app)) as client:
                 response = await client.get('/api/workspace/collection')
                 self.assertEqual(response.status, 200)
@@ -54,7 +56,8 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(scope, dict(source='sportsgameodds', scope='sportsbook_reference',
                     state='blocked', reason_code='sgo_provider_interval_limit', observed_at=observed,
                     interval='per-hour', metric='objects', interval_used=1000, interval_limit=1000,
-                    provider_reset_at=reset, last_valid_receipt_at=receipt, retry_at=None))
+                    provider_reset_at=reset, last_valid_receipt_at=receipt, retry_at=None,
+                    last_committed_quote_at=None, committed_quotes_fresh=False))
 
                 retry = '2026-11-30T21:00:00+00:00'
                 admission['retry_at'] = retry
@@ -74,7 +77,6 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(status['sportsbook_reference']['last_valid_receipt_at'], receipt)
                 self.assertIsNone(status['sportsbook_reference']['retry_at'])
                 self.assertNotIn('admission_fact', status['sportsbook_reference'])
-            connect.assert_not_called()
 
     async def test_compact_collection_reports_wait_for_planning_reset_separate_from_provider_limits(self):
         provider = InjectedTestProvider()
@@ -89,9 +91,10 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                     daily_allowance=2061, operating_day_objects=2500)))])
         app = create_app(owner=owner(), sessions={}, current_provider=provider)
         with patch('app.dashboard.workspace_collection.connect') as connect:
+            db = connect.return_value.__enter__.return_value
+            db.execute.return_value.fetchone.return_value = {'fresh': False, 'committed_at': None}
             async with TestClient(TestServer(app)) as client:
                 output = await (await client.get('/api/workspace/collection')).json()
-            connect.assert_not_called()
         scope = output['sportsbook_reference']
         self.assertEqual(scope['state'], 'blocked')
         self.assertEqual(scope['reason_code'], 'sgo_ordinary_daily_planning_limit')
@@ -118,8 +121,9 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 patch('app.dashboard.workspace_collection.read_status', return_value=schedule):
             db = connect.return_value.__enter__.return_value
             db.execute.return_value.fetchone.side_effect = [
-                {'at': None}, {'fresh': False}, {'at': None}, {'fresh': False}, {'at': None}, {'fresh': False},
-                {'at': None}, {'fresh': False}, {'at': None}, {'fresh': True},
+                {'at': None}, {'fresh': False, 'committed_at': datetime.fromisoformat(received)},
+                {'at': None}, {'fresh': False}, {'at': None}, {'fresh': False, 'committed_at': datetime.fromisoformat(received)},
+                {'at': None}, {'fresh': False, 'committed_at': datetime.fromisoformat(received)}, {'at': None}, {'fresh': True},
             ]
             async with TestClient(TestServer(app)) as client:
                 status = await (await client.get('/api/workspace/collection')).json()

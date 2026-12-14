@@ -9,7 +9,7 @@ import re
 
 from app.storage import payload_codec
 from app.storage.experiment_depth import NATIVE_CAMPAIGN_POLICY
-from app.storage.store import ROOT, hashed
+from app.storage.store import hashed
 from . import experiment, mens_d1, paper, paper_evidence, records
 from .ev_movement import _role
 
@@ -123,8 +123,6 @@ def _sized_calculation(witness):
 
 
 def _admit(db, size):
-    from app.collection.current_storage_policy import SQL_BYTE_CAP, require_disk_space, sql_usage
-
     if size > records.EVALUATION_RECORD_BYTE_CAP:
         raise ReplayAdmissionError('replay_evaluation_size_limit',
                                    'The replay exceeds the saved research evaluation size limit.')
@@ -133,10 +131,13 @@ def _admit(db, size):
     if used["total"] + used["reserved"] + append_runway > records.TOTAL_BYTE_CAP:
         raise ReplayAdmissionError('replay_research_retention_full',
                                    'Research retention is full. Existing captures and saved runs were preserved.')
-    if sql_usage(db) + append_runway > SQL_BYTE_CAP:
+    try:
+        experiment._storage_runway(db, size + experiment.optional_write_reservation(used))
+    except ValueError as error:
+        if str(error) != 'research_sql_runway':
+            raise
         raise ReplayAdmissionError('replay_database_storage_limit',
-                                   'Database storage has insufficient runway for this replay.')
-    require_disk_space(ROOT / ".local/postgres", append_bytes=size * 3)
+                                   'Database storage has insufficient runway for this replay.') from error
 
 
 def _run(db, run_id):

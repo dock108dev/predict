@@ -110,7 +110,7 @@ class NativeReferenceRefresh:
         # it. Rotate past failures without changing any source clock.
         self.attempted.update(dict.fromkeys(event_ids, at))
         try:
-            admit_dispatch(worker, status, len(event_ids))
+            admit_dispatch(worker, len(event_ids))
         except ActivityBudgetDelayed as exc:
             self.skip(str(exc), timing)
             return False

@@ -80,6 +80,64 @@ one normal scheduled dispatch joined to accepted membership, committed
 quotes, and the authenticated Markets or Games view and Market Coverage,
 with continued Kalshi, Polymarket US and Novig pricing.
 
+### Ordinary collection restored
+
+[CI and release 49411662525](https://github.com/dock108dev/predict/actions/runs/49411662525)
+installed `ebda14edae0589d6f545cb54028870f2502188c2` on web, collector and
+archive. All three were healthy on schema `147_pregame_clock.sql`. Managed
+Compose and the shipped application use the recovery allowances above.
+The 5:49 PM sample measured 36,010,110 bytes of ordinary metadata
+headroom, 36,754,758 shared bytes after commitments, and 188,277,737
+durable SQL bytes after the full projected slate. The preceding outages
+and original-response gaps remain in their existing ledgers.
+
+The 5:50 PM Eastern scheduled Monitor accepted the Steelers at Jaguars
+page at 5:50:03.062267 PM. Pull `2d08c244-8753-43d3-b473-c196066c0745`,
+attempt `07470211-f2b6-4f3c-b768-040c9d615310` and original digest
+`7bcec2f244c2323b61169f189f64382352c63e572f6bea1e16d787cb7f74a815`
+agree on the event and receipt clock. The original verified. PostgreSQL
+committed the BetMGM moneyline at Jaguars −250 and Steelers +210. The exact
+Kalshi moneyline calculation cited both quote revisions and the same
+physical receipt. Signed-in Games reopened the matchup with its BetMGM
+reference, and Market Coverage displayed Kalshi, Polymarket US and Novig.
+The 5:52 PM SQL sample measured 2,140, 2,434 and 2,666 current eligible
+offers from those venues, respectively, with publication timestamps in
+the preceding five seconds. The first observed monitor run had accepted
+seven ordinary pages by that sample. The existing outcome worker retains
+its never-dispatched-only retry contract. Evidence is retained under
+`.local/sgo-storage-20261214/`.
+
+### Permanent admission and retention
+
+Ordinary pages and due T−10 captures now use physical admission
+independently of the accumulated logical research allowance. The ordinary
+owner funds its one in-flight page under the existing serialized provider
+request contract. Due claims fund overlapping commitments and retain a
+physical refusal on the pending task through its deadline. Optional saves
+and odds staging leave physical runway for the scheduled capture forecast.
+The Monitor also continues when odds staging reaches its limit. Archive
+staging records any resulting coverage gaps.
+
+The first reclaim target is the compressed normalized market body store.
+The hosted inventory had 1,578 bodies, 714,254,579 charged bytes and a
+largest body allocation of 1,728,064 bytes. The pilot keeps the pull, scope,
+receipt and audit rows in SQL, and puts the exact body on an indexed,
+content-addressed path with a verified R2 copy. The original-response
+stores have a separate archive and hash lookup. The frozen experiment
+DAG, grades and decisions keep their existing relational links. The DAG
+had 975,516,111 logical blob bytes at inventory and remains an online
+storage exposure. Revisit that separate owner if verified market reclaim
+and physical reuse cease to cover continued growth.
+
+Disposable PostgreSQL proved that reading the same saved market and
+receipt produces the same records after reclaim, and that fresh comparable
+inserts reuse the vacuumed TOAST allocation. The checked replay includes
+a corrupt pack, a crash before acknowledgement, an interrupted reclaim,
+and duplicate retry. Install schema 148 through the guarded release.
+Qualify one live scheduled pull, the first naturally due eligible T−10
+window after rollout, and the first verified reclaim batch before enabling
+scheduled reclaim.
+
 ## December 13 results recovery and worker isolation
 
 The hosted preflight found 165 recent outcomes refused before dispatch.

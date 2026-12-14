@@ -629,7 +629,8 @@ class ExperimentSQL(LatestBoardFixture):
                 charged = records.retention_usage(db)
                 self.assertLessEqual(charged['total'] + charged['reserved'], cap)
 
-    async def test_no_reserved_or_free_space_refuses_late_before_paid_claim(self):
+    async def test_physical_capacity_defers_late_before_paid_claim_and_keeps_its_window(self):
+        from app.collection import current_storage_policy as storage
         from app.research.readiness import report
 
         with self.connect() as db:
@@ -638,19 +639,16 @@ class ExperimentSQL(LatestBoardFixture):
             owner.fail_checkpoint(db,early["game_id"],"early","source_guard_refused",token=early["token"])
             self.advance(owner.stamp(event["starts_at"])-timedelta(seconds=600))
             usage=records.retention_usage(db)
-            with patch.object(records,"TOTAL_BYTE_CAP",usage["total"]+usage["reserved"]):
-                self.assertEqual(owner.due(db,limit=2),[])
-                blocked = report(db, owner.status(db))
-                self.assertIn('research_retention_capacity', {issue['code'] for issue in blocked['blockers']})
-                self.assertEqual(blocked['retention']['checkpoint_refusals'], 1)
-            task=db.execute("SELECT * FROM ev_experiment_task WHERE checkpoint='late'").fetchone()
-            self.assertEqual(task["state"],"refused")
-            self.assertEqual(task["attempts"],0)
-            self.assertEqual(task["refusals"],1)
-            self.assertIn("before_dispatch",task["last_reason"])
-            recovered = report(db, owner.status(db))
-            self.assertNotIn('research_retention_capacity', {issue['code'] for issue in recovered['blockers']})
-            self.assertEqual(recovered['retention']['checkpoint_refusals'], 1)
+            with patch.object(records, "TOTAL_BYTE_CAP", usage["total"]+usage["reserved"]):
+                with patch.object(storage, "FREE_DISK_BYTE_FLOOR", 1 << 62):
+                    self.assertEqual(owner.due(db,limit=2),[])
+                task=db.execute("SELECT * FROM ev_experiment_task WHERE checkpoint='late'").fetchone()
+                self.assertEqual(task["state"],"pending")
+                self.assertEqual(task["attempts"],0)
+                self.assertEqual(task["last_reason"],"current_observation_disk_free_floor")
+                self.assertIn('research_retention_capacity', {issue['code'] for issue in report(db, owner.status(db))['blockers']})
+                claimed, = owner.due(db, late_only=True)
+                self.assertEqual(claimed["attempt"], 1)
 
     async def test_inflight_reschedule_and_cancellation_preserve_first_early(self):
         with self.connect() as db:

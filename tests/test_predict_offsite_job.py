@@ -3,6 +3,7 @@
 import importlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -72,6 +73,37 @@ def test_retention_blocked_remains_visible_even_when_odds_succeed(tmp_path, job,
     assert result['database']['last_verified_backup_at'] == '2026-12-03T02:00:00+00:00'
     assert result['odds']['uploaded'] == 2
     assert json.loads((state / 'last-run.json').read_text()) == result
+
+
+def test_market_reclaim_waits_for_the_exact_r2_receipt(tmp_path, job, monkeypatch):
+    market = importlib.import_module('market_evidence')
+    digest = 'a' * 64
+    pack = dict(sha256=digest, bytes=200, rows=2)
+    monkeypatch.setattr(market, '_collector', lambda *_: pack)
+    monkeypatch.setattr(market, 'database_bytes', lambda: 100)
+    monkeypatch.setattr(market.shutil, 'disk_usage', lambda _: SimpleNamespace(free=20_000_000_000))
+    monkeypatch.setattr(market, 'protected_capture_pending', lambda: False)
+    written = []
+
+    def sql(query):
+        if query.lstrip().startswith('UPDATE'):
+            written.append(query)
+        return ''
+
+    monkeypatch.setattr(market, '_sql', sql)
+    monkeypatch.setattr(market, '_reclaim', lambda _: written.append('reclaimed') or {'rows': 2})
+    monkeypatch.setattr(market, '_vacuum', lambda _: {})
+    storage = SimpleNamespace(put_verified=lambda *_: dict(sha256='b' * 64, bytes=200))
+
+    with pytest.raises(ValueError, match='market_evidence_archive_verification'):
+        market.upload_market_evidence(tmp_path, storage, reclaim=True)
+    assert written == []
+
+    storage.put_verified = lambda *_: dict(sha256=digest, bytes=200)
+    report = market.upload_market_evidence(tmp_path, storage, reclaim=True)
+    assert report['object_key'] == f'market-evidence/v1/{digest}.zip'
+    assert 'SET verified_at' in written[0]
+    assert written[1] == 'reclaimed'
 
 
 def test_insufficient_dump_space_does_not_report_a_completed_backup(tmp_path, job, monkeypatch):

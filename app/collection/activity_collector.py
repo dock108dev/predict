@@ -12,6 +12,7 @@ from app.storage.store import connect, stamp
 from . import activity_mode
 from .bulk_checkpoint import owned_thread
 from .current_policy import aggregate_scope
+from .odds_http import BudgetStop
 from .sportsgameodds_adapter import Traversal
 from .sportsgameodds_collector import AccountAdmissionDelayed
 from .sportsgameodds_schedule import operating_day_start, response_object_charge
@@ -25,11 +26,12 @@ class ActivityBudgetDelayed(RuntimeError):
 
 def bounded_failure_reason(error):
     reason = str(error)
-    if isinstance(error, ValueError) and reason in {
+    if isinstance(error, (ValueError, BudgetStop)) and reason in {
         "research_retention_capacity",
         "research_sql_runway",
         "ordinary_page_storage_already_reserved",
         "ordinary_page_storage_reservation_expired",
+        "current_observation_disk_free_floor",
         "returned_event_outside_collection_window",
     }:
         return reason
@@ -68,9 +70,7 @@ def budget_admit(ledger, window_id, requested, at):
             )
 
 
-def admit_dispatch(worker, status, objects):
-    if status.get("retention", {}).get("staged_bytes", 0) >= 32 * 1024 * 1024:
-        raise ActivityBudgetDelayed("archive_backlog", worker.now() + timedelta(seconds=30))
+def admit_dispatch(worker, objects):
     budget_admit(worker.ledger, worker.window_id, objects
                  + max(0, getattr(worker, "experiment_reserved_objects", 0)), worker.now())
     reserved_requests = max(0, getattr(worker, "experiment_reserved_requests", 0))
@@ -262,7 +262,7 @@ class ActivityCollector:
 
     async def dispatch(self, job, params, status):
         worker = self.worker
-        admit_dispatch(worker, status, params["limit"])
+        admit_dispatch(worker, params["limit"])
         previous = getattr(worker, "collection_run", None)
         worker.collection_run = dict(job['run'], **job['scope'], turn_expires_at=job['expires_at'].isoformat())
         worker.activity_status = status

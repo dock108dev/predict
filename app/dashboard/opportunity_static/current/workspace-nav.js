@@ -116,7 +116,11 @@ function referenceSummary(reference, note, includeReceipt) {
   }
   if (includeReceipt) {
     const last = formattedTime(reference.last_valid_receipt_at);
-    summary.push(last === 'Unavailable' ? 'Last valid receipt unavailable' : `Last valid receipt ${last}`);
+    const committed = formattedTime(reference.last_committed_quote_at);
+    summary.push(`Committed sportsbook quote check ${committed}`);
+    summary.push(reference.last_provider_response_at
+      ? `Last provider response ${formattedTime(reference.last_provider_response_at)}`
+      : `Last valid provider response ${last}`);
   }
   if (state === 'blocked') {
     if (code === 'sgo_ordinary_account_planning_limit' && reference.expected_reset_at) {
@@ -153,6 +157,7 @@ function mountCollectionStatus(nav) {
   problem.hidden = true;
   const banner = document.querySelector('[data-reference-collection]');
   const referenceIssue = document.getElementById('dashboard-reference-issue');
+  const marketCoverage = new URLSearchParams(location.search).get('section') === 'market-coverage';
   const referenceDetail = document.createElement('p');
   referenceDetail.hidden = true;
   const controls = document.createElement('a');
@@ -169,7 +174,7 @@ function mountCollectionStatus(nav) {
       ? referenceIssueLabels[latestReference.state] : '';
     const message = referenceSummary(latestReference, note, true);
     if (banner) {
-      banner.hidden = !issueLabel;
+      banner.hidden = !issueLabel && !marketCoverage;
       banner.dataset.state = latestReference.state;
       if (banner.textContent !== message) banner.textContent = message;
     }

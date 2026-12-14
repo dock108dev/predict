@@ -126,6 +126,8 @@ def test_runtime_role_writes_and_denials(db, monkeypatch, tmp_path):
                          "DELETE FROM paper_first_decision",
                          "DELETE FROM odds_archive_stage", "DELETE FROM ev_experiment_accounting",
                          "INSERT INTO odds_archive_stage(batch_id) VALUES (NULL)",
+                         "UPDATE market_evidence_archive SET verified_at=now()",
+                         "DELETE FROM market_pull_evidence",
                          "INSERT INTO public.schema_migration VALUES('fake','fake')", "DELETE FROM sgo_last_seen")),
             (archive, ("SELECT * FROM paper_campaign", "UPDATE odds_archive_stage SET body='{}'",
                        "UPDATE odds_archive_feed_status SET skipped=0", "INSERT INTO odds_archive_stage DEFAULT VALUES",

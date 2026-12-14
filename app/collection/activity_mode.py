@@ -158,17 +158,10 @@ def read_control(*, at=None, connector=None):
     with connector() as db, db.transaction():
         db.execute("SET TRANSACTION READ ONLY")
         db.execute("SET LOCAL statement_timeout='2s'")
-        row = db.execute("""SELECT m.*,(SELECT staged_bytes FROM odds_archive_usage WHERE singleton) AS staged_bytes
-            FROM activity_mode m WHERE singleton""").fetchone()
-    if (
-        row is None
-        or type(row.get("staged_bytes")) is not int
-        or row["staged_bytes"] < 0
-    ):
-        raise RuntimeError("archive status unavailable")
-    result = project(row, at=at)
-    result["staged_bytes"] = row["staged_bytes"]
-    return result
+        row = db.execute("SELECT * FROM activity_mode WHERE singleton").fetchone()
+    if row is None:
+        raise RuntimeError("activity control unavailable")
+    return project(row, at=at)
 
 
 def read_status(db=None, *, at=None, connector=None):

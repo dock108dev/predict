@@ -30,8 +30,9 @@ def admit(db, size):
         raise PublicationDeferred("research_result_ordinary_page_headroom")
     # A retained lease reserves logical bytes. Its receipt can still grow the
     # database, so keep the ordinary page's physical runway as well.
-    append_bytes = (size + ordinary_page) * 3
-    if sql_usage(db) + experiment.sql_runway_bytes(size + ordinary_page) > SQL_BYTE_CAP:
+    required_bytes = size + experiment.optional_write_reservation(used)
+    append_bytes = required_bytes * 3
+    if sql_usage(db) + experiment.sql_runway_bytes(required_bytes) > SQL_BYTE_CAP:
         raise PublicationDeferred("research_result_storage_runway")
     try:
         require_disk_space(ROOT / ".local/postgres", append_bytes=append_bytes)

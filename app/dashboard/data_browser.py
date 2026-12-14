@@ -136,8 +136,10 @@ def source_quote(quote, event):
 
 def selected_pull(db, query):
     pull = db.execute("""
-        SELECT p.pull_id,p.requested_at,p.state,p.details,p.request_scope,e.sha256,e.raw_bytes
+        SELECT p.pull_id,p.requested_at,p.state,p.details,p.request_scope,
+            COALESCE(e.sha256,a.sha256) sha256,COALESCE(e.raw_bytes,a.raw_bytes) raw_bytes
         FROM public.market_pull p LEFT JOIN public.market_pull_evidence e USING (pull_id)
+        LEFT JOIN public.market_evidence_archive a USING (pull_id)
         WHERE p.pull_id=%s
         """, (query['pull'],)).fetchone()
     if not pull:

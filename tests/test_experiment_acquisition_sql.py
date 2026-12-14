@@ -40,6 +40,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
         await super().asyncSetUp()
         with self.connect() as db:
             db.execute('TRUNCATE ev_experiment_record,ev_experiment_game,ev_experiment_task,ev_experiment_accounting CASCADE')
+            db.execute('TRUNCATE market_pull CASCADE')
             db.execute('INSERT INTO ev_experiment_accounting(singleton) VALUES(true)')
             db.execute('TRUNCATE research_record CASCADE')
         temporary = TemporaryDirectory(prefix='predict-experiment-')
@@ -779,8 +780,10 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertEqual(reported.call_args.args[1], 'checkpoint_commit_observation')
         self.assertIsInstance(reported.call_args.args[2], OSError)
 
-    async def test_storage_pressure_refuses_unreserved_member_without_starving_reserved_game(self):
+    async def test_late_batch_top_ups_survive_research_pressure_and_physical_refusal(self):
+        from app.collection import current_storage_policy as storage
         from app.research import records
+        from app.storage import acquisition_snapshot as snapshots
 
         _, bodies = self.late_pair()
         reserved, unreserved = bodies
@@ -788,19 +791,35 @@ class ExperimentAcquisitionSQL(PregameFixture):
             db.execute('UPDATE ev_experiment_game SET late_reserved_bytes=%s WHERE source_event_id=%s',
                        (experiment.late_checkpoint_bytes('NBA'), reserved))
             usage = records.retention_usage(db)
-        cap = usage['total'] + usage['reserved'] + experiment.MIN_CHECKPOINT_RUNWAY - 1
+            cap = usage['total'] + usage['reserved'] - 1
+            ordinary = snapshots.begin(db, dict(leagueID='NBA', limit=1), at=datetime.now(timezone.utc))
+            with patch.object(storage, 'SQL_BYTE_CAP', storage.sql_usage(db)):
+                self.assertEqual(experiment.due(db, late_only=True), [])
+            self.assertEqual(db.execute("""SELECT t.state,t.last_reason,t.attempts,g.late_reserved_bytes
+                FROM ev_experiment_task t JOIN ev_experiment_game g ON g.id=t.game_id
+                WHERE checkpoint='late' AND g.source_event_id=%s""", (reserved,)).fetchone(),
+                dict(state='pending', last_reason='research_sql_runway', attempts=0,
+                     late_reserved_bytes=experiment.late_checkpoint_bytes('NBA')))
 
-        service, worker, requests = self.worker(bodies[reserved])
+        service, worker, requests = self.worker({'success': True, 'data': [bodies[key]['data'][0] for key in bodies]})
         scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect)
         with patch.object(acquisition, 'connect', self.connect), patch.object(records, 'TOTAL_BYTE_CAP', cap):
+            with self.connect() as db, db.transaction():
+                records._writer_lock(db)
+                with self.assertRaisesRegex(ValueError, 'research_retention_capacity'):
+                    records._record(db, 'observation', {'reason':'optional save during capture'})
             self.assertTrue(await scheduler.tick())
-        self.assertEqual([scope['eventIDs'] for scope in requests], [reserved])
-        self.assertEqual(worker.ledger.status(worker.window_id)['charged'], 1)
+            self.assertFalse(await scheduler.tick())
+        self.assertEqual(len(requests), 1)
+        self.assertCountEqual(requests[0]['eventIDs'].split(','), [reserved, unreserved])
+        settled = worker.ledger.status(worker.window_id)
+        self.assertEqual((settled['charged'], settled['held']), (2, 0))
         with self.connect() as db:
             states = {row['source_event_id']:row['state'] for row in db.execute("""
                 SELECT g.source_event_id,t.state FROM ev_experiment_task t
                 JOIN ev_experiment_game g ON t.game_id=g.id WHERE t.checkpoint='late'""")}
-        self.assertEqual(states, {reserved:'captured', unreserved:'refused'})
+            snapshots.finish(db, ordinary, 'cancelled')
+        self.assertEqual(states, {reserved:'captured', unreserved:'captured'})
 
     async def test_ordinary_paid_membership_reservation_expires_and_transfers_at_capacity(self):
         from dataclasses import replace
@@ -821,7 +840,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
                 with self.assertRaisesRegex(ValueError, 'research_retention_capacity'):
                     snapshots.start(db, params, at=now)
                 pull_id = snapshots.begin(db, params, at=now)
-                with self.assertRaisesRegex(ValueError, 'research_retention_capacity'):
+                with self.assertRaisesRegex(ValueError, 'ordinary_page_storage_already_reserved'):
                     snapshots.begin(db, params, at=now)
                 db.execute('''UPDATE market_pull SET details=details||jsonb_build_object(
                     'ordinary_page_lease_until',clock_timestamp()-interval '1 second') WHERE pull_id=%s''', (pull_id,))
@@ -859,8 +878,6 @@ class ExperimentAcquisitionSQL(PregameFixture):
             with patch.object(records, 'TOTAL_BYTE_CAP', cap):
                 with self.assertRaisesRegex(ValueError, 'research_retention_capacity'):
                     snapshots.start(db, params, at=now)
-                with self.assertRaisesRegex(ValueError, 'research_retention_capacity'):
-                    experiment._admit(db, 1, reserve=1, ordinary=True)
                 pull_id = snapshots.begin(db, params, at=now)
                 self.assertEqual(records.retention_usage(db)['market_page_reserved_bytes'], snapshots.ORDINARY_PAGE_BYTES)
                 self.assertTrue(snapshots.renew_ordinary_page(db, pull_id))
@@ -898,9 +915,11 @@ class ExperimentAcquisitionSQL(PregameFixture):
             ordinary_charged = snapshots.ORDINARY_INTAKE_RESERVE_BYTES - base['ordinary_intake_headroom_bytes']
             cap = base['total'] + base['reserved'] - 14200
             with patch.object(records, 'TOTAL_BYTE_CAP', cap):
-                with (patch.object(snapshots, 'ORDINARY_INTAKE_RESERVE_BYTES', ordinary_charged + 64 * 1024),
-                      self.assertRaisesRegex(ValueError, 'research_retention_capacity')):
-                    snapshots.begin(db, params, at=now)
+                with patch.object(snapshots, 'ORDINARY_INTAKE_RESERVE_BYTES', ordinary_charged + 64 * 1024):
+                    self.assertEqual(records.retention_usage(db)['ordinary_intake_headroom_bytes'], 64 * 1024)
+                    pull = snapshots.begin(db, params, at=now)
+                    self.assertTrue(snapshots.renew_ordinary_page(db, pull))
+                    snapshots.finish(db, pull, 'complete')
                 sql_cap = storage.sql_usage(db) + 10 * storage.MIB
                 with (patch.object(storage, 'SQL_BYTE_CAP', sql_cap),
                       self.assertRaisesRegex(ValueError, 'research_sql_runway')):
@@ -909,7 +928,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
                       self.assertRaisesRegex(storage.BudgetStop, 'current_observation_disk_free_floor')):
                     snapshots.begin(db, params, at=now)
 
-            self.assertEqual(db.execute('SELECT count(*) n FROM market_pull').fetchone()['n'], before)
+            self.assertEqual(db.execute('SELECT count(*) n FROM market_pull').fetchone()['n'], before + 1)
             self.assertEqual(records.retention_usage(db)['market_page_reserved_bytes'], 0)
 
     async def test_ordinary_ingress_first_preserves_checkpoint_and_native_ordering(self):
@@ -986,13 +1005,14 @@ class ExperimentAcquisitionSQL(PregameFixture):
                 await finish_fetch.wait()
                 body = ordinary
             else:
-                event_id = params['eventIDs']
-                self.assertIn(event_id, checkpoints)
+                members = params['eventIDs'].split(',')
                 with self.connect() as db:
-                    late_storage[event_id] = db.execute('''SELECT t.state,g.late_reserved_bytes
-                        FROM ev_experiment_task t JOIN ev_experiment_game g ON t.game_id=g.id
-                        WHERE t.checkpoint='late' AND g.source_event_id=%s''', (event_id,)).fetchone()
-                body = checkpoints[event_id]
+                    for event_id in members:
+                        self.assertIn(event_id, checkpoints)
+                        late_storage[event_id] = db.execute('''SELECT t.state,g.late_reserved_bytes
+                            FROM ev_experiment_task t JOIN ev_experiment_game g ON t.game_id=g.id
+                            WHERE t.checkpoint='late' AND g.source_event_id=%s''', (event_id,)).fetchone()
+                body = dict(success=True, data=[checkpoints[event_id]['data'][0] for event_id in members])
             received = now()
             return PageResponse(200, json.dumps(body).encode(), received.isoformat(), None)
 
@@ -1043,16 +1063,12 @@ class ExperimentAcquisitionSQL(PregameFixture):
                 physical_before = current_storage_policy.sql_usage(db)
                 ordinary_reserved = records.retention_usage(db)['market_page_reserved_bytes']
             self.assertEqual(ordinary_reserved, acquisition_snapshot.ORDINARY_PAGE_BYTES)
-            native_minimum = sportsgameodds_reference.HISTORY_RUNWAY + 2 * native_trading.MAX_SNAPSHOT_BYTES
             topup = experiment.late_checkpoint_bytes('NBA')
-            late_minimum = experiment.sql_runway_bytes(protected)
-            full_group = experiment.sql_runway_bytes(protected + topup)
-            # The combined protection would consume the old shared native
-            # allowance. The separate pool must still publish while the batch
-            # uses the unchanged evidence cap.
-            cap = physical_before + max(native_minimum, late_minimum) + 2 * current_storage_policy.MIB
-            self.assertLess(cap - physical_before, full_group)
-            self.assertGreater(cap - physical_before, late_minimum + 2 * native_trading.MAX_SNAPSHOT_BYTES)
+            # The physical ceiling funds the overlapping capture commitments
+            # and the in-flight ordinary page. Native trading uses its own pool.
+            full_group = experiment.sql_runway_bytes(
+                protected + topup + experiment.LATE_STORAGE_METADATA_RUNWAY + experiment.ordinary_page_runway())
+            cap = physical_before + full_group + 2 * current_storage_policy.MIB
             with (patch.object(current_storage_policy, 'SQL_BYTE_CAP', cap),
                   patch.object(current_database, 'SQL_BYTE_CAP', cap)):
                 try:
@@ -1092,9 +1108,8 @@ class ExperimentAcquisitionSQL(PregameFixture):
         ledger = worker.ledger.status(worker.window_id)
         print(json.dumps(dict(order='ordinary-first',
             cap=cap, physical_before=physical_before, physical_after=physical_after,
-            protected_before=protected, pending_topup=topup, late_dispatch_minimum=late_minimum,
-            full_group_minimum=full_group,
-            native_admission_minimum=native_minimum, ordinary_reserved=ordinary_reserved,
+            protected_before=protected, pending_topup=topup, full_group_minimum=full_group,
+            ordinary_reserved=ordinary_reserved,
             ordinary_reserved_after=current_usage['market_page_reserved_bytes'],
             target=target, deadline=deadline, native=native, late_storage=late_storage, ordinary_frame=frame,
             results=results, time_to_tminus9={key: (deadline-row['commit_at']).total_seconds()
@@ -1121,8 +1136,9 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertEqual(current_usage['market_page_reserved_bytes'], 0)
         self.assertIsNotNone(frame)
         self.assertEqual(accepted, [dict(receipt_sha256=frame['receipt'])])
-        self.assertCountEqual([request['eventIDs'] for request in requests if 'eventIDs' in request], checkpoints)
-        self.assertEqual((len(requests),ledger['charged'],ledger['held'],ledger['interrupted']), (3,3,0,0))
+        late_request, = [request for request in requests if 'eventIDs' in request]
+        self.assertCountEqual(late_request['eventIDs'].split(','), checkpoints)
+        self.assertEqual((len(requests),ledger['charged'],ledger['held'],ledger['interrupted']), (2,3,0,0))
 
     async def test_postgame_followup_runs_without_browser_and_final_stops_future_requests(self):
         now=datetime.now(timezone.utc)

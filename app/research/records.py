@@ -111,7 +111,9 @@ def retention_usage(db, *, protect_late=False, at=None):
             # The shared writer lock serializes this commitment against
             # optional saves and the claims that debit it. Only incremental
             # demand is added here. Existing per-game holds are charged above.
-            row["reserved"] += late_storage_commitments(db, at=at)['protected_bytes']
+            late = late_storage_commitments(db, at=at, include_holds=True)
+            row["reserved"] += late['protected_bytes']
+            row["late_capacity_bytes"] = late['capacity_bytes']
         if extra["latest"] and (not row["latest_recorded_at"] or extra["latest"] > row["latest_recorded_at"]):
             row["latest_recorded_at"] = extra["latest"]
     if db.execute("SELECT to_regclass('public.market_pull') r").fetchone()["r"]:
@@ -220,16 +222,14 @@ def _record(db, kind, payload, *, cohort_id=None, case_key=None, slot=None):
         return dict(body, id=identity)
     conditional = (kind == "observation" and cohort_id is None
                    and payload.get("designation") == CONDITIONAL_CALCULATION)
-    used = retention_usage(db, protect_late=not conditional)
+    used = retention_usage(db, protect_late=True)
     if (not conditional and used["total"] + used["reserved"] + size > TOTAL_BYTE_CAP) or (
         kind == "observation" and used["observations"] + size > OBSERVATION_BYTE_CAP
     ):
         raise ValueError("research_retention_capacity")
-    from app.collection.current_storage_policy import SQL_BYTE_CAP, sql_usage, require_disk_space
-    from app.storage.store import ROOT
-    if sql_usage(db) + size * 3 + 8 * 1024 * 1024 > SQL_BYTE_CAP:
-        raise ValueError("research_sql_runway")
-    require_disk_space(ROOT / ".local/postgres", append_bytes=size * 3)
+    from .experiment import _storage_runway, optional_write_reservation
+
+    _storage_runway(db, size + optional_write_reservation(used))
     Store(db).immutable("research_record", dict(
         id=identity, kind=kind, cohort_id=cohort_id, case_key=case_key, slot=slot,
         payload_bytes=size, payload=body,
@@ -284,6 +284,9 @@ def declare(db, *, name, cases, horizons=DEFAULT_HORIZONS, designation="prospect
         used = retention_usage(db, protect_late=True)
         if used["total"] + used["reserved"] + required + RECORD_BYTE_CAP > TOTAL_BYTE_CAP:
             raise ValueError("research_disposition_capacity")
+        from .experiment import _storage_runway, optional_write_reservation
+
+        _storage_runway(db, required + RECORD_BYTE_CAP + optional_write_reservation(used))
         cohort = _record(db, "cohort", dict(
             name=name, declared_at=at.isoformat(), designation=designation,
             population=normalized, horizons=sorted(horizons, reverse=True),

@@ -10,6 +10,7 @@ from functools import lru_cache
 import fcntl
 import gzip
 from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ import shutil
 import sqlite3
 import tempfile
 import zlib
+from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
 from .current_policy import ROOT
 from .current_storage_policy import FREE_DISK_BYTE_FLOOR, disk_capacity
@@ -41,6 +43,7 @@ PROTECTED_MAX_RECEIPTS = 4_096
 # The extra space covers gzip framing and incompressible DEFLATE expansion.
 PROTECTED_PAGE_RUNWAY = MAX_PAGE_BYTES + 64 * 1024
 PROTECTED_DIRECTORY = 'protected-tminus10'
+ARCHIVE_DIRECTORY = 'archive-v1'
 
 
 def directory(root=None):
@@ -122,10 +125,10 @@ def field_census(body, params):
 
 
 @contextmanager
-def writable(root):
+def writable(root, *, nonblocking=False):
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (root / '.lock').open('a+b') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
         with sqlite3.connect(root / 'manifest.sqlite3', timeout=5) as db:
             db.row_factory = sqlite3.Row
             db.executescript('''
@@ -133,6 +136,10 @@ def writable(root):
                     id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, received_at TEXT NOT NULL,
                     metadata TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS receipt_body ON receipt(sha256);
+                CREATE TABLE IF NOT EXISTS archived_original (
+                    sha256 TEXT PRIMARY KEY, pack TEXT NOT NULL,
+                    gzip_bytes INTEGER NOT NULL, receipt_count INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS gap (
                     reason TEXT PRIMARY KEY, count INTEGER NOT NULL,
                     first_at TEXT NOT NULL, last_at TEXT NOT NULL);
@@ -158,6 +165,43 @@ def _compressed_usage(root):
     return sum(path.stat().st_size for path in root.glob('*.json.gz'))
 
 
+def _archive_available(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='archived_original'").fetchone() is not None
+
+
+def _hot_receipt_count(db, *, archived=True):
+    count = db.execute('SELECT count(*) FROM receipt').fetchone()[0]
+    return count - db.execute('SELECT COALESCE(sum(receipt_count),0) FROM archived_original').fetchone()[0] if archived else count
+
+
+def _archived_original(db, digest):
+    if _archive_available(db):
+        return db.execute('SELECT pack,gzip_bytes FROM archived_original WHERE sha256=?', (digest,)).fetchone()
+    return None
+
+
+def _original_body(db, root, digest, *, verify_only=False):
+    path = root / (digest + '.json.gz')
+    try:
+        return _verified(path, digest) if verify_only else _read_payload(path, digest)
+    except FileNotFoundError:
+        archived = _archived_original(db, digest)
+        if not archived:
+            raise
+    pack = archived['pack']
+    size = archived['gzip_bytes']
+    if not re.fullmatch('[0-9a-f]{64}', pack) or not 0 < size <= PROTECTED_PAGE_RUNWAY:
+        raise ValueError('original receipt archive identity')
+    try:
+        with ZipFile(root / ARCHIVE_DIRECTORY / (pack + '.zip')) as source:
+            member = source.getinfo(digest)
+            if member.compress_type != ZIP_STORED or member.file_size != size:
+                raise ValueError('original receipt archive member size')
+            return _read_payload(BytesIO(source.read(member)), digest)
+    except (BadZipFile, KeyError) as error:
+        raise ValueError('original receipt archive integrity') from error
+
+
 def _protected_store_reason(error):
     code = getattr(error, 'sqlite_errorcode', 0) & 255
     if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
@@ -180,7 +224,7 @@ def protected_capacity(*, root=None, append_bytes=0):
         if not disk['available']:
             return dict(result, reason='protected_original_disk_floor')
         with writable(root) as db:
-            count = db.execute('SELECT count(*) FROM receipt').fetchone()[0]
+            count = _hot_receipt_count(db)
             used = _compressed_usage(root)
             result.update(available_entries=max(0, PROTECTED_MAX_RECEIPTS - count),
                           available_compressed_bytes=max(0, PROTECTED_MAX_COMPRESSED_BYTES - used))
@@ -191,9 +235,9 @@ def protected_capacity(*, root=None, append_bytes=0):
     return dict(result, reason=reason)
 
 
-def _capture_integrity_gap(db, verify, path, unavailable):
+def _capture_integrity_gap(db, root, unavailable, *, verify_only=False):
     try:
-        verify(path, unavailable['receipt_sha256'])
+        _original_body(db, root, unavailable['receipt_sha256'], verify_only=verify_only)
     except (OSError, EOFError, ValueError):
         _record_gap(db, unavailable['reason'], unavailable['received_at'])
         return unavailable
@@ -238,13 +282,16 @@ def capture(params, response, *, root=None, max_bytes=None, max_receipts=None, p
             if existing:
                 prior = json.loads(existing['metadata'])
                 if prior['state'] == 'retained':
-                    verify = _read_payload if protected else _verified
-                    return _capture_integrity_gap(db, verify, path, integrity) or prior
+                    return _capture_integrity_gap(db, root, integrity, verify_only=not protected) or prior
                 return prior
-            count = db.execute('SELECT count(*) FROM receipt').fetchone()[0]
-            reason = ('protected_original_entry_capacity' if protected else 'receipt_count_cap') if count >= max_receipts else None
-            if reason is None:
+            count = _hot_receipt_count(db)
+            archived = _archived_original(db, digest)
+            reason = ('protected_original_entry_capacity' if protected else 'receipt_count_cap') if count >= max_receipts and not archived else None
+            if archived:
+                gzip_bytes = archived['gzip_bytes']
+            elif reason is None:
                 payload = gzip.compress(body, compresslevel=6, mtime=0)
+                gzip_bytes = len(payload)
                 if not path.exists():
                     used = _compressed_usage(root)
                     if used + len(payload) > max_bytes:
@@ -255,7 +302,7 @@ def capture(params, response, *, root=None, max_bytes=None, max_receipts=None, p
                             receipt_sha256=digest, received_at=response.received_at,
                             parser_version=PARSER_VERSION, request_scope=scope,
                             cursor_is_hash='cursor' in scope, raw_bytes=len(body),
-                            gzip_bytes=len(payload) if reason is None else None,
+                            gzip_bytes=gzip_bytes if reason is None else None,
                             state='not_retained' if reason else 'retained', reason=reason,
                             fields=field_census(body, params), normalized_link=dict(receipt_sha256=digest),
                             admission='not_inferred_from_retention')
@@ -264,7 +311,11 @@ def capture(params, response, *, root=None, max_bytes=None, max_receipts=None, p
             if reason:
                 _record_gap(db, reason, response.received_at)
             else:
-                if not path.exists():
+                if archived:
+                    gap = _capture_integrity_gap(db, root, integrity)
+                    if gap is not None:
+                        return gap
+                elif not path.exists():
                     fd, temporary = tempfile.mkstemp(prefix='.receipt-', dir=root)
                     try:
                         with os.fdopen(fd, 'wb') as out:
@@ -278,7 +329,7 @@ def capture(params, response, *, root=None, max_bytes=None, max_receipts=None, p
                                 os.fsync(fd)
                             finally:
                                 os.close(fd)
-                            gap = _capture_integrity_gap(db, _read_payload, path, integrity)
+                            gap = _capture_integrity_gap(db, root, integrity)
                             if gap is not None:
                                 return gap
                     finally:
@@ -287,12 +338,14 @@ def capture(params, response, *, root=None, max_bytes=None, max_receipts=None, p
                 else:
                     # An interrupted write or damaged payload must never become
                     # a claimed reprocessing witness on retry.
-                    gap = _capture_integrity_gap(db, _read_payload, path, integrity)
+                    gap = _capture_integrity_gap(db, root, integrity)
                     if gap is not None:
                         return gap
             if not reason or (not protected and count < max_receipts):
                 db.execute('INSERT INTO receipt VALUES (?,?,?,?)',
                            (identity, digest, response.received_at, encoded(metadata).decode()))
+                if archived:
+                    db.execute('UPDATE archived_original SET receipt_count=receipt_count+1 WHERE sha256=?', (digest,))
             return metadata
     except (OSError, sqlite3.Error, EOFError, ValueError) as error:
         # Preserve paid accounting/admission, expose a retention failure. The
@@ -336,9 +389,10 @@ def _lookup(receipt_sha256, root):
                           (receipt_sha256,)).fetchall()
         captures = [json.loads(row['metadata']) for row in rows]
         retained = [row for row in captures if row['state'] == 'retained']
-        path = root / (receipt_sha256 + '.json.gz')
-        present = path.is_file()
-        verified = retained and present and _verified(path, receipt_sha256)
+        try:
+            verified = retained and _original_body(db, root, receipt_sha256, verify_only=True)
+        except FileNotFoundError:
+            verified = False
         state = 'retained' if verified else 'not_retained' if captures else 'not_recorded'
         return dict(state=state, reason=None if state == 'retained' else
                     'retained_payload_missing' if retained else captures[-1]['reason'] if captures else
@@ -399,8 +453,7 @@ def _read(receipt_id, root):
         metadata = json.loads(row['metadata'])
         if metadata['state'] != 'retained':
             raise ValueError('original receipt not retained')
-        return metadata, _read_payload(root / (metadata['receipt_sha256'] + '.json.gz'),
-                                       metadata['receipt_sha256'])
+        return metadata, _original_body(db, root, metadata['receipt_sha256'])
     finally:
         db.close()
 
@@ -448,6 +501,7 @@ def _status(root, *, byte_cap, receipt_cap):
         row = db.execute('SELECT count(*) AS count,min(received_at) AS first_at,max(received_at) AS last_at FROM receipt').fetchone()
         return dict(state='bounded_capture', captured_receipts=row['count'], first_at=row['first_at'],
                     last_at=row['last_at'], compressed_bytes=_compressed_usage(root),
+                    hot_receipts=_hot_receipt_count(db, archived=_archive_available(db)),
                     compressed_byte_cap=byte_cap, receipt_cap=receipt_cap,
                     gaps=[dict(row) for row in db.execute('SELECT * FROM gap ORDER BY reason')],
                     retention='no_automatic_eviction', complete_history=False,

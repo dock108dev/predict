@@ -27,6 +27,7 @@ retains its own provider provenance.
 | Current Opportunities | `current_pregame_calculation` holds complete per-offer values. `current_pregame_work` retains accepted affected-event work, and `current_pregame_revision` supplies a cheap read cursor. | Opportunities, Browse, Open Game, comparison and Trading Fees examples. |
 | Current market offers | The collector updates `native_trading_offer`, `native_trading_book_summary`, and the exact `native_trading_snapshot` in one transaction. The shared reader binds the published quote, exact revision, valuation basis, book and reference status at one database read time. | Dashboard, Follow, Data Upcoming and game detail, and the live T−10 paper worker. |
 | Saved market captures | `market_pull` and `market_pull_scope` retain captured offers and inputs. `sgo_last_seen` preserves the last accepted observation for history. | Market history, First seen, Last seen, T−10 captures, and exact evidence. |
+| Exact saved market bodies | `market_pull_evidence` stores the recent immutable body. `market_evidence_archive` resolves the same pull ID and body digest after verified reclaim. Scope rows, attempts, receipt membership and audit links remain in SQL. | Saved market detail, quote evidence, arbitrage replay and exact market export. |
 | Personal decisions and quote history | The separate private SQLite journal owns original decision snapshots, append-only corrections and observed closes. Source PostgreSQL remains read-only to the journal sampler. | [My Bets, opportunity logging, consistent exports and backup](bet-journal.md). |
 | Owner appearance | The separate private preferences SQLite file owns the applied palette, colors and appearance. Browser state is a cache; an uncommitted first save is not an applied preference. | [Appearance persistence and recovery](ui-design.md#composition-and-responsive-behavior), private `/api/appearance`. |
 | Operations and policy evidence | `data_runtime` and `data_runtime_command` own Stop, pauses, heartbeat, and control acknowledgments. `current_row_state` holds reset epoch, committed source status, and refresh ordering. `delivery_clock` holds delivery telemetry. `public_fee_schedule` holds reviewed fee evidence and `schema_migration` records the upgrade history. | Admin, runtime authority, delivery diagnostics, and calculation. |
@@ -86,6 +87,20 @@ the traversal owner still decides the final pull status.
 | --- | --- | --- | --- |
 | Monitor, ordinary event refresh, discovery | The guarded SQLite request trace records the physical attempt, allowed request scope, HTTP response, and typed parser result. A main-only fallback has its own attempt with the malformed alternate attempt as its parent. A discovery traversal can own several attempts through its accepted cursor chain. | PostgreSQL `market_pull_receipt` owns accepted membership. The working transaction records event and reference dispositions in `receipt_audit_item`. The offer snapshot retains the exact reference inputs and their own receipt times, while `receipt_audit_use` indexes the resulting offer revision. | The ordinary manifest owns the original body and its own availability. SQLite reservation, breakdown, and settlement continue to own provider charges. |
 | Paid early and protected checkpoint acquisition | The same guarded request trace records one physical attempt even when a batch projects onto several logical checkpoint pulls. The trace holds those logical member IDs independently of the attempt. | A paid early response can enter the same working ingress before research admission. The logical `market_pull` and accepted membership carry each member's research disposition separately. Paper only gains an exact-consumption link when the frozen trail names the offer revision. | The original manifest belongs to the ordinary or protected T−10 archive according to the capture lane. Ledger settlement survives both original retention and research refusals. |
+
+The collector funds one in-flight ordinary page under the database and
+filesystem guards. Near-term late windows reserve their league-based packet
+estimates, claim metadata, and existing holds before dispatch. Optional
+research publication and odds archive staging leave runway for the
+scheduled capture forecast and the ordinary page. Archive staging reports
+coverage gaps when it exhausts its queue or has insufficient capacity.
+The original-response stores maintain independent hot allowances and follow
+their verified archive index after moving a body to durable storage.
+
+Checkpoint DAGs, saved decisions, grades, campaign versions, paper-report
+dependencies, and exact pull and attempt manifests remain owned by their
+existing online tables. The normalized body export does not substitute
+for those owners or the original-response archive. [Reclaim and recovery](odds-archive-operations.md#verified-market-and-original-evidence)
 
 A receipt ID uses the guarded attempt key. A digest identifies body content
 and can be shared by multiple attempts. A whole-body JSON failure records

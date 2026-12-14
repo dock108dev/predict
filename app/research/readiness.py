@@ -46,7 +46,7 @@ def report(db, experiment):
     # Early and outcome claims check this minimum. Late claims use the storage
     # estimate for their league and can consume their own reservation.
     if available < MIN_CHECKPOINT_RUNWAY:
-        block('research_retention_capacity', 'Unreserved research capacity is too low for a new checkpoint.', 'storage')
+        block('research_retention_capacity', 'Research capacity is too low for new early captures or optional saves.', 'storage')
     if database_bytes + MIN_CHECKPOINT_RUNWAY * 3 + 8 * MIB > SQL_BYTE_CAP:
         block('research_sql_runway', 'The database guard has too little headroom for a new checkpoint.', 'storage')
     if not disk['available']:

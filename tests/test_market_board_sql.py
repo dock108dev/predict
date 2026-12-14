@@ -1,6 +1,9 @@
 """Frozen pull scope replacement, exact headline selection and passive exports."""
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from random import Random
+from tempfile import TemporaryDirectory
 from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 
@@ -93,6 +96,72 @@ class MarketBoardSQL(LatestBoardFixture):
                 WHERE pull_id=%s AND family=%s''', (state,Jsonb(selected),pull_id,family))
         db.execute('UPDATE public.market_pull SET state=%s WHERE pull_id=%s',(state,pull_id))
         return snapshot
+
+    async def test_verified_body_archive_preserves_saved_detail_audit_and_export(self):
+        from app.dashboard.data_browser import selected_pull
+        from app.research.records import retention_usage
+        from app.storage import market_evidence_archive as archive
+
+        entropy = Random(148)
+        with TemporaryDirectory() as destination, patch.object(archive, 'ARCHIVE', Path(destination)):
+            with self.connect() as db:
+                pull = self.start(db)
+                saved = self.publish(db, pull, captured_offer())
+                selected, = market_board.markets(db, {'family':'spread'})['rows']
+                detail = dict(market_id=selected['id'], pull_id=pull,
+                              offer_id=selected['headline']['id'], revision=selected['headline']['revision'])
+                reader = CatalogReads(self.connect)
+                expected = reader.market(detail, frozen=True)
+                audit_query = dict(pull=pull, offset=0, receipt_offset=0)
+                audit = selected_pull(db, audit_query)
+                for index in range(8):
+                    sibling = self.start(db, scope=dict(SCOPE,eventIDs=f'padding-old-{index}'))
+                    acquisition.store_evidence(db, sibling, dict(saved, padding=entropy.randbytes(256*1024).hex()))
+                    acquisition.finish(db, sibling, 'complete')
+                before = retention_usage(db)['total']
+                allocated = lambda: db.execute(
+                    "SELECT pg_total_relation_size('public.market_pull_evidence') bytes").fetchone()['bytes']
+                physical = allocated()
+                batch = archive.stage(db)
+                self.assertEqual(batch['rows'], 9)
+                self.assertEqual(archive.stage(db), batch)
+                digest = batch['sha256']
+                pack = Path(destination) / f'{digest}.zip'
+                raw = pack.read_bytes()
+                pack.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+                with self.assertRaisesRegex(ValueError, 'market_evidence_archive_batch_integrity'):
+                    archive.verify(db, digest)
+                self.assertEqual(reader.market(detail, frozen=True), expected)
+                pack.write_bytes(raw)
+                self.assertEqual(archive.verify(db, digest), batch)
+                mark = """UPDATE market_evidence_archive SET verified_at=clock_timestamp()
+                          WHERE batch_sha256=%s"""
+                delete = """DELETE FROM market_pull_evidence e USING market_evidence_archive a
+                            WHERE e.pull_id=a.pull_id AND a.batch_sha256=%s"""
+                with self.assertRaisesRegex(Exception, 'verified archive receipt'):
+                    db.execute(delete, (digest,))
+                with self.assertRaisesRegex(RuntimeError, 'interrupted reclaim'):
+                    with db.transaction():
+                        db.execute(mark, (digest,))
+                        db.execute(delete, (digest,))
+                        raise RuntimeError('interrupted reclaim')
+                self.assertEqual(acquisition.read_snapshot(db, pull), saved)
+                self.assertEqual(archive.stage(db), batch)
+            with self.connect() as restarted:
+                restarted.execute(mark, (digest,))
+                self.assertEqual(restarted.execute(delete, (digest,)).rowcount, 9)
+                self.assertEqual(restarted.execute(delete, (digest,)).rowcount, 0)
+                self.assertEqual(reader.market(detail, frozen=True), expected)
+                self.assertEqual(selected_pull(restarted, audit_query), audit)
+                self.assertGreater(before-retention_usage(restarted)['total'], 1024*1024)
+                restarted.execute('VACUUM (TRUNCATE FALSE) market_pull_evidence')
+                for index in range(8):
+                    sibling = self.start(restarted, scope=dict(SCOPE,eventIDs=f'padding-new-{index}'))
+                    acquisition.store_evidence(restarted, sibling, dict(saved, padding=entropy.randbytes(256*1024).hex()))
+                    acquisition.finish(restarted, sibling, 'complete')
+                renewed = restarted.execute(
+                    "SELECT pg_total_relation_size('public.market_pull_evidence') bytes").fetchone()['bytes']
+                self.assertLess(renewed, physical + physical // 4)
 
     async def test_exact_main_winner_and_independent_markets_rank_before_paging(self):
         def reference_prices(item):

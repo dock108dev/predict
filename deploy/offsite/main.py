@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 from database import protected_capture_pending, upload_database
+from market_evidence import upload_market_evidence, upload_original_evidence
 from odds import upload_odds
 from r2_storage import R2Storage
 
@@ -29,7 +30,7 @@ def save_report(path, report):
             temporary.unlink(missing_ok=True)
 
 
-def upload(root, only, max_odds_files):
+def upload(root, only, max_odds_files, *, reclaim_market_evidence=False, reclaim_original_evidence=False):
     state = root / 'r2'
     report_path = state / 'last-run.json'
     start = datetime.now(timezone.utc)
@@ -54,6 +55,13 @@ def upload(root, only, max_odds_files):
                     ('odds', lambda: upload_odds(root / 'odds-archive', storage, ledger, now=start,
                                                 max_files=max_odds_files)),
                 )
+                market_enabled = (state / 'market-evidence-enabled').is_file()
+                if only == 'market' or (only == 'all' and market_enabled):
+                    reclaim = reclaim_market_evidence or (state / 'market-evidence-reclaim').is_file()
+                    jobs += (('market', lambda: upload_market_evidence(root, storage, reclaim=reclaim)),)
+                if only == 'originals' or (only == 'all' and (state / 'original-evidence-enabled').is_file()):
+                    reclaim_originals = reclaim_original_evidence or (state / 'original-evidence-reclaim').is_file()
+                    jobs += (('originals', lambda: upload_original_evidence(root, storage, reclaim=reclaim_originals)),)
                 for name, work in jobs:
                     if only not in ('all', name):
                         continue
@@ -82,7 +90,9 @@ def upload(root, only, max_odds_files):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=ROOT)
-    parser.add_argument('--only', choices=('odds', 'database', 'all'), default='all')
+    parser.add_argument('--only', choices=('odds', 'database', 'market', 'originals', 'all'), default='all')
+    parser.add_argument('--reclaim-market-evidence', action='store_true')
+    parser.add_argument('--reclaim-original-evidence', action='store_true')
     parser.add_argument('--max-odds-files', type=int, default=192)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--status', action='store_true')
@@ -105,6 +115,8 @@ def main():
         print(path.read_text() if path.exists() else json.dumps(dict(state='awaiting_first_run')))
         return 0
     os.umask(0o077)
-    report = upload(args.root, args.only, args.max_odds_files)
+    report = upload(args.root, args.only, args.max_odds_files,
+                    reclaim_market_evidence=args.reclaim_market_evidence,
+                    reclaim_original_evidence=args.reclaim_original_evidence)
     print(json.dumps(report), flush=True)
     return int(report['state'] in ('blocked', 'failed'))

@@ -471,7 +471,7 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         expect(banner).to_contain_text(
             "Provider per-hour object limit blocks collection (2,000 of 2,000 used)"
         )
-        expect(banner).to_contain_text("Last valid receipt")
+        expect(banner).to_contain_text("Last valid provider response")
         expect(banner).to_contain_text("Retry time unknown")
         collection = page.locator(".workspace-collection summary")
         collection.click()
@@ -483,11 +483,8 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
         expect(banner).to_contain_text("Awaiting refreshed reference status")
         collection.click()
         collection.click()
-        expect(banner).to_be_hidden()
+        expect(banner).to_contain_text("Sportsbook references ready (SportsGameOdds)")
         expect(reference_issue).to_be_hidden()
-        expect(
-            page.get_by_text("Sportsbook references ready (SportsGameOdds)", exact=True)
-        ).to_be_visible()
         expect(native_books).to_contain_text("1 market with a stored price")
 
         page.get_by_role("link", name="Experiments", exact=True).click()

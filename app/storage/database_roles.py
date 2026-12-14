@@ -107,6 +107,9 @@ def _grant_policy(db):
     if db.execute("SELECT to_regclass('public.ev_experiment_checkpoint_commit') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT', 'public', ('ev_experiment_checkpoint_commit',), COLLECTOR)
         grant(db, 'INSERT', 'public', ('research_run_official_shadow',), WEB)
+    if db.execute("SELECT to_regclass('public.market_evidence_archive') IS NOT NULL AS present").fetchone()['present']:
+        db.execute(sql.SQL('''GRANT INSERT (pull_id,batch_sha256,sha256,raw_bytes,compressed_bytes)
+            ON public.market_evidence_archive TO {}''').format(sql.Identifier(COLLECTOR)))
     if db.execute("SELECT to_regclass('public.ev_experiment_depth_shadow') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT', 'public', ('ev_experiment_depth_shadow',), COLLECTOR)
     if db.execute("SELECT to_regclass('public.current_pregame_depth') IS NOT NULL AS present").fetchone()['present']:

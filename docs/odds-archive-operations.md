@@ -108,6 +108,55 @@ blocks uploads and deletions. The result records the blocking reason and the
 last successful verification time from an eligible upload receipt. Odds
 archives and database backups share the R2 storage budget.
 
+## Verified market and original evidence
+
+The retained Market archive packs the oldest eligible terminal snapshot
+bodies in bounded batches. The archive leaves one authoritative query path
+by pull ID and verifies the canonical body digest on every historical read.
+The PostgreSQL index preserves the exact compressed and canonical byte
+counts. Receipt membership, pull and scope rows, the checkpoint DAG, frozen
+paper decisions and grades remain online. The original-response archive
+packs gzip bodies with their exact manifest entries and leaves their lookup
+index in each SQLite manifest. It keeps the current discovery and capture
+horizon in the hot stores.
+
+After the guarded schema release, stage and verify one batch from each
+owner before enabling reclaim. Run on the host as the existing backup
+operator. The uploader yields to the existing protected-window check and
+measures backup and archive filesystem capacity. The existing R2 transport
+reads back and hashes the full object.
+
+```sh
+sudo python3 /srv/predict/r2/uploader.pyz --only market
+sudo python3 /srv/predict/r2/uploader.pyz --only originals
+```
+
+Open a saved market, its receipt audit, and its exact export. Also replay a
+frozen decision with its grade. Once those readers match, reclaim one
+verified batch and rerun the same reads. The database records verification
+before atomically removing the online bodies. PostgreSQL vacuum runs in a
+separate step so freed TOAST space can be reused. Check the reclaimed
+accounted bytes, vacuum statistics and subsequent archived-body allocation
+as new captures commit. Verified originals commit their archive pointer
+before removing hot files. An interruption retries the same pack.
+
+```sh
+sudo python3 /srv/predict/r2/uploader.pyz --only market --reclaim-market-evidence
+sudo python3 /srv/predict/r2/uploader.pyz --only originals --reclaim-original-evidence
+```
+
+After matching hosted readback, the existing timer can process these lanes
+when their `market-evidence-enabled` and `original-evidence-enabled` files
+are present under `/srv/predict/r2`. The corresponding
+`market-evidence-reclaim` and `original-evidence-reclaim` files enable
+reclaim. Withhold the reclaim files during reader qualification. Remove the
+reclaim files to pause retirement if a batch differs or a historical reader
+fails. The archive retains the verified local packs for online historical
+reads. If a pack is unavailable, restore its exact SHA-256 through the
+uploader's `--restore-key` command and install it at its existing keyed path.
+Keep the SQLite manifests and PostgreSQL archive index with their backup
+state. Maintain free space for both the local archive and backup spool.
+
 ```sh
 systemctl start predict-r2-upload.service
 systemctl list-timers predict-r2-upload.timer

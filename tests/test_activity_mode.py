@@ -790,7 +790,7 @@ def test_reference_refresh_batches_consecutive_due_events_and_yields_to_monitor(
         worker.events["other_league"] = dict(worker.events["no_price"], event_id="other_league", league="NBA",
                                              received_at=(AT - timedelta(hours=2)).isoformat())
         admissions = []
-        monkeypatch.setattr(refresh, "admit_dispatch", lambda worker, status, objects: admissions.append(objects))
+        monkeypatch.setattr(refresh, "admit_dispatch", lambda worker, objects: admissions.append(objects))
         exact = []
 
         async def fetch(params):
@@ -1136,7 +1136,7 @@ def test_live_revocation_during_account_wait_and_after_reservation_blocks_dispat
     asyncio.run(scenario("reservation"))
 
 
-def test_current_archive_backlog_blocks_paid_dispatch_but_historical_gaps_do_not():
+def test_archive_backlog_and_historical_gaps_allow_paid_dispatch():
     async def scenario():
         store, worker = Store(), Worker()
         original = store.status
@@ -1145,16 +1145,6 @@ def test_current_archive_backlog_blocks_paid_dispatch_but_historical_gaps_do_not
             retention=dict(staged_bytes=32 * 1024 * 1024, skipped_observations=10),
         )
         owner = ActivityCollector(worker, store=store)
-        await owner.tick()
-        assert worker.calls == [] and store.updates[-1][1]["state"] == "partial"
-        assert store.updates[-1][1]["reason"] == "archive_backlog"
-        worker.at += timedelta(seconds=30)
-        store.status = lambda at: dict(
-            original(at), retention=dict(staged_bytes=0, skipped_observations=10)
-        )
-        await owner.tick()
-        assert worker.calls == []
-        worker.at = owner.monitor_due
         await owner.tick()
         assert len(worker.calls) == 1
 
@@ -1296,8 +1286,6 @@ def test_final_async_eligibility_rechecks_source_controls_and_releases_unused_re
             service.globally_stopped = True
         if stage == "pause":
             service.paused_sources.add("sportsgameodds")
-        if stage == "archive":
-            backlog["bytes"] = 32 * 1024 * 1024
         if stage == "cancel":
             task.cancel()
         else:
@@ -1312,11 +1300,11 @@ def test_final_async_eligibility_rechecks_source_controls_and_releases_unused_re
                 "SELECT status,charged FROM sgo_object_reservation"
             ).fetchone() == ("resolved", 0)
 
-    for stage in ("stop", "pause", "archive", "error", "cancel"):
+    for stage in ("stop", "pause", "error", "cancel"):
         asyncio.run(scenario(stage))
 
 
-def test_discovery_page_crossing_archive_threshold_blocks_the_next_league():
+def test_discovery_page_crossing_archive_threshold_allows_the_next_league():
     from app.collection.current_policy import DEFAULT
     from app.collection.sportsgameodds_worker import SportsGameOddsWorker
 
@@ -1364,9 +1352,7 @@ def test_discovery_page_crossing_archive_threshold_blocks_the_next_league():
         await owner.tick()
         assert calls == ["NFL"]
         await owner.tick()
-        assert calls == ["NFL"]
-        assert store.updates[-1][0]["kind"] == "monitor"
-        assert store.updates[-1][1]["reason"] == "archive_backlog"
+        assert calls == ["NFL", "NBA"]
 
     asyncio.run(scenario())
 

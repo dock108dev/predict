@@ -109,6 +109,45 @@ def test_retention_resumes_after_previous_count_cap_without_rewriting_history(tm
     assert [(gap['reason'], gap['count']) for gap in current['gaps']] == [('receipt_count_cap', 1)]
 
 
+def test_original_archive_retries_after_corruption_and_interrupted_reclaim(tmp_path):
+    from app.collection import original_receipt_archive as archive
+
+    raw = receipt()
+    recorded = datetime.fromisoformat(raw.received_at)
+    original = capture(PARAMS, raw, root=tmp_path, max_receipts=1)
+    pack = archive.stage(tmp_path, at=recorded + timedelta(days=2))
+    digest = pack['sha256']
+    path = tmp_path / 'archive-v1' / (digest + '.zip')
+    zipped = path.read_bytes()
+    path.write_bytes(zipped[:-1] + bytes([zipped[-1] ^ 1]))
+    with pytest.raises(ValueError, match='original archive pack integrity'):
+        archive.reclaim(tmp_path, digest)
+    assert read(original['id'], root=tmp_path) == (original, raw.body)
+    path.write_bytes(zipped)
+    assert archive.stage(tmp_path) == pack
+    hot = tmp_path / (original['receipt_sha256'] + '.json.gz')
+    unlink = type(hot).unlink
+
+    def interrupted(path, *args, **kwargs):
+        if path == hot:
+            raise OSError('interrupted after archive acknowledgement')
+        return unlink(path, *args, **kwargs)
+
+    with patch.object(type(hot), 'unlink', interrupted):
+        with pytest.raises(OSError, match='interrupted after'):
+            archive.reclaim(tmp_path, digest)
+    assert read(original['id'], root=tmp_path) == (original, raw.body)
+    assert archive.reclaim(tmp_path, digest)['reclaimed'] == original['gzip_bytes']
+    assert archive.reclaim(tmp_path, digest)['reclaimed'] == 0
+    assert not hot.exists()
+    assert read(original['id'], root=tmp_path) == (original, raw.body)
+    assert lookup(original['receipt_sha256'], root=tmp_path)['integrity'] == 'sha256_verified'
+    next_raw = replace(raw, body=raw.body+b' ', received_at=(recorded+timedelta(days=3)).isoformat())
+    assert capture(PARAMS, next_raw, root=tmp_path, max_receipts=1)['state'] == 'retained'
+    meter = status(root=tmp_path)
+    assert (meter['captured_receipts'], meter['hot_receipts']) == (2, 1)
+
+
 def test_disk_guard_and_corrupt_payload_do_not_claim_reparse(tmp_path):
     with patch('app.collection.original_receipts.shutil.disk_usage', return_value=SimpleNamespace(free=0)):
         saved = capture(PARAMS, receipt(), root=tmp_path)
