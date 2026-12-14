@@ -212,14 +212,16 @@ export function gameResearch(eventId, kickoff) {
       const value = await readJSON('/api/research/game-research?' + new URLSearchParams({event_id: eventId, kickoff}),
         {signal: AbortSignal.timeout(5000)});
       if (!Array.isArray(value.decisions)) throw Error();
-      const states = {trade: 'Paper trade recorded', pass: 'Verified pass',
+      const states = {trade: 'Paper trade recorded', pass: 'Recorded pass', verified_pass: 'Verified pass',
+        unevaluated: 'Evaluation incomplete', excluded: 'Excluded',
         source_failure: 'Source unavailable', evidence_failure: 'Evidence unavailable', deadline_miss: 'Decision window missed'};
       const list = node('ul');
       for (const decision of value.decisions) {
         const item = node('li');
         const experiment = '/experiments?' + new URLSearchParams({campaign: decision.campaign_id});
+        const disposition = ['trade', 'pass'].includes(decision.state) ? decision.evaluation || decision.state : decision.state;
         item.append(link(decision.campaign || 'Experiment', experiment),
-          node('span', ' · ' + (states[decision.state] || 'Decision unavailable')));
+          node('span', ' · ' + (states[disposition] || 'Decision unavailable')));
         for (const ticket of decision.tickets || []) {
           if (!ticket.id) continue;
           item.append(link(`${offerLabel(ticket, ticket.family)} · ${venue(ticket.venue)} · ${odds(ticket.posted_odds)}`,

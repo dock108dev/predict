@@ -172,7 +172,21 @@ def test_market_price_provenance_and_watchlist_across_widths():
                                     posted_odds="+300",
                                 )
                             ],
-                        )
+                        ),
+                        dict(
+                            campaign_id="e" * 64,
+                            campaign="Observed screen",
+                            state="pass",
+                            evaluation="verified_pass",
+                            tickets=[],
+                        ),
+                        dict(
+                            campaign_id="b" * 64,
+                            campaign="Missed screen",
+                            state="pass",
+                            evaluation="unevaluated",
+                            tickets=[],
+                        ),
                     ]
                 )
             )
@@ -257,6 +271,12 @@ def test_market_price_provenance_and_watchlist_across_widths():
             expect(
                 page.get_by_text("Paper trade recorded", exact=False)
             ).to_be_visible()
+            expect(
+                page.get_by_role("listitem").filter(has_text="Observed screen")
+            ).to_contain_text("Verified pass")
+            expect(
+                page.get_by_role("listitem").filter(has_text="Missed screen")
+            ).to_contain_text("Evaluation incomplete")
             expect(
                 page.get_by_role("link", name="Orlando Magic -1.5 · Novig · +300")
             ).to_have_attribute(

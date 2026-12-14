@@ -75,18 +75,30 @@ class DataWorkspaceSQL(PregameFixture):
                 (id,policy_id,provider,source_event_id,event,discovered_at,first_observed_at,schedule_id)
                 VALUES(%s,%s,'sportsgameodds',%s,%s,%s,%s,%s)''',
                 (event, policy, event, Jsonb({'starts_at': start.isoformat()}), target, target, schedule))
-            for campaign, discoverable in [('fixture-visible-campaign', True), ('fixture-hidden-campaign', False)]:
+            window = dict(checked_at=target.isoformat(), assessment=dict(state='observed', matched=5,
+                          with_reference=4, main=3, qualified=0), reasons={'ev_below_minimum': {}})
+            for campaign, discoverable, state, reason, payload in (
+                ('fixture-visible-campaign', True, 'trade', 'fixture', dict(tickets=[ticket])),
+                ('fixture-hidden-campaign', False, 'trade', 'fixture', dict(tickets=[ticket])),
+                ('fixture-unobserved', True, 'pass', 'pregame_window_closed_without_trade',
+                 dict(window_evidence={'state': 'unobserved'})),
+                ('fixture-screened', True, 'pass', 'pregame_window_closed_without_trade', dict(window_evidence=window)),
+            ):
                 db.execute('''INSERT INTO public.paper_campaign (id,payload,payload_bytes)
                     VALUES(%s,%s,100) ON CONFLICT DO NOTHING''',
                     (campaign, Jsonb(dict(name='Fixture study', discoverable=discoverable))))
                 db.execute('''INSERT INTO public.paper_first_decision
                     (campaign_id,game_id,schedule_id,target_at,deadline_at,decided_at,board_read_at,
                      quote_expires_at,state,reason,payload)
-                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'trade','fixture',%s)''',
-                    (campaign, event, schedule, target, target, target, target, start, Jsonb(dict(tickets=[ticket]))))
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',
+                    (campaign, event, schedule, target, target, target, target, start, state, reason, Jsonb(payload)))
         exact = research_for_game(self.connect, event, start)
-        self.assertEqual(len(exact['decisions']), 1)
-        self.assertEqual(exact['decisions'][0]['tickets'], [ticket])
+        decisions = {row['campaign_id']: row for row in exact['decisions']}
+        self.assertEqual(set(decisions), {'fixture-visible-campaign', 'fixture-unobserved', 'fixture-screened'})
+        self.assertEqual(decisions['fixture-visible-campaign']['tickets'], [ticket])
+        self.assertEqual(decisions['fixture-screened']['evaluation'], 'verified_pass')
+        self.assertEqual(decisions['fixture-unobserved']['evaluation'], 'unevaluated')
+        self.assertEqual(decisions['fixture-unobserved']['state'], 'pass')
         self.assertEqual(exact['provider_requests'], 0)
         self.assertFalse(research_for_game(self.connect, event, start + timedelta(days=1))['decisions'])
 

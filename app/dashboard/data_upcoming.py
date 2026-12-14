@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from app.collection.current_policy import SPORTS
 from app.comparison.native_evidence import sportsbook_side
 from app.comparison.reference_scope import REQUEST_BOOKS
+from app.research.paper_ledger import decision_evaluation
 from app.storage.native_trading_dashboard import current_games, current_offers
 from app.storage.native_trading_values import verified_main_line
 from app.storage.pregame_known_withdrawals import reference_known_unavailable
@@ -212,8 +213,7 @@ def research_for_game(connector, event_id, kickoff):
         db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         db.execute("SET LOCAL statement_timeout='3s'")
         rows = db.execute('''
-            SELECT d.campaign_id, c.payload->>'name' campaign, d.state, d.decided_at,
-                   d.payload->'tickets' tickets
+            SELECT d.campaign_id, c.payload->>'name' campaign, d.state, d.reason, d.decided_at, d.payload
             FROM public.ev_experiment_game g
             JOIN public.paper_first_decision d ON d.game_id=g.id
             JOIN public.ev_experiment_record schedule ON schedule.id=d.schedule_id
@@ -227,8 +227,8 @@ def research_for_game(connector, event_id, kickoff):
             ORDER BY d.decided_at DESC LIMIT 101
             ''', (event_id, kickoff)).fetchall()
     return dict(decisions=[dict(
-        campaign_id=row['campaign_id'], campaign=row['campaign'], state=row['state'],
+        campaign_id=row['campaign_id'], campaign=row['campaign'], state=row['state'], evaluation=decision_evaluation(row),
         decided_at=row['decided_at'].isoformat(),
         tickets=[{key: ticket.get(key) for key in ('id', 'label', 'family', 'side', 'line', 'venue', 'posted_odds')}
-                 for ticket in (row['tickets'] or [])],
+                 for ticket in (row['payload'].get('tickets') or [])],
     ) for row in rows[:100]], bounded=len(rows) > 100, provider_requests=0)
