@@ -869,7 +869,10 @@ def _current_market_heads(
         parameters["ids"] = list(ids)
         selected_venues += " AND o.id=ANY(%(ids)s)"
     if main_only:
-        selected_venues += " AND o.line_role IN ('main','unknown')"
+        # Publication stores a reference deadline alongside each saved
+        # reference. Without one, an unknown line cannot be a verified main.
+        selected_venues += """ AND (o.line_role='main'
+            OR (o.line_role='unknown' AND o.reference_valid_until IS NOT NULL))"""
     scope_filter = selected_venues + search_filter
     update_filter = ""
     if update_scope:
@@ -941,7 +944,7 @@ def _current_market_heads(
     # Fence the small focused head set before PostgreSQL joins snapshot JSON.
     # The full board can stream its broader in-scope heads through the joins.
     # Read committed book facts for both; load depth only to classify an unpriced current offer.
-    head_strategy = "MATERIALIZED" if focused or compact or paper else "NOT MATERIALIZED"
+    head_strategy = "MATERIALIZED" if focused or compact or paper or main_only else "NOT MATERIALIZED"
     book_strategy = "MATERIALIZED" if priced_only else "NOT MATERIALIZED"
     book_reason = "book.reason" if worktable else f"COALESCE(book.reason, CASE WHEN {interrupted} THEN '{BOOK_GAP}' END)"
     snapshot_payload = "s.payload" if worktable else f"""CASE WHEN %(show_all)s OR %(show_upcoming)s

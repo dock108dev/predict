@@ -8,8 +8,10 @@ from unittest.mock import MagicMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from psycopg.errors import QueryCanceled
 from psycopg.types.json import Jsonb
 
+from app.dashboard import data_upcoming
 from app.dashboard.data_upcoming import research_for_game
 from app.dashboard.research_api import CatalogReads, mount
 from app.dashboard.request_guard import dashboard_guard
@@ -30,6 +32,43 @@ class DataWorkspaceSQL(PregameFixture):
         with self.connect() as db:
             db.execute('TRUNCATE public.ev_experiment_record CASCADE')
             db.execute('INSERT INTO public.ev_experiment_accounting(singleton) VALUES(true)')
+
+    async def test_upcoming_prices_are_read_after_schedule_paging_without_odds_filters(self):
+        now = stamp(AT)
+        schedule = page()
+        first = schedule['data'][0]
+        for index in range(30):
+            game = deepcopy(first)
+            game.update(eventID=f'schedule-{index}', odds={})
+            game['status']['startsAt'] = (now + timedelta(hours=3, minutes=index)).isoformat()
+            schedule['data'].append(game)
+        with self.connect() as db:
+            self.ingest(db, schedule)
+
+        with patch.object(data_upcoming, 'current_offers', wraps=data_upcoming.current_offers) as prices:
+            packet = data_upcoming.read(self.connect, {'offset': '25'}, at=now)
+            self.assertEqual(packet['total'], 31)
+            self.assertEqual(len(packet['rows']), 6)
+            self.assertIsNone(packet['next_offset'])
+            self.assertEqual(len(prices.call_args.kwargs['games']), 6)
+            data_upcoming.read(self.connect, {'offset': '25', 'odds_min': '100'}, at=now)
+            self.assertEqual(len(prices.call_args.kwargs['games']), 31)
+
+    async def test_upcoming_keeps_reference_prices_after_a_venue_query_timeout(self):
+        with self.connect() as db:
+            self.ingest(db, page())
+
+        def timed_out(db, **_):
+            db.execute("SET LOCAL statement_timeout='10ms'")
+            db.execute('SELECT pg_sleep(1)')
+            self.fail('The SQL timeout should have been reached.')
+
+        with patch.object(data_upcoming, 'current_offers', timed_out):
+            packet = data_upcoming.read(self.connect, {}, at=stamp(AT))
+        self.assertEqual(packet['price_sources_delayed'], ['trading'])
+        self.assertEqual(packet['total'], 1)
+        self.assertTrue(any(offer['reference'] for market in packet['rows'][0]['markets'].values()
+                            for offer in market['main']))
 
     async def test_native_market_history_keeps_exact_observation_cutoff(self):
         at = stamp(AT)

@@ -10,6 +10,62 @@ from app.dashboard.workspace_app import ASSETS, WORKSPACE_ASSETS
 from app.dashboard.workspace_routes import PAGES
 
 
+def test_upcoming_game_retry_leaves_the_error_visible_until_prices_recover():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    reads = 0
+
+    def serve(route):
+        nonlocal reads
+        path = urlsplit(route.request.url).path
+        if path.startswith("/view/current/") and Path(path).name in WORKSPACE_ASSETS:
+            route.fulfill(path=ASSETS / Path(path).name)
+        elif path == "/games":
+            route.fulfill(path=ASSETS / PAGES[path])
+        elif path == "/api/research/data-upcoming":
+            reads += 1
+            if reads == 1:
+                route.fulfill(status=503, json={"error": "Stored data reads are busy. Retry shortly."})
+            else:
+                route.fulfill(json=dict(
+                    rows=[dict(id="fixture", title="Away at Home", sport="NBA",
+                               starts_at=(now + timedelta(hours=1)).isoformat(),
+                               markets=dict(spread=dict(main=[
+                                   dict(book="fanduel", side="home", line="-2.5", american=-110, reference=True),
+                               ])))],
+                    total=1, read_at=now.isoformat(), offset=0, page_size=25, next_offset=None,
+                    price_sources_delayed=["trading"],
+                ))
+        else:
+            route.fulfill(json={})
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page()
+        page.add_init_script("""
+          window.EventSource = class {
+            constructor() { window.gameStream = this; }
+            close() {}
+          };
+        """)
+        page.clock.install()
+        page.route("**/*", serve)
+        page.goto("http://predict.test/games")
+        status = page.locator("#data-upcoming-status")
+        expect(status).to_have_text("Stored data reads are busy. Retry shortly.")
+        page.evaluate("gameStream.onmessage()")
+        page.clock.fast_forward(1000)
+        expect(status).to_have_text("Stored data reads are busy. Retry shortly.")
+        assert reads == 1
+        page.clock.fast_forward(5000)
+        expect(status).to_have_text("Trading prices delayed. 1 game")
+        expect(page.get_by_role("link", name="Away at Home")).to_be_visible()
+        expect(page.locator("[data-upcoming-id]")).to_contain_text("-110")
+        assert reads == 2
+        browser.close()
+
+
 def test_market_price_provenance_and_watchlist_across_widths():
     from datetime import datetime, timedelta, timezone
 

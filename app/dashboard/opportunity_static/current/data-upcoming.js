@@ -375,7 +375,9 @@ export function showUpcoming(query, navigate) {
   const state = {query, request, event, navigate};
   upcoming = state;
   refresh.textContent = reloadLabel;
-  refresh.onclick = () => readUpcoming(state);
+  refresh.onclick = () => {
+    if (!state.pending) void readUpcoming(state);
+  };
   const reading = readUpcoming(state);
   connectUpdates(state);
   return reading;
@@ -387,7 +389,8 @@ function closeUpdates(state) {
   clearTimeout(state.batch);
   clearTimeout(state.reconnect);
   clearTimeout(state.kickoff);
-  state.batch = state.reconnect = undefined;
+  clearTimeout(state.retryTimer);
+  state.batch = state.reconnect = state.retryTimer = undefined;
 }
 
 function connectUpdates(state) {
@@ -416,7 +419,14 @@ function connectUpdates(state) {
 function refreshOnSignal(state) {
   if (upcoming !== state || document.hidden) return;
   if (state.pending) state.queued = true;
-  else void readUpcoming(state);
+  else if (!state.retryTimer) {
+    const wait = (state.retryAt || 0) - Date.now();
+    if (wait <= 0) void readUpcoming(state);
+    else state.retryTimer = setTimeout(() => {
+      state.retryTimer = undefined;
+      refreshOnSignal(state);
+    }, wait);
+  }
 }
 
 function setStatus(message) {
@@ -425,7 +435,8 @@ function setStatus(message) {
 
 function renderUpcoming(state, packet) {
   const {event, query, navigate} = state;
-  const key = JSON.stringify([packet.rows, packet.total, packet.offset, packet.next_offset]);
+  const delayed = packet.price_sources_delayed || [];
+  const key = JSON.stringify([packet.rows, packet.total, packet.offset, packet.next_offset, delayed]);
   if (state.rendered === key) return state.message;
   const active = document.activeElement?.dataset.upcomingControl;
   const anchor = [...results.querySelectorAll('[data-upcoming-anchor]')].find(visibleDashboardRow);
@@ -449,7 +460,7 @@ function renderUpcoming(state, packet) {
     const family = query.get('family');
     if (family) view.dataset.family = family;
     results.append(view);
-    message = packet.total + (packet.total === 1 ? ' game' : ' games') + ' · Next start first';
+    message = packet.total + (packet.total === 1 ? ' game' : ' games');
     pageButtons(packet, query, navigate);
     if (returnToGame) {
       const row = [...view.querySelectorAll('[data-upcoming-id]')].find(item => item.dataset.upcomingId === returnToGame);
@@ -457,10 +468,14 @@ function renderUpcoming(state, packet) {
       returnToGame = null;
     }
   } else {
-    message = packet.total ? 'No games on this page.' : fields.some(name => query.get(name))
+    message = delayed.length ? '' : packet.total ? 'No games on this page.' : fields.some(name => query.get(name))
       ? 'No upcoming games match these filters.'
       : 'No upcoming games in the next 24 hours.';
     if (packet.offset) pageButtons(packet, query, navigate);
+  }
+  if (delayed.length) {
+    const prices = delayed.length > 1 ? 'Prices' : delayed[0] === 'trading' ? 'Trading prices' : 'Sportsbook prices';
+    message = [`${prices} delayed.`, message].filter(Boolean).join(' ');
   }
   if (state.packet) {
     const sameAnchor = anchor && [...results.querySelectorAll('[data-upcoming-anchor]')]
@@ -474,12 +489,13 @@ function renderUpcoming(state, packet) {
 }
 
 async function readUpcoming(state) {
-  state.pending?.abort();
+  clearTimeout(state.retryTimer);
+  state.retryTimer = undefined;
   const controller = new AbortController();
   state.pending = controller;
   state.queued = false;
   results.setAttribute('aria-busy','true');
-  if (!state.packet) {
+  if (!state.packet && !state.retryAt) {
     setStatus(state.event ? 'Loading prices for this game…' : 'Loading main lines…');
     showLoading(state.event);
   }
@@ -501,6 +517,7 @@ async function readUpcoming(state) {
     if (compareReadTimes(packet.read_at, state.packet?.read_at) < 0) return;
     state.message = renderUpcoming(state, packet);
     state.packet = packet;
+    state.retryAt = packet.price_sources_delayed?.length ? Date.now() + 5000 : 0;
     clearTimeout(state.kickoff);
     const next = Math.min(...packet.rows.map(game => Date.parse(game.starts_at))
       .filter(kickoff => kickoff > Date.parse(packet.read_at)));
@@ -511,6 +528,7 @@ async function readUpcoming(state) {
     refresh.textContent = reloadLabel;
   } catch (error) {
     if (controller.signal.aborted) return;
+    state.retryAt = Date.now() + 5000;
     if (!state.packet) results.replaceChildren();
     const message = error.name === 'TimeoutError' ? 'Current prices took too long to load.' : error.message;
     setStatus(message + (state.packet ? ' Showing the last successful read.' : ''));

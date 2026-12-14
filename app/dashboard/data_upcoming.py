@@ -5,6 +5,8 @@ from datetime import date, timedelta
 from fractions import Fraction
 from zoneinfo import ZoneInfo
 
+from psycopg.errors import QueryCanceled
+
 from app.collection.current_policy import SPORTS
 from app.comparison.native_evidence import sportsbook_side
 from app.comparison.reference_scope import REQUEST_BOOKS
@@ -20,6 +22,7 @@ from .local_security import PublicRequestError
 FAMILIES = ('moneyline', 'spread', 'total')
 HOURS = ('1', '3', '6', '12', '24')
 EASTERN = ZoneInfo('America/New_York')
+PAGE_SIZE = 25
 
 
 def _bound(query, name):
@@ -160,6 +163,7 @@ def read(connector, query, *, at=None):
     families = [query['family']] if query.get('family') and not event else list(FAMILIES)
     eastern_day = date.fromisoformat(query['date']) if query.get('date') and not event else None
     horizon = timedelta(hours=int(query.get('hours') or 24) if not event else 24)
+    delayed = []
 
     def in_range(price):
         return bool(event) or (minimum is None or price >= minimum) and (maximum is None or price <= maximum)
@@ -173,16 +177,33 @@ def read(connector, query, *, at=None):
         games = current_games(db, at=at, until=at + horizon, event=event, sport=sport, search=search)
         by_occurrence = {(row['event_id'], row['kickoff']): row for row in games
                          if not eastern_day or row['kickoff'].astimezone(EASTERN).date() == eastern_day}
+        # Schedule membership is already known unless a price filter is
+        # active. Hydrate prices for this page only in the schedule-first view.
+        schedule_total = None
+        if not event and minimum is None and maximum is None:
+            schedule_total = len(by_occurrence)
+            by_occurrence = dict(list(by_occurrence.items())[offset:offset + PAGE_SIZE])
         slots = defaultdict(list)
         if by_occurrence:
-            for mark in current_offers(db, at=at, until=at + horizon, games=by_occurrence,
-                                       priced_only=True, observed=True,
-                                       main_only=not event, include_recheck=bool(event),
-                                       family=families[0] if len(families) == 1 else None):
+            try:
+                with db.transaction():
+                    offers = current_offers(db, at=at, until=at + horizon, games=by_occurrence,
+                                            priced_only=True, observed=True,
+                                            main_only=not event, include_recheck=bool(event),
+                                            family=families[0] if len(families) == 1 else None)
+            except QueryCanceled:
+                offers = []
+                delayed.append('trading')
+            for mark in offers:
                 line = _venue_line(mark)
                 if line and in_range(line['american']):
                     slots[mark['event_id'], mark['quote']['family']].append(line)
-        references = _reference_lines(db, by_occurrence, families, at=at, in_range=in_range)
+        try:
+            with db.transaction():
+                references = _reference_lines(db, by_occurrence, families, at=at, in_range=in_range)
+        except QueryCanceled:
+            delayed.append('sportsbook')
+            references = defaultdict(list)
 
     values = []
     for (key, kickoff), row in by_occurrence.items():
@@ -200,11 +221,11 @@ def read(connector, query, *, at=None):
             game['markets'][family] = market
         if event or minimum is None and maximum is None or any(market['main'] for market in game['markets'].values()):
             values.append(game)
-    page_size = 25
-    total = len(values)
-    return dict(rows=values[offset:offset+page_size], total=total, offset=offset, page_size=page_size,
-                next_offset=offset+page_size if offset+page_size < total else None,
-                read_at=at.isoformat(), provider_requests=0, scheduled_calculations=0)
+    total = len(values) if schedule_total is None else schedule_total
+    rows = values[offset:offset + PAGE_SIZE] if schedule_total is None else values
+    return dict(rows=rows, total=total, offset=offset, page_size=PAGE_SIZE,
+                next_offset=offset + PAGE_SIZE if offset + PAGE_SIZE < total else None,
+                read_at=at.isoformat(), price_sources_delayed=delayed, provider_requests=0, scheduled_calculations=0)
 
 
 def research_for_game(connector, event_id, kickoff):
