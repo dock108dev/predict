@@ -6,6 +6,7 @@ from contextlib import ExitStack
 from datetime import timedelta
 from fractions import Fraction as F
 from sqlite3 import Error as JournalError
+from time import sleep
 
 from psycopg import DataError
 from psycopg.errors import LockNotAvailable, QueryCanceled, SerializationFailure
@@ -33,6 +34,7 @@ READ_WINDOW = timedelta(seconds=10)
 STATUS_WINDOW = timedelta(minutes=30)
 DISPATCH_LOCK = 120140
 OCCURRENCE_WORKERS = 6
+AUTHORITY_RETRY_SECONDS = 0.04
 EXECUTION_RULE = 'dashboard-win-target-no-fees-1'
 NET_EXECUTION_RULE = 'dashboard-win-target-after-fees-1'
 
@@ -466,19 +468,22 @@ def _lock_current_quote(db, row, offer, *, lock_aliases=False):
     # Keep unrelated venue publications out of the decision's critical path.
     # Freeze new links for journal aliases and this game's clock through commit.
     stream = stream_witness(offer['book'])
-    locks = [records.CURRENT_LOCK]
+    locks = [(records.CURRENT_LOCK, 'current_input_writer')]
     if lock_aliases:
-        locks.insert(0, PUBLICATION_LOCK)
+        locks.insert(0, (PUBLICATION_LOCK, 'native_publication_writer'))
     if stream:
-        locks.extend((AUTHORITY_LOCK, RUNTIME_LOCK + 1))
+        locks.extend(((AUTHORITY_LOCK, 'runtime_authority_writer'), (RUNTIME_LOCK + 1, 'stream_authority_writer')))
     with db.transaction():
-        for lock in locks:
+        for lock, owner in locks:
             if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s) AS held', (lock,)).fetchone()['held']:
-                raise QuoteAuthorityBusy
+                raise QuoteAuthorityBusy(owner)
         if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s,hashtext(%s)) AS held',
                           (pregame_clock.CLOCK_LOCK, row['source_event_id'])).fetchone()['held']:
-            raise QuoteAuthorityBusy
-        db.execute('SELECT id FROM public.native_trading_offer WHERE id=%s FOR SHARE NOWAIT', (offer['offer_id'],))
+            raise QuoteAuthorityBusy('pregame_clock_writer')
+        try:
+            db.execute('SELECT id FROM public.native_trading_offer WHERE id=%s FOR SHARE NOWAIT', (offer['offer_id'],))
+        except LockNotAvailable as exc:
+            raise QuoteAuthorityBusy('exact_offer_writer') from exc
         if stream or offer['book']['venue'] == 'novig':
             db.execute('SELECT singleton FROM public.data_runtime WHERE singleton FOR SHARE')
         if stream:
@@ -489,6 +494,22 @@ def _lock_current_quote(db, row, offer, *, lock_aliases=False):
         ) AS kickoff""", (row['source_event_id'], row['starts_at'], row['starts_at'])).fetchone().values()
         return (kickoff == row['decision_deadline'] and _within_read_window(row, now) and current_paper_revision(
             db, game=(row['source_event_id'], row['starts_at']), offer=offer, at=now))
+
+
+def _confirm_current_quote(db, row, offer, *, lock_aliases, retry=True):
+    for attempt in range(2 if retry else 1):
+        try:
+            if _lock_current_quote(db, row, offer, lock_aliases=lock_aliases):
+                return None, 'current'
+            return 'offer_invalidated', 'offer_invalidated'
+        except (QuoteAuthorityBusy, LockNotAvailable) as exc:
+            owner = str(exc) if isinstance(exc, QuoteAuthorityBusy) else 'runtime_or_stream_writer'
+            if not retry or attempt or not _within_read_window(
+                    row, experiment.utc()+timedelta(seconds=AUTHORITY_RETRY_SECONDS)):
+                return 'publication_busy', owner
+        except QueryCanceled:
+            return 'dashboard_evidence_read_timeout', 'dashboard_evidence_read_timeout'
+        sleep(AUTHORITY_RETRY_SECONDS)
 
 
 def _record_assessment(db, row, clocks, offers, qualified, rejections, examples, *,
@@ -578,34 +599,42 @@ def _write_occurrence(db, rows, at, offers, observation, read_error, *,
             winning_offer = next(offer for offer in offers.candidates
                                  if offer['snapshot_id'] == selected[0]['frozen_quote_id'])
             try:
-                if journal is None:
-                    from app.dashboard.bet_journal import Journal
-                    candidate_journal = Journal()
-                    guard.enter_context(candidate_journal.placement_guard())
-                    journal = candidate_journal
-                placed = [leg for leg in journal.placed_selections() if leg.get('league') == row['league']]
+                from app.dashboard.bet_journal import Journal
+                candidate_journal = journal or Journal()
+                check_aliases = any(leg.get('league') == row['league']
+                                    for leg in candidate_journal.placed_selections())
             except (JournalError, OSError, AttributeError, KeyError, TypeError, ValueError) as error:
                 failure(__name__, 'paper_placed_bets_unavailable', error)
                 rejections['journal_read_failed'] += 1
                 _record_assessment(db, row, assessed, offers, len(candidates), rejections, examples,
                                    selected=winning_offer, authority='journal_read_failed')
                 continue
-            try:
-                current = _lock_current_quote(db, row, winning_offer, lock_aliases=bool(placed))
-                rejected = None if current else 'offer_invalidated'
-            except (QuoteAuthorityBusy, LockNotAvailable):
-                rejected = 'publication_busy'
-            except QueryCanceled:
-                rejected = 'dashboard_evidence_read_timeout'
+            rejected, authority = _confirm_current_quote(
+                db, row, winning_offer, lock_aliases=check_aliases)
             if rejected:
                 rejections[rejected] += 1
                 examples[rejected] = winning_offer['snapshot_id']
                 _record_assessment(db, row, assessed, offers, len(candidates), rejections, examples,
-                                   selected=winning_offer, authority=rejected)
+                                   selected=winning_offer, authority=authority)
                 continue
             try:
+                # Hold the SQLite write reservation only after the potentially
+                # slow SQL recheck. Reread placements under the guard.
+                if journal is None:
+                    guard.enter_context(candidate_journal.placement_guard())
+                    journal = candidate_journal
+                placed = [leg for leg in journal.placed_selections() if leg.get('league') == row['league']]
+                if placed and not check_aliases:
+                    rejected, authority = _confirm_current_quote(
+                        db, row, winning_offer, lock_aliases=True, retry=False)
+                    if rejected:
+                        rejections[rejected] += 1
+                        examples[rejected] = winning_offer['snapshot_id']
+                        _record_assessment(db, row, assessed, offers, len(candidates), rejections, examples,
+                                           selected=winning_offer, authority=authority)
+                        continue
                 already_placed = _has_placed_bet(db, row, placed)
-            except (AttributeError, KeyError, TypeError, ValueError) as error:
+            except (JournalError, OSError, AttributeError, KeyError, TypeError, ValueError) as error:
                 failure(__name__, 'paper_placed_bets_unavailable', error)
                 rejections['journal_read_failed'] += 1
                 _record_assessment(db, row, assessed, offers, len(candidates), rejections, examples,

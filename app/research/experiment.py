@@ -29,6 +29,8 @@ LATE_LEAD = timedelta(seconds=LATE_SECONDS)
 LATE_WINDOW = timedelta(seconds=LATE_TOLERANCE_SECONDS)
 OUTCOME_OFFSETS = (3 * 3600, 4 * 3600, 6 * 3600, 12 * 3600, 24 * 3600)
 OUTCOME_WINDOW_SECONDS = 900
+OUTCOME_RECOVERY_AGE = timedelta(days=7)
+OUTCOME_CAPACITY_REFUSAL = 'research_retention_capacity_before_dispatch'
 CLAIM_TIMEOUT_SECONDS = 120
 MAX_EVENT_BYTES = 8192
 MIN_CHECKPOINT_RUNWAY = 64 * 1024
@@ -555,6 +557,42 @@ def _advance_outcome(db, task, event, at, *, reason=None):
                    (index, skipped, target, target+timedelta(seconds=OUTCOME_WINDOW_SECONDS), reason, task["game_id"]))
 
 
+def recover_refused_outcome(db, *, at, leagues):
+    """Reopen one recent, never-dispatched outcome after storage recovers."""
+    selection = """SELECT t.game_id,t.schedule_id FROM public.ev_experiment_task t
+        JOIN public.ev_experiment_game g ON (g.id,g.schedule_id)=(t.game_id,t.schedule_id)
+        WHERE t.checkpoint='outcome' AND t.state='refused' AND t.last_reason=%s
+          AND t.attempts=0 AND t.refusals=1 AND t.result_id IS NULL AND g.outcome_id IS NULL
+          AND g.state<>'cancelled' AND g.event#>'{status,cancelled}' IS DISTINCT FROM 'true'::jsonb
+          AND g.event->>'league'=ANY(%s) AND t.target_at BETWEEN %s AND %s
+        ORDER BY EXISTS (SELECT 1 FROM public.paper_first_decision d
+                         WHERE (d.game_id,d.schedule_id)=(t.game_id,t.schedule_id) AND d.state='trade') DESC,
+                 t.target_at,t.game_id LIMIT 1"""
+    params = (OUTCOME_CAPACITY_REFUSAL, list(leagues), at-OUTCOME_RECOVERY_AGE, at)
+    if not db.execute(selection, params).fetchone():
+        return None
+    with db.transaction():
+        _lock(db)
+        row = db.execute(selection + ' FOR UPDATE OF t SKIP LOCKED', params).fetchone()
+        if not row:
+            return None
+        try:
+            _admit(db, MIN_CHECKPOINT_RUNWAY)
+        except Exception as error:
+            if not records._retention_failure(error):
+                raise
+            return None
+        at = max(at, _dbclock(db))
+        # Use the final slot. Refusal clocks remain evidence, and a paid or
+        # failed recovery will not qualify for another recovery.
+        db.execute("""UPDATE public.ev_experiment_task SET state='pending',target_at=%s,deadline_at=%s,
+            slot_index=%s,updated_at=clock_timestamp()
+            WHERE (game_id,schedule_id,checkpoint)=(%s,%s,'outcome')""",
+            (at, at+timedelta(seconds=OUTCOME_WINDOW_SECONDS), len(OUTCOME_OFFSETS)-1,
+             row['game_id'], row['schedule_id']))
+        return at
+
+
 def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
     at = at or utc()
     limit = max(1, min(LATE_BATCH_SIZE if late_only else 8, int(limit)))
@@ -619,7 +657,7 @@ def due(db, *, at=None, limit=1, late_only=False, recheck_clock=False):
                     protected_top_up = late_storage_commitments(db, at=at)['protected_bytes']
                 additional = MIN_CHECKPOINT_RUNWAY + protected_top_up
             if usage["total"] + usage["reserved"] + additional > records.TOTAL_BYTE_CAP:
-                db.execute("UPDATE public.ev_experiment_task SET state='refused',refusals=refusals+1,first_refused_at=COALESCE(first_refused_at,%s),last_refused_at=%s,last_reason='research_retention_capacity_before_dispatch' WHERE game_id=%s AND checkpoint=%s", (at,at,row["game_id"],row["checkpoint"]))
+                db.execute("UPDATE public.ev_experiment_task SET state='refused',refusals=refusals+1,first_refused_at=COALESCE(first_refused_at,%s),last_refused_at=%s,last_reason=%s WHERE game_id=%s AND checkpoint=%s", (at,at,OUTCOME_CAPACITY_REFUSAL,row["game_id"],row["checkpoint"]))
                 if late:
                     db.execute("UPDATE public.ev_experiment_game SET late_reserved_bytes=0 WHERE id=%s", (row["game_id"],))
                     usage["reserved"] -= own_reservation

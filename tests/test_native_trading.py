@@ -81,7 +81,7 @@ def test_depth_owner_reports_and_restarts_an_exited_dashboard_worker(monkeypatch
     asyncio.run(exercise())
 
 
-def test_source_worker_exit_is_visible_with_healthy_collector_and_independent_feed():
+def test_source_worker_recovers_after_cooldown_without_interrupting_other_feeds(monkeypatch):
     from app.collection.native_trading import NativeTrading
     from app.collection.runtime_status import read_runtime
     from app.collection.runtime_work import dashboard_feeds
@@ -92,11 +92,24 @@ def test_source_worker_exit_is_visible_with_healthy_collector_and_independent_fe
         service = SimpleNamespace(config=dict(backoff_seconds=[0], reconnect_failures=2))
         worker = NativeTrading(SimpleNamespace(service=service), now=lambda: AT)
         launches = []
+        cooling = asyncio.Event()
+        resume = asyncio.Event()
+        recovered = asyncio.Event()
 
         async def exits():
             launches.append('Kalshi')
+            if len(launches) == 3:
+                recovered.set()
+                await asyncio.Future()
 
-        await worker.supervise('native_books_kalshi', exits)
+        async def controlled_sleep(delay):
+            if delay:
+                cooling.set()
+                await resume.wait()
+
+        monkeypatch.setattr(asyncio, 'sleep', controlled_sleep)
+        task = asyncio.create_task(worker.supervise('native_books_kalshi', exits))
+        await asyncio.wait_for(cooling.wait(), timeout=1)
         worker.progress['feed_activity'].update(
             polymarket_us=dict(state='receiving', bindings=True, checked_at=AT.isoformat(),
                                last_attempt_at=AT.isoformat(), last_accepted_at=AT.isoformat()),
@@ -110,12 +123,20 @@ def test_source_worker_exit_is_visible_with_healthy_collector_and_independent_fe
         assert runtime['healthy']
         published = {row['provider']: row for row in runtime['status']['worker_health']['feeds']}
         assert launches == ['Kalshi', 'Kalshi']
-        assert published['kalshi']['state'] == 'failed'
+        assert published['kalshi']['state'] == 'retrying'
         assert published['kalshi']['reason'] == 'worker_exited'
+        assert published['kalshi']['retry_at'] == (AT+timedelta(seconds=120)).isoformat()
         assert published['polymarket_us']['state'] == 'receiving'
         assert published['novig']['state'] == 'quiet'
         later = {row['provider']: row for row in dashboard_feeds(worker.progress, AT+timedelta(minutes=2))}
         assert later['polymarket_us']['state'] == 'stalled'
+        resume.set()
+        try:
+            await asyncio.wait_for(recovered.wait(), timeout=1)
+            assert worker.progress['workers']['native_books_kalshi']['state'] == 'running'
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(exercise())
 
@@ -309,7 +330,7 @@ def test_ready_stream_publishes_while_unrelated_rest_book_is_pending(monkeypatch
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("slow_stage", ["read", "write"])
+@pytest.mark.parametrize("slow_stage", ["read", "write", "failed_write"])
 def test_novig_discovery_publishes_during_a_slower_venue_catalog(monkeypatch, slow_stage):
     from app.collection import native_trading as collector
 
@@ -330,7 +351,7 @@ def test_novig_discovery_publishes_during_a_slower_venue_catalog(monkeypatch, sl
                                          now=lambda: now[0])
 
         async def novig_discover(*args, **kwargs):
-            if slow_stage == "write":
+            if slow_stage in ("write", "failed_write"):
                 await kalshi_writing.wait()
             return novig_offers, []
 
@@ -353,6 +374,9 @@ def test_novig_discovery_publishes_during_a_slower_venue_catalog(monkeypatch, sl
                     kalshi_writing.set()
                     await committed.wait()
                     now[0] = expiry + timedelta(seconds=1)
+                if slow_stage == "failed_write":
+                    kalshi_writing.set()
+                    raise RuntimeError("catalog publication failure")
                 kalshi_committed.set()
             return True
 
@@ -363,7 +387,12 @@ def test_novig_discovery_publishes_during_a_slower_venue_catalog(monkeypatch, sl
         monkeypatch.setattr(trader, "save", save)
         task = asyncio.create_task(trader.discovery(None, SimpleNamespace(requests={})))
         try:
-            await asyncio.wait_for(kalshi_committed.wait(), timeout=2)
+            if slow_stage == "failed_write":
+                await asyncio.wait_for(committed.wait(), timeout=2)
+                assert trader.progress["feed_activity"]["kalshi"]["discovery_error_stage"] == "publication"
+                assert not task.done()
+            else:
+                await asyncio.wait_for(kalshi_committed.wait(), timeout=2)
             assert trader.bindings == {**novig_offers, "kalshi": slower}
         finally:
             task.cancel()

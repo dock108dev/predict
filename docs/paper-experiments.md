@@ -22,6 +22,14 @@ assessment with zero qualifiers. The SportsGameOdds protected capture has its
 own T−9 deadline and outcome. The paper worker can use eligible committed
 offers when that capture failed.
 
+The collector checks postgame results across the configured leagues. When
+storage admits new results, it gives a recent outcome refused before its first
+dispatch one recovery slot through the ordinary request lane. Saved paper
+tickets take priority. The original refusal stays recorded, the window is
+limited to the previous seven days, and the same source, quota, protected
+capture and storage checks govern the recovery. A paid attempt and an
+existing result are ineligible for this recovery.
+
 A live experiment registers its kickoff date range with the collector. Existing
 dated replay rows and result versions remain available as historical evidence.
 The hosted app no longer schedules replay jobs or builds historical reports.

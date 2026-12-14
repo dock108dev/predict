@@ -471,9 +471,7 @@ class NativeTrading:
                 continue
             products = await asyncio.to_thread(self.products)
 
-            async def find(venue):
-                if not self.enabled(venue):
-                    return {}
+            async def find(venue, gaps):
                 self._note_feed_time(venue, "last_discovery_attempt_at", self.now())
                 if venue == "novig":
                     results, reasons = await novig_discover(
@@ -491,6 +489,7 @@ class NativeTrading:
                         cutoff=cutoff,
                         products=products,
                         discover_window=(start, end),
+                        discovery_gaps=gaps,
                     )
                 if venue == "prophetx":
                     if self.prophetx is None:
@@ -515,29 +514,36 @@ class NativeTrading:
                     cutoff=cutoff,
                     products=products,
                     discover_window=(start, end),
+                    discovery_gaps=gaps,
                 )
 
             async def discover_venue(venue):
+                if not self.enabled(venue):
+                    return
                 activity = self.progress["feed_activity"].setdefault(venue, {})
+                gaps = {}
+                stage = "catalog"
+                activity["discovery_scope"] = [league, block]
                 try:
-                    found = await find(venue)
+                    found = {cid: book for cid, book in (await find(venue, gaps)).items()
+                             if book["contract"]["family"] in families}
+                    activity.update(discovery_completed_at=self.now().isoformat(),
+                                    discovery_bindings=len(found), discovery_gaps=gaps)
+                    if found:
+                        activity.update(discovery_catalog_ready_at=activity["discovery_completed_at"],
+                                        discovery_catalog_scope=[league, block])
+                        for cid, binding in found.items():
+                            if cid in self.bindings or len(self.bindings) < MAX_BINDINGS:
+                                self.bindings[cid] = binding
+                        stage = "publication"
+                        await self.save(self._novig_discovery_order(found) if venue == "novig" else found)
                 except Exception as exc:
                     failure(__name__, "native_discovery_" + venue, exc)
                     activity["discovery_error"] = type(exc).__name__
+                    activity["discovery_error_stage"] = stage
                     return
                 activity.pop("discovery_error", None)
-                found = {
-                    cid: b
-                    for cid, b in found.items()
-                    if b["contract"]["family"] in families
-                }
-                for cid, binding in found.items():
-                    if cid in self.bindings or len(self.bindings) < MAX_BINDINGS:
-                        self.bindings[cid] = binding
-                if found:
-                    activity.update(discovery_catalog_ready_at=self.now().isoformat(),
-                                    discovery_catalog_scope=[league, block])
-                    await self.save(self._novig_discovery_order(found) if venue == "novig" else found)
+                activity.pop("discovery_error_stage", None)
 
             # Each venue submits its next bounded batch through the same
             # writer lock without waiting for another venue's entire catalog.
@@ -1200,7 +1206,7 @@ class NativeTrading:
         issue = getattr(self.owner.service, "issue", None)
         venue = next((venue for venue in BOOKS_PER_TURN if name.endswith("_" + venue)), "service")
         failures = 0
-        while failures < limit:
+        while True:
             started = self.now()
             worker.update(state="running", started_at=started.isoformat())
             try:
@@ -1219,12 +1225,15 @@ class NativeTrading:
                     and failed_at - started >= recovery):
                 failures = 0
             failures += 1
-            worker.update(state="retrying", reason=reason, failed_at=failed_at.isoformat(), failures=failures)
-            if failures >= limit or reason == "database_permission_denied":
+            worker.update(reason=reason, failed_at=failed_at.isoformat(), failures=failures)
+            if reason == "database_permission_denied":
                 break
+            cooldown = failures >= limit
+            worker["state"] = "retrying"
             if issue:
-                issue(venue, "local_defect", "dashboard_worker_retrying")
-            delay = retries[min(failures - 1, len(retries) - 1)]
+                issue(venue, "local_defect", "dashboard_worker_failed" if cooldown else "dashboard_worker_retrying")
+            delay = (max(recovery.total_seconds(), retries[-1]) if cooldown
+                     else retries[min(failures - 1, len(retries) - 1)])
             worker["retry_at"] = (self.now() + timedelta(seconds=delay)).isoformat()
             await asyncio.sleep(delay)
             worker.pop("retry_at", None)

@@ -44,7 +44,11 @@ def dashboard_feeds(progress, at):
         elif state in ('starting', 'quiet') and not detail.get('bindings') and discovery.get('state') in ('retrying', 'failed'):
             state, reason = discovery['state'], discovery.get('reason')
         elif not detail.get('bindings') and detail.get('discovery_error'):
-            state, reason = 'unavailable', 'venue_discovery_failed'
+            state, reason = 'unavailable', ('venue_catalog_publication_failed'
+                if detail.get('discovery_error_stage') == 'publication' else 'venue_discovery_failed')
+        elif not detail.get('bindings') and (gap := detail.get('discovery_gaps', {}).get(venue)) and (
+                gap != 'kalshi_catalog_occurrence_unobserved'):
+            state, reason = 'unavailable', gap
         elif (checked and stamp(checked) + deadline < at
               and (delivery_progress is None or delivery_progress + deadline < at)):
             state, reason = 'stalled', 'venue_turn_overdue'

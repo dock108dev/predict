@@ -687,6 +687,30 @@ class ExperimentSQL(LatestBoardFixture):
             state=db.execute("SELECT state FROM ev_experiment_task WHERE game_id=%s AND checkpoint='outcome'",(task["game_id"],)).fetchone()["state"]
             self.assertEqual(state,"final")
 
+    async def test_outcome_recovery_preserves_refusal_and_does_not_reopen_a_paid_attempt(self):
+        with self.connect() as db:
+            now = self.now
+            game = self.event(starts=now-timedelta(hours=4))
+            owner.discover(db, [game], at=now-timedelta(hours=8))
+            retained = records.retention_usage(db)
+            with patch.object(records, 'TOTAL_BYTE_CAP', retained['total']+retained['reserved']):
+                self.assertEqual(owner.due(db, at=now), [])
+                self.assertIsNone(owner.recover_refused_outcome(db, at=now, leagues=['NBA']))
+            refused = db.execute("SELECT * FROM ev_experiment_task WHERE checkpoint='outcome'").fetchone()
+            self.assertEqual((refused['state'], refused['attempts'], refused['refusals']), ('refused', 0, 1))
+            self.assertIsNone(owner.recover_refused_outcome(db, at=now, leagues=['NHL']))
+
+            self.advance(now+timedelta(days=1))
+            self.assertEqual(owner.recover_refused_outcome(db, at=self.now, leagues=['NBA']), self.now)
+            task, = owner.due(db, at=self.now)
+            self.assertEqual(task['outcome_slot_index'], len(owner.OUTCOME_OFFSETS)-1)
+            owner.fail_checkpoint(db, task['game_id'], 'outcome', 'test_paid_result_unavailable',
+                                  token=task['token'], dispatched=True)
+            self.assertIsNone(owner.recover_refused_outcome(db, at=self.now, leagues=['NBA']))
+            after = db.execute("SELECT * FROM ev_experiment_task WHERE checkpoint='outcome'").fetchone()
+            self.assertEqual((after['state'], after['attempts'], after['refusals']), ('exhausted', 1, 1))
+            self.assertEqual(after['first_refused_at'], refused['first_refused_at'])
+
     async def test_same_score_nhl_outcomes_retain_new_period_proof_without_losing_it_on_repeats(self):
         from app.collection.sgo_game_results import observations
         from app.collection.sportsgameodds_adapter import parse_page

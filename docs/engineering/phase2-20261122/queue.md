@@ -1,5 +1,26 @@
 # Phase 2 completion and deferred backlog
 
+## December 13 results recovery and worker isolation
+
+The hosted preflight found 165 recent outcomes refused before dispatch.
+They covered NCAAB, NBA, NHL, NCAAF, and NFL, and included 27 paper
+games. The collector now returns an eligible never-dispatched outcome to
+its normal lane after storage recovers. Games with saved tickets go first.
+The recovery uses one final slot and keeps each source and storage guard.
+
+Hosted missed decisions included SQLite write-lock timeouts at the paper
+journal guard. The paper worker now checks the selected revision before
+taking that reservation, rereads placed bets under the guard, and gives a
+brief SQL authority conflict one fresh recheck. The T−10 trail identifies
+which authority prevented the commit. Existing ticket and kickoff rules
+still govern the decision.
+
+A venue catalog publication exception formerly escaped the discovery
+task group and could cancel peer work. Publication errors now stay with
+the affected venue, with catalog reasons and stage in collector status.
+Recoverable worker failures continue after the existing cooldown. The
+historical blank-board incident still lacks a retained first-cause receipt.
+
 ## December 13 venue recovery and Audit navigation
 
 The hosted Dashboard had zero Kalshi and Polymarket US price rows with

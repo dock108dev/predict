@@ -31,6 +31,7 @@ LEGACY_BOOKS = ('kalshi', 'polymarket', 'novig', 'prophetexchange',
 OUTCOME_OFFSETS = (3 * 3600, 4 * 3600, 6 * 3600, 12 * 3600, 24 * 3600)
 DISCOVERY_SECONDS = 5
 REQUEST_RESERVATION_SECONDS = 60
+OUTCOME_RECOVERY_INTERVAL = timedelta(seconds=10)
 
 
 def late_protection_until(worker, *, at=None):
@@ -482,6 +483,7 @@ class ExperimentAcquisition:
         self.task = None
         self.last_discovery = None
         self.last_comparison = None
+        self.last_outcome_recovery = None
         self.progress = dict(state='starting', version=VERSION)
 
     async def start(self):
@@ -506,10 +508,16 @@ class ExperimentAcquisition:
             experiment.advance_pending_late_windows(db, at=at)
             return checkpoint_pressure(db, at)
 
-    def _claim(self, at, *, protected=False):
+    def _claim(self, at):
         from app.research import experiment
         with self.connector() as db:
-            tasks = experiment.due(db, at=at, limit=1, late_only=protected, recheck_clock=True)
+            tasks = experiment.due(db, at=at, limit=1, recheck_clock=True)
+            if not tasks and (self.last_outcome_recovery is None
+                              or at - self.last_outcome_recovery >= OUTCOME_RECOVERY_INTERVAL):
+                self.last_outcome_recovery = at
+                if recovered := experiment.recover_refused_outcome(
+                        db, at=at, leagues=aggregate_scope(self.service.config)):
+                    tasks = experiment.due(db, at=recovered, limit=1, recheck_clock=True)
             return tasks[0] if tasks else None
 
     def _claim_late(self, at):
@@ -837,7 +845,7 @@ class ExperimentAcquisition:
                 return True
             task = None
         else:
-            task = await owned_thread(self._claim, worker.now(), protected=False)
+            task = await owned_thread(self._claim, worker.now())
         if task is None:
             at = worker.now()
             if not protected and (self.last_comparison is None or

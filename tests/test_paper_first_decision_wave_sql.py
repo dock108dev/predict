@@ -701,11 +701,34 @@ class FirstDecisionWaveSQL(WaveFixture):
             # linked native occurrence still blocks the entire game.
             placed = dict(league='NBA', family='total', venue='novig',
                           source=dict(provider='novig', native_event_id='native-fixture-event'))
-            with patch('app.dashboard.bet_journal.Journal.placed_selections', return_value=[placed]):
+            # A placement committed while the offer was being checked must
+            # still block the game when the journal reservation is acquired.
+            with patch('app.dashboard.bet_journal.Journal.placed_selections', side_effect=[[], [placed]]):
                 self.assertEqual(paper_board.publish(db), 1)
             row, = committed_rows(db, campaign)
             self.assertEqual((row['state'], row['reason']), ('pass', 'game_already_has_recorded_bet'))
             self.assertEqual(row['payload']['tickets'], [])
+
+    async def test_brief_authority_contention_retries_the_exact_offer_before_journal_reservation(self):
+        now = experiment.utc()
+        target = now-timedelta(minutes=4)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, target, live_net=True)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            seed_dashboard_wave(self, db, now, target, main_spread='second-at-ask')
+            exact = paper_board._lock_current_quote
+            calls = []
+
+            def recheck(connection, row, offer, **kwargs):
+                calls.append(offer['snapshot_id'])
+                if len(calls) == 1:
+                    raise paper_board.QuoteAuthorityBusy('current_input_writer')
+                return exact(connection, row, offer, **kwargs)
+
+            with patch.object(paper_board, '_lock_current_quote', side_effect=recheck):
+                self.assertEqual(paper_board.publish(db), 1)
+            row, = committed_rows(db, campaign)
+            self.assertEqual(calls, [row['payload']['tickets'][0]['frozen_quote_id']] * 2)
 
     async def test_paper_sizing_error_is_an_auditable_failure_instead_of_a_pass(self):
         now = experiment.utc()
