@@ -214,6 +214,11 @@ def test_draftkings_canonical_redirect_and_main_board_ignore_player_markets():
                      dict(side='home', line='+1.5', price_american='-250')]
     with pytest.raises(ValueError, match='sportsbook_contract_unverified'):
         extract(decision, canonical.replace('123456', '123457'), html)
+    decision.update(home='East Tennessee St', away='Northern Kentucky', league='NCAAB')
+    college = html.replace('BOS Bruins', 'ETSU').replace('FLA Panthers', 'Northern Kentucky')
+    assert extract(decision, canonical, college)[2] == pairs
+    with pytest.raises(ValueError, match='sportsbook_contract_unverified'):
+        extract(dict(decision, home='Eastern Kentucky'), canonical, college)
 
 
 def test_caesars_canonical_event_keeps_same_sport_and_uuid():

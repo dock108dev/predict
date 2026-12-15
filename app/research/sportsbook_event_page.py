@@ -6,6 +6,7 @@ import re
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from app.normalization.mens_d1_membership import load_membership
 from app.normalization.registry import Registry
 from app.storage.store import stamp
 
@@ -115,11 +116,20 @@ def _team(value):
     return ' '.join(value.casefold().split())
 
 
-def _same_team(named, observed):
+def _same_team(named, observed, membership=None):
     # A book can omit the mascot on a linked event (Seattle / Seattle Redhawks).
     # This check corroborates the existing native event link and keeps roles ordered.
     left, right = _team(named), _team(observed)
+    if membership is not None:
+        known = membership.lookup(name=named)['canonical_id']
+        shown = membership.lookup(name=observed)['canonical_id']
+        if known and shown:
+            return known == shown
     return bool(left and right and (left == right or left.startswith(right + ' ') or right.startswith(left + ' ')))
+
+
+def _college_membership(decision, kickoff):
+    return load_membership(kickoff.date()) if decision.get('league') == 'NCAAB' else None
 
 
 def _fanduel_parts(label, family):
@@ -226,13 +236,17 @@ def _draftkings(decision, rendered, html):
     event = page.states[0]['pageData'][event_id]['data']
     if event['eventStatus'] != 'NOT_STARTED':
         raise ValueError('sportsbook_market_closed')
+    kickoff = stamp(event['startEventDate'])
+    membership = _college_membership(decision, kickoff)
     participants = {p['venueRole'].casefold(): p for p in event['participants']}
     teams = {side: p['name'] for side, p in participants.items()}
     if teams.keys() != {'away', 'home'} or len(page.teams) != 2:
         raise ValueError('sportsbook_contract_unverified')
-    roles = [next((side for side, name in teams.items() if _same_team(name, label)), None) for label in page.teams]
+    roles = [next((side for side, name in teams.items() if _same_team(name, label, membership)), None)
+             for label in page.teams]
     if set(roles) != teams.keys() or any(
-            not _draftkings_team(decision[side], p, decision.get('league')) for side, p in participants.items()):
+            not _draftkings_team(decision[side], p, decision.get('league'), membership)
+            for side, p in participants.items()):
         raise ValueError('sportsbook_contract_unverified')
     family = decision['market']['family']
     columns = [i for i, label in enumerate(page.columns) if label in LABELS['draftkings'][family]]
@@ -252,11 +266,11 @@ def _draftkings(decision, rendered, html):
     expected = {'over', 'under'} if family == 'total' else {'home', 'away'}
     if {price['side'] for price in prices} != expected:
         raise ValueError('sportsbook_pair_unverified')
-    return stamp(event['startEventDate']).isoformat(), teams, prices
+    return kickoff.isoformat(), teams, prices
 
 
-def _draftkings_team(expected, participant, league):
-    if _same_team(expected, participant['name']):
+def _draftkings_team(expected, participant, league, membership):
+    if _same_team(expected, participant['name'], membership):
         return True
     short = participant.get('metadata', {}).get('shortName')
     if not short or not league:
@@ -281,8 +295,10 @@ def extract(decision, rendered_url, html):
     if str(event.get('eventStatus', '')).rsplit('/', 1)[-1] in {
             'EventCancelled', 'EventPostponed', 'EventRescheduled', 'EventMovedOnline', 'EventCompleted'}:
         raise ValueError('sportsbook_market_closed')
+    kickoff = stamp(event['startDate'])
+    membership = _college_membership(decision, kickoff)
     source_teams = {side: event[f'{side}Team']['name'] for side in ('away', 'home')}
-    if any(not _same_team(decision[side], name) for side, name in source_teams.items()):
+    if any(not _same_team(decision[side], name, membership) for side, name in source_teams.items()):
         raise ValueError('sportsbook_contract_unverified')
     extract_parts = _fanduel_parts if book == 'fanduel' else _caesars_parts
     selections = {}
@@ -291,7 +307,7 @@ def extract(decision, rendered_url, html):
         if not parts:
             continue
         name, total_side, line, price = parts
-        team_roles = [side for side, team in source_teams.items() if _same_team(team, name)]
+        team_roles = [side for side, team in source_teams.items() if _same_team(team, name, membership)]
         if len(team_roles) != 1:
             raise ValueError('sportsbook_pair_unverified')
         side = total_side or team_roles[0]
@@ -301,4 +317,4 @@ def extract(decision, rendered_url, html):
     intended = {'over', 'under'} if family == 'total' else {'away', 'home'}
     if selections.keys() != intended:
         raise ValueError('sportsbook_pair_unverified')
-    return stamp(event['startDate']).isoformat(), source_teams, list(selections.values())
+    return kickoff.isoformat(), source_teams, list(selections.values())
