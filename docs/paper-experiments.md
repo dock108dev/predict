@@ -59,6 +59,14 @@ A signed-line change prevents reference EV recalculation.
 The collector's existing `PREDICT_SECRET_DIRECTORY` accepts the following
 configuration files with owner-only permissions:
 
+- Set `firecrawl_public` to `true` in `paper-price-audit.json` to use the
+  keyless API for the reviewed DraftKings, FanDuel and Caesars event pages.
+  The worker uses the original selected sportsbook, one request claim per
+  baseline decision and the original 30-second pairing tolerance. It keeps
+  the sportsbook's reported kickoff, line and screenshot when the linked
+  event is verified but a kickoff or line differs. Such observations have
+  no recalculated reference EV. A configured profile for the book and
+  market takes precedence over the public page reader.
 - `paper-price-audit.json` contains optional `pairing_tolerance_seconds`,
   `firecrawl_request_limit` for the authorized total request allowance,
   `firecrawl_screenshot_host` for the account's reviewed screenshot asset
@@ -76,7 +84,7 @@ configuration files with owner-only permissions:
 - `firecrawl-price-audit` contains the dedicated Firecrawl key for public
   event pages. The worker requests an uncached page with `maxAge: 0`, saves
   the matching image in Predict and records the request claim before
-  dispatch. Zero configured allowance means zero external Firecrawl calls.
+  dispatch. Zero configured allowance means zero key-authenticated calls.
 - `paper-audit-browser-<sportsbook>.json` contains the authorized Playwright
   browser storage state for that sportsbook. The runner needs Playwright
   and Chromium. It reads an exact event or order-slip preview URL and

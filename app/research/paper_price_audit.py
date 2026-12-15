@@ -65,7 +65,8 @@ def freeze_decision(db, row, ticket, offer, *, observed_at, decided_at):
         version='novig-price-audit-1', variant=config['variant'], decision_at=decided_at.isoformat(),
         observed_at=observed_at.isoformat(), offer_id=offer['offer_id'], offer_revision=offer['snapshot_id'],
         source_event_id=row['source_event_id'], source_start_at=row['starts_at'].isoformat(),
-        kickoff_at=row['decision_deadline'].isoformat(), home=source.get('home') or names.get(event['home']),
+        kickoff_at=row['decision_deadline'].isoformat(), league=row['league'],
+        home=source.get('home') or names.get(event['home']),
         away=source.get('away') or names.get(event['away']),
         expected=expected(contract), market=_quote_identity(book), book=_book_observation(book),
         intended_native_quantity=ticket['evidence']['native_quantity'],
@@ -190,10 +191,11 @@ def compare_sportsbook(decision, capture, *, tolerance_seconds):
     result.update(pairing_seconds=skew, pairing_status='late' if late else 'within_tolerance',
                   reference_source_skew_seconds=source_skews)
     identity = (capture['book'] == reference['book'] and capture['event_id'] == reference['event_id']
-                and stamp(capture['kickoff_at']) == stamp(decision['source_start_at'])
                 and capture['family'] == market['family'] and capture['period'] == market['period'])
     if not identity:
         return dict(result, status='coverage_gap', reason='sportsbook_contract_unverified')
+    if stamp(capture['kickoff_at']) != stamp(decision['source_start_at']):
+        return dict(result, status='coverage_gap', reason='sportsbook_schedule_mismatch')
     side = market['side']
     prices = {price['side']: price for price in capture['prices']}
     if len(capture['prices']) != 2 or set(prices) != {side, OPPOSITE[side]}:

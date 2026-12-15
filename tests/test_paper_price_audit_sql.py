@@ -72,14 +72,16 @@ class PaperPriceAuditSQL(WaveFixture):
                                  first_line='-1', second_line='+1')
             capture = paper_sportsbook_capture.qualified_capture(
                 original, profile, values, PNG, url=original['reference']['url'], captured_at=shot_at)
-            config = dict(profiles={original['reference']['book']: {'spread': profile}})
-            with (patch.object(paper_price_audit_worker, '_settings', return_value=(config, 30, 1)),
+            config = dict(firecrawl_public=True)
+            with (patch.object(paper_price_audit_worker, '_settings', return_value=(config, 30, 0)),
                   patch.object(paper_price_audit_worker, '_paused', return_value=False),
-                  patch.object(paper_price_audit_worker, '_optional_secret', return_value='fixture-only'),
+                  patch.object(paper_price_audit_worker, '_optional_secret') as secret,
                   patch.object(paper_sportsbook_capture, 'capture', return_value=(capture, PNG)) as fetch):
                 paper_price_audit_worker.tick(db, 'sportsbook', Event())
                 paper_price_audit_worker.tick(db, 'sportsbook', Event())
                 assert fetch.call_count == 1
+                assert fetch.call_args.args[1] == {'method': 'firecrawl', 'public_event': True}
+                secret.assert_not_called()
             assert db.execute('SELECT count(*) AS total FROM public.paper_price_audit_capture_claim').fetchone()['total'] == 1
             db.execute("TRUNCATE public.native_trading_offer,public.native_trading_snapshot CASCADE")
             assert game['source_event_id'] == original['source_event_id']

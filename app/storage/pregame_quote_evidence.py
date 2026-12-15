@@ -10,7 +10,7 @@ HOSTS = {
     "prophetx": {"prophetx.co", "www.prophetx.co"},
     "fanduel": {"sportsbook.fanduel.com"},
     "draftkings": {"sportsbook.draftkings.com"},
-    "betmgm": {"sports.betmgm.com"},
+    "betmgm": {"sports.betmgm.com", "www.nj.betmgm.com"},
     "caesars": {"sportsbook.caesars.com"},
     "betrivers": {"www.betrivers.com"},
 }

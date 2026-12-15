@@ -9,6 +9,7 @@ from app.collection.service_secrets import read_file
 from app.diagnostics import failure
 from app.storage.store import connect, stamp
 from . import experiment, paper_price_audit as audit, paper_sportsbook_capture as sportsbook
+from .sportsbook_event_page import LABELS as PUBLIC_EVENT_BOOKS
 
 SPORTSBOOK_LOCK = 120150
 DISPATCH_LOCK = 120151
@@ -47,13 +48,13 @@ def _paused(db, book, method):
             or set(row['paused_sources']).intersection((book, method, 'sportsgameodds')))
 
 
-def _claim(db, row, at, method, maximum):
+def _claim(db, row, at, method, maximum, *, public_event=False):
     key = (row['campaign_id'], row['ticket_id'])
     claim = db.execute('''SELECT 1 FROM public.paper_price_audit_capture_claim
         WHERE (campaign_id,ticket_id)=(%s,%s)''', key).fetchone()
     if claim:
         return 'sportsbook_request_interrupted'
-    if method == 'firecrawl':
+    if method == 'firecrawl' and not public_event:
         used = db.execute("""SELECT count(*) AS used FROM public.paper_price_audit_capture_claim
             WHERE method='firecrawl'""").fetchone()['used']
         if used >= maximum:
@@ -74,6 +75,9 @@ def _capture(db, row, at, config, tolerance, maximum):
     if not base_url:
         return _gap(decision, at, 'sportsbook_event_url_unavailable'), None
     profile = config.get('profiles', {}).get(book, {}).get(decision['market']['family'])
+    public_event = (not profile and config.get('firecrawl_public') is True and book in PUBLIC_EVENT_BOOKS)
+    if public_event:
+        profile = dict(method='firecrawl', public_event=True)
     if not profile:
         return _gap(decision, at, 'sportsbook_capture_profile_unavailable'), None
     method = profile.get('method')
@@ -81,11 +85,11 @@ def _capture(db, row, at, config, tolerance, maximum):
         return _gap(decision, at, 'sportsbook_capture_profile_invalid'), None
     if _paused(db, book, method):
         return _gap(decision, at, 'sportsbook_capture_paused'), None
-    api_key = (_optional_secret('firecrawl-price-audit') or '').strip() if method == 'firecrawl' else None
+    api_key = (_optional_secret('firecrawl-price-audit') or '').strip() if method == 'firecrawl' and not public_event else None
     state = (_optional_secret(f'paper-audit-browser-{book}.json') if method == 'playwright' else None)
-    if not (api_key or state):
+    if not (public_event or api_key or state):
         return _gap(decision, at, 'sportsbook_capture_credentials_unavailable'), None
-    if reason := _claim(db, row, at, method, maximum):
+    if reason := _claim(db, row, at, method, maximum, public_event=public_event):
         return _gap(decision, at, reason), None
     try:
         captured, image = sportsbook.capture(decision, profile, api_key=api_key,

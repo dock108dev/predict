@@ -117,3 +117,118 @@ def test_sportsbook_contract_rejects_rematch_and_preserves_exact_capture_revisio
     result = sportsbook.qualified_capture(decision, mock_profile(), page_values(),
                                          PNG, url=URL, captured_at=stamp(AT))
     assert len(result['capture_revision']) == 64
+
+
+def _fan_duel_event(url, kickoff, buttons):
+    event = json.dumps({
+        '@type': 'SportsEvent', 'url': url, 'startDate': kickoff,
+        'homeTeam': {'name': 'Nevada'}, 'awayTeam': {'name': 'Sam Houston'},
+    })
+    return f'<script type="application/ld+json">{event}</script>' + ''.join(buttons)
+
+
+def _button(label):
+    return f'<div role="button" aria-label="{label}"></div>'
+
+
+def test_public_firecrawl_retains_rendered_prices_and_screenshot_without_credentials():
+    decision, _ = fixture()
+    url = 'https://sportsbook.fanduel.com/basketball/-/36439001'
+    decision['reference'].update(book='fanduel', url=url)
+    page = _fan_duel_event(url, START, [
+        _button('Spread, Sam Houston, 14.5, -102 Odds'),
+        _button('Spread, Nevada, -14.5, -120 Odds'),
+        _button('Alternate Spread 1, Nevada, -12.5, -145 Odds'),
+    ])
+    seen = []
+
+    def respond(request):
+        assert 'Authorization' not in request.headers
+        seen.append(request.method)
+        if request.method == 'POST':
+            body = json.loads(request.content)
+            assert body['maxAge'] == 0 and body['storeInCache'] is False
+            assert body['formats'] == ['rawHtml', {'type': 'screenshot'}]
+            return httpx.Response(200, json={'data': {'rawHtml': page,
+                'metadata': {'statusCode': 200, 'url': url},
+                'screenshot': 'https://storage.googleapis.com/fixture/a.png'}})
+        assert request.url.host == 'storage.googleapis.com'
+        return httpx.Response(200, content=PNG)
+
+    at = stamp(AT) + timedelta(seconds=3)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        capture, image = sportsbook._public_firecrawl(decision, client=client, now=lambda: at)
+    assert seen == ['POST', 'GET']
+    assert image == PNG and capture['access'] == 'public'
+    assert {p['side']: p['price_american'] for p in capture['prices']} == {'away': '-102', 'home': '-120'}
+    paired = audit.compare_sportsbook(decision, capture, tolerance_seconds=30)
+    assert paired['status'] == 'paired' and paired['pairing_seconds'] == 3
+    moved = dict(capture, kickoff_at=(stamp(START) + timedelta(minutes=8)).isoformat())
+    gap = audit.compare_sportsbook(decision, moved, tolerance_seconds=30)
+    assert gap['reason'] == 'sportsbook_schedule_mismatch'
+    assert gap['screenshot_sha256'] == capture['screenshot_sha256']
+    assert 'modeled_net_ev' not in gap
+
+
+def test_public_event_rejects_wrong_occurrence_and_ambiguous_main_selection():
+    from app.research.sportsbook_event_page import extract
+
+    decision, _ = fixture()
+    url = 'https://sportsbook.fanduel.com/basketball/-/36439001'
+    decision['reference'].update(book='fanduel', url=url)
+    away = _button('Spread, Sam Houston, 14.5, -102 Odds')
+    home = _button('Spread, Nevada, -14.5, -120 Odds')
+    with pytest.raises(ValueError, match='sportsbook_contract_unverified'):
+        extract(decision, url, _fan_duel_event(url + '2', START, [away, home]))
+    with pytest.raises(ValueError, match='sportsbook_pair_unverified'):
+        extract(decision, url, _fan_duel_event(url, START, [away, home, home]))
+
+
+def test_draftkings_canonical_redirect_and_main_board_ignore_player_markets():
+    from app.research.sportsbook_event_page import extract
+
+    decision, _ = fixture()
+    decision.update(home='Boston Bruins', away='Florida Panthers', league='NHL')
+    decision['reference']['url'] = 'https://sportsbook.draftkings.com/event/123456'
+    canonical = 'https://sportsbook.draftkings.com/event/fla-panthers-%40-bos-bruins/123456'
+    state = {'pageData': {'123456': {'data': {'eventStatus': 'NOT_STARTED',
+        'startEventDate': START, 'participants': [
+            {'name': 'BOS Bruins', 'venueRole': 'Home', 'metadata': {'shortName': 'BOS'}},
+            {'name': 'FLA Panthers', 'venueRole': 'Away', 'metadata': {'shortName': 'FLA'}},
+        ]}}}}
+    html = f'<script>window.__INITIAL_STATE__ = {json.dumps(state)};</script>'
+    html += '<div class="cb-static-parlay__wrapper">'
+    html += ''.join(f'<div data-testid="market-label">{name}</div>' for name in ('Puck Line', 'Total', 'Moneyline'))
+    html += '<div data-testid="label-parlay">FLA Panthers</div><div data-testid="label-parlay">BOS Bruins</div>'
+    for i, (line, price) in enumerate([('-1.5', '+205'), ('6.5', '-105'), (None, '-120'),
+                                       ('+1.5', '-250'), ('6.5', '-115'), (None, '+100')]):
+        html += (f'<button data-testid="component-builder-market-button-123456-{i}">'
+                 f'<span data-testid="button-odds-market-board">{price}</span>')
+        if line:
+            html += f'<span data-testid="button-points-market-board">{line}</span>'
+        html += '</button>'
+    html += '</div><div data-testid="market-label">Player Shots</div>'
+    kickoff, _, pairs = extract(decision, canonical, html)
+    assert stamp(kickoff) == stamp(START)
+    assert pairs == [dict(side='away', line='-1.5', price_american='+205'),
+                     dict(side='home', line='+1.5', price_american='-250')]
+    with pytest.raises(ValueError, match='sportsbook_contract_unverified'):
+        extract(decision, canonical.replace('123456', '123457'), html)
+
+
+def test_caesars_canonical_event_keeps_same_sport_and_uuid():
+    from app.research.sportsbook_event_page import extract
+
+    decision, _ = fixture()
+    event_id = 'bea8acbd-dd19-4bb4-82b8-7e66324b6af8'
+    decision['reference'].update(book='caesars',
+        url=f'https://sportsbook.caesars.com/us/nj/bet/americanfootball/{event_id}/sam-houston-at-nevada')
+    rendered = f'https://sportsbook.caesars.com/sport/americanfootball/event/{event_id}'
+    html = _fan_duel_event(rendered, START, [
+        _button('Sam Houston, Spread, odds at -112 with a +14.5 line'),
+        _button('Nevada, Spread, odds at -109 with a -14.5 line'),
+    ])
+    _, _, pairs = extract(decision, rendered, html)
+    assert [p['line'] for p in pairs] == ['+14.5', '-14.5']
+    with pytest.raises(ValueError, match='sportsbook_page_identity_ambiguous'):
+        extract(decision, rendered.replace('americanfootball', 'basketball'), html)

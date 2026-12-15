@@ -16,6 +16,7 @@ from app.comparison.cashflows import exact_wire
 from app.comparison.sgo_reference import american_probability
 from app.storage.pregame_quote_evidence import HOSTS
 from app.storage.store import hashed, stamp
+from . import sportsbook_event_page
 
 MAX_IMAGE_BYTES = 1024 * 1024
 MAX_RESPONSE_BYTES = 4 * MAX_IMAGE_BYTES
@@ -92,6 +93,41 @@ def firecrawl(url, profile, family, *, api_key, asset_host, client, now):
         raise ValueError('sportsbook_page_identity_ambiguous')
     image = _screenshot(client, data.get('screenshot'), asset_host)
     return {key: values[key][0] for key in rules}, image, captured_at
+
+
+def _public_firecrawl(decision, *, client, now):
+    """Capture the sportsbook's rendered event and screenshot in one uncached read."""
+    book, url = (decision['reference'][field] for field in ('book', 'url'))
+    with client.stream('POST', FIRECRAWL_URL, follow_redirects=False,
+                       json=dict(url=url, maxAge=0, storeInCache=False, proxy='basic', timeout=16000,
+                                 onlyMainContent=False, formats=['rawHtml', {'type': 'screenshot'}])) as response:
+        if response.status_code == 429:
+            raise ValueError('sportsbook_firecrawl_rate_limited')
+        if response.status_code == 408:
+            raise ValueError('sportsbook_firecrawl_timeout')
+        if response.status_code in (401, 402, 403):
+            raise ValueError('sportsbook_firecrawl_public_access_unavailable')
+        data = json.loads(_bounded_body(response, MAX_RESPONSE_BYTES))['data']
+    captured_at = now()
+    metadata = data['metadata']
+    if metadata.get('statusCode') != 200 or metadata.get('partial'):
+        raise ValueError('sportsbook_page_unavailable')
+    rendered = metadata.get('url') or metadata.get('sourceURL')
+    kickoff, teams, prices = sportsbook_event_page.extract(decision, rendered, data['rawHtml'])
+    for price in prices:
+        price['price_american'] = _price(price['price_american'])
+        if price['line'] is not None:
+            price['line'] = _line(price['line'])
+    # Public /scrape returned a signed GCS asset. Follow only that host
+    # without caller credentials or redirects.
+    image = _screenshot(client, data.get('screenshot'), 'storage.googleapis.com')
+    evidence = dict(status='observed', book=book, event_id=decision['reference']['event_id'],
+                    family=decision['market']['family'], period='full_game', kickoff_at=kickoff,
+                    book_teams=teams, prices=prices, url=rendered, linked_event_url=url,
+                    capture_revision=hashed(dict(url=rendered, teams=teams, kickoff=kickoff, prices=prices)),
+                    captured_at=captured_at.isoformat(), method='firecrawl', access='public',
+                    screenshot_sha256=sha256(image).hexdigest(), screenshot_content_type=_image_type(image))
+    return evidence, image
 
 
 def _page_values(page, profile, family):
@@ -185,6 +221,9 @@ def capture(decision, profile, *, api_key=None, asset_host=None, storage_state=N
     if not _site_url(url, decision['reference']['book']):
         raise ValueError('sportsbook_event_url_unavailable')
     method, family = profile['method'], decision['market']['family']
+    if method == 'firecrawl' and profile.get('public_event'):
+        with httpx.Client(timeout=18, trust_env=False) as client:
+            return _public_firecrawl(decision, client=client, now=now)
     if method == 'firecrawl' and api_key:
         with httpx.Client(timeout=10, trust_env=False) as client:
             values, image, captured = firecrawl(url, profile, family, api_key=api_key,
