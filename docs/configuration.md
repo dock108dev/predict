@@ -161,6 +161,33 @@ Stop the data role before changing credentials, then restart it with the
 same source config. Keep provider keys out of command arguments and logs.
 Saved inspections require no provider keys. [Credential loading](security.md#providers-files-and-processes)
 
+### Novig Paper execution
+
+For signed play-money verification, load `NOVIG_PAPER_TRADING_KEY_ID` and
+`NOVIG_PAPER_TRADING_KEY_FILE` into the server process through its private
+environment. The file variable points to an absolute path to the Paper
+trading subaccount's PEM, readable by that process. Novig Paper, production
+market data and the disarmed Novig Live configuration each use their own
+connection. [Novig environments](https://docs.novig.com/api/environments)
+
+Save a disarmed configuration in **Experiments → Convert to live**. From the
+server environment with database access, use a currently open pregame market,
+an exact outcome ID from the Paper catalog and a suitable limit on the Novig
+price grid.
+
+```sh
+python -m app.research.novig_paper_smoke \
+  --campaign <campaign-id> --market <paper-market-id> \
+  --outcome <paper-outcome-id> --price <limit-price>
+```
+
+This operator command persists and places one native contract of play money
+with a short expiry. A queued or uncertain result can be reconciled by
+rerunning the same command. It reuses the intent and reads the Paper wallet,
+including fee-bearing fills when available. Settings shows a verified
+connection after signed wallet readback confirms the order.
+[Novig order and fills API](https://docs.novig.com/api-reference/execution/place-an-order)
+
 ## Calculation settings
 
 Dashboard uses the posted-price model. **Settings → Calculations → Include

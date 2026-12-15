@@ -135,6 +135,17 @@ def _grant_policy(db):
     if db.execute("SELECT to_regclass('public.paper_first_decision_grade') IS NOT NULL AS present").fetchone()['present']:
         db.execute('REVOKE INSERT, UPDATE ON public.paper_first_decision_grade FROM predict_web')
         grant(db, 'INSERT, UPDATE', 'public', ('paper_first_decision_grade',), COLLECTOR)
+    if db.execute("SELECT to_regclass('public.paper_novig_week_collector') IS NOT NULL AS present").fetchone()['present']:
+        grant(db, 'INSERT, UPDATE', 'public', ('paper_novig_week_collector',), COLLECTOR)
+    if db.execute("SELECT to_regclass('public.paper_price_audit_decision') IS NOT NULL AS present").fetchone()['present']:
+        grant(db, 'INSERT', 'public', ('paper_price_audit_decision', 'paper_price_audit_dispatch',
+              'paper_price_audit_sportsbook', 'paper_price_audit_capture_claim'), COLLECTOR)
+    if db.execute("SELECT to_regclass('public.execution_configuration') IS NOT NULL AS present").fetchone()['present']:
+        grant(db, 'INSERT', 'public', ('execution_configuration', 'execution_order_event',
+              'execution_control', 'execution_order_intent'), WEB)
+        grant_updates(db, 'public', 'execution_control', ('stopped',), WEB)
+        grant_updates(db, 'public', 'execution_order_intent', ('state', 'dispatched_at', 'venue_order_id',
+                      'filled_quantity', 'actual_cost', 'actual_fee'), WEB)
     db.execute('REVOKE INSERT ON public.research_market_census FROM predict_web')
     db.execute('REVOKE INSERT, UPDATE, DELETE ON public.research_market_census_retry FROM predict_web')
     if db.execute("SELECT to_regclass('public.sgo_last_seen') IS NOT NULL AS present").fetchone()['present']:

@@ -5,6 +5,8 @@ import {t10TrailHref} from './paper-t10-link.js';
 import {priceMath} from './price-math.js';
 import {rational} from './comparison-board.js';
 import {showAnalysis,showComparison,showResults} from './experiment-analysis.js';
+import {convertToLive,showNovigWeek} from './novig-experiment.js';
+import {priceAudit} from './novig-price-audit.js';
 
 const endpoint='/api/research/workspace';
 const root=byId('experiment-view');
@@ -38,13 +40,15 @@ function showReadRetry(label) {
 }
 
 const views = [['results','Results'], ['analysis','Analysis'], ['ledger','Ledger'],
-  ['games','Games'], ['compare','Compare'], ['configuration','Configuration']];
+  ['games','Games'], ['compare','Compare'], ['configuration','Configuration'],
+  ['convert-to-live','Convert to live']];
 
 function campaignNav(campaign, campaigns, active) {
   const header = node('header', undefined, 'experiment-header');
   const identity = node('div');
   identity.append(node('h2', campaign.name));
-  if (campaign.start_date && campaign.end_date) identity.append(node('p',
+  if (campaign.configuration?.variant) identity.append(link('Paper week status',url({view:'novig-week'})));
+  else if (campaign.start_date && campaign.end_date) identity.append(node('p',
     [campaign.start_date + ' to ' + campaign.end_date + ' ET', campaign.active === false ? 'Ended' : 'Paper experiment'].join(' · ')));
   header.append(identity);
   if (campaigns.length > 1) {
@@ -112,7 +116,8 @@ function expectedProfit(ticket, grade) {
   }
 }
 
-function paperTradeRow(row,campaignId,openRows) {
+function paperTradeRow(row,campaign,openRows) {
+  const campaignId=campaign.id;
   const item=node('li',undefined,'experiment-paper-row');
   const game=node('div');
   const recorded=row.decided_at || row.board_read_at || row.target_at;
@@ -179,6 +184,7 @@ function paperTradeRow(row,campaignId,openRows) {
       committed:ticket.cash_commitment_usd, winReceipt:ticket.returns?.win,
       lossReceipt:ticket.returns?.loss, fee:ticket.fee_usd, upperBound:ticket.fee_is_upper_bound,
     }));
+    if (campaign.configuration?.variant) details.append(priceAudit(campaignId,ticket.id));
   }
   sources.append(node('summary','Source records'),pairs({
     'Pregame check':row.target_at ? easternClock.format(new Date(row.target_at)) : 'Time unavailable',
@@ -257,7 +263,7 @@ function paintPaperTrades({campaign,campaigns,rows,has_next:hasNext},page,query)
   if (rows.length) {
     const trades=node('ul',undefined,'experiment-paper-list');
     trades.setAttribute('aria-label','Recorded paper trades');
-    trades.append(...rows.map(row=>paperTradeRow(row,campaign.id,openRows)));
+    trades.append(...rows.map(row=>paperTradeRow(row,campaign,openRows)));
     content.append(trades);
   } else {
     const empty=node('div',undefined,'experiment-paper-empty');
@@ -419,7 +425,9 @@ function showConfiguration(content,campaign) {
     const stop=node('details');
     const submit=node('button','End experiment now');
     submit.type='button';
-    stop.append(node('summary','End experiment'),node('p','Saved trades will still appear in the ledger.'),submit);
+    stop.append(node('summary','End experiment'),node('p',config.variant ?
+      'End all three paper week variants. Saved trades will still appear in the ledger.' :
+      'Saved trades will still appear in the ledger.'),submit);
     submit.onclick=async ()=>{
       submit.disabled=true;
       try {
@@ -431,7 +439,9 @@ function showConfiguration(content,campaign) {
         submit.disabled=false;
       }
     };
-    management.append(node('h2','Manage experiment'),edit,stop);
+    management.append(node('h2','Manage experiment'));
+    if (!config.variant) management.append(edit);
+    management.append(stop);
     content.append(management);
   }
 }
@@ -451,7 +461,7 @@ async function researchView(view, query, version, signal) {
     emptyCampaign();
     return;
   }
-  if (view === 'revise' && campaign.active) {
+  if (view === 'revise' && campaign.active && !campaign.configuration?.variant) {
     setStatus();
     openForm(campaign);
     return;
@@ -462,6 +472,13 @@ async function researchView(view, query, version, signal) {
     return;
   }
   const content = openStudy(campaign,campaigns,view === 'revise' ? 'configuration' : view);
+  if (view === 'convert-to-live') {
+    const preview = await readJSON(endpoint+'/campaigns/'+campaign.id+'/convert-to-live',{signal});
+    if (version !== requestVersion) return;
+    setStatus();
+    convertToLive(content,campaign,preview);
+    return;
+  }
   if (view === 'configuration' || view === 'revise') {
     setStatus();
     showConfiguration(content,campaign);
@@ -515,8 +532,12 @@ async function render() {
   const view = ({audit:'games',trades:'ledger'})[requested] || requested ||
     (query.has('page') || query.has('trade') ? 'ledger' : 'results');
   heading.textContent=view==='games' ? 'Game-by-game review' : view==='revise' ? 'Revise experiment' : 'Experiments';
-  create.hidden=['games','revise','create','schedule'].includes(view);
-  if (view==='create' || view==='schedule') {
+  create.hidden=['games','revise','create','schedule','novig-week'].includes(view);
+  if (view==='novig-week') {
+    const panel=node('section',undefined,'experiment-section');
+    root.replaceChildren(panel);
+    await showNovigWeek(panel);
+  } else if (view==='create' || view==='schedule') {
     openForm();
   } else if (view==='ledger') {
     await renderPaperTrades(query,version);

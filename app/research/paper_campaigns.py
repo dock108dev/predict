@@ -28,6 +28,14 @@ VARIANTS = paper_report_stats.VARIANTS
 MODES = ('fixed_profit', 'kelly')
 AGE_BUCKETS = ('up_to_60', 'over_60_to_300', 'over_300', 'unknown', 'future')
 DEFAULT_ODDS_EDGES = ('200', '300', '500', '1000')
+NOVIG_WEEK = 'novig-final-ten-minutes-1'
+NOVIG_WEEK_NAME = 'Novig · Final 10 Minutes'
+NOVIG_VENUE_POLICY = dict(version='paper-venue-allowlist-1', allow=['novig'])
+NOVIG_VARIANTS = (
+    ('win_25', 'Win $25 baseline', '25'),
+    ('win_5', 'Win $5 comparison', '5'),
+    ('post_only', 'Post-only comparison', '25'),
+)
 
 
 def _reporting_window(identity):
@@ -233,6 +241,77 @@ def create_live(db, body):
     return dict(id=identity, **config)
 
 
+def activate_novig_week(db):
+    """Register the production-book paper week exactly once, at the database clock."""
+    with db.transaction():
+        records._writer_lock(db)
+        if not _novig_week_configs(db):
+            opened = db.execute('SELECT clock_timestamp() AS now').fetchone()['now'].astimezone(timezone.utc)
+            expires = opened + timedelta(hours=168)
+            template = configuration(dict(
+                name=NOVIG_WEEK_NAME, start_date=opened.astimezone(EASTERN).date().isoformat(),
+                end_date=expires.astimezone(EASTERN).date().isoformat(),
+                prospective_start_at=opened.isoformat(), scope=ALL_SPORTS, portfolios=['best_venue'],
+                sizing_mode='fixed_profit', target_profit_usd='25', kelly_comparison=False,
+                minimum_ev='3/100', bucket_edges=['3/100', '2/25', '3/20', '1/4'],
+                portfolio_rule=paper.MAIN_FIRST_ONE_PER_GAME, depth_policy=paper_depth.LIVE_NET_POLICY,
+            ))
+            template.update(experiment_key=NOVIG_WEEK, activation_at=opened.isoformat(),
+                            expires_at=expires.isoformat(), venue_policy=NOVIG_VENUE_POLICY,
+                            market_families=['moneyline', 'spread', 'total'], pregame_window_seconds=600,
+                            occupancy_policy='isolated-variant-per-game-1',
+                            odds_minimum=-300, odds_maximum=300,
+                            minimum_ev_comparison='strictly_above', book_environment='production_public')
+            parent = None
+            for variant, name, target in NOVIG_VARIANTS:
+                config = dict(template, variant=variant, target_profit_usd=target,
+                              discoverable=parent is None)
+                if parent:
+                    config.update(name=f'{NOVIG_WEEK_NAME} · {name}', parent_experiment_id=parent)
+                identity = hashed(config)
+                insert_registration(db, identity, config, created_at=opened)
+                parent = parent or identity
+            from app.storage.paper_t10_trail import UPDATES_CHANNEL
+            db.execute('SELECT pg_notify(%s,%s)', (UPDATES_CHANNEL, 'novig_week_activated'))
+        return novig_week_status(db)
+
+
+def _novig_week_configs(db):
+    return {row['payload']['variant']: row for row in db.execute('''
+        SELECT c.id,c.payload,r.cutoff_at FROM public.paper_campaign c
+        LEFT JOIN public.paper_campaign_retirement r ON r.campaign_id=c.id
+        WHERE c.payload->>'experiment_key'='novig-final-ten-minutes-1' ''')}
+
+
+def novig_week_status(db):
+    configs = _novig_week_configs(db)
+    if not configs:
+        return dict(state='unconfigured', name=NOVIG_WEEK_NAME, venue_policy=NOVIG_VENUE_POLICY,
+                    execution='paper_only', variants=[], collector=None)
+    baseline = configs['win_25']
+    config = baseline['payload']
+    opened, expires = stamp(config['activation_at']), stamp(config['expires_at'])
+    now = experiment.utc()
+    cutoff = baseline['cutoff_at']
+    stopped = cutoff is not None and cutoff <= min(now, expires)
+    state = 'stopped' if stopped else 'expired' if expires <= now else 'active'
+    collector = db.execute('''SELECT checked_at,due_games,next_window_at
+        FROM public.paper_novig_week_collector WHERE campaign_id=%s''', (baseline['id'],)).fetchone()
+    if collector:
+        collector = {key: value.isoformat() if isinstance(value, datetime) else value
+                     for key, value in collector.items()}
+        if collector['next_window_at']:
+            collector['next_window_at_eastern'] = stamp(collector['next_window_at']).astimezone(EASTERN).isoformat()
+    variants = [dict(id=configs[key]['id'], key=key, name=name, target_profit_usd=target)
+                for key, name, target in NOVIG_VARIANTS]
+    return dict(state=state, id=baseline['id'], name=config['name'], execution=config['execution'],
+                activation_at=opened.isoformat(), expires_at=expires.isoformat(),
+                activation_at_eastern=opened.astimezone(EASTERN).isoformat(),
+                expires_at_eastern=expires.astimezone(EASTERN).isoformat(),
+                stop_at=cutoff.isoformat() if cutoff else None,
+                venue_policy=config['venue_policy'], variants=variants, collector=collector)
+
+
 def registration(db, body, *, discoverable=True):
     if not isinstance(body, dict):
         raise workspace.SelectionError('Provide an experiment configuration.')
@@ -245,6 +324,8 @@ def registration(db, body, *, discoverable=True):
         if previous is None:
             raise workspace.UnknownSelection('Unknown experiment to revise.')
         prior_config = previous['payload']
+        if prior_config.get('experiment_key') == NOVIG_WEEK:
+            raise workspace.SelectionError('The Novig paper week has an immutable strategy and activation interval.')
         if prior_config.get('depth_policy') != config.get('depth_policy'):
             raise workspace.SelectionError('Save a different execution policy as a separate experiment.')
         prior = {k: v for k, v in prior_config.items() if k not in ('supersedes', 'discoverable')}
@@ -261,15 +342,15 @@ def registration(db, body, *, discoverable=True):
     return identity, config, exists
 
 
-def insert_registration(db, identity, config):
+def insert_registration(db, identity, config, *, created_at=None):
     size = len(encoded(config))
     if config.get('depth_policy') == paper_depth.LIVE_NET_POLICY:
         # A live ledger registers the policy without reserving replay evidence.
         experiment._storage_runway(db, size)
     else:
         workspace._admit(db, size)
-    db.execute('INSERT INTO public.paper_campaign VALUES (%s,DEFAULT,%s,%s) ON CONFLICT DO NOTHING',
-               (identity, Jsonb(config), size))
+    db.execute('''INSERT INTO public.paper_campaign VALUES (%s,COALESCE(%s,clock_timestamp()),%s,%s)
+        ON CONFLICT DO NOTHING''', (identity, created_at, Jsonb(config), size))
 
 
 def retire(db, identity, body):
@@ -278,8 +359,11 @@ def retire(db, identity, body):
     requested = _cutoff(body['cutoff_at']) if body['cutoff_at'] is not None else None
     with db.transaction():
         records._writer_lock(db)
-        if not db.execute('SELECT 1 FROM public.paper_campaign WHERE id=%s', (identity,)).fetchone():
+        campaign = db.execute('SELECT payload FROM public.paper_campaign WHERE id=%s', (identity,)).fetchone()
+        if not campaign:
             raise workspace.UnknownSelection('Unknown scheduled experiment.')
+        if campaign['payload'].get('parent_experiment_id'):
+            identity = campaign['payload']['parent_experiment_id']
         prior = db.execute('''SELECT cutoff_at,recorded_at AS retirement_recorded_at FROM public.paper_campaign_retirement
             WHERE campaign_id=%s''', (identity,)).fetchone()
         if prior:
@@ -291,7 +375,8 @@ def retire(db, identity, body):
         if cutoff < now:
             raise workspace.SelectionError('The retirement cutoff must be now or later.')
         db.execute('''INSERT INTO public.paper_campaign_retirement(campaign_id,cutoff_at,recorded_at)
-            VALUES (%s,%s,%s)''', (identity, cutoff, now))
+            SELECT id,%s,%s FROM public.paper_campaign
+            WHERE id=%s OR payload->>'parent_experiment_id'=%s''', (cutoff, now, identity, identity))
     return dict(id=identity, **_retirement(dict(cutoff_at=cutoff, retirement_recorded_at=now)))
 
 
@@ -557,7 +642,8 @@ def discovery(db):
 
 def _retired(campaign, now):
     retirement = campaign.get('retirement')
-    return retirement is not None and stamp(retirement['cutoff_at']) <= now
+    return bool((campaign.get('expires_at') and stamp(campaign['expires_at']) <= now)
+                or (retirement is not None and stamp(retirement['cutoff_at']) <= now))
 
 
 def _discovery(campaigns, now):

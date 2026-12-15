@@ -184,7 +184,7 @@ def observed_official_commits(db):
 
 
 def seed_dashboard_wave(fixture, db, now, target, *, with_total=False, discover=True,
-                        variant=None, quotes=None, missing_reference=False, main_spread=None):
+                        variant=None, quotes=None, missing_reference=False, main_spread=None, selected_bid=None):
     start = target + timedelta(minutes=10)
     page_fixture = page()
     event, = page_fixture['data']
@@ -224,6 +224,8 @@ def seed_dashboard_wave(fixture, db, now, target, *, with_total=False, discover=
         book['_record']['quote']['source']['native_market_id'] = market
         if market == main_spread:
             book['_record']['comparison_source_metadata']['alternate'] = False
+        if selected_bid:
+            book['selected_best_bid_probability'] = selected_bid
         books[market] = book
     if with_total:
         total = deepcopy(original)
@@ -327,6 +329,170 @@ class WaveFixture(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class FirstDecisionWaveSQL(WaveFixture):
+    async def test_novig_week_activation_acknowledgement_through_the_normal_worker(self):
+        with self.connect() as db:
+            self.assertEqual(paper_campaigns.novig_week_status(db)['state'], 'unconfigured')
+            seed = experiment.utc()
+            opens = seed + timedelta(minutes=5)
+            seed_dashboard_wave(self, db, seed, opens)
+            first = paper_campaigns.activate_novig_week(db)
+            self.assertIsNone(first['collector'])
+            self.assertEqual(paper_campaigns.activate_novig_week(db), first)
+            self.assertEqual(stamp(first['expires_at']) - stamp(first['activation_at']), timedelta(hours=168))
+            self.assertEqual(stamp(first['activation_at_eastern']), stamp(first['activation_at']))
+            self.assertEqual(first['venue_policy']['allow'], ['novig'])
+            self.assertEqual(first['execution'], 'paper_only')
+            self.assertEqual(len({row['id'] for row in first['variants']}), 3)
+            self.assertEqual(len(paper_campaigns.discovery(db)['campaigns']), 1)
+            self.assertEqual(worker_tick(self.connect)['state'], 'running')
+            active = paper_campaigns.novig_week_status(db)
+            self.assertEqual(active['collector']['due_games'], 0)
+            self.assertEqual(stamp(active['collector']['next_window_at']), opens)
+            child = first['variants'][1]['id']
+            self.assertEqual(paper_ledger.read_paper_trades(db, child)['campaign']['id'], child)
+            self.assertEqual(paper_campaigns.retire(db, child, {'cutoff_at': None})['id'], first['id'])
+            self.assertEqual(paper_campaigns.activate_novig_week(db)['state'], 'stopped')
+            self.assertEqual(db.execute('SELECT count(*) n FROM paper_campaign_retirement').fetchone()['n'], 3)
+
+    async def test_novig_week_uses_prospective_window_and_independent_variant_slots(self):
+        with self.connect() as db:
+            now = experiment.utc()
+            target = now - timedelta(seconds=1)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            existing = fixture_campaign(db, target)
+            game = seed_dashboard_wave(self, db, now, target,
+                quotes=[('best-at-ask', '.30', '4100')], main_spread='best-at-ask', selected_bid='.28')
+            self.assertEqual(paper_board.publish(db), 1)
+            self.assertEqual(committed_rows(db, existing)[0]['state'], 'trade')
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=clock_timestamp()')
+            week = paper_campaigns.activate_novig_week(db)
+            started = stamp(week['activation_at'])
+            kickoff = stamp(game['starts_at'])
+            self.assertLess(target, started)
+            self.assertEqual(paper_board._due(db, started - timedelta(microseconds=1)), [])
+            due = paper_board._due(db, started)
+            self.assertCountEqual([row['config']['variant'] for row in due], ['win_25', 'win_5', 'post_only'])
+            self.assertTrue(all(paper_board._within_read_window(row, started) for row in due))
+            self.assertTrue(all(not paper_board._within_read_window(row, kickoff) for row in due))
+            self.assertEqual(paper_board.publish(db), 3)
+            self.assertEqual(paper_board.publish(db), 0)
+            for variant in week['variants']:
+                decision, = committed_rows(db, variant['id'])
+                self.assertEqual(decision['payload']['decision_policy'], paper_depth.LIVE_NET_POLICY)
+                self.assertGreaterEqual(decision['board_read_at'], started)
+                self.assertLess(decision['decided_at'], kickoff)
+                if variant['key'] == 'post_only':
+                    intent = decision['payload']['post_only']
+                    self.assertEqual(decision['payload']['tickets'], [])
+                    self.assertEqual(intent['fill_state'], 'unknown')
+                    self.assertLess(Fraction(intent['book_bid']), Fraction(intent['limit_price']))
+                    self.assertLess(Fraction(intent['limit_price']), Fraction(intent['book_ask']))
+                else:
+                    ticket, = decision['payload']['tickets']
+                    self.assertEqual(ticket['venue'], 'novig')
+                    self.assertGreaterEqual(Fraction(ticket['win_profit_usd']), Fraction(variant['target_profit_usd']))
+            expires = stamp(week['expires_at'])
+            last_target = expires - timedelta(seconds=20)
+            seed_dashboard_wave(self, db, last_target, last_target,
+                variant=('late-paper-week', 'New York Knicks', 'Brooklyn Nets'), quotes=[])
+            before_expiry = paper_board._due(db, expires - timedelta(microseconds=1))
+            self.assertEqual(len(before_expiry), 3)
+            self.assertTrue(all(row['source_event_id'] == 'late-paper-week' for row in before_expiry))
+            self.assertTrue(all(row['decision_deadline'] > expires for row in before_expiry))
+            self.assertEqual(paper_board._due(db, expires), [])
+            with patch.object(experiment, 'utc', return_value=expires):
+                self.assertEqual(paper_campaigns.novig_week_status(db)['state'], 'expired')
+                final = dict(game, source='sportsgameodds', event_id=game['source_event_id'], final=True,
+                             result='completed', home_score=110, away_score=80,
+                             receipt_sha256=hashed('novig-week-retained-final'),
+                             received_at=expires.isoformat(), knowledge_at=expires.isoformat())
+                self.assertEqual(experiment.observe_outcomes(db, [final], at=expires)['matched'], 1)
+                self.assertEqual(paper_live_results.publish(db), 3)
+                for variant in week['variants'][:2]:
+                    saved, = paper_ledger.read_paper_trades(db, variant['id'])['rows']
+                    ticket, = saved['tickets']
+                    grade = saved['result']['tickets'][ticket['id']]
+                    self.assertEqual(grade['state'], 'win')
+                    self.assertGreaterEqual(Fraction(grade['pnl_usd']), Fraction(variant['target_profit_usd']))
+
+    async def test_novig_week_win_five_does_not_consume_win_twenty_five_or_reschedule_slots(self):
+        with self.connect() as db:
+            at = experiment.utc()
+            target = at - timedelta(minutes=4)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            week = paper_campaigns.activate_novig_week(db)
+            by_variant = {row['key']: row['id'] for row in week['variants']}
+            event = ('novig-depth-comparison', 'Milwaukee Bucks', 'Orlando Magic')
+            seed_dashboard_wave(self, db, at, target, variant=event,
+                quotes=[('small', '.30', '1000')], main_spread='small')
+            self.assertEqual(paper_board.publish(db), 1)
+            comparison, = committed_rows(db, by_variant['win_5'])
+            self.assertEqual(comparison['state'], 'trade')
+            self.assertEqual(committed_rows(db, by_variant['win_25']), [])
+
+            seed_dashboard_wave(self, db, experiment.utc(), target, variant=event,
+                quotes=[('large', '.30', '5000')], main_spread='large')
+            self.assertEqual(paper_board.publish(db), 1)
+            baseline, = committed_rows(db, by_variant['win_25'])
+            self.assertEqual(baseline['state'], 'trade')
+            self.assertGreater(baseline['decided_at'], comparison['decided_at'])
+
+            moved = target + timedelta(minutes=1)
+            seed_dashboard_wave(self, db, experiment.utc(), moved, variant=event,
+                quotes=[('moved', '.30', '5000')], main_spread='moved')
+            self.assertEqual(paper_board.publish(db), 0)
+            self.assertEqual(len(committed_rows(db, by_variant['win_25'])), 1)
+            self.assertEqual(len(committed_rows(db, by_variant['win_5'])), 1)
+
+    async def test_novig_week_filters_other_venues_and_rechecks_a_withdrawal(self):
+        at = experiment.utc()
+        target = at - timedelta(minutes=2)
+        source = 'novig-venue-scope'
+        with self.connect() as db:
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
+            week = paper_campaigns.activate_novig_week(db)
+            game = seed_dashboard_wave(self, db, at, target, variant=(source, 'Boston Celtics', 'Miami Heat'),
+                                main_spread='best-at-ask', quotes=[('best-at-ask', '.30', '5000')])
+            _, outsider = native_book(db, at, source_event_id=source)
+            event = dict(outsider['_record']['event'], provider='kalshi', id='kalshi-fixture-event')
+            record = native_record('kalshi', event, 'kalshi-fixture-market', 'yes', 'yes',
+                                   'spread', 'home', '-1.5', settlement={}, main=True)
+            outsider.update(venue='kalshi', event_id=event['id'], market_id='kalshi-fixture-market',
+                            outcome_id='yes', opposite_outcome_id='no', native_side='yes', _record=record,
+                            levels=[dict(price='.25', quantity='5000')], payout_usd='1', quantity_increment='1',
+                            contract=dict(outsider['contract'], **expected(record)))
+            self.assertEqual(native_trading.publish(db, {'outsider': outsider}, at=at)['published'], 1)
+            occurrence = (source, stamp(game['starts_at']))
+            unfiltered = native_trading_paper.paper_offers(db, game=occurrence, at=experiment.utc(),
+                                                         minimum_ev=Fraction(3, 100), observed=True)
+            self.assertCountEqual([row['book']['venue'] for row in unfiltered.candidates], ['kalshi', 'novig'])
+
+        original = paper_board._lock_current_quote
+        changed = False
+
+        def withdraw_after_selection(connection, row, offer, **kwargs):
+            nonlocal changed
+            self.assertEqual(offer['book']['venue'], 'novig')
+            if not changed:
+                changed = True
+                received = experiment.utc()
+                with self.connect() as writer:
+                    _, book = native_book(writer, received, source_event_id=source)
+                    book.update(market_id='best-at-ask', sequence=11, levels=[], reason='native_market_withdrawn')
+                    book['_record']['quote']['source']['native_market_id'] = 'best-at-ask'
+                    self.assertEqual(native_trading.publish(writer, {'withdrawn': book}, at=received)['published'], 1)
+            return original(connection, row, offer, **kwargs)
+
+        with patch.object(paper_board, '_lock_current_quote', side_effect=withdraw_after_selection):
+            await asyncio.to_thread(worker_tick, self.connect)
+        with self.connect() as db:
+            self.assertTrue(changed)
+            self.assertEqual(committed_rows(db, week['id']), [])
+            replacement = reprice_spread(db, source, experiment.utc(), sequence=12, main=True)
+            self.assertEqual(paper_board.publish(db), 2)
+            row, = committed_rows(db, week['id'])
+            ticket, = row['payload']['tickets']
+            self.assertEqual((ticket['venue'], ticket['frozen_quote_id']), ('novig', replacement))
     async def test_earlier_confirmed_start_drives_capture_trail_and_paper_cutoff(self):
         target = experiment.utc() - timedelta(seconds=1)
         kickoff = target + timedelta(minutes=10)

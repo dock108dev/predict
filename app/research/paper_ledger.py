@@ -18,6 +18,8 @@ def decision_evaluation(row):
         return 'trade' if payload.get('tickets') else 'unevaluated'
     if state != 'pass':
         return 'unevaluated'
+    if reason == 'post_only_intent_recorded':
+        return 'resting_intent'
     if reason in ('pregame_game_invalidated', 'game_already_has_recorded_bet'):
         return 'excluded'
     if reason == 'no_nonconflicting_dashboard_trade':
@@ -105,17 +107,23 @@ def read_paper_trades(db, identity=None, *, page=1, filters=None, oldest=False):
                     fees_included=item.get('depth_policy') == paper_depth.LIVE_NET_POLICY,
                     active=item['id'] not in replaced and not paper_campaigns._retired(item, now)
                     and item['end_date'] >= today) for item in discovered]
-    current = next((item for item in discovered if item['id'] == identity), None) if identity else None
+    current = next((item for item in configs if item['id'] == identity and (item in discovered
+                    or item.get('experiment_key') == paper_campaigns.NOVIG_WEEK)), None) if identity else None
     if identity and current is None:
         raise workspace.UnknownSelection('Unknown scheduled experiment.')
-    campaign = (next(item for item in choices if item['id'] == identity) if current else
-                next((item for item in choices if item['active']), next(iter(choices), None)))
+    if current and current.get('parent_experiment_id'):
+        campaign = dict(next(item for item in choices if item['id'] == current['parent_experiment_id']),
+                        id=current['id'], name=current['name'], parent_experiment_id=current['parent_experiment_id'])
+    else:
+        campaign = (next(item for item in choices if item['id'] == identity) if current else
+                    next((item for item in choices if item['active']), next(iter(choices), None)))
     if campaign is None:
         return dict(campaign=None, campaigns=choices, rows=[], has_next=False)
     config = current or next(item for item in discovered if item['id'] == campaign['id'])
     campaign = dict(campaign, configuration={key: config[key] for key in (
         'prospective_start_at', 'minimum_ev', 'target_profit_usd', 'portfolio_rule', 'scope', 'leagues',
         'sizing_mode', 'depth_policy', 'portfolios', 'start_date', 'end_date',
+        'variant', 'activation_at', 'expires_at', 'venue_policy', 'parent_experiment_id',
     ) if key in config})
     filters = filters or {}
     search = filters.get('search', '')

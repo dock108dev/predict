@@ -1,0 +1,208 @@
+"""Exercise the installed paper week and disarmed preview as the owner."""
+
+import os
+from datetime import timedelta
+from functools import partial
+from unittest import skipUnless
+from unittest.mock import patch
+
+from aiohttp.test_utils import TestServer
+from playwright.async_api import async_playwright, expect
+
+from app.dashboard.workspace_app import create_app
+from app.research import experiment, paper_board, paper_campaigns, paper_price_audit
+from app.storage import database_roles
+from app.storage.store import connect, stamp
+from tests.current_fixture import InjectedTestProvider
+from tests.latest_board_fixture import LatestBoardFixture, SOCKET
+from tests.test_current_state import owner
+from tests.test_paper_first_decision_wave_sql import seed_dashboard_wave
+
+BASE = "/api/research/workspace"
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class NovigPaperWeekBrowser(LatestBoardFixture):
+    async def test_trade_detail_reopens_frozen_price_audit(self):
+        with self.connect() as db:
+            database_roles.enable(db)
+            at = experiment.utc()
+            target = at - timedelta(seconds=1)
+            db.execute(
+                "UPDATE public.paper_first_decision_epoch SET board_active_at=%s",
+                (target,),
+            )
+            seed_dashboard_wave(
+                self,
+                db,
+                at,
+                target,
+                quotes=[("main", ".30", "4200")],
+                main_spread="main",
+                selected_bid=".28",
+            )
+            campaign = paper_campaigns.activate_novig_week(db)["id"]
+            self.assertEqual(paper_board.publish(db), 3)
+            row = next(
+                row
+                for row in paper_price_audit.pending(db, "dispatch")
+                if row["campaign_id"] == campaign
+            )
+            submission = paper_price_audit.observe_submission(
+                db, row["payload"], at=experiment.utc()
+            )
+            self.assertEqual(submission["status"], "qualifies")
+            paper_price_audit.save_stage(
+                db, "dispatch", row, stamp(submission["captured_at"]), submission
+            )
+            db.execute("DELETE FROM public.native_trading_offer")
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        async with (
+            TestServer(create_app(provider, owner())) as server,
+            async_playwright() as runtime,
+        ):
+            browser = await runtime.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
+            page = await browser.new_page(viewport={"width": 390, "height": 844})
+            with (
+                patch.dict(
+                    os.environ,
+                    PREDICT_DB_ROLE=database_roles.WEB,
+                    PREDICT_DB_SOCKET=SOCKET,
+                ),
+                patch(
+                    "app.dashboard.research_workspace_api.connect",
+                    side_effect=partial(connect, self.name),
+                ),
+            ):
+                await page.goto(
+                    str(
+                        server.make_url(f"/experiments?campaign={campaign}&view=ledger")
+                    )
+                )
+                for _ in range(2):
+                    await page.get_by_text("View math", exact=True).click()
+                    await page.get_by_text("Price audit", exact=True).click()
+                    audit = page.locator(".experiment-price-audit")
+                    await expect(
+                        audit.get_by_role("heading", name="Decision quote")
+                    ).to_be_visible()
+                    await expect(audit.get_by_text("30¢", exact=True)).to_have_count(2)
+                    await expect(
+                        audit.get_by_text("Simulated fill", exact=True)
+                    ).to_be_visible()
+                    await page.reload()
+            await browser.close()
+
+    async def test_owner_activates_and_reopens_disarmed_configuration(self):
+        with self.connect() as db:
+            database_roles.enable(db)
+        provider = InjectedTestProvider()
+        provider.status = lambda: {}
+        async with (
+            TestServer(create_app(provider, owner())) as server,
+            async_playwright() as runtime,
+        ):
+            browser = await runtime.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
+            week_api = str(server.make_url(BASE + "/novig-week"))
+            owner_origin = {"Origin": str(server.make_url("/")).rstrip("/")}
+            with (
+                patch.dict(
+                    os.environ,
+                    PREDICT_DB_ROLE=database_roles.WEB,
+                    PREDICT_DB_SOCKET=SOCKET,
+                ),
+                patch(
+                    "app.dashboard.research_workspace_api.connect",
+                    side_effect=partial(connect, self.name),
+                ),
+            ):
+                for width in (390, 1360):
+                    page = await browser.new_page(
+                        viewport={"width": width, "height": 844}
+                    )
+                    page.set_default_timeout(7000)
+                    await page.goto(str(server.make_url("/experiments")))
+                    await page.get_by_role("link", name="Novig paper week").click()
+                    if width == 390:
+                        await page.get_by_role(
+                            "button", name="Start paper week"
+                        ).click()
+                        await expect(
+                            page.get_by_text("Taking paper decisions")
+                        ).to_be_visible()
+                        value = await (await page.request.get(week_api)).json()
+                        campaign = value["id"]
+                        self.assertEqual(value["venue_policy"]["allow"], ["novig"])
+                        self.assertEqual(
+                            (
+                                stamp(value["expires_at"])
+                                - stamp(value["activation_at"])
+                            ).total_seconds(),
+                            168 * 3600,
+                        )
+                        self.assertEqual(len(value["variants"]), 3)
+                        retry = await (
+                            await page.request.post(
+                                week_api, data={}, headers=owner_origin
+                            )
+                        ).json()
+                        self.assertEqual(value, retry)
+                        with self.connect() as db:
+                            paper_board.publish(db)
+                        await page.get_by_role("button", name="Refresh status").click()
+                    await expect(
+                        page.get_by_text("No eligible games right now")
+                    ).to_be_visible()
+                    await expect(
+                        page.get_by_text("Win $5 comparison", exact=True)
+                    ).to_be_visible()
+                    await page.get_by_role("link", name="Convert to live").click()
+                    await expect(page.get_by_text("Approve each order")).to_be_visible()
+                    for label in (
+                        "Budget per order",
+                        "Budget per game",
+                        "Open exposure budget",
+                        "Daily loss limit",
+                    ):
+                        await expect(page.get_by_label(label)).to_have_value("")
+                    if width == 390:
+                        await page.get_by_role(
+                            "button", name="Save disarmed configuration"
+                        ).click()
+                        await expect(
+                            page.get_by_text("Disarmed · version 1")
+                        ).to_be_visible()
+                        await page.get_by_role(
+                            "button", name="Verify with mock"
+                        ).click()
+                    await expect(page.get_by_text("Mock verification")).to_be_visible()
+                    await expect(page.get_by_text("filled", exact=True)).to_be_visible()
+                    route = str(
+                        server.make_url(BASE + f"/campaigns/{campaign}/convert-to-live")
+                    )
+                    refused = await page.request.post(
+                        route, data={"action": "activate_live"}, headers=owner_origin
+                    )
+                    self.assertEqual(refused.status, 422)
+                    await page.get_by_role(
+                        "link", name="View execution settings"
+                    ).click()
+                    settings = page.locator("#execution")
+                    await expect(
+                        settings.get_by_text("Disarmed", exact=True)
+                    ).to_be_visible()
+                    await expect(
+                        settings.get_by_role("link", name="Disarmed", exact=False)
+                    ).to_be_visible()
+                    self.assertTrue(
+                        await page.evaluate(
+                            "document.documentElement.scrollWidth <= innerWidth"
+                        )
+                    )
+                    await page.close()
+            await browser.close()

@@ -63,6 +63,7 @@ def mount(app):
     work = workspace_work()
     first_decision_gate = asyncio.Semaphore(1)
     analytics_gate = asyncio.Semaphore(1)
+    execution_gate = asyncio.Semaphore(1)
     dated_export = asyncio.Lock()
 
     async def campaigns(request):
@@ -120,6 +121,70 @@ def mount(app):
         identity = _identity(request.match_info['campaign_id'])
         value = await work(experiment_analytics.read, identity, timeout=12, lane=analytics_gate)
         return _response(value, filename=f'predict-analysis-{identity[:12]}.json' if query else None)
+
+    async def novig_week(request):
+        if request.query:
+            raise PublicRequestError('The Novig paper week uses its saved strategy.')
+        if request.method == 'GET':
+            return _response(await work(paper_campaigns.novig_week_status))
+        if await read_json(request) != {}:
+            raise PublicRequestError('The Novig paper week uses its saved strategy.')
+        return _response(await work(paper_campaigns.activate_novig_week, read_only=False))
+
+    async def price_audit(request):
+        from app.research.paper_price_audit import read_audit
+
+        if request.query:
+            raise PublicRequestError('Select a saved decision to inspect.')
+        campaign_id = _identity(request.match_info['campaign_id'])
+        ticket_id = _identity(request.match_info['ticket_id'])
+        return _response({"audit": await work(read_audit, campaign_id, ticket_id)})
+
+    async def price_audit_screenshot(request):
+        from app.research.paper_price_audit import read_screenshot
+
+        if request.query:
+            raise PublicRequestError('Select a saved decision screenshot.')
+        campaign_id = _identity(request.match_info['campaign_id'])
+        ticket_id = _identity(request.match_info['ticket_id'])
+        saved = await work(read_screenshot, campaign_id, ticket_id)
+        if not saved or saved[0] not in {'image/png', 'image/jpeg', 'image/webp'}:
+            raise web.HTTPNotFound(reason='No saved screenshot for this decision.')
+        mime, body = saved
+        return web.Response(body=body, content_type=mime, headers=HEADERS)
+
+    async def convert_to_live(request):
+        from app.research import execution_framework
+
+        if request.query:
+            raise PublicRequestError('Choose execution settings in the form.')
+        campaign_id = _identity(request.match_info['campaign_id'])
+        try:
+            if request.method == 'GET':
+                value = await work(execution_framework.preview, campaign_id)
+            else:
+                body = await read_json(request)
+                if body == {"action": "verify_mock"}:
+                    async with execution_gate:
+                        value = await joined_thread(__name__, "execution_mock_after_cancellation",
+                                                    execution_framework.verify_mock, connect, campaign_id)
+                elif isinstance(body, dict) and not set(body) - {"risk"}:
+                    value = await work(execution_framework.save_preview, campaign_id, body.get("risk"),
+                                       read_only=False)
+                else:
+                    raise PublicRequestError('Choose valid execution settings.')
+        except KeyError:
+            raise web.HTTPNotFound(reason='Select a saved source experiment.') from None
+        except ValueError as exc:
+            raise PublicRequestError(str(exc)) from None
+        return _response(value)
+
+    async def execution_settings(request):
+        from app.research import execution_framework
+
+        if request.query:
+            raise PublicRequestError('Execution settings take no filters.')
+        return _response(await work(execution_framework.settings))
 
     async def compare_experiments(request):
         query = request.query
@@ -235,6 +300,13 @@ def mount(app):
     app.router.add_get(BASE + '/campaigns/{campaign_id}/capture-health', campaign_capture_health)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/first-decisions', campaign_first_decisions)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/analytics', campaign_analytics)
+    app.router.add_get(BASE + '/novig-week', novig_week)
+    app.router.add_post(BASE + '/novig-week', novig_week)
+    app.router.add_get(BASE + '/campaigns/{campaign_id}/price-audit/{ticket_id}', price_audit)
+    app.router.add_get(BASE + '/campaigns/{campaign_id}/price-audit/{ticket_id}/screenshot', price_audit_screenshot)
+    app.router.add_get(BASE + '/campaigns/{campaign_id}/convert-to-live', convert_to_live)
+    app.router.add_post(BASE + '/campaigns/{campaign_id}/convert-to-live', convert_to_live)
+    app.router.add_get(BASE + '/execution', execution_settings)
     app.router.add_get(BASE + '/experiment-comparison', compare_experiments)
     app.router.add_get(BASE + "/result-evidence/{result_id}", result_evidence)
     app.router.add_get(BASE + "/runs/{run_id}", run)

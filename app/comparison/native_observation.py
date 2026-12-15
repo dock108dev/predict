@@ -17,6 +17,7 @@ MATERIAL = (
     *IDENTITY,
     "contract",
     "levels",
+    "selected_best_bid_probability",
     "complete",
     "sequence",
     "source_at",

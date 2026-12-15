@@ -502,6 +502,14 @@ def _price_quantity(order):
     return 1 - native_price, qty
 
 
+def _selected_bid(orders):
+    """A same-image bid can establish a spread but is optional for buy sizing."""
+    try:
+        return str(max(1 - _price_quantity(order)[0] for order in orders))
+    except (AttributeError, ArithmeticError, KeyError, TypeError, ValueError):
+        return None
+
+
 def catalog_depth(binding, snapshot, cutoff, *, dashboard=False):
     """Use the opposite bid's full resting quantity at its best level."""
     cutoff = stamp(cutoff)
@@ -545,6 +553,8 @@ def catalog_depth(binding, snapshot, cutoff, *, dashboard=False):
             depth['catalog_only'] = True
         bid = opposite.get('bid')
         depth['native_best_bid'] = bid
+        if dashboard and (selected_bid := _selected_bid([selected.get('bid')])):
+            depth['selected_best_bid_probability'] = selected_bid
         if bid is None:
             return dict(depth, complete=not dashboard)
         price, quantity = _price_quantity(bid)
@@ -605,6 +615,9 @@ def book_depth(binding, snapshot, cutoff, *, catalog, dashboard=False):
                 stamp(depth['valid_until']), _expiry(snapshot.receipt, BOOK_FRESH_SECONDS)).isoformat())
         if dashboard:
             depth['catalog_only'] = False
+            depth.pop('selected_best_bid_probability', None)
+            if selected_bid := _selected_bid(book['orders'].get(binding['outcome_id'], [])):
+                depth['selected_best_bid_probability'] = selected_bid
         return dict(depth, complete=len(rows) < BOOK_LEVELS, sequence=book['seq'], levels=rows,
                     native_orders=orders[:256],native_orders_truncated=len(orders)>256)
     except (ArithmeticError, AttributeError, KeyError, OverflowError, TypeError, ValueError):

@@ -36,6 +36,55 @@ The hosted app no longer schedules replay jobs or builds historical reports.
 If grading ended with an unfinished generation, the saved version and its
 exports remain available under their original identities.
 
+## Novig final-ten-minutes price audit
+
+The **Price audit** in decision detail retains the exact Novig ask, quantity,
+revision, fees and both reference sportsbook quotes. An independent collector
+read compares the current Novig head for the same occurrence and outcome with
+the saved decision. The updated model uses the original fair probability. If
+the current book still qualifies, the result describes a simulated fill.
+After kickoff, a withdrawal or a reschedule, the audit records why it could
+no longer confirm that quote. A resting post-only intent retains unknown fill
+and queue status when the observed book has no evidence of execution.
+
+The direct sportsbook worker samples the Win $25 baseline. It requires an
+exact retained event or market URL for the named reference and a reviewed
+profile for that sportsbook and market family. It records a gap when either
+is missing, the source is paused or unavailable, or the capture is late.
+The pairing clock starts when Predict observed its decision quote. The
+default tolerance is 30 seconds. The audit also retains the source clocks
+of both original sportsbook prices and their skews from the capture.
+A signed-line change prevents reference EV recalculation.
+
+The collector's existing `PREDICT_SECRET_DIRECTORY` accepts the following
+configuration files with owner-only permissions:
+
+- `paper-price-audit.json` contains optional `pairing_tolerance_seconds`,
+  `firecrawl_request_limit` for the authorized total request allowance,
+  `firecrawl_screenshot_host` for the account's reviewed screenshot asset
+  host, and `profiles` keyed by sportsbook and market family. Each profile
+  sets `method` to `firecrawl` or `playwright`, the exact
+  `full_game_market_label` and the two canonical `sides` in page order.
+  Its `selectors` maps each field to a verified CSS `selector` and optional
+  `output` of `text` or `@attribute`. Required fields are `home`, `away`,
+  `kickoff_at` (a timezone-qualified ISO timestamp), `market_label`,
+  `first_price` and `second_price`. Spread and total profiles also need
+  `first_line` and `second_line`. Each selector must identify one value on
+  the rendered event page. Playwright also needs a `screenshot_selector`
+  for the visible market or order-slip preview that contains no account
+  or personal details.
+- `firecrawl-price-audit` contains the dedicated Firecrawl key for public
+  event pages. The worker requests an uncached page with `maxAge: 0`, saves
+  the matching image in Predict and records the request claim before
+  dispatch. Zero configured allowance means zero external Firecrawl calls.
+- `paper-audit-browser-<sportsbook>.json` contains the authorized Playwright
+  browser storage state for that sportsbook. The runner needs Playwright
+  and Chromium. It reads an exact event or order-slip preview URL and
+  captures the reviewed visible element.
+
+The paid request claim survives a collector restart. Figure and pair
+evidence remain available after the working quotes expire.
+
 ## Offline backtests
 
 From a repository checkout against a disposable database restored from retained

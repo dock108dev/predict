@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import timedelta
 from fractions import Fraction as F
+from math import ceil
 from sqlite3 import Error as JournalError
 from time import sleep
 
@@ -16,8 +17,8 @@ from app.storage import paper_t10_trail, pregame_clock
 from app.collection.odds_http import BudgetStop
 from app.collection.runtime_status import AUTHORITY_LOCK, RUNTIME_LOCK
 from app.comparison.event_links import provider_key
-from app.comparison.execution_contract import expected
-from app.comparison.experiment_depth_execution import evaluate_at_posted_profit
+from app.comparison.execution_contract import expected, validate_receipt
+from app.comparison.experiment_depth_execution import NOVIG_PRICE_BANDS, evaluate_at_posted_profit, native_limit
 from app.comparison.native_observation import revision as book_revision, stream_witness
 from app.diagnostics import failure
 from app.storage.native_trading import PUBLICATION_LOCK
@@ -26,7 +27,7 @@ from app.storage.native_trading_values import dashboard_execution_until, verifie
 from app.storage.pregame_known_withdrawals import phase_closed
 from app.storage.store import hashed, stamp
 
-from . import experiment, paper, paper_depth, records
+from . import experiment, paper, paper_campaigns, paper_depth, records
 from .paper_ledger import DECISION_GRACE, reference_math
 
 
@@ -117,11 +118,14 @@ def _due(db, at, *, audit=False, game=None):
             AND (decision.schedule_id=d.schedule_id OR decision.target_at=d.target_at)
     ) saved ON true''' if audit else ''
     live_net = "c.payload->>'depth_policy'=%(live_net)s"
+    novig = "c.payload->>'experiment_key'='novig-final-ten-minutes-1'"
     window = ('d.target_at>=%(at)s-%(status_window)s' if audit else
               f'({live_net} OR d.target_at+%(window)s>=%(at)s OR d.deadline_at+%(finish)s<%(at)s)')
     pending = '' if audit else '''AND NOT EXISTS (SELECT 1 FROM public.paper_first_decision decision
         WHERE (decision.campaign_id,decision.game_id)=(c.id,d.game_id)
-            AND (decision.schedule_id=d.schedule_id OR decision.target_at=d.target_at))'''
+            AND (decision.schedule_id=d.schedule_id OR decision.target_at=d.target_at
+                OR (c.payload->>'experiment_key'='novig-final-ten-minutes-1'
+                    AND (decision.state='trade' OR decision.payload ? 'post_only'))))'''
     published = AUDIT_PUBLISHED if audit else DISPATCH_PUBLISHED
     event, start = game if game else (None, None)
     return db.execute(published + ''', occurrences AS (
@@ -169,14 +173,19 @@ def _due(db, at, *, audit=False, game=None):
         CASE WHEN ''' + live_net + ''' THEN d.pregame_start ELSE d.target_at+%(window)s END AS read_until,
         ''' + ('d.target_at,saved.*' if audit else 'd.*,c.id AS campaign_id,c.payload AS config') + '''
     FROM due d
-    JOIN public.paper_campaign c ON (d.starts_at AT TIME ZONE 'America/New_York')::date
-        BETWEEN (c.payload->>'start_date')::date AND (c.payload->>'end_date')::date
+    JOIN public.paper_campaign c ON (''' + novig + ''' OR
+        (d.starts_at AT TIME ZONE 'America/New_York')::date
+        BETWEEN (c.payload->>'start_date')::date AND (c.payload->>'end_date')::date)
     CROSS JOIN public.paper_first_decision_epoch epoch
     LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
     ''' + decision_join + '''
-    WHERE epoch.singleton AND d.target_at>=epoch.board_active_at AND d.target_at<=%(at)s AND ''' + window + '''
+    WHERE epoch.singleton AND (''' + novig + ''' OR d.target_at>=epoch.board_active_at)
+        AND d.target_at<=%(at)s AND ''' + window + '''
         AND (%(start)s::timestamptz IS NULL OR d.starts_at=%(start)s)
         AND c.payload->'leagues' ? d.league
+        AND (CASE WHEN ''' + novig + ''' THEN %(at)s>=(c.payload->>'activation_at')::timestamptz
+            AND %(at)s<(c.payload->>'expires_at')::timestamptz
+            AND (retired.cutoff_at IS NULL OR %(at)s<retired.cutoff_at) ELSE true END)
         AND (CASE WHEN ''' + live_net + ''' THEN
             GREATEST(c.created_at,(c.payload->>'prospective_start_at')::timestamptz)<d.pregame_start
             AND GREATEST(c.created_at,(c.payload->>'prospective_start_at')::timestamptz)<=%(at)s
@@ -258,7 +267,9 @@ def _occupied(db, game_id):
     blocked = set()
     for row in db.execute('''SELECT ticket->>'family' AS family
         FROM public.paper_first_decision d CROSS JOIN LATERAL jsonb_array_elements(d.payload->'tickets') ticket
-        WHERE d.game_id=%s AND d.state='trade' ''', (game_id,)):
+        JOIN public.paper_campaign c ON c.id=d.campaign_id
+        WHERE d.game_id=%s AND d.state='trade' AND c.payload->>'experiment_key'
+            IS DISTINCT FROM 'novig-final-ten-minutes-1' ''', (game_id,)):
         if not row['family']:
             return {'side', 'total'}
         blocked.add(_slot(row['family']))
@@ -292,15 +303,26 @@ def in_final_pregame_window(starts_at, at):
 
 
 def _within_read_window(row, at):
+    if _novig_variant(row):
+        if not stamp(row['config']['activation_at']) <= at < stamp(row['config']['expires_at']):
+            return False
     if row['config'].get('depth_policy') == paper_depth.LIVE_NET_POLICY:
         return in_final_pregame_window(row['decision_deadline'], at)
     return at <= row['target_at'] + READ_WINDOW
+
+
+def _novig_variant(row):
+    config = row['config']
+    return config.get('variant') if config.get('experiment_key') == paper_campaigns.NOVIG_WEEK else None
 
 
 def _ticket(row, offer, at, *, rejections=None):
     revision = offer['snapshot_id']
     quote, book, reference = (offer[name] for name in ('quote', 'book', 'reference'))
     fees = row['config'].get('depth_policy') == paper_depth.LIVE_NET_POLICY
+    if _novig_variant(row) and (row['config']['venue_policy'] != paper_campaigns.NOVIG_VENUE_POLICY
+                               or quote['venue'] not in row['config']['venue_policy']['allow']):
+        return None
     is_main = verified_main_line(quote['line_role'], reference)
     if fees and (not is_main or quote['period'] != 'full_game'
                  or quote['family'] not in ('moneyline', 'spread', 'total')):
@@ -318,6 +340,8 @@ def _ticket(row, offer, at, *, rejections=None):
         if lifecycle := book.get('lifecycle_valid_until'):
             limits.append(stamp(lifecycle))
     until = min(limits)
+    if _novig_variant(row) == 'post_only':
+        return _post_only_intent(row, offer, at, until, rejections)
     depth = evaluate_at_posted_profit(dict(book, valid_until=until.isoformat(), reason=None), at=at,
         target=row['config']['target_profit_usd'], expected=expected(offer['record']),
         probability=reference['probability'], fees_enabled=fees)
@@ -350,6 +374,7 @@ def _ticket(row, offer, at, *, rejections=None):
                               book_received_at=book['received_at'],
                               book_revision=book.get('revision'),
                               reference_as_of=quote.get('reference_as_of'),
+                              available_native_quantity=depth['available_native_quantity'],
                               posted_purchase_depth_usd=depth['at_price_liquidity']['total_purchase_usd']),
                 execution_rule=EXECUTION_RULE, contract_id=quote['id'], market_id=quote['market_id'],
                 portfolio_selection={'line_role': 'main' if is_main else 'alternate'},
@@ -364,12 +389,61 @@ def _ticket(row, offer, at, *, rejections=None):
     return ticket
 
 
-def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=0, observation=None):
+def _post_only_intent(row, offer, at, until, rejections):
+    quote, book, reference = (offer[name] for name in ('quote', 'book', 'reference'))
+    # The same native book image must prove both sides of the spread. An old
+    # catalog bid cannot be paired with the ask of a newer detailed image.
+    bid_wire = book.get('selected_best_bid_probability')
+    if bid_wire is None:
+        rejections['post_only_bid_unavailable'] += 1
+        return None
+    validate_receipt(dict(book, valid_until=until.isoformat(), reason=None), at, expected(offer['record']))
+    bid, ask = F(bid_wire), F(quote['posted']['native_price_probability'])
+    probability = F(reference['probability'])
+    ceiling = min(ask, F(3, 4), probability / (1 + F(row['config']['minimum_ev'])))
+    limit = native_limit(ceiling, NOVIG_PRICE_BANDS)
+    if limit == ask or limit == probability / (1 + F(row['config']['minimum_ev'])):
+        limit = native_limit(limit - F(1, 1000), NOVIG_PRICE_BANDS)
+    if not (F(1, 4) <= limit <= F(3, 4) and bid < limit < ask):
+        rejections['post_only_no_qualifying_inside_price'] += 1
+        return None
+    # Novig charges the taker. Assume zero maker credits and retain the
+    # intended size separately from filled quantity (which is unobserved).
+    payout = F(book['payout_usd'])
+    if payout != F(1, 100) or F(book['quantity_increment']) != 1:
+        rejections['post_only_quantity_grid_unverified'] += 1
+        return None
+    quantity = ceil(F(row['config']['target_profit_usd']) / ((1 - limit) * payout))
+    expires = min(until, stamp(row['config']['expires_at']), row['decision_deadline'])
+    revision = offer['snapshot_id']
+    return dict(id=hashed([row['campaign_id'], row['target_at'].isoformat(), revision, quote['id']]),
+                frozen_quote_id=revision, game_id=row['game_id'], venue='novig', family=quote['family'],
+                side=quote['side'], line=quote['line'], period=quote['period'], label=quote['selection_label'],
+                reference_math=reference_math(reference), probability=reference['probability'],
+                ev=str(probability / limit - 1), fee_usd='0', limit_price=str(limit),
+                intended_cash_usd=str(quantity * payout * limit),
+                execution_rule='novig-post-only-1', contract_id=quote['id'], market_id=quote['market_id'],
+                fill_state='unknown', filled_native_quantity=None, queue_state='unknown',
+                fill_evidence='no_retained_post_intent_queue_and_matching_trade_proof',
+                book_bid=str(bid), book_ask=str(ask), quote_expires_at=expires.isoformat(),
+                evidence=dict(posted_probability=str(ask), native_quantity=str(quantity),
+                              book_received_at=book['received_at'], book_revision=book_revision(book),
+                              available_native_quantity=book['levels'][0]['quantity']))
+
+
+def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=0, observation=None,
+          winning_offer=None, post_only=None):
     expires = min((stamp(ticket['quote_expires_at']) for ticket in tickets), default=None)
+    if post_only:
+        expires = stamp(post_only['quote_expires_at'])
     fees = row['config'].get('depth_policy') == paper_depth.LIVE_NET_POLICY
     deadline = row.get('decision_deadline', row['deadline_at'])
     payload = dict(title=row['title'], league=row['league'], tickets=list(tickets),
                    source='dashboard', fees_included=fees)
+    if variant := _novig_variant(row):
+        payload.update(experiment_key=paper_campaigns.NOVIG_WEEK, variant=variant)
+    if post_only:
+        payload['post_only'] = post_only
     if fees:
         payload['decision_policy'] = paper_depth.LIVE_NET_POLICY
         if tickets:
@@ -377,7 +451,7 @@ def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=
         evidence = (paper_t10_trail.window_evidence(db, row) or {}).get('window_evidence') or {}
         # The complete assessment freezes in its own row with this decision.
         # Keep the decision's separately bounded payload available for the ticket.
-        if tickets:
+        if tickets or post_only:
             payload['window_evidence'] = dict(state='observed', checked_at=evidence.get('checked_at'))
         else:
             payload['window_evidence'] = {name: evidence[name] for name in
@@ -390,7 +464,7 @@ def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=
         if offers.example:
             payload['board'].update(offers.example)
         if observation is None:
-            chosen = [offer for offer in offers.candidates
+            chosen = [winning_offer] if winning_offer else [offer for offer in offers.candidates
                       if tickets and offer['snapshot_id'] == tickets[0]['frozen_quote_id']]
             observation = _latest_observation(chosen or offers.witnesses, at)
         if state == 'evidence_failure' and observation:
@@ -402,17 +476,25 @@ def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=
       INSERT INTO public.paper_first_decision(campaign_id,game_id,schedule_id,target_at,deadline_at,
         board_read_at,decided_at,state,reason,quote_expires_at,payload)
       SELECT %(campaign_id)s,%(game_id)s,%(schedule_id)s,%(target_at)s,%(deadline_at)s,
-        %(observed)s,decision.at,%(state)s,%(reason)s,%(expires)s,%(payload)s FROM decision
-      WHERE CASE WHEN %(fees)s THEN
+        %(observed)s,decision.at,%(state)s,%(reason)s,
+        CASE WHEN %(state)s='trade' THEN %(expires)s::timestamptz END,%(payload)s FROM decision
+      WHERE (%(week_expires)s::timestamptz IS NULL OR decision.at<%(week_expires)s
+          AND NOT EXISTS (SELECT 1 FROM public.paper_campaign_retirement r
+                 WHERE r.campaign_id=%(campaign_id)s AND r.cutoff_at<=decision.at))
+        AND CASE WHEN %(fees)s THEN
           CASE WHEN %(observed)s::timestamptz IS NULL THEN decision.at>=%(deadline_at)s
                ELSE decision.at<%(deadline_at)s AND COALESCE(decision.at<%(expires)s,true) END
         ELSE %(state)s='deadline_miss' OR decision.at<=%(deadline_at)s+%(finish)s END
       ON CONFLICT DO NOTHING RETURNING decided_at''', dict(
         row, observed=at, state=state, reason=reason, expires=expires, fees=fees, deadline_at=deadline,
-        payload=Jsonb(payload), finish=DECISION_GRACE)).fetchone()
+        payload=Jsonb(payload), finish=DECISION_GRACE, week_expires=row['config'].get('expires_at'))).fetchone()
     if saved:
         paper_t10_trail.record_decision(db, row, decided_at=saved['decided_at'], at=at,
                                        state=state, reason=reason, observation=observation)
+        if _novig_variant(row) and winning_offer and (tickets or post_only):
+            from .paper_price_audit import freeze_decision
+            freeze_decision(db, row, post_only or tickets[0], winning_offer,
+                            observed_at=at, decided_at=saved['decided_at'])
     return int(saved is not None)
 
 
@@ -443,13 +525,15 @@ def _latest_observation(offers, at):
     return max(observed, key=lambda item: item[0], default=(None, None))[1]
 
 
-def _read_occurrence(db, game, rows, at, *, observed=False):
+def _read_occurrence(db, game, rows, at, *, observed=False, venue=None, post_only=False):
     minimum = min(F(row['config']['minimum_ev']) for row in rows)
     try:
         # A canceled statement invalidates its savepoint, leaving the
         # occurrence transaction available to record the failed read.
         with db.transaction():
             options = {'observed': True} if observed else {}
+            if venue:
+                options.update(venue=venue, post_only=post_only)
             offers = paper_offers(db, game=game, at=at, minimum_ev=minimum, **options)
             observation = (paper_t10_trail.committed_observations(db, [game], at=at).get(game)
                            if not observed and not offers.usable else None)
@@ -532,7 +616,7 @@ def _record_assessment(db, row, clocks, offers, qualified, rejections, examples,
 
 
 def _write_occurrence(db, rows, at, offers, observation, read_error, *,
-                      live_sample=None, guard=None, identity=None, clocks):
+                      live_sample=None, novig_sample=None, guard=None, identity=None, clocks):
     # Refresh the capacity check after evidence reads, immediately before the
     # occurrence can add schedule, decision, or trail records.
     experiment._storage_runway(db, len(rows) * 5120)
@@ -541,14 +625,19 @@ def _write_occurrence(db, rows, at, offers, observation, read_error, *,
         return 0
     game_id, schedule_id = identity
     live = any(_within_read_window(row, at) for row in rows)
-    blocked = _occupied(db, game_id) if live else set()
+    legacy_blocked = _occupied(db, game_id) if live and any(not _novig_variant(row) for row in rows) else set()
     legacy_sample = offers, observation, read_error
     journal = None
     count = 0
     for row in rows:
         row = dict(row, game_id=game_id, schedule_id=schedule_id)
         fees = row['config'].get('depth_policy') == paper_depth.LIVE_NET_POLICY
-        offers, observation, read_error = live_sample if fees and live_sample is not None else legacy_sample
+        variant = _novig_variant(row)
+        blocked = set() if variant else legacy_blocked
+        if variant and novig_sample is not None:
+            offers, observation, read_error = novig_sample
+        else:
+            offers, observation, read_error = live_sample if fees and live_sample is not None else legacy_sample
         if fees and row['invalidated']:
             _record_assessment(db, row, clocks, None, 0, {'offer_invalidated': 1}, {}, state='invalidated')
             count += _save(db, row, 'pass', 'pregame_game_invalidated', at if _within_read_window(row, at) else None)
@@ -597,7 +686,24 @@ def _write_occurrence(db, rows, at, offers, observation, read_error, *,
                 continue
             selected = [min(candidates, key=paper.best_order)]
             winning_offer = next(offer for offer in offers.candidates
-                                 if offer['snapshot_id'] == selected[0]['frozen_quote_id'])
+                                 if offer['snapshot_id'] == selected[0]['frozen_quote_id']
+                                 and offer['quote']['id'] == selected[0]['contract_id'])
+            if variant:
+                rejected, authority = _confirm_current_quote(db, row, winning_offer, lock_aliases=False)
+                if rejected:
+                    rejections[rejected] += 1
+                    examples[rejected] = winning_offer['snapshot_id']
+                _record_assessment(db, row, assessed, offers, len(candidates), rejections, examples,
+                                   selected=winning_offer, authority=authority)
+                if not rejected:
+                    if variant == 'post_only':
+                        count += _save(db, row, 'pass', 'post_only_intent_recorded', at, offers=offers,
+                                       winning_offer=winning_offer, post_only=selected[0])
+                    else:
+                        del selected[0]['portfolio_selection']
+                        count += _save(db, row, 'trade', 'qualified_dashboard_trade', at, selected, offers,
+                                       sizing_errors=sizing_errors, winning_offer=winning_offer)
+                continue
             try:
                 from app.dashboard.bet_journal import Journal
                 candidate_journal = journal or Journal()
@@ -694,13 +800,17 @@ def _publish_occurrence(db, game, dispatch_clocks):
                     live = bool(live_rows)
                     ongoing = [row for row in live_rows if row['config']['depth_policy'] == paper_depth.LIVE_NET_POLICY
                                and not row['invalidated']]
+                    novig = [row for row in ongoing if _novig_variant(row)]
+                    ordinary = [row for row in ongoing if not _novig_variant(row)]
                     legacy = [row for row in live_rows if row['config']['depth_policy'] != paper_depth.LIVE_NET_POLICY]
                     sample = _read_occurrence(db, game, legacy, at) if legacy else (None, None, None)
                     clocks = dict(dispatch_clocks, snapshot_at=at)
                     if not ongoing:
                         return _write_occurrence(db, rows, at, *sample, clocks=clocks)
                     clocks['input_read_started_at'] = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
-                    live_sample = _read_occurrence(db, game, ongoing, at, observed=True)
+                    live_sample = _read_occurrence(db, game, ordinary, at, observed=True) if ordinary else None
+                    novig_sample = (_read_occurrence(db, game, novig, at, observed=True, venue='novig',
+                        post_only=any(_novig_variant(row) == 'post_only' for row in novig)) if novig else None)
                     clocks['input_read_finished_at'] = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
                 # Open a fresh READ COMMITTED transaction for current-authority
                 # validation after the sizing snapshot. Keep the per-game lock.
@@ -712,7 +822,7 @@ def _publish_occurrence(db, game, dispatch_clocks):
                 with ExitStack() as guard, db.transaction():
                     db.execute("SET LOCAL statement_timeout='4s'")
                     db.execute('SET LOCAL jit=off')
-                    return _write_occurrence(db, rows, at, *sample, live_sample=live_sample,
+                    return _write_occurrence(db, rows, at, *sample, live_sample=live_sample, novig_sample=novig_sample,
                                              guard=guard, identity=identity, clocks=clocks)
             except SerializationFailure:
                 # A concurrent writer can change the trail or schedule.
@@ -724,6 +834,37 @@ def _publish_occurrence(db, game, dispatch_clocks):
         db.execute(f'SELECT pg_advisory_unlock{lock}', lock_args)
 
 
+def _acknowledge_novig_week(db, at, rows):
+    campaign = db.execute('''SELECT c.id,c.payload,retired.cutoff_at,ack.checked_at,ack.due_games
+        FROM public.paper_campaign c
+        LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
+        LEFT JOIN public.paper_novig_week_collector ack ON ack.campaign_id=c.id
+        WHERE c.payload->>'experiment_key'='novig-final-ten-minutes-1' AND c.payload->>'variant'='win_25'
+          AND %s >= (c.payload->>'activation_at')::timestamptz AND %s < (c.payload->>'expires_at')::timestamptz
+          AND (retired.cutoff_at IS NULL OR %s < retired.cutoff_at)''', (at, at, at)).fetchone()
+    if not campaign:
+        return
+    due = len({(row['source_event_id'], row['starts_at']) for row in rows
+               if _novig_variant(row) and not row['invalidated'] and _within_read_window(row, at)})
+    if campaign['checked_at'] and due == campaign['due_games'] and at - campaign['checked_at'] < timedelta(seconds=15):
+        return
+    config = campaign['payload']
+    until = min(stamp(config['expires_at']), campaign['cutoff_at'] or stamp(config['expires_at']))
+    future = db.execute('''WITH slate AS (
+        SELECT COALESCE(clock.starts_at,e.scheduled_start::timestamptz)-interval '10 minutes' AS opens_at
+        FROM public.current_event e LEFT JOIN public.pregame_clock clock
+            ON (clock.source_event_id,clock.source_starts_at)=(e.native_event_id,e.scheduled_start::timestamptz)
+        WHERE e.provider='sportsgameodds' AND e.competition=ANY(%s)
+          AND e.scheduled_start::timestamptz>%s
+          AND e.facts->>'home' IS NOT NULL AND e.facts->>'away' IS NOT NULL
+          AND NOT COALESCE(''' + phase_closed('e') + ''',false)
+    ) SELECT min(opens_at) AS opens_at FROM slate WHERE opens_at>%s AND opens_at<%s''',
+        (config['leagues'], at, at, until)).fetchone()['opens_at']
+    db.execute('''INSERT INTO public.paper_novig_week_collector (campaign_id,checked_at,due_games,next_window_at)
+        VALUES (%s,%s,%s,%s) ON CONFLICT (campaign_id) DO UPDATE SET checked_at=EXCLUDED.checked_at,
+            due_games=EXCLUDED.due_games,next_window_at=EXCLUDED.next_window_at''', (campaign['id'], at, due, future))
+
+
 def publish(db, *, connector=None, woke_at=None):
     """Dispatch due occurrences. Worker callers supply independent connections."""
     if not db.execute('SELECT pg_try_advisory_lock(%s) AS held', (DISPATCH_LOCK,)).fetchone()['held']:
@@ -733,6 +874,7 @@ def publish(db, *, connector=None, woke_at=None):
             db.execute("SET LOCAL statement_timeout='4s'")
             at = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
             rows = _due(db, at)
+            _acknowledge_novig_week(db, at, rows)
             if not rows:
                 return 0
             dispatch_clocks = dict(woke_at=woke_at or at,

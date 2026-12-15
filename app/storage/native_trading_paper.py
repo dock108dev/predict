@@ -97,13 +97,13 @@ def current_paper_revision(db, *, game, offer, at):
                and row['paper_has_reference'] and _current_reference(row) is None for row in rows)
 
 
-def paper_offers(db, *, game, at, minimum_ev, timings=None, observed=False):
+def paper_offers(db, *, game, at, minimum_ev, timings=None, observed=False, venue=None, post_only=False):
     """Screen one occurrence under the caller's committed read snapshot."""
     timings = {} if timings is None else timings
     rows, _, mode, _, head_count = _current_market_heads(
         db, at=at, timings=timings, games=[game], paper=True, observed=observed,
         parameters=dict(at=at, until=at+HORIZON, show_all=False, show_upcoming=True,
-                        qualified=True, fresh_only=False, sport=None, family=None, venue=None,
+                        qualified=True, fresh_only=False, sport=None, family=None, venue=venue,
                         sort_age=False, pins=[]),
     )
     start = monotonic()
@@ -142,7 +142,11 @@ def paper_offers(db, *, game, at, minimum_ev, timings=None, observed=False):
         except (ArithmeticError, TypeError, ValueError):
             malformed += 1
             continue
-        if not F(1, 4) <= price <= F(3, 4):
+        if post_only:
+            # The maker price is below this ask. The ask's EV and odds band
+            # cannot screen it out before both observed sides are available.
+            candidates[row['snapshot_id']] = row
+        elif not F(1, 4) <= price <= F(3, 4):
             reject('odds_outside_range', row)
         elif probability / price - 1 < minimum_ev:
             reject('ev_below_minimum', row)

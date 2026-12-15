@@ -4,6 +4,7 @@ import {t10TrailHref} from './paper-t10-link.js';
 import {decisionCutoff, validCutoff} from './research-campaigns.js';
 import {bookPrice, tradePrice} from './research-run.js';
 import {priceMath} from './price-math.js';
+import {priceAudit} from './novig-price-audit.js';
 
 const scenarioTitles={
   quoted:'Quoted price',
@@ -166,14 +167,16 @@ const captureReasons={
 const cutTime=value=>validCutoff(value) ? decisionCutoff(value) : 'Not recorded';
 export const captureReason=code=>code.split('; ').map(part=>captureReasons[part] || coverageReason(part)).join(' · ');
 
-const firstStates={trade:'Paper trade',pass:'Recorded pass',verified_pass:'Verified pass',excluded:'Excluded',
+const firstStates={trade:'Paper trade',resting_intent:'Hypothetical resting intent',pass:'Recorded pass',verified_pass:'Verified pass',excluded:'Excluded',
   unevaluated:'Evaluation incomplete',source_failure:'Source failure',
   evidence_failure:'Evidence failure',deadline_miss:'Decision deadline missed'};
 const firstStateCounts={trade:['paper trade'],verified_pass:['verified pass','verified passes'],
+  resting_intent:['resting intent'],
   excluded:['excluded game'],unevaluated:['incomplete evaluation'],pass:['pass without verification','passes without verification'],
   evidence_failure:['lacked evidence','lacked evidence'],source_failure:['sportsbook capture failure'],
   deadline_miss:['missed the processing deadline','missed the processing deadline']};
 const firstReasons={ev_below_floor:'Below the minimum EV',qualified_paper_trade:'Met the experiment rules',
+  post_only_intent_recorded:'Fill estimate unknown',
   qualified_dashboard_trade:'Met the experiment rules',
   pregame_window_closed_without_trade:'The pregame window closed without a paper trade',
   pregame_game_invalidated:'The event closed or moved before the trade',
@@ -238,6 +241,7 @@ function firstDecisionRows(rows, campaign) {
       }
     }
     const audit=node('details');
+    const campaignId = row.campaign_id || campaign;
     const summary=node('summary',row.payload?.quote_deadline_basis==='pregame_lifecycle' ? 'View math' : 'Decision details');
     audit.append(summary);
     for (const ticket of row.payload?.tickets || []) {
@@ -247,6 +251,14 @@ function firstDecisionRows(rows, campaign) {
         side:ticket.side, ev:ticket.ev, fees:true, committed:ticket.cash_commitment_usd,
         winReceipt:ticket.returns?.win, lossReceipt:ticket.returns?.loss, fee:ticket.fee_usd,
         upperBound:ticket.fee_is_upper_bound}));
+      if (campaignId && row.payload?.experiment_key) audit.append(priceAudit(campaignId,ticket.id));
+    }
+    const intent=row.payload?.post_only;
+    if (intent) {
+      audit.append(pairs({'Selection':intent.label,'Limit price':pct(intent.limit_price),
+        'Modeled net EV':pct(intent.ev),'Intended native quantity':intent.evidence?.native_quantity,
+        'Fill estimate':'Unknown'}));
+      if (campaignId) audit.append(priceAudit(campaignId,intent.id));
     }
     audit.append(pairs({
       'Scheduled check':exactClock(row.target_at),'Decision recorded':exactClock(row.decided_at),
@@ -256,7 +268,6 @@ function firstDecisionRows(rows, campaign) {
       ...(row.quote_expires_at ? {[row.payload?.quote_deadline_basis==='pregame_lifecycle'
         ? 'Pregame offer deadline' : 'Recorded confirmation cutoff']:exactClock(row.quote_expires_at)} : {}),
     }));
-    const campaignId = row.campaign_id || campaign;
     if (campaignId && row.game_id) audit.append(link('Capture log',t10TrailHref({...row,campaign_id:campaignId})));
     item.append(detail,audit);
     makeRowClickable(item,summary);
@@ -341,7 +352,7 @@ export function firstDecisions(endpoint,campaign,date) {
       }
       rendered=revision;
       known=new Set(identities);
-      const evaluated=row=>row.state==='trade' || row.evaluation==='verified_pass';
+      const evaluated=row=>row.state==='trade' || ['verified_pass','resting_intent'].includes(row.evaluation);
       const decided=current.filter(evaluated);
       const failed=current.filter(row=>!evaluated(row));
       outcomes.replaceChildren(...firstDecisionGroups(decided,campaign));

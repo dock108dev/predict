@@ -1,0 +1,267 @@
+"""Frozen Novig strategy inputs and exact, independent simulation confirmation."""
+
+from fractions import Fraction as F
+
+from psycopg.types.json import Jsonb
+
+from app.comparison.cashflows import exact_wire
+from app.comparison.execution_contract import expected
+from app.comparison.experiment_depth_execution import evaluate_at_posted_profit
+from app.comparison.native_observation import revision as book_revision, terms_revision
+from app.comparison.sgo_reference import OPPOSITE, american_probability, no_vig_probability
+from app.storage.native_trading_dashboard import current_offers
+from app.storage.pregame_quote_evidence import market_link
+from app.storage.store import stamp
+
+PAIRING_SECONDS = 30
+QUOTE_KEYS = ('event_id', 'market_id', 'outcome_id', 'opposite_outcome_id', 'payout_usd')
+REFERENCE_KEYS = ('side', 'line', 'price_american', 'source_at', 'received_at',
+                  'input_id', 'input_revision', 'odd_id', 'receipt_sha256')
+
+
+def _quote_identity(book):
+    contract = book['contract']
+    return dict({name: book[name] for name in QUOTE_KEYS}, venue=book['venue'],
+                family=contract['family'], period=contract['period'],
+                side=contract['selected_side'], line=contract['signed_line'],
+                native_start_at=contract['starts_at'])
+
+
+def _book_observation(book):
+    ask = (book.get('levels') or [{}])[0]
+    return dict(revision=book_revision(book), ask_price=ask.get('price'),
+                best_bid_price=book.get('selected_best_bid_probability'),
+                available_best_ask_quantity=ask.get('quantity'),
+                source_at=book.get('source_at'), received_at=book['received_at'],
+                lifecycle_until=book.get('lifecycle_valid_until'), valid_until=book.get('valid_until'),
+                fee_terms=book.get('fee'), fee_terms_revision=terms_revision(book),
+                sequence=book.get('sequence'), receipt_id=book.get('receipt_id'),
+                phase=book['contract'].get('phase') or book['contract'].get('event_status'),
+                market_phase=book['contract'].get('market_status'),
+                quantity_unit='native_contracts')
+
+
+def _reference_url(reference, event_links):
+    book = reference['book']
+    if url := market_link(book, (event_links or {}).get(book)):
+        return url
+    urls = {market_link(book, price.get('bookmaker_market_link')) for price in reference['prices']}
+    return next(iter(urls)) if len(urls) == 1 else None
+
+
+def freeze_decision(db, row, ticket, offer, *, observed_at, decided_at):
+    """Called with the decision transaction open. Source rows may rotate immediately afterward."""
+    book, reference, contract = (offer[name] for name in ('book', 'reference', 'record'))
+    event = contract['event']
+    source = db.execute('''SELECT facts#>'{event_context,bookmaker_event_links}' AS links,
+        facts#>>'{event_context,teams,home,name}' AS home, facts#>>'{event_context,teams,away,name}' AS away
+        FROM public.current_sgo_event_frame
+        WHERE event_id=%s AND (facts->>'starts_at')::timestamptz=%s
+          AND received_order<=EXTRACT(EPOCH FROM %s::timestamptz)''',
+        (reference['event_id'], row['starts_at'], observed_at)).fetchone() or {}
+    names = {identity: name for name, identity in event.get('participants', {}).items()}
+    config = row['config']
+    decision = dict(
+        version='novig-price-audit-1', variant=config['variant'], decision_at=decided_at.isoformat(),
+        observed_at=observed_at.isoformat(), offer_id=offer['offer_id'], offer_revision=offer['snapshot_id'],
+        source_event_id=row['source_event_id'], source_start_at=row['starts_at'].isoformat(),
+        kickoff_at=row['decision_deadline'].isoformat(), home=source.get('home') or names.get(event['home']),
+        away=source.get('away') or names.get(event['away']),
+        expected=expected(contract), market=_quote_identity(book), book=_book_observation(book),
+        intended_native_quantity=ticket['evidence']['native_quantity'],
+        modeled_fee_usd=ticket.get('fee_usd'), modeled_net_ev=ticket['ev'],
+        cash_commitment_usd=ticket.get('cash_commitment_usd'),
+        win_receipt_usd=ticket.get('returns', {}).get('win'), loss_receipt_usd=ticket.get('returns', {}).get('loss'),
+        target_profit_usd=config['target_profit_usd'], minimum_ev=config['minimum_ev'],
+        reference=dict(book=reference['book'], event_id=reference['event_id'], market=reference['market'],
+                       selected_side=reference['selected_outcome'], fair_probability=reference['probability'],
+                       selection_policy=reference.get('selection_policy'),
+                       url=_reference_url(reference, source.get('links')),
+                       prices=[{name: price.get(name) for name in REFERENCE_KEYS} for price in reference['prices']]),
+    )
+    if config['variant'] == 'post_only':
+        decision['resting_intent'] = {name: ticket.get(name) for name in (
+            'limit_price', 'fill_state', 'queue_state', 'book_bid', 'book_ask', 'quote_expires_at')}
+    db.execute('''INSERT INTO public.paper_price_audit_decision
+        (campaign_id,ticket_id,game_id,schedule_id,target_at,decided_at,payload)
+        VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING''',
+        (row['campaign_id'], ticket['id'], row['game_id'], row['schedule_id'],
+         row['target_at'], decided_at, Jsonb(decision)))
+    return decision
+
+
+def _outcome_ev(probability, cash, win_receipt, loss_receipt):
+    p, cost = F(probability), F(cash)
+    return exact_wire((p * F(win_receipt) + (1 - p) * F(loss_receipt)) / cost - 1)
+
+
+def simulate_submission(decision, offer, *, at, reason=None):
+    """Observe exact top-level contents and model the order at the submission clock."""
+    result = dict(captured_at=at.isoformat(), evidence_kind='coverage_gap', status='pass',
+                  reason=reason, environment='production_book_simulated', attribution=[])
+    if reason or offer is None:
+        return dict(result, reason=reason or 'exact_novig_quote_unavailable')
+    book = offer['book']
+    market = _quote_identity(book)
+    if market != decision['market']:
+        return dict(result, reason='exact_novig_contract_changed', attribution=['line_mismatch'])
+    observed = _book_observation(book)
+    result.update(evidence_kind='observed_quote', book=observed, offer_revision=offer['snapshot_id'])
+    changes = result['attribution']
+    original = decision['book']
+    if observed['ask_price'] is not None and F(observed['ask_price']) != F(original['ask_price']):
+        changes.append('price_movement')
+    if (original['available_best_ask_quantity'] is not None
+            and (observed['available_best_ask_quantity'] is None
+                 or F(observed['available_best_ask_quantity']) < F(original['available_best_ask_quantity']))):
+        changes.append('depth_loss')
+    if decision['variant'] == 'post_only':
+        intent = decision['resting_intent']
+        bid, ask = observed['best_bid_price'], observed['ask_price']
+        result.update(limit_price=intent['limit_price'], fill_state='unknown', queue_state='unknown')
+        if at >= stamp(intent['quote_expires_at']):
+            return dict(result, reason='post_only_intent_expired')
+        if bid is None or ask is None:
+            return dict(result, reason='post_only_spread_unverified')
+        if not F(bid) < F(intent['limit_price']) < F(ask):
+            return dict(result, reason='post_only_limit_outside_current_spread')
+        return dict(result, status='resting_intent', reason='fill_evidence_unknown')
+    # Use the current lifecycle exactly as the live paper decision owner does,
+    # with the originally frozen fair probability.
+    deadline = min(stamp(decision['kickoff_at']), stamp(market['native_start_at']),
+                   stamp(offer['state']['ranked_until']))
+    depth = evaluate_at_posted_profit(dict(book, valid_until=deadline.isoformat(), reason=None), at=at,
+        target=decision['target_profit_usd'], expected=decision['expected'], fees_enabled=True,
+        probability=decision['reference']['fair_probability'])
+    ev, quantity = depth.get('modeled_net_ev'), depth.get('modeled_native_quantity')
+    fee, win = depth.get('modeled_fee_usd'), depth.get('modeled_win_profit_usd')
+    if observed['fee_terms_revision'] != original['fee_terms_revision'] or (
+            fee is not None and decision['modeled_fee_usd'] is not None and F(fee) != F(decision['modeled_fee_usd'])):
+        changes.append('fee_difference')
+    qualifying = (depth.get('eligible') and ev is not None and F(ev) > F(decision['minimum_ev'])
+                  and win is not None and F(win) >= F(decision['target_profit_usd'])
+                  and F(1, 4) <= F(depth['limit_price']) <= F(3, 4))
+    reason = depth.get('reason') or ('ev_below_minimum' if ev is not None and F(ev) <= F(decision['minimum_ev'])
+                                    else 'odds_outside_range')
+    return dict(result, evidence_kind='simulated_fill' if qualifying else 'observed_quote',
+                status='qualifies' if qualifying else 'pass', reason=None if qualifying else reason,
+                intended_native_quantity=quantity, modeled_fee_usd=fee, modeled_net_ev=ev,
+                win_profit_usd=win, max_supported_net_win_usd=depth['at_price_liquidity'].get('total_net_win_profit_usd'))
+
+
+def observe_submission(db, decision, *, at):
+    if at >= stamp(decision['kickoff_at']):
+        return simulate_submission(decision, None, at=at, reason='pregame_window_closed')
+    kickoff = db.execute('''SELECT starts_at FROM public.pregame_clock
+        WHERE (source_event_id,source_starts_at)=(%s,%s)''',
+        (decision['source_event_id'], decision['source_start_at'])).fetchone()
+    if kickoff and kickoff['starts_at'] != stamp(decision['kickoff_at']):
+        return simulate_submission(decision, None, at=at, reason='occurrence_rescheduled')
+    rows = current_offers(db, ids=[decision['offer_id']], at=at,
+        games=[(decision['source_event_id'], stamp(decision['source_start_at']))],
+        paper=True, observed=True, exact=True)
+    if not rows:
+        return simulate_submission(decision, None, at=at)
+    offer = rows[0]
+    state = offer['state']
+    if state['game_closed'] or state['outside_window']:
+        return simulate_submission(decision, None, at=at, reason='pregame_window_closed')
+    if state['schedule_changed']:
+        return simulate_submission(decision, None, at=at, reason='occurrence_rescheduled')
+    if not state['fresh']:
+        return simulate_submission(decision, None, at=at, reason=state['book_reason'] or 'exact_novig_offer_withdrawn')
+    if not offer['book'] or offer['book']['venue'] != 'novig':
+        return simulate_submission(decision, None, at=at)
+    return simulate_submission(decision, offer, at=at)
+
+
+def compare_sportsbook(decision, capture, *, tolerance_seconds):
+    """Attribute independent reference movement only after exact pair and clock checks."""
+    result = dict(capture, tolerance_seconds=tolerance_seconds, attribution=[])
+    if capture['status'] != 'observed':
+        return result
+    decision_clock = stamp(decision['observed_at'])
+    capture_clock = stamp(capture['captured_at'])
+    skew = (capture_clock - decision_clock).total_seconds()
+    late = abs(skew) > tolerance_seconds or capture_clock >= stamp(decision['kickoff_at'])
+    market, reference = decision['market'], decision['reference']
+    source_skews = {price['side']: (capture_clock - stamp(price['source_at'])).total_seconds()
+                    for price in reference['prices'] if price.get('source_at')}
+    result.update(pairing_seconds=skew, pairing_status='late' if late else 'within_tolerance',
+                  reference_source_skew_seconds=source_skews)
+    identity = (capture['book'] == reference['book'] and capture['event_id'] == reference['event_id']
+                and stamp(capture['kickoff_at']) == stamp(decision['source_start_at'])
+                and capture['family'] == market['family'] and capture['period'] == market['period'])
+    if not identity:
+        return dict(result, status='coverage_gap', reason='sportsbook_contract_unverified')
+    side = market['side']
+    prices = {price['side']: price for price in capture['prices']}
+    if len(capture['prices']) != 2 or set(prices) != {side, OPPOSITE[side]}:
+        return dict(result, status='coverage_gap', reason='sportsbook_pair_unverified')
+    wanted = {price['side']: price for price in reference['prices']}
+    observed_lines = {s: None if p['line'] is None else F(p['line']) for s, p in prices.items()}
+    expected_lines = {s: None if p['line'] is None else F(p['line']) for s, p in wanted.items()}
+    if observed_lines != expected_lines:
+        return dict(result, status='line_mismatch', attribution=['line_mismatch'])
+    if late:
+        return dict(result, status='coverage_gap', reason='sportsbook_capture_late')
+    new = {s: american_probability(p['price_american']) for s, p in prices.items()}
+    probability = no_vig_probability(new[side], new[OPPOSITE[side]])
+    changes = (['reference_price_difference'] if any(
+        value != american_probability(wanted[s]['price_american']) for s, value in new.items()) else [])
+    cash, win, loss = (decision.get(name) for name in ('cash_commitment_usd', 'win_receipt_usd', 'loss_receipt_usd'))
+    ev = _outcome_ev(probability, cash, win, loss) if all(value is not None for value in (cash, win, loss)) else None
+    return dict(result, status='paired', fair_probability=exact_wire(probability), modeled_net_ev=ev,
+                attribution=changes)
+
+
+def read_audit(db, campaign_id, ticket_id):
+    """Read only retained evidence. Working books cannot substitute for a missing stage."""
+    row = db.execute('''SELECT d.*,s.payload AS dispatch,r.payload AS reference,(r.screenshot IS NOT NULL) AS screenshot_available
+        FROM public.paper_price_audit_decision d
+        LEFT JOIN public.paper_price_audit_dispatch s USING (campaign_id,ticket_id)
+        LEFT JOIN public.paper_price_audit_sportsbook r USING (campaign_id,ticket_id)
+        WHERE (d.campaign_id,d.ticket_id)=(%s,%s)''', (campaign_id, ticket_id)).fetchone()
+    if row is None:
+        return None
+    decision = row['payload']
+    dispatch = row['dispatch'] or dict(status='pending')
+    direct = row['reference'] or dict(status='pending' if decision['variant'] == 'win_25' else 'not_sampled')
+    direct = dict(direct, screenshot_available=row['screenshot_available'])
+    return dict(campaign_id=campaign_id, game_id=row['game_id'], schedule_id=row['schedule_id'],
+                ticket_id=ticket_id, decided_at=row['decided_at'].isoformat(),
+                decision_quote=decision, simulated_submission=dispatch, direct_sportsbook=direct,
+                attribution=sorted(set(dispatch.get('attribution', []) + direct.get('attribution', []))))
+
+
+def read_screenshot(db, campaign_id, ticket_id):
+    row = db.execute('''SELECT payload->>'screenshot_content_type' AS mime,screenshot
+        FROM public.paper_price_audit_sportsbook
+        WHERE (campaign_id,ticket_id)=(%s,%s) AND screenshot IS NOT NULL''',
+        (campaign_id, ticket_id)).fetchone()
+    return (row['mime'], bytes(row['screenshot'])) if row else None
+
+
+def pending(db, table, *, baseline=False):
+    if table not in ('dispatch', 'sportsbook'):
+        raise ValueError('Unknown price audit stage.')
+    # LIMIT bounds one poll under a simultaneous slate. The oldest awaiting
+    # exact decision remains visible after collector restarts.
+    return db.execute(f'''SELECT d.campaign_id,d.ticket_id,d.payload
+        FROM public.paper_price_audit_decision d
+        WHERE (%s=false OR d.payload->>'variant'='win_25') AND NOT EXISTS (
+            SELECT 1 FROM public.paper_price_audit_{table} s
+            WHERE (s.campaign_id,s.ticket_id)=(d.campaign_id,d.ticket_id))
+        ORDER BY d.decided_at,d.ticket_id LIMIT 8''', (baseline,)).fetchall()
+
+
+def save_stage(db, stage, pending_row, captured_at, payload, screenshot=None):
+    values = (pending_row['campaign_id'], pending_row['ticket_id'], captured_at, Jsonb(payload))
+    if stage == 'dispatch':
+        db.execute('''INSERT INTO public.paper_price_audit_dispatch VALUES (%s,%s,%s,%s)
+            ON CONFLICT DO NOTHING''', values)
+    elif stage == 'sportsbook':
+        db.execute('''INSERT INTO public.paper_price_audit_sportsbook VALUES (%s,%s,%s,%s,%s)
+            ON CONFLICT DO NOTHING''', (*values, screenshot))
+    else:
+        raise ValueError('Unknown price audit stage.')

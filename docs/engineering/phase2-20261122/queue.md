@@ -2,6 +2,18 @@
 
 The [Predict redesign delivery tracker](../../design/redesign-delivery.md) records the Markets, Games and quantitative research assignment. This queue retains the operational pipeline and release history.
 
+## Active experiment — Novig · Final 10 Minutes
+
+The December 15 assignment deploys and starts the 168-hour Novig paper week.
+The initial release includes three isolated variants, retained price audit
+and a disarmed Convert to live preview. The release finishes with installed
+activation readback and collector schedule acknowledgement.
+
+Started from local `9a3bedd9` with the Polymarket US source follow-up in
+progress. Before rollout, the hosted web, collector and archive were on
+`382e71b8` with schema 148 and healthy services. Win $25 · After fees · Dec 8
+was active, collection dispatch was enabled and no sources were paused.
+
 ## Active follow-up — Fee coverage, dashboard recovery and archive gaps
 
 The December 14 hosted watch ran from 7:08 to 8:38 PM Eastern. SGO reference

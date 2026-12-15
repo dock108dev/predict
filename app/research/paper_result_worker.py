@@ -15,6 +15,7 @@ from app.collection.odds_http import BudgetStop
 from app.collection.current_policy import DEFAULT
 from app.diagnostics import failure
 from app.research import evidence_publication, experiment, market_census, paper_board, paper_live_results, records
+from app.research import paper_price_audit_worker
 from app.storage.paper_t10_trail import UPDATES_CHANNEL
 from app.storage.store import connect
 
@@ -185,7 +186,11 @@ def main(*, report=_ignore):
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     first = Thread(target=_supervise_first_decisions, args=(stop, report), name='paper-first-dispatch', daemon=True)
+    audits = [Thread(target=paper_price_audit_worker.run, args=(stop, stage),
+                     name=f'paper-price-audit-{stage}', daemon=True) for stage in ('dispatch', 'sportsbook')]
     first.start()
+    for worker in audits:
+        worker.start()
     try:
         run(stop, report=report)
     finally:
