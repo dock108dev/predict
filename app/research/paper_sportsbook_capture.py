@@ -98,8 +98,9 @@ def firecrawl(url, profile, family, *, api_key, asset_host, client, now):
 def _public_firecrawl(decision, *, client, now):
     """Capture the sportsbook's rendered event and screenshot in one uncached read."""
     book, url = (decision['reference'][field] for field in ('book', 'url'))
+    page_request = sportsbook_event_page.public_event_request(book, url)
     with client.stream('POST', FIRECRAWL_URL, follow_redirects=False,
-                       json=dict(url=url, maxAge=0, storeInCache=False, proxy='basic', timeout=16000,
+                       json=dict(**page_request, maxAge=0, storeInCache=False, proxy='basic', timeout=16000,
                                  onlyMainContent=False, formats=['rawHtml', {'type': 'screenshot'}])) as response:
         if response.status_code == 429:
             raise ValueError('sportsbook_firecrawl_rate_limited')

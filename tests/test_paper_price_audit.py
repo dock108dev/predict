@@ -217,13 +217,14 @@ def test_draftkings_canonical_redirect_and_main_board_ignore_player_markets():
 
 
 def test_caesars_canonical_event_keeps_same_sport_and_uuid():
-    from app.research.sportsbook_event_page import extract
+    from app.research.sportsbook_event_page import extract, public_event_request
 
     decision, _ = fixture()
     event_id = 'bea8acbd-dd19-4bb4-82b8-7e66324b6af8'
     decision['reference'].update(book='caesars',
         url=f'https://sportsbook.caesars.com/us/nj/bet/americanfootball/{event_id}/sam-houston-at-nevada')
     rendered = f'https://sportsbook.caesars.com/sport/americanfootball/event/{event_id}'
+    assert public_event_request('caesars', decision['reference']['url']) == {'url': rendered, 'waitFor': 1500}
     html = _fan_duel_event(rendered, START, [
         _button('Sam Houston, Spread, odds at -112 with a +14.5 line'),
         _button('Nevada, Spread, odds at -109 with a -14.5 line'),

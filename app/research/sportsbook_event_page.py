@@ -103,6 +103,14 @@ def same_event_url(book, linked, rendered):
     return bool(linked and rendered == linked)
 
 
+def public_event_request(book, url):
+    """Keep the linked event ID when requesting Caesars' reviewed canonical page."""
+    if book == 'caesars' and (identity := _caesars_event(url)):
+        sport, event_id = identity
+        return {'url': f'https://sportsbook.caesars.com/sport/{sport}/event/{event_id}', 'waitFor': 1500}
+    return {'url': url}
+
+
 def _team(value):
     return ' '.join(value.casefold().split())
 
