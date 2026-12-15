@@ -129,7 +129,8 @@ def retail_order(row, terms, cost, fee):
             return rate, max(map(F, precisions)) + F('0.000001')
         evaluated.win_fee_bounds = win_fee_bounds
         return evaluated, dict(evidence, balance_precisions_considered=list(precisions)), None
-    if venue == 'prophetx' and row['league'] == 'NHL' and evidence.get('nhl_taker_coefficient'):
+    if venue == 'prophetx' and (evidence.get('straight_taker_coefficient') is not None
+            or row['league'] == 'NHL' and evidence.get('nhl_taker_coefficient') is not None):
         def evaluated(levels, stake):
             model = prophetx_public_fee(row, at=row['captured_at'], review=evidence,
                                         quantity=sum(q for _, q in levels), fills=[(q, p) for p, q in levels])
@@ -151,6 +152,8 @@ def _estimated_win_fee_bounds(row, fee, cost):
             return F(evidence['fee_rate']) * (1 - cost), F('0.01')
         if row['league'] == 'NHL' and evidence.get('nhl_taker_coefficient') is not None:
             return quadratic_fee(F(evidence['nhl_taker_coefficient']), F(1), cost), F('0.005')
+        if evidence.get('straight_taker_coefficient') is not None:
+            return quadratic_fee(F(evidence['straight_taker_coefficient']), F(1), cost), F('0.005')
     if (venue == 'novig' and row['source']['provider'] == 'sportsgameodds'
             and (evidence.get('basis') == 'reviewed_retail_pregame_straight'
                  or (evidence.get('catalog_fee_terms') or {}).get('charged') == 'WHEN_LIVE')):

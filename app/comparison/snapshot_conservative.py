@@ -13,7 +13,7 @@ POLICY=ROOT/'app/fixtures/conservative-conditional-fees-policy-20261104.json'
 
 
 def prophetx_nhl_taker_order(fills, *, coefficient):
-    """Price ordered (contracts, price) fills of one new NHL taker order."""
+    """Price ordered (contracts, price) fills using the public carry rule."""
     quantity = cost = fee = carry = F(0)
     trace = []
     rate = F(coefficient)
@@ -74,8 +74,12 @@ def prophetx_public_fee(row, *, at, review=None, quantity=None, fills=None, phas
             raise ValueError(evidence['unavailable_reason'])
         if not applies(evidence, at):
             raise ValueError('conditional_fee_review_expired_or_not_effective')
-        if 'nhl_taker_coefficient' in evidence:
-            policy = dict(policy, version='public-straight-trades-20261105',
+        straight_rate = evidence.get('straight_taker_coefficient')
+        taker_rate = straight_rate if straight_rate is not None else (
+            evidence.get('nhl_taker_coefficient') if row['league'] == 'NHL' else None)
+        if straight_rate is not None or 'nhl_taker_coefficient' in evidence:
+            policy = dict(policy, version=('public-straight-trades-20261209' if straight_rate is not None
+                                           else 'public-straight-trades-20261105'),
                 prophetx=evidence['applicability'], public_schedule=evidence['version'])
         source, original = row['source'], row['original']
         quote_units = {'the_odds_api': 'decimal_odds', 'sportsgameodds': 'american_odds', ODDSLINK: 'american_odds'}
@@ -83,7 +87,7 @@ def prophetx_public_fee(row, *, at, review=None, quantity=None, fills=None, phas
                 or quote_units.get(source['provider']) != original['units']):
             raise ValueError('prophetx_public_site_straight_mapping_unsupported')
         if (source['provider'] in ('sportsgameodds', ODDSLINK) and row['league'] == 'NHL'
-                and 'nhl_taker_coefficient' not in evidence):
+                and taker_rate is None):
             raise ValueError('prophetx_nhl_taker_schedule_required')
         from app.dashboard.current_contract import price as claim_cost
 
@@ -96,17 +100,19 @@ def prophetx_public_fee(row, *, at, review=None, quantity=None, fills=None, phas
             raise ValueError('prophetx_positive_quantity_required')
 
         fill_count = 1
-        if row['league'] == 'NHL' and 'nhl_taker_coefficient' in evidence:
+        if taker_rate is not None:
             order = ((size, price),) if fills is None else fills
-            filled, cost, fee, trace = prophetx_nhl_taker_order(order, coefficient=evidence['nhl_taker_coefficient'])
+            filled, cost, fee, trace = prophetx_nhl_taker_order(order, coefficient=taker_rate)
             if quantity is not None and size != filled:
                 raise ValueError('prophetx_nhl_fill_quantity_mismatch')
             size, fill_count = filled, len(trace)
             risk, receipt = cost + fee, size
-            assumptions = ['Public retail NHL straight contract modeled as taker fills of one new order.',
+            scope = 'straight contract' if straight_rate is not None else 'NHL straight contract'
+            assumptions = [f'Public retail {scope} modeled as taker fills of one new order.',
                 'Each fill rounds half up to cents and carries the remainder to the next fill of that order.',
                 'The model assumes a marketable limit order at the quoted price. The site deducts market-order fees from the entered amount.']
-            treatment = 'upfront_public_site_nhl_taker_fee'
+            treatment = ('upfront_public_site_straight_taker_fee' if straight_rate is not None
+                         else 'upfront_public_site_nhl_taker_fee')
             details = dict(rounding='half_up_cent_with_order_carry', rounding_trace=trace)
         else:
             if fills is not None:

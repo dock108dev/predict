@@ -116,14 +116,14 @@ async def fetch(client, url, limit, *, query=None, fresh=False):
         return bytes(content), receipt
 
 
-async def refresh(state, retrieve, *, clock=now, load=lifecycle.approved, allowed=lambda: True):
+async def refresh(state, retrieve, *, clock=now, load=None, allowed=lambda: True):
     """Verify the reviewed artifact as a whole. A new byte revision needs review."""
     state = dict(state or {})
     evidence = {}
     approval_id = None
     url = None
     try:
-        approval = load()
+        approval = load() if load is not None else lifecycle.approval_at(stamp(clock()))
         lifecycle.validate_rules(approval['rules'])
         approval_id = hashed(approval)
         async with asyncio.timeout(16):
@@ -145,8 +145,10 @@ async def refresh(state, retrieve, *, clock=now, load=lifecycle.approved, allowe
         if prior and prior.get('approval') == approval_id:
             raise ReviewRequired('prior_change_requires_explicit_review')
     except ReviewRequired as exc:
-        state.setdefault('review_required', dict(approval=approval_id, reason=str(exc),
-            detected_at=clock(), retrieval=evidence))
+        if (state.get('review_required') or {}).get('approval') != approval_id or not state.get('review_required'):
+            detected_at = (state.get('review_required') or {}).get('detected_at') or clock()
+            state['review_required'] = dict(approval=approval_id, reason=str(exc),
+                detected_at=detected_at, retrieval=evidence)
         outcome, reason = 'review_required', str(exc)
     except RetrievalFailed as exc:
         evidence['failed_request'] = exc.receipt
@@ -169,12 +171,14 @@ async def refresh(state, retrieve, *, clock=now, load=lifecycle.approved, allowe
             verified_at=verified_at, review_before=(stamp(verified_at) + REVIEW_WINDOW).isoformat())
         verified['revision'] = hashed(verified)
         outcome = 'unchanged_verified' if state.get('last_verified', {}).get('approval_id') == approval_id else 'verified'
+        from app.fees.pricing import apply_public_review
+        apply_public_review(state, prior, lifecycle.VENUE, verified)
         state.update(last_verified=verified)
         state.pop('review_required', None)
         reason = None
     if not allowed():
         return None
-    return record_attempt(state, outcome, reason, evidence, clock)
+    return record_attempt(state, outcome, reason, evidence, clock, approval_id=approval_id)
 
 
 async def refresh_product(key, state, retrieve, *, clock=now, allowed=lambda: True):
@@ -271,7 +275,8 @@ async def run(runtime):
     """The local data owner runs this independently of price acquisition."""
     def allowed():
         return (runtime.service.config['enabled'] and not runtime.stopping.is_set()
-                and not runtime.global_stopped and 'the_odds_api' not in runtime.paused_sources)
+                and not runtime.global_stopped
+                and not runtime.paused_sources.intersection({'the_odds_api', 'prophetx'}))
 
     def load():
         with runtime.connector() as db:
@@ -289,7 +294,11 @@ async def run(runtime):
             if allowed():
                 try:
                     previous = await asyncio.to_thread(load)
-                    if not previous or stamp(previous['next_attempt_at']) <= stamp(now()):
+                    at = stamp(now())
+                    approval = hashed(lifecycle.approval_at(at))
+                    if (not previous or stamp(previous['next_attempt_at']) <= at
+                            or approval not in ((previous.get('review_required') or {}).get('approval'),
+                                                (previous.get('last_attempt') or {}).get('approval_id'))):
                         updated = await refresh(previous, retrieve, allowed=allowed)
                         if updated is not None and allowed():
                             await asyncio.to_thread(save, updated)

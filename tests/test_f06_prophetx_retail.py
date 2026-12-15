@@ -46,6 +46,28 @@ def test_official_single_fill(review):
         raw_fill_fee_usd='0.8246', carry_in_usd='0', fee_usd='0.82', carry_out_usd='0.0046')]
 
 
+def test_december_public_straight_taker_replaces_commission_for_retail_only():
+    at = lifecycle.RETAIL_STRAIGHT_REVIEWED_AT
+    approval = lifecycle.approval_at(at)
+    state = dict(last_verified=dict(approval=approval, verified_at=at.isoformat(),
+        review_before=(at + timedelta(hours=24)).isoformat(), revision='fixture',
+        retrieval=dict(document=dict(sha256=approval['document_sha256']))))
+    review = lifecycle.basis(state, at)
+    row = dict(retail_row('NBA', '0.62'), start_at=(at + timedelta(hours=2)).isoformat())
+    single = prophetx_public_fee(row, at=at.isoformat(), review=review, quantity='100')
+    assert single['trade_fee_usd'] == '0.59'
+    assert single['normalization_risk_usd'] == '62.59'
+    assert not single['account_verified'] and not single['execution_qualified']
+    split = prophetx_public_fee(row, at=at.isoformat(), review=review,
+                                fills=[(33, '0.40'), (67, '0.40')])
+    assert split['trade_fee_usd'] == '0.6'
+    assert [f['fee_usd'] for f in split['details']['rounding_trace']] == ['0.2', '0.4']
+    assert split['details']['rounding_trace'][0]['carry_out_usd'] == '-0.002'
+    native = dict(row, source=dict(provider='prophetx', native_side='taker'))
+    assert prophetx_public_fee(native, at=at.isoformat(), review=review)['reason'] == (
+        'prophetx_public_site_straight_mapping_unsupported')
+
+
 @pytest.mark.parametrize('phase', ['scheduled', 'live'])
 @pytest.mark.parametrize('provider', ['sportsgameodds', 'oddslink_public_board'])
 def test_aggregate_american_prices_use_retail_straight_fees_without_depth(review, phase, provider):

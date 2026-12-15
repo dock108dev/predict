@@ -112,7 +112,7 @@ def posted_fee(rule, *, price, quantity, stake):
         entry = rounded(raw, F('0.01'), ROUND_HALF_EVEN)
     elif formula == 'novig_pregame':
         entry = rounded(raw, F('0.00001'), ROUND_HALF_UP)
-    elif formula == 'prophetx_nhl_taker':
+    elif formula in ('prophetx_nhl_taker', 'prophetx_straight_taker'):
         entry = rounded(raw, F('0.01'), ROUND_HALF_UP)
     elif formula == 'prophetx_commission':
         raw = gains_fee(rate, quantity, stake)

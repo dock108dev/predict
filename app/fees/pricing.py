@@ -19,6 +19,7 @@ FORMULAS = {
     "novig_pregame",
     "prophetx_commission",
     "prophetx_nhl_taker",
+    "prophetx_straight_taker",
 }
 
 
@@ -126,6 +127,8 @@ def select(rules, venue, league, at):
 def apply_public_review(state, prior, key, verified):
     """Activate a verified replacement for the previously shipped public rules."""
     receipt = verified["retrieval"].get("reviewed_receipt") or {}
+    formula = None
+    suffix = ":MLB"
     if key == KEYS["novig"] and receipt.get("pregame_straight_taker_coefficient") == "0.03":
         venue, old_id, new_id, rate, step = (
             "novig", "novig-conditional-20261110-review", "novig-pregame-retail-20261214", "0.03", "0.01",
@@ -134,17 +137,26 @@ def apply_public_review(state, prior, key, verified):
         venue, old_id, new_id, rate, step = (
             "kalshi", "kalshi-conditional-20261110-review", "kalshi-sports-20261214", "0.07", "1",
         )
+    elif key == KEYS["prophetx"] and verified["approval"]["published_version"] == "1.1":
+        venue, old_id, new_id, step = "prophetx", "prophetx-retail-straight-1.0", "prophetx-retail-straight-1.1", "0.01"
+        formula, suffix = "prophetx_straight_taker", ":NHL"
+        rate = verified["approval"]["rules"][0]["terms"]["straight_taker_coefficient"]
     else:
         return
     rules = state.get("pricing_rules") or []
+    deadline = verified.get("review_before")
     if any(rule["id"] == new_id for rule in rules):
+        if deadline and venue == "prophetx":
+            state["pricing_rules"] = validate([
+                dict(rule, effective_to=deadline) if rule["id"] == new_id else rule for rule in rules
+            ], venue)
         return
     starts = verified["verified_at"]
     detected = (prior or {}).get("detected_at") or starts
     ending = min(starts, detected, key=stamp)
     historical = []
     for rule in rules:
-        if (rule["profile"] == "conservative_public" and rule["id"] in (old_id, old_id + ":MLB")
+        if (rule["profile"] == "conservative_public" and rule["id"] in (old_id, old_id + suffix)
                 and not rule["effective_to"]):
             if stamp(rule["effective_from"]) < stamp(ending):
                 historical.append(dict(rule, effective_to=ending))
@@ -154,10 +166,11 @@ def apply_public_review(state, prior, key, verified):
            for rule in historical):
         return
     state["pricing_rules"] = validate([*historical, dict(
-        id=new_id, formula="novig_pregame" if venue == "novig" else "kalshi_taker",
+        id=new_id, formula=formula or ("novig_pregame" if venue == "novig" else "kalshi_taker"),
         rate=rate, multiplier="1", balance_precision="0.01", quantity_step=step,
-        league=None, effective_from=starts, effective_to=None,
-        source_url=verified["approval"]["url"], profile="conservative_public",
+        league=None, effective_from=starts, effective_to=deadline,
+        source_url=verified["approval"].get("url") or verified["approval"]["source_url"],
+        profile="conservative_public",
     )], venue)
 
 
@@ -315,6 +328,8 @@ def seed(db, *, at):
             "novig": "novig_pregame",
             "prophetx": "prophetx_commission",
         }[venue]
+        if venue == "prophetx" and "straight_taker_coefficient" in terms:
+            formula = "prophetx_straight_taker"
         rule = dict(
             id=terms["version"],
             formula=formula,

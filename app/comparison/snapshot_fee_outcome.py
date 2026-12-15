@@ -47,7 +47,7 @@ def outcome(row, *, at, phase, review, quantity='1'):
                 'retrieval', 'review_basis', 'product', 'profile', 'allowed_taker_coefficients',
                 'verification_revision', 'standing_public_terms',
                 'recheck_due_at', 'verification_scope', 'nhl_taker_coefficient', 'nhl_maker_coefficient',
-                'nhl_rounding', 'commission_basis'):
+                'nhl_rounding', 'commission_basis', 'straight_taker_coefficient', 'straight_rounding'):
         if key in review:
             evidence[key] = review[key]
     if review.get('unavailable_reason'):

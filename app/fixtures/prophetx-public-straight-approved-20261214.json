@@ -1,0 +1,27 @@
+{
+  "venue": "prophetx",
+  "profile": "manual_retail",
+  "product": "straight_contract",
+  "source_url": "https://www.prophetx.co/lobby/t-c/trading-fees",
+  "document_url": "https://framerusercontent.com/assets/AIDohg4MKeEC0YBoWdB89MFJ0.pdf",
+  "document_sha256": "6f28eccda25e43c81fee5370e8941603bae30028ecacb641e9b697f33356d91c",
+  "text_sha256": "7093214dd6eeb461fa1631a44342674a72ce30042d9f7fff7b3688a83b69a91b",
+  "published_version": "1.1",
+  "published_update": "December 9, 2026",
+  "rules": [
+    {
+      "version": "prophetx-retail-straight-1.1",
+      "effective_from": null,
+      "market_id": null,
+      "terms": {
+        "fee_rate": "0.025",
+        "straight_taker_coefficient": "0.025",
+        "straight_maker_coefficient": "0.01",
+        "straight_rounding": "half_up_cent_with_order_carry",
+        "straight_fee_timing": "fill",
+        "straight_market_order_funding": "fee_from_entered_amount",
+        "schedule_application": "order_placement"
+      }
+    }
+  ]
+}

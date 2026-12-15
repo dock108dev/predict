@@ -12,6 +12,8 @@ from .public_reasons import public_reason_fields
 VENUE = 'prophetx'
 SOURCE_URL = 'https://www.prophetx.co/lobby/t-c/trading-fees'
 APPROVAL = Path(__file__).resolve().parents[1] / 'fixtures/prophetx-public-straight-approved.json'
+RETAIL_STRAIGHT_APPROVAL = APPROVAL.with_name('prophetx-public-straight-approved-20261214.json')
+RETAIL_STRAIGHT_REVIEWED_AT = stamp('2026-12-15T03:14:00Z')
 REVIEW_REQUIRED = 'public_fee_schedule_review_required'
 SCOPE = 'Public retail straight contracts. NHL fees apply per fill. Other events use positive net gains per market.'
 
@@ -44,30 +46,41 @@ def validate_rules(rules):
         keys.add(key)
         versions.add(rule['version'])
         terms = rule['terms']
-        for field in ('fee_rate', 'nhl_taker_coefficient', 'nhl_maker_coefficient'):
+        straight = 'straight_taker_coefficient' in terms
+        prefix = 'straight' if straight else 'nhl'
+        for field in ('fee_rate', prefix + '_taker_coefficient', prefix + '_maker_coefficient'):
             if not 0 <= Fraction(terms[field]) <= 1:
                 raise ValueError('invalid_fee_rate')
-        for field, value in {
-            'nhl_rounding': 'half_up_cent_with_order_carry',
-            'nhl_fee_timing': 'fill',
-            'nhl_market_order_funding': 'fee_from_entered_amount',
-            'commission_basis': 'positive_net_gains_per_market',
-            'commission_timing': 'winning_settlement_for_standalone_position',
+        semantics = {
+            prefix + '_rounding': 'half_up_cent_with_order_carry',
+            prefix + '_fee_timing': 'fill',
+            prefix + '_market_order_funding': 'fee_from_entered_amount',
             'schedule_application': 'order_placement',
-        }.items():
+        }
+        if straight:
+            if terms['fee_rate'] != terms['straight_taker_coefficient']:
+                raise ValueError('fee_terms_require_model_review')
+        else:
+            semantics.update(commission_basis='positive_net_gains_per_market',
+                             commission_timing='winning_settlement_for_standalone_position')
+        for field, value in semantics.items():
             if terms[field] != value:
                 raise ValueError('fee_terms_require_model_review')
     if not defaults and not any(rule['market_id'] is None for rule in rules):
         raise ValueError('missing_default_schedule')
 
 
-def approved():
-    document = json.loads(APPROVAL.read_bytes())
+def approved(path=APPROVAL):
+    document = json.loads(path.read_bytes())
     if (document['venue'], document['profile'], document['product'], document['source_url']) != (
             VENUE, 'manual_retail', 'straight_contract', SOURCE_URL):
         raise ValueError('unsupported_public_fee_scope')
     validate_rules(document['rules'])
     return document
+
+
+def approval_at(at):
+    return approved(RETAIL_STRAIGHT_APPROVAL) if at >= RETAIL_STRAIGHT_REVIEWED_AT else approved()
 
 
 def revision(state):
@@ -128,7 +141,9 @@ def basis(state, at, market_id=None):
                         if rule['effective_from'] else verified['verified_at']),
         effective_time_basis='published_cutover' if rule['effective_from'] else 'prospective_verification',
         next_change_at=cutover, market_override=rule['market_id'],
-        applicability=SCOPE, profile=approval['profile'], product=approval['product'],
+        applicability=('Public retail site straight contracts. Fees apply per fill.'
+                       if 'straight_taker_coefficient' in rule['terms'] else SCOPE),
+        profile=approval['profile'], product=approval['product'],
         schedule_revision=revision(state), verification_revision=verified['revision'], retrieval=receipt,
         **rule['terms'],
         **({'unavailable_reason': REVIEW_REQUIRED} if state.get('review_required') else {}))

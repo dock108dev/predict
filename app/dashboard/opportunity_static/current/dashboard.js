@@ -1925,7 +1925,7 @@ function renderSnapshotClock(packet) {
   snapshotTime.dateTime = at;
   snapshotTime.title = evidenceClock(at);
   snapshotTime.replaceChildren(document.createTextNode(dateTime(at)));
-  if (savedBoard()) snapshotTime.append(' · ', ageNode(at, '', dashboardClock.now()));
+  if (!savedView() && savedBoard()) snapshotTime.append(' · ', ageNode(at, '', dashboardClock.now()));
 }
 
 function renderBoardCoverage(packet) {

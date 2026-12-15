@@ -41,21 +41,28 @@ for deliberate fault injection.
   event history and official rounding section were rechecked. Apply the
   new schedules prospectively after the normal product verification. Model
   Kalshi public estimates with the configured conservative cent grid unless
-  the direct-account precision is independently bound. Keep the ProphetX
-  hold and the SGO Polymarket alias exclusion. The captured alias has neither
+  the direct-account precision is independently bound. The December 9
+  ProphetX retail straight schedule changes the public estimate to an entry
+  fee on each fill, with coefficient 0.025 for takers and cent rounding with
+  order carry. Verify its official PDF prospectively. Keep the ProphetX API
+  account terms and SGO Polymarket alias excluded. The captured alias lacks
   a Polymarket US market ID nor an exact outcome and settlement witness.
   [Novig fee schedule](https://support.novig.com/en/articles/16195057-fees-on-novig)
   · [Kalshi fees](https://kalshi.com/fee-schedule)
   · [Kalshi rounding](https://docs.kalshi.com/getting_started/fee_rounding)
-  · [ProphetX account fees](https://docs.prophetx.co/docs/fees)
+  · [ProphetX retail fee schedule](https://www.prophetx.co/lobby/t-c/trading-fees)
+  · [ProphetX API account fees](https://docs.prophetx.co/docs/fees)
 - The 7:26:22 PM read timeout was Washington Wizards at Boston Celtics,
   7:20 PM target, schedule beginning `d322418f033a`. The 8:14:52 PM timeout
   was Pittsburgh Steelers at Jacksonville Jaguars, 8:05 PM target,
   schedule beginning `6ba079ccd249`. Both trails retain the exact failed
   read clocks and a pass after the decision window closed without a trade.
-  The interrupted reads have no returned quote revision. A trade suppressed
-  by either timeout remains unproven. The two SQL statements timed out
-  screening the scoped working offer heads.
+  The next saved assessments finished at 7:28:58.828 PM for Washington–Boston
+  and 8:14:59.377 PM for Pittsburgh–Jacksonville. Both recovered their read
+  before kickoff and had zero qualified trades in the next saved assessment.
+  The canceled statements have no returned quote revision. Their
+  counterfactual candidate sets remain unknown. Both timed out screening
+  the scoped working offer heads.
 - Hosted locks sampled during the follow-up tied pregame recovery and
   other current-row advisory waiters to research retention accounting and
   native publication. The historical PostgreSQL log also shows the same
@@ -71,6 +78,19 @@ for deliberate fault injection.
   joined snapshot and extracts the book clocks once. Markets wakes with a
   fresh board read. Market Coverage retries transient failures in the same
   filter scope and identifies the last successful read on its saved view.
+- For the archive watch, 105 accepted ordinary attempts had 101 reconstructable
+  page receipts, two empty responses and two cases with incomplete working
+  or pregame membership. Each reconstructed identity used the verified
+  original response, its exact accepted membership and a committed admission
+  clock. The archive already held 84. The existing writer restored and
+  read back the 17 missing identities in a new immutable shard.
+  Its payload SHA-256 is `828ef460a9d59e746a8eaf1a2e798d1fc129afe5f9a2866b95d6bf01fd69b281`.
+  This is a page-receipt result. The aggregate skip counter lacks the
+  individual refused quote-change identities and predecessor inputs.
+- CI run `49453020282` rejected the first candidate before the host handoff.
+  The intentionally saved Markets view must preserve its fixed capture
+  clock after a read error. Relative age now applies to delayed current
+  views, while saved history retains its original date and time.
 
 - The ten saved T−10 captures contain 2,740 offer records with unavailable
   fees. Of those, 1,842 reported no current schedule for Kalshi, Novig or
