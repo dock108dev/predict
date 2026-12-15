@@ -35,11 +35,11 @@ def _reclaim(digest):
         WITH removed AS (
             DELETE FROM public.market_pull_evidence e USING public.market_evidence_archive a
             WHERE e.pull_id=a.pull_id AND a.batch_sha256='{digest}' AND a.verified_at IS NOT NULL
-            RETURNING e.allocation_bytes
+            RETURNING e.pull_id,e.allocation_bytes
         ), marked AS (
             UPDATE public.market_evidence_archive SET reclaimed_at=clock_timestamp()
-            WHERE batch_sha256='{digest}' AND reclaimed_at IS NULL AND EXISTS (SELECT 1 FROM removed)
-            RETURNING pull_id
+            FROM removed WHERE market_evidence_archive.pull_id=removed.pull_id AND reclaimed_at IS NULL
+            RETURNING market_evidence_archive.pull_id
         ) SELECT json_build_object('rows',count(*),'bytes',coalesce(sum(allocation_bytes),0)) FROM removed;""")
     return json.loads(removed)
 
@@ -76,24 +76,7 @@ def _vacuum(digest):
     ])
 
 
-def upload_market_evidence(root, storage, *, reclaim=False):
-    spool = root / 'r2/database-spool'
-    archive = root / 'state/predict-odds/market-evidence-v1'
-    # All current hosted paths share one device. Also check the actual archive
-    # destination if an installation has mounted it separately.
-    if (shutil.disk_usage(spool).free < database_bytes() + MIN_FREE_BYTES + ENCODING_ALLOWANCE + BATCH_BYTES
-            or shutil.disk_usage(archive.parent).free < MIN_FREE_BYTES + BATCH_BYTES):
-        return dict(state='deferred', reason='market_archive_backup_disk_runway')
-    pending = None
-    if reclaim:
-        pending = _sql("""SELECT batch_sha256 FROM public.market_evidence_archive a
-            WHERE (a.verified_at IS NOT NULL AND EXISTS (
-                SELECT 1 FROM public.market_pull_evidence e WHERE e.pull_id=a.pull_id))
-               OR (a.reclaimed_at IS NOT NULL AND a.vacuumed_at IS NULL)
-            ORDER BY a.staged_at,a.pull_id LIMIT 1""")
-    pack = _collector('--verify', pending) if pending else _collector('--stage')
-    if pack is None:
-        return dict(state='caught_up')
+def _verify_offsite(archive, storage, pack):
     digest = pack['sha256']
     if not DIGEST.fullmatch(digest):
         raise ValueError('market_evidence_archive_identity')
@@ -105,12 +88,48 @@ def upload_market_evidence(root, storage, *, reclaim=False):
     # re-verifies both copies before deleting exactly the acknowledged rows.
     _sql(f"""UPDATE public.market_evidence_archive SET verified_at=clock_timestamp()
         WHERE batch_sha256='{digest}' AND verified_at IS NULL""")
-    result = dict(state='verified', batch=digest, rows=pack['rows'], bytes=pack['bytes'], object_key=key)
+    return dict(state='verified', batch=digest, rows=pack['rows'], bytes=pack['bytes'], object_key=key)
+
+
+def upload_market_evidence(root, storage, *, reclaim=False):
+    spool = root / 'r2/database-spool'
+    archive = root / 'state/predict-odds/market-evidence-v1'
+    # All current hosted paths share one device. Also check the actual archive
+    # destination if an installation has mounted it separately.
+    if (shutil.disk_usage(spool).free < database_bytes() + MIN_FREE_BYTES + ENCODING_ALLOWANCE + BATCH_BYTES
+            or shutil.disk_usage(archive.parent).free < MIN_FREE_BYTES + BATCH_BYTES):
+        return dict(state='deferred', reason='market_archive_backup_disk_runway')
+    previous = None
+    online = None
+    if reclaim:
+        pending = _sql("""SELECT batch_sha256 FROM public.market_evidence_archive
+            WHERE reclaimed_at IS NOT NULL AND vacuumed_at IS NULL
+            ORDER BY reclaimed_at,pull_id LIMIT 1""")
+        if pending and not protected_capture_pending():
+            previous = _verify_offsite(archive, storage, _collector('--verify', pending))
+            if not protected_capture_pending():
+                previous['vacuum'] = _vacuum(pending)
+        if not pending or (previous or {}).get('vacuum', {}).get('state') == 'completed':
+            online = _sql("""SELECT a.batch_sha256 FROM public.market_evidence_archive a
+                WHERE a.verified_at IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM public.market_pull_evidence e WHERE e.pull_id=a.pull_id)
+                ORDER BY a.staged_at,a.pull_id LIMIT 1""")
+        else:
+            # A reader still owns the freed rows. Keep exporting without
+            # accumulating additional physical cleanup behind that snapshot.
+            reclaim = False
+    pack = _collector('--verify', online) if online else _collector('--stage')
+    if pack is None:
+        return dict(previous or dict(state='caught_up'))
+    result = _verify_offsite(archive, storage, pack)
+    if previous:
+        result['previous_reclaim'] = previous
     if reclaim and protected_capture_pending():
         return dict(result, reason='protected_capture_due')
     if reclaim:
-        result['reclaimed'] = _reclaim(digest)
-        result['vacuum'] = _vacuum(digest)
+        result['reclaimed'] = _reclaim(result['batch'])
+        if not protected_capture_pending():
+            result['vacuum'] = _vacuum(result['batch'])
     return result
 
 

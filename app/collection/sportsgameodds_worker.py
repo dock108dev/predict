@@ -825,10 +825,14 @@ class SportsGameOddsWorker:
                 if trace is not None:
                     trace.update(state='interrupted', error=type(exc).__name__)
                 if pull_id:
+                    # Storage admission raises this only before transport, and
+                    # the collector releases any provisional financial hold.
+                    storage_retry = isinstance(exc, ActivityBudgetDelayed) and str(exc) == 'ordinary_storage_busy'
+                    keep_cursor = bool(params.get('cursor')) and not isinstance(exc, RejectedCursor) and (
+                        storage_retry or not getattr(self.service, 'activity_mode_enabled', False))
                     await owned_thread(self._fail_pull, pull_id,
                         'cancelled' if isinstance(exc, asyncio.CancelledError) else 'failed',
-                    bounded_failure_reason(exc), bool(params.get('cursor')) and not isinstance(exc, RejectedCursor)
-                    and not getattr(self.service, 'activity_mode_enabled', False))
+                        bounded_failure_reason(exc), keep_cursor)
             raise
         finally:
             self.collector.pull_id = None

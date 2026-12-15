@@ -1302,7 +1302,7 @@ def catalog(db, *, include_context=False, outcomes_only=False, limit=50, offset=
 
 
 def detail(db, game_id, *, revision=None):
-    from .ev_movement import compare_checkpoints, score_comparison
+    from .ev_movement import compare_checkpoints, fee_refusals, score_comparison
     with db.transaction():
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         game = db.execute("SELECT * FROM public.ev_experiment_game WHERE id=%s", (game_id,)).fetchone()
@@ -1331,13 +1331,20 @@ def detail(db, game_id, *, revision=None):
         history = list(db.execute("SELECT id FROM public.ev_experiment_record WHERE game_id=%s AND kind IN ('schedule','outcome') ORDER BY recorded_at,id", (game_id,)))
         history_index = _closure(db, [row["id"] for row in history])
         tasks = list(db.execute("SELECT * FROM public.ev_experiment_task WHERE game_id=%s ORDER BY checkpoint", (game_id,)))
+        captures = dict(early=early, late=late)
+        checkpoint_status = []
+        for task in tasks:
+            status_row = {k:clock(v) if hasattr(v,"isoformat") else v for k,v in task.items() if k != "token"}
+            if view := captures.get(task["checkpoint"]):
+                status_row["fee_refusals"] = fee_refusals((view.get("snapshot") or {}).get("offers", []))
+            checkpoint_status.append(status_row)
         return dict(game=_game_summary(game, current), revision=current, policy=_value(index[game["policy_id"]], index),
             early=early, late=late, **comparison, outcomes=[dict(_value(history_index[r["id"]], history_index), id=r["id"],
                 persisted_at=clock(history_index[r["id"]]["recorded_at"])) for r in history if history_index[r["id"]]["kind"] == "outcome"],
             schedule_history=[dict(_value(history_index[r["id"]], history_index), id=r["id"]) for r in history if history_index[r["id"]]["kind"] == "schedule"],
             quality=score_comparison(comparison, outcome), retention=status(db),
             baseline_correction=correction, later_observation_context=rejected_early,
-            checkpoint_status=[{k:clock(v) if hasattr(v,"isoformat") else v for k,v in task.items() if k != "token"} for task in tasks],
+            checkpoint_status=checkpoint_status,
             provider_requests=0)
 
 

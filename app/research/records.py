@@ -121,19 +121,26 @@ def retention_usage(db, *, protect_late=False, at=None):
 
         # The compressed witness is retained once. Charge its derived JSON
         # projection by the allocated relation, including TOAST and indexes.
-        market = db.execute('''SELECT COALESCE(sum(bytes),0) bytes,
+        # Most pull details are no longer hot when accounting runs. Project
+        # the small working fields once under the shared writer lock.
+        market = db.execute('''WITH pulls AS MATERIALIZED (
+            SELECT pull_id,allocation_bytes,state,
+                details @> '{"ordinary_intake":true}' ordinary,
+                details->>'working_receipt_attempt' working_receipt_attempt,
+                CASE WHEN state='in_progress'
+                    THEN (details->>'ordinary_page_lease_until')::timestamptz END page_lease_until
+            FROM public.market_pull
+        )
+        SELECT COALESCE(sum(bytes),0) bytes,
             COALESCE(sum(bytes) FILTER (WHERE ordinary),0) ordinary_bytes,
             pg_total_relation_size('public.market_pull_scope') scope_bytes,
             (SELECT COALESCE(sum(s.allocation_bytes),0) FROM public.market_pull_scope s
-                JOIN public.market_pull p USING(pull_id)
-                WHERE p.details @> '{"ordinary_intake":true}' AND s.snapshot IS NULL) ordinary_scope_bytes,
+                JOIN pulls p USING(pull_id)
+                WHERE p.ordinary AND s.snapshot IS NULL) ordinary_scope_bytes,
             count(*) FILTER (WHERE page_lease_until > statement_timestamp()) active_pages FROM (
-            SELECT allocation_bytes AS bytes, CASE WHEN state='in_progress'
-                THEN (details->>'ordinary_page_lease_until')::timestamptz END page_lease_until,
-                details @> '{"ordinary_intake":true}' ordinary FROM public.market_pull
-            UNION ALL SELECT r.allocation_bytes,NULL,p.details @> '{"ordinary_intake":true}'
-                OR p.details->>'working_receipt_attempt'=r.attempt_id
-                FROM public.market_pull_receipt r JOIN public.market_pull p USING(pull_id)
+            SELECT allocation_bytes AS bytes,page_lease_until,ordinary FROM pulls
+            UNION ALL SELECT r.allocation_bytes,NULL,p.ordinary OR p.working_receipt_attempt=r.attempt_id
+                FROM public.market_pull_receipt r JOIN pulls p USING(pull_id)
             UNION ALL SELECT allocation_bytes,NULL,false FROM public.market_pull_evidence) allocation''').fetchone()
         scope_bytes = int(market['scope_bytes'])
         row['market_snapshot_bytes'] = int(market['bytes']) + scope_bytes

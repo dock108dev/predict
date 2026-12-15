@@ -4,7 +4,7 @@ from fractions import Fraction as F
 import pytest
 
 from app.fees.engine import posted_fee
-from app.fees.pricing import validate, select
+from app.fees.pricing import apply_public_review, validate, select
 from app.storage.store import stamp
 
 
@@ -73,6 +73,29 @@ def test_effective_rules_and_league_override_are_explicit():
     assert select(rules, "kalshi", "NBA", stamp("2026-11-16T12:00:00Z")) is None
     with pytest.raises(ValueError, match="overlapping"):
         validate([base, dict(base, id="second")], "kalshi")
+
+
+def test_reviewed_novig_pregame_taker_fee_starts_at_verification_and_keeps_the_hold():
+    from app.fees.product_schedules import approved
+
+    key = "novig:pregame_straight"
+    approval = approved(key, prospective=True)
+    at = "2026-12-15T03:00:00Z"
+    prior = dict(detected_at="2026-12-14T22:00:00Z")
+    old = dict(rule("novig"), id="novig-conditional-20261110-review")
+    state = dict(pricing_rules=[old])
+    verified = dict(approval=approval, verified_at=at,
+                    retrieval=dict(reviewed_receipt=approval["reviewed_receipt"]))
+    apply_public_review(state, prior, key, verified)
+    apply_public_review(state, None, key, verified)
+    rules = {"novig": state["pricing_rules"]}
+    assert len(rules["novig"]) == 2
+    assert select(rules, "novig", "NBA", stamp("2026-12-14T21:59:59Z"))["rate"] == "0"
+    assert select(rules, "novig", "NBA", stamp("2026-12-14T22:00:00Z")) is None
+    active = select(rules, "novig", "NBA", stamp(at))
+    fee, settlement, trace = posted_fee(active, price=F(47, 100), quantity=1, stake=F(47, 100))
+    assert fee == F("0.00747") and settlement == 0
+    assert trace[0]["raw"] == "7473/1000000"
 
 
 @pytest.mark.parametrize(

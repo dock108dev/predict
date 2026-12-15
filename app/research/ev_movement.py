@@ -42,6 +42,17 @@ def _calculation_error(operation, error):
     return reason
 
 
+def fee_refusals(offers):
+    """Read saved inputs so old checkpoint status uses the original refusals."""
+    counts = Counter(
+        (offer["record"]["quote"]["venue"], public_offer_reason(fee.get("reason")) or "fee_applicability_unavailable")
+        for offer in offers
+        if (fee := offer.get("fee_input")) and fee.get("available") is False
+    )
+    return [dict(venue=venue, reason=reason, offers=count)
+            for (venue, reason), count in sorted(counts.items())]
+
+
 def exact_bet_identity(record, event_identity=None):
     """Availability, source clocks and main/alternate role never change a bet."""
     event, market, quote = record["event"], record["market_identity"], record["quote"]
@@ -516,6 +527,7 @@ def build_snapshot(db, page, *, request_scope, dispatch_at, known_at, calculatio
         received=dict(bookmakers=received_books, odd_ids=received_odds, quotes=len(page.quotes),
                       alternate_quotes=page.alternate_rows),
         supported=dict(offer_quotes=len(offers), reference_quotes=len(references)),
+        fee_refusals=fee_refusals(offers),
         missing=dict(bookmakers=sorted(set(requested_books)-set(received_books)),
                      odd_ids=sorted(set(requested_odds)-set(received_odds))),
         returned_cells=len(returned_cells),

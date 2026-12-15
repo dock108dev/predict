@@ -6,6 +6,12 @@ const known=value=>value===null||value===undefined||value===''?'Not recorded':St
 const json=value=>JSON.stringify(value??null,null,2);
 const node=(tag,text,cls)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;if(cls)item.className=cls;return item;};
 const label=value=>known(value).replaceAll('_',' ');
+const feeRefusal=reason=>({
+ public_fee_schedule_review_required:'Public fee terms are under review',
+ fee_rule_no_current_schedule:'No fee schedule covered the capture time',
+ provider_venue_fee_applicability_unestablished:'The quoted venue could not be verified as Polymarket US',
+ prophetx_account_fee_model_and_rate_unbound:'ProphetX account fee model and rate are unverified',
+})[reason]||label(reason);
 const reasons=values=>(values||[]).map(value=>typeof value==='string'?value:`${known(value.checkpoint)}: ${known(value.reason)}`).join('; ');
 const snapshot=checkpoint=>checkpoint?.snapshot||checkpoint?.payload?.snapshot||checkpoint?.payload||checkpoint;
 const initialSelection=new URLSearchParams(location.search);
@@ -144,6 +150,9 @@ function checkpointTiming(root,name,checkpoint,task){
  grid(panel,{State:status.label,'Target time':value.target_at,'Window opens':value.window_start,'Window closes':value.deadline_at||value.window_end,'Actual capture time':value.captured_at||value.actual_at,'First observed by this experiment':value.experiment_first_observed_at||value.observed_at,'Discovery kind':value.discovery_kind,'Seconds remaining until start':value.seconds_to_start,'Minutes remaining at capture':number(value.seconds_to_start)===null?null:(number(value.seconds_to_start)/60).toFixed(2),'Receipt time':value.received_at,'Knowledge cutoff':value.known_at,'Persistence time':checkpoint.recorded_at||value.persisted_at,Reason:value.reason});
  const mode=value.fee_mode||snapshot(checkpoint)?.fee_mode;if(mode)grid(panel,{'Captured fee mode':feeLabel(mode),'Fee assumption':mode.assumption});
  const coverage=value.coverage||snapshot(checkpoint)?.coverage;
+ const feeCounts=task?.fee_refusals||coverage?.fee_refusals||[];
+ if(feeCounts.length)table(panel,['Venue','After-fee limitation','Offer records'],
+  feeCounts.map(row=>[venue(row.venue),feeRefusal(row.reason),row.offers]));
  if(coverage){const list=items=>Array.isArray(items)?items.join(', ')||'None recorded':null;
   const retrieval=coverage.retrieval;
   grid(panel,{
@@ -165,7 +174,8 @@ function measurementEvidence(root,name,value,offer,detail,stage){
  if(!value){panel.append(node('p',detail?missingStage(detail,stage):'Not captured. No later inputs substituted.'));return;}
  grid(panel,{'Original offered price':value.price,'Price units':value.price_units,'Source available':value.available,'Screening probability':value.screen?.probability,'Screening exact EV':value.screen?.ev,'Screening policy':value.screen?.policy,'Screening reference book':value.screen?.reference_book,'Screening reason':value.screen?.reason,'Coherent probability':value.coherent?.probability,'Coherent exact EV':value.coherent?.ev,'Coherent policy':value.coherent?.policy,'Coherent reference book':value.coherent?.reference_book,'Coherent reason':value.coherent?.reason,'Main / alternate role':role(value.main),'Main-role authority':value.main?.authority,'Native book main authority':value.main?.native_book_main_authority,'Source time':value.times?.source_at,'Receipt time':value.times?.received_at,'Calculation time':value.times?.calculated_at,'Knowledge time':value.times?.known_at,'Persistence time':value.times?.persisted_at,'Source age at capture (seconds)':value.source_age_seconds,'Calculation version':value.calculation_version,'Missing-data reason':value.reason});
  const calculation=offer?.calculation_payload,fee=calculation?.fee;
- grid(panel,{'Fee mode':feeLabel(calculation?.fee_mode||offer?.fee_input?.fee_mode),'Committed capital (USD)':fee?.committed_usd,'Win-state net receipt (USD)':fee?.cashflows?.win?.net_receipt_usd,'Loss-state net receipt (USD)':fee?.cashflows?.loss?.net_receipt_usd,'Fee applicability':offer?.fee_input?.classification||fee?.reason});
+ const refusal=offer?.fee_input?.available===false?feeRefusal(offer.fee_input.reason):null;
+ grid(panel,{'Fee mode':feeLabel(calculation?.fee_mode||offer?.fee_input?.fee_mode),'Committed capital (USD)':fee?.committed_usd,'Win-state net receipt (USD)':fee?.cashflows?.win?.net_receipt_usd,'Loss-state net receipt (USD)':fee?.cashflows?.loss?.net_receipt_usd,'Fee applicability':refusal||offer?.fee_input?.classification||fee?.reason});
  evidence(panel,'Original normalized input and identity mapping',offer?.record);
  evidence(panel,'Screening reference inputs and recorded pair',calculation?.reference||offer?.screen_reference);
  evidence(panel,'Coherent reference inputs and recorded pair',calculation?.coherent_probability||offer?.coherent_reference);

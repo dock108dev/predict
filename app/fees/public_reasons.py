@@ -16,7 +16,16 @@ REASONS = frozenset("""
     conditional_standard_contract_mapping_unsupported conditional_fee_price_range_unsupported
     conservative_fee_policy_not_effective conservative_trade_fee_estimate_not_applicable
     fee_quote_receipt_future fee_schedule_unavailable fee_applicability_unavailable
+    fee_rule_no_current_schedule fee_rule_product_scope fee_rule_source_scope
+    fee_rule_native_product_scope fee_rule_native_quantity_or_price_grid
+    fee_order_price_or_size polymarket_fee_price_scope
+    fee_straight_market_scope_unbound fee_schedule_evidence_unavailable
     provider_venue_fee_applicability_unestablished public_fee_schedule_review_required
+    sgo_native_catalog_unavailable sgo_native_catalog_expired sgo_native_catalog_identity_conflict
+    sgo_native_catalog_evidence_invalid sgo_native_catalog_phase_or_quote_unverified
+    sgo_native_event_link_unavailable sgo_native_outcome_link_unavailable
+    sgo_native_live_fee_requires_signed_book sgo_native_pregame_public_schedule_scope_unverified
+    sgo_native_pregame_fee_terms_unverified
     public_fee_schedule_refresh_pending reviewed_trade_fee_scenario_unavailable
     reference_probability_unavailable source_price_or_selection_unsupported
     supported_decisive_benchmark_required live_market_fee_evidence_unbound fee_game_phase_unverified

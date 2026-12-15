@@ -44,9 +44,10 @@ BOOK_CONFIRMATION_EXPIRED = "native_book_confirmation_expired"
 _STREAM_BOOK_PAIRS = ",".join(f"('{venue}','{source}')" for venue, source in sorted(STREAM_BOOK_SOURCES))
 
 
-def _execution_deadline_sql(book, source):
+def _execution_deadline_sql(book, source, *, valid_until=None):
+    valid_until = valid_until or f"({book}->>'valid_until')::timestamptz"
     return (f"CASE WHEN NOT COALESCE((o.venue,{source}) IN ({_STREAM_BOOK_PAIRS}),false)"
-            f" THEN ({book}->>'valid_until')::timestamptz END")
+            f" THEN {valid_until} END")
 
 
 def _dashboard_book_eligible(book="o.book", at="%(at)s"):
@@ -55,12 +56,12 @@ def _dashboard_book_eligible(book="o.book", at="%(at)s"):
             f" AND NOT {_dashboard_stream_interrupted(book, at=at)})")
 
 
-def _dashboard_stream_interrupted(book, *, at):
+def _dashboard_stream_interrupted(book, *, at, confirmation=None):
     source = f"{book}#>>'{{receipts,0,source}}'"
     venue = f"{book}->>'venue'"
     received = f"({book}->>'received_at')::timestamptz"
     return (f"({_stream_interrupted(source, venue, received, at=at)}"
-            f" OR {_novig_interrupted(venue, received, 'o.snapshot_id')})")
+            f" OR {_novig_interrupted(venue, received, 'o.snapshot_id', confirmation=confirmation)})")
 
 
 def _novig_interrupted(venue, received, snapshot_id, *, confirmation=None):
@@ -861,10 +862,16 @@ def _current_market_heads(
         parameters["event"] = event
         selected_venues += f" AND {occurrence_id}=%(event)s"
     if games is not None:
-        events, starts = zip(*games, strict=True)
-        parameters.update(events=list(events), starts=list(starts))
-        selected_venues += f""" AND ({occurrence_id},{occurrence_start}) IN (
-                SELECT * FROM unnest(%(events)s::text[],%(starts)s::timestamptz[]))"""
+        occurrences = tuple(games)
+        if len(occurrences) == 1:
+            parameters["occurrence_event"], parameters["occurrence_start"] = occurrences[0]
+            selected_venues += f""" AND {occurrence_id}=%(occurrence_event)s
+                AND {occurrence_start}=%(occurrence_start)s"""
+        else:
+            events, starts = zip(*occurrences, strict=True)
+            parameters.update(events=list(events), starts=list(starts))
+            selected_venues += f""" AND ({occurrence_id},{occurrence_start}) IN (
+                    SELECT * FROM unnest(%(events)s::text[],%(starts)s::timestamptz[]))"""
     if ids is not None:
         parameters["ids"] = list(ids)
         selected_venues += " AND o.id=ANY(%(ids)s)"
@@ -985,6 +992,10 @@ def _current_market_heads(
     snapshot_join = """JOIN LATERAL (
         SELECT payload FROM public.native_trading_snapshot WHERE id=o.snapshot_id LIMIT 1
     ) s ON true""" if paper else "JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id"
+    book_summary_join = """JOIN LATERAL (
+        SELECT lifecycle_until,priced,receipt_source,received_at,reason
+        FROM public.native_trading_book_summary WHERE offer_id=o.id LIMIT 1
+    ) book ON true""" if paper else "JOIN public.native_trading_book_summary book ON book.offer_id=o.id"
     head_batches = ""
     if worktable:
         head_batches = " AND o.id=ANY(%(worktable_heads)s)"
@@ -999,7 +1010,7 @@ def _current_market_heads(
                  o.game_link,o.native_event_id,o.league,o.family,o.venue,
                  o.book, book.lifecycle_until, book.priced,book.receipt_source,book.received_at,
                  {book_reason} book_reason
-          FROM scoped_heads o JOIN public.native_trading_book_summary book ON book.offer_id=o.id
+          FROM scoped_heads o {book_summary_join}
           {priced_filter}
         )
         SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.published_at,
@@ -1799,23 +1810,29 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
 
     mode = read_fee_mode(db)
     schedule_changed = _schedule_changed("o.game_link")
-    execution = _execution_deadline_sql('o.book', "o.book#>>'{receipts,0,source}'")
-    eligible = (f"o.active AND {_dashboard_book_eligible()} AND NOT {schedule_changed}"
-                f" AND COALESCE(({execution})>%(at)s,true)")
+    receipt_source = "book.receipts#>>'{0,source}'"
+    execution = _execution_deadline_sql('o.book', receipt_source, valid_until='book.valid_until')
+    stream_gap = _stream_interrupted(receipt_source, 'book.venue', 'book.received_at')
+    novig_gap = _novig_interrupted('book.venue', 'book.received_at', 'o.snapshot_id',
+                                   confirmation="(snap.book_evidence->>'confirmed_at')::timestamptz")
+    eligible = (f"o.active AND book.reason IS NULL AND NOT checks.interrupted"
+                f" AND COALESCE(book.lifecycle_valid_until>%(at)s,true) AND NOT checks.schedule_changed"
+                f" AND COALESCE(checks.execution_until>%(at)s,true)")
     rows = db.execute(
         f"""SELECT o.venue,o.league,o.family,o.line_role,o.native_event_id,o.native_market_id,
-        o.starts_at,o.active,o.reference_valid_until, {eligible} book_eligible,
+        o.starts_at,o.active,o.reference_valid_until, assessed.eligible book_eligible,
         o.game_link->>'reference_publication_reason' reference_publication_reason,
         o.game_link->>'status' match_status,o.game_link->>'reason' match_reason,
-        CASE WHEN {schedule_changed} THEN 'native_schedule_changed'
-             ELSE COALESCE({_dashboard_book_reason()}, CASE WHEN ({execution})<=%(at)s
+        CASE WHEN checks.schedule_changed THEN 'native_schedule_changed'
+             ELSE COALESCE(book.reason, CASE WHEN checks.interrupted THEN '{BOOK_GAP}' END,
+                           CASE WHEN checks.execution_until<=%(at)s
                            THEN '{BOOK_CONFIRMATION_EXPIRED}' END) END book_reason,book.fee->>'reason' fee_reason,
         book.contract#>>'{{settlement,reason}}' settlement_reason,
         (book.levels NOT IN ('[]'::jsonb,'null'::jsonb) OR book.complete='true'::jsonb) IS TRUE book_observed,
         snap.reference_reason,
-        CASE WHEN {eligible}
+        CASE WHEN assessed.eligible
              THEN snap."row"->'liquidity' ELSE '{{}}'::jsonb END liquidity,
-        CASE WHEN {eligible} THEN snap.fee_mode END fee_mode,
+        CASE WHEN assessed.eligible THEN snap.fee_mode END fee_mode,
         CASE WHEN o.reference_valid_until IS NOT NULL THEN
         """
         + _reference_current("o.game_link", "snap.reference")
@@ -1829,10 +1846,14 @@ def coverage(db, *, at, sport=None, family=None, venue=None):
         FROM public.native_trading_offer o JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
         """
         + _source_event("o.game_link")
-        + """ LEFT JOIN LATERAL jsonb_to_record(s.payload)
-            snap("row" jsonb,fee_mode jsonb,reference jsonb,reference_reason text) ON true
+        + f""" LEFT JOIN LATERAL jsonb_to_record(s.payload)
+            snap("row" jsonb,fee_mode jsonb,reference jsonb,reference_reason text,book_evidence jsonb) ON true
         LEFT JOIN LATERAL jsonb_to_record(o.book)
-            book(reason text,fee jsonb,contract jsonb,levels jsonb,complete jsonb) ON true
+            book(reason text,fee jsonb,contract jsonb,levels jsonb,complete jsonb,venue text,
+                 lifecycle_valid_until timestamptz,valid_until timestamptz,received_at timestamptz,receipts jsonb) ON true
+        LEFT JOIN LATERAL (SELECT ({stream_gap} OR {novig_gap}) interrupted,
+            {schedule_changed} schedule_changed,{execution} execution_until OFFSET 0) checks ON true
+        LEFT JOIN LATERAL (SELECT {eligible} eligible OFFSET 0) assessed ON true
         WHERE o.starts_at>%(at)s AND o.starts_at<=%(until)s AND o.published_at<=%(at)s
         AND (%(sport)s::text IS NULL OR o.league=%(sport)s)
         AND (%(family)s::text IS NULL OR o.family=%(family)s)

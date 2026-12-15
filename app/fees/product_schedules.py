@@ -22,6 +22,8 @@ PRODUCTS = {
         reference='app/fixtures/novig-fees-review-20261110.html', tag='article',
         reference_sha256='0a76bf94c8d806c6ef6c5956ca64eaf6c59946b588f89deceec4ae99d6b1a422',
         phase='scheduled', method='direct official HTML; complete normalized article text',
+        review_receipt='app/fixtures/novig-pregame-fees-review-20261214.json',
+        review_receipt_sha256='a538349203a00e857c8268502c2a23f69af08e5befc5db0a765a7d2edaadfbe2',
         alternate_receipt='app/fixtures/novig-pregame-fees-review-20261115.json',
         alternate_receipt_sha256='a6a61f9ec8fcc42ad9eef70f419e59155630f955479fc67a104627243159a323'),
     'polymarket_us:standard_sports': dict(venue='polymarket_us', product='standard_sports',
@@ -37,6 +39,8 @@ PRODUCTS = {
         reference_sha256='37c5790a27b6b5964579ba398feb69baab79b92291ee20ed4e8b92578845d8bf',
         rendered_pages=12,
         rendered_sha256='fe8e46228c9dcac4abe097f2738d6a02f811391063fb8baec04564473d8a589b',
+        market_reference='app/fixtures/kalshi-fees-review-20261214.json',
+        market_reference_sha256='bab760b3a9bed1825ce3948de1717d0f587b7e967fdcd9a154d9069d69e9953c',
         phase=None, method='Fresh official PDF rendering, exact series and event fee changes, and rounding documentation'),
 }
 
@@ -77,13 +81,14 @@ def _receipt(path, digest, url):
                        for key in ('body_sha256', 'normalized_sha256'))):
         raise ValueError('reviewed_receipt_invalid')
     evidence = dict(path=path, sha256=digest, retrieved_at=stamp(receipt['retrieved_at']).isoformat())
-    for key in ('published_effective_from', 'standard_retail_taker_coefficients', 'api_taker_coefficient'):
+    for key in ('published_effective_from', 'standard_retail_taker_coefficients', 'api_taker_coefficient',
+                'pregame_straight_taker_coefficient', 'rounding'):
         if key in receipt:
             evidence[key] = receipt[key]
     return receipt['normalized_sha256'], evidence
 
 
-def approved(key):
+def approved(key, *, prospective=False):
     spec=PRODUCTS[key]
     raw=(ROOT/spec['reference']).read_bytes()
     expected=spec.get('reference_sha256', '7fc03d90a0d92345c7e4b7fcb8b567e588753e1bf6d296c3f065dddaf8bc2586')
@@ -98,15 +103,25 @@ def approved(key):
     if key == 'kalshi:exchange':
         # The December 11 rounding text adds a direct-account clarification.
         approval['rounding_section_sha256'] = '9394f237ce76806e9868d852706d118c6c2f1fe3fe940f65fe1d52b18dcdf67e'
+        if prospective:
+            approval.update(market_reference=spec['market_reference'],
+                            market_reference_sha256=spec['market_reference_sha256'])
     if key == 'polymarket_us:standard_sports':
         approval['straight_terms_sha256'] = PMUS_STRAIGHT_TERMS_SHA256
-    if 'review_receipt' in spec:
+    if 'review_receipt' in spec and (key != 'novig:pregame_straight' or prospective):
         digest, receipt = _receipt(spec['review_receipt'], spec['review_receipt_sha256'], spec['url'])
         approval.update(normalized_sha256=digest, reviewed_receipt=receipt)
     if 'alternate_receipt' in spec:
         digest, receipt = _receipt(spec['alternate_receipt'], spec['alternate_receipt_sha256'], spec['url'])
         approval.update(alternate_normalized_sha256=digest, alternate_reviewed_receipt=receipt)
     return approval
+
+
+def approval_at(key, at):
+    # Archived test and replay authorities predate this prospective review.
+    if key in ('kalshi:exchange', 'novig:pregame_straight') and at >= stamp('2026-12-15T02:57:00Z'):
+        return approved(key, prospective=True)
+    return approved(key)
 
 
 def straight_terms_digest(text):
@@ -173,6 +188,8 @@ def for_offer(states, row, at, *, fallback=None):
             'rendered_origin', 'normalized_sha256', 'series_count', 'event_history_complete',
             'document_check', 'rounding_document') if name in retrieval}
     result=deepcopy(fallback)
+    if key == 'kalshi:exchange' and approval.get('market_reference'):
+        result.update(path=approval['market_reference'], sha256=approval['market_reference_sha256'])
     standing = verified.get('standing_public_terms') is True
     result.update(reviewed_at=verified['verified_at'], review_before=verified['review_before'],
         schedule_revision=revision(state), verification_revision=verified['revision'],
@@ -183,6 +200,8 @@ def for_offer(states, row, at, *, fallback=None):
     if tiers := receipt.get('standard_retail_taker_coefficients'):
         result.update(fee_rate=tiers[0], allowed_taker_coefficients=tiers,
                       published_version='November 25 standard taker tiers')
+    if key == 'novig:pregame_straight' and 'pregame_straight_taker_coefficient' in receipt:
+        result.update(fee_rate=receipt['pregame_straight_taker_coefficient'])
     if standing:
         result.update(standing_public_terms=True, recheck_due_at=verified['recheck_due_at'],
                       verification_scope=verified['verification_scope'])

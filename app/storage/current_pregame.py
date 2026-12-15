@@ -168,14 +168,25 @@ class CalculationContext:
             if configured is None:
                 return dict(
                     available=False,
-                    reason="fee_rule_no_current_schedule",
+                    reason=(review or {}).get("unavailable_reason") or "fee_rule_no_current_schedule",
                     evidence=dict(next_change_at=future),
                 )
             if q["venue"] == "kalshi" and self.account:
                 configured = dict(
                     configured, balance_precision=self.account["balance_precision"]
                 )
-            value = pricing.outcome(row, configured, review=review)
+            try:
+                value = pricing.outcome(row, configured, review=review)
+            except ValueError as error:
+                from app.fees.public_reasons import REASONS
+
+                if str(error) not in REASONS:
+                    raise
+                return dict(available=False, reason=str(error), evidence=dict(
+                    database_fee_rule=configured, next_change_at=future))
+            if review and review.get("verification_revision"):
+                value["evidence"]["verification_revision"] = review["verification_revision"]
+                value["evidence"]["retrieval"] = review.get("retrieval")
             deadlines = [
                 v for v in (future, value["evidence"].get("next_change_at")) if v
             ]

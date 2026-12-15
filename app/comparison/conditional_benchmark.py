@@ -78,9 +78,14 @@ def reviewed_fee(q, *, at, event, group, review=None, verified_live=False):
                 raise ValueError('conditional_pregame_straight_mapping_unsupported')
             odds=Fraction(original['value'])
             if odds<=1:raise ValueError('conditional_invalid_odds')
-            risk=1/odds;fee=Fraction(evidence['fee_rate']);receipt=Fraction(1)
+            cost=1/odds
+            from app.fees.engine import posted_fee
+            fee, _, trace = posted_fee(dict(formula='novig_pregame', rate=evidence['fee_rate']),
+                                       price=cost, quantity=1, stake=cost)
+            risk=cost+fee;receipt=Fraction(1)
+            metric['rounding_trace'] = trace
             condition='The aggregate Novig offer maps to a pregame straight trade under the reviewed fee schedule, with the same decisive outcome as the exact selected reference pair.'
-            formula='Conditional net per USD 1 risk = decisive benchmark probability × decimal odds − 1 − trade fee.'
+            formula='Conditional return = (decisive benchmark probability − cost − rounded taker fee) / (cost + fee).'
             label='one USD normal claim, one-fill scenario'
         elif venue=='polymarket_us':
             from .snapshot_polymarket_fee import CUTOVER

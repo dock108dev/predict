@@ -167,8 +167,10 @@ async def qualify(approval, state, evidence, retrieve, allowed, clock):
                 await _direct(approval, state, evidence, get)
             evidence['verification_scope'] = 'full_document' if 'rendered_origin' in evidence else 'market_terms_only'
 
-            raw = (products.ROOT / approval['reference']).read_bytes()
-            if (sha256(raw).hexdigest() != approval['reference_sha256']
+            reference = approval.get('market_reference', approval['reference'])
+            digest = approval.get('market_reference_sha256', approval['reference_sha256'])
+            raw = (products.ROOT / reference).read_bytes()
+            if (sha256(raw).hexdigest() != digest
                     or products.legacy_basis('kalshi', at=stamp(started))['sha256'] != approval['reference_sha256']):
                 raise ReviewRequired('kalshi_market_terms_approval_mismatch')
             approved = _object(raw)

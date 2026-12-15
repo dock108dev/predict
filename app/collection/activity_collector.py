@@ -414,7 +414,7 @@ class ActivityCollector:
             except (ActivityBudgetDelayed, AccountAdmissionDelayed) as exc:
                 reason = exc.reason_code if isinstance(exc, AccountAdmissionDelayed) else str(exc)
                 if isinstance(exc, ActivityBudgetDelayed) and reason in (
-                    'sgo_request_in_flight', 'protected_tminus10_capture_due'
+                    'sgo_request_in_flight', 'protected_tminus10_capture_due', 'ordinary_storage_busy',
                 ):
                     # Neither guard dispatched a request. Keep the paid pages
                     # and cursor in this slot while the other lane finishes.

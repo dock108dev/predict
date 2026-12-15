@@ -106,6 +106,31 @@ def test_market_reclaim_waits_for_the_exact_r2_receipt(tmp_path, job, monkeypatc
     assert written[1] == 'reclaimed'
 
 
+@pytest.mark.parametrize('vacuum_state', ['pending', 'completed'])
+def test_pending_market_vacuum_allows_new_offsite_verification(tmp_path, job, monkeypatch, vacuum_state):
+    market = importlib.import_module('market_evidence')
+    prior, following = 'a' * 64, 'b' * 64
+    verified = []
+    reclaimed = []
+    monkeypatch.setattr(market, 'database_bytes', lambda: 100)
+    monkeypatch.setattr(market.shutil, 'disk_usage', lambda _: SimpleNamespace(free=20_000_000_000))
+    monkeypatch.setattr(market, 'protected_capture_pending', lambda: False)
+    monkeypatch.setattr(market, '_sql', lambda q: prior if 'vacuumed_at IS NULL' in q else '')
+    monkeypatch.setattr(market, '_collector', lambda command, digest=following:
+                        dict(sha256=digest, bytes=200, rows=2))
+    monkeypatch.setattr(market, '_vacuum', lambda _: {'state': vacuum_state})
+    monkeypatch.setattr(market, '_reclaim', lambda digest: reclaimed.append(digest) or {'rows': 2})
+
+    def put_verified(path, _key):
+        verified.append(path.stem)
+        return dict(sha256=path.stem, bytes=200)
+
+    result = market.upload_market_evidence(tmp_path, SimpleNamespace(put_verified=put_verified), reclaim=True)
+    assert verified == [prior, following]
+    assert reclaimed == ([following] if vacuum_state == 'completed' else [])
+    assert result['previous_reclaim']['vacuum']['state'] == vacuum_state
+
+
 def test_market_vacuum_stays_pending_while_a_reader_keeps_dead_rows(job, monkeypatch):
     market = importlib.import_module('market_evidence')
     samples = iter([

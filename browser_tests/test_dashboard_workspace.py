@@ -4691,9 +4691,8 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
         retry = coverage.get_by_role("button", name="Refresh coverage")
         table = coverage.get_by_role("table")
         expect(status).to_have_text(
-            "Coverage could not be read. Refresh coverage to retry."
+            "Coverage could not be read. Retrying…"
         )
-        retry.click()
         expect(status).to_contain_text("Last successful read")
         expect(table).to_contain_text("Kalshi")
         first_success = status.inner_text()
@@ -4703,15 +4702,16 @@ def test_dashboard_coverage_keeps_same_scope_as_of_through_failed_retry():
         )
         expect(status).to_contain_text(first_success)
         expect(table).to_contain_text("Kalshi")
-        retry.click()
         expect(status).to_contain_text("Last successful read")
         expect(status).not_to_contain_text(first_success)
         page.locator(".dashboard-more-filters > summary").click()
         page.get_by_role("combobox", name="Venue").select_option("novig")
         expect(status).to_have_text(
-            "Coverage could not be read. Refresh coverage to retry."
+            "Coverage could not be read. Retrying…"
         )
         expect(table).to_have_count(0)
+        expect(status).to_contain_text("Last successful read")
+        assert coverage_requests[-2:] == [{"venue": ["novig"]}] * 2
         assert coverage_requests[-1] == {"venue": ["novig"]}
 
 

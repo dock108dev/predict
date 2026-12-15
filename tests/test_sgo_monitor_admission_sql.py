@@ -304,6 +304,43 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 AND facts->>'odd_id'=%s AND facts->>'price_american'='+123'""",
                 (event['eventID'], HOME_SPREAD)).fetchone()['attempt_id'], indexed['attempt_id'])
 
+    async def test_storage_interruption_after_reservation_keeps_accepted_cursor(self):
+        from app.collection.activity_collector import ActivityBudgetDelayed
+        from app.storage.current_rows import LOCK
+
+        worker, transport, monitor = await self.monitor_fixture()
+        status = await monitor.status()
+        job = monitor.monitor = await monitor.new_job('monitor', status)
+        first, second = authored_events(clock())
+        transport.bodies.extend((
+            json.dumps(dict(data=[first], success=True, nextCursor='second-page')).encode(),
+            json.dumps(dict(data=[second], success=True)).encode(),
+        ))
+        await monitor.monitor_turn(status)
+        pull_id = job['last_pull_id']
+        renew = worker._renew_pull
+
+        def blocked_renew(pull):
+            with self.connect() as holder, holder.transaction():
+                holder.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
+                return renew(pull)
+
+        with (patch.object(worker, '_renew_pull', side_effect=blocked_renew),
+              self.assertRaisesRegex(ActivityBudgetDelayed, 'ordinary_storage_busy')):
+            await monitor.monitor_turn(status)
+        self.assertEqual(job['traversal'].next_cursor, 'second-page')
+        self.assertEqual(len(transport.receipts), 1)
+        self.assertEqual(worker.ledger.status(worker.window_id)['held'], 0)
+        await monitor.monitor_turn(status)
+        self.assertEqual(len(transport.receipts), 2)
+        self.assertEqual(worker.ledger.status(worker.window_id)['charged'], 2)
+        with self.connect() as db:
+            retained = db.execute('''SELECT p.state,r.membership FROM public.market_pull p
+                JOIN public.market_pull_receipt r USING(pull_id)
+                WHERE p.pull_id=%s ORDER BY r.received_at''', (pull_id,)).fetchall()
+        self.assertEqual([r['membership']['event_ids'] for r in retained], [[first['eventID']], [second['eventID']]])
+        self.assertEqual({r['state'] for r in retained}, {'complete'})
+
     async def test_exact_refresh_returns_with_recoverable_latest_calculation(self):
         from app.collection.sportsgameodds_adapter import parse_page
         from app.storage.current_pregame import process

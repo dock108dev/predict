@@ -1,0 +1,9 @@
+{
+  "source_url": "https://support.novig.com/en/articles/16195057-fees-on-novig",
+  "retrieved_at": "2026-12-15T03:00:12.315371+00:00",
+  "body_sha256": "2101cb777254faebbb3e1358f11cf4fdc1ae565fb64b8f2f9ecfd5139a1c1d42",
+  "normalized_sha256": "bb2ae180accf5708e60e64f7024d13c32682c488ea3a3934e519b79d828526b4",
+  "pregame_straight_taker_coefficient": "0.03",
+  "rounding": "nearest_0.00001_usd_half_up",
+  "scope": "Novig retail app/web, single-game pregame straight, modeled taker fill"
+}

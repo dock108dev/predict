@@ -1,0 +1,477 @@
+{
+  "event_changes": {
+    "cursor": "",
+    "event_fee_changes": []
+  },
+  "receipts": {
+    "KXMLBGAME": {
+      "retrieved_at": "2026-12-15T02:56:24.157371+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:24 GMT",
+      "sha256": "01caebbce402659c2ccb3b1ee5560e0fce1e9adf2423edf616c4977fd18788a6",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXMLBGAME"
+    },
+    "KXMLBSPREAD": {
+      "retrieved_at": "2026-12-15T02:56:25.197218+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:25 GMT",
+      "sha256": "35bbca29484a97b7b59f90a723410d307182b7c1519dc3e94d5a3a9f167de264",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXMLBSPREAD"
+    },
+    "KXMLBTOTAL": {
+      "retrieved_at": "2026-12-15T02:56:26.235484+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:26 GMT",
+      "sha256": "3dba9add7bb1edc339cf56aa465b70afb1df4a0cb23a96507a9eb338fb33b34b",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXMLBTOTAL"
+    },
+    "KXNBAGAME": {
+      "retrieved_at": "2026-12-15T02:56:27.271958+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:27 GMT",
+      "sha256": "5cbcf16236c928b3f455aca001784ba7bb4532892acc2f1ed663c41410c1ffb3",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNBAGAME"
+    },
+    "KXNBASPREAD": {
+      "retrieved_at": "2026-12-15T02:56:28.308302+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:28 GMT",
+      "sha256": "38db2f5ffd728eaf8101def335c1871968317502ba810713146add55064c98f6",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNBASPREAD"
+    },
+    "KXNBATOTAL": {
+      "retrieved_at": "2026-12-15T02:56:29.344693+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:29 GMT",
+      "sha256": "c2f5cfd35dd318652bdccc793a4199786feca434bb05f0776c32a45cd30f4b57",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNBATOTAL"
+    },
+    "KXNCAAFGAME": {
+      "retrieved_at": "2026-12-15T02:56:33.503434+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:33 GMT",
+      "sha256": "fb401bb01ea6fc107676ddd8b56f5be9b7e085afe38f9f708b45de8f012bc907",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNCAAFGAME"
+    },
+    "KXNCAAFSPREAD": {
+      "retrieved_at": "2026-12-15T02:56:34.540203+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:34 GMT",
+      "sha256": "81bf2ddfc5c0b7894d344f9f2c23bde7671818ab89319c3d1825444f54108eb9",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNCAAFSPREAD"
+    },
+    "KXNCAAFTOTAL": {
+      "retrieved_at": "2026-12-15T02:56:35.570259+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:35 GMT",
+      "sha256": "381b1824fe3bf78eba24fb9630c9f0023fbb2ea8e73a32649f7d692eea14afec",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNCAAFTOTAL"
+    },
+    "KXNCAAMBGAME": {
+      "retrieved_at": "2026-12-15T02:56:30.381952+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:30 GMT",
+      "sha256": "3cdfca6f62602f80f0a786fb102b847a9b38fa7f55b63dad0b57b203622673b3",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNCAAMBGAME"
+    },
+    "KXNCAAMBSPREAD": {
+      "retrieved_at": "2026-12-15T02:56:31.422552+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:31 GMT",
+      "sha256": "12f998494fb8b040ffb84000284276349f28b973cd53bd9036c7083f44d9332d",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNCAAMBSPREAD"
+    },
+    "KXNCAAMBTOTAL": {
+      "retrieved_at": "2026-12-15T02:56:32.459347+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:32 GMT",
+      "sha256": "a6a854699502476e193ec52e9e938c7651810fdfa2171e637aadcf0b4053a1f5",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNCAAMBTOTAL"
+    },
+    "KXNFLGAME": {
+      "retrieved_at": "2026-12-15T02:56:36.601753+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:36 GMT",
+      "sha256": "50ddc4b122d3faad254d78144b48ed5920ee1d1d571fe17b641580923626a3ce",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNFLGAME"
+    },
+    "KXNFLSPREAD": {
+      "retrieved_at": "2026-12-15T02:56:37.654069+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:37 GMT",
+      "sha256": "418cdef6d8e7e777b4617e3fdb3fdca0104724116199ee2f6765526ac638e8e3",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNFLSPREAD"
+    },
+    "KXNFLTOTAL": {
+      "retrieved_at": "2026-12-15T02:56:38.693449+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:38 GMT",
+      "sha256": "bf11f10f8b2a2ff13cc93535e6fd85d4fbe910eb623454cf55b4e203568f589c",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNFLTOTAL"
+    },
+    "KXNHLGAME": {
+      "retrieved_at": "2026-12-15T02:56:39.733382+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:39 GMT",
+      "sha256": "c2bc96d69f2c733ab4b7cf9c63e4ff4ef117e284c900e5b0dd8817be2ade5ea4",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNHLGAME"
+    },
+    "KXNHLSPREAD": {
+      "retrieved_at": "2026-12-15T02:56:40.766826+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:40 GMT",
+      "sha256": "e400c8701c82f145767bae9b166eca17e652bf9e980af1669663c08e64df04e4",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNHLSPREAD"
+    },
+    "KXNHLTOTAL": {
+      "retrieved_at": "2026-12-15T02:56:41.799063+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:41 GMT",
+      "sha256": "5cd383310d025bf29bc9da56dc11c1fad006b4b80b6482286ed4a75c03404301",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/KXNHLTOTAL"
+    },
+    "event_changes": {
+      "retrieved_at": "2026-12-15T02:56:42.860844+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:42 GMT",
+      "sha256": "4d755a11d76cd85bec7a4758a2d226815fd2a935a5563dbafae35ee9d373da45",
+      "url": "https://external-api.kalshi.com/trade-api/v2/events/fee_changes?limit=1000"
+    },
+    "rounding": {
+      "retrieved_at": "2026-12-15T02:56:43.076605+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:43 GMT",
+      "sha256": "58c87b739de6e64bb6a6cce8acff13d5c0f2fc1a4e6a314339edaae2f1ad0e18",
+      "url": "https://docs.kalshi.com/getting_started/fee_rounding.md"
+    },
+    "series_changes": {
+      "retrieved_at": "2026-12-15T02:56:42.835935+00:00",
+      "server_date": "Tue, 15 Dec 2026 02:56:42 GMT",
+      "sha256": "8f44a641d844b5e0163c02db44f60248daa6968327ae2472fa941891aa17966f",
+      "url": "https://external-api.kalshi.com/trade-api/v2/series/fee_changes?show_historical=true"
+    }
+  },
+  "reviewed_at": "2026-12-15T02:56:43.077329+00:00",
+  "rounding_document": "---\nagent:\n  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.\n  endpoint: https://docs.kalshi.com/.well-known/search?q={query}\n  method: GET\n  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/\n---\n\n> ## Documentation Index\n> Fetch the complete documentation index at: https://docs.kalshi.com/llms.txt\n> Use this file to discover all available pages before exploring further.\n\n# Fee Rounding\n\n> How trade fees and balances are rounded.\n\n## Overview\n\nUser balances have a target precision before and after every fill:\n\n* Direct member balances are aligned to `$0.0001` (`0.01c`)\n* Non-direct member balances are aligned to `$0.01` (`1c`)\n\n> [!NOTE]\n>\n> **Which rounding rule applies to my account?**\n>\n> If you opened your individual trading account directly on the Kalshi app or website, you\u2019re a **direct member**. Your balance is rounded to `$0.0001` after each fill, including when you trade through the API. If you created your API key at [kalshi.com/account](https://kalshi.com/account) while signed in to that account, the key is tied to your direct membership.\n\nWhen a trade produces a balance change that is more precise than the user's target balance precision, the exchange charges a **rounding fee** to bring the balance back to that target. The **fee accumulator** applies across all fills of an order so that the total fee converges to what a single equivalent fill would cost.\n\nFees are six-decimal dollar amounts (`$0.000001` granularity) \u2014 the finest precision a fill's revenue (price \u00d7 quantity) can occupy. Every fill produces three fee components:\n\n| Component | Description |\n| - | - |\n| **Trade fee** | Fee from the fee model, rounded up to the nearest `$0.000001` |\n| **Rounding fee** | Adjustment that restores the user's target balance precision |\n| **Rebate** | Refund from accumulated rounding overpayment, aligned to the user's target balance precision |\n\n**Net fee** = trade fee + rounding fee - rebate (always >= \\$0.00)\n\n## Rounding Mechanics\n\nGiven a fill's signed `revenue` (negative for buyers) and model fee:\n\n1. Compute `trade_fee = ceil_6dp(model_fee)`\n2. Compute `aligned_change = floor_precision(revenue - trade_fee)`\n3. Compute `rounding_fee = (revenue - trade_fee) - aligned_change`\n4. Add the rounding fee to the order's accumulator\n5. Rebate accumulated rounding in increments of the user's target balance precision, capped so the fill's net fee cannot be negative\n\nBefore any rebate, the user's balance changes by `aligned_change`, which is always on the user's precision grid.\n\n## Fee Accumulator\n\nThe fee accumulator carries rounding overpayment across an order's fills. Rebates use the user's target balance precision: `$0.0001` for direct members and `$0.01` for non-direct members.\n\n> [!NOTE]\n>\n> The fee accumulator is maintained per order across all fills regardless of whether the fills are taker or maker. If an order initially takes (matching resting orders) and then becomes a resting maker order, the accumulated rounding carries over to subsequent maker fills.\n\n## Worked Examples\n\n> [accordion] FCM-cleared fill\n>\n> For a non-direct member with `$0.01` balance precision, suppose a buy has `-$0.055000` of signed revenue and a model fee of `$0.00363825`:\n>\n> ```text theme={null}\n> trade fee      = ceil_6dp($0.00363825)           =  $0.003639\n> aligned change = floor_cent(-$0.055 - $0.003639) = -$0.060000\n> rounding fee   = (-$0.055 - $0.003639) - -$0.06  =  $0.001361\n> ```\n>\n> The balance changes by `-$0.06`; the trade fee plus rounding fee is exactly `$0.005`.\n\n> [accordion] Accumulator across fills\n>\n> If three fills each add `$0.004` of rounding overpayment, the accumulator carries it forward. Assuming the third fill has enough total fee to cover a `$0.01` rebate:\n>\n> | Fill | Added | Before Rebate | Rebate | Carried Forward |\n> | -: | -: | -: | -: | -: |\n> | 1 | `$0.004` | `$0.004` | \u2014 | `$0.004` |\n> | 2 | `$0.004` | `$0.008` | \u2014 | `$0.008` |\n> | 3 | `$0.004` | `$0.012` | `$0.010` | `$0.002` |\n>\n> This table uses a non-direct member's `$0.01` precision. Direct-member rebates follow the same mechanics in `$0.0001` increments. In either case, the rebate is capped so that the fill's net fee cannot become negative.\n\n\nThis documentation is built and hosted on [Mintlify](https://mintlify.com), a developer documentation platform.",
+  "series": {
+    "KXMLBGAME": {
+      "family": "moneyline",
+      "league": "MLB",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXMLBGAME"
+        }
+      }
+    },
+    "KXMLBSPREAD": {
+      "family": "spread",
+      "league": "MLB",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic",
+          "ticker": "KXMLBSPREAD"
+        }
+      }
+    },
+    "KXMLBTOTAL": {
+      "family": "total",
+      "league": "MLB",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic",
+          "ticker": "KXMLBTOTAL"
+        }
+      }
+    },
+    "KXNBAGAME": {
+      "family": "moneyline",
+      "league": "NBA",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXNBAGAME"
+        }
+      }
+    },
+    "KXNBASPREAD": {
+      "family": "spread",
+      "league": "NBA",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXNBASPREAD"
+        }
+      }
+    },
+    "KXNBATOTAL": {
+      "family": "total",
+      "league": "NBA",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXNBATOTAL"
+        }
+      }
+    },
+    "KXNCAAFGAME": {
+      "family": "moneyline",
+      "league": "NCAAF",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXNCAAFGAME"
+        }
+      }
+    },
+    "KXNCAAFSPREAD": {
+      "family": "spread",
+      "league": "NCAAF",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXNCAAFSPREAD"
+        }
+      }
+    },
+    "KXNCAAFTOTAL": {
+      "family": "total",
+      "league": "NCAAF",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXNCAAFTOTAL"
+        }
+      }
+    },
+    "KXNCAAMBGAME": {
+      "family": "moneyline",
+      "league": "NCAAB",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXNCAAMBGAME"
+        }
+      }
+    },
+    "KXNCAAMBSPREAD": {
+      "family": "spread",
+      "league": "NCAAB",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXNCAAMBSPREAD"
+        }
+      }
+    },
+    "KXNCAAMBTOTAL": {
+      "family": "total",
+      "league": "NCAAB",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXNCAAMBTOTAL"
+        }
+      }
+    },
+    "KXNFLGAME": {
+      "family": "moneyline",
+      "league": "NFL",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXNFLGAME"
+        }
+      }
+    },
+    "KXNFLSPREAD": {
+      "family": "spread",
+      "league": "NFL",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXNFLSPREAD"
+        }
+      }
+    },
+    "KXNFLTOTAL": {
+      "family": "total",
+      "league": "NFL",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXNFLTOTAL"
+        }
+      }
+    },
+    "KXNHLGAME": {
+      "family": "moneyline",
+      "league": "NHL",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic_with_maker_fees",
+          "ticker": "KXNHLGAME"
+        }
+      }
+    },
+    "KXNHLSPREAD": {
+      "family": "spread",
+      "league": "NHL",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic",
+          "ticker": "KXNHLSPREAD"
+        }
+      }
+    },
+    "KXNHLTOTAL": {
+      "family": "total",
+      "league": "NHL",
+      "period": "full_game",
+      "response": {
+        "series": {
+          "fee_multiplier": 1,
+          "fee_type": "quadratic",
+          "ticker": "KXNHLTOTAL"
+        }
+      }
+    }
+  },
+  "series_changes": {
+    "series_fee_change_arr": [
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic",
+        "id": "d1331578-b4a2-46a1-95c8-c30a740fc9af",
+        "scheduled_ts": "2026-12-14T01:19:20.434Z",
+        "series_ticker": "KXMLBTOTAL"
+      },
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic",
+        "id": "04fcda8b-a8e6-43f5-a0e9-cbf70902890c",
+        "scheduled_ts": "2026-12-14T01:18:11.897Z",
+        "series_ticker": "KXMLBSPREAD"
+      },
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic_with_maker_fees",
+        "id": "2e331d2e-bc35-4339-9987-15f75f8aa959",
+        "scheduled_ts": "2026-12-14T01:16:00.928Z",
+        "series_ticker": "KXMLBGAME"
+      },
+      {
+        "fee_multiplier": 0.5,
+        "fee_type": "quadratic_with_maker_fees",
+        "id": "38032af2-e3fa-4659-9280-da64300b544c",
+        "scheduled_ts": "2026-08-07T04:59:45.131Z",
+        "series_ticker": "KXMLBGAME"
+      },
+      {
+        "fee_multiplier": 0.5,
+        "fee_type": "quadratic",
+        "id": "b507ccd0-b2eb-4d5b-a3e8-9543cddca0bb",
+        "scheduled_ts": "2026-08-07T04:59:14.932Z",
+        "series_ticker": "KXMLBTOTAL"
+      },
+      {
+        "fee_multiplier": 0.5,
+        "fee_type": "quadratic",
+        "id": "c3d7dfc7-14a3-4ea8-8e17-418657779b7d",
+        "scheduled_ts": "2026-08-07T04:59:02.4Z",
+        "series_ticker": "KXMLBSPREAD"
+      },
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic_with_maker_fees",
+        "id": "babedc22-e303-4aaf-8e0b-5016f1239786",
+        "scheduled_ts": "2026-01-01T08:00:00Z",
+        "series_ticker": "KXNFLGAME"
+      },
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic_with_maker_fees",
+        "id": "fa9ba696-bb15-454d-b378-deb42d7d9ada",
+        "scheduled_ts": "2026-01-01T08:00:00Z",
+        "series_ticker": "KXNCAAFSPREAD"
+      },
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic_with_maker_fees",
+        "id": "705da376-3ae1-4a12-aa4d-92cee9044387",
+        "scheduled_ts": "2026-01-01T08:00:00Z",
+        "series_ticker": "KXNCAAFTOTAL"
+      },
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic_with_maker_fees",
+        "id": "a7fca1cf-2fc2-49f5-a915-2421247a24c5",
+        "scheduled_ts": "2025-11-15T08:00:00Z",
+        "series_ticker": "KXNBATOTAL"
+      },
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic_with_maker_fees",
+        "id": "d4077dc8-8c36-4772-b150-8f38f6ab1f4c",
+        "scheduled_ts": "2025-11-15T08:00:00Z",
+        "series_ticker": "KXNCAAMBSPREAD"
+      },
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic_with_maker_fees",
+        "id": "07776a87-258f-4177-8a3b-d600b9ac1cfb",
+        "scheduled_ts": "2025-11-15T08:00:00Z",
+        "series_ticker": "KXNCAAMBTOTAL"
+      },
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic_with_maker_fees",
+        "id": "1992d9ba-9916-42f0-91ca-f457e27a6ae1",
+        "scheduled_ts": "2025-11-15T08:00:00Z",
+        "series_ticker": "KXNCAAMBGAME"
+      },
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic_with_maker_fees",
+        "id": "59e7b025-19f6-475b-a7f3-c6737554d507",
+        "scheduled_ts": "2025-11-15T08:00:00Z",
+        "series_ticker": "KXNBASPREAD"
+      },
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic_with_maker_fees",
+        "id": "90fab21b-f262-4c98-a558-72918d2c8e70",
+        "scheduled_ts": "2025-11-15T08:00:00Z",
+        "series_ticker": "KXNCAAFSPREAD"
+      },
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic_with_maker_fees",
+        "id": "9ce8752f-d7d1-44b2-82f7-342492017739",
+        "scheduled_ts": "2025-11-15T08:00:00Z",
+        "series_ticker": "KXNCAAFTOTAL"
+      },
+      {
+        "fee_multiplier": 1,
+        "fee_type": "quadratic_with_maker_fees",
+        "id": "16ab5717-ef1d-4323-9926-d23e3147a4f7",
+        "scheduled_ts": "2025-10-04T07:00:00Z",
+        "series_ticker": "KXMLBGAME"
+      }
+    ]
+  }
+}

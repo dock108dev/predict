@@ -298,11 +298,11 @@ def _append(db, feed, rows, limit, collection_runway):
 
     # Duplicates in a batch must preserve successive moves. Partition them in
     # the caller, where receipt order is the exact source writer's order.
+    total_bytes, shared_bytes, _ = sql_allocation_usage(db)
+    disk = disk_capacity(ROOT / '.local/postgres', collection_runway)
+    runway = max(SQL_RUNWAY, collection_runway)
     with db.transaction():
         staged_bytes = db.execute('SELECT staged_bytes FROM odds_archive_usage WHERE singleton FOR UPDATE').fetchone()['staged_bytes']
-        total_bytes, shared_bytes, _ = sql_allocation_usage(db)
-        disk = disk_capacity(ROOT / '.local/postgres', collection_runway)
-        runway = max(SQL_RUNWAY, collection_runway)
         allowances = {
             'archive_staging_limit': limit - staged_bytes,
             'archive_shared_sql_headroom': (SQL_BYTE_CAP - runway - shared_bytes) // 3,

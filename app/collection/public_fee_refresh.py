@@ -183,7 +183,7 @@ async def refresh_product(key, state, retrieve, *, clock=now, allowed=lambda: Tr
     state = dict(state or {})
     evidence = {}; approval_id = None; url = None
     try:
-        approval = products.approved(key)
+        approval = products.approval_at(key, stamp(clock()))
         approval_id = hashed(approval)
         url = approval['url']
         if key == 'kalshi:exchange':
@@ -205,6 +205,9 @@ async def refresh_product(key, state, retrieve, *, clock=now, allowed=lambda: Tr
                        else approval.get('alternate_reviewed_receipt'))
             if receipt:
                 evidence['reviewed_receipt'] = receipt
+                if (approval.get('reviewed_receipt', {}).get('pregame_straight_taker_coefficient')
+                        and not receipt.get('pregame_straight_taker_coefficient')):
+                    raise ReviewRequired('public_product_schedule_changed')
                 primary = (approval.get('reviewed_receipt') or {}).get('published_effective_from')
                 published = receipt.get('published_effective_from')
                 if primary and published and stamp(published) < stamp(primary) <= stamp(clock()):
@@ -243,6 +246,8 @@ async def refresh_product(key, state, retrieve, *, clock=now, allowed=lambda: Tr
             verification_scope=evidence.get('verification_scope', 'full_document'))
         verified['revision']=hashed(verified)
         outcome='unchanged_verified' if state.get('last_verified',{}).get('approval_id')==approval_id else 'verified'
+        from app.fees.pricing import apply_public_review
+        apply_public_review(state, prior, key, verified)
         state['last_verified']=verified; state.pop('review_required',None); reason=None
     if not allowed(): return None
     record_attempt(state, outcome, reason, evidence, clock, approval_id=approval_id)
@@ -258,7 +263,7 @@ def product_due(key, state, at):
         return True
     required = state.get('review_required')
     from app.fees import product_schedules as products
-    approval_id = hashed(products.approved(key))
+    approval_id = hashed(products.approval_at(key, at))
     return approval_id not in ((required or {}).get('approval'), attempt.get('approval_id'))
 
 

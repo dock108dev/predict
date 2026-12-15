@@ -88,7 +88,10 @@ def _dashboard_packet(connector, selection, options, *, timings, focused=False, 
             if _late_capture_due(db, at):
                 return None
         if coverage_path:
-            return coverage(db, at=at, **selection)
+            started = monotonic()
+            packet = coverage(db, at=at, **selection)
+            timings['coverage'] = (monotonic() - started) * 1000
+            return packet
         horizon = options.get('horizon', HORIZON)
         packet = dashboard(db, at=at, until=at + horizon, focused=focused, timings=timings,
                            **selection, **options)

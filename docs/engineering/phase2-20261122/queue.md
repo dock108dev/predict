@@ -2,7 +2,107 @@
 
 The [Predict redesign delivery tracker](../../design/redesign-delivery.md) records the Markets, Games and quantitative research assignment. This queue retains the operational pipeline and release history.
 
-## Active assignment — SportsGameOdds storage recovery and retention
+## Active follow-up — Fee coverage, dashboard recovery and archive gaps
+
+The December 14 hosted watch ran from 7:08 to 8:38 PM Eastern. SGO reference
+quotes kept advancing and all 90 board samples returned priced markets from
+Kalshi, Polymarket US and Novig. The watch samples are in
+`.local/sgo-monitor-20261214-1908/samples.jsonl`. The follow-up starts from local
+`main` at `52a22b38`, hosted web at `99ee4eab`, hosted collector and archive at
+`d16d8385`, and schema `148_market_evidence_archive.sql`. Recheck these before
+making an operational change.
+
+Follow-up started at 9:52 PM Eastern on the sole `main` checkout. Running
+image labels match the recorded web, collector and archive revisions. All
+three services were healthy and the host volume had 13 GiB free. The 9:37 PM
+scheduled retry reverified the 89-body batch and completed heap and TOAST
+vacuum. It removed 16,643 dead TOAST tuples and reported zero remaining dead
+tuples, with no second deletion or accounting debit. The 8:37 PM pass had
+reported those tuples as dead but still visible. Exact blocker attribution
+and reuse during subsequent intake are separate checks.
+
+Installed verification ends once the candidate has exercised one ordinary
+scheduled sweep, a naturally due T−10 window and one eligible archive cycle
+with exact historical readback. Use disposable PostgreSQL and browser cases
+for deliberate fault injection.
+
+### Follow-up evidence and implementation
+
+- Replayed the ten original captures read-only. They contain 3,072 offer
+  records, including the 2,740 fee refusals in the watch. The original
+  capture digests and replay results are retained under
+  `.local/sgo-followup-20261214/`. The 2,947 log warnings count messages,
+  including repeated evaluations. The checkpoint detail now projects the
+  reason counts from each saved fee input.
+- Novig publishes a 0.03 coefficient for retail pregame straight takers and
+  nearest-$0.00001 rounding with half-up ties. Kalshi's official series API
+  confirmed the three MLB series moved from a 0.5 multiplier to 1 and the
+  other 15 reviewed series retained their terms. The complete series and
+  event history and official rounding section were rechecked. Apply the
+  new schedules prospectively after the normal product verification. Model
+  Kalshi public estimates with the configured conservative cent grid unless
+  the direct-account precision is independently bound. Keep the ProphetX
+  hold and the SGO Polymarket alias exclusion. The captured alias has neither
+  a Polymarket US market ID nor an exact outcome and settlement witness.
+  [Novig fee schedule](https://support.novig.com/en/articles/16195057-fees-on-novig)
+  · [Kalshi fees](https://kalshi.com/fee-schedule)
+  · [Kalshi rounding](https://docs.kalshi.com/getting_started/fee_rounding)
+  · [ProphetX account fees](https://docs.prophetx.co/docs/fees)
+- The 7:26:22 PM read timeout was Washington Wizards at Boston Celtics,
+  7:20 PM target, schedule beginning `d322418f033a`. The 8:14:52 PM timeout
+  was Pittsburgh Steelers at Jacksonville Jaguars, 8:05 PM target,
+  schedule beginning `6ba079ccd249`. Both trails retain the exact failed
+  read clocks and a pass after the decision window closed without a trade.
+  The interrupted reads have no returned quote revision. A trade suppressed
+  by either timeout remains unproven. The two SQL statements timed out
+  screening the scoped working offer heads.
+- Hosted locks sampled during the follow-up tied pregame recovery and
+  other current-row advisory waiters to research retention accounting and
+  native publication. The historical PostgreSQL log also shows the same
+  current-row advisory lock on checkpoint discovery and men's D1 failures.
+  Odds archive acknowledgement waited separately on its staging usage row.
+  Market History hit a statement timeout while reading recent pulls.
+  The monitor now keeps its accepted cursor on confirmed pre-dispatch
+  storage deferral. Retention accounting projects the pull headers once and
+  odds staging samples capacity before taking the acknowledgement row lock.
+- The Coverage plan completed in 9.0 seconds for 5,312 offers during the
+  baseline sample. It fetched the same Novig snapshot confirmation four
+  times for each of 2,884 offers. The changed reader reuses that already
+  joined snapshot and extracts the book clocks once. Markets wakes with a
+  fresh board read. Market Coverage retries transient failures in the same
+  filter scope and identifies the last successful read on its saved view.
+
+- The ten saved T−10 captures contain 2,740 offer records with unavailable
+  fees. Of those, 1,842 reported no current schedule for Kalshi, Novig or
+  ProphetX. The hosted rules carry review flags for changed terms. Another 898
+  came from SGO's `polymarket` feed without a verified Polymarket US fee
+  identity. Review public evidence, resolve exact bindings where available,
+  and show specific reasons for the remaining after-fee gaps.
+- The 7:20 PM sweep stopped after four events with `ordinary_storage_busy`.
+  The 7:50 PM sweep completed 46. Ten due captures committed within 19 seconds,
+  and the ten frozen paper decisions are three trades and seven passes. Trace
+  the two paper-evidence timeouts to exact windows and determine their effect.
+  Resume confirmed pre-dispatch storage interruptions from accepted progress
+  under existing budget and settlement rules.
+- The signed-in tab initially showed a 7:39 PM board when revisited around
+  8:32 PM and caught up automatically. Four protected windows served a prior
+  board briefly, and a Market Coverage request returned 503. Verify wake,
+  reconnect and retry in the normal UI and address the read timeout.
+- Odds-history staging recorded 26,981 additional skips between the first and
+  last detailed samples. Reconcile recoverable gaps against exact originals.
+  Two passes deferred reclaim, then the 8:37 PM pass removed 89 verified market
+  bodies and released 33,148,639 accounted bytes. At 9:13 PM SQL still showed
+  zero completed vacuum markers for those 89. Verify physical reuse and prove
+  the archive queue drains during representative operation. At cutoff 1,296
+  market bodies were awaiting export.
+
+Deliver this as one engineering assignment through the guarded hosted rollout.
+Keep current collection budgets, Stop and pause controls, historical evidence,
+and accounting intact. Continue every independent task under existing approvals.
+Document only concrete gaps that still require private fee evidence, new spend,
+or an explicit change in retention policy.
+
+## SportsGameOdds storage recovery and retention
 
 On December 14 the hosted 1:20 PM Eastern monitor completed part of its scope
 and hit `research_retention_capacity`. The following scheduled runs returned

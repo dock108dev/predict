@@ -159,7 +159,9 @@ def test_monitor_keeps_service_available_after_storage_interruption(monkeypatch)
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("reason", ["sgo_request_in_flight", "protected_tminus10_capture_due"])
+@pytest.mark.parametrize("reason", [
+    "sgo_request_in_flight", "protected_tminus10_capture_due", "ordinary_storage_busy",
+])
 def test_monitor_retries_same_cursor_after_predispatch_deferral(monkeypatch, reason):
     async def scenario():
         store, worker = Store(), Worker()

@@ -148,6 +148,8 @@ let returnQuotePosition;
 let showFilteredResults = false;
 let evidenceRead;
 let coverageRead;
+let coverageRetryTimer;
+let coverageRetryDelay = initialUpdatesDelay;
 let lastCoverage;
 let serverOffset;
 let earliestServerOffset = -Infinity;
@@ -1922,7 +1924,8 @@ function renderSnapshotClock(packet) {
     : packet?.snapshot_built_at ? 'Board updated' : 'Board read';
   snapshotTime.dateTime = at;
   snapshotTime.title = evidenceClock(at);
-  snapshotTime.textContent = dateTime(at);
+  snapshotTime.replaceChildren(document.createTextNode(dateTime(at)));
+  if (savedBoard()) snapshotTime.append(' · ', ageNode(at, '', dashboardClock.now()));
 }
 
 function renderBoardCoverage(packet) {
@@ -2340,6 +2343,7 @@ function connectUpdates(resume = false) {
     const resumed = notice?.resumed || (resume && notice?.ready);
     if (notice?.ready) resume = false;
     if (usingWorktable) {
+      if (resumed) requestRefresh();
       if (updateBatchTimer === undefined) {
         updateBatchTimer = setTimeout(() => {
           cancelUpdateBatch();
@@ -2410,6 +2414,8 @@ function renderCoverage(packet, scope) {
 }
 
 async function refreshCoverage() {
+  clearTimeout(coverageRetryTimer);
+  if (closed || document.hidden || !coverageVisible()) return;
   coverageRead?.abort();
   const controller = new AbortController();
   coverageRead = controller;
@@ -2426,6 +2432,11 @@ async function refreshCoverage() {
   try {
     const packet = await get('/api/research/dashboard-coverage', query, AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
     if (coverageRead !== controller || !coverageVisible()) return;
+    if (prior && compareReadTimes(packet.read_at, prior.packet.read_at) < 0) {
+      coverageStatus.textContent = prior.asOf;
+      return;
+    }
+    coverageRetryDelay = initialUpdatesDelay;
     renderCoverage(packet, scope);
     const asOf = Number.isFinite(Date.parse(packet.read_at)) ? `Last successful read ${dateTime(packet.read_at)}.`
       : 'Last successful read time unavailable.';
@@ -2434,7 +2445,14 @@ async function refreshCoverage() {
   } catch (error) {
     if (coverageRead !== controller || !coverageVisible()) return;
     const failure = error.name === 'TimeoutError' ? 'Coverage request timed out.' : 'Coverage could not be read.';
-    coverageStatus.textContent = `${failure} ${prior ? `Showing saved coverage. ${prior.asOf} ` : ''}Refresh coverage to retry.`;
+    const canRetry = error.status === 503 || error.name === 'TimeoutError' || error instanceof TypeError;
+    coverageStatus.textContent = `${failure} ${prior ? `Showing saved coverage. ${prior.asOf} ` : ''}${
+      canRetry ? 'Retrying…' : 'Refresh coverage to retry.'}`;
+    if (canRetry) {
+      const serverDelay = Number(error.retryAfter) * 1000;
+      coverageRetryTimer = setTimeout(refreshCoverage, Math.max(coverageRetryDelay, serverDelay || 0));
+      coverageRetryDelay = Math.min(coverageRetryDelay * 2, maxUpdatesDelay);
+    }
   } finally {
     if (coverageRead === controller) {
       coverageRead = undefined;
@@ -2690,7 +2708,21 @@ function coverageVisible() {
 }
 function toggleCoverage() {
   if (coverageVisible()) refreshCoverage();
-  else { coverageRead?.abort(); coverageRead = undefined; coverageRefresh.disabled = false; }
+  else stopCoverageRead();
+}
+function stopCoverageRead() {
+  clearTimeout(coverageRetryTimer);
+  coverageRead?.abort();
+  coverageRead = undefined;
+  coverageRetryDelay = initialUpdatesDelay;
+  coverageRefresh.disabled = false;
+}
+function resumeVisibleReads() {
+  if (closed || document.hidden) return;
+  refreshAfterRead = false;
+  refreshCurrentDetail();
+  refresh();
+  if (coverageVisible()) refreshCoverage();
 }
 coverage.addEventListener('toggle', toggleCoverage);
 support.addEventListener('toggle', toggleCoverage);
@@ -2734,6 +2766,7 @@ for (const type of ['pointerup', 'pointercancel', 'keyup', 'click']) window.addE
 const ageTimer = setInterval(() => {
   const now = dashboardClock.now();
   updateRelativeAges(rows, now);
+  updateRelativeAges(savedAsOf, now);
   if (inspector.open) updateRelativeAges(content, now);
 }, 1000);
 dashboardClock.addEventListener('change', () => {
@@ -2745,6 +2778,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     connectionEpoch++;
     stopUpdates();
+    read?.abort();
+    stopCoverageRead();
     clearTimeout(refreshTimer);
     clearTimeout(displayTimer);
     if (followed) clearTimeout(followed.timer);
@@ -2754,10 +2789,10 @@ document.addEventListener('visibilitychange', () => {
     scheduleDisplay();
     renderFollow();
     watchUpdates();
-    refreshCommitted();
+    resumeVisibleReads();
   }
 });
-window.addEventListener('online', () => refreshCommitted());
+window.addEventListener('online', resumeVisibleReads);
 window.addEventListener('pagehide', event => {
   saveDashboardWindow();
   connectionEpoch++;
@@ -2767,7 +2802,7 @@ window.addEventListener('pagehide', event => {
   read?.abort();
   evidenceRead?.abort();
   selectedQuote?.presentation?.abort();
-  coverageRead?.abort();
+  stopCoverageRead();
   stopFollowing();
   clearTimeout(refreshTimer);
   clearTimeout(displayTimer);
@@ -2781,7 +2816,7 @@ window.addEventListener('pageshow', event => {
     scheduleDisplay();
     renderFollow();
     watchUpdates();
-    refreshCommitted();
+    resumeVisibleReads();
   }
 });
 returnQuotePosition = takeQuotePosition();

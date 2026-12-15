@@ -123,6 +123,44 @@ def select(rules, venue, league, at):
     return chosen[0] if chosen else None
 
 
+def apply_public_review(state, prior, key, verified):
+    """Activate a verified replacement for the previously shipped public rules."""
+    receipt = verified["retrieval"].get("reviewed_receipt") or {}
+    if key == KEYS["novig"] and receipt.get("pregame_straight_taker_coefficient") == "0.03":
+        venue, old_id, new_id, rate, step = (
+            "novig", "novig-conditional-20261110-review", "novig-pregame-retail-20261214", "0.03", "0.01",
+        )
+    elif key == KEYS["kalshi"] and verified["approval"].get("market_reference"):
+        venue, old_id, new_id, rate, step = (
+            "kalshi", "kalshi-conditional-20261110-review", "kalshi-sports-20261214", "0.07", "1",
+        )
+    else:
+        return
+    rules = state.get("pricing_rules") or []
+    if any(rule["id"] == new_id for rule in rules):
+        return
+    starts = verified["verified_at"]
+    detected = (prior or {}).get("detected_at") or starts
+    ending = min(starts, detected, key=stamp)
+    historical = []
+    for rule in rules:
+        if (rule["profile"] == "conservative_public" and rule["id"] in (old_id, old_id + ":MLB")
+                and not rule["effective_to"]):
+            if stamp(rule["effective_from"]) < stamp(ending):
+                historical.append(dict(rule, effective_to=ending))
+        else:
+            historical.append(rule)
+    if any(not rule["league"] and (not rule["effective_to"] or stamp(rule["effective_to"]) > stamp(starts))
+           for rule in historical):
+        return
+    state["pricing_rules"] = validate([*historical, dict(
+        id=new_id, formula="novig_pregame" if venue == "novig" else "kalshi_taker",
+        rate=rate, multiplier="1", balance_precision="0.01", quantity_step=step,
+        league=None, effective_from=starts, effective_to=None,
+        source_url=verified["approval"]["url"], profile="conservative_public",
+    )], venue)
+
+
 def next_change(rules, venue, league, at):
     future = [
         r["effective_from"]
