@@ -36,6 +36,11 @@ WEB_COLUMNS = {
     'current_pregame_price': ('valid_until',),
     'current_pregame_revision': ('revision', 'committed_at'),
 }
+EXECUTION_WEB_COLUMNS = {
+    'execution_control': ('stopped',),
+    'execution_order_intent': ('state', 'dispatched_at', 'venue_order_id',
+                               'filled_quantity', 'actual_cost', 'actual_fee'),
+}
 COLLECTOR_WRITES = {
     'INSERT, UPDATE, DELETE': tuple("""
         acquisition_receipt arb_appearance comparison_publication comparison_result_reference
@@ -143,9 +148,8 @@ def _grant_policy(db):
     if db.execute("SELECT to_regclass('public.execution_configuration') IS NOT NULL AS present").fetchone()['present']:
         grant(db, 'INSERT', 'public', ('execution_configuration', 'execution_order_event',
               'execution_control', 'execution_order_intent'), WEB)
-        grant_updates(db, 'public', 'execution_control', ('stopped',), WEB)
-        grant_updates(db, 'public', 'execution_order_intent', ('state', 'dispatched_at', 'venue_order_id',
-                      'filled_quantity', 'actual_cost', 'actual_fee'), WEB)
+        for table, columns in EXECUTION_WEB_COLUMNS.items():
+            grant_updates(db, 'public', table, columns, WEB)
     db.execute('REVOKE INSERT ON public.research_market_census FROM predict_web')
     db.execute('REVOKE INSERT, UPDATE, DELETE ON public.research_market_census_retry FROM predict_web')
     if db.execute("SELECT to_regclass('public.sgo_last_seen') IS NOT NULL AS present").fetchone()['present']:
@@ -325,6 +329,9 @@ def rollback(db):
             ) else ('public',)
             for schema in schemas:
                 _revoke_updates(db, schema, table, columns, WEB)
+        if db.execute("SELECT to_regclass('public.execution_configuration') IS NOT NULL AS present").fetchone()['present']:
+            for table, columns in EXECUTION_WEB_COLUMNS.items():
+                _revoke_updates(db, 'public', table, columns, WEB)
         db.execute(sql.SQL('''REVOKE INSERT (id,feed,receipt_day,received_at,bytes,body)
             ON public.odds_archive_stage FROM {}''').format(sql.Identifier(COLLECTOR)))
         _revoke_updates(db, 'public', 'odds_archive_usage', ('staged_bytes',), COLLECTOR)

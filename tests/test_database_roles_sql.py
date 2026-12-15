@@ -74,6 +74,11 @@ def test_runtime_role_writes_and_denials(db, monkeypatch, tmp_path):
                                ).fetchone()['allowed']
         assert collector.execute("SELECT has_table_privilege('public.paper_first_decision', 'INSERT') allowed"
                                  ).fetchone()['allowed']
+        for actor, may_update in ((web, True), (collector, False)):
+            assert actor.execute("""SELECT
+                has_column_privilege('public.execution_order_intent','state','UPDATE') AS state,
+                has_column_privilege('public.execution_order_intent','limit_price','UPDATE') AS terms
+                """).fetchone() == {'state': may_update, 'terms': False}
         for privilege in ('INSERT', 'UPDATE'):
             for actor, allowed in ((web, False), (collector, True)):
                 assert actor.execute("SELECT has_table_privilege('public.paper_first_decision_grade', %s) allowed",
@@ -154,6 +159,9 @@ def test_runtime_role_writes_and_denials(db, monkeypatch, tmp_path):
 
     manifest = db.execute("SELECT * FROM public.schema_migration ORDER BY version").fetchall()
     roles.rollback(db)
+    assert not db.execute("""SELECT
+        has_column_privilege('predict_web','public.execution_order_intent','state','UPDATE') AS allowed
+        """).fetchone()['allowed']
     assert db.execute('SELECT id FROM public.paper_campaign').fetchone()['id'] == campaign['id']
     assert db.execute('SELECT * FROM public.schema_migration ORDER BY version').fetchall() == manifest
     assert '129_experiment_depth_receipt_capacity.sql' in {row['version'] for row in manifest}
