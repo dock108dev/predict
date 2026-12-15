@@ -108,7 +108,7 @@ def read_paper_trades(db, identity=None, *, page=1, filters=None, oldest=False):
                     active=item['id'] not in replaced and not paper_campaigns._retired(item, now)
                     and item['end_date'] >= today) for item in discovered]
     current = next((item for item in configs if item['id'] == identity and (item in discovered
-                    or item.get('experiment_key') == paper_campaigns.NOVIG_WEEK)), None) if identity else None
+                    or item.get('experiment_policy') == paper_campaigns.NOVIG_WEEK)), None) if identity else None
     if identity and current is None:
         raise workspace.UnknownSelection('Unknown scheduled experiment.')
     if current and current.get('parent_experiment_id'):

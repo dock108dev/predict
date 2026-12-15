@@ -19,7 +19,7 @@ STRATEGY_FIELDS = (
     'name', 'version', 'execution', 'scope', 'leagues', 'depth_policy', 'venue_policy', 'venue_allowlist',
     'allowed_venues', 'minimum_ev', 'sizing_mode', 'target_profit_usd', 'portfolios', 'variants',
     'portfolio_rule', 'market_scope', 'analysis_phase', 'odds_min', 'odds_max',
-    'start_date', 'end_date', 'activation_at', 'expires_at', 'experiment_key',
+    'start_date', 'end_date', 'activation_at', 'expires_at', 'experiment_policy',
     'variant', 'market_families', 'pregame_window_seconds',
 )
 FINAL = frozenset(('filled', 'canceled', 'rejected'))

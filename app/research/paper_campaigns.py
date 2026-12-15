@@ -256,7 +256,7 @@ def activate_novig_week(db):
                 minimum_ev='3/100', bucket_edges=['3/100', '2/25', '3/20', '1/4'],
                 portfolio_rule=paper.MAIN_FIRST_ONE_PER_GAME, depth_policy=paper_depth.LIVE_NET_POLICY,
             ))
-            template.update(experiment_key=NOVIG_WEEK, activation_at=opened.isoformat(),
+            template.update(experiment_policy=NOVIG_WEEK, activation_at=opened.isoformat(),
                             expires_at=expires.isoformat(), venue_policy=NOVIG_VENUE_POLICY,
                             market_families=['moneyline', 'spread', 'total'], pregame_window_seconds=600,
                             occupancy_policy='isolated-variant-per-game-1',
@@ -280,7 +280,7 @@ def _novig_week_configs(db):
     return {row['payload']['variant']: row for row in db.execute('''
         SELECT c.id,c.payload,r.cutoff_at FROM public.paper_campaign c
         LEFT JOIN public.paper_campaign_retirement r ON r.campaign_id=c.id
-        WHERE c.payload->>'experiment_key'='novig-final-ten-minutes-1' ''')}
+        WHERE c.payload->>'experiment_policy'='novig-final-ten-minutes-1' ''')}
 
 
 def novig_week_status(db):
@@ -324,7 +324,7 @@ def registration(db, body, *, discoverable=True):
         if previous is None:
             raise workspace.UnknownSelection('Unknown experiment to revise.')
         prior_config = previous['payload']
-        if prior_config.get('experiment_key') == NOVIG_WEEK:
+        if prior_config.get('experiment_policy') == NOVIG_WEEK:
             raise workspace.SelectionError('The Novig paper week has an immutable strategy and activation interval.')
         if prior_config.get('depth_policy') != config.get('depth_policy'):
             raise workspace.SelectionError('Save a different execution policy as a separate experiment.')

@@ -118,13 +118,13 @@ def _due(db, at, *, audit=False, game=None):
             AND (decision.schedule_id=d.schedule_id OR decision.target_at=d.target_at)
     ) saved ON true''' if audit else ''
     live_net = "c.payload->>'depth_policy'=%(live_net)s"
-    novig = "c.payload->>'experiment_key'='novig-final-ten-minutes-1'"
+    novig = "c.payload->>'experiment_policy'='novig-final-ten-minutes-1'"
     window = ('d.target_at>=%(at)s-%(status_window)s' if audit else
               f'({live_net} OR d.target_at+%(window)s>=%(at)s OR d.deadline_at+%(finish)s<%(at)s)')
     pending = '' if audit else '''AND NOT EXISTS (SELECT 1 FROM public.paper_first_decision decision
         WHERE (decision.campaign_id,decision.game_id)=(c.id,d.game_id)
             AND (decision.schedule_id=d.schedule_id OR decision.target_at=d.target_at
-                OR (c.payload->>'experiment_key'='novig-final-ten-minutes-1'
+                OR (c.payload->>'experiment_policy'='novig-final-ten-minutes-1'
                     AND (decision.state='trade' OR decision.payload ? 'post_only'))))'''
     published = AUDIT_PUBLISHED if audit else DISPATCH_PUBLISHED
     event, start = game if game else (None, None)
@@ -268,7 +268,7 @@ def _occupied(db, game_id):
     for row in db.execute('''SELECT ticket->>'family' AS family
         FROM public.paper_first_decision d CROSS JOIN LATERAL jsonb_array_elements(d.payload->'tickets') ticket
         JOIN public.paper_campaign c ON c.id=d.campaign_id
-        WHERE d.game_id=%s AND d.state='trade' AND c.payload->>'experiment_key'
+        WHERE d.game_id=%s AND d.state='trade' AND c.payload->>'experiment_policy'
             IS DISTINCT FROM 'novig-final-ten-minutes-1' ''', (game_id,)):
         if not row['family']:
             return {'side', 'total'}
@@ -313,7 +313,7 @@ def _within_read_window(row, at):
 
 def _novig_variant(row):
     config = row['config']
-    return config.get('variant') if config.get('experiment_key') == paper_campaigns.NOVIG_WEEK else None
+    return config.get('variant') if config.get('experiment_policy') == paper_campaigns.NOVIG_WEEK else None
 
 
 def _ticket(row, offer, at, *, rejections=None):
@@ -441,7 +441,7 @@ def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=
     payload = dict(title=row['title'], league=row['league'], tickets=list(tickets),
                    source='dashboard', fees_included=fees)
     if variant := _novig_variant(row):
-        payload.update(experiment_key=paper_campaigns.NOVIG_WEEK, variant=variant)
+        payload.update(experiment_policy=paper_campaigns.NOVIG_WEEK, variant=variant)
     if post_only:
         payload['post_only'] = post_only
     if fees:
@@ -839,7 +839,7 @@ def _acknowledge_novig_week(db, at, rows):
         FROM public.paper_campaign c
         LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
         LEFT JOIN public.paper_novig_week_collector ack ON ack.campaign_id=c.id
-        WHERE c.payload->>'experiment_key'='novig-final-ten-minutes-1' AND c.payload->>'variant'='win_25'
+        WHERE c.payload->>'experiment_policy'='novig-final-ten-minutes-1' AND c.payload->>'variant'='win_25'
           AND %s >= (c.payload->>'activation_at')::timestamptz AND %s < (c.payload->>'expires_at')::timestamptz
           AND (retired.cutoff_at IS NULL OR %s < retired.cutoff_at)''', (at, at, at)).fetchone()
     if not campaign:

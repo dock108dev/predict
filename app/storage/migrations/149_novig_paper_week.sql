@@ -1,10 +1,10 @@
 CREATE UNIQUE INDEX paper_campaign_novig_week_variant
     ON public.paper_campaign ((payload->>'variant'))
-    WHERE payload->>'experiment_key'='novig-final-ten-minutes-1';
+    WHERE payload->>'experiment_policy'='novig-final-ten-minutes-1';
 
 CREATE UNIQUE INDEX paper_decision_novig_week_variant_game
     ON public.paper_first_decision (campaign_id,game_id)
-    WHERE payload->>'experiment_key'='novig-final-ten-minutes-1'
+    WHERE payload->>'experiment_policy'='novig-final-ten-minutes-1'
       AND (state='trade' OR payload ? 'post_only');
 
 CREATE TABLE public.paper_novig_week_collector (

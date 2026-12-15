@@ -251,7 +251,7 @@ function firstDecisionRows(rows, campaign) {
         side:ticket.side, ev:ticket.ev, fees:true, committed:ticket.cash_commitment_usd,
         winReceipt:ticket.returns?.win, lossReceipt:ticket.returns?.loss, fee:ticket.fee_usd,
         upperBound:ticket.fee_is_upper_bound}));
-      if (campaignId && row.payload?.experiment_key) audit.append(priceAudit(campaignId,ticket.id));
+      if (campaignId && row.payload?.experiment_policy) audit.append(priceAudit(campaignId,ticket.id));
     }
     const intent=row.payload?.post_only;
     if (intent) {
