@@ -62,7 +62,11 @@ for deliberate fault injection.
   before kickoff and had zero qualified trades in the next saved assessment.
   The canceled statements have no returned quote revision. Their
   counterfactual candidate sets remain unknown. Both timed out screening
-  the scoped working offer heads.
+  the scoped working offer heads. A disposable PostgreSQL rehearsal held the
+  actual current-row writer lock while paper read its candidate. It then
+  retried that exact candidate and committed before the existing deadline.
+  A separate statement-timeout rehearsal confirmed that the healthy game
+  could commit while the affected game logged its failed read.
 - Hosted locks sampled during the follow-up tied pregame recovery and
   other current-row advisory waiters to research retention accounting and
   native publication. The historical PostgreSQL log also shows the same
@@ -91,6 +95,171 @@ for deliberate fault injection.
   The intentionally saved Markets view must preserve its fixed capture
   clock after a read error. Relative age now applies to delayed current
   views, while saved history retains its original date and time.
+
+### Installed follow-up
+
+- Run `49453959820` passed candidate checks and the guarded host rollout.
+  Web, collector and archive all report
+  `382e71b8ab8771fa8f924ad631e2cec09a272b7c` and healthy services. Schema
+  remains `148_market_evidence_archive.sql`. Collection was enabled with
+  no source pauses before and after the rollout.
+- The production fee worker verified ProphetX at 10:26:21 PM Eastern,
+  Novig at 10:26:25 PM and Kalshi at 10:26:51 PM. Independently checked
+  three published moneylines for Middle Tennessee State at Auburn from the
+  10:24:53 PM committed SGO response. The current calculations matched
+  the reviewed formula, original posted price and per-order rounding.
+  Each passed the current main-line ranking conditions. They are modeled
+  posted-price estimates. The installed checkpoint still shows the frozen
+  Polymarket `+286` with its specific US identity limitation.
+- The configured Polymarket US retail benchmark still carried the old
+  0.095 coefficient after the public review verified 0.11. The fee catalog
+  now ends the old interval and applies 0.11 prospectively from 10:31:53 PM
+  Eastern. The native Siena at Monmouth total had an exact matched outcome
+  at `+100` with the current 0.11 schedule and a negative modeled return.
+  The checkpoint price route is still SGO. The display alias supplies no
+  authority to adopt that native market's fee or settlement.
+  [Polymarket US fee schedule](https://docs.polymarket.us/fees)
+- Authenticated Chromium at 390 and 1,360 px rendered a newer Markets
+  publication on return to visibility without a reload. The board API
+  reported zero provider requests. Market Coverage recovered automatically
+  from an injected 503 at both widths. Exact stale revision rejection,
+  expired snapshots and protection deferral passed in the browser fixture.
+  Installed replay matched all ten capture hashes and their recorded
+  results. The authenticated saved market, acquisition receipt, receipt
+  audit, frozen decision, graded trade and experiment export matched
+  their pre-release digests.
+- The quote-history reconciliation decoded 55,809 original quotes across
+  103 accepted ordinary attempts within the detailed watch boundaries.
+  Of those, 16,587 matched both the retained working revision and the
+  exact archival projection. Among that verified population, 11,450
+  already had the exact top record, 4,087 repeated the preceding retained
+  material, and 253 lacked a retained predecessor. Restored 797 exact
+  changed top records and 305 associated definitions through the existing
+  writer. The verified payload SHA-256 is
+  `1b424011d2d45f0776abc706e9fb3c9c15a698ee2e4cb006b3a5e8e1f1c391f6`.
+  Together with the page receipts, two verified shards add 1,119 records.
+  The restored shards use the normal closed-UTC-day R2 upload policy.
+  Another 38,982 parsed quotes lacked their exact working revision and
+  240 fell outside pregame. Those populations cannot be subtracted from
+  the 26,981 historical material staging skips.
+- At 10:18 PM the odds staging queue was empty, with 16,509,296 verified
+  records and 1,198,023 cumulative refused offers to staging. The
+  watch baseline to cutoff produced 112,004 verified arrivals and
+  26,981 additional skips. These counters start and end at different
+  processing stages. At 10:24 PM the shared SQL guard was short
+  31,545,495 bytes before another history write, after accounting for
+  752,680,064 bytes of capture runway. The volume itself had
+  12,936,855,552 bytes free. Protected intake retained its own runway.
+  By 10:34 PM the installed archive had recorded another 3,135 shared-runway
+  skips against the 10:18 PM sample while the staging queue drained to zero.
+- The first installed market archive cycle verified and reclaimed 50
+  bodies and released 33,497,752 accounted bytes. Its vacuum saw 50
+  heap rows and 16,799 TOAST tuples still visible to a reader. The 10:37 PM
+  scheduled retry reverified that batch, removed the 16,799 dead TOAST
+  tuples and marked the batch vacuumed with zero remaining dead tuples.
+  In the same pass it exported and reclaimed 69 more bodies, releasing
+  33,436,332 accounted bytes. Its immediate vacuum kept the new batch
+  pending. The oldest open PostgreSQL snapshot at that vacuum belonged to
+  the collector transaction reading `comparison_snapshot.inputs` and
+  populating the result desk index. The scheduled job verifies prior
+  batches before retrying vacuum and can keep exporting during physical
+  deferral. The 11:37 PM pass completed vacuum for all 69 with zero dead
+  tuples and reclaimed 67 newly verified bodies in the same cycle. The
+  unexported queue fell to 1,138. Staging odds history stayed blocked by
+  the shared guard, with a 39,106,711-byte shortfall when sampled as that
+  cycle started.
+- From release through 10:40 PM, unexported market bodies fell from 1,324
+  to 1,205. The oldest advanced from November 25 at 4:50 PM Eastern to
+  November 26 at 4:50 PM Eastern, about 18 days and 6 hours old. Approximate
+  reusable TOAST space rose from roughly 87.0 MB to 121.3 MB, with another
+  34.0 MB still dead behind the latest in-flight batch. The relation's
+  747.4 MB on-disk allocation includes those pages. Guarded live maintenance
+  returned 52,445,184 physical bytes from `odds_archive_head` and
+  25,550,848 from `current_sgo_history`. Each rewrite used the migrator's
+  existing pressure, capture lock, disk and backup guards. At 10:41 PM
+  Eastern, 14,547,095 additional shared bytes were still needed to reach
+  the existing history admission floor. Shared SQL was 4,362,140,695 of
+  5,100,273,664 bytes before the 752,680,064-byte capture and ordinary page
+  reserve. The combined database limit still had 178,792,297 bytes of
+  margin with the reserve applied. Host disk had 12,804,308,992 bytes free.
+- The next naturally due T−10 window was Regis Pride at Stonehill Skyhawks
+  at 10:50 AM Eastern on December 15. It committed at 10:50:03.219 AM,
+  within its existing 10:51 AM deadline. The audit matched the original
+  response hash, exact event membership, checkpoint and online evidence,
+  and one settled provider credit from one dispatch. The concurrent
+  ordinary sweep completed 55 events at 10:59:02 AM. The paper window
+  closed with a pass at 11:00:01.685 AM. The new capture had two offers
+  and zero numeric screening results. The reviewed fee mathematics was
+  verified independently on eligible posted quotes.
+- The 10:50 PM full discovery slot respected the existing 9,000-second
+  pacing rule following the pre-release 9:50 PM sweep. The sportsbook
+  committed another ordinary quote at 10:50:21 PM Eastern and the account
+  had zero open holds at 10:51 PM. The next qualifying sweep started at
+  12:20:00.761 AM Eastern on December 15 and completed at 12:27:39.166 AM
+  after accepting 54 events across the six configured leagues. The
+  ledger recorded 32 distinct discovery requests and 58 charged objects.
+  All 32 returned HTTP 200 and settled once, with no open hold. Three
+  ordinary refresh requests in the same period settled seven objects
+  separately. Staging refused another 12,399 SGO archive changes between
+  the snapshots before and after the sweep under the shared guard while
+  accepted quote commits continued. The following 12:37 AM scheduled
+  archive cycle finished vacuum for the prior 67 and reclaimed 47 newly
+  verified bodies, releasing 32,624,679 accounted bytes. The backlog
+  reached 1,091, a net reduction of 233 since release after the ordinary
+  sweep. Odds staging remained empty with its separately measured refusal
+  counter advancing.
+- At 10:51 AM the market-body backlog was 469, down 855 from release and
+  827 from watch cutoff. The oldest was December 3 at 9:50 PM Eastern,
+  about 11 days and 13 hours old. A scheduled 10:37 AM archive cycle marked
+  the prior 128 bodies vacuumed and reclaimed 78 newly verified bodies.
+  PostgreSQL estimated 551,595,212 reusable TOAST bytes in that owner.
+  Its unchanged physical allocation still counted toward the shared SQL
+  guard. The live database had 159,365,271 bytes less than the
+  736,951,424-byte capture and ordinary-page forecast required for staging,
+  with 12,426,784,768 bytes of host disk free. That snapshot had 16,509,296
+  staged and verified SGO archive records and 1,464,530 cumulative refusals.
+- After the morning paper window closed, the installed migrator used the
+  existing idle rewrite and backup guards to return verified market-body
+  pages to the shared allocation. The first attempt stopped at a reporting
+  type error before calling the rewrite and both services resumed. The
+  corrected attempt compacted `market_pull_evidence` from 747,397,120 to
+  187,432,960 bytes. The before and after inventories matched all 469
+  online bodies, exactly 180,201,457 accounted bytes, and the SHA-256 over
+  the ordered original body identities and digests. The guarded peak was
+  5,332,884,503 shared bytes, within the idle transient allowance. The
+  host had 12,447,944,704 free bytes with a 10,847,328,279-byte backup floor
+  before the copy. Collector and archive restarted on the same release.
+  The signed-in saved market, receipt, audit, frozen decision, grade and
+  experiment export matched their pre-release hashes again. All ten
+  original checkpoint replays also matched. The first ordinary traffic
+  after restart staged 2,378 archive records without an additional skip.
+- The 11:08:44 AM exporter verified 7,935 of the 8,040 changes staged
+  and offered to admission after the rewrite. All 7,284 records in the
+  first sampled cohort were independently read back in that shard. Its
+  decoded SHA-256 is `99bfaf97a88b9d4f3fd12458cfb40f7321ab5eadf8a6f5432f59899ae36cbe83`.
+  Another 105 newly staged records, 87,776 bytes, remained in the normal
+  queue at 11:09 AM. The skip counter stayed at 1,479,087, with its last
+  gap before the rewrite. At 11:09 AM the shared SQL margin was
+  316,663,657 bytes after reserving 793,574,528 bytes for captures and an
+  ordinary page, and host disk had 12,968,648,704 bytes free. Two further
+  market bodies had arrived, leaving 471 unexported, down 853 since release.
+  The market uploader retains 78 pending verification-linked vacuum markers
+  for its next normal retry. R2 receipt policy for open UTC days still applies.
+- Closeout on December 15 includes installed capture, ordinary sweep, normal
+  archive retry and renewed staging evidence together with guarded hosted CI,
+  portable tests, disposable PostgreSQL rehearsals and authenticated browser
+  checks. The ten watch captures and two historical paper passes remain as
+  recorded. The 1,119 reconstructed history records are independently
+  verified. The recorded losses still lack an exact per-identity denominator.
+  A further 283,294 refused changes accrued after watch cutoff and before
+  staging reopened. They are outside the ten-capture watch reconstruction.
+  Account-specific ProphetX API after-fee values still require the applied
+  fee model, rate and assessment timing. The unverified SGO Polymarket alias
+  still requires an exact US instrument, outcome and settlement binding.
+  The installed recovery used existing capacity, provider budgets and
+  retention terms.
+
+### Original watch acceptance checks
 
 - The ten saved T−10 captures contain 2,740 offer records with unavailable
   fees. Of those, 1,842 reported no current schedule for Kalshi, Novig or

@@ -29,6 +29,7 @@ from app.dashboard import data_upcoming, paper_t10_api, receipt_audit
 from app.research import experiment, experiment_analytics, paper, paper_board, paper_campaigns, paper_depth, paper_ledger, paper_live_results, paper_result_worker, workspace
 from app.storage import acquisition_snapshot, experiment_depth, native_trading, paper_report_archive, paper_t10_trail, pregame_clock
 from app.storage import native_trading_dashboard, native_trading_paper
+from app.storage.current_rows import LOCK as CURRENT_ROWS_LOCK
 from app.storage.store import encoded, hashed, stamp
 from tests.latest_board_fixture import SOCKET, LatestBoardFixture
 from tests.pregame_fixture import PregameFixture, page
@@ -712,22 +713,28 @@ class FirstDecisionWaveSQL(WaveFixture):
     async def test_brief_authority_contention_retries_the_exact_offer_before_journal_reservation(self):
         now = experiment.utc()
         target = now-timedelta(minutes=4)
-        with self.connect() as db:
+        with self.connect() as db, self.connect() as writer:
             campaign = fixture_campaign(db, target, live_net=True)
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
             seed_dashboard_wave(self, db, now, target, main_spread='second-at-ask')
             exact = paper_board._lock_current_quote
-            calls = []
+            calls, blocked = [], []
+            writer.execute('SELECT pg_advisory_lock(%s)', (CURRENT_ROWS_LOCK,))
 
             def recheck(connection, row, offer, **kwargs):
                 calls.append(offer['snapshot_id'])
-                if len(calls) == 1:
-                    raise paper_board.QuoteAuthorityBusy('current_input_writer')
-                return exact(connection, row, offer, **kwargs)
+                try:
+                    return exact(connection, row, offer, **kwargs)
+                except paper_board.QuoteAuthorityBusy as error:
+                    blocked.append(str(error))
+                    writer.execute('SELECT pg_advisory_unlock(%s)', (CURRENT_ROWS_LOCK,))
+                    raise
 
             with patch.object(paper_board, '_lock_current_quote', side_effect=recheck):
                 self.assertEqual(paper_board.publish(db), 1)
             row, = committed_rows(db, campaign)
+            self.assertEqual(blocked, ['current_input_writer'])
+            self.assertLess(row['first_commit_observed_at'], row['deadline_at'])
             self.assertEqual(calls, [row['payload']['tickets'][0]['frozen_quote_id']] * 2)
 
     async def test_paper_sizing_error_is_an_auditable_failure_instead_of_a_pass(self):

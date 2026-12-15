@@ -350,7 +350,9 @@ every drill.
 The archive reports a separate unhealthy condition after 30 minutes of staged
 lag or when the destination marker is inaccessible. Staging allows up to 64 MiB
 of logical records. New staged bytes cannot exceed one third of SQL headroom after
-a 192 MiB reserve in both the shared allocation and the combined database limit.
+reserving the greater of 192 MiB or the physical forecast for protected
+checkpoints and an ordinary page. This reserve applies in both the shared
+allocation and the combined database limit.
 Board relations count toward the combined limit and use their own allocation.
 The gap reason identifies which allowance ran out using `archive_staging_limit`,
 `archive_shared_sql_headroom`, or `archive_combined_sql_headroom`. Older
