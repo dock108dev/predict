@@ -103,9 +103,11 @@ reference, and Market Coverage displayed Kalshi, Polymarket US and Novig.
 The 5:52 PM SQL sample measured 2,140, 2,434 and 2,666 current eligible
 offers from those venues, respectively, with publication timestamps in
 the preceding five seconds. The first observed monitor run had accepted
-seven ordinary pages by that sample. The existing outcome worker retains
-its never-dispatched-only retry contract. Evidence is retained under
-`.local/sgo-storage-20261214/`.
+seven ordinary pages by that sample and ultimately completed 33 events.
+The existing outcome retry processed four incident tasks that had never
+dispatched, with one provider attempt each. Existing paid attempts and
+unresolved charges were left on their original ledger records. Evidence is
+retained under `.local/sgo-storage-20261214/`.
 
 ### Permanent admission and retention
 
@@ -133,10 +135,119 @@ Disposable PostgreSQL proved that reading the same saved market and
 receipt produces the same records after reclaim, and that fresh comparable
 inserts reuse the vacuumed TOAST allocation. The checked replay includes
 a corrupt pack, a crash before acknowledgement, an interrupted reclaim,
-and duplicate retry. Install schema 148 through the guarded release.
-Qualify one live scheduled pull, the first naturally due eligible T−10
-window after rollout, and the first verified reclaim batch before enabling
-scheduled reclaim.
+and duplicate retry. A separate incident-pressure rehearsal reproduced the
+319-byte ordinary reserve shortfall and full logical allowance. An ordinary
+page and two overlapping captures committed, the captures shared one paid
+attempt, and an optional research record deferred. The physical-capacity
+refusal rehearsal left the existing pending capture and its hold intact.
+
+[Guarded CI and deployment 49418620294](https://github.com/dock108dev/predict/actions/runs/49418620294)
+installed `d16d838577544278de9f6920f888ccfb4fe431d1` on web, collector, and
+archive. All three were healthy on `148_market_evidence_archive.sql`,
+digest `1d964fb4bd034200c45eb69087fa7a1387e2f998598dda805f5b54606e9e698e`.
+The checked lanes passed 1,274 portable, 263 PostgreSQL, and 97 browser
+tests. [CodeQL](https://github.com/dock108dev/predict/actions/runs/49418620397)
+passed. The fresh guarded backup was 2,273,119,712 bytes locally, and its
+encrypted R2 copy and checksum verified. The database and backup spool
+share the root filesystem. At installed sampling it had 11,004,555,264
+bytes free against the daily preflight of 10,807,810,071 bytes before
+the scheduled uploader's transient encrypted spool.
+
+At 6:31 PM Eastern the collector had only 158,282 shared logical bytes
+left after the existing eligible capture commitments. The ordinary
+reference owner still committed its scheduled Kennesaw State at Tulsa
+moneyline refresh, with BetMGM −210 at 6:31:16.741487 PM. Pull
+`38a298c2-5880-4ec7-a388-34632b31358c`, attempt
+`269112e9-b7bd-49b3-85ad-4a6eb347ec1b`, and original digest
+`4fbdb0bcca9f62dfe6b61aa8ae77a1317ddc94b8eb9121e687ff603c6b280372`
+match signed-in Games and its receipt audit. Kalshi, Novig and
+Polymarket US all published. At 390 and 1,360 pixels, Settings and
+Market Coverage showed the separate committed quote and HTTP response
+clocks. Administration showed both collection runways and the archive
+queue. At 6:38 PM it showed a PostgreSQL limit on optional saves and
+storage available for ordinary intake and due captures.
+
+The first normalized pack contains 118 bodies and 33,243,481 charged
+bytes from November 23–24. R2 returned and verified the 33,257,784-byte
+pack `27b468e1f5c0d023770c44f401c3900f2b6ff884089bc7c95a0b22f68636860b`.
+A separate restore of that object verified all 118 bodies. It includes
+the Memphis Grizzlies at Charlotte Hornets saved moneyline with eight
+quotes, pull `808ab38b-ab86-4f13-a65f-42708e7dafea`. Its exact body digest
+is `9505ca7c9de04b873ae6e9225faa230c7e71eb7cf575c5b77973955d8325da38`.
+
+### Hosted T−10 and first reclaim
+
+At 6:48 PM both live lanes had runway while optional saves were physically
+blocked. The ordinary lease used 2,468,096 bytes, seven immediately due
+members had 43,253,760 bytes of protected capacity, and SQL had 455,706,473
+bytes left after the immediate commitments. At the naturally due 6:50 PM
+window all seven captures committed 8.561 to 28.443 seconds after target,
+within their 60-second deadline. Three NBA, three NCAAB and one NHL game
+shared provider attempt `2bd82fb6-6223-4e37-b11d-fc00fe5d8a9d`, one
+resolved seven-credit charge and original response digest
+`44a1e935d2c8e8dc0f2bb937bb6226d2359005ea9cbd27d4b9471db29bb68df7`.
+All seven checkpoint receipts verified against their stored originals.
+All seven holds settled to zero. The pre-window holds, request, SQL
+commits and settlement are retained in the incident evidence.
+
+At 6:52 PM the verified 118-body pack retired its online bodies and
+released all 33,243,481 charged bytes. An existing SQL reader kept the
+deleted versions visible to the first vacuum. At 6:55 PM a bounded retry
+removed 16,697 dead TOAST tuples. PostgreSQL's estimated reusable TOAST
+space went from 1,628,892 to 36,296,576 bytes, gaining 34,667,684 bytes.
+Disposable PostgreSQL also proved equivalent new bodies reuse that space.
+The uploader now keeps physical cleanup pending until the heap and TOAST
+vacuum statistics advance and report zero dead tuples. A separate
+disposable PostgreSQL 16 run kept a real repeatable-read transaction open
+through the first vacuum and proved the next pass records completion
+after that snapshot closes.
+
+The original-response paths separately restored 512 ordinary and 108
+protected bodies from R2 by exact digest, then released 2,884,079 and
+3,879,813 compressed hot bytes. After reclaim, signed-in Data downloaded
+both a cold ordinary receipt and a cold protected receipt, with the same
+IDs and exact SHA-256. The ordinary receipt was the saved Memphis at
+Charlotte witness. Its normal market detail, exact offer export, pull
+receipt and Audit remained identical. A separate frozen paper decision,
+its graded trade and its replay/export matched the pre-reclaim results
+and record digests. Export clock and live retention totals were excluded
+from the equality check. T−10 originals and frozen grades remain intact.
+
+The outgoing migration dump verified in R2 before local rotation removed
+the older 2,176,868,757-byte verified rollback copy. The two newest rollback
+copies remain, and the shared working and backup filesystem returned to
+13,082,865,664 bytes free at 6:42 PM. Removing online bodies reuses SQL
+pages. The verified local archive mirror continues to use filesystem space.
+
+[Follow-up CI and release 49424275215](https://github.com/dock108dev/predict/actions/runs/49424275215)
+installed web and the host-side uploader from
+`99ee4eab3fa829769c806f5c53b59866f05625e3`. Collector and odds archive
+reused their verified `d16d838577544278de9f6920f888ccfb4fe431d1` images.
+Each role was healthy. The installed revision and SHA-256 for schema 148
+matched the guarded release. The follow-up check passed 305 tests. At
+6:59 PM, the running collector had committed three exact ordinary pages
+since 6:55 PM. The published books still carried 2,144 Kalshi, 2,436
+Polymarket US, and 2,678 Novig offers within their book validity window.
+
+Both evidence lanes and reclaim are enabled on the existing hourly R2
+timer. The 6:59 PM run through the updated uploader verified and reclaimed
+another 110 bodies and 33,309,834 charged bytes in batch
+`4de944fd7cc1802c1b83a06006607b8e6743d4160b40634a77f55389197fe3ba`.
+That pass recorded physical cleanup as pending while 16,835 dead heap
+and TOAST tuples remained visible to earlier SQL snapshots. At 7:00 PM
+the uploader retried the same verified batch, reported zero newly reclaimed
+rows and bytes, and marked its physical cleanup complete with zero dead
+tuples remaining. Normal provider dispatch and book publication continued.
+
+Hosted recovery and permanent rollout are verified. The remaining storage
+exposures are the online frozen DAG, graded records, audit and pull manifests,
+and the verified local mirrors. The two observed cycles establish safe
+ongoing retirement and reusable SQL space for market bodies. They do not
+establish long-term net headroom across a sustained busy schedule. The
+physical SQL guard, backup floor and operator Stop controls remain in force.
+Earlier missing originals and missed T−10 windows keep their recorded
+dispositions. No retention window, charge ceiling, or host allocation was
+expanded beyond the recovery allowances above.
 
 ## December 13 results recovery and worker isolation
 
