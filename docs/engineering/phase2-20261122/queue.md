@@ -47,6 +47,168 @@ expectation for the old 31% Novig presentation. The integrated candidate
 verifies the actual native authority and checks the 3.23x display against the
 same exact quote revision.
 
+### Installed verification
+
+[Guarded release 49692415818](https://github.com/dock108dev/predict/actions/runs/49692415818)
+installed `7573579b0b77c20b8bec8e527071411e6cb2095d` on web, collector
+and archive with schema `151_execution_framework.sql`. CI passed 1,280
+portable, 269 PostgreSQL and 97 Chromium cases, plus their subtests, lint,
+release source scan and proxy smoke. Release preparation took 42.7 seconds.
+All four hosted services were healthy at readback. Web and collector excluded
+`orjson`. Disk availability was 13.38 GB. After capture reservations and an
+ordinary page, PostgreSQL and filesystem runway were 1.54 GB and 12.30 GB.
+The ledger kept its active window, limits and 181 interrupted reservations.
+Dispatch remained enabled with no source pauses.
+
+Signed-in [Settings](https://predict.dock108.dev/settings#execution) showed
+the verified Paper connection at 390 and 1360 pixels. After web replacement,
+two signed reconciliation reads returned the same original order and wallet
+debits of $0.00485 purchase cost and $0.00008 fee. Hosted SQL confirmed one
+original dispatch and one distinct fill. Novig Live stayed disarmed. The
+credential is available only to web. The production-public Novig study kept
+its original interval, production book policy and all three variants. Four
+saved taker tickets and the Iona–Charlotte audit reopened byte for byte.
+[Paper lifecycle evidence](../../../.local/novig-paper-integration-20261215/installed-lifecycle.json)
+· [Installed campaign and audit](../../../.local/novig-paper-integration-20261215/after.json)
+
+The first accepted ordinary SGO receipt after install arrived at 8:30:46.690
+PM Eastern. Its actual three-game refresh included Kalshi, Novig, ProphetX and
+ten reference sportsbooks. The recorded 13-book scope excluded `polymarket`.
+The retained replay verifies narrowed dispatch against frozen checkpoint
+declarations and historical alias readback. Direct native Polymarket US owns
+current prices even when the old fallback flag is off.
+
+The direct native Denver–Portland Over 245.5 book arrived at 8:32:19.347 PM
+Eastern and published at 8:32:21.141. The signed-in 390-pixel Dashboard showed
+29¢ (+245). Data export reopened the same market, outcome, offer revision,
+receipt digest, and exact 29/100 ask. The optional Administration receipt
+row was unavailable at its audit storage cap. The retained native owner
+export supplied the source-to-price join.
+[Installed Polymarket evidence](../../../.local/novig-release-delivery-20261215/polymarket-candidate-upcoming.json)
+
+The controlled SGO replay reused the original receipt after an injected SQL
+timeout, with one provider attempt. The reprice reached Dashboard and Follow
+in 1.506 seconds. The withdrawal reached them in 0.761 and 0.776 seconds,
+respectively. Both cases reached the viewport within ten seconds. A separate
+ordinary receipt at 8:32:38.924 PM committed 66 material server revisions in
+7.686 seconds. The signed-in Dashboard tab received the commit notice but
+its 50-row scope supplied no matching response before that receipt's ten-second
+deadline. Follow tracked a different offer. There were zero qualified viewport
+observations for timing from that receipt. The 95% operating target remains
+open under natural viewport coverage. A second signed-in observation focused
+on Gardner–Wake Forest through the 8:36:33.801 PM ordinary refresh. That
+receipt committed in 5.110 seconds with zero retries and produced zero
+material Dashboard revisions for either surface to time.
+[Controlled replay](../../../.local/novig-release-delivery-20261215/controlled-delivery.json)
+· [Ordinary source and browser evidence](../../../.local/novig-release-delivery-20261215/candidate-installed.json)
+· [Focused Follow observation](../../../.local/novig-release-delivery-20261215/candidate-installed-follow-up.json)
+
+The installed [Novig week report](https://predict.dock108.dev/experiments?view=novig-week)
+exports frozen decisions, original terms and matching grades. At 8:31 PM
+Eastern it showed two Win $25 and two Win $5 tickets, all four pending,
+and eight post-only intents with unknown fills. The original DraftKings
+Iona–Charlotte 136.5 pair produced 0.7894% EV versus 3.0107% saved EV on the
+same Novig inputs. Two taker variants reopen a single direct capture. Two
+selected occurrences lacked BetMGM New Jersey coverage. The late ETSU
+diagnostic stays in its original evidence and the decision audit keeps its
+recorded coverage gap. A disposable expiry case verified that pending grades
+remain visible as the decision window closes.
+
+The installed report review found that Pacific–New Mexico State produced
+110 schedule identities per variant for the board's old 8:30 PM kickoff
+while Data tracked a 9:00 PM reschedule. The game counted
+once in coverage, but assessment totals could repeat its reasons. The report
+follow-up binds the counts to the game and target time and retains the exact
+schedule identity for the selected assessment and first qualifying witness.
+The prior collector's last retained evaluation of the old occurrence was at
+8:29:24 PM. Those retained assessments showed zero qualified offers. The
+collector replacement overlapped the remainder of that old board window,
+leaving its final 36 seconds without a retained assessment. The original
+evidence retains both reported kickoff times.
+At 8:35 PM the same campaign acknowledged the next due game. The separate
+protected Sam Houston State–Nebraska Omaha checkpoint captured on its first
+attempt within the saved one-minute deadline.
+
+The recovery candidate used one hosted read-only snapshot to compare the old
+and corrected report. It reduced 441 exported trail rows to 114 decision-window
+rows and Pacific's 330 rows to three. The repeated `no_accepted_offer` reason
+fell from 113 to four per variant, with all 12 selected records and direct
+reference comparisons preserved. The exact reschedule evidence remains
+addressable. The ordinary off-host archive cycle finished at 8:37:39 PM,
+verified the market export and completed receipt-original processing.
+[Report comparison](../../../.local/novig-week-report-release-20261215/hosted-rebound-final-before-after.json)
+· [Archive status](../../../.local/novig-paper-integration-20261215/archive-after.json)
+
+Markets, Games, Price audit and Settings were checked at 390 and 1360 pixels.
+Novig prices lead with the multiplier in the list and calculation detail.
+The original Iona ask reopened as 2.08x (48¢), with the 136.5 total, reference
+odds, fee and modeled value still separately readable.
+
+[Guarded recovery 49695379831](https://github.com/dock108dev/predict/actions/runs/49695379831)
+installed the report correction on `79ae436c56163d87e9cacaf035d0458790b31a48`.
+The required 287 portable, 43 PostgreSQL and three Chromium cases passed,
+along with their subtests, release source scan and proxy smoke. Web and
+collector started at 8:48:08 PM Eastern, between decision windows. The
+installed report used three Pacific rows representing all 330 retained
+schedule witnesses. The earlier occurrence was excluded as rescheduled and
+the 9:00 PM schedule was present. Signed-in verification independently
+replayed the original Iona economics and both variants opened the same
+image. Paper remained verified through the second web replacement with
+one dispatch and one signed fill. SQL schema, active collection controls,
+provider window, limits and all 181 interrupted reservations matched the
+earlier verified state. Both runtime images continued to exclude `orjson`.
+[Report export](../../../.local/novig-week-report-release-20261215/installed-79ae436-export.json)
+· [Paper lifecycle](../../../.local/novig-paper-integration-20261215/79ae436c/installed-lifecycle.json)
+
+The 8:50 PM Eastern collector check acknowledged eight due games. All eight
+protected checkpoints captured on the first attempt by 8:50:31.788 PM,
+ahead of their 8:51 PM deadlines. A subsequent ordinary refresh received
+at 8:51:13.657 PM yielded once on a busy current-row writer. The same
+receipt committed 16 material revisions after 10.546 seconds. The Dashboard
+observer saw no matching response by the deadline and Follow tracked an
+unaffected offer. The backend timing exposes a real delay before viewport
+adoption. This sample supplies zero eligible viewport observations for the
+operating rate. The exact 20:30 SGO original also reopened after recovery.
+
+On the same collector revision, the Denver–Portland spread direct book
+arrived at 8:50:52.788 PM, committed at 8:50:54.395 PM, displayed 41¢ (+144),
+and reopened in Data as 41/100 with the matching receipt identity and digest.
+Earlier superseded working snapshots had rotated by this read. Their exact
+release exports are retained. The independent Administration audit was at its
+64 MiB cap, so the fresh link uses the price owner's durable receipt evidence.
+[Final collector source and timing evidence](../../../.local/novig-release-delivery-20261215/recovery-installed.json)
+· [SGO original reopening](../../../.local/novig-release-delivery-20261215/source-final-originals.json)
+
+[Guarded web release 49696533423](https://github.com/dock108dev/predict/actions/runs/49696533423)
+installed `9dff7acd41f3a78e042a42df21dff1b333f88f0a` on web at 8:55:34 PM
+Eastern. Collector and archive reused `79ae436c56163d87e9cacaf035d0458790b31a48`
+and kept their 8:48 start times. All services passed health verification,
+with schema `151_execution_framework.sql` and `orjson` absent from web and
+collector. CI passed 180 portable, 34 PostgreSQL and eight Chromium cases,
+plus their subtests, the release source scan and proxy smoke.
+
+The last web change corrected inherited minimum table width that clipped the
+reference pair and clock on a phone. Signed-in checks at 390 and 1360 pixels
+showed all report cells in bounds. The first mobile Settings navigation after
+replacement timed out at 12 seconds. The retry opened the signed verified
+connection and disarmed cash configuration. SQL still showed the single
+Paper fill. The first two guarded receipts and their original evidence are
+retained alongside the final installation.
+
+At 8:56:14 PM Eastern, the report showed 45 distinct due games per variant,
+38 closed windows and 37 games with terminal decisions in all three variants.
+Win $25 and Win $5 each had four tickets and four pending grades. Modeled
+commitments were $89.25 and $17.86. All eight post-only intents still had
+unknown fills. Three retained reference captures supported four priced
+comparisons, including the two Iona variants. The Cal Poly–Colorado 158.5
+pair was a line mismatch for the saved Under 157.5 decision. Two selected
+occurrences lacked BetMGM New Jersey coverage. Full-week results follow the
+original December 22 expiry. Natural viewport coverage for the 95% operating
+target remains open.
+[Final report export](../../../.local/novig-week-report-release-20261215/installed-9dff7acd-export.json)
+· [Narrow report evidence](../../../.local/novig-week-report-release-20261215/installed-9dff7acd-iona-390.png)
+· [Final image inventory](../../../.local/novig-paper-integration-20261215/host-inventory-layout.txt)
+
 ## Active experiment — Novig · Final 10 Minutes
 
 **December 15 activation record.** The hosted Novig paper campaign continues
@@ -180,21 +342,20 @@ the saved Iona–Charlotte screenshot matched its pre-cleanup digest.
 · [Cleanup transaction](../../../.local/experiment-cleanup-20261215/hosted-delete.log)
 · [Signed-in readback](../../../.local/experiment-cleanup-20261215/hosted-readback.json)
 
-## Deferred follow-up — Polymarket US source
+## Polymarket US source scope
 
 The December 15 owner direction is to use the Polymarket US API for current
-Polymarket prices. Focus this follow-up on that source. The hosted board already
-publishes direct Polymarket US books. Its separate aggregate path still asks SGO
-for `polymarket` and had been allowed to use those rows for working prices when
-the legacy direct adapter flag was off.
+Polymarket prices. The previous hosted board published direct Polymarket US
+books alongside an aggregate path that asked SGO for `polymarket` and could
+use that alias for working prices when the legacy direct adapter flag was off.
 
-The local correction binds current Polymarket US pricing to the native feed,
+The installed cutover binds current Polymarket US pricing to the native feed,
 excludes the SGO alias from new Monitor and checkpoint requests, and keeps
 older alias observations available in explicit historical reads. Pending tasks
 preserve their frozen declarations and record the narrower actual request.
 The normal Dashboard and paper decision paths continue to read committed native
-books. Hosted cutover verification uses a fresh native book and the next
-scheduled SGO request's recorded bookmaker scope.
+books. The installed verification above records the native book and the first
+ordinary request's dispatched bookmaker scope.
 
 ## December 14 follow-up — Fee coverage, dashboard recovery and archive gaps
 
