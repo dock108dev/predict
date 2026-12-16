@@ -63,6 +63,11 @@ class NovigWeekReportBrowser(WaveFixture):
                     await expect(page.get_by_role('heading', name='Week report')).to_be_visible()
                     await expect(page.get_by_text('Week to date', exact=True)).to_be_visible()
                     await expect(page.get_by_text('Shared Win $25 capture')).to_be_visible()
+                    tables = page.locator('.novig-week-report .catalog-scroll')
+                    await expect(tables).to_have_count(3)
+                    self.assertTrue(await tables.evaluate_all(
+                        'tables => tables.every(table => table.scrollWidth <= table.clientWidth + 1)'
+                    ))
                     links = page.get_by_role('link', name='Saved capture')
                     await expect(links).to_have_count(2)
                     screenshot = await links.first.get_attribute('href')

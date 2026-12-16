@@ -199,6 +199,12 @@
   .experiment-content .catalog-scroll:not(.experiment-aligned) .workspace-table td::before {
     text-align:start;
   }
+  .novig-week-report .workspace-table { min-width:0; }
+  .novig-week-report .workspace-table td {
+    display:grid;
+    grid-template-columns:minmax(0,2fr) minmax(0,3fr);
+    text-align:start;
+  }
 }
 
 .experiment-content { container-type:inline-size; }

@@ -143,6 +143,7 @@ function paint(body,report) {
 }
 
 export async function showNovigReport(root) {
+  root.classList.add('novig-week-report');
   const heading=node('h2','Week report');
   heading.id='novig-week-report';
   const status=node('p','Reading retained decisions…');
