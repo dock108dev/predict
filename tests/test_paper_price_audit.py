@@ -75,6 +75,39 @@ def test_reference_line_change_and_late_capture_cannot_reprice_the_reference():
     assert late['reason'] == 'sportsbook_capture_late' and 'modeled_net_ev' not in late
 
 
+@pytest.mark.parametrize('minutes', [-16, -15, 5, 15, 16])
+def test_kickoff_tolerance_requires_the_same_market_and_pregame_observations(minutes):
+    decision, _ = fixture()
+    reference = stamp(START)
+    observed_at = reference - timedelta(minutes=20)
+    decision['observed_at'] = observed_at.isoformat()
+    at = observed_at + timedelta(seconds=18)
+    capture = sportsbook.qualified_capture(decision, mock_profile(), page_values(),
+                                           PNG, url=URL, captured_at=at)
+    capture['kickoff_at'] = (reference + timedelta(minutes=minutes)).isoformat()
+    result = audit.compare_sportsbook(decision, capture, tolerance_seconds=30)
+    assert result['schedule_offset_seconds'] == 60 * minutes
+    assert result['schedule_tolerance_seconds'] == 900
+    assert result['pairing_seconds'] == 18
+    if abs(minutes) <= 15:
+        assert result['status'] == 'paired' and 'modeled_net_ev' in result
+    else:
+        assert result['reason'] == 'sportsbook_schedule_mismatch' and 'modeled_net_ev' not in result
+
+    wrong_event = dict(capture, event_id='different-occurrence')
+    assert audit.compare_sportsbook(decision, wrong_event, tolerance_seconds=30)['reason'] == 'sportsbook_contract_unverified'
+
+
+def test_capture_at_the_earlier_sportsbook_kickoff_cannot_reprice_the_reference():
+    decision, _ = fixture()
+    earlier = stamp(AT) + timedelta(seconds=15)
+    capture = sportsbook.qualified_capture(decision, mock_profile(),
+        page_values(kickoff_at=earlier.isoformat()), PNG, url=URL, captured_at=earlier)
+    result = audit.compare_sportsbook(decision, capture, tolerance_seconds=30)
+    assert result['pairing_seconds'] == 15 and result['pairing_status'] == 'late'
+    assert result['reason'] == 'sportsbook_capture_late' and 'modeled_net_ev' not in result
+
+
 def test_firecrawl_requests_fresh_exact_profile_and_downloads_screenshot_without_key():
     def handler(request):
         if request.method == 'POST':
@@ -164,10 +197,11 @@ def test_public_firecrawl_retains_rendered_prices_and_screenshot_without_credent
     paired = audit.compare_sportsbook(decision, capture, tolerance_seconds=30)
     assert paired['status'] == 'paired' and paired['pairing_seconds'] == 3
     moved = dict(capture, kickoff_at=(stamp(START) + timedelta(minutes=8)).isoformat())
-    gap = audit.compare_sportsbook(decision, moved, tolerance_seconds=30)
-    assert gap['reason'] == 'sportsbook_schedule_mismatch'
-    assert gap['screenshot_sha256'] == capture['screenshot_sha256']
-    assert 'modeled_net_ev' not in gap
+    paired_with_difference = audit.compare_sportsbook(decision, moved, tolerance_seconds=30)
+    assert paired_with_difference['status'] == 'paired'
+    assert paired_with_difference['schedule_offset_seconds'] == 480
+    assert paired_with_difference['screenshot_sha256'] == capture['screenshot_sha256']
+    assert paired_with_difference['modeled_net_ev'] == paired['modeled_net_ev']
 
 
 def test_public_event_rejects_wrong_occurrence_and_ambiguous_main_selection():

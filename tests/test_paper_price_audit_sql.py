@@ -7,6 +7,7 @@ from app.comparison.experiment_depth_execution import NOVIG_RETAIL_FEE_VERSION
 from app.research import experiment, paper_board, paper_campaigns, paper_price_audit, paper_price_audit_worker
 from app.research import paper_sportsbook_capture
 from app.storage import native_trading
+from app.storage.store import stamp
 from tests.latest_board_fixture import SOCKET
 from tests.pregame_fixture import page
 from tests.test_native_trading_sql import native_book
@@ -32,7 +33,9 @@ class PaperPriceAuditSQL(WaveFixture):
 
         market_id = 'audit-exact-ask'
         with self.connect() as db:
-            campaign = paper_campaigns.activate_novig_week(db)['id']
+            week = paper_campaigns.activate_novig_week(db)
+            campaign = week['id']
+            comparison = next(item['id'] for item in week['variants'] if item['key'] == 'win_5')
             now = experiment.utc()
             target = now - timedelta(seconds=20)
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (now,))
@@ -83,6 +86,17 @@ class PaperPriceAuditSQL(WaveFixture):
                 assert fetch.call_args.args[1] == {'method': 'firecrawl', 'public_event': True}
                 secret.assert_not_called()
             assert db.execute('SELECT count(*) AS total FROM public.paper_price_audit_capture_claim').fetchone()['total'] == 1
+            # Model a previously saved mismatch without changing the evidence
+            # or removing the current worker's independent line-mismatch test.
+            legacy = dict(capture, status='coverage_gap', reason='sportsbook_schedule_mismatch',
+                          tolerance_seconds=30,
+                          kickoff_at=(stamp(original['source_start_at']) + timedelta(minutes=5)).isoformat(),
+                          prices=[{key: p[key] for key in ('side', 'line', 'price_american')}
+                                  for p in original['reference']['prices']])
+            comparison_ticket = db.execute('''SELECT ticket_id FROM public.paper_price_audit_decision
+                WHERE campaign_id=%s''', (comparison,)).fetchone()['ticket_id']
+            paper_price_audit.save_stage(db, 'sportsbook',
+                dict(campaign_id=comparison, ticket_id=comparison_ticket), shot_at, legacy, PNG)
             db.execute("TRUNCATE public.native_trading_offer,public.native_trading_snapshot CASCADE")
             assert game['source_event_id'] == original['source_event_id']
         with self.connect() as refreshed:
@@ -92,3 +106,10 @@ class PaperPriceAuditSQL(WaveFixture):
             assert reopened['direct_sportsbook']['status'] == 'line_mismatch'
             assert reopened['direct_sportsbook']['screenshot_available']
             assert paper_price_audit.read_screenshot(refreshed, campaign, ticket_id) == ('image/png', PNG)
+            historical = paper_price_audit.read_audit(refreshed, comparison, comparison_ticket)
+            assert historical['direct_sportsbook']['status'] == 'paired'
+            assert historical['direct_sportsbook']['schedule_offset_seconds'] == 300
+            assert historical['original_direct_sportsbook'] == legacy
+            saved = refreshed.execute('''SELECT payload FROM public.paper_price_audit_sportsbook
+                WHERE campaign_id=%s AND ticket_id=%s''', (comparison, comparison_ticket)).fetchone()
+            assert saved['payload'] == legacy

@@ -10,6 +10,7 @@ from app.comparison.experiment_depth_execution import evaluate_at_posted_profit
 from app.comparison.native_observation import revision as book_revision, terms_revision
 from app.comparison.sgo_reference import OPPOSITE, american_probability, no_vig_probability
 from app.storage.native_trading_dashboard import current_offers
+from app.storage.pregame_clock import KICKOFF_TOLERANCE
 from app.storage.pregame_quote_evidence import market_link
 from app.storage.store import stamp
 
@@ -184,7 +185,11 @@ def compare_sportsbook(decision, capture, *, tolerance_seconds):
     decision_clock = stamp(decision['observed_at'])
     capture_clock = stamp(capture['captured_at'])
     skew = (capture_clock - decision_clock).total_seconds()
-    late = abs(skew) > tolerance_seconds or capture_clock >= stamp(decision['kickoff_at'])
+    reference_kickoff = stamp(decision['source_start_at'])
+    direct_kickoff = stamp(capture['kickoff_at'])
+    schedule_offset = direct_kickoff - reference_kickoff
+    earliest_kickoff = min(reference_kickoff, direct_kickoff, stamp(decision['kickoff_at']))
+    late = abs(skew) > tolerance_seconds or max(decision_clock, capture_clock) >= earliest_kickoff
     market, reference = decision['market'], decision['reference']
     source_skews = {price['side']: (capture_clock - stamp(price['source_at'])).total_seconds()
                     for price in reference['prices'] if price.get('source_at')}
@@ -194,7 +199,9 @@ def compare_sportsbook(decision, capture, *, tolerance_seconds):
                 and capture['family'] == market['family'] and capture['period'] == market['period'])
     if not identity:
         return dict(result, status='coverage_gap', reason='sportsbook_contract_unverified')
-    if stamp(capture['kickoff_at']) != stamp(decision['source_start_at']):
+    result.update(schedule_offset_seconds=schedule_offset.total_seconds(),
+                  schedule_tolerance_seconds=KICKOFF_TOLERANCE.total_seconds())
+    if abs(schedule_offset) > KICKOFF_TOLERANCE:
         return dict(result, status='coverage_gap', reason='sportsbook_schedule_mismatch')
     side = market['side']
     prices = {price['side']: price for price in capture['prices']}
@@ -229,10 +236,19 @@ def read_audit(db, campaign_id, ticket_id):
     decision = row['payload']
     dispatch = row['dispatch'] or dict(status='pending')
     direct = row['reference'] or dict(status='pending' if decision['variant'] == 'win_25' else 'not_sampled')
+    saved_direct = None
+    if (direct.get('reason') == 'sportsbook_schedule_mismatch'
+            and 'schedule_tolerance_seconds' not in direct and row['screenshot_available']):
+        # Earlier audits saved the verified pair before rejecting unequal
+        # kickoff clocks. Reapply comparison to that evidence at read time.
+        saved_direct = direct
+        direct = compare_sportsbook(decision, dict(saved_direct, status='observed', reason=None),
+                                   tolerance_seconds=saved_direct['tolerance_seconds'])
     direct = dict(direct, screenshot_available=row['screenshot_available'])
     return dict(campaign_id=campaign_id, game_id=row['game_id'], schedule_id=row['schedule_id'],
                 ticket_id=ticket_id, decided_at=row['decided_at'].isoformat(),
                 decision_quote=decision, simulated_submission=dispatch, direct_sportsbook=direct,
+                **({'original_direct_sportsbook': saved_direct} if saved_direct is not None else {}),
                 attribution=sorted(set(dispatch.get('attribution', []) + direct.get('attribution', []))))
 
 

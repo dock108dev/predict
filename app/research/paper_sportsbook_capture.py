@@ -14,6 +14,7 @@ import httpx
 from app.collection.mens_d1_source import FIRECRAWL_URL
 from app.comparison.cashflows import exact_wire
 from app.comparison.sgo_reference import american_probability
+from app.storage.pregame_clock import KICKOFF_TOLERANCE
 from app.storage.pregame_quote_evidence import HOSTS
 from app.storage.store import hashed, stamp
 from . import sportsbook_event_page
@@ -193,9 +194,10 @@ def qualified_capture(decision, profile, values, image, *, url, captured_at):
     """Map only an exact rendered full-game occurrence with two opposing outcomes."""
     family = decision['market']['family']
     book = decision['reference']['book']
+    kickoff = stamp(values['kickoff_at'])
     if (not _site_url(url, book) or url != decision['reference']['url']
             or _text(values['home']) != _text(decision['home']) or _text(values['away']) != _text(decision['away'])
-            or stamp(values['kickoff_at']) != stamp(decision['source_start_at'])
+            or abs(kickoff - stamp(decision['source_start_at'])) > KICKOFF_TOLERANCE
             or _text(values['market_label']) != _text(profile['full_game_market_label'])):
         raise ValueError('sportsbook_contract_unverified')
     sides = profile['sides']
@@ -209,7 +211,7 @@ def qualified_capture(decision, profile, values, image, *, url, captured_at):
     if len(image) > MAX_IMAGE_BYTES:
         raise ValueError('sportsbook_screenshot_capacity')
     return dict(status='observed', book=book, event_id=decision['reference']['event_id'],
-                family=family, period='full_game', kickoff_at=values['kickoff_at'], prices=prices,
+                family=family, period='full_game', kickoff_at=kickoff.isoformat(), prices=prices,
                 capture_revision=hashed(dict(url=url, values=values)), url=url,
                 captured_at=captured_at.isoformat(), method=profile['method'],
                 screenshot_sha256=sha256(image).hexdigest(), screenshot_content_type=_image_type(image))

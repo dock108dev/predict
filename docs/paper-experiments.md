@@ -52,9 +52,14 @@ exact retained event or market URL for the named reference and a reviewed
 profile for that sportsbook and market family. It records a gap when either
 is missing, the source is paused or unavailable, or the capture is late.
 The pairing clock starts when Predict observed its decision quote. The
-default tolerance is 30 seconds. The audit also retains the source clocks
-of both original sportsbook prices and their skews from the capture.
-A signed-line change prevents reference EV recalculation.
+default tolerance is 30 seconds. Both observations must precede the
+earliest recorded kickoff. After the event is independently verified, the
+audit uses the shared 15-minute schedule tolerance and shows both kickoff
+times and their difference. A signed-line change still prevents reference EV
+recalculation. Earlier schedule gaps with a saved pair and screenshot are
+recalculated when the audit opens, preserving the original captured record.
+The audit also retains the source clocks of both original sportsbook prices
+and their skews from the capture.
 
 The collector's existing `PREDICT_SECRET_DIRECTORY` accepts the following
 configuration files with owner-only permissions:
@@ -64,8 +69,8 @@ configuration files with owner-only permissions:
   The worker uses the original selected sportsbook, one request claim per
   baseline decision and the original 30-second pairing tolerance. It keeps
   the sportsbook's reported kickoff, line and screenshot when the linked
-  event is verified but a kickoff or line differs. Such observations have
-  no recalculated reference EV. A configured profile for the book and
+  event is verified but a kickoff or line differs. Only captures that pass
+  the comparison checks produce a reference EV. A configured profile for the book and
   market takes precedence over the public page reader.
 - `paper-price-audit.json` contains optional `pairing_tolerance_seconds`,
   `firecrawl_request_limit` for the authorized total request allowance,

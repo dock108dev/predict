@@ -15,7 +15,7 @@ const differenceNames={
 const reasonNames={
   ev_below_minimum:'Net EV fell to 3% or lower',
   sportsbook_capture_late:'Sportsbook capture was outside the pairing tolerance',
-  sportsbook_schedule_mismatch:'Sportsbook kickoff differs from the reference schedule',
+  sportsbook_schedule_mismatch:'Sportsbook kickoff is outside the schedule tolerance',
   sportsbook_capture_profile_unavailable:'No reviewed capture profile for this sportsbook market',
   sportsbook_firecrawl_rate_limited:'Firecrawl rate limit reached',
   sportsbook_firecrawl_timeout:'Sportsbook page did not render in time',
@@ -38,6 +38,13 @@ const signedOdds = value => number(value)>0 ? '+'+number(value) : savedText(valu
 const eastern=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',
   day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3,timeZoneName:'short'});
 const clock = value => value && Number.isFinite(Date.parse(value)) ? eastern.format(new Date(value)) : 'Not recorded';
+
+function scheduleDifference(seconds, tolerance) {
+  const direction=seconds>0 ? 'later' : 'earlier';
+  const magnitude=Math.abs(seconds);
+  const delta=magnitude%60 ? magnitude+' s' : magnitude/60+' min';
+  return delta+' '+direction+' · '+(magnitude<=tolerance ? 'within' : 'outside')+' '+tolerance/60+' min tolerance';
+}
 
 function referencePrices(prices) {
   return table(['Side','Signed line','American odds','Source clock','Received'],prices.map(quote=>[
@@ -74,12 +81,16 @@ function paint(body,audit,path) {
     'Net EV at original fair probability':pct(submit.modeled_net_ev),
   }),node('h3','Direct sportsbook check'),pairs({
     'Evidence':statusLabel(direct.status),
+    ...(audit.original_direct_sportsbook ? {'Comparison basis':'Recalculated from the saved capture'} : {}),
     ...(direct.reason ? {'Reason':reasonLabel(direct.reason)} : {}),
     'Captured':clock(direct.captured_at),
     ...(direct.kickoff_at ? {'Sportsbook kickoff':clock(direct.kickoff_at),
       'Reference kickoff':clock(quote.source_start_at)} : {}),
+    ...(direct.schedule_offset_seconds ? {'Kickoff difference':scheduleDifference(
+      direct.schedule_offset_seconds,direct.schedule_tolerance_seconds)} : {}),
     'Time from decision quote':direct.pairing_seconds==null ? 'Unavailable' : direct.pairing_seconds+' s',
     'Pairing tolerance':direct.tolerance_seconds==null ? 'Unavailable' : direct.tolerance_seconds+' s',
+    ...(direct.fair_probability!=null ? {'Direct fair probability':pct(direct.fair_probability)} : {}),
     'Net EV at direct fair probability':pct(direct.modeled_net_ev),
   }));
   if (direct.prices?.length) body.append(referencePrices(direct.prices));
