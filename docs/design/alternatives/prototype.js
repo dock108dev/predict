@@ -21,8 +21,8 @@ const implied = odds => odds > 0 ? 100 / (100 + odds) : -odds / (100 - odds);
 const oddsText = odds => odds == null ? "—" : (odds >= 0 ? "+" : "−") + Math.abs(Math.round(odds));
 const american = chance => chance <= .5 ? 100 * (1 - chance) / chance : -100 * chance / (1 - chance);
 const money = amount => amount == null ? "—" : new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(amount).replace("-", "−");
-const percent = fraction => fraction == null ? "—" : (fraction * 100).toFixed(2) + "%";
-const signedPct = fraction => fraction == null ? "—" : (fraction >= 0 ? "+" : "−") + percent(Math.abs(fraction));
+const percent = (fraction, suffix = "%") => fraction == null ? "—" : (fraction * 100).toFixed(2) + suffix;
+const signedPct = (fraction, suffix) => fraction == null ? "—" : (fraction >= 0 ? "+" : "−") + percent(Math.abs(fraction), suffix);
 const resultTone = fraction => fraction == null ? "muted" : fraction >= 0 ? "positive" : "negative";
 const settled = trades.filter(trade => trade.outcome !== "Pending");
 const expectedProfit = (stake, chance) => 25 * chance - stake * (1 - chance);
@@ -173,7 +173,7 @@ function scoreTable() {
     '<th scope="col">Actual</th><th scope="col">Expected</th><th scope="col">Difference</th></tr></thead><tbody>' +
     '<tr><th scope="row">Paper P&amp;L</th><td>' + money(actual) + '</td><td>' + money(expected) + '</td><td class="' + resultTone(actual-expected) + '">' +
     money(actual-expected) + '</td></tr><tr><th scope="row">ROI</th><td>' + signedPct(actual/committed) + '</td><td>' +
-    signedPct(expected/committed) + '</td><td class="' + resultTone(actual-expected) + '">' + signedPct((actual-expected)/committed).replace('%',' pp') + '</td></tr></tbody></table>';
+    signedPct(expected/committed) + '</td><td class="' + resultTone(actual-expected) + '">' + signedPct((actual-expected)/committed, " pp") + '</td></tr></tbody></table>';
 }
 
 function chartSection() {
