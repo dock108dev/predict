@@ -503,6 +503,73 @@ class FirstDecisionWaveSQL(WaveFixture):
             self.assertFalse(completed['variants']['win_25']['missed_games'])
             self.assertEqual(completed['variants']['win_25']['coverage_denominator'], 1)
 
+    async def test_novig_report_counts_one_window_across_rebound_schedule_witnesses(self):
+        from app.research import novig_week_report
+
+        with self.connect() as db:
+            week = paper_campaigns.activate_novig_week(db)
+            at = experiment.utc()
+            target = at - timedelta(seconds=5)
+            game = fixture_game('rebound-schedule-witness', target)
+            experiment.discover(db, [game], at=target)
+            tracked = db.execute('''SELECT id AS game_id,schedule_id AS tracked_schedule_id,state AS tracked_state
+                FROM public.ev_experiment_game WHERE source_event_id=%s''', (game['source_event_id'],)).fetchone()
+            assessed = dict(state='observed', matched=1, with_reference=1, main=1, qualified=0)
+            unavailable = dict(state='observed', matched=0, with_reference=0, main=0, qualified=0)
+            selected = dict(assessed, qualified=1, selected=dict(revision='qualified-revision', authority='current'))
+
+            def witness(offset, variant, assessment, reasons):
+                checked = at + timedelta(seconds=offset)
+                game_id, schedule_id = experiment.record_board_schedule(db, game, tracked, at=checked)
+                paper_t10_trail.record_window_evidence(db, dict(campaign_id=variant['id'], game_id=game_id,
+                    schedule_id=schedule_id, target_at=target), assessment, reasons, clocks=dict(assessed_at=checked))
+                return schedule_id
+
+            win25, win5, maker = week['variants']
+            qualified_id = witness(1, win25, selected, {})
+            zero = {'ev_below_minimum': dict(count=1, revision='screened-revision')}
+            missing = {'no_accepted_offer': dict(count=1, revision=None)}
+            for offset in (2, 4, 3):
+                for variant in (win25, win5, maker):
+                    witness(offset, variant, assessed, zero)
+            maker_missing_id = witness(5, maker, unavailable, missing)
+            cutoff = stamp(week['expires_at'])
+            # Later material outside the window cannot displace the latest
+            # valid assessment, even when its schedule key sorts later.
+            witness(601, win5, unavailable, missing)
+            report = novig_week_report.read(db, at=cutoff, export=True)
+            trails = {row['campaign_id']: row for row in report['evidence']['trails']}
+            self.assertEqual(len(trails), 3)
+            self.assertEqual(len(report['evidence']['trails']), 3)
+            self.assertEqual(trails[win25['id']]['retained_trail_rows'], 4)
+            self.assertEqual(stamp(trails[win5['id']]['window_evidence']['checked_at']), at+timedelta(seconds=4))
+            self.assertEqual(trails[maker['id']]['window_evidence']['latest_assessment_schedule_id'], maker_missing_id)
+            self.assertEqual(report['comparable_occurrences'], 0)
+            self.assertEqual(report['variants']['win_25']['coverage'], {'qualified': 1})
+            self.assertEqual(report['variants']['win_5']['coverage'], {'screened_zero': 1})
+            self.assertEqual(report['variants']['post_only']['coverage'], {'source_incomplete': 1})
+            self.assertEqual(report['variants']['win_5']['assessment']['matched_offers_at_latest_assessment'], 1)
+            self.assertEqual(report['variants']['win_5']['assessment_reasons'], {'ev_below_minimum': 1})
+            self.assertEqual(report['variants']['post_only']['assessment_reasons'], {'no_accepted_offer': 1})
+            miss, = report['variants']['win_25']['missed_games']
+            self.assertEqual(miss['schedule_id'], qualified_id)
+            self.assertEqual(miss['revision'], 'qualified-revision')
+            witness(600, win25, dict(state='invalidated'), dict(offer_invalidated=dict(count=1, revision=None)))
+            invalidated = novig_week_report.read(db, at=cutoff, export=True)
+            self.assertEqual(invalidated['variants']['win_25']['coverage'], {'excluded': 1})
+            self.assertFalse(invalidated['variants']['win_25']['missed_games'])
+            frozen = next(row for row in invalidated['evidence']['trails'] if row['campaign_id']==win25['id'])
+            self.assertEqual(frozen['window_evidence']['first_qualified']['schedule_id'], qualified_id)
+
+            new_start = stamp(game['starts_at'])+timedelta(minutes=30)
+            experiment.discover(db, [dict(game, starts_at=experiment.clock(new_start))], at=at+timedelta(seconds=10))
+            rescheduled = novig_week_report.read(db, at=cutoff, export=True)
+            self.assertEqual(rescheduled['variants']['win_5']['coverage']['excluded'], 1)
+            old_window = next(row for row in rescheduled['evidence']['trails'] if row['campaign_id']==win5['id'])
+            self.assertEqual(old_window['schedule_disposition'], 'rescheduled')
+            schedule, = rescheduled['evidence']['schedule']
+            self.assertEqual(stamp(schedule['kickoff_at']), new_start)
+
     async def test_novig_week_filters_other_venues_and_rechecks_a_withdrawal(self):
         at = experiment.utc()
         target = at - timedelta(minutes=2)

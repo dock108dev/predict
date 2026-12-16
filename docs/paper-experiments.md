@@ -113,10 +113,12 @@ announced open windows. The working slate supplies the announced open and
 future windows. A decision-complete game has a terminal record in each of
 the three variants, including passes and recorded post-only intents.
 The retained slate can omit games that never reached Predict. Offer and
-target-size counts describe the latest retained assessment of each occurrence.
-The first and latest witnesses support missed-game counts only when they
-establish qualification and current quote authority inside a closed window
-and the variant has no recorded trade or intent for the game.
+target-size counts use the latest eligible assessment of each game and window
+start. Multiple frozen schedule IDs at the same start contribute one
+assessment. The export includes its exact schedule ID, the total trail rows
+for the window and the earliest retained current-authority qualification.
+A confirmed miss requires a closed, non-invalidated window with that
+qualifying witness and no recorded trade or intent for the variant's game.
 
 Expected and paper P&L use the same priced and graded tickets. The paired
 taker view also requires both variants to have used the same contract on the

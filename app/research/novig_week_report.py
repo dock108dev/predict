@@ -10,7 +10,7 @@ from app.storage.store import hashed, stamp
 
 from . import experiment_analytics, paper_campaigns, paper_ledger, paper_price_audit, workspace
 
-VERSION = 'novig-week-report-1'
+VERSION = 'novig-week-report-2'
 # Reuse the experiment analytics read limits. Refuse an oversized population
 # instead of computing apparently complete rates over a partial sample.
 MAX_ROWS = experiment_analytics.MAX_DECISIONS
@@ -29,9 +29,8 @@ def _rows(db, query, values, *, limit=MAX_ROWS):
 
 
 def _schedule(db, values):
-    # Schedule values are content-addressed shared JSON. Read the latest
-    # frozen schedule as of the decision cutoff, including an earlier revision
-    # when the working schedule has since changed.
+    # The tracked schedule owns the slate. Use an earlier retained record as
+    # of the cutoff if the tracker now points past it.
     rows = _rows(db, '''WITH retained AS (
         SELECT g.id AS game_id,g.source_event_id,g.event->>'title' AS title,
                g.event->>'league' AS league,root.id AS schedule_id,
@@ -40,7 +39,7 @@ def _schedule(db, values):
         JOIN LATERAL (
             SELECT r.id,r.payload FROM public.ev_experiment_record r
             WHERE (r.game_id,r.kind)=(g.id,'schedule') AND r.recorded_at<=%(through)s
-            ORDER BY r.recorded_at DESC,r.id DESC LIMIT 1
+            ORDER BY (r.id=g.schedule_id) DESC,r.recorded_at DESC,r.id DESC LIMIT 1
         ) root ON true
         LEFT JOIN public.ev_experiment_record blob ON blob.id=root.payload#>>'{value,$ev_checkpoint_ref}'
         WHERE g.provider='sportsgameodds' AND g.event->>'league'=ANY(%(leagues)s)
@@ -90,15 +89,78 @@ def _decisions(db, values):
 
 
 def _trails(db, values):
-    return _rows(db, '''SELECT t.campaign_id,t.game_id,t.schedule_id,t.target_at,t.window_evidence,
-               t.missing_stage,t.skip_reason,t.confirmation_state,g.source_event_id,
-               g.event->>'title' AS title,g.event->>'league' AS league,
-               COALESCE((t.window_evidence->>'checked_at')::timestamptz,
-                        t.decision_read_at) AS observed_at
-        FROM public.paper_t10_trail t JOIN public.ev_experiment_game g ON g.id=t.game_id
-        WHERE t.campaign_id=ANY(%(ids)s) AND t.target_at>=%(opened)s-%(lead)s
-          AND t.target_at<%(through)s
-        ORDER BY t.target_at,t.campaign_id,t.game_id,t.schedule_id''', values)
+    # Schedule witnesses can be rebound without moving the pregame window.
+    # Reduce before exporting, retaining the actual schedule ID for each stage.
+    return _rows(db, '''WITH scoped AS MATERIALIZED (
+        SELECT campaign_id,game_id,schedule_id,target_at,window_evidence,missing_stage,skip_reason,
+               confirmation_state,decision_read_at,
+               count(*) OVER (PARTITION BY campaign_id,game_id,target_at) AS retained_trail_rows,
+               GREATEST(decision_committed_at,offer_committed_at,sportsbook_written_at,
+                        (window_evidence->>'checked_at')::timestamptz,
+                        (window_evidence#>>'{latest_read_failure,checked_at}')::timestamptz,
+                        (window_evidence#>>'{latest_disposition,checked_at}')::timestamptz) AS row_at
+        FROM public.paper_t10_trail
+        WHERE campaign_id=ANY(%(ids)s) AND target_at>=%(opened)s-%(lead)s AND target_at<%(through)s
+    ), witnesses AS MATERIALIZED (
+        SELECT w.*, (w.evidence->>'checked_at')::timestamptz AS checked_at
+        FROM (
+            SELECT campaign_id,game_id,schedule_id,target_at,stage,evidence
+            FROM scoped CROSS JOIN LATERAL (VALUES
+                (0, window_evidence - 'first_assessment' - 'latest_read_failure' - 'latest_disposition'),
+                (1, window_evidence->'first_assessment'),
+                (2, window_evidence->'latest_read_failure'),
+                (3, window_evidence->'latest_disposition')
+            ) evidence_rows(stage,evidence)
+        ) w
+        WHERE (w.evidence->>'checked_at')::timestamptz>=GREATEST(w.target_at,%(opened)s)
+          AND (w.evidence->>'checked_at')::timestamptz<
+                CASE WHEN stage=3 THEN %(through)s ELSE LEAST(w.target_at+%(lead)s,%(through)s) END
+    ), representative AS (
+        SELECT DISTINCT ON (campaign_id,game_id,target_at) * FROM scoped
+        ORDER BY campaign_id,game_id,target_at,
+                 CASE WHEN row_at<%(through)s THEN row_at END DESC NULLS LAST,schedule_id
+    ), assessment AS (
+        SELECT DISTINCT ON (campaign_id,game_id,target_at) * FROM witnesses WHERE stage<2
+        ORDER BY campaign_id,game_id,target_at,checked_at DESC,stage,schedule_id
+    ), read_failure AS (
+        SELECT DISTINCT ON (campaign_id,game_id,target_at) * FROM witnesses WHERE stage=2
+        ORDER BY campaign_id,game_id,target_at,checked_at DESC,schedule_id
+    ), disposition AS (
+        SELECT DISTINCT ON (campaign_id,game_id,target_at) * FROM witnesses WHERE stage=3
+        ORDER BY campaign_id,game_id,target_at,checked_at DESC,schedule_id
+    ), qualification AS (
+        SELECT DISTINCT ON (campaign_id,game_id,target_at) * FROM witnesses
+        WHERE stage<2 AND evidence#>>'{assessment,state}'='observed'
+          AND (evidence#>>'{assessment,qualified}')::int>0
+          AND evidence#>>'{assessment,selected,authority}'='current'
+          AND evidence#>>'{assessment,selected,revision}'<>''
+        ORDER BY campaign_id,game_id,target_at,checked_at,stage,schedule_id
+    )
+    SELECT t.campaign_id,t.game_id,t.schedule_id,t.target_at,t.missing_stage,t.skip_reason,t.retained_trail_rows,
+           CASE WHEN t.row_at<%(through)s THEN t.confirmation_state END AS confirmation_state,
+           CASE WHEN current_schedule.id IS NOT NULL AND (g.state='cancelled' OR
+                COALESCE(trail_blob.payload#>>'{value,starts_at}',
+                         trail_schedule.payload#>>'{value,starts_at}')::timestamptz
+                <>(g.event->>'starts_at')::timestamptz) THEN g.state END AS schedule_disposition,
+           g.source_event_id,g.event->>'title' AS title,g.event->>'league' AS league,
+           COALESCE(a.checked_at,t.decision_read_at) AS observed_at,
+           jsonb_build_object('latest_assessment_schedule_id',a.schedule_id,
+               'latest_read_failure', f.evidence || jsonb_build_object('schedule_id',f.schedule_id),
+               'latest_disposition', v.evidence || jsonb_build_object('schedule_id',v.schedule_id),
+               'first_qualified', q.evidence || jsonb_build_object('schedule_id',q.schedule_id))
+               || COALESCE(a.evidence,'{}'::jsonb) AS window_evidence
+    FROM representative t JOIN public.ev_experiment_game g ON g.id=t.game_id
+    LEFT JOIN assessment a USING (campaign_id,game_id,target_at)
+    LEFT JOIN read_failure f USING (campaign_id,game_id,target_at)
+    LEFT JOIN disposition v USING (campaign_id,game_id,target_at)
+    LEFT JOIN qualification q USING (campaign_id,game_id,target_at)
+    LEFT JOIN public.ev_experiment_record current_schedule ON current_schedule.id=g.schedule_id
+        AND g.state IN ('cancelled','rescheduled')
+        AND current_schedule.recorded_at < LEAST(%(through)s,t.target_at+%(lead)s)
+    LEFT JOIN public.ev_experiment_record trail_schedule ON trail_schedule.id=t.schedule_id
+        AND current_schedule.id IS NOT NULL
+    LEFT JOIN public.ev_experiment_record trail_blob ON trail_blob.id=trail_schedule.payload#>>'{value,$ev_checkpoint_ref}'
+    ORDER BY t.target_at,t.campaign_id,t.game_id''', values)
 
 
 def _audits(db, values):
@@ -116,25 +178,26 @@ def _occurrence(row):
     return row.get('game_id') or row['source_event_id'], row.get('schedule_id'), row['target_at']
 
 
-def _in_window(witness, start, end):
-    checked = witness.get('checked_at')
-    return checked and start <= stamp(checked) < end
+def _decision_window(row):
+    return row['source_event_id'], row['target_at']
 
 
-def _window_evidence(raw, start, end):
-    first = raw.get('first_assessment') or {}
-    evidence = raw if _in_window(raw, start, end) else first if _in_window(first, start, end) else {}
-    failed = raw.get('latest_read_failure') or {}
-    return dict(evidence, first_assessment=first if _in_window(first, start, end) else {},
-                latest_read_failure=failed if _in_window(failed, start, end) else {})
+def _selected(row):
+    return row and (row['state'] == 'trade' or row['payload'].get('post_only'))
 
 
 def _coverage(row, evidence, decision):
-    if decision and (decision['state'] == 'trade' or decision['payload'].get('post_only')):
+    if _selected(decision):
         return 'qualified'
-    if decision and decision['reason'] == 'pregame_game_invalidated':
+    if row.get('schedule_disposition') or (decision and decision['reason'] == 'pregame_game_invalidated'):
         return 'excluded'
     checked = evidence.get('checked_at')
+    disposition = evidence.get('latest_disposition') or {}
+    if (disposition.get('assessment', {}).get('state') == 'invalidated'
+            and (not checked or stamp(disposition['checked_at']) >= stamp(checked))):
+        return 'excluded'
+    if evidence.get('first_qualified'):
+        return 'qualified'
     failed = (evidence.get('latest_read_failure') or {}).get('checked_at')
     if failed and (not checked or stamp(failed) >= stamp(checked)):
         return 'read_failed'
@@ -153,16 +216,10 @@ def _coverage(row, evidence, decision):
 
 
 def _confirmed_miss(evidence):
-    # The first compact witness omits the offer ID but retains its exact
-    # revision and authority. The latest witness retains both identities.
-    for witness in (evidence.get('first_assessment') or {}, evidence):
-        checked = witness.get('checked_at')
-        assessment = witness.get('assessment') or {}
-        selected = assessment.get('selected') or {}
-        if (checked and assessment.get('state') == 'observed' and assessment.get('qualified')
-                and selected.get('revision') and selected.get('authority') == 'current'):
-            return dict(checked_at=checked, revision=selected['revision'], authority='current')
-    return None
+    if witness := evidence.get('first_qualified'):
+        selected = witness['assessment']['selected']
+        return dict(checked_at=witness['checked_at'], revision=selected['revision'],
+                    authority=selected['authority'], schedule_id=witness['schedule_id'])
 
 
 def _financial(items):
@@ -296,8 +353,12 @@ def read(db, *, export=False, at=None):
     trails = _trails(db, values)
     audits = _audits(db, values)
     items, per_variant, eligible = [], defaultdict(dict), {}
-    by_key = {(row['campaign_id'], _occurrence(row)): row for row in decisions}
-    trail_keys = {(row['campaign_id'], _occurrence(row)): row for row in trails}
+    by_key = {}
+    for row in decisions:
+        key = row['campaign_id'], _decision_window(row)
+        previous = by_key.get(key)
+        if not previous or _selected(row) or (not _selected(previous) and row['decided_at'] > previous['decided_at']):
+            by_key[key] = row
     for schedule in schedules:
         eligible[schedule['source_event_id'], schedule['target_at']] = schedule
     for schedule in upcoming:
@@ -308,8 +369,8 @@ def read(db, *, export=False, at=None):
         eligible.setdefault(key, dict(source_event_id=row['source_event_id'], target_at=row['target_at'],
             kickoff_at=row['target_at'] + lead, schedule_id=row['schedule_id'], game_id=row['game_id'],
             schedule_source='decision_or_trail'))
-    for key, evidence in trail_keys.items():
-        per_variant[key[0]][key[1]] = evidence
+    for row in trails:
+        per_variant[row['campaign_id']][_decision_window(row)] = row
     for row in decisions:
         payload = row['payload']
         terms = payload.get('tickets') if row['state'] == 'trade' else []
@@ -326,15 +387,14 @@ def read(db, *, export=False, at=None):
     screened, misses, observed = defaultdict(set), defaultdict(dict), set()
     assessment_counts, reasons = defaultdict(Counter), defaultdict(Counter)
     for campaign_id, variant in variants.items():
-        pairs = {_occurrence(row): row for row in eligible.values() if row['target_at'] < through}
+        pairs = {key: row for key, row in eligible.items() if row['target_at'] < through}
         pairs.update({occurrence: row for (identity, occurrence), row in by_key.items() if identity == campaign_id})
         pairs.update(per_variant[campaign_id])
         for occurrence, row in pairs.items():
-            raw = (per_variant[campaign_id].get(occurrence) or {}).get('window_evidence') or {}
             decision = by_key.get((campaign_id, occurrence))
             game = row['source_event_id']
             kickoff = row['target_at'] + lead
-            evidence = _window_evidence(raw, max(row['target_at'], opened), min(through, kickoff))
+            evidence = (per_variant[campaign_id].get(occurrence) or {}).get('window_evidence') or {}
             state = _coverage(row, evidence, decision)
             by_variant_game[variant][game].add(state)
             if state in SCREENED:
@@ -349,11 +409,11 @@ def read(db, *, export=False, at=None):
                 reasons[variant][reason] += count
                 if reason == 'insufficient_size' and assessment.get('matched') == assessment.get('main'):
                     assessment_counts[variant]['confirmed_target_size_shortages'] += count
-            if (campaign_id, game) not in occupied and min(kickoff, cutoff) <= through:
+            if state != 'excluded' and (campaign_id, game) not in occupied and min(kickoff, cutoff) <= through:
                 witness = _confirmed_miss(evidence)
                 if witness:
                     misses[variant].setdefault(game, dict(witness, game_id=row['game_id'],
-                        schedule_id=row['schedule_id'], target_at=row['target_at']))
+                                                          target_at=row['target_at']))
 
     captures = _price_evidence(audits, items)
     common_screen = set.intersection(*(screened[key] for key in variants.values()))
@@ -386,8 +446,8 @@ def read(db, *, export=False, at=None):
             trades_per_24_hours=round(len(trades) / elapsed, 4) if elapsed else None,
             trades_by_eastern_date=dict(Counter(row['decided_at'].astimezone(paper_campaigns.EASTERN).date().isoformat()
                                               for row in (item['decision'] for item in trades))),
-            common_screened=dict(trades=sum(_occurrence(item['decision']) in common_screen for item in trades),
-                                 intents=sum(_occurrence(item['decision']) in common_screen for item in intents)),
+            common_screened=dict(trades=sum(_decision_window(item['decision']) in common_screen for item in trades),
+                                 intents=sum(_decision_window(item['decision']) in common_screen for item in intents)),
             exact_taker_comparison=experiment_analytics.summarize([takers[key][pair] for pair in graded_takers])
             if key in takers else None)
         if key == 'post_only':
