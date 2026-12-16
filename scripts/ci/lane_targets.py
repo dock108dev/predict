@@ -17,6 +17,7 @@ SGO_MONITOR_SQL = "tests/test_sgo_monitor_admission_sql.py"
 SGO_EXPERIMENT_SQL = "tests/test_experiment_acquisition_sql.py"
 PAPER_FIRST_DECISION_BROWSER = "browser_tests/test_paper_first_decision_wave.py"
 PAPER_FIRST_DECISION_SQL = "tests/test_paper_first_decision_wave_sql.py"
+NOVIG_PAPER_BROWSER = "browser_tests/test_novig_paper_week.py"
 SGO_DASHBOARD_DELIVERY_BROWSER = "browser_tests/test_sgo_dashboard_delivery.py"
 SGO_DASHBOARD_DELIVERY_SQL = "tests/test_sgo_delivery_sql.py"
 SGO_RECEIPT_RETRY_CASE = (
@@ -40,6 +41,7 @@ SQL_BROWSER = {
     "browser_tests/test_data_game_snapshot.py",
     "browser_tests/test_paper_campaign_integration.py",
     PAPER_FIRST_DECISION_BROWSER,
+    NOVIG_PAPER_BROWSER,
     SGO_DASHBOARD_DELIVERY_BROWSER,
     RECEIPT_AUDIT_BROWSER,
 }
@@ -99,6 +101,17 @@ def receipt_audit_backend_path(path):
 
 def workspace_browser(path):
     targets = set()
+    if path in {
+        "app/dashboard/research_workspace_api.py",
+        "app/research/execution_framework.py",
+        "app/research/novig_week_report.py",
+        "app/research/paper_price_audit.py",
+        CURRENT + "execution-settings.js",
+        CURRENT + "novig-experiment.js",
+        CURRENT + "novig-price-audit.js",
+        CURRENT + "novig-week-report.js",
+    }:
+        targets.add(NOVIG_PAPER_BROWSER)
     if (
         receipt_audit_backend_path(path)
         or path.startswith(CURRENT + "receipt-audit.")

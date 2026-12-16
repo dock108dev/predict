@@ -630,6 +630,13 @@ def test_first_decision_changes_check_postgres_and_experiments_journey(path):
     assert "browser_tests/test_paper_first_decision_wave.py" in result["browser"]
 
 
+def test_novig_week_report_changes_run_the_owner_browser_in_the_sql_lane():
+    module = load("lane_targets")
+    target = module.NOVIG_PAPER_BROWSER
+    assert target in selected("app/research/novig_week_report.py")["browser"]
+    assert target in module.SQL_BROWSER
+
+
 @pytest.mark.parametrize(
     "path",
     [
