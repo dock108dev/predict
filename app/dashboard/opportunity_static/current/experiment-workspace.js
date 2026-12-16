@@ -7,6 +7,7 @@ import {rational} from './comparison-board.js';
 import {showAnalysis,showComparison,showResults} from './experiment-analysis.js';
 import {convertToLive,showNovigWeek} from './novig-experiment.js';
 import {priceAudit} from './novig-price-audit.js';
+import {tradePrice} from './research-run.js';
 
 const endpoint='/api/research/workspace';
 const root=byId('experiment-view');
@@ -135,7 +136,7 @@ function paperTradeRow(row,campaign,openRows) {
       const wager=node('div');
       wager.append(node('strong',selection({...ticket,outcome:ticket.label})),node('small',venue(ticket.venue)));
       const quote=node('div');
-      quote.append(node('strong',odds(ticket.posted_odds)));
+      quote.append(node('strong',ticket.venue==='novig' ? tradePrice(ticket) : odds(ticket.posted_odds)));
       if (row.fees_included) quote.append(node('small', effectiveOdds(ticket) + ' after fees'));
       if (ticket.fair_odds != null) quote.append(node('small',
         [odds(ticket.fair_odds) + ' fair', ticket.reference_math?.book && venue(ticket.reference_math.book)].filter(Boolean).join(' · ')));

@@ -656,21 +656,23 @@ class DataWorkspaceSQL(PregameFixture):
             reads.close()
 
 
-    @patch('app.storage.current_pregame.configured_routes', return_value={venue: 'sportsgameodds' for venue in ('kalshi','polymarket_us','novig','prophetx')})
-    async def test_zero_fee_assumption_exposes_polymarket_math_without_claiming_native_venue_identity(self, _routes):
+    async def test_saved_zero_fee_polymarket_math_is_historical_only(self):
         from fractions import Fraction
+        from app.collection.sgo_capabilities import CURRENT_BOOKS
         from app.comparison import fee_mode
         data = page()
         for odd in data['data'][0]['odds'].values():
             odd['byBookmaker']['polymarket'] = deepcopy(odd['byBookmaker']['fanduel'])
         with self.connect() as db:
-            self.ingest_linked(db, data)
+            with patch('app.collection.sportsgameodds_current_rows.CURRENT_VENUES', CURRENT_BOOKS | {'polymarket'}):
+                self.ingest_linked(db, data)
             fee_mode.set_enabled(db, False)
-            self.process(db)
+            legacy_routes = dict.fromkeys(('kalshi', 'polymarket_us', 'novig', 'prophetx'), 'sportsgameodds')
+            with patch('app.storage.current_pregame.configured_routes', return_value=legacy_routes):
+                self.process(db)
             from app.storage.current_pregame import read as active_read
             active = active_read(db, dict(venue='polymarket_us', browse='1', lines='all'), at=AT)
-            self.assertTrue(active['rows'], list(db.execute("SELECT venue,reason,main,payload->'fee_mode' mode FROM current_pregame_calculation")))
-            self.assertTrue(all(row['fee_mode']['enabled'] is False for row in active['rows']))
+            self.assertEqual(active['rows'], [])
         reads = CatalogReads(self.connect)
         try:
             frame = reads.read(dict(provider='sportsgameodds', original_bookmaker_id='polymarket', limit='100'))

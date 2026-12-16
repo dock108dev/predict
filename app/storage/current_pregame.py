@@ -418,15 +418,15 @@ def calculate_game(db, job, context, *, at):
             (ids,),
         )
         return dict(offers=0, complete=0)
-    records = CurrentRowStore(db).capture(include_depth=False, event_ids=capture_ids)[
-        "records"
-    ]
-    records = [
-        r
-        for r in records
-        if r["quote"]["venue"] not in context.price_routes
-        or r["quote"]["source"]["provider"] == context.price_routes[r["quote"]["venue"]]
-    ]
+    captured = CurrentRowStore(db).capture(include_depth=False, event_ids=capture_ids)["records"]
+    records = []
+    for record in captured:
+        quote = record["quote"]
+        venue, provider = quote["venue"], quote["source"]["provider"]
+        if venue not in context.price_routes or provider == context.price_routes[venue]:
+            records.append(record)
+        elif venue == "polymarket_us" and provider == "sportsgameodds":
+            preserve_previous_conditional(db, contract_id(record), "provider_venue_fee_applicability_unestablished")
     from app.comparison.occurrence_matching import OccurrenceResolver
 
     resolver = OccurrenceResolver()

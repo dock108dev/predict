@@ -34,13 +34,12 @@ without the default file can select acquisition-enabled defaults.
 | `native_sports`, `native_families` | Optional native-source overrides. Absent or empty overrides inherit the base scope. |
 | `aggregate_sports` | Optional aggregate sport override. An absent or empty list inherits `sports`. |
 | `live_enabled` | Legacy in-game option for supported native/research routes. The sample and omitted setting select pregame only; ordinary SGO Monitor/Live collection remains pregame-only regardless of this flag. |
-| `direct_kalshi_enabled`, `direct_polymarket_us_enabled` | Set both to `false` to use SGO prices for these venues. The direct adapters remain installed. Omitted flags preserve the older direct-source behavior. |
+| `direct_kalshi_enabled`, `direct_polymarket_us_enabled` | Control the corresponding acquisition adapters. Disabling the Kalshi adapter allows SGO to supply its working prices. Polymarket US uses its native API in every configuration, including the independent Dashboard collector. |
 
-For SGO-only operation, use `aggregate_provider: "sportsgameodds"` with
-both direct flags false. SGO's `kalshi` quotes appear as Kalshi; its `polymarket`
-quotes appear as Polymarket US under the configured aggregate-venue mapping. The
-original `polymarket` bookmaker ID remains in source metadata. This display
-mapping does not independently establish native venue identity.
+Ordinary SGO discovery and new checkpoint requests exclude the SGO `polymarket`
+book. Historical captures preserve the original `polymarket` bookmaker identity
+and their actual request and response. Current Polymarket US prices come from
+the native API wherever the native feed has an eligible quote.
 Existing global Stop and source pauses remain in force.
 
 ## Editing fee rules

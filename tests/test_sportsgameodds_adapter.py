@@ -32,20 +32,21 @@ def test_exact_source_and_receipt_clocks_and_fair_line():
     assert q['fair'] == {'available': True, 'price_american': '+101', 'line': '-2', 'source_at': None}
 
 
-def test_sgo_polymarket_test_mapping_preserves_provider_identity():
-    from app.collection.sportsgameodds_current_rows import current_rows, source_bookmaker
+def test_sgo_polymarket_receipt_does_not_project_a_us_offer():
+    from app.collection.sportsgameodds_current_rows import current_rows
+    from app.collection.current_policy import price_routes
 
     data = response()
     books = data['data'][0]['odds']['points-home-game-sp-home']['byBookmaker']
     books['polymarket'] = books.pop('book')
     page = parse(data)
     rows, exclusions = current_rows(page, page.receipt_sha256)
-    assert not exclusions
-    row, = rows
-    assert row['quote']['venue'] == 'polymarket_us'
-    assert row['quote']['source']['provider'] == 'sportsgameodds'
-    assert source_bookmaker(row) == 'polymarket'
-    assert row['quote']['times']['source_at'] == '2026-11-10T19:59:00Z'
+    assert not rows
+    assert exclusions == [('event', 'polymarket', 'unsupported current-row venue')]
+    quote, = page.quotes
+    assert quote['venue'] == 'polymarket'
+    assert quote['source_at'] == '2026-11-10T19:59:00Z'
+    assert price_routes({'direct_polymarket_us_enabled': False})['polymarket_us'] == 'polymarket_us'
 
 
 @pytest.mark.parametrize(('away_name', 'away_id', 'home_name', 'home_id'), [

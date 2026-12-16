@@ -60,7 +60,7 @@ class ResearchCatalogSQL(PregameFixture):
         reads = CatalogReads(self.connect)
         try:
             captured = reads.read({'provider': 'sportsgameodds', 'limit': '100'})
-            self.assertEqual(captured['total'], len(refs))
+            self.assertEqual(captured['total'], sum(row['bookmaker_id'] != 'polymarket' for row in refs))
             self.assertEqual(captured['counts']['source_events'], 1)
             self.assertEqual(captured['provider_requests'], 0)
             self.assertEqual(captured['scheduled_calculations'], 0)
@@ -72,7 +72,9 @@ class ResearchCatalogSQL(PregameFixture):
             self.assertIsNone(detail['fee_input'])
             self.assertIsNotNone(detail['normalized_record']['quote']['times']['received_at'])
             self.assertEqual(detail['source_input']['price_american'], row['price'])
-            ambiguous = next(row for row in captured['rows'] if row['original_bookmaker_id'] == 'polymarket')
+            self.assertTrue(all(row['original_bookmaker_id'] != 'polymarket' for row in captured['rows']))
+            history = reads.read({'provider': 'sportsgameodds', 'original_bookmaker_id': 'polymarket'})
+            ambiguous = history['rows'][0]
             self.assertEqual(ambiguous['represented_venue'], 'polymarket_us')
             self.assertEqual(ambiguous['venue_equivalence'], 'unestablished')
             self.assertEqual(ambiguous['calculation']['reason'], 'provider_venue_fee_applicability_unestablished')
@@ -177,11 +179,14 @@ class ResearchCatalogSQL(PregameFixture):
             reads.close()
 
     async def test_unestablished_us_alias_retains_old_numeric_witness_without_applicable_ev(self):
+        from app.collection.sgo_capabilities import CURRENT_BOOKS
+
         data = page()
         for odd in data['data'][0]['odds'].values():
             odd['byBookmaker']['polymarket'] = deepcopy(odd['byBookmaker']['fanduel'])
         with self.connect() as db:
-            self.ingest_linked(db, data)
+            with patch('app.collection.sportsgameodds_current_rows.CURRENT_VENUES', CURRENT_BOOKS | {'polymarket'}):
+                self.ingest_linked(db, data)
             self.process(db)
             legacy = deepcopy(db.execute('SELECT payload FROM current_pregame_calculation WHERE payload IS NOT NULL LIMIT 1').fetchone()['payload'])
             legacy['raw']['net_ev'] = '1/10'

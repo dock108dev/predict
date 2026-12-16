@@ -82,14 +82,22 @@ class NovigPaperWeekBrowser(LatestBoardFixture):
                         server.make_url(f"/experiments?campaign={campaign}&view=ledger")
                     )
                 )
-                for _ in range(2):
+                for width in (390, 1280):
+                    await page.set_viewport_size({"width": width, "height": 844})
+                    await expect(
+                        page.locator(".experiment-paper-tickets").get_by_text(
+                            "3.33x (+233)", exact=True
+                        )
+                    ).to_be_visible()
                     await page.get_by_text("View math", exact=True).click()
                     await page.get_by_text("Price audit", exact=True).click()
                     audit = page.locator(".experiment-price-audit")
                     await expect(
                         audit.get_by_role("heading", name="Decision quote")
                     ).to_be_visible()
-                    await expect(audit.get_by_text("30¢", exact=True)).to_have_count(2)
+                    await expect(
+                        audit.get_by_text("3.33x (30¢)", exact=True)
+                    ).to_have_count(2)
                     await expect(
                         audit.get_by_text("Simulated fill", exact=True)
                     ).to_be_visible()

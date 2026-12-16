@@ -506,6 +506,7 @@ class ResearchSQL(PregameFixture):
 
     async def test_polymarket_alias_stays_received_without_borrowing_us_fees(self):
         from unittest.mock import patch
+        from app.collection.sgo_capabilities import CURRENT_BOOKS
         from app.fees import pricing
         from tests.test_fee_pricing import rule
         from app.comparison import current_pregame as math
@@ -516,7 +517,8 @@ class ResearchSQL(PregameFixture):
             odd["byBookmaker"]["polymarket"] = deepcopy(odd["byBookmaker"]["prophetx"])
         with self.connect() as db:
             pricing.write(db, "polymarket_us", [rule("polymarket_us")])
-            source = self.ingest(db, data)
+            with patch('app.collection.sportsgameodds_current_rows.CURRENT_VENUES', CURRENT_BOOKS | {'polymarket'}):
+                source = self.ingest(db, data)
             routes = dict(board.configured_routes(db), polymarket_us="sportsgameodds")
             with patch.object(board, "configured_routes", return_value=routes):
                 self.process(db)

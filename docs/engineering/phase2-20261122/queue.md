@@ -4,6 +4,19 @@ The [Predict redesign delivery tracker](../../design/redesign-delivery.md) recor
 
 ## Active experiment — Novig · Final 10 Minutes
 
+**December 15 evening priority.** Keep the hosted Novig paper campaign
+running and verify durable decisions and audit evidence. All unrelated
+engineering is deferred for tonight, including the Polymarket US cutover
+and the other backlog below. Existing scheduled operations continue.
+
+At 7:20:10 PM Eastern, the durable readback showed the original campaign
+active in paper-only mode. The signed-in Experiments page showed the active
+campaign and collector check. The collector checked at 7:20:00 PM Eastern,
+recognized four due games, and reported 7:50 PM Eastern as the next window.
+The prior slate had already saved four paper tickets across two games and
+five post-only intents. The Iona–Charlotte audit retained its usable
+DraftKings pair and screenshot. [Hosted experiment](https://predict.dock108.dev/experiments?view=novig-week)
+
 The December 15 assignment deploys and starts the 168-hour Novig paper week.
 The initial release includes three isolated variants, retained price audit
 and a disarmed Convert to live preview. The release finishes with installed
@@ -14,7 +27,132 @@ progress. Before rollout, the hosted web, collector and archive were on
 `382e71b8` with schema 148 and healthy services. Win $25 · After fees · Dec 8
 was active, collection dispatch was enabled and no sources were paused.
 
-## Active follow-up — Fee coverage, dashboard recovery and archive gaps
+Guarded release [49672452733](https://github.com/dock108dev/predict/actions/runs/49672452733)
+installed web, collector and archive at `1def5614d8f09525c19a871e226975391103caaa`
+with schema `151_execution_framework.sql`. The exact candidate passed 827
+portable, 141 PostgreSQL and 94 Chromium cases, plus the release scan and
+proxy smoke. Post-release readback preserved the existing active Win $25
+campaign, all 654 decisions, 56 grades, seven retirements and collection controls.
+
+[Novig · Final 10 Minutes](https://predict.dock108.dev/experiments?view=novig-week)
+is active. Experiment ID
+`2a43aff6ce9bd211f49e94174809a0860a7dacd081c9dbb3f506b8df4617c218`.
+The window opened December 15 at 6:27:10.592577 PM EST and closes December 22
+at 6:27:10.592577 PM EST. The initial attempt hit the current-row writer's
+lock timeout. The retry activated once, and a second successful request
+returned the same identity and interval. The collector acknowledged it
+at 6:27:10.678267 PM EST and reported zero games due. The next scheduled
+window at that check was December 15 at 6:50 PM EST.
+
+The signed-in [Convert to live preview](https://predict.dock108.dev/experiments?campaign=2a43aff6ce9bd211f49e94174809a0860a7dacd081c9dbb3f506b8df4617c218&view=convert-to-live)
+saved disarmed version 1 with all dollar limits unset and approval on each
+order. The deployed mock reconciled 100 native units and $0.00747 in fees
+after its simulated timeout, replay and Stop. No Paper trading key pair is
+configured. The installed Price audit route passed smoke, and the 47¢ to
+48¢ pass, exact line mismatch and frozen readback passed in disposable
+PostgreSQL and browser checks. Hosted direct sportsbook evidence still
+requires a reviewed profile and authorized Firecrawl or Playwright access.
+Post-only fills remain unknown where the retained book and trade evidence
+does not establish queue position.
+
+The release milestone closes at verified activation. The seven-day
+observation and results review follow separately.
+
+### Hosted direct sportsbook capture
+
+The direct-capture follow-up is installed on web and collector revision
+`546ccdeb0e3d77194bf7d08311c81bc850766be0`
+([release 49676721055](https://github.com/dock108dev/predict/actions/runs/49676721055)).
+The collector opts into Firecrawl's public keyless endpoint. The
+Win $25 sample makes one uncached request for the named reference's exact
+event and stores the two main prices, clocks, URL and screenshot. Bookmaker
+access, the 30-second pairing tolerance and collection Stop still apply.
+
+At 6:42 PM Eastern, the installed collector captured the Austin Peay–Seattle
+full-game spread from FanDuel (+14.5 at −102 and −14.5 at −120)
+and DraftKings (+14.5 at −105 and −14.5 at −115). Both returned their
+10:00 PM Eastern kickoff and a screenshot. At 6:47 PM it read Caesars'
+North Texas–Buffalo pair and screenshot through the same canonical event
+ID. Caesars showed 9:10 PM Eastern against Predict's 9:00 PM reference
+schedule. The audit preserves that difference and leaves paired EV empty.
+The exact New Jersey BetMGM event returned HTTP 403 directly and a closed
+page via Firecrawl. Its separate public regional page cannot establish
+the New Jersey reference prices.
+
+Disposable PostgreSQL verified the keyless worker path, one request claim,
+saved screenshot and reopening after working quote removal. These three
+hosted source probes used live prices and did not create a campaign ticket.
+The active paper week kept its original identity and activation interval,
+and collection remained enabled with no pauses.
+
+The first live check at the 6:50 PM Eastern window produced two baseline
+decisions. The [Iona–Charlotte ticket](https://predict.dock108.dev/experiments?campaign=2a43aff6ce9bd211f49e94174809a0860a7dacd081c9dbb3f506b8df4617c218&view=ledger&trade=847f99bd0e5be5b364de2d1ad4c0d7b671c865b204c922df75dee116c16286bf)
+retains DraftKings' over 136.5 at −114 and under 136.5 at −106, captured
+17.96 seconds after Predict observed the decision quote. DraftKings listed
+7:05 PM against the reference's 7:00 PM. The signed-in browser reopened the
+audit after refresh and read the 270,977-byte screenshot with the stored
+digest. The Northern Kentucky–East Tennessee State ticket originally saved
+an identity gap because DraftKings displayed “ETSU.” The audited original
+gap remains in its record.
+
+Current web and collector revision `f6a2bc89d4a18919180dfe38a1b47061fa52d081`
+([release 49677930797](https://github.com/dock108dev/predict/actions/runs/49677930797))
+uses the reviewed NCAA member aliases to resolve that exact team-name case.
+An installed follow-up read matched ETSU to the original event and captured
+the two 148.5 prices and a screenshot. Its 274.80-second skew was outside the
+30-second pairing tolerance, so the read was kept as a diagnostic and the
+original decision audit was preserved. At closeout the campaign still had its
+initial interval, two baseline decisions, two direct outcomes, and one
+retained screenshot.
+
+The audit comparison follow-up deployed web and collector revision
+`c6daabea6d1acc82ac47e92f8303a016d105b941`
+([release 49679268146](https://github.com/dock108dev/predict/actions/runs/49679268146)).
+It applies the existing 15-minute kickoff tolerance after exact event and
+market identity, keeps the 30-second quote pairing limit, and requires both
+observations before the earliest recorded kickoff. The Iona–Charlotte audit
+now pairs its original saved DraftKings capture and displays the five-minute
+kickoff difference. Direct-reference EV on the original Novig trade terms is
+0.79% against 3.01% at the saved reference. The signed-in readback reopened
+both values and the original screenshot after refresh. The earlier coverage
+gap remains in the underlying saved record.
+
+### December 15 hosted experiment cleanup
+
+Owner-authorized cleanup removed the other 15 hosted campaign records,
+including their 677 decisions, 57 grades and 498 timing trails. It also
+removed 479 saved replay runs and their 5,560 result versions, definitions,
+findings and grading jobs. The three Novig variants, their decisions and
+audits, shared odds and scores, and collection controls were preserved. A
+fresh private off-host PostgreSQL backup was restored and used to rehearse
+the deletion before the live transaction. The live transaction kept foreign
+keys enabled and restored all eight named immutability triggers before commit.
+
+The signed-in Experiments page lists only the Novig paper week. An old
+campaign and replay both returned HTTP 404. The collector checked the
+campaign again at 7:34:35 PM Eastern, the two taker ledgers reopened, and
+the saved Iona–Charlotte screenshot matched its pre-cleanup digest.
+[Hosted experiment](https://predict.dock108.dev/experiments?view=novig-week)
+· [Cleanup transaction](../../../.local/experiment-cleanup-20261215/hosted-delete.log)
+· [Signed-in readback](../../../.local/experiment-cleanup-20261215/hosted-readback.json)
+
+## Deferred follow-up — Polymarket US source
+
+The December 15 owner direction is to use the Polymarket US API for current
+Polymarket prices. Focus this follow-up on that source. The hosted board already
+publishes direct Polymarket US books. Its separate aggregate path still asks SGO
+for `polymarket` and had been allowed to use those rows for working prices when
+the legacy direct adapter flag was off.
+
+The local correction binds current Polymarket US pricing to the native feed,
+excludes the SGO alias from new Monitor and checkpoint requests, and keeps
+older alias observations available in explicit historical reads. Pending tasks
+preserve their frozen declarations and record the narrower actual request.
+The normal Dashboard and paper decision paths continue to read committed native
+books. Hosted cutover verification uses a fresh native book and the next
+scheduled SGO request's recorded bookmaker scope.
+
+## December 14 follow-up — Fee coverage, dashboard recovery and archive gaps
 
 The December 14 hosted watch ran from 7:08 to 8:38 PM Eastern. SGO reference
 quotes kept advancing and all 90 board samples returned priced markets from

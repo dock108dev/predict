@@ -25,6 +25,7 @@ const preciseTime = value => value && Number.isFinite(Date.parse(value)) ? evide
 export function bookPrice(probability, book, american) {
   const price = number(probability);
   if (price == null) return 'Price unavailable';
+  if (book === 'novig') return priceWithAmerican(probability, 'probability', american, book);
   if (book === 'prophetx') return priceWithAmerican(american ?? fairOdds(price), 'american_odds');
   return isContractVenue({venue:book}) ? priceWithAmerican(price * 100, 'cents_per_contract', american)
     : priceWithAmerican(price, 'probability', american);
@@ -32,11 +33,12 @@ export function bookPrice(probability, book, american) {
 
 export function tradePrice(trade, original = trade.posted) {
   const american = Math.abs(number(trade.posted_odds)) >= 100 ? trade.posted_odds : null;
-  const bookQuote = original?.native_price_probability ?? (trade.depth?.version === 'official-native-depth-fixed-profit-1'
+  const bookQuote = original?.native_price_probability ?? (trade.venue === 'novig' ? trade.evidence?.posted_probability : null)
+    ?? (trade.depth?.version === 'official-native-depth-fixed-profit-1'
     ? trade.depth.quoted_price : null);
   if (bookQuote != null) return bookPrice(bookQuote, trade.venue, american);
-  if (original?.value != null) return priceWithAmerican(original.value, original.units, american);
-  return priceWithAmerican(american, 'american_odds');
+  if (original?.value != null) return priceWithAmerican(original.value, original.units, american, trade.venue);
+  return priceWithAmerican(american, 'american_odds', null, trade.venue);
 }
 
 function referenceQuotes(reference) {

@@ -8,16 +8,18 @@ import {nativePriceMath,priceMath} from './price-math.js';
 const node=(tag,text,cls)=>{const value=document.createElement(tag);if(text!==undefined)value.textContent=text;if(cls)value.className=cls;return value;};
 function cell(row,label,...values){const cell=node('td');cell.dataset.label=label;for(const [i,value]of values.filter(v=>v!==null&&v!==undefined&&v!=='').entries())cell.append(node(i?'small':'strong',value));row.append(cell);return cell;}
 const venueName=offer=>venue(offer.venue||offer.represented_venue||offer.book);
-const offerPrice=offer=>odds(offer.price,offer.price_units,offer.calculation_payload?.display?.posted_odds);
+const offerPrice=offer=>odds(offer.price,offer.price_units,offer.calculation_payload?.display?.posted_odds,
+ offer.venue||offer.represented_venue||offer.book);
 const storedEV=offer=>percent(offer?.calculation?.net_ev_percent);
 
-function priceHistory(root, points, exact, bounded) {
+function priceHistory(root, points, exact, bounded, book) {
  const values=points.map(point=>({...point,x:Date.parse(point.observed_at),y:number(point.price_probability)}))
   .filter(point=>Number.isFinite(point.x)&&point.y!==null&&point.y>0&&point.y<1);
  if(!values.length){root.replaceChildren(node('p','No retained prices for this exact offer.'));return;}
  const first=values[0],last=values.at(-1);
  const start=first.x,end=last.x;
  const prob=value=>new Intl.NumberFormat('en-US',{style:'percent',maximumFractionDigits:2}).format(value);
+ const quoted=point=>book==='novig' ? odds(point.price_probability,'probability',point.posted_odds,book) : point.posted_odds;
  const plot=node('div',undefined,'market-history-plot');
  plot.setAttribute('role','img');
  plot.setAttribute('aria-label',values.length===1 ? `1 recorded venue price at ${prob(first.y)}.` :
@@ -28,7 +30,7 @@ function priceHistory(root, points, exact, bounded) {
   const dot=node('span');
   dot.style.setProperty('--point-x',`${start===end?50:100*(point.x-start)/(end-start)}%`);
   dot.style.setProperty('--point-y',`${100*point.y}%`);
-  dot.title=`${dateTime(point.observed_at)} · ${point.posted_odds}`;
+  dot.title=`${dateTime(point.observed_at)} · ${quoted(point)}`;
   dots.append(dot);
  }
  const scale=node('div',undefined,'market-history-scale');
@@ -42,7 +44,7 @@ function priceHistory(root, points, exact, bounded) {
  prices.append(node('summary',`Recorded prices (${values.length})`));
  const list=node('ul',undefined,'market-history-values');
  for(const point of [...values].reverse()){
-  const entry=node('li'), anchor=node('a',`${point.posted_odds} · ${prob(point.y)}`);
+  const entry=node('li'), anchor=node('a',`${quoted(point)} · ${prob(point.y)}`);
   const query=new URLSearchParams({market:exact.get('market_id'),offer:exact.get('offer_id'),
    revision:point.revision,pull:'native:'+point.revision});
   anchor.href='/games?'+query;
@@ -54,7 +56,7 @@ function priceHistory(root, points, exact, bounded) {
  root.replaceChildren(caption,plot,prices);
 }
 
-export function nativeHistoryPanel(exact) {
+export function nativeHistoryPanel(exact, book) {
  const panel=node('details',undefined,'market-history-panel');
  const status=node('div');
  panel.append(node('summary','Price history'),status);
@@ -71,7 +73,7 @@ export function nativeHistoryPanel(exact) {
    const value=await response.json();
    if(!Array.isArray(value.points))throw Error();
    status.removeAttribute('role');
-   priceHistory(status,value.points,exact,value.bounded);
+   priceHistory(status,value.points,exact,value.bounded,book);
   }catch{
    requested=false;
    status.textContent='Could not read retained prices. Close and reopen Price history to retry.';
@@ -452,5 +454,5 @@ export function renderNativeObservation(root, evidence, exact){
  record.append(node('summary','Native book and exact observation identifiers'),node('pre',JSON.stringify(saved,null,2)));
  const source=node('details',undefined,'price-math-source');
  source.append(node('summary','Source records'),quote,reference,download,record);
- root.replaceChildren(node('h3',selection(row)),nativePriceMath(saved),nativeHistoryPanel(exact),source);
+ root.replaceChildren(node('h3',selection(row)),nativePriceMath(saved),nativeHistoryPanel(exact,row.venue),source);
 }

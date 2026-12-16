@@ -145,13 +145,13 @@ function evaluationDisposition(depth) {
   return 'Available size could not be verified for this quote.';
 }
 
-function archivedCalculation(depth, originalMode, label, dashboard) {
+function archivedCalculation(depth, originalMode, label, dashboard, book) {
   if (depth?.modeled_stake_usd == null) return null;
   const history = node('details', undefined, 'amount-saved-calculation');
   const facts = node('dl', undefined, 'dashboard-facts');
   facts.append(node('dt','Requested cash'),node('dd',money(depth.intended_stake_usd)));
   for (const [label, value] of [
-    ...modeledCashflowRows({...depth,fee_mode:depth.fee_mode || originalMode}),
+    ...modeledCashflowRows({...depth,fee_mode:depth.fee_mode || originalMode},book),
     ['Earlier calculation time',evidenceClock(depth.as_of)],
     ...(!dashboard ? [['Earlier eligibility deadline',evidenceClock(bookValidity(depth))]] : []),
   ]) {
@@ -294,7 +294,7 @@ export function amountResearch(kind,snapshot,renderResult,
       else if (targetProfit && section.dataset.evaluatedAmount !== input.value) {
         presentation = {...model, target_pending: true};
       }
-      draw(presentation, !targetProfit && (inactive || readFailure) ? archivedCalculation(lastModeled, frozen.fee_mode, archivedLabel, dashboard) : null);
+      draw(presentation, !targetProfit && (inactive || readFailure) ? archivedCalculation(lastModeled, frozen.fee_mode, archivedLabel, dashboard, row.venue) : null);
       displayed = state;
       if (!controller) status.textContent = targetProfit ? '' : readFailure || (follow ? '' : dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount));
     }

@@ -45,10 +45,9 @@ def source_paused(venue, paused_sources):
 
 
 def price_routes(config):
-    routes = {'novig': 'sportsgameodds', 'prophetx': 'sportsgameodds'}
-    for venue in ('kalshi', 'polymarket_us'):
-        routes[venue] = venue if config.get('direct_' + venue + '_enabled', True) else 'sportsgameodds'
-    return routes
+    return dict(novig='sportsgameodds', prophetx='sportsgameodds',
+                kalshi='kalshi' if config.get('direct_kalshi_enabled', True) else 'sportsgameodds',
+                polymarket_us='polymarket_us')
 
 
 def validate(value):

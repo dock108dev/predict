@@ -1,5 +1,5 @@
 import {link,node,pairs,pct,readJSON,table,usd} from './workspace-ui.js';
-import {number,venue} from './workspace-format.js';
+import {novigMultiplier,number,venue} from './workspace-format.js';
 
 const statusNames={
   pending:'Awaiting evidence', not_sampled:'Outside the sampled baseline',
@@ -27,8 +27,12 @@ const reasonNames={
 const savedText = value => value ?? 'Unavailable';
 const statusLabel = value => statusNames[value] || savedText(value);
 const reasonLabel = value => reasonNames[value] || value?.replaceAll('_',' ');
-const price = value => number(value)==null ? 'Unavailable' :
-  (number(value)*100).toLocaleString('en-US',{maximumFractionDigits:5})+'¢';
+const price = value => {
+  const payout=novigMultiplier(value);
+  if (!payout) return 'Unavailable';
+  const cents=(number(value)*100).toLocaleString('en-US',{maximumFractionDigits:5});
+  return `${payout} (${cents}¢)`;
+};
 const amount = value => value == null ? 'Unavailable' : usd(value);
 const signedLine = value => {
   const line=number(value);

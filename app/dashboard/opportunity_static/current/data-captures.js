@@ -9,7 +9,8 @@ const text=value=>known(value).replaceAll('_',' ');
 function price(row) {
  const american=row.display?.offered?.american??row.odds?.american;
  const original=row.original;
- if(original?.value!=null && original.units)return priceWithAmerican(original.value,original.units,american);
+ if(original?.value!=null && original.units)return priceWithAmerican(original.value,original.units,american,row.venue);
+ if(row.venue==='novig' && american!=null)return priceWithAmerican(american,'american_odds',null,row.venue);
  return american??row.display?.price??row.offered_price??original?.value;
 }
 const json=value=>JSON.stringify(value,null,2);

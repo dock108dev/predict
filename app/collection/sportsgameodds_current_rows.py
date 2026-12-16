@@ -14,8 +14,7 @@ from .sgo_capabilities import CURRENT_BOOKS, DISPLAY_NAMES
 
 SPORTS = {'NFL': 'american_football', 'NCAAF': 'american_football', 'NBA': 'basketball',
           'NCAAB': 'basketball', 'MLB': 'baseball', 'NHL': 'ice_hockey'}
-# Map bookmaker display names while retaining the original SGO quote identity.
-# The provider's 'polymarket' is not established as Polymarket US.
+# Project only current SGO venues. The parser still retains original bookmaker identities.
 CURRENT_VENUES = CURRENT_BOOKS
 
 
@@ -114,9 +113,7 @@ def current_rows(page, receipt_sha256, *, include_unpriced=False):
     batches = []
     for (event_id, venue, family, _line), source_sides in groups.items():
         # Prefer one feed for the whole line when both spellings are present.
-        bookmaker = PROPHETX_BOOKMAKER_ID if any(k[0] == PROPHETX_BOOKMAKER_ID for k in source_sides) else venue
-        if venue == 'polymarket_us':
-            bookmaker = 'polymarket'
+        bookmaker = PROPHETX_BOOKMAKER_ID if any(k[0] == PROPHETX_BOOKMAKER_ID for k in source_sides) else next(iter(source_sides))[0]
         by_side = {side: quote for (book, side), quote in source_sides.items() if book == bookmaker}
         sides = ('over', 'under') if family == 'total' else ('home', 'away')
         pair = set(by_side) == set(sides)

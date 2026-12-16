@@ -1,5 +1,5 @@
 import {count, label, link, makeRowClickable, node, pairs, pct, readJSON, table, time, usd} from './workspace-ui.js';
-import {selection, venue} from './workspace-format.js';
+import {novigMultiplier, selection, venue} from './workspace-format.js';
 import {t10TrailHref} from './paper-t10-link.js';
 import {decisionCutoff, validCutoff} from './research-campaigns.js';
 import {bookPrice, tradePrice} from './research-run.js';
@@ -226,12 +226,14 @@ function firstDecisionRows(rows, campaign) {
     }
     for (const ticket of row.payload?.tickets || []) {
       if (!ticket.venue) continue;
-      const selection=[ticket.label,ticket.line,ticket.posted_odds].filter(value=>value!=null).join(' ');
+      const posted=ticket.venue==='novig' ? tradePrice(ticket) : ticket.posted_odds;
+      const selection=[ticket.label,ticket.line,posted].filter(value=>value!=null).join(' ');
       detail.append(node('p',`${coverageVenue(ticket.venue)} · ${selection} · ${pct(ticket.ev)} EV · ${money(ticket.stake_usd)} paper stake`));
     }
     const observed=row.payload?.board?.observed;
     if (observed) {
-      detail.append(node('p',`${coverageVenue(observed.venue)} · ${selection(observed)} · ${observed.posted_odds} · Last seen ${exactClock(observed.received_at)}`));
+      const posted=observed.venue==='novig' ? tradePrice(observed) : observed.posted_odds;
+      detail.append(node('p',`${coverageVenue(observed.venue)} · ${selection(observed)} · ${posted} · Last seen ${exactClock(observed.received_at)}`));
       const input = [observed.observed_quantity != null && `${observed.observed_quantity} units recorded at ask`,
         observed.recorded_fair_odds && `Recorded fair odds ${observed.recorded_fair_odds}`].filter(Boolean);
       if (input.length) detail.append(node('small',input.join(' · ')));
@@ -255,7 +257,7 @@ function firstDecisionRows(rows, campaign) {
     }
     const intent=row.payload?.post_only;
     if (intent) {
-      audit.append(pairs({'Selection':intent.label,'Limit price':pct(intent.limit_price),
+      audit.append(pairs({'Selection':intent.label,'Limit price':novigMultiplier(intent.limit_price) ?? 'Unavailable',
         'Modeled net EV':pct(intent.ev),'Intended native quantity':intent.evidence?.native_quantity,
         'Fill estimate':'Unknown'}));
       if (campaignId) audit.append(priceAudit(campaignId,intent.id));

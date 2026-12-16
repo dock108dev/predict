@@ -26,7 +26,7 @@ from .sportsgameodds_transport import ODD_IDS
 VERSION = 'first-observed-24h-tminus10-acquisition-1'
 # Exact declared response scope, including the existing optional reference book.
 BOOKS = REQUEST_BOOKS
-LEGACY_BOOKS = ('kalshi', 'polymarket', 'novig', 'prophetexchange',
+LEGACY_BOOKS = ('kalshi', 'novig', 'prophetexchange',
          'fanduel', 'draftkings', 'betmgm', 'caesars', 'betonline')
 OUTCOME_OFFSETS = (3 * 3600, 4 * 3600, 6 * 3600, 12 * 3600, 24 * 3600)
 DISCOVERY_SECONDS = 5
@@ -120,7 +120,7 @@ def _cancelled_evidence(exc):
 
 
 def request_scope(task):
-    """One event object; all six supported outcomes and every declared book."""
+    """Apply current source restrictions to the declared checkpoint scope."""
     event = task['event']
     identity = event.get('source_event_id') or event.get('native_event_id')
     if not isinstance(identity, str) or not identity:
@@ -128,8 +128,10 @@ def request_scope(task):
     declared = task.get('requested_scope')
     books = declared['bookmakers'] if declared is not None else LEGACY_BOOKS
     odds = declared['odd_ids'] if declared is not None else ODD_IDS
+    # Older pending tasks keep their declared policy. Capture records the
+    # actual request, which excludes the SGO Polymarket alias on every dispatch.
     params = dict(eventIDs=identity, oddID=','.join(sorted(odds)), limit=1,
-                  includeOpposingOdds=True, bookmakerID=','.join(books))
+                  includeOpposingOdds=True, bookmakerID=','.join(book for book in books if book != 'polymarket'))
     if task['checkpoint'] in ('early', 'late'):
         params['includeAltLines'] = True
     elif task['checkpoint'] != 'outcome':

@@ -120,7 +120,7 @@ function renderWorkspace(value){
  const {storage,reference_scope:referenceScope,readiness}=value;
  renderFeeMode(value.fee_mode);
  $('reference-books').textContent=referenceScope?.books
-  ? referenceScope.books.map(book=>book.label).join(', ')+'. SportsGameOdds provides the source identity. Kalshi, Polymarket US, Novig and ProphetX remain the four trading markets.'
+  ? referenceScope.books.map(book=>book.label).join(', ')+'. SportsGameOdds supplies these sportsbook references. Polymarket US prices come from the Polymarket US API.'
   : 'The selected sportsbook reference list is unavailable for this status read.';
  const retention=readiness?.retention;
  const knownStorage=[

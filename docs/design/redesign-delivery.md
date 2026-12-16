@@ -2,6 +2,27 @@
 
 The assignment covers the operating product, its research methods, and the evidence needed to review both. Engineering status and owner acceptance are recorded separately. Owner acceptance is pending for every workstream.
 
+## Novig final ten minutes
+
+Engineering started December 15, 2026 on the sole `main` checkout at
+`9a3bedd9b52ab1b033186c16c69d89b7bc71c896`. The 168-hour paper-only campaign
+was deployed and activated that evening. The hosted Experiments page and
+collector have both acknowledged it. Tonight's engineering priority is
+the running Novig experiment. Other product work is deferred. The cash
+configuration is disarmed.
+
+| Workstream | Interface owner | Status |
+| --- | --- | --- |
+| Paper and quantitative analysis | Paper engineer owns campaign, decision and report contracts | Active and saving paper decisions |
+| Price and reference audit | Audit engineer owns retained quote and direct-site evidence contracts | Hosted capture and frozen audit readback verified |
+| Execution and controls | Execution engineer owns intent, reconciliation and reservation contracts | Disarmed preview and hosted mock verified |
+| Experiments and Settings | Interface engineer owns rendered workflows and independent verification | Signed-in hosted workflow verified |
+
+See the [operating tracker](../engineering/phase2-20261122/queue.md#active-experiment--novig--final-10-minutes)
+for the exact campaign interval, collector readback, and release evidence.
+Automatic expiry closes new decisions and saved tickets remain eligible for
+grading. Results review follows the observation window.
+
 ## Baseline
 
 The starting checkout is clean on `main` at `18b325b3`. The [hosted release workflow](https://github.com/dock108dev/predict/actions/runs/49182866998) succeeded for this revision. An unsigned request to the hosted app returned HTTP 401. The local read-only workspace on port 8784 returned HTTP 200 for Markets, Data, Experiments and Settings. It had acquisition disabled and no discovered paper campaign. The owner’s hosted screenshots establish the populated before state. Local Playwright viewport captures are in `.local/predict-redesign/before` for 390, 768 and 1440 CSS pixels.

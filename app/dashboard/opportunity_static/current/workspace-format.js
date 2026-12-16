@@ -24,9 +24,31 @@ export function fairOdds(probability, scale=1n) {
   }
 }
 
-export function priceWithAmerican(value, units='american_odds', equivalent) {
+const multiplierFormat=new Intl.NumberFormat('en-US',{
+  useGrouping:false, minimumFractionDigits:2, maximumFractionDigits:2,
+});
+
+export function novigMultiplier(value, units='probability') {
+  const n=number(String(value??'').replace('−','-'));
+  if (n===null) return null;
+  let payout;
+  switch (units) {
+    case 'american_odds': payout=n>=100 ? 1+n/100 : n<=-100 ? 1-100/n : null; break;
+    case 'decimal_odds': payout=n; break;
+    case 'probability':
+    case 'usd_per_contract': payout=1/n; break;
+    case 'percent':
+    case 'cents_per_contract': payout=100/n; break;
+  }
+  return Number.isFinite(payout) && payout>1 ? multiplierFormat.format(payout)+'x' : null;
+}
+
+export function priceWithAmerican(value, units='american_odds', equivalent, book) {
   const n=number(String(value??'').replace('−','-')), supplied=number(String(equivalent??'').replace('−','-'));
   const saved=supplied!==null && Math.abs(supplied)>=100 ? americanText(supplied) : null;
+  const multiplier=book==='novig' ? (n===null ? novigMultiplier(saved,'american_odds') : novigMultiplier(value,units)) : null;
+  const show=(price,comparison)=>comparison ? `${price} (${comparison})` : price;
+  if (multiplier && (n===null || units==='american_odds')) return show(multiplier,n===null ? saved : americanText(n));
   if (n===null) return saved || 'Price unavailable';
   if (units==='american_odds') return Math.abs(n)>=100 ? americanText(n) : saved || 'Price unavailable';
   const amount=(v,minimumFractionDigits=0)=>v.toLocaleString('en-US',{
@@ -40,8 +62,7 @@ export function priceWithAmerican(value, units='american_odds', equivalent) {
     probability:()=>[amount(n*100)+'%',fairOdds(value)],
   };
   const [source,derived]=Object.hasOwn(formats,units) ? formats[units]() : [amount(n)+' '+readable(units),null];
-  const comparison=saved || derived;
-  return comparison ? `${source} (${comparison})` : source;
+  return show(multiplier || source,saved || derived);
 }
 
 export const odds=priceWithAmerican;

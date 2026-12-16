@@ -801,7 +801,7 @@ class DashboardFollowBooks(PregameFixture):
                     if price["side"] == reference["selected_outcome"]
                 )
                 comparison = dialog.locator("#dashboard-odds-comparison dd")
-                await expect(comparison.nth(0)).to_have_text("25% (+300)")
+                await expect(comparison.nth(0)).to_have_text("4.00x (+300)")
                 await expect(comparison.nth(2)).to_have_text(reference["fair_odds"])
                 references = dialog.locator("#dashboard-reference-comparison")
                 await references.locator("summary").click()
@@ -941,8 +941,8 @@ class DashboardFollowBooks(PregameFixture):
                         "button", name=re.compile(r"^Follow .*Novig$")
                     ).click()
                     followed = tab.get_by_role("complementary", name="Followed offer")
-                    await expect(followed).to_contain_text("Original 48% (+108)")
-                    await expect(followed).to_contain_text("Current 48% (+108)")
+                    await expect(followed).to_contain_text("Original 2.08x (+108)")
+                    await expect(followed).to_contain_text("Current 2.08x (+108)")
                     original_link = followed.get_by_role(
                         "link", name="Export original quote"
                     )
@@ -960,7 +960,7 @@ class DashboardFollowBooks(PregameFixture):
                     )
                     await tab.locator(".dashboard-more-filters > summary").click()
                     await tab.get_by_role("combobox", name="Sport").select_option("NFL")
-                    await expect(followed).to_contain_text("Current 48% (+108)")
+                    await expect(followed).to_contain_text("Current 2.08x (+108)")
                     publish([], reason="native_market_withdrawn")
                     await expect(followed).to_contain_text("Quote withdrawn")
                     with self.connect() as db:
@@ -974,9 +974,9 @@ class DashboardFollowBooks(PregameFixture):
                         await (await retained_download.value).path()
                     ).read_bytes() == original_bytes
                     publish([(".55", "45000")], source_time=True)
-                    await expect(followed).to_contain_text("Current 55% (-122)")
+                    await expect(followed).to_contain_text("Current 1.82x (-122)")
                     await expect(followed).to_contain_text("-9.09% EV")
-                    await expect(followed).to_contain_text("Original 48% (+108)")
+                    await expect(followed).to_contain_text("Original 2.08x (+108)")
                 assert not external
             finally:
                 release.set()
@@ -2186,7 +2186,7 @@ def test_dashboard_keeps_a_delayed_first_quote_and_batches_update_notices():
                 table = page.get_by_role("table", name="Latest saved snapshot")
                 await expect(table.locator('[data-book-state="fresh"]')).to_be_visible()
                 price = table.locator('[data-label="Saved odds"]')
-                await expect(price).to_have_text("25% (+300)")
+                await expect(price).to_have_text("4.00x (+300)")
                 await expect(
                     table.locator('[data-label="Book status"]').get_by_text(
                         "supported", exact=False
@@ -2201,7 +2201,7 @@ def test_dashboard_keeps_a_delayed_first_quote_and_batches_update_notices():
                 assert len(reads) == 1
                 await page.clock.run_for(100)
                 await asyncio.wait_for(reread.wait(), 2)
-                await expect(price).to_have_text("25% (+300)")
+                await expect(price).to_have_text("4.00x (+300)")
                 await expect(
                     table.locator(
                         '[data-label="Book status"] [data-book-state="fresh"]'
@@ -2734,7 +2734,7 @@ def test_live_dashboard_reranks_while_preserving_the_open_quote_and_exact_activa
                 await expect(beta_ev).to_have_text("+20.00%")
                 await expect(
                     alpha.locator('td[data-label="Posted odds"]')
-                ).to_have_text("50% (+100)")
+                ).to_have_text("2.00x (+100)")
                 await expect(rows.first).to_have_attribute("data-bet", "beta")
                 await expect(heading).to_have_attribute("aria-sort", "descending")
                 await expect(alternate).to_be_visible()
@@ -3398,7 +3398,7 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto("http://predict.fixture/?board_view=all")
         table = page.get_by_role("table", name="Latest saved snapshot")
-        expect(table.get_by_text("25% (+300)", exact=True)).to_have_count(2)
+        expect(table.get_by_text("4.00x (+300)", exact=True)).to_have_count(2)
         expect(table.get_by_text("EV unavailable", exact=True)).to_have_count(3)
         expect(table.get_by_text("$5.00 at posted price", exact=True)).to_have_count(0)
         expect(
@@ -3441,9 +3441,9 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
             dialog.get_by_text("$55.00 across displayed levels", exact=True)
         ).to_be_visible()
         for amount, modeled_cash, average_price in [
-            (25, "$25.00", "36.99¢ (+170)"),
-            (100, "$57.03", "38.62¢ (+159)"),
-            (500, "$57.03", "38.62¢ (+159)"),
+            (25, "$25.00", "2.70x (+170)"),
+            (100, "$57.03", "2.59x (+159)"),
+            (500, "$57.03", "2.59x (+159)"),
         ]:
             dialog.get_by_role("button", name=f"${amount}", exact=True).click()
             details = dialog.locator(".liquidity-details")
@@ -3464,11 +3464,11 @@ def test_native_alternate_retains_price_and_depth_without_reference(width):
         dialog.get_by_text("Originally opened quote", exact=True).click()
         expect(
             dialog.locator("#dashboard-inspector-evidence").get_by_text(
-                "25% (+300)", exact=True
+                "4.00x (+300)", exact=True
             )
         ).to_be_visible()
         expect(dialog.locator("#dashboard-odds-comparison dd").first).to_have_text(
-            re.compile(r"30%.*\+233")
+            re.compile(r"3.33x.*\+233")
         )
         expect(
             dialog.get_by_role("link", name="View market history")
@@ -3755,7 +3755,7 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
     stopped = now + timedelta(seconds=20 if replaced else 5)
     cutoff = stopped + timedelta(minutes=5)
     last_status = "Quote replaced" if replaced else "Quote withdrawn"
-    posted = "48¢ (+108)" if venue == "kalshi" else "48% (+108)"
+    posted = "48¢ (+108)" if venue == "kalshi" else "2.08x (+108)"
     key = dict(
         market_id=f"canonical:fixture|{family}|full_game",
         pull_id="native:original-revision",
@@ -4578,7 +4578,7 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         expect(saved_rows.nth(1)).to_contain_text("Alternate")
         expect(saved_rows.nth(2)).to_contain_text("Withdrawn")
         expect(saved_rows.nth(1).locator('[data-label="Saved odds"]')).to_have_text(
-            "75% (-300)"
+            "1.33x (-300)"
         )
         expect(table.get_by_text("$100.00 supported")).to_have_count(0)
         as_of = page.locator("#dashboard-saved-as-of")
@@ -4618,7 +4618,7 @@ def test_dashboard_default_thresholds_and_persistent_saved_snapshot():
         expect(as_of).to_have_text(saved_clock)
         expect(saved_rows).to_have_count(3)
         expect(saved_rows.nth(1).locator('[data-label="Saved odds"]')).to_have_text(
-            "75% (-300)"
+            "1.33x (-300)"
         )
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         browser.close()
@@ -5041,7 +5041,7 @@ def test_exact_native_amount_check_reopens_without_reviving_interrupted_depth():
         details = dialog.locator(".dashboard-advanced-sizing .liquidity-details")
         latest = dialog.locator(".amount-last-evaluation")
         expect(summary).to_contain_text(
-            "$86.50 of $100.00 modeled · 50.00¢ (+100) average buy price"
+            "$86.50 of $100.00 modeled · 2.00x (+100) average buy price"
         )
         expect(summary).to_contain_text("Fees excluded")
         history_href = dialog.get_by_role(

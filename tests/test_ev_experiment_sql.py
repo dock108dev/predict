@@ -88,8 +88,9 @@ class ExperimentSQL(LatestBoardFixture):
     async def test_reference_scope_transition_preserves_old_policy_and_declared_checkpoint_requests(self):
         from app.collection.experiment_acquisition import LEGACY_BOOKS, request_scope
         from app.comparison.reference_scope import REQUEST_BOOKS
+        old_books = ('kalshi', 'polymarket', *LEGACY_BOOKS[1:])
         with self.connect() as db:
-            with patch.object(owner, 'REQUEST_BOOKS', LEGACY_BOOKS), \
+            with patch.object(owner, 'REQUEST_BOOKS', old_books), \
                     patch.object(owner, 'REFERENCE_SCOPE_VERSION', 'legacy-nine-book-request-scope'):
                 old_game, _ = self.setup_game(db)
                 old_policy = owner.activate(db)
@@ -106,7 +107,7 @@ class ExperimentSQL(LatestBoardFixture):
             for identity,payload in original.items():
                 self.assertEqual(payload, db.execute('SELECT payload FROM ev_experiment_record WHERE id=%s', (identity,)).fetchone()['payload'])
             historical = owner.detail(db, old_game, revision=old_revision)
-            self.assertEqual(historical['policy']['requested_scope']['bookmakers'], list(LEGACY_BOOKS))
+            self.assertEqual(historical['policy']['requested_scope']['bookmakers'], list(old_books))
             exported = owner.export_game(db, old_game, revision=old_revision)
             self.assertEqual(owner.reproduce_export(exported)['provider_requests'], 0)
             owner.discover(db, [self.event(key='new-pending')])

@@ -12,7 +12,7 @@ export function renderInput(root,value){
  root.replaceChildren();
  root.append(node('h3',`${value.title} · ${selection(value)}`));
  const reference=value.calculation_payload?.reference;
- root.append(oddsStrip(odds(value.price,value.price_units),venue(value.original_bookmaker_id),capturedOdds(value,reference)));
+ root.append(oddsStrip(odds(value.price,value.price_units,null,value.represented_venue||value.original_bookmaker_id),venue(value.original_bookmaker_id),capturedOdds(value,reference)));
  const summary=node('div',undefined,'market-inspector-summary');summary.append(node('p',`Stored EV ${percent(value.calculation?.net_ev_percent)||'unavailable'} · captured ${dateTime(value.times?.received_at||value.captured_at)}`));
  if(value.calculation?.reason)summary.append(node('p',value.calculation.reason.replaceAll('_',' ')));root.append(summary);
  if(reference?.prices){const inputs=section(root,'Supporting reference prices');table(inputs,['Book','Selection / line','Odds','Received'],reference.prices.map(row=>[venue(row.venue),selection(row),odds(row.price_american),dateTime(row.received_at)]));}

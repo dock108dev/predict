@@ -1091,7 +1091,7 @@ class DataGameSnapshot(PregameFixture):
             await evidence.get_by_text("Source records", exact=True).click()
             odds = evidence.locator(".data-odds-strip")
             await expect(odds.get_by_text("Novig", exact=True)).to_be_visible()
-            await expect(odds.get_by_text("25% (+300)", exact=True)).to_be_visible()
+            await expect(odds.get_by_text("4.00x (+300)", exact=True)).to_be_visible()
             await expect(odds.get_by_text("-110", exact=True)).to_be_visible()
             await expect(odds.get_by_text("+100", exact=True)).to_be_visible()
             await expect(evidence).to_contain_text("via SportsGameOdds")

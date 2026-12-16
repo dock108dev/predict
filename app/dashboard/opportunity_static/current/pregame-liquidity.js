@@ -1,6 +1,6 @@
 import {ratio} from './pregame-prices.js';
 import {ageNode} from './board-elements.js';
-import {fairOdds} from './workspace-format.js';
+import {fairOdds,priceWithAmerican} from './workspace-format.js';
 
 const node=(tag,text,cls)=>{
   const element=document.createElement(tag);
@@ -11,7 +11,8 @@ const node=(tag,text,cls)=>{
 const shown=(value,format)=>value!=null&&Number.isFinite(ratio(value))?format(ratio(value)):null;
 const money=(value,digits=2)=>shown(value,n=>n.toLocaleString('en-US',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:digits}));
 const percent=value=>shown(value,n=>(n>0?'+':'')+(100*n).toFixed(2)+'%');
-const price=value=>shown(value,n=>{
+const price=(value,book)=>shown(value,n=>{
+  if(book==='novig')return priceWithAmerican(value,'probability',null,book);
   const american=fairOdds(value);
   return (100*n).toFixed(2)+'¢'+(american?` (${american})`:'');
 });
@@ -65,10 +66,10 @@ export function depthFeeAssumption(depth){
   return depth.fee_mode?.enabled===true&&money(depth.modeled_fee_usd)!==null?'Fees included':'Fees unverified';
 }
 
-export function modeledSizeSummary(depth){
+export function modeledSizeSummary(depth,book){
   const requested=money(depth.intended_stake_usd||depth.requested_stake_usd);
   const supported=money(depth.modeled_stake_usd);
-  const average=price(depth.modeled_average_price);
+  const average=price(depth.modeled_average_price,book);
   if(supported!==null&&['full_size','partial_size'].includes(depth.size_status||depth.status)){
     return [requested?`${supported} of ${requested} modeled`:supported+' modeled',average&&`${average} average buy price`].filter(Boolean).join(' · ');
   }
@@ -82,7 +83,7 @@ export function bookValidity(depth,evidence){
   },null);
 }
 
-export function modeledCashflowRows(depth){
+export function modeledCashflowRows(depth,book){
   const assumption=depthFeeAssumption(depth);
   const modeledFee=money(depth.modeled_fee_usd),feeLower=money(depth.fee_lower_bound_usd);
   const entryFee=money(depth.modeled_entry_fee_usd);
@@ -102,7 +103,7 @@ export function modeledCashflowRows(depth){
     ['Supported cash budget',withTreatment(money(depth.modeled_stake_usd),cashTreatment)],
     ['Modeled purchase',money(depth.modeled_purchase_usd)],
     ['Modeled fill quantity',quantity],
-    ['Modeled average buy price',price(depth.modeled_average_price)],
+    ['Modeled average buy price',price(depth.modeled_average_price,book)],
     ['Modeled fee',applied?fee:depth.fee_mode?assumption:null],
     ['Modeled win profit',withTreatment(money(depth.modeled_win_profit_usd),returnTreatment)],
     [evLabel,withTreatment(percent(depth.modeled_net_ev),evTreatment)],
@@ -158,7 +159,7 @@ export function liquidityDetails(row,{saved=false,dashboard=false,now=Date.now()
       add('Displayed purchase amount',money(depth.available_purchase_usd));
     }
   }
-  for(const [label,value] of modeledCashflowRows(depth))add(saved&&label==='Supported cash budget'?'Earlier modeled cash':label,value);
+  for(const [label,value] of modeledCashflowRows(depth,row.venue))add(saved&&label==='Supported cash budget'?'Earlier modeled cash':label,value);
   if(dashboard){
     add('Modeled net payout on a win',money(depth.modeled_win_receipt_usd));
     add('Modeled loss',money(depth.modeled_loss_usd));
@@ -171,7 +172,7 @@ export function liquidityDetails(row,{saved=false,dashboard=false,now=Date.now()
   }else if(!row.liquidity_book_inactive&&depth.best_level_quantity!=null&&depth.quantity_unit!=='usd_stake'){
     add('Contracts at posted price',ratio(depth.best_level_quantity).toLocaleString('en-US',{maximumFractionDigits:6}));
   }
-  add(dashboard?'Price limit per $1 payout':'Price limit used',price(depth.limit_price));
+  add(dashboard&&row.venue!=='novig'?'Price limit per $1 payout':'Price limit used',price(depth.limit_price,row.venue));
   if(audit)add('Calculated',clock(depth.as_of));
   const evidence=row.liquidity_evidence;
   const sameBook=evidence&&!row.liquidity_evidence_is_saved?evidence:null;
@@ -212,7 +213,7 @@ export function liquidityDetails(row,{saved=false,dashboard=false,now=Date.now()
     details.append(node('summary','Public book evidence'),facts);
     if(evidence.levels?.length){
       const levels=node('ol',undefined,'liquidity-levels');
-      for(const level of evidence.levels)levels.append(node('li',`${price(level.price)} · ${level.quantity} native units`));
+      for(const level of evidence.levels)levels.append(node('li',`${price(level.price,row.venue)} · ${level.quantity} native units`));
       details.append(levels);
     }
     if(evidence.receipts?.length){

@@ -77,9 +77,8 @@ class FeePricingSQL(LatestBoardFixture):
             # Native-US fee mechanics have portable/native coverage. The SGO
             # polymarket alias has no independently established US applicability.
             self.assertEqual(board.read(db, dict(venue="polymarket_us"), at=at)["rows"], [])
-            self.assertEqual({r["reason"] for r in db.execute(
-                "SELECT reason FROM current_pregame_calculation WHERE venue='polymarket_us'")},
-                {"provider_venue_fee_applicability_unestablished"})
+            self.assertIsNone(db.execute(
+                "SELECT reason FROM current_pregame_calculation WHERE venue='polymarket_us'").fetchone())
             for venue in ("kalshi",):
                 row = board.read(db, dict(venue=venue), at=at)["rows"][0]
                 for amount in ("25", "100", "500", "25.13"):
@@ -161,9 +160,8 @@ class FeePricingSQL(LatestBoardFixture):
                 after["fee"]["evidence"]["database_fee_rule"]["rate"], "0.1"
             )
             self.assertEqual(board.read(db, dict(venue="polymarket_us"), at=stamp(AT))["rows"], [])
-            self.assertEqual({r["reason"] for r in db.execute(
-                "SELECT reason FROM current_pregame_calculation WHERE venue='polymarket_us'")},
-                {"provider_venue_fee_applicability_unestablished"})
+            self.assertIsNone(db.execute(
+                "SELECT reason FROM current_pregame_calculation WHERE venue='polymarket_us'").fetchone())
             bad = deepcopy(updated)
             bad[0]["rate"] = "-1"
             with self.assertRaises(ValueError):

@@ -4,11 +4,11 @@ The selected set bounds ordinary display, future SGO requests and market/book
 comparisons. It does not expand the four-book probability/calibration policy.
 """
 
-VERSION = 'sgo-ten-sportsbook-reference-prices-1'
+VERSION = 'sgo-ten-sportsbook-reference-prices-2'
 PROVIDER = 'sportsgameodds'
 REFERENCE_BOOKS = ('fanduel', 'draftkings', 'betmgm', 'caesars', 'betrivers',
     'hardrockbet', 'bookmakereu', 'betonline', 'bovada', 'williamhill')
-TRADING_BOOKS = ('kalshi', 'polymarket', 'novig', 'prophetexchange')
+TRADING_BOOKS = ('kalshi', 'novig', 'prophetexchange')
 HISTORICAL_TRADING_BOOKS = ('betfairexchange', 'matchbook', 'sporttrade')
 REQUEST_BOOKS = (*TRADING_BOOKS, *REFERENCE_BOOKS)
 LABELS = {'fanduel': 'FanDuel', 'draftkings': 'DraftKings', 'betmgm': 'BetMGM',

@@ -147,6 +147,8 @@ def selection(filters):
     if filters.get('reference_scope') != 'all':
         clauses.append("(kind='experiment' OR venue=ANY(%s) OR original_bookmaker_id=ANY(%s))")
         args.extend((list(TRADING_VENUES), list(REFERENCE_BOOKS)))
+        if filters.get('original_bookmaker_id') != 'polymarket':
+            clauses.append("(provider<>'sportsgameodds' OR venue IS DISTINCT FROM 'polymarket_us')")
     for key in FILTERS:
         if filters.get(key):
             clauses.append(key + '=%s')

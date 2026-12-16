@@ -290,7 +290,7 @@ function cell(tr, heading, ...values) {
 
 function venuePrice(row) {
   if (row.native_source) return nativeVenuePrice(row);
-  return priceWithAmerican(row.posted?.value, row.posted?.units || 'units unknown', row.display?.posted_odds);
+  return priceWithAmerican(row.posted?.value, row.posted?.units || 'units unknown', row.display?.posted_odds, row.venue);
 }
 
 function postedPriceNode(row) {
@@ -883,7 +883,8 @@ function lastCalculatedEV(row) {
   const history = node('span', undefined, 'dashboard-last-calculated');
   history.append(node('strong', percent(calculation.net_ev_percent)), node('small', 'Last calculated EV'));
   if (calculation.posted_odds && calculation.posted_odds !== row.display.posted_odds) {
-    history.append(node('small', `at ${calculation.posted_odds}`));
+    const posted = row.venue === 'novig' ? priceWithAmerican(calculation.posted_odds,'american_odds',null,row.venue) : calculation.posted_odds;
+    history.append(node('small', `at ${posted}`));
   }
   const at = evidenceClock(calculation.calculated_at);
   const timing = node('small', undefined, 'dashboard-calculation-time');
@@ -1073,9 +1074,9 @@ function amountSummary(modeled) {
   const average = number(depth.modeled_average_price);
   const ask = number(depth.best_price);
   const aboveAsk = average !== null && ask !== null && average > ask;
-  const result = partial ? `Partial fill · ${modeledSizeSummary(depth)}` : depth.full_size_supported
+  const result = partial ? `Partial fill · ${modeledSizeSummary(depth,modeled.venue)}` : depth.full_size_supported
     ? [estimated !== null && estimated <= 0 ? 'Pass' : null,
-        aboveAsk ? 'Fills above the posted ask' : null, modeledSizeSummary(depth)].filter(Boolean).join(' · ')
+        aboveAsk ? 'Fills above the posted ask' : null, modeledSizeSummary(depth,modeled.venue)].filter(Boolean).join(' · ')
     : depth.size_status === 'confirmed_empty' ? 'No displayed size' : 'Current size unavailable';
   const valuation = estimated === null ? 'EV unavailable' : fee === 'Fees unverified' ? fee : null;
   const quantity = number(depth.modeled_native_quantity);
@@ -1116,7 +1117,7 @@ function nativeDecision(section, native, row, modeled, archived, follow) {
   section.replaceChildren(facts([
     ...(!usable ? [['Price status', modeled.amount_read_failed ? 'Could not refresh'
       : interrupted ? 'Venue feed interrupted' : 'Current price unavailable']] : []),
-    ['Fees', fee], ['Size at requested budget', usable ? modeledSizeSummary(depth) : 'Current size unavailable'],
+    ['Fees', fee], ['Size at requested budget', usable ? modeledSizeSummary(depth,row.venue) : 'Current size unavailable'],
   ]));
 }
 
@@ -1313,7 +1314,7 @@ async function inspect(row, lastStatus, origin) {
   evidenceRead = controller;
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
   const query = new URLSearchParams({market_id: row.market_id, pull_id: row.pull_id, offer_id: row.id, revision: row.revision});
-  if (row.native_source) inspectorHistory.append(nativeHistoryPanel(query));
+  if (row.native_source) inspectorHistory.append(nativeHistoryPanel(query,row.venue));
   try {
     const params = new URLSearchParams(query);
     if (!lastStatus && !follow) params.set('liquidity', '1');

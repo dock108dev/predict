@@ -211,9 +211,8 @@ def activate(db, *, at=None):
                     and previous['requested_scope']['bookmakers'] == list(REQUEST_BOOKS)
                     and previous.get('fee_mode') == mode and retention_current):
                 return dict(previous, id=row['policy_id'])
-            # Scope changes append a new policy for future games. A declared
-            # game's policy_id, original activation, clocks and frozen evidence
-            # stay unchanged, including its still-pending checkpoint requests.
+            # Scope changes append a new policy for future games. Existing
+            # declarations stay immutable. New dispatches enforce source restrictions.
             policy = deepcopy(previous)
             if (previous.get('requested_scope_version') != REFERENCE_SCOPE_VERSION
                     or previous['requested_scope']['bookmakers'] != list(REQUEST_BOOKS)):
@@ -221,8 +220,8 @@ def activate(db, *, at=None):
                 policy['requested_scope_version'] = REFERENCE_SCOPE_VERSION
                 policy['scope_activated_at'] = clock(at)
                 policy['scope_transition'] = dict(previous_policy_id=row['policy_id'], changed_at=clock(at),
-                    existing_games='retain_original_policy_and_request_scope',
-                    probability_policy='unchanged; additional_books_are_reference_prices_and_market_book_comparisons')
+                    existing_games='retain_declared_policy_and_record_actual_request_scope',
+                    probability_policy='unchanged')
             if previous.get('fee_mode') != mode:
                 policy['fee_mode'] = deepcopy(mode)
                 policy['fee_mode_transition'] = dict(previous_policy_id=row['policy_id'], changed_at=clock(at),

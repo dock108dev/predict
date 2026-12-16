@@ -6,8 +6,7 @@ CORE_ODD_IDS = frozenset(('points-home-game-ml-home', 'points-away-game-ml-away'
                          'points-home-game-sp-home', 'points-away-game-sp-away',
                          'points-all-game-ou-over', 'points-all-game-ou-under'))
 PROPHETX_BOOKMAKER_ID = 'prophetexchange'
-CURRENT_BOOKS = frozenset(('novig', PROPHETX_BOOKMAKER_ID, 'prophetx', 'pinnacle',
-                           'kalshi', 'polymarket'))
+CURRENT_BOOKS = frozenset(('novig', PROPHETX_BOOKMAKER_ID, 'prophetx', 'pinnacle', 'kalshi'))
 DISPLAY_NAMES = {PROPHETX_BOOKMAKER_ID: 'prophetx', 'polymarket': 'polymarket_us'}
 
 

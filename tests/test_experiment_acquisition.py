@@ -77,7 +77,7 @@ def test_full_declared_book_surface_and_postgame_request_scope(tmp_path):
     assert params['limit'] == 1 and params['eventIDs'] == 'event'
     assert params['includeAltLines'] is True and params['includeOpposingOdds'] is True
     assert set(params['bookmakerID'].split(',')) == {
-        'kalshi','polymarket','novig','prophetexchange','fanduel','draftkings','betmgm','caesars','betonline'}
+        'kalshi','novig','prophetexchange','fanduel','draftkings','betmgm','caesars','betonline'}
     assert set(params['oddID'].split(',')) == set(acquisition.ODD_IDS)
     assert 'includeAltLines' not in acquisition.request_scope(dict(task, checkpoint='outcome'))
 
@@ -91,7 +91,10 @@ def test_game_declared_scope_overrides_current_books_without_widening_old_tasks(
         odd_ids=list(acquisition.ODD_IDS), includeAltLines=True)))
     assert old['bookmakerID'].split(',') == list(acquisition.LEGACY_BOOKS)
     assert new['bookmakerID'].split(',') == list(REQUEST_BOOKS)
-    assert len(REFERENCE_BOOKS) == 10 and len(REQUEST_BOOKS) == 14
+    old_declared = dict(bookmakers=['kalshi', 'polymarket', 'fanduel'], odd_ids=list(acquisition.ODD_IDS))
+    assert acquisition.request_scope(dict(task, requested_scope=old_declared))['bookmakerID'] == 'kalshi,fanduel'
+    assert old_declared['bookmakers'] == ['kalshi', 'polymarket', 'fanduel']
+    assert len(REFERENCE_BOOKS) == 10 and len(REQUEST_BOOKS) == 13
     assert set(REFERENCE_BOOKS).isdisjoint({'kalshi','polymarket','novig','prophetexchange','matchbook','betfairexchange','sporttrade'})
     assert BEST_BOOKS == ('fanduel','draftkings','betmgm','caesars')
 

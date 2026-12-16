@@ -48,11 +48,30 @@ function sync(){
  $('sort').value=query.get('sort')||'capture_desc';
  $('data-rows').value=rowsPerPage(query);
  $('data-view').value=query.get('view')==='history'?'history':'';
- $('provider').placeholder=historyView?'All retained sources':'SportsGameOdds';
+ $('provider').placeholder=historyView?'All retained sources':'All current sources';
  if(!query.has('event_id')&&query.has('source_event'))query.set('event_id',query.get('source_event'));
  return query;
 }
-function scopeSummary(scope,query){const provider=query.get('provider'),historical=query.get('reference_scope')==='all';$('reference-summary').textContent=provider&&provider!=='sportsgameodds'?`Historical ${provider} evidence. Active collection uses SportsGameOdds; original saved source identities stay inspectable.`:!provider&&historical?'Stored observations across retained sources.':historical?'SportsGameOdds · all retained sportsbook reference observations. Historical inputs keep their original capture scope.':`SportsGameOdds · four trading markets, ${scope?.books?.length||10} sportsbook references.`;if(scope?.books){const books=[...scope.books.map(item=>[item.id,item.label]),...(scope.trading_venues||[]).map(id=>[({polymarket_us:'polymarket',prophetx:'prophetexchange'})[id]||id,id])];$('books').replaceChildren(...books.map(([id,label])=>{const option=node('option');option.value=id;option.label=label;return option;}));}}
+function scopeSummary(scope, query) {
+ const provider = query.get('provider');
+ const historical = query.get('reference_scope') === 'all' || query.get('original_bookmaker_id') === 'polymarket';
+ const summary = $('reference-summary');
+ if (provider === 'polymarket_us') summary.textContent = 'Prices from the Polymarket US API.';
+ else if (historical) summary.textContent = 'Stored observations keep their original sources.';
+ else if (provider === 'sportsgameodds') summary.textContent = 'Prices and sportsbook references from SportsGameOdds.';
+ else summary.textContent = 'Polymarket US uses its direct feed. SportsGameOdds supplies sportsbook references.';
+ if (!scope?.books) return;
+ const books = scope.books.map(({id, label}) => [id, label]);
+ const tradingLabels = {kalshi: 'Kalshi', polymarket_us: 'Polymarket US', novig: 'Novig', prophetx: 'ProphetX'};
+ for (const id of scope.trading_venues || []) books.push([id === 'prophetx' ? 'prophetexchange' : id, tradingLabels[id] || id]);
+ if (historical) books.push(['polymarket', 'Polymarket via SGO (historical)']);
+ $('books').replaceChildren(...books.map(([id, label]) => {
+  const option = node('option');
+  option.value = id;
+  option.label = label;
+  return option;
+ }));
+}
 function feeSummary(mode){$('fee-mode-summary').textContent=mode?(mode.enabled?'New calculations: fees enabled · captures keep their recorded fee assumption.':'New calculations: Fees OFF · captures keep their recorded fee assumption.'):'Each retained calculation keeps its captured fee assumption.';}
 function controls(){const visible=window.predictDataPage;for(const id of ['apply','clear','refresh','refresh-recent','search-older-captures'])$(id).disabled=busy;$('previous').disabled=busy||!visible||visible.offset===0;$('next').disabled=busy||!visible||visible.next_offset==null;$('catalog').setAttribute('aria-busy',String(busy||visible?.snapshot_state==='preparing'));}
 function resultHeadings(recent,historical){

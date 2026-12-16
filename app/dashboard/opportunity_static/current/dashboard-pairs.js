@@ -1,6 +1,6 @@
 import {bookName} from './pregame-labels.js';
 import {evidenceClock} from './pregame-liquidity.js';
-import {fairOdds, number, readable, selection} from './workspace-format.js';
+import {fairOdds, number, priceWithAmerican, readable, selection} from './workspace-format.js';
 
 const legs = [];
 let payoutTarget = '10';
@@ -69,9 +69,10 @@ function legResult(pin, leg, now) {
   if (unavailable) section.append(element('p', reason(unavailable)));
   if (leg.venue) {
     const access = leg.access;
+    const price = leg.venue === 'novig' ? priceWithAmerican(leg.saved_price,'probability',american,leg.venue) :
+      `${Number((savedPrice * 100).toFixed(6))}¢ per $1 payout${american ? ` (${american})` : ''}`;
     section.append(facts([
-      ['Saved price', savedPrice == null ? 'Unavailable' :
-        `${Number((savedPrice * 100).toFixed(6))}¢ per $1 payout${american ? ` (${american})` : ''}`],
+      ['Saved price', savedPrice == null ? 'Unavailable' : price],
       ['Settlement', terms.available ? [readable(terms.overtime), readable(terms.equality)].filter(Boolean).join(' · ') : 'Unverified'],
       ['Cancellation and void treatment', terms.void ? readable(terms.void) : 'Unverified'],
       ['Venue access', [access?.gap && reason(access.gap), access?.collection && reason(access.collection), 'Account access unverified'].filter(Boolean).join(' · ')],
