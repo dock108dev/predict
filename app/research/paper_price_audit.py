@@ -233,6 +233,12 @@ def read_audit(db, campaign_id, ticket_id):
         WHERE (d.campaign_id,d.ticket_id)=(%s,%s)''', (campaign_id, ticket_id)).fetchone()
     if row is None:
         return None
+
+    return project_audit(row)
+
+
+def project_audit(row):
+    """Apply the same comparison to a single ledger audit or a report row."""
     decision = row['payload']
     dispatch = row['dispatch'] or dict(status='pending')
     direct = row['reference'] or dict(status='pending' if decision['variant'] == 'win_25' else 'not_sampled')
@@ -245,8 +251,8 @@ def read_audit(db, campaign_id, ticket_id):
         direct = compare_sportsbook(decision, dict(saved_direct, status='observed', reason=None),
                                    tolerance_seconds=saved_direct['tolerance_seconds'])
     direct = dict(direct, screenshot_available=row['screenshot_available'])
-    return dict(campaign_id=campaign_id, game_id=row['game_id'], schedule_id=row['schedule_id'],
-                ticket_id=ticket_id, decided_at=row['decided_at'].isoformat(),
+    return dict(campaign_id=row['campaign_id'], game_id=row['game_id'], schedule_id=row['schedule_id'],
+                ticket_id=row['ticket_id'], decided_at=row['decided_at'].isoformat(),
                 decision_quote=decision, simulated_submission=dispatch, direct_sportsbook=direct,
                 **({'original_direct_sportsbook': saved_direct} if saved_direct is not None else {}),
                 attribution=sorted(set(dispatch.get('attribution', []) + direct.get('attribution', []))))

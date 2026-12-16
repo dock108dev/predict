@@ -9,7 +9,7 @@ from aiohttp import web
 from app.collection.odds_http import BudgetStop
 from app.owned_work import joined_thread
 from app.research import experiment_analytics, workspace
-from app.research import paper_campaigns, paper_capture_health, paper_ledger
+from app.research import novig_week_report, paper_campaigns, paper_capture_health, paper_ledger
 from app.storage.store import connect, encoded
 from . import paper_results_view
 from .local_security import HEADERS, PublicRequestError, read_json
@@ -63,6 +63,7 @@ def mount(app):
     work = workspace_work()
     first_decision_gate = asyncio.Semaphore(1)
     analytics_gate = asyncio.Semaphore(1)
+    week_report_gate = asyncio.Semaphore(1)
     execution_gate = asyncio.Semaphore(1)
     dated_export = asyncio.Lock()
 
@@ -131,6 +132,13 @@ def mount(app):
             raise PublicRequestError('The Novig paper week uses its saved strategy.')
         return _response(await work(paper_campaigns.activate_novig_week, read_only=False))
 
+    async def novig_report(request):
+        query = request.query
+        if query and (len(query) != 1 or query.get('export') != '1'):
+            raise PublicRequestError('Open the saved Novig week report or export its evidence.')
+        value = await work(novig_week_report.read, export=bool(query), timeout=8, lane=week_report_gate)
+        return _response(value, filename='predict-novig-week-report.json' if query else None)
+
     async def price_audit(request):
         from app.research.paper_price_audit import read_audit
 
@@ -184,7 +192,12 @@ def mount(app):
 
         if request.query:
             raise PublicRequestError('Execution settings take no filters.')
-        return _response(await work(execution_framework.settings))
+        value = await work(execution_framework.settings)
+        async with execution_gate:
+            value['paper_connection'] = await joined_thread(__name__, 'execution_settings_after_cancellation',
+                                                         execution_framework.check_paper_connection,
+                                                         value['paper_connection'])
+        return _response(value)
 
     async def compare_experiments(request):
         query = request.query
@@ -302,6 +315,7 @@ def mount(app):
     app.router.add_get(BASE + '/campaigns/{campaign_id}/analytics', campaign_analytics)
     app.router.add_get(BASE + '/novig-week', novig_week)
     app.router.add_post(BASE + '/novig-week', novig_week)
+    app.router.add_get(BASE + '/novig-week/report', novig_report)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/price-audit/{ticket_id}', price_audit)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/price-audit/{ticket_id}/screenshot', price_audit_screenshot)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/convert-to-live', convert_to_live)

@@ -400,6 +400,21 @@ class FirstDecisionWaveSQL(WaveFixture):
             self.assertTrue(all(row['source_event_id'] == 'late-paper-week' for row in before_expiry))
             self.assertTrue(all(row['decision_deadline'] > expires for row in before_expiry))
             self.assertEqual(paper_board._due(db, expires), [])
+            from app.research import novig_week_report
+            current = novig_week_report.read(db, export=True)
+            self.assertEqual(current['state'], 'week_to_date')
+            self.assertEqual(current['window']['scheduled_hours'], 168)
+            self.assertEqual(current['variants']['win_25']['coverage_denominator'], 1)
+            self.assertEqual(current['comparable_occurrences'], 1)
+            self.assertEqual(current['variants']['post_only']['post_only']['fill_states'], {'unknown': 1})
+            self.assertEqual(current['exact_taker_occurrences'], 1)
+            self.assertEqual(current['exact_taker_graded_occurrences'], 0)
+            pending = novig_week_report.read(db, at=expires)
+            self.assertEqual(pending['state'], 'final')
+            self.assertEqual(pending['window']['observed_through'], week['expires_at'])
+            self.assertEqual(pending['window']['open_window_games'], 0)
+            self.assertEqual(pending['variants']['win_25']['financial']['pending_trades'], 1)
+            self.assertIsNone(pending['variants']['win_25']['financial']['actual_pnl_usd'])
             with patch.object(experiment, 'utc', return_value=expires):
                 self.assertEqual(paper_campaigns.novig_week_status(db)['state'], 'expired')
                 final = dict(game, source='sportsgameodds', event_id=game['source_event_id'], final=True,
@@ -414,6 +429,16 @@ class FirstDecisionWaveSQL(WaveFixture):
                     grade = saved['result']['tickets'][ticket['id']]
                     self.assertEqual(grade['state'], 'win')
                     self.assertGreaterEqual(Fraction(grade['pnl_usd']), Fraction(variant['target_profit_usd']))
+                graded = novig_week_report.read(db, at=expires + timedelta(seconds=1), export=True)
+                self.assertEqual(graded['window'], pending['window'])
+                self.assertEqual(graded['exact_taker_graded_occurrences'], 1)
+                for key in ('win_25', 'win_5'):
+                    row = next(item for item in graded['evidence']['selected'] if item['variant'] == key)
+                    expected = row['decision']['result']['tickets'][row['terms']['id']]
+                    totals = graded['variants'][key]['exact_taker_comparison']
+                    self.assertEqual(totals['comparable_trades'], 1)
+                    self.assertEqual(totals['actual_pnl_usd'], expected['pnl_usd'])
+                    self.assertEqual(totals['expected_pnl_usd'], expected['expected_usd'])
 
     async def test_novig_week_win_five_does_not_consume_win_twenty_five_or_reschedule_slots(self):
         with self.connect() as db:
@@ -443,6 +468,40 @@ class FirstDecisionWaveSQL(WaveFixture):
             self.assertEqual(paper_board.publish(db), 0)
             self.assertEqual(len(committed_rows(db, by_variant['win_25'])), 1)
             self.assertEqual(len(committed_rows(db, by_variant['win_5'])), 1)
+
+    async def test_novig_report_miss_needs_current_authority_and_no_later_trade(self):
+        from app.research import novig_week_report
+
+        with self.connect() as db:
+            week = paper_campaigns.activate_novig_week(db)
+            at = experiment.utc()
+            target = at - timedelta(minutes=2)
+            seed_dashboard_wave(self, db, at, target,
+                variant=('qualified-no-commit', 'Boston Celtics', 'Miami Heat'),
+                quotes=[('main', '.30', '5000')], main_spread='main')
+            with patch.object(paper_board, '_confirm_current_quote', return_value=('publication_busy', 'runtime')):
+                self.assertEqual(paper_board.publish(db), 0)
+            expiry = stamp(week['expires_at'])
+            no_authority = novig_week_report.read(db, at=expiry)
+            self.assertFalse(no_authority['variants']['win_25']['missed_games'])
+            active = paper_board._save
+
+            def refuse_baseline(db, row, *args, **kwargs):
+                return 0 if row['campaign_id'] == week['id'] else active(db, row, *args, **kwargs)
+
+            with patch.object(paper_board, '_save', side_effect=refuse_baseline):
+                self.assertEqual(paper_board.publish(db), 1)
+            still_open = novig_week_report.read(db)
+            self.assertFalse(still_open['variants']['win_25']['missed_games'])
+            closed = novig_week_report.read(db, at=expiry)
+            witness, = closed['variants']['win_25']['missed_games']
+            self.assertEqual(witness['authority'], 'current')
+            self.assertTrue(witness['revision'])
+
+            self.assertEqual(paper_board.publish(db), 1)
+            completed = novig_week_report.read(db, at=expiry)
+            self.assertFalse(completed['variants']['win_25']['missed_games'])
+            self.assertEqual(completed['variants']['win_25']['coverage_denominator'], 1)
 
     async def test_novig_week_filters_other_venues_and_rechecks_a_withdrawal(self):
         at = experiment.utc()

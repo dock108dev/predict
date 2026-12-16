@@ -1,4 +1,5 @@
 import {link,node,pairs,pct,readJSON,time,usd} from './workspace-ui.js';
+import {showNovigReport} from './novig-week-report.js';
 
 const base='/api/research/workspace';
 const weekPath=base+'/novig-week';
@@ -75,7 +76,9 @@ export async function showNovigWeek(panel) {
       const actions=node('div',undefined,'workspace-links');
       actions.append(link('Open results',experimentLink(value.id,'results'),'research-button'),
         link('Convert to live',experimentLink(value.id,'convert-to-live'),'research-button'),refresh);
-      content.append(actions);
+      const report=node('section',undefined,'experiment-section');
+      content.append(actions,report);
+      void showNovigReport(report);
     }
   }
 
@@ -106,6 +109,8 @@ const riskFields=[
 
 export function paperConnectionStatus(connection) {
   if (connection?.state==='verified') return 'Signed Paper connection verified';
+  if (connection?.state==='saved_verification') return 'Saved Paper fill verified';
+  if (connection?.state==='accessible_unverified') return 'Paper credentials accepted · fill verification pending';
   if (connection?.state==='configured_unverified') return 'Paper credentials configured · verification pending';
   return 'Paper trading credentials unavailable';
 }

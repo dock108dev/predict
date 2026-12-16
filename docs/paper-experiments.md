@@ -98,6 +98,40 @@ configuration files with owner-only permissions:
 The paid request claim survives a collector restart. Figure and pair
 evidence remain available after the working quotes expire.
 
+### Novig week report
+
+Open [Experiments · Novig paper week](https://predict.dock108.dev/experiments?view=novig-week) for
+the live summary. **Export report and original inputs** includes the frozen
+ticket economics, grade identities, assessment trails, original reference
+pairs, and independent comparisons. The report stops accepting decisions at
+the saved expiry or Stop cutoff. Later matching grades can still populate the
+financial rows. The report performs no source requests or writes.
+
+Coverage counts a game once per variant once its window becomes due. The
+denominator is the retained schedule, decision or assessment trail, and
+announced open windows. The working slate supplies the announced open and
+future windows. A decision-complete game has a terminal record in each of
+the three variants, including passes and recorded post-only intents.
+The retained slate can omit games that never reached Predict. Offer and
+target-size counts describe the latest retained assessment of each occurrence.
+The first and latest witnesses support missed-game counts only when they
+establish qualification and current quote authority inside a closed window
+and the variant has no recorded trade or intent for the game.
+
+Expected and paper P&L use the same priced and graded tickets. The paired
+taker view also requires both variants to have used the same contract on the
+same occurrence and to have matching grades. The proposed post-only
+commitment and recorded queue and fill states appear separately.
+
+The independent reference comparison reuses a Win $25 capture for Win $5
+only when its frozen Novig contract, occurrence and named sportsbook agree
+and the comparison passes the exact market and quote clock checks again.
+One capture can support two variant comparisons. Select the original audit
+from the ledger or use the capture's campaign and ticket identities in the
+export to reopen its retained screenshot. BetMGM New Jersey remains
+unavailable. Its affected count covers retained selected occurrences where
+BetMGM was the named reference and no eligible direct comparison was saved.
+
 ## Offline backtests
 
 From a repository checkout against a disposable database restored from retained
