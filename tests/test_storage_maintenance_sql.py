@@ -232,19 +232,30 @@ deadline.cancel()
 
     async def test_source_can_take_writer_lock_between_evidence_cleanups(self):
         from app.storage.current_rows import LOCK
-        turns=iter((False,False,True))
+
+        reference_pruned = False
         with self.connect() as db, self.connect() as source:
-            def first(*args,**kwargs):
+            def prune_references(*args, **kwargs):
+                nonlocal reference_pruned
                 with source.transaction():
-                    self.assertFalse(source.execute('SELECT pg_try_advisory_xact_lock(%s) held',(LOCK,)).fetchone()['held'])
+                    self.assertFalse(source.execute('SELECT pg_try_advisory_xact_lock(%s) held', (LOCK,)).fetchone()['held'])
+                reference_pruned = True
                 return 17
-            with patch('app.storage.sportsgameodds_reference.prune',side_effect=first) as refs, \
+
+            def source_waiting():
+                if not reference_pruned:
+                    return False
+                with source.transaction():
+                    self.assertTrue(source.execute('SELECT pg_try_advisory_xact_lock(%s) held', (LOCK,)).fetchone()['held'])
+                return True
+
+            with patch('app.storage.sportsgameodds_reference.prune', side_effect=prune_references) as refs, \
                  patch('app.storage.sportsgameodds_reference.prune_frames') as frames:
-                result=maintain(db,collecting=True,yield_requested=lambda:next(turns))
-                refs.assert_called_once();frames.assert_not_called()
-            self.assertEqual(result['sgo_reference_expired'],17)
-            with source.transaction():
-                self.assertTrue(source.execute('SELECT pg_try_advisory_xact_lock(%s) held',(LOCK,)).fetchone()['held'])
+                result = maintain(db, collecting=True, yield_requested=source_waiting)
+                refs.assert_called_once()
+                frames.assert_not_called()
+            self.assertEqual(result['sgo_reference_expired'], 17)
+            self.assertEqual((result['state'], result['reason']), ('busy', 'source_admission_active'))
 
     async def test_failed_initial_measurement_releases_maintenance_lock(self):
         from app.storage import storage_maintenance as maintenance
