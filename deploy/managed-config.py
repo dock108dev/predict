@@ -14,6 +14,42 @@ MAX_FILE_BYTES = 256 * 1024
 PAPER_MOUNT = "/run/predict-novig-paper"
 PAPER_KEY_ID = "NOVIG_PAPER_TRADING_KEY_ID"
 PAPER_KEY_FILE = "NOVIG_PAPER_TRADING_KEY_FILE"
+OWNER_PROXY = "/run/predict-owner-proxy"
+OWNER_AUTH = "/run/predict-owner-auth"
+OWNER_ADMIN = "/run/predict-caddy-admin"
+OWNER_COMMAND = [
+    "python", "-m", "app.dashboard.web_runtime", "--owner-socket",
+    OWNER_PROXY + "/web.sock", "--port", "8784",
+]
+
+
+def owner_proxy_permissions(release_root):
+    from pwd import getpwnam
+
+    caddy = getpwnam("caddy")
+    auth = Path(release_root) / "owner-auth"
+    for name, mode, uid, gid, check in (
+        (Path(OWNER_PROXY), 0o2750, 10001, caddy.pw_gid, stat.S_ISDIR),
+        (Path(OWNER_ADMIN), 0o700, caddy.pw_uid, caddy.pw_gid, stat.S_ISDIR),
+        (Path(OWNER_ADMIN) / "admin.sock", None, caddy.pw_uid, caddy.pw_gid, stat.S_ISSOCK),
+        (auth, 0o700, 10001, 10001, stat.S_ISDIR),
+        (auth / "predict-auth", 0o400, 10001, 10001, stat.S_ISREG),
+    ):
+        info = name.lstat()
+        if not (check(info.st_mode) and info.st_uid == uid and info.st_gid == gid
+                and (mode is None or stat.S_IMODE(info.st_mode) == mode)):
+            raise ValueError("Prepare the permissioned owner proxy and Caddy admin paths before rollout")
+
+
+def owner_proxy_probe():
+    result = subprocess.run(
+        ["runuser", "--user", "caddy", "--", "curl", "--silent", "--show-error", "--max-time", "4",
+         "--unix-socket", OWNER_PROXY + "/web.sock", "--header", "Host: 127.0.0.1:8784",
+         "--output", "/dev/null", "--write-out", "%{http_code}", "http://localhost/api/health"],
+        check=True, stdout=subprocess.PIPE, text=True,
+    )
+    if result.stdout != "401":
+        raise ValueError("Permissioned owner proxy did not challenge an unsigned health request")
 
 
 def bundle(directory):
@@ -107,12 +143,18 @@ def validate_compose(candidate, previous, root):
         raise ValueError("PostgreSQL must not expose a host port")
     if services["archive"].get("network_mode") != "none":
         raise ValueError("The archive must remain network isolated")
-    ports = services["web"].get("ports", [])
-    if len(ports) != 1 or any(
-        str(ports[0].get(key)) != expected
-        for key, expected in (("host_ip", "127.0.0.1"), ("published", "8784"), ("target", "8784"))
-    ):
-        raise ValueError("Predict web must remain on the private loopback port")
+    web = services["web"]
+    if web.get("ports") or web.get("network_mode") == "host" or web.get("command") != OWNER_COMMAND:
+        raise ValueError("Predict web must use its permissioned proxy socket")
+    if mount(web, OWNER_PROXY) != ("bind", OWNER_PROXY, False):
+        raise ValueError("Predict web requires the dedicated proxy socket directory")
+    if mount(web, OWNER_AUTH) != ("bind", root + "/owner-auth", True):
+        raise ValueError("Predict web requires the dedicated read-only owner credential directory")
+    owner_proxy_permissions(root)
+    for role in ("db", "collector", "archive"):
+        if any(vol.get("source") in (OWNER_PROXY, root + "/owner-auth")
+               for vol in services[role].get("volumes", [])):
+            raise ValueError("Owner proxy files are private to web")
     protected = {
         "db": ("/var/lib/postgresql/data", "/run/predict-postgres"),
         "web": ("/run/predict-postgres",),
@@ -144,7 +186,8 @@ def validate_compose(candidate, previous, root):
         raise ValueError("Predict web must use the dedicated prepared views mount")
     if services["web"].get("environment", {}).get("PREDICT_PREPARED_VIEWS") != prepared:
         raise ValueError("Predict web must publish prepared views to the dedicated mount")
-    allowed_web_mounts = {state, prepared, "/run/predict-postgres", "/run/predict-db-password", PAPER_MOUNT}
+    allowed_web_mounts = {state, prepared, "/run/predict-postgres", "/run/predict-db-password",
+                          PAPER_MOUNT, OWNER_PROXY, OWNER_AUTH}
     if any(item.get("target") not in allowed_web_mounts for item in services["web"].get("volumes", [])):
         raise ValueError("Predict web cannot add an unrecognized mount")
     if mount(services["collector"], state) != ("bind", root + "/state", False):
@@ -209,6 +252,7 @@ def install(directory, root, caddy_directory):
             raise ValueError("Managed host destinations must be existing regular files")
         originals.append((path, path.read_bytes(), stat.S_IMODE(info.st_mode), (info.st_uid, info.st_gid)))
     try:
+        owner_proxy_probe()
         for (path, name, mode), (_, _, _, owner) in zip(targets[:2], originals[:2], strict=True):
             atomic_write(path, (directory / name).read_bytes(), mode, owner)
         subprocess.run(["caddy", "validate", "--config", str(caddy_directory / "Caddyfile"),

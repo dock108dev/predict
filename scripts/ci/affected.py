@@ -18,12 +18,14 @@ from lane_targets import (
     CURRENT_MARKET_SOURCES,
     CURRENT_MARKET_SQL,
     DASHBOARD_FOCUS_SQL,
-    DASHBOARD_WORKSPACE_BROWSER,
+    DASHBOARD_WORKSPACE_JOURNEYS,
+    DASHBOARD_WORKSPACE_SUPPORT,
     RECEIPT_AUDIT_API,
     RECEIPT_AUDIT_SQL,
     SGO_EXPERIMENT_SQL,
     SGO_MONITOR_SQL,
     SQL_BROWSER,
+    FOCUSED_BACKEND_TESTS,
     native_dashboard_path,
     receipt_audit_backend_path,
     workspace_browser,
@@ -147,7 +149,8 @@ def plan(root, paths, *, full=False):
     consumers = imported_test_helpers(root, paths)
     if consumers:
         # Known shared fixture consumers; unfamiliar dependencies broaden safely.
-        known = SELECTABLE_SQL | set(BOARD_BROWSER + by_name["personal-bet-journal"])
+        known_browser = set(BOARD_BROWSER) | DASHBOARD_WORKSPACE_JOURNEYS
+        known = SELECTABLE_SQL | known_browser | set(by_name["personal-bet-journal"])
         if consumers - known:
             broad = True
             reasons.append(
@@ -157,7 +160,7 @@ def plan(root, paths, *, full=False):
         else:
             unit.update(consumers & portable)
             sql.update(consumers & SELECTABLE_SQL)
-            browser.update(consumers & set(BOARD_BROWSER))
+            browser.update(consumers & known_browser)
             reasons.append(
                 "Include inspected test-helper consumers: "
                 + ", ".join(sorted(consumers))
@@ -201,9 +204,20 @@ def plan(root, paths, *, full=False):
         elif path.startswith("browser_tests/test_") and p.suffix == ".py":
             browser.add(path)
             reasons.append(f"Changed browser test {path}")
+        elif path == DASHBOARD_WORKSPACE_SUPPORT:
+            reasons.append(
+                f"Shared routed and disposable Dashboard browser fixtures: {path}"
+            )
         elif path in SELECTABLE_SQL:
             sql.add(path)
             reasons.append(f"Changed SQL test {path}")
+        elif path in FOCUSED_BACKEND_TESTS:
+            owning_unit, owning_sql = FOCUSED_BACKEND_TESTS[path]
+            unit.update(owning_unit)
+            sql.update(owning_sql)
+            reasons.append(
+                f"Focused backend behavior and its retained evidence: {path}"
+            )
         elif receipt_audit_backend_path(path):
             unit.update({RECEIPT_AUDIT_API, DATA_FLOW_AUDIT_TEST})
             sql.add(RECEIPT_AUDIT_SQL)
@@ -220,7 +234,7 @@ def plan(root, paths, *, full=False):
             sql.update({DASHBOARD_FOCUS_SQL, "tests/test_native_trading_sql.py"})
             if path in CURRENT_MARKET_SOURCES:
                 sql.update(CURRENT_MARKET_SQL)
-            browser.add(DASHBOARD_WORKSPACE_BROWSER)
+            browser.update(DASHBOARD_WORKSPACE_JOURNEYS)
             reasons.append(f"Native trading and focused Dashboard reads: {path}")
         elif path in BROWSER_SETUP and path.startswith("requirements-browser."):
             reasons.append(f"Locked Chromium smoke for browser dependencies: {path}")

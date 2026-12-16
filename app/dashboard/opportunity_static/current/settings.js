@@ -18,7 +18,9 @@ const workerReasons={
  protected_t10_capture:'Waiting for protected T−10 capture',source_commit_failed:'Publication could not commit',
  grade_commit_failed:'Grade could not commit',decision_commit_failed:'Decision could not commit',
  database_permission_denied:'Database permission denied',database_unavailable:'Database unavailable',
- paper_database_unavailable:'Paper database session unavailable',venue_turn_overdue:'Book refresh worker has stopped advancing',
+ paper_database_unavailable:'Paper database session unavailable',paper_database_schema_error:'Paper database schema error',
+ paper_worker_start_failed:'Paper worker process could not start',paper_worker_exited:'Paper worker process exited',
+ venue_turn_overdue:'Book refresh worker has stopped advancing',
  research_sql_runway:'PostgreSQL storage limit',
  current_observation_disk_free_floor:'Working filesystem free-space floor',
  research_retention_capacity:'Research storage limit',
@@ -40,7 +42,8 @@ function renderPaper(paper) {
  const decisions=paper?.decisions,grading=paper?.grading;
  $('paper-workers').hidden=!decisions||!grading;
  if(!decisions||!grading)return;
- const worker=row=>[workerStates[row.state],reasonText(row.reason)].filter(Boolean).join(' · ');
+ const worker=row=>[workerStates[row.state],reasonText(row.reason),
+  row.retry_at?`Next attempt ${clock(row.retry_at)}`:null].filter(Boolean).join(' · ');
  const audit=row=>row.audit_error?reasonText(row.audit_error):clock(row.audit_checked_at);
  facts($('paper-state'),[
   ['T−10 decisions',worker(decisions)],

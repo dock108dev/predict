@@ -30,6 +30,78 @@ def save_report(path, report):
             temporary.unlink(missing_ok=True)
 
 
+def lane_outcome(name, result):
+    if result.get("errors"):
+        return "failed", "one_or_more_uploads_failed"
+    if name == "database":
+        if result.get("retention_blocked"):
+            return "blocked", "database_retention_blocked"
+        if result.get("retirement_pending_reason"):
+            return "pending_maintenance", "database_replacements_pending"
+        if result.get("deferred"):
+            state = "partial" if result.get("uploaded") else "deferred"
+            return state, "database_backup_deferred"
+    if name == "odds" and result.get("busy"):
+        return "deferred", "odds_upload_lock_busy"
+    return result.get("state", "completed"), result.get("reason")
+
+
+def report_outcome(report, lanes):
+    for state in ("failed", "blocked", "partial", "deferred", "pending_maintenance"):
+        incomplete = next(
+            (lane for lane in lanes.values() if lane["state"] == state), None
+        )
+        if incomplete is None:
+            continue
+        if state == "deferred" and any(
+            lane["state"] in ("completed", "verified", "caught_up")
+            for lane in lanes.values()
+        ):
+            state = "partial"
+        report.update(state=state, reason=incomplete["reason"])
+        return
+    report["state"] = "completed"
+
+
+def upload_lanes(root, report, start, max_odds_files, *, reclaim_market_evidence, reclaim_original_evidence):
+    state = root / 'r2'
+    only = report['only']
+    try:
+        storage = R2Storage(state / 'credentials.json')
+    except Exception as exc:
+        report.update(state='failed', reason='offsite_storage_unavailable')
+        report['errors'].append(dict(job='storage', error=type(exc).__name__))
+        return
+    ledger = state / 'uploads.sqlite3'
+    jobs = (
+        ('database', lambda: upload_database(root, storage, ledger, now=start)),
+        ('odds', lambda: upload_odds(root / 'odds-archive', storage, ledger, now=start,
+                                    max_files=max_odds_files)),
+    )
+    market_enabled = (state / 'market-evidence-enabled').is_file()
+    if only == 'market' or (only == 'all' and market_enabled):
+        reclaim = reclaim_market_evidence or (state / 'market-evidence-reclaim').is_file()
+        jobs += (('market', lambda: upload_market_evidence(root, storage, reclaim=reclaim)),)
+    if only == 'originals' or (only == 'all' and (state / 'original-evidence-enabled').is_file()):
+        reclaim_originals = reclaim_original_evidence or (state / 'original-evidence-reclaim').is_file()
+        jobs += (('originals', lambda: upload_original_evidence(root, storage, reclaim=reclaim_originals)),)
+    lanes = report['lanes'] = {}
+    for name, work in jobs:
+        if only not in ('all', name):
+            continue
+        try:
+            report[name] = work()
+        except Exception as exc:
+            report['errors'].append(dict(job=name, error=type(exc).__name__))
+            lanes[name] = dict(state='failed', reason='upload_failed')
+            continue
+        lane_state, reason = lane_outcome(name, report[name])
+        lanes[name] = dict(state=lane_state, reason=reason)
+        if lane_state == 'failed':
+            report['errors'].append(dict(job=name, error=reason or 'upload_failed'))
+    report_outcome(report, lanes)
+
+
 def upload(root, only, max_odds_files, *, reclaim_market_evidence=False, reclaim_original_evidence=False):
     state = root / 'r2'
     report_path = state / 'last-run.json'
@@ -48,40 +120,8 @@ def upload(root, only, max_odds_files, *, reclaim_market_evidence=False, reclaim
             if protected:
                 report.update(state='deferred', reason='protected_capture_due')
             else:
-                storage = R2Storage(state / 'credentials.json')
-                ledger = state / 'uploads.sqlite3'
-                jobs = (
-                    ('database', lambda: upload_database(root, storage, ledger, now=start)),
-                    ('odds', lambda: upload_odds(root / 'odds-archive', storage, ledger, now=start,
-                                                max_files=max_odds_files)),
-                )
-                market_enabled = (state / 'market-evidence-enabled').is_file()
-                if only == 'market' or (only == 'all' and market_enabled):
-                    reclaim = reclaim_market_evidence or (state / 'market-evidence-reclaim').is_file()
-                    jobs += (('market', lambda: upload_market_evidence(root, storage, reclaim=reclaim)),)
-                if only == 'originals' or (only == 'all' and (state / 'original-evidence-enabled').is_file()):
-                    reclaim_originals = reclaim_original_evidence or (state / 'original-evidence-reclaim').is_file()
-                    jobs += (('originals', lambda: upload_original_evidence(root, storage, reclaim=reclaim_originals)),)
-                for name, work in jobs:
-                    if only not in ('all', name):
-                        continue
-                    try:
-                        report[name] = work()
-                    except Exception as exc:
-                        report['errors'].append(dict(job=name, error=type(exc).__name__, detail=str(exc)[:240]))
-                    else:
-                        if report[name].get('errors'):
-                            report['errors'].append(dict(job=name, error='one_or_more_uploads_failed'))
-                if report['errors']:
-                    report['state'] = 'failed'
-                elif report.get('database', {}).get('retention_blocked'):
-                    report.update(state='blocked', reason='database_retention_blocked')
-                elif report.get('database', {}).get('retirement_pending_reason'):
-                    report.update(state='deferred', reason='database_replacements_pending')
-                elif report.get('database', {}).get('deferred'):
-                    report.update(state='deferred', reason='database_backup_deferred')
-                else:
-                    report['state'] = 'completed'
+                upload_lanes(root, report, start, max_odds_files, reclaim_market_evidence=reclaim_market_evidence,
+                             reclaim_original_evidence=reclaim_original_evidence)
         report['finished_at'] = datetime.now(timezone.utc).isoformat()
         save_report(report_path, report)
     return report

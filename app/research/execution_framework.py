@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 
 from app.fees.engine import rounded
 from app.research.novig_paper_execution import (
-    PAPER_ENVIRONMENT, PAPER_KEY_ID, NovigPaper, SubmissionUncertain, paper_connection,
+    PAPER_ENVIRONMENT, PAPER_KEY_ID, NovigPaper, PaperProbeTooLarge, SubmissionUncertain, paper_connection,
 )
 from app.storage.store import hashed, now, stamp
 
@@ -153,23 +153,29 @@ def _paper_connection(db):
     return status
 
 
-def check_paper_connection(status):
-    """Probe on Settings reads after the workspace transaction releases its snapshot."""
+async def check_paper_connection(status):
+    """An explicit owner recheck reads against the same retained fill when present."""
     if status['state'] in ('credentials_missing', 'unavailable'):
         return status
     try:
         adapter = NovigPaper()
         if status['state'] == 'saved_verification':
-            record = adapter.order_snapshot(status['order_id'])
-            if (record is None or record.get('clientId') != status['intent_id']
+            record = await adapter.probe(status['order_id'])
+            if (record.get('orderId') != status['order_id'] or record.get('clientId') != status['intent_id']
                     or record.get('status') != 'FILLED' or record.get('remaining') != 0
                     or record.get('qty') != status['filled_quantity']):
                 raise ValueError('The saved Paper fill is unavailable for signed readback.')
-            return dict(status, state='verified')
-        adapter.check_access()
+            checked_at = now()
+            return dict(status, state='verified', checked_at=checked_at, last_verified_at=checked_at)
+        await adapter.probe()
+    except (TimeoutError, httpx.TimeoutException):
+        return dict(status, state='unavailable', checked_at=now(), check_reason='timeout')
+    except PaperProbeTooLarge:
+        return dict(status, state='unavailable', checked_at=now(), check_reason='response_too_large')
     except (httpx.HTTPError, OSError, ValueError, TypeError):
-        return dict(status, state='unavailable')
-    return dict(status, state='accessible_unverified')
+        return dict(status, state='unavailable', checked_at=now(), check_reason='readback_unavailable')
+    checked_at = now()
+    return dict(status, state='accessible_unverified', checked_at=checked_at, last_verified_at=checked_at)
 
 
 def preview(db, campaign_id):

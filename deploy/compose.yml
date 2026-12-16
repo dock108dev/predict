@@ -49,7 +49,7 @@ services:
   web:
     <<: *runtime
     image: ${PREDICT_WEB_IMAGE:-${PREDICT_IMAGE:-}}
-    ports: ['127.0.0.1:8784:8784']
+    command: [python, -m, app.dashboard.web_runtime, --owner-socket, /run/predict-owner-proxy/web.sock, --port, '8784']
     env_file:
       - path: ./novig-paper.env
         required: false
@@ -64,6 +64,17 @@ services:
       - ./state:/predict/.local:ro
       - ./socket:/run/predict-postgres:ro
       - prepared:/predict/prepared
+      - type: bind
+        source: /run/predict-owner-proxy
+        target: /run/predict-owner-proxy
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./owner-auth
+        target: /run/predict-owner-auth
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ${PREDICT_WEB_DB_SECRET:-/dev/null}
         target: /run/predict-db-password

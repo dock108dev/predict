@@ -18,8 +18,10 @@ configuration is disarmed.
 | Execution and controls | Execution engineer owns intent, reconciliation and reservation contracts | Disarmed preview and hosted mock verified |
 | Experiments and Settings | Interface engineer owns rendered workflows and independent verification | Signed-in hosted workflow verified |
 
-See the [operating tracker](../engineering/phase2-20261122/queue.md#active-experiment--novig--final-10-minutes)
-for the exact campaign interval, collector readback, and release evidence.
+Open [Experiments · Novig paper week](https://predict.dock108.dev/experiments?view=novig-week)
+for the campaign interval and current status. The
+[paper experiment guide](../paper-experiments.md#novig-week-report) explains
+the frozen evidence and the report export.
 Automatic expiry closes new decisions and saved tickets remain eligible for
 grading. Results review follows the observation window.
 
@@ -29,7 +31,7 @@ The starting checkout is clean on `main` at `18b325b3`. The [hosted release work
 
 Before changes, `pytest -q tests/test_paper_results.py tests/test_paper_first_decisions.py tests/test_paper_campaigns.py tests/test_dashboard_security.py tests/test_ev09_asset_delivery.py` passed 52 tests and six subtests. These cover retained paper results, first decisions, campaigns, browser request guards and installed assets. They do not establish fresh provider collection or a naturally qualifying trade.
 
-Predict serves static HTML and native browser modules through aiohttp from the same checkout. PostgreSQL holds the current board, source receipts and immutable paper decisions. The ledger joins decisions to grades for the same game, schedule, target and current outcome. Caddy authenticates the single hosted owner before proxying. The operating tracker is `docs/engineering/phase2-20261122/queue.md`. [Local security](../security.md)
+Predict serves static HTML and native browser modules through aiohttp from the same checkout. PostgreSQL holds the current board, source receipts and immutable paper decisions. The ledger joins decisions to grades for the same game, schedule, target and current outcome. Caddy protects hosted owner access. [Local security](../security.md)
 
 ## Work breakdown
 

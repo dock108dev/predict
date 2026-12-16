@@ -8,7 +8,7 @@ from time import monotonic
 from uuid import uuid4
 from aiohttp import web
 from app.storage.store import connect
-from app.storage import raw_prices
+from app.storage import raw_failures, raw_prices
 from app.collection.runtime_status import read_runtime
 from .local_security import PublicRequestError, HEADERS
 
@@ -206,7 +206,7 @@ def mount(app):
                                     depth=await joined(raw_prices.depth_page,db,row,o['outcome_id'],o['side'],offset,100)
                                     await response.write((json.dumps(dict(book_id=value['id'],observation_id=o['id'],depth_offset=offset,depth=depth),separators=(',',':'))+'\n').encode())
                                     offset=depth['next_offset']
-                failures=await joined(lambda: db.execute('SELECT id,source,received_at,stage,disposition,body_sha256,wire_bytes,body FROM current_acquisition_failure ORDER BY id').fetchall())
+                failures=await joined(lambda: raw_failures.read(db, include_body=True).fetchall())
                 for item in failures:
                     item['body']=bytes(item['body']).decode('utf-8',errors='replace');item['received_at']=item['received_at'].isoformat()
                     await response.write((json.dumps(dict(unqualified_frame=item))+'\n').encode())
@@ -222,18 +222,18 @@ def mount(app):
         async with gate:value=await joined(reads.calculations,dict(req.query))
         return web.json_response(value)
 
-    app.router.add_get('/api/raw/calculations',calculations)
+    app.router.add_get('/api/raw/calculations',calculations,allow_head=False)
     async def failures(req):
         if set(req.query)-{'id'}:raise PublicRequestError('Invalid failure selection')
         def read():
             with connect() as db:
                 if req.query.get('id'):
-                    row=db.execute('SELECT id,source,received_at,stage,disposition,body_sha256,wire_bytes,body FROM current_acquisition_failure WHERE id=%s',(int(req.query['id']),)).fetchone()
+                    row=raw_failures.read(db,identity=int(req.query['id']),include_body=True).fetchone()
                     if row:
                         row['body']=bytes(row['body']).decode('utf-8',errors='replace')
                         row['received_at']=row['received_at'].isoformat()
                     return dict(failure=row,provider_requests=0)
-                rows=db.execute('SELECT id,source,received_at,stage,disposition,body_sha256,wire_bytes FROM current_acquisition_failure ORDER BY id DESC').fetchall()
+                rows=raw_failures.read(db).fetchall()
                 for row in rows:row['received_at']=row['received_at'].isoformat()
                 return dict(failures=rows,retention='Up to 64 credential-checked frames per source for one day; not an offered-price denominator',provider_requests=0)
         if gate.locked():raise web.HTTPTooManyRequests()
@@ -247,7 +247,7 @@ def mount(app):
         return web.json_response(dict(released=True,provider_requests=0))
 
     app.router.add_delete('/api/raw/read',release)
-    app.router.add_get('/api/raw/failures',failures)
-    app.router.add_get('/api/raw/prices',page)
-    app.router.add_get('/api/raw/inputs',detail)
-    app.router.add_get('/api/raw/export',export)
+    app.router.add_get('/api/raw/failures',failures,allow_head=False)
+    app.router.add_get('/api/raw/prices',page,allow_head=False)
+    app.router.add_get('/api/raw/inputs',detail,allow_head=False)
+    app.router.add_get('/api/raw/export',export,allow_head=False)

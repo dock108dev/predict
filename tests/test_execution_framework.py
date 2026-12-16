@@ -1,5 +1,6 @@
 """Exercise durable mock recovery and Novig Paper's signed environment contract."""
 
+import asyncio
 from base64 import b64decode
 from decimal import Decimal
 from hashlib import sha256
@@ -259,11 +260,93 @@ def test_settings_checks_current_credential_against_saved_fill(tmp_path, monkeyp
         return httpx.Response(status, json=dict(orderId=order, clientId=intent, status='FILLED', qty=1, remaining=0))
 
     monkeypatch.setattr(execution, 'NovigPaper', lambda: paper.NovigPaper(transport=httpx.MockTransport(request)))
-    assert execution.check_paper_connection(saved)['state'] == 'verified'
-    assert execution.check_paper_connection({'state': 'configured_unverified'})['state'] == 'accessible_unverified'
+    assert asyncio.run(execution.check_paper_connection(saved))['state'] == 'verified'
+    assert asyncio.run(execution.check_paper_connection({'state': 'configured_unverified'}))['state'] == 'accessible_unverified'
     status = 401
-    assert execution.check_paper_connection(saved)['state'] == 'unavailable'
-    assert execution.check_paper_connection({'state': 'configured_unverified'})['state'] == 'unavailable'
+    assert asyncio.run(execution.check_paper_connection(saved))['state'] == 'unavailable'
+    assert asyncio.run(execution.check_paper_connection({'state': 'configured_unverified'}))['state'] == 'unavailable'
     file.unlink()
-    assert execution.check_paper_connection(saved)['state'] == 'unavailable'
+    assert asyncio.run(execution.check_paper_connection(saved))['state'] == 'unavailable'
     assert requests == ['GET'] * 4
+
+
+def test_settings_recheck_is_explicit_bounded_single_and_retains_fill(tmp_path, monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from app.dashboard import paper_connection_settings, research_workspace_api
+    from app.dashboard.request_guard import dashboard_guard
+
+    private = Ed25519PrivateKey.generate()
+    key = tmp_path / 'paper.pem'
+    key.write_bytes(private.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    monkeypatch.setenv(paper.PAPER_KEY_ID, str(uuid4()))
+    monkeypatch.setenv(paper.PAPER_KEY_FILE, str(key))
+    monkeypatch.setattr(paper_connection_settings, 'prepared_root', lambda: tmp_path)
+    monkeypatch.setattr(paper, 'PAPER_PROBE_SECONDS', .15)
+    monkeypatch.setattr(paper, 'PAPER_PROBE_BYTES', 1024)
+    intent, order = str(uuid4()), str(uuid4())
+    saved = dict(state='saved_verification', order_id=order, intent_id=intent, filled_quantity=1,
+                 verified_at='2026-12-15T00:00:00Z', actual_cost='0.01', actual_fee='0')
+    calls = []
+
+    async def work(fn, *_args, **_kwargs):
+        assert fn == execution.settings
+        return dict(paper_connection=saved, live_configurations=[])
+
+    monkeypatch.setattr(research_workspace_api, 'workspace_work', lambda: work)
+    monkeypatch.setattr(execution, 'NovigPaper', lambda: paper.NovigPaper(transport=httpx.MockTransport(request)))
+
+    class Oversize(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'x' * 600
+            yield b'x' * 600
+
+    async def request(req):
+        calls.append(req)
+        if mode == 'slow':
+            await asyncio.sleep(2)
+        if mode == 'oversize':
+            return httpx.Response(200, stream=Oversize())
+        started.set()
+        await release.wait()
+        return httpx.Response(200, json=dict(orderId=order, clientId=intent, status='FILLED', qty=1, remaining=0))
+
+    async def check():
+        nonlocal started, release, mode
+        started, release = asyncio.Event(), asyncio.Event()
+        path = research_workspace_api.BASE + '/execution'
+        app = web.Application(middlewares=[dashboard_guard(None, logger=__name__)])
+        research_workspace_api.mount(app)
+        async with TestClient(TestServer(app)) as client:
+            headers = {'Origin': str(client.make_url('/')).rstrip('/')}
+            first = await client.get(path)
+            assert (await first.json())['paper_connection'] == saved
+            assert (await client.head(path)).status == 405
+            assert not calls
+            async with asyncio.timeout(2):
+                pending = asyncio.create_task(client.post(path + '/paper/recheck', json={}, headers=headers))
+                await started.wait()
+                sibling = asyncio.create_task(client.post(path + '/paper/recheck', json={}, headers=headers))
+                read = await client.get(path)
+                assert (await read.json())['paper_connection']['state'] == 'saved_verification'
+                await asyncio.sleep(.01)
+                release.set()
+                values = [(await response.json())['paper_connection'] for response in await asyncio.gather(pending, sibling)]
+            assert len(calls) == 1
+            assert values[0] == values[1] and values[0]['state'] == 'verified'
+            assert values[0]['verified_at'] == saved['verified_at']
+            assert values[0]['last_verified_at'] == values[0]['checked_at']
+            for mode, expected in [('slow', 'timeout'), ('oversize', 'response_too_large')]:
+                response = await client.post(path + '/paper/recheck', json={}, headers=headers)
+                value = (await response.json())['paper_connection']
+                assert value['state'] == 'unavailable' and value['check_reason'] == expected
+                assert value['order_id'] == order
+                assert value['last_verified_at'] == values[0]['last_verified_at']
+            last = await client.get(path)
+            assert (await last.json())['paper_connection'] == value
+            assert len(calls) == 3
+        assert paper_connection_settings.PaperConnectionSettings().saved(saved) == value
+
+    started = release = None
+    mode = 'success'
+    asyncio.run(check())

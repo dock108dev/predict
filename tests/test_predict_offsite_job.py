@@ -92,7 +92,7 @@ def test_market_reclaim_waits_for_the_exact_r2_receipt(tmp_path, job, monkeypatc
 
     monkeypatch.setattr(market, '_sql', sql)
     monkeypatch.setattr(market, '_reclaim', lambda _: written.append('reclaimed') or {'rows': 2})
-    monkeypatch.setattr(market, '_vacuum', lambda _: {})
+    monkeypatch.setattr(market, '_vacuum', lambda _: {'state': 'completed'})
     storage = SimpleNamespace(put_verified=lambda *_: dict(sha256='b' * 64, bytes=200))
 
     with pytest.raises(ValueError, match='market_evidence_archive_verification'):
@@ -129,6 +129,7 @@ def test_pending_market_vacuum_allows_new_offsite_verification(tmp_path, job, mo
     assert verified == [prior, following]
     assert reclaimed == ([following] if vacuum_state == 'completed' else [])
     assert result['previous_reclaim']['vacuum']['state'] == vacuum_state
+    assert result['state'] == ('pending_maintenance' if vacuum_state == 'pending' else 'verified')
 
 
 def test_market_vacuum_stays_pending_while_a_reader_keeps_dead_rows(job, monkeypatch):
@@ -164,6 +165,146 @@ def test_insufficient_dump_space_does_not_report_a_completed_backup(tmp_path, jo
 
     result = job.upload(tmp_path, 'all', 3)
 
-    assert (result['state'], result['reason']) == ('deferred', 'database_backup_deferred')
+    assert (result['state'], result['reason']) == ('partial', 'database_backup_deferred')
+    assert result['lanes']['database']['state'] == 'deferred'
     assert result['odds']['uploaded'] == 2
     assert json.loads((state / 'last-run.json').read_text()) == result
+
+
+@pytest.fixture
+def archive_turn(tmp_path, job, monkeypatch):
+    (tmp_path / "r2").mkdir()
+    (tmp_path / "state/predict-odds/original-responses").mkdir(parents=True)
+    market = importlib.import_module("market_evidence")
+    protected = SimpleNamespace(due=False)
+    disk = SimpleNamespace(free=0)
+    storage = SimpleNamespace(
+        put_verified=lambda path, _: dict(sha256=path.stem, bytes=200)
+    )
+    monkeypatch.setattr(job, "protected_capture_pending", lambda: protected.due)
+    monkeypatch.setattr(market, "protected_capture_pending", lambda: protected.due)
+    monkeypatch.setattr(job, "R2Storage", lambda _: storage)
+    monkeypatch.setattr(market, "database_bytes", lambda: 100)
+    monkeypatch.setattr(market.shutil, "disk_usage", lambda _: disk)
+    return market, protected, disk, storage
+
+
+@pytest.mark.parametrize(
+    "name, reason",
+    [
+        ("market", "market_archive_backup_disk_runway"),
+        ("originals", "original_archive_backup_disk_runway"),
+    ],
+)
+def test_archive_only_defers_low_runway_and_catches_up_next_turn(
+    tmp_path, job, monkeypatch, archive_turn, name, reason
+):
+    market, _, disk, _ = archive_turn
+    digest = "a" * 64
+    packs = iter([dict(sha256=digest, bytes=200, rows=2), None])
+    monkeypatch.setattr(
+        market,
+        "_collector",
+        lambda command, *_: (
+            dict(sha256=digest, bytes=200, rows=2)
+            if command == "--verify"
+            else next(packs)
+        ),
+    )
+    monkeypatch.setattr(
+        market, "_originals", lambda lane: next(packs) if lane == "ordinary" else None
+    )
+    monkeypatch.setattr(market, "_sql", lambda _: "")
+    result = job.upload(tmp_path, name, 3)
+    assert result["state"] == "deferred"
+    assert result["reason"] == reason
+    disk.free = 20_000_000_000
+    assert job.upload(tmp_path, name, 3)["state"] == "completed"
+    assert job.upload(tmp_path, name, 3)["state"] == "completed"
+
+
+def test_market_pending_vacuum_is_visible_until_eligible_turn(
+    tmp_path, job, monkeypatch, archive_turn
+):
+    market, protected, disk, storage = archive_turn
+    disk.free = 20_000_000_000
+    digest = "a" * 64
+    marker = SimpleNamespace(pending=True)
+    monkeypatch.setattr(
+        market,
+        "_sql",
+        lambda q: digest if marker.pending and "ORDER BY reclaimed_at" in q else "",
+    )
+    monkeypatch.setattr(
+        market,
+        "_collector",
+        lambda command, *_: (
+            dict(sha256=digest, bytes=200, rows=2) if command == "--verify" else None
+        ),
+    )
+
+    def vacuum(_):
+        if marker.pending:
+            marker.pending = False
+            return {"state": "pending"}
+        return {"state": "completed"}
+
+    def put_verified(path, _):
+        assert path.stem == digest
+        return dict(sha256=digest, bytes=200)
+
+    monkeypatch.setattr(market, "_vacuum", vacuum)
+    storage.put_verified = put_verified
+    result = job.upload(tmp_path, "market", 3, reclaim_market_evidence=True)
+    assert result["state"] == "pending_maintenance"
+    assert result["market"]["vacuum"]["state"] == "pending"
+    protected.due = True
+    assert (
+        job.upload(tmp_path, "market", 3, reclaim_market_evidence=True)["state"]
+        == "deferred"
+    )
+    # Model the same durable pending marker until PostgreSQL confirms cleanup.
+    monkeypatch.setattr(
+        market, "_sql", lambda q: digest if "ORDER BY reclaimed_at" in q else ""
+    )
+    protected.due = False
+    result = job.upload(tmp_path, "market", 3, reclaim_market_evidence=True)
+    assert result["state"] == "completed"
+    assert result["market"]["vacuum"]["state"] == "completed"
+
+
+def test_originals_keeps_verified_batch_when_capture_becomes_due(
+    tmp_path, job, monkeypatch, archive_turn
+):
+    market, protected, disk, storage = archive_turn
+    disk.free = 20_000_000_000
+    digest = "a" * 64
+    pack = dict(sha256=digest, bytes=200)
+    calls = []
+
+    def original(lane, *command):
+        calls.append((lane, *command))
+        return dict(pack, reclaimed=200) if command else pack
+
+    def interrupt(path, _):
+        protected.due = True
+        return dict(sha256=path.stem, bytes=200)
+
+    monkeypatch.setattr(market, "_originals", original)
+    storage.put_verified = interrupt
+    result = job.upload(tmp_path, "originals", 3, reclaim_original_evidence=True)
+    assert result["state"] == "partial"
+    assert result["originals"]["lanes"]["ordinary"]["sha256"] == digest
+    assert result["originals"]["lanes"]["protected-tminus10"]["state"] == "deferred"
+    assert calls == [("ordinary",)]
+
+    protected.due = False
+    storage.put_verified = lambda path, _: dict(sha256=path.stem, bytes=200)
+    result = job.upload(tmp_path, "originals", 3, reclaim_original_evidence=True)
+    assert result["state"] == "completed"
+    assert calls[1:] == [
+        ("ordinary",),
+        ("ordinary", "--reclaim", digest),
+        ("protected-tminus10",),
+        ("protected-tminus10", "--reclaim", digest),
+    ]

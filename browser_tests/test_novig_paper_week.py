@@ -10,7 +10,13 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 
 from app.dashboard.workspace_app import create_app
-from app.research import experiment, novig_week_report, paper_board, paper_campaigns, paper_price_audit
+from app.research import (
+    experiment,
+    novig_week_report,
+    paper_board,
+    paper_campaigns,
+    paper_price_audit,
+)
 from app.storage import database_roles
 from app.storage.store import connect, stamp
 from tests.current_fixture import InjectedTestProvider
@@ -24,72 +30,131 @@ BASE = "/api/research/workspace"
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NovigWeekReportBrowser(WaveFixture):
-    async def test_week_report_reuses_one_capture_at_two_sizes_and_preserves_pending_grades(self):
+    async def test_week_report_reuses_one_capture_at_two_sizes_and_preserves_pending_grades(
+        self,
+    ):
         with self.connect() as db:
             database_roles.enable(db)
             week = paper_campaigns.activate_novig_week(db)
             at = experiment.utc()
-            seed_dashboard_wave(self, db, at, at-timedelta(seconds=1),
-                quotes=[("report-ask", ".30", "4200")], main_spread="report-ask", selected_bid=".28")
+            seed_dashboard_wave(
+                self,
+                db,
+                at,
+                at - timedelta(seconds=1),
+                quotes=[("report-ask", ".30", "4200")],
+                main_spread="report-ask",
+                selected_bid=".28",
+            )
             self.assertEqual(paper_board.publish(db), 3)
-            row, = paper_price_audit.pending(db, 'sportsbook', baseline=True)
-            quote = row['payload']
-            reference = quote['reference']
-            captured = stamp(quote['observed_at'])
-            observation = dict(status='observed', book=reference['book'], event_id=reference['event_id'],
-                family=quote['market']['family'], period=quote['market']['period'], captured_at=captured.isoformat(),
-                kickoff_at=quote['source_start_at'], screenshot_content_type='image/png',
-                prices=[{key: price[key] for key in ('side', 'line', 'price_american')}
-                        for price in reference['prices']])
-            direct = paper_price_audit.compare_sportsbook(quote, observation, tolerance_seconds=30)
-            self.assertEqual(direct['status'], 'paired')
-            paper_price_audit.save_stage(db, 'sportsbook', row, captured, direct, PNG)
+            (row,) = paper_price_audit.pending(db, "sportsbook", baseline=True)
+            quote = row["payload"]
+            reference = quote["reference"]
+            captured = stamp(quote["observed_at"])
+            observation = dict(
+                status="observed",
+                book=reference["book"],
+                event_id=reference["event_id"],
+                family=quote["market"]["family"],
+                period=quote["market"]["period"],
+                captured_at=captured.isoformat(),
+                kickoff_at=quote["source_start_at"],
+                screenshot_content_type="image/png",
+                prices=[
+                    {key: price[key] for key in ("side", "line", "price_american")}
+                    for price in reference["prices"]
+                ],
+            )
+            direct = paper_price_audit.compare_sportsbook(
+                quote, observation, tolerance_seconds=30
+            )
+            self.assertEqual(direct["status"], "paired")
+            paper_price_audit.save_stage(db, "sportsbook", row, captured, direct, PNG)
 
         provider = InjectedTestProvider()
         provider.status = lambda: {}
         real_read = novig_week_report.read
         clock = None
-        async with TestServer(create_app(provider, owner())) as server, async_playwright() as runtime:
-            browser = await runtime.chromium.launch(executable_path=os.getenv("PREDICT_CI_CHROMIUM"))
+        async with (
+            TestServer(create_app(provider, owner())) as server,
+            async_playwright() as runtime,
+        ):
+            browser = await runtime.chromium.launch(
+                executable_path=os.getenv("PREDICT_CI_CHROMIUM")
+            )
             page = await browser.new_page()
             url = str(server.make_url("/experiments?view=novig-week"))
-            with (patch.dict(os.environ, PREDICT_DB_ROLE=database_roles.WEB, PREDICT_DB_SOCKET=SOCKET),
-                  patch("app.dashboard.research_workspace_api.connect", side_effect=partial(connect, self.name)),
-                  patch.object(novig_week_report, 'read', side_effect=lambda db, export=False:
-                               real_read(db, export=export, at=clock))):
+            with (
+                patch.dict(
+                    os.environ,
+                    PREDICT_DB_ROLE=database_roles.WEB,
+                    PREDICT_DB_SOCKET=SOCKET,
+                ),
+                patch(
+                    "app.dashboard.research_workspace_api.connect",
+                    side_effect=partial(connect, self.name),
+                ),
+                patch.object(
+                    novig_week_report,
+                    "read",
+                    side_effect=lambda db, export=False: real_read(
+                        db, export=export, at=clock
+                    ),
+                ),
+            ):
                 for width in (390, 1360):
                     await page.set_viewport_size({"width": width, "height": 844})
                     await page.goto(url)
-                    await expect(page.get_by_role('heading', name='Week report')).to_be_visible()
-                    await expect(page.get_by_text('Week to date', exact=True)).to_be_visible()
-                    await expect(page.get_by_text('Shared Win $25 capture')).to_be_visible()
-                    tables = page.locator('.novig-week-report .catalog-scroll')
+                    await expect(
+                        page.get_by_role("heading", name="Week report")
+                    ).to_be_visible()
+                    await expect(
+                        page.get_by_text("Week to date", exact=True)
+                    ).to_be_visible()
+                    await expect(
+                        page.get_by_text("Shared Win $25 capture")
+                    ).to_be_visible()
+                    tables = page.locator(".novig-week-report .catalog-scroll")
                     await expect(tables).to_have_count(3)
-                    self.assertTrue(await tables.evaluate_all(
-                        'tables => tables.every(table => table.scrollWidth <= table.clientWidth + 1)'
-                    ))
-                    links = page.get_by_role('link', name='Saved capture')
+                    self.assertTrue(
+                        await tables.evaluate_all(
+                            "tables => tables.every(table => table.scrollWidth <= table.clientWidth + 1)"
+                        )
+                    )
+                    links = page.get_by_role("link", name="Saved capture")
                     await expect(links).to_have_count(2)
-                    screenshot = await links.first.get_attribute('href')
-                    await expect(links.last).to_have_attribute('href', screenshot)
+                    screenshot = await links.first.get_attribute("href")
+                    await expect(links.last).to_have_attribute("href", screenshot)
                     saved = await page.request.get(str(server.make_url(screenshot)))
                     self.assertEqual(await saved.body(), PNG)
-                    href = await page.get_by_role('link', name='Export report and original inputs').get_attribute('href')
+                    href = await page.get_by_role(
+                        "link", name="Export report and original inputs"
+                    ).get_attribute("href")
                     response = await page.request.get(str(server.make_url(href)))
                     self.assertTrue(response.ok)
-                    self.assertIn('attachment', response.headers['content-disposition'])
+                    self.assertIn("attachment", response.headers["content-disposition"])
                     report = await response.json()
-                    self.assertEqual(report['drift']['reference']['unique_direct_captures'], 1)
-                    self.assertEqual(report['drift']['reference']['exact_variant_comparisons'], 2)
-                    self.assertEqual(report['window']['decision_complete_games'], 1)
-                    self.assertEqual(report['variants']['win_25']['financial']['pending_trades'], 1)
-                    self.assertEqual(report['variants']['win_5']['financial']['pending_trades'], 1)
-                    capture, = report['evidence']['direct_captures'].values()
-                    self.assertEqual(capture['prices'], observation['prices'])
-                clock = stamp(week['expires_at'])
+                    self.assertEqual(
+                        report["drift"]["reference"]["unique_direct_captures"], 1
+                    )
+                    self.assertEqual(
+                        report["drift"]["reference"]["exact_variant_comparisons"], 2
+                    )
+                    self.assertEqual(report["window"]["decision_complete_games"], 1)
+                    self.assertEqual(
+                        report["variants"]["win_25"]["financial"]["pending_trades"], 1
+                    )
+                    self.assertEqual(
+                        report["variants"]["win_5"]["financial"]["pending_trades"], 1
+                    )
+                    (capture,) = report["evidence"]["direct_captures"].values()
+                    self.assertEqual(capture["prices"], observation["prices"])
+                clock = stamp(week["expires_at"])
                 await page.reload()
-                await expect(page.get_by_text('Decision window ended', exact=True)).to_be_visible()
-                await expect(page.get_by_text('Shared Win $25 capture')).to_be_visible()
+                await expect(
+                    page.get_by_text("Decision window ended", exact=True)
+                ).to_be_visible()
+                await expect(page.get_by_text("Shared Win $25 capture")).to_be_visible()
             await browser.close()
 
 

@@ -1,5 +1,8 @@
 """Opportunity board entry point and retained-capture presentation helpers."""
 import argparse
+import os
+import socket
+import stat
 from aiohttp import web
 from pathlib import Path
 
@@ -41,6 +44,7 @@ def create_app(sessions=None, **kwargs):
 def main():
     p=argparse.ArgumentParser();p.add_argument('--port',type=int,default=8783)
     p.add_argument('--host', choices=('127.0.0.1', '0.0.0.0'), default='127.0.0.1')
+    p.add_argument('--owner-socket', type=Path)
     a=p.parse_args()
     if not 1 <= a.port <= 65535:
         p.error('Loopback port must be between 1 and 65535')
@@ -53,6 +57,37 @@ def main():
         p.error(str(exc))
 
     application=create_app(current_provider=RuntimeClient())
-    web.run_app(application,host=a.host,port=a.port,access_log=None,handler_cancellation=True)
+    if a.owner_socket is None:
+        web.run_app(application,host=a.host,port=a.port,access_log=None,handler_cancellation=True)
+        return
+    from .owner_session import OwnerSessions, remember_session, crypt
+    from .prepared_views import prepared_root
+
+    crypt()
+    sessions = OwnerSessions('/run/predict-owner-auth/predict-auth', prepared_root() / 'owner-sessions.sqlite3')
+    sessions.password()
+    application.middlewares.insert(0, sessions.protect)
+    application.on_response_prepare.append(remember_session)
+    try:
+        info = a.owner_socket.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError('Unexpected owner proxy socket')
+        a.owner_socket.unlink()
+    # Make the socket private before it can accept requests. The setgid host
+    # directory supplies Caddy's group without broadening its other access.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as owner:
+        previous = os.umask(0o117)
+        try:
+            owner.bind(str(a.owner_socket))
+        finally:
+            os.umask(previous)
+        try:
+            web.run_app(application, host='127.0.0.1', port=a.port, sock=owner,
+                        access_log=None, handler_cancellation=True)
+        finally:
+            a.owner_socket.unlink(missing_ok=True)
 
 if __name__=='__main__':main()

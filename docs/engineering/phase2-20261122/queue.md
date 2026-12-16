@@ -2,6 +2,203 @@
 
 The [Predict redesign delivery tracker](../../design/redesign-delivery.md) records the Markets, Games and quantitative research assignment. This queue retains the operational pipeline and release history.
 
+## December 15 follow-up — workspace color and owner credential staging
+
+The owner chose Soft Outline in steel blue with a 20% hover tint. In the
+local workspace, links, buttons and navigation use the matching accent on
+solid neutral surfaces. Market rows use a thin outline and the tinted surface
+on hover, focus and selection. The inner keyboard focus outline stays visible
+when moving between the bet and Follow buttons. Green, red and amber keep
+their financial and status meanings. Chromium checked five local routes and
+populated Markets at 390 and 1360 pixels in both themes, with reduced motion
+and forced-color coverage. The focused run passed 23 cases and six subtests.
+[Preview](../../../.local/predict-soft-outline/markets-light-1360.png)
+· [Focused results](../../../.local/predict-soft-outline/workflows.xml)
+
+Hetzner already had the web-only Novig Paper credential and the collector's
+Kalshi, Polymarket US and SportsGameOdds credentials. Using SSH, the host copied
+its existing owner bcrypt file into the dedicated mount for the new web
+configuration and verified the contents and file permissions privately. All
+four installed services stayed healthy, and unsigned public health requests
+still returned 401. The GitHub environment has the restricted deployment key.
+Optional Novig signed market data and ProphetX affiliate credentials were absent.
+The hosted release still needs the permissioned proxy and Caddy admin socket
+preparation in the [Hetzner runbook](../../hetzner.md#prepare-the-owner-proxy).
+
+## December 15 cleanup and closeout
+
+The cleanup uses the sole `main` checkout and the audit baseline
+`173c08907c86403338d77da1f1799b5890ac6b2b`. The working-tree candidate manifest
+is `02dd9781947c92213ddf47c73eec3c9c33b9c11733c308bfbc5e32fd850af2ec`.
+The local web role runs on port 8786 with migration `151_execution_framework.sql`.
+Local Settings originally returned 503 because the database was on schema 148.
+Applying the three existing migrations restored the Settings read. The local
+data role started stopped and is still stopped. There is no local source
+configuration at the launcher's default path. Disposable PostgreSQL and
+fake transports supplied the application, collector, signed connection, and
+offsite fault evidence. Hosted web, collector and archive continue on the
+revisions in the [installed release](#december-15-follow-up--novig-paper-week-report-and-guarded-release).
+Read-only hosted SQL confirmed the original December 15–22 paper-only interval,
+three variants, zero retirements, one Novig Paper order and distinct fill,
+one disarmed Live configuration, enabled dispatch and no source pauses.
+The signed-in study read at 9:52 PM Eastern also showed the collector
+acknowledgement and the next T−10 window at 10:50 PM Eastern.
+[Candidate manifest](../../../.local/predict-cleanup-20261215-closeout/candidate.json)
+· [Installed health and control state](../../../.local/predict-cleanup-20261215-closeout/hosted-readonly-final.txt)
+· [Signed-in campaign readback](../../../.local/predict-cleanup-20261215-closeout/hosted-study-readback.json)
+
+### Recovery and storage
+
+- **Paper dispatch and grading.** A series of transient database failures
+  could exhaust the worker's attempts while the collector stayed alive. The
+  two lanes reconnect independently and report last check, last durable
+  progress, retry time and terminal SQLSTATE. In one disposable run both lanes
+  exceeded the former five-failure ceiling. Restoring access in the same
+  process preserved the missed window, produced one disposition for the open
+  window and graded the saved decision once from its matching outcome. Stop
+  interrupted backoff and an imminent protected capture took priority.
+  [Backend SQL cases](../../../.local/predict-cleanup-20261215-closeout/backend-sql.xml)
+- **SportsGameOdds.** The receipt-only branch used to commit a paid page and
+  then reject it when the separate audit insert failed. Empty and all-filtered
+  pages now accept through normal ingress and bind cursor writes to the exact
+  page lease. A post-commit audit gap leaves the settled receipt and scheduler
+  disposition intact. Retained membership can repair a filtered event's local
+  audit. Disposable SQL and fake paid transport exercised original charge and
+  digest, cursor continuation under a replacement worker, retries, source
+  pause and Stop, stale lease rejection, and post-commit interruption.
+  [Receipt replay](../../../.local/predict-cleanup-20261215-closeout/receipt-final.xml)
+- **Offsite.** A selected market or originals lane could defer for disk runway
+  while the overall report said `completed`. The report now derives the run
+  result from the selected lane results. It preserves successful sibling
+  receipts, reports deferred and partial work, and keeps vacuum or backup
+  replacement work visible as pending maintenance. Deferrals allow normal
+  rescheduling. Forty-three offsite checks covered low runway, mixed results,
+  protected-capture priority, the next eligible pass, and exact verification
+  before reclaim. [Offsite cases](../../../.local/predict-cleanup-20261215-closeout/offsite.xml)
+
+```python
+delay = backoff[min(status["failures"], len(backoff)) - 1]
+```
+
+At the seventh transient failure this still schedules another check at 60
+seconds. The Stop event interrupts the same wait. For receipt-only admission,
+the SQL transaction calls `accept_working_receipt` and commits before
+`record_working` runs. If that second write fails on an all-filtered page, the
+worker still reports the accepted attempt, settled charge and next cursor.
+
+### Owner access and retention
+
+- **Novig Paper and export metadata.** Settings loads saved connection and
+  fill evidence. The explicit recheck shares one signed request among
+  concurrent callers and bounds elapsed time and response size. The retained
+  fill remains visible on a failed probe. Both export HEAD calls returned 405
+  before query or streaming work. The active hosted Paper order was read back
+  using its existing durable records. The fake transport exercised the
+  five-second deadline and 64 KiB response limit, with zero upstream calls on
+  Settings reads and one shared call on concurrent rechecks.
+- **Owner sessions.** The revised managed deployment uses a permissioned
+  web socket and a server-side, per-session expiry and revocation store. A
+  password-file change invalidates sessions minted under the old revision.
+  The private host account and separate container health route remain
+  compatible with the existing deployment. The hosted service still uses
+  the previous deployment; the runbook covers the socket preparation and
+  rollback before a guarded installation. Actual Debian Caddy 2.6.2 verified
+  Basic sign-in, both individual revocation paths, expiry, password change,
+  reload, rollback and health using disposable credentials.
+  [Hetzner runbook](../../hetzner.md)
+  · [Linux proxy smoke](../../../.local/predict-cleanup-20261215-closeout/proxy-linux-bookworm-final.log)
+- **Raw failures and source scan.** List, exact detail and export use one
+  24-hour receipt cutoff. Bounded maintenance retires expired raw failure
+  frames without aging protected captures or immutable research records via
+  that policy. The redacted source scan checks tracked compressed members
+  within bounded expansion, preserves archive bytes and reports member
+  paths. Both dependency lock surfaces reported zero known advisories. The
+  current scan returned zero findings. Private review of 1,215 historical
+  matches found no confirmed private credential exposure. The two tracked
+  sealed ZIPs matched their baseline bytes.
+  [Redacted scan metrics](../../../.local/predict-cleanup-20261215-closeout/source-scan-integrated/secret-metrics.json)
+
+### CI and repository maintenance
+
+- Source-only changes to the Novig signed stream and ordinary publication
+  select the owning fee, ingress, Stop, expiry and rollback cases. Both
+  evidence paths require activation, report/export and frozen price audit
+  independently. The pinned Ruff format and maintained Markdown checks pass.
+- The replay from [failed run 49689211288](https://github.com/dock108dev/predict/actions/runs/49689211288)
+  to [guarded run 49692415818](https://github.com/dock108dev/predict/actions/runs/49692415818)
+  now retains `c6daabea` as the installed comparison. Complete first-attempt
+  job evidence proved preflight failure and a skipped release with zero steps.
+  The resulting 66-path plan carries both the failed candidate's changes and
+  its correction. Ambiguity still broadens validation. The measured sample of
+  100 runs contained 11 same-revision push and dispatch pairs. Matching
+  completed preflights overlapped, and their reports lack enough context to
+  qualify cross-run reuse. Guarded/manual recovery stays available.
+  [CI comparison](../../../.local/predict-cleanup-20261215-closeout/release-selector-witness.json)
+  · [Duplicate run sample](../../../.local/predict-cleanup-20261215-closeout/duplicate-runs.json)
+- Dashboard fixture-only and disposable-SQL browser journeys now live in
+  separate modules. Collection still yielded the same 44 case identities
+  and assertions. The size review kept shared transaction and reducer owners
+  together where a split would divide the same authority or revision turn.
+  The active package drops the E4 six-migration verifier; the E2 and E3
+  verifiers are checkout-only and require their historical inputs and schema.
+  Applied migrations, retained readers, sealed ZIPs and bound test oracles
+  stay available. A fresh wheel installed successfully and its archive
+  membership confirmed the verifier removals. The README setup walkthrough
+  passed on a disabled sample, a preserved existing config, and invalid JSON.
+  [Wheel evidence](../../../.local/predict-cleanup-20261215-closeout/wheel-closeout/membership.json)
+
+### Integrated verification
+
+The single consolidated portable run passed 4,623 Python cases and 59 client
+suites in 17 minutes 23 seconds. All 12 portable skips required PostgreSQL and
+passed in the disposable SQL lane. [Portable report](../../../.local/predict-cleanup-20261215-closeout/portable/metrics.json)
+· [Additional SQL skip replays](../../../.local/predict-cleanup-20261215-closeout/portable-sql-skips/junit.xml)
+
+The routed PostgreSQL 16 and Chromium run passed 156 cases and 17 subtests.
+Its one skip requires a bounded captured recovery population. The plain
+Chromium run passed 55 cases. Markets, Games, Experiments, Settings and
+Administration opened on the restarted local app at 390 and 1360 pixels.
+The same widths passed the worker retry-status and Paper recheck UI checks.
+The extended CI tooling run passed 291 and 98 subtests. The one macOS skip
+passed in Linux with a read-only fixture mount and networking disabled.
+The pinned lint and format checks, Actions and shell syntax, 73 maintained
+Markdown guides, selector contracts, asset drift and both dependency
+locks passed. [SQL and browser evidence](../../../.local/predict-cleanup-20261215-closeout/routed-sql-browser/junit.xml)
+· [Routed Chromium](../../../.local/predict-cleanup-20261215-closeout/routed-browser.xml)
+· [CI tooling](../../../.local/predict-cleanup-20261215-closeout/ci-tooling-final.xml)
+
+The rebuilt `web`, `collector` and `archive` images completed the disposable
+Compose rehearsal, including web replacement, role restriction, same-volume
+rollback, recoverable backup and reactivation. The Stop, SportsGameOdds pause
+and settled and held ledger rows survived. Docker Desktop needed a Linux curl
+client beside the Unix socket; the original macOS client could not reach
+across the VM. [Final Compose rehearsal](../../../.local/predict-cleanup-20261215-closeout/compose-smoke-final.log)
+
+### Operating evidence still due
+
+The 95% within ten seconds target requires eligible natural Dashboard viewport
+observations. In the controlled replay a reprice painted on Dashboard and
+Follow in 1.710 and 1.732 seconds. The withdrawal painted in Follow in 0.863
+seconds and its Dashboard row was outside the viewport. The browser reopened
+the withdrawn revision and the original saved quote with their exact lineage.
+[Controlled delivery](../../../.local/predict-cleanup-20261215-closeout/delivery-frames.log)
+
+In a read-only signed-in observation on the existing hosted revisions at
+9:50–9:51 PM Eastern, one ordinary paid receipt joined to four material
+revisions after 4.826 seconds to SQL admission. The full ten-second observation
+showed four absent consuming responses for those revisions. No offscreen or
+coalesced revision was identified by the observer. Follow was tracking a
+different offer. There were zero eligible timed viewport observations and the
+95% rate remains open. [Installed baseline observation](../../../.local/predict-cleanup-20261215-closeout/installed-baseline-natural.json)
+
+The [current plan](../../../NEXT_STEPS.md) uses one eligible natural run for
+delivery, T−10 coverage, and earlier-start evidence. BetMGM New Jersey coverage
+and production backup runway retain their original evidence dependencies.
+Hosted proxy preparation and a guarded rollout require authorization for this
+candidate. The active study continues on the installed revisions.
+
+Review decision: Cross-run CI deduplication | Conditional improvement without a local review dependency | Kept independent preflights because the overlapping runs lacked a safely reusable qualified result.
+
 ## December 15 follow-up — Novig Paper, week report and guarded release
 
 The owner authorized the Novig Paper connection, read-only week report,

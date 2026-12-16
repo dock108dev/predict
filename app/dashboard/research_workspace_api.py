@@ -13,6 +13,7 @@ from app.research import novig_week_report, paper_campaigns, paper_capture_healt
 from app.storage.store import connect, encoded
 from . import paper_results_view
 from .local_security import HEADERS, PublicRequestError, read_json
+from .paper_connection_settings import PaperConnectionSettings
 
 BASE = "/api/research/workspace"
 
@@ -65,6 +66,8 @@ def mount(app):
     analytics_gate = asyncio.Semaphore(1)
     week_report_gate = asyncio.Semaphore(1)
     execution_gate = asyncio.Semaphore(1)
+    paper_connection = PaperConnectionSettings()
+    app.on_cleanup.append(paper_connection.cleanup)
     dated_export = asyncio.Lock()
 
     async def campaigns(request):
@@ -193,11 +196,20 @@ def mount(app):
         if request.query:
             raise PublicRequestError('Execution settings take no filters.')
         value = await work(execution_framework.settings)
-        async with execution_gate:
-            value['paper_connection'] = await joined_thread(__name__, 'execution_settings_after_cancellation',
-                                                         execution_framework.check_paper_connection,
-                                                         value['paper_connection'])
+        value['paper_connection'] = paper_connection.saved(value['paper_connection'])
         return _response(value)
+
+    async def recheck_paper(request):
+        from app.research import execution_framework
+
+        if request.query or await read_json(request) != {}:
+            raise PublicRequestError('Paper recheck takes no options.')
+
+        async def read_status():
+            value = await work(execution_framework.settings)
+            return value['paper_connection']
+
+        return _response(dict(paper_connection=await paper_connection.recheck(read_status)))
 
     async def compare_experiments(request):
         query = request.query
@@ -320,12 +332,13 @@ def mount(app):
     app.router.add_get(BASE + '/campaigns/{campaign_id}/price-audit/{ticket_id}/screenshot', price_audit_screenshot)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/convert-to-live', convert_to_live)
     app.router.add_post(BASE + '/campaigns/{campaign_id}/convert-to-live', convert_to_live)
-    app.router.add_get(BASE + '/execution', execution_settings)
+    app.router.add_get(BASE + '/execution', execution_settings, allow_head=False)
+    app.router.add_post(BASE + '/execution/paper/recheck', recheck_paper)
     app.router.add_get(BASE + '/experiment-comparison', compare_experiments)
     app.router.add_get(BASE + "/result-evidence/{result_id}", result_evidence)
     app.router.add_get(BASE + "/runs/{run_id}", run)
     app.router.add_get(BASE + "/runs/{run_id}/official-shadow/{game_id}", official_shadow)
     app.router.add_get(BASE + "/runs/{run_id}/results", results)
-    app.router.add_get(BASE + "/runs/{run_id}/offers", offers)
+    app.router.add_get(BASE + "/runs/{run_id}/offers", offers, allow_head=False)
     app.router.add_get(BASE + "/runs/{run_id}/tickets/{ticket_id}", ticket)
     app.router.add_get(BASE + "/runs/{run_id}/evidence/{game_id}", evidence)

@@ -99,6 +99,18 @@ retry in the active worker uses the original attempt and digest. After restart,
 the paid receipt and committed facts remain available. Receipt bytes alone
 cannot reconstruct accepted membership.
 
+An empty or fully filtered response can commit its receipt and advance the
+Monitor cursor without admitting offers. If the independent audit index write
+fails, the scheduler keeps the committed disposition and records the audit gap.
+Repair uses the retained original and committed membership when available.
+
+Paper decision dispatch and grading recover separately from transient database
+errors. Their committed runtime status shows the last progress and next retry.
+The retry interval caps at the existing 60-second collector backoff. Stop
+interrupts the wait. Permission or schema errors remain visible as terminal lane
+failures. After recovery, decisions still obey their original window and grading
+joins a saved decision to its matching retained outcome.
+
 Guarded `database_ingress_lock_retry` repair binds a confirmed response receipt to
 an exact candidate and disposable SQL contention/Stop verification. It preserves
 attempts, held credits, balances and due times. An evidenced OS restart may require

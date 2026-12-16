@@ -1,9 +1,12 @@
 """Signed, server-side Novig v3 execution against the Paper host only."""
 
 from base64 import b64encode
+import asyncio
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
+import stat
 import time
 from urllib.parse import quote
 from uuid import UUID
@@ -18,6 +21,13 @@ PAPER_HOST = 'https://api.paper.novig.com'
 PAPER_KEY_ID = 'NOVIG_PAPER_TRADING_KEY_ID'
 PAPER_KEY_FILE = 'NOVIG_PAPER_TRADING_KEY_FILE'
 STATUSES = ('PENDING', 'OPEN', 'FILLED', 'CANCELED', 'REJECTED')
+PAPER_PROBE_SECONDS = 5
+PAPER_PROBE_BYTES = 64 * 1024
+PAPER_PEM_BYTES = 16 * 1024
+
+
+class PaperProbeTooLarge(ValueError):
+    """The signed status probe exceeded its response budget."""
 
 
 class SubmissionUncertain(Exception):
@@ -43,10 +53,17 @@ class NovigPaper:
         key_path = Path(os.environ[PAPER_KEY_FILE])
         if not key_path.is_absolute():
             raise ValueError('Configure an absolute server-side Paper key file path.')
-        self._key = load_pem_private_key(key_path.read_bytes(), password=None)
+        fd = os.open(key_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError('Configure a regular Paper PEM file.')
+            key = stream.read(PAPER_PEM_BYTES + 1)
+        if len(key) > PAPER_PEM_BYTES:
+            raise ValueError('The Paper PEM file exceeded its read limit.')
+        self._key = load_pem_private_key(key, password=None)
         self._transport = transport
 
-    def _request(self, method, path, *, query=None, body=None):
+    def _signed_request(self, method, path, *, query=None, body=None):
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 
@@ -64,8 +81,36 @@ class NovigPaper:
         headers = {'Novig-Key-Id': str(self.connection_id), 'Novig-Timestamp': ts,
                    'Novig-Signature': b64encode(signature).decode(), 'Content-Type': 'application/json'}
         url = PAPER_HOST + path + ('?' + query_text if query_text else '')
+        return url, headers, content
+
+    def _request(self, method, path, *, query=None, body=None):
+        url, headers, content = self._signed_request(method, path, query=query, body=body)
         with httpx.Client(transport=self._transport, timeout=8, follow_redirects=False, trust_env=False) as client:
             return client.request(method, url, headers=headers, content=content)
+
+    async def probe(self, order_id=None):
+        """One signed read with a whole-response deadline and a hard body limit."""
+        path = f'/v3/orders/{UUID(order_id)}' if order_id else '/v3/orders'
+        query = None if order_id else {'limit': 1}
+        url, headers, content = self._signed_request('GET', path, query=query)
+        headers['Accept-Encoding'] = 'identity'
+        async with asyncio.timeout(PAPER_PROBE_SECONDS):
+            async with httpx.AsyncClient(transport=self._transport, follow_redirects=False, trust_env=False) as client:
+                async with client.stream('GET', url, headers=headers, content=content) as response:
+                    response.raise_for_status()
+                    if response.headers.get('content-encoding', 'identity').lower() != 'identity':
+                        raise ValueError('Invalid Paper probe content encoding.')
+                    if int(response.headers.get('content-length', 0)) > PAPER_PROBE_BYTES:
+                        raise PaperProbeTooLarge()
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(body) + len(chunk) > PAPER_PROBE_BYTES:
+                            raise PaperProbeTooLarge()
+                        body.extend(chunk)
+        value = json.loads(body)
+        if not isinstance(value, dict) or (not order_id and not isinstance(value.get('items'), list)):
+            raise ValueError('Invalid Paper probe result.')
+        return value
 
     def _paper_order(self, order):
         if order['environment'] != self.environment or order['connection_id'] != self.connection_id:
@@ -168,13 +213,6 @@ class NovigPaper:
         if not isinstance(record, dict) or record.get('orderId') != order_id:
             raise ValueError('Novig Paper returned a different order.')
         return record
-
-    def check_access(self):
-        response = self._request('GET', '/v3/orders', query={'limit': 1})
-        response.raise_for_status()
-        body = response.json()
-        if not isinstance(body, dict) or not isinstance(body.get('items'), list):
-            raise ValueError('Novig Paper returned an invalid personal listing.')
 
     def wallet_transactions(self, *, starts_after, starts_before):
         return self._listing(f'/v3/account/subaccounts/{self.connection_id}/transactions',

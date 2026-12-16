@@ -18,3 +18,11 @@ These models and their freshness thresholds are offline test behavior, not
 qualified live-feed settings or automatic current-board probabilities. Database
 persistence and replay are separate from ordinary dashboard startup. See
 [offline opportunities](offline-opportunities.md) and [architecture](architecture.md).
+
+The original E2 and E3 durability runners are preserved in
+`offline/historical_verifiers/`. Reproduce either run from its recorded
+historical checkout. The current schema relocates the original capture tables.
+E3 also requires the original `reference-bundle.json` and
+`legacy-capture-bundle.json` from `evidence/e2/implementation/`. The supported
+reference and price readers are exercised by `tests/test_reference.py` and
+`tests/test_pricing.py`.

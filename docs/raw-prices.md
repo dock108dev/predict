@@ -55,6 +55,12 @@ do not invent separately received ladders or settlement equivalence.
 | `GET /api/raw/export` | Stream original retained data |
 | `DELETE /api/raw/read` | Release a captured read |
 
+The raw-failure list, exact detail and export each use the same 24-hour
+receipt-time cutoff. Scheduled maintenance removes expired failure frames in
+bounded batches. Accepted original receipts and frozen research evidence use
+their own retention policies. `HEAD /api/raw/export` and HEAD on the dated
+offers export return 405 without opening a download or running its query.
+
 List pagination uses a repeatable-read, read-only transaction. At most eight
 snapshots remain open for 120 seconds each. Filters are bound to the token;
 changed filters or expired tokens require a refresh. The reader rechecks live

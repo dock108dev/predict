@@ -152,14 +152,22 @@ class SGODashboardDelivery(PregameFixture):
         ledger_path = folder / "sportsgameodds-ledger.sqlite3"
         ledger = ObjectLedger(ledger_path)
         reset = at + timedelta(days=1)
-        ledger.create_window("fixture", limit=100, initial_used=4, reserve=10,
-                             reset_at=reset, requests_per_minute=10)
+        ledger.create_window(
+            "fixture",
+            limit=100,
+            initial_used=4,
+            reserve=10,
+            reset_at=reset,
+            requests_per_minute=10,
+        )
         self.service.database_mode = True
         self.service.sink = ingress
         self.service.ingress = Ingress(self.service)
         self.enterContext(patch.object(ingress, "finish", return_value={}))
         transport = SimpleNamespace(fetch=AsyncMock())
-        worker = SportsGameOddsWorker(self.service, transport=transport, ledger_path=ledger_path)
+        worker = SportsGameOddsWorker(
+            self.service, transport=transport, ledger_path=ledger_path
+        )
         worker.key = "disposable-test"
         worker.state = AsyncMock()
         worker.ledger = ledger
@@ -167,17 +175,29 @@ class SGODashboardDelivery(PregameFixture):
 
         async def usage():
             charged = ledger.status("fixture")["charged"]
-            return dict(used=4 + charged, limit=100, reset_at=reset,
-                        requests_per_minute=10, at=datetime.now(timezone.utc))
+            return dict(
+                used=4 + charged,
+                limit=100,
+                reset_at=reset,
+                requests_per_minute=10,
+                at=datetime.now(timezone.utc),
+            )
 
         worker.collector = GuardedPageCollector(
-            ledger, "fixture", transport, controls=worker.controls, account_usage=usage,
-            receipt_retainer=worker.retain_original, eligible=worker.request_in_scope_async,
+            ledger,
+            "fixture",
+            transport,
+            controls=worker.controls,
+            account_usage=usage,
+            receipt_retainer=worker.retain_original,
+            eligible=worker.request_in_scope_async,
             eligible_after_reservation=worker.dispatch_in_scope,
         )
         fixture_event = schedule["data"][0]["eventID"]
         # Seed the worker's known schedule from the fixture admitted above.
-        worker.events[fixture_event] = dict(phase="pregame", starts_at=(at + timedelta(hours=1)).isoformat())
+        worker.events[fixture_event] = dict(
+            phase="pregame", starts_at=(at + timedelta(hours=1)).isoformat()
+        )
         self.enterContext(patch("app.storage.store.connect", self.connect))
 
         async def commit_reference(data, *, material=True, retry=False):
@@ -185,7 +205,9 @@ class SGODashboardDelivery(PregameFixture):
             self.at = received
             self.state.write(self.service)
             raw = json.dumps(data).encode()
-            transport.fetch.return_value = PageResponse(200, raw, received.isoformat(), None)
+            transport.fetch.return_value = PageResponse(
+                200, raw, received.isoformat(), None
+            )
             attempts_before = transport.fetch.await_count
             retried_receipts = []
 
@@ -197,22 +219,29 @@ class SGODashboardDelivery(PregameFixture):
                     db.execute("SELECT pg_sleep(0.02)")
 
             params = worker.params(event_ids=[fixture_event])
-            with patch("app.storage.acquisition_snapshot.accept_working_receipt",
-                       side_effect=inject_timeout_after_index):
+            with patch(
+                "app.storage.acquisition_snapshot.accept_working_receipt",
+                side_effect=inject_timeout_after_index,
+            ):
                 page = await worker._fetch(params)
             self.assertEqual(transport.fetch.await_count, attempts_before + 1)
             self.assertEqual(retried_receipts, [page.attempt_id] * (2 if retry else 1))
-            retained, body = read_original(worker.metrics["original_receipt"]["id"],
-                                           root=worker.original_response_root)
+            retained, body = read_original(
+                worker.metrics["original_receipt"]["id"],
+                root=worker.original_response_root,
+            )
             self.assertEqual(body, raw)
             self.assertEqual(retained["request_scope"], params)
             self.assertNotIn("polymarket", params["bookmakerID"].split(","))
             attempt = ingress.metrics["recent_sgo_preparations"][-1]
             self.assertEqual(attempt["transaction_retries"], int(retry))
             with ledger._connect() as ledger_db:
-                trace, = ledger_db.execute("""SELECT t.query,t.response_sha256,r.charged
+                (trace,) = ledger_db.execute(
+                    """SELECT t.query,t.response_sha256,r.charged
                     FROM sgo_request_trace t JOIN sgo_object_reservation r ON r.id=t.reservation_id
-                    WHERE t.reservation_id=?""", (page.attempt_id,))
+                    WHERE t.reservation_id=?""",
+                    (page.attempt_id,),
+                )
             self.assertEqual(json.loads(trace[0]), params)
             self.assertEqual(trace[1:], (page.receipt_sha256, 1))
             with self.connect() as db:
@@ -221,23 +250,36 @@ class SGODashboardDelivery(PregameFixture):
                        JOIN native_trading_snapshot s ON s.id=o.snapshot_id WHERE o.id=%s""",
                     (initial["id"],),
                 ).fetchone()["payload"]
-                indexed, = db.execute("""SELECT p.request_scope,r.receipt_sha256
+                (indexed,) = db.execute(
+                    """SELECT p.request_scope,r.receipt_sha256
                     FROM market_pull_receipt r JOIN market_pull p USING(pull_id)
-                    WHERE r.attempt_id=%s""", (page.attempt_id,))
-                saved_item, = db.execute("""SELECT destinations FROM receipt_audit_item
-                    WHERE receipt_id=%s AND locator=%s""", ("sgo:" + page.attempt_id, fixture_event))
-                admission = db.execute("""SELECT admitted_at FROM delivery_clock
+                    WHERE r.attempt_id=%s""",
+                    (page.attempt_id,),
+                )
+                (saved_item,) = db.execute(
+                    """SELECT destinations FROM receipt_audit_item
+                    WHERE receipt_id=%s AND locator=%s""",
+                    ("sgo:" + page.attempt_id, fixture_event),
+                )
+                admission = db.execute(
+                    """SELECT admitted_at FROM delivery_clock
                     WHERE provider='sportsgameodds' AND league='NBA' AND received_at=%s""",
-                    (received,)).fetchone()["admitted_at"]
-            self.assertEqual(indexed, dict(request_scope=params, receipt_sha256=page.receipt_sha256))
+                    (received,),
+                ).fetchone()["admitted_at"]
+            self.assertEqual(
+                indexed, dict(request_scope=params, receipt_sha256=page.receipt_sha256)
+            )
             if material:
                 witness = commit["sgo_delivery"]
                 self.assertEqual(witness["received_at"], received.isoformat())
                 self.assertEqual(witness["receipt_sha256"], attempt["receipt_sha256"])
                 self.assertEqual(witness["receipt_id"], "sgo:" + page.attempt_id)
                 self.assertTrue(witness["inputs"])
-                self.assertTrue(set(witness["inputs"]).issubset(
-                    {link["id"] for link in saved_item["destinations"]["links"]}))
+                self.assertTrue(
+                    set(witness["inputs"]).issubset(
+                        {link["id"] for link in saved_item["destinations"]["links"]}
+                    )
+                )
             else:
                 self.assertEqual(commit["row"], initial)
                 self.assertEqual(attempt["dashboard_offers"], 0)
@@ -369,11 +411,14 @@ class SGODashboardDelivery(PregameFixture):
             def record_response(response):
                 endpoint = urlparse(response.url).path
                 if response.ok and endpoint in (
-                    "/api/research/dashboard", "/api/research/dashboard-live",
+                    "/api/research/dashboard",
+                    "/api/research/dashboard-live",
                     "/api/research/dashboard-liquidity",
                 ):
                     responses.append(response)
-                    response_clocks[response] = datetime.now(timezone.utc).timestamp() * 1000
+                    response_clocks[response] = (
+                        datetime.now(timezone.utc).timestamp() * 1000
+                    )
 
             tab.on(
                 "request",
@@ -720,30 +765,56 @@ class SGODashboardDelivery(PregameFixture):
                 for response, packet in zip(responses, packets):
                     route = urlparse(response.url).path
                     if route == "/api/research/dashboard-liquidity":
-                        quotes = ((packet.get("result") or {}).get("preview_offer") or {},)
+                        quotes = (
+                            (packet.get("result") or {}).get("preview_offer") or {},
+                        )
                         surface = "follow"
                     else:
-                        quotes = (*packet.get("rows", ()), *packet.get("tracked_offers", ()))
+                        quotes = (
+                            *packet.get("rows", ()),
+                            *packet.get("tracked_offers", ()),
+                        )
                         surface = "dashboard"
-                    if any(quote.get("revision") == committed_row["revision"] for quote in quotes):
-                        browser_responses.setdefault(surface, []).append(dict(
-                            route=route, at_ms=response_clocks[response], operation_id=packet.get("operation_id")))
+                    if any(
+                        quote.get("revision") == committed_row["revision"]
+                        for quote in quotes
+                    ):
+                        browser_responses.setdefault(surface, []).append(
+                            dict(
+                                route=route,
+                                at_ms=response_clocks[response],
+                                operation_id=packet.get("operation_id"),
+                            )
+                        )
                 self.assertEqual(set(browser_responses), set(first_frames))
                 exact_visible_marks = {
-                    surface: [mark["detail"] for mark in marks
-                              if mark["name"] == f"predict-{surface}-visible"
-                              and committed_row["revision"] in mark["detail"]["revisions"]
-                              and any(reply["operation_id"] == mark["detail"]["operation_id"]
-                                      for reply in browser_responses[surface])]
+                    surface: [
+                        mark["detail"]
+                        for mark in marks
+                        if mark["name"] == f"predict-{surface}-visible"
+                        and committed_row["revision"] in mark["detail"]["revisions"]
+                        and any(
+                            reply["operation_id"] == mark["detail"]["operation_id"]
+                            for reply in browser_responses[surface]
+                        )
+                    ]
                     for surface in first_frames
                 }
                 if kind == "price_change":
-                    self.assertTrue(any(reply["route"] == "/api/research/dashboard-live"
-                                        for reply in browser_responses["dashboard"]))
+                    self.assertTrue(
+                        any(
+                            reply["route"] == "/api/research/dashboard-live"
+                            for reply in browser_responses["dashboard"]
+                        )
+                    )
                     self.assertTrue(exact_visible_marks["dashboard"], marks[-8:])
                     self.assertTrue(exact_visible_marks["follow"], marks[-8:])
                 measurements[kind] = dict(
-                    receipt={key: value for key, value in clocks.items() if not key.endswith("_ms")},
+                    receipt={
+                        key: value
+                        for key, value in clocks.items()
+                        if not key.endswith("_ms")
+                    },
                     revision=committed_row["revision"],
                     browser_responses=browser_responses,
                     viewport_marks=exact_visible_marks,
@@ -763,7 +834,8 @@ class SGODashboardDelivery(PregameFixture):
                     },
                     receipt_to_visible_frame_ms={
                         surface: round(first_visible[surface]["at"] - receipt, 1)
-                        if surface in first_visible else None
+                        if surface in first_visible
+                        else None
                         for surface in first_frames
                     },
                 )

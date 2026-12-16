@@ -20,6 +20,7 @@ from lane_targets import (
     DATA_FLOW_AUDIT_TEST,
     DASHBOARD_FOCUS_SQL,
     DASHBOARD_PAIR_BROWSER,
+    DASHBOARD_WORKSPACE_JOURNEYS,
     DATA_BROWSER,
     PAPER_FIRST_DECISION_BROWSER,
     PAPER_FIRST_DECISION_SQL,
@@ -28,6 +29,7 @@ from lane_targets import (
     SGO_DASHBOARD_DELIVERY_SQL,
     SGO_EXPERIMENT_SQL,
     SGO_MONITOR_SQL,
+    FOCUSED_BACKEND_TESTS,
     native_dashboard_path,
     receipt_audit_backend_path,
     required_browser_targets,
@@ -95,12 +97,15 @@ MIXED_SQL = {
     "tests/test_t10_recovery.py": ("DatedD1RecoverySQL", "RecoverySQL"),
 }
 DASHBOARD_PAIR_SQL = "tests/test_dashboard_pair_sql.py"
-BASELINE_BROWSER = {
-    DASHBOARD_PAIR_BROWSER,
-    "browser_tests/test_dashboard_workspace.py",
-    "browser_tests/test_experiment_workspace.py",
-    "browser_tests/test_paper_campaign_integration.py",
-} | DATA_BROWSER
+BASELINE_BROWSER = (
+    {
+        DASHBOARD_PAIR_BROWSER,
+        "browser_tests/test_experiment_workspace.py",
+        "browser_tests/test_paper_campaign_integration.py",
+    }
+    | DATA_BROWSER
+    | DASHBOARD_WORKSPACE_JOURNEYS
+)
 DOMAINS = {
     "collection": {
         "tests/test_sportsgameodds_adapter.py",
@@ -181,6 +186,10 @@ def plan(root, paths, *, broad=False):
         ):
             continue
         browser.update(workspace_browser(path))
+        if path in FOCUSED_BACKEND_TESTS:
+            owning_unit, owning_sql = FOCUSED_BACKEND_TESTS[path]
+            pure.update(owning_unit)
+            sql.update(owning_sql)
         if receipt_audit_backend_path(path):
             pure.update({RECEIPT_AUDIT_API, DATA_FLOW_AUDIT_TEST})
             sql.add(RECEIPT_AUDIT_SQL)
@@ -737,8 +746,10 @@ def github(path):
     )
 
 
-def cancelled_before_release(prefix, run):
-    if run.get("conclusion") != "cancelled" or run["run_attempt"] != 1:
+def stopped_before_release(prefix, run):
+    conclusion = run.get("conclusion")
+    # A skipped release in a rerun gives no evidence about earlier attempts.
+    if conclusion not in {"failure", "cancelled"} or run["run_attempt"] != 1:
         return False
     value = json.loads(
         github(
@@ -746,25 +757,35 @@ def cancelled_before_release(prefix, run):
         )
     )
     jobs = value["jobs"]
-    if len(jobs) != value["total_count"] or not 1 <= len(jobs) <= 2:
+    minimum_jobs = 1 if conclusion == "cancelled" else 2
+    if (
+        value["total_count"] != len(jobs)
+        or not minimum_jobs <= len(jobs) <= 2
+        or any(
+            job["status"] != "completed"
+            or (job["run_id"], job["run_attempt"], job["head_sha"])
+            != (run["id"], run["run_attempt"], run["head_sha"])
+            for job in jobs
+        )
+    ):
         return False
     candidate = [
         job
         for job in jobs
         if job["name"] == "Select release checks and run affected browser tests"
     ]
+    release_results = (
+        {"skipped", "cancelled"} if conclusion == "cancelled" else {"skipped"}
+    )
     return (
         len(candidate) == 1
-        and candidate[0]["conclusion"] in ("failure", "cancelled")
+        and candidate[0]["conclusion"] in ("failure", conclusion)
         and all(
-            job["status"] == "completed"
-            and (
-                job is candidate[0]
-                or (
-                    job["name"] == "Personal beta checks and deploy"
-                    and job["conclusion"] in ("cancelled", "skipped")
-                    and job["steps"] == []
-                )
+            job is candidate[0]
+            or (
+                job["name"] == "Personal beta checks and deploy"
+                and job["conclusion"] in release_results
+                and job["steps"] == []
             )
             for job in jobs
         )
@@ -784,16 +805,18 @@ def installed_release(repository, run_id):
         if str(run["id"]) == run_id:
             continue
         name = f"personal-beta-{run['id']}-{run['run_attempt']}"
-        artifacts = json.loads(
-            github(f"{prefix}/runs/{run['id']}/artifacts?name={name}")
-        )["artifacts"]
+        listing = json.loads(github(f"{prefix}/runs/{run['id']}/artifacts?name={name}"))
+        artifacts = listing["artifacts"]
         matches = [
             item for item in artifacts if item["name"] == name and not item["expired"]
         ]
         if len(matches) != 1:
-            if not artifacts and cancelled_before_release(prefix, run):
-                # GitHub can create a cancelled placeholder for the dependent
-                # release even though its required candidate job never passed.
+            if (
+                not artifacts
+                and listing.get("total_count") == 0
+                and stopped_before_release(prefix, run)
+            ):
+                # Exact job evidence proves the dependent release never started.
                 continue
             # The newest evidence is ambiguous. An older completion might omit
             # files reverted after this release, so select the broad baseline.

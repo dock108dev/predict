@@ -21,15 +21,11 @@ SportsGameOdds / Kalshi direct / Polymarket US direct
 
 Acquisition route and represented venue are separate fields. Supported scope
 covers NFL, NCAAF, NBA, NCAAB, MLB and NHL full-game winners, spreads and totals;
-the configuration selects the enabled subset. The sample configuration sets
-`direct_kalshi_enabled=false` and `direct_polymarket_us_enabled=false`, routing
-those venue observations through SportsGameOdds when aggregate collection is
-enabled. Both direct adapters remain available.
-
-The current SGO mapping displays its `polymarket` bookmaker as Polymarket US.
-That product identity has not been independently established; the original
-bookmaker ID and `source.provider=sportsgameodds` remain recorded. Changing
-routes does not rename an observation's source history.
+the configuration selects the enabled subset. The Polymarket US working-price
+route uses only native evidence. Older captured SportsGameOdds records retain
+their `polymarket` bookmaker and `source.provider=sportsgameodds` provenance.
+The [source configuration guide](configuration.md#source-configuration)
+explains the direct-adapter flags, independent Dashboard collector and source pause.
 
 Existing Stop, source pauses, account limits, reservations and holds remain owned
 by acquisition. No dashboard request starts a provider request or durable calculation job.

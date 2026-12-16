@@ -583,6 +583,68 @@ class CalculationIsolation(unittest.IsolatedAsyncioTestCase):
 
 
 class RuntimeFailureHandling(IsolatedRuntimeClient):
+    async def test_paper_process_launch_retries_and_stop_clears_lane_retry_deadlines(self):
+        import asyncio
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from app.collection import data_runtime
+
+        service = SimpleNamespace(issue=Mock())
+        runtime = data_runtime.DataRuntime(service=service)
+        progressed = asyncio.Event()
+        record = runtime.record_paper_health
+        seen = []
+
+        def report(name, frame):
+            record(name, frame)
+            seen.append((name, frame.copy()))
+            if name == 'grading' and frame['state'] == 'running':
+                progressed.set()
+
+        committed = AT.isoformat()
+        frames = iter((
+            dict(worker='decisions', status=dict(state='failed', reason='database_permission_denied',
+                 sqlstate='42501', retry_at=None)),
+            dict(worker='grading', status=dict(state='running', reason=None, last_committed_at=committed)),
+        ))
+
+        async def readline():
+            frame = next(frames, None)
+            if frame:
+                return json.dumps(frame).encode() + b'\n'
+            await asyncio.Future()
+
+        child = SimpleNamespace(stdout=SimpleNamespace(readline=readline), returncode=None, wait=AsyncMock())
+
+        def terminate():
+            child.returncode = -15
+
+        child.terminate = Mock(side_effect=terminate)
+        launch = AsyncMock(side_effect=[OSError('fixture-private-detail')] * 7 + [child])
+        with (patch.object(data_runtime.asyncio, 'create_subprocess_exec', launch),
+              patch.dict(data_runtime.DEFAULT, {'backoff_seconds': (.001,)}),
+              patch.object(runtime, 'record_paper_health', side_effect=report),
+              self.assertLogs(data_runtime.__name__, level='ERROR') as logs):
+            supervisor = asyncio.create_task(data_runtime.supervise_paper_results(runtime))
+            try:
+                await asyncio.wait_for(progressed.wait(), 2)
+                self.assertEqual(launch.await_count, 8)
+                self.assertEqual(runtime.paper_health['decisions']['state'], 'failed')
+                self.assertEqual(runtime.paper_health['grading']['state'], 'running')
+                self.assertTrue(any(frame['failures'] == 7 and frame['retry_at']
+                                   for _, frame in seen if frame.get('reason') == 'paper_worker_start_failed'))
+            finally:
+                runtime.stopping.set()
+                supervisor.cancel()
+                await asyncio.gather(supervisor, return_exceptions=True)
+        child.terminate.assert_called_once()
+        self.assertNotIn('fixture-private-detail', '\n'.join(logs.output))
+        self.assertEqual([row['state'] for row in runtime.paper_health.values()], ['stopped', 'stopped'])
+        self.assertTrue(all('retry_at' not in row for row in runtime.paper_health.values()))
+        self.assertEqual(runtime.paper_health['grading']['last_committed_at'], committed)
+
     def runtime(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock

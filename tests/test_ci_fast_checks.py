@@ -314,23 +314,51 @@ def test_manual_recovery_can_select_broad_checks_without_using_a_stale_receipt(
 
 
 @pytest.mark.parametrize(
-    ("job_history", "total_count", "expected_broad"),
+    ("conclusion", "job_history", "total_count", "expected_broad"),
     [
-        pytest.param("candidate_only", 1, False, id="only-candidate"),
-        pytest.param("personal_empty", 2, False, id="cancelled-deploy-placeholder"),
-        pytest.param("personal_started", 2, True, id="deployment-could-have-started"),
-        pytest.param("personal_unknown", 2, True, id="missing-deploy-step-evidence"),
-        pytest.param("candidate_only", 2, True, id="incomplete-listing"),
-        pytest.param("empty", 0, True, id="empty-listing"),
-        pytest.param("rerun", 1, True, id="previous-attempt-could-have-deployed"),
+        pytest.param("cancelled", "candidate_only", 1, False, id="only-candidate"),
+        pytest.param(
+            "cancelled", "personal_empty", 2, False, id="cancelled-deploy-placeholder"
+        ),
+        pytest.param(
+            "cancelled", "personal_started", 2, True, id="deployment-could-have-started"
+        ),
+        pytest.param(
+            "cancelled", "personal_unknown", 2, True, id="missing-deploy-step-evidence"
+        ),
+        pytest.param("cancelled", "candidate_only", 2, True, id="incomplete-listing"),
+        pytest.param("cancelled", "empty", 0, True, id="empty-listing"),
+        pytest.param(
+            "cancelled", "rerun", 1, True, id="previous-attempt-could-have-deployed"
+        ),
+        pytest.param(
+            "failure", "personal_empty", 2, False, id="failed-preflight-skipped-deploy"
+        ),
+        pytest.param(
+            "failure", "personal_started", 2, True, id="skipped-deploy-lists-a-step"
+        ),
+        pytest.param(
+            "failure", "candidate_only", 1, True, id="missing-dependent-release-job"
+        ),
+        pytest.param("failure", "wrong_sha", 2, True, id="wrong-job-revision"),
+        pytest.param("failure", "wrong_attempt", 2, True, id="wrong-job-attempt"),
+        pytest.param("failure", "wrong_run", 2, True, id="wrong-job-run"),
+        pytest.param(
+            "failure",
+            "artifact_list_unknown",
+            2,
+            True,
+            id="incomplete-artifact-listing",
+        ),
     ],
 )
-def test_cancelled_attempt_without_receipt_needs_complete_predeploy_evidence(
-    monkeypatch, job_history, total_count, expected_broad
+def test_unsuccessful_attempt_without_receipt_needs_complete_predeploy_evidence(
+    monkeypatch, conclusion, job_history, total_count, expected_broad
 ):
     module = load("fast_checks")
-    base, head = "a" * 40, "b" * 40
+    base, failed, head = "a" * 40, "b" * 40, "c" * 40
     changed = "app/dashboard/research_api.py"
+    correction = "tests/test_experiment_api.py"
     attempt = 2 if job_history == "rerun" else 1
     jobs = []
     if job_history != "empty":
@@ -338,14 +366,14 @@ def test_cancelled_attempt_without_receipt_needs_complete_predeploy_evidence(
             dict(
                 name="Select release checks and run affected browser tests",
                 status="completed",
-                conclusion="cancelled",
+                conclusion=conclusion,
             )
         )
-    if job_history.startswith("personal_"):
+    if job_history.startswith(("personal_", "wrong_", "artifact_")):
         personal = dict(
             name="Personal beta checks and deploy",
             status="completed",
-            conclusion="cancelled",
+            conclusion="cancelled" if conclusion == "cancelled" else "skipped",
         )
         if job_history != "personal_unknown":
             personal["steps"] = (
@@ -362,16 +390,20 @@ def test_cancelled_attempt_without_receipt_needs_complete_predeploy_evidence(
                     "workflow_runs": [
                         dict(
                             id=43,
-                            head_sha=head,
+                            head_sha=failed,
                             run_attempt=attempt,
-                            conclusion="cancelled",
+                            conclusion=conclusion,
                         ),
                         dict(id=42, head_sha=base, run_attempt=1, conclusion="success"),
                     ]
                 }
             ).encode()
         if "/runs/43/artifacts?" in path:
-            return b'{"artifacts":[]}'
+            return (
+                b'{"artifacts":[]}'
+                if job_history == "artifact_list_unknown"
+                else b'{"total_count":0,"artifacts":[]}'
+            )
         if "/runs/43/attempts/" in path:
             assert attempt == 1 and path.split("?")[0].endswith(
                 "/runs/43/attempts/1/jobs"
@@ -379,7 +411,15 @@ def test_cancelled_attempt_without_receipt_needs_complete_predeploy_evidence(
             return json.dumps(
                 dict(
                     total_count=total_count,
-                    jobs=[dict(job, run_id=43, run_attempt=1) for job in jobs],
+                    jobs=[
+                        dict(
+                            job,
+                            run_id=44 if job_history == "wrong_run" else 43,
+                            run_attempt=2 if job_history == "wrong_attempt" else 1,
+                            head_sha=head if job_history == "wrong_sha" else failed,
+                        )
+                        for job in jobs
+                    ],
                 )
             ).encode()
         assert not expected_broad, path
@@ -408,7 +448,10 @@ def test_cancelled_attempt_without_receipt_needs_complete_predeploy_evidence(
             dict(
                 status="ahead",
                 merge_base_commit={"sha": base},
-                files=[{"filename": changed, "status": "modified"}],
+                files=[
+                    {"filename": name, "status": "modified"}
+                    for name in (changed, correction)
+                ],
             )
         ).encode()
 
@@ -420,7 +463,7 @@ def test_cancelled_attempt_without_receipt_needs_complete_predeploy_evidence(
         assert "receipt" in result["reason"]
     else:
         assert result["base"] == base and result["base_run"] == 42
-        assert result["paths"] == [changed]
+        assert result["paths"] == [changed, correction]
 
 
 @pytest.mark.parametrize(
@@ -500,9 +543,14 @@ def test_exact_audit_path_mappings_run_in_the_owning_lane():
         module.DASHBOARD_PAIR_BROWSER,
         "browser_tests/test_dashboard_win_target.py",
         "browser_tests/test_dashboard_workspace.py",
+        "browser_tests/test_dashboard_workspace_sql.py",
         "browser_tests/test_sgo_dashboard_delivery.py",
     ]
     assert module.DASHBOARD_PAIR_SQL in command(dashboard, "postgres")
+    assert selected("browser_tests/dashboard_workspace_support.py")["browser"] == [
+        "browser_tests/test_dashboard_workspace.py",
+        "browser_tests/test_dashboard_workspace_sql.py",
+    ]
 
 
 def test_receipt_audit_backend_selects_the_api_storage_and_browser():
@@ -635,6 +683,84 @@ def test_novig_week_report_changes_run_the_owner_browser_in_the_sql_lane():
     target = module.NOVIG_PAPER_BROWSER
     assert target in selected("app/research/novig_week_report.py")["browser"]
     assert target in module.SQL_BROWSER
+
+
+def test_paper_connection_source_checks_settings_and_disposable_state():
+    result = selected("app/dashboard/paper_connection_settings.py")
+    assert "tests/test_execution_framework.py" in command(result, "portable")
+    assert "tests/test_execution_framework.py::ExecutionSQL" in command(
+        result, "postgres"
+    )
+    assert set(result["browser"]) == {
+        "browser_tests/test_activity_mode_ui.py",
+        "browser_tests/test_novig_paper_week.py",
+    }
+
+
+def test_raw_retention_and_owner_session_sources_select_owning_tests():
+    raw = selected("app/storage/raw_failures.py")
+    assert "tests/test_security_hardening.py" in command(raw, "portable")
+    assert {
+        "tests/test_sc09_bulk_sql.py",
+        "tests/test_storage_maintenance_sql.py",
+    } <= set(command(raw, "postgres"))
+    assert "tests/test_owner_remember_cookie.py" in command(
+        selected("app/dashboard/owner_session.py"), "portable"
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "domain", "unit", "base_sql", "sql"),
+    [
+        (
+            "app/collection/novig_v3_stream.py",
+            "collection",
+            {"tests/test_novig_v3_stream.py", "tests/test_novig_live_fee.py"},
+            {"tests/test_experiment_acquisition_sql.py"},
+            {"tests/test_novig_current_admission.py"},
+        ),
+        (
+            "app/storage/ordinary_publication.py",
+            "research",
+            {"tests/test_novig_live_fee.py"},
+            load("fast_checks").SQL_CORE,
+            {
+                "tests/test_novig_current_admission.py",
+                *(
+                    "tests/test_ordinary_publication_sql.py::OrdinarySQL::" + name
+                    for name in (
+                        "test_current_native_quote_expires_and_rotation_preserves_only_the_stored_price",
+                        "test_stop_pause_reconnect_expiry_and_policy_do_not_renew_prices",
+                        "test_fee_expiry_does_not_withdraw_gross_or_renew_source_clock",
+                        "test_failed_successor_rolls_back_staged_components",
+                    )
+                ),
+            },
+        ),
+    ],
+)
+def test_source_only_authority_changes_select_exact_owning_contracts(
+    source, domain, unit, base_sql, sql
+):
+    module = load("fast_checks")
+    result = selected(source)
+    assert not result["browser"]
+    pure = set(command(result, "portable")[5:])
+    postgres = set(command(result, "postgres")[6:])
+    assert pure == module.CORE | module.DOMAINS[domain] | unit
+    assert postgres == base_sql | sql
+    broad = module.plan(ROOT, [], broad=True)
+    assert unit <= set(command(broad, "portable"))
+    broad_sql = set(command(broad, "postgres"))
+    assert all(
+        target in broad_sql or target.split("::")[0] in broad_sql for target in sql
+    )
+
+    local = load("affected").plan(ROOT, [source])
+    assert not local["fallback"]
+    local_unit, local_sql = local["commands"]
+    assert set(local_unit[4:]) == unit
+    assert set(local_sql[3:]) == sql
 
 
 @pytest.mark.parametrize(

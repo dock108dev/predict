@@ -224,7 +224,6 @@ def save_failure(source, raw, received_at, generation, stage):
             "(kind,scope,position,source,received_at,failure_generation,failure_stage,disposition,receipt_sha256,wire_bytes,wire_body) "
             "VALUES ('failure','',nextval('acquisition_failure_id'),%s,%s,%s,%s,%s,%s,%s,%s)",
             (source,received_at,generation,stage,'unusable_not_math_eligible',sha256(raw).hexdigest(),len(raw),raw))
-        db.execute("DELETE FROM acquisition_receipt WHERE kind='failure' AND received_at<now()-interval '1 day'")
         db.execute("DELETE FROM acquisition_receipt WHERE kind='failure' AND source=%s AND position NOT IN "
             "(SELECT position FROM acquisition_receipt WHERE kind='failure' AND source=%s ORDER BY position DESC LIMIT 64)",
             (source,source))

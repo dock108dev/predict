@@ -58,6 +58,8 @@ def test_dated_offer_export_streams_partial_body_and_preserves_canonical_digest(
                 patch("app.research.workspace.offer_export_plan", return_value=(fields, games, {})), \
                 patch("app.research.workspace.offer_export_game", side_effect=read_game):
             async with TestClient(TestServer(app)) as client:
+                head = await client.head(f"{BASE}/runs/{run}/offers")
+                assert head.status == 405 and not statements
                 try:
                     async with asyncio.timeout(3):
                         response = await client.get(f"{BASE}/runs/{run}/offers")

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 from time import monotonic
+from uuid import uuid4
 
 from .current_ingress import call, operation
 from .current_policy import ROOT, PregameWindowClosed, aggregate_scope, live_enabled
@@ -164,6 +165,7 @@ class SportsGameOddsWorker:
         self.request_limit = 1
         self.collection_run = None
         self.ordinary_dispatch_deadline = None
+        self.ordinary_page_lease = None
         self.activity_status = None
         self.activity_reader = activity_reader
         # Ordinary collection and the scheduled experiment share one paid
@@ -243,7 +245,7 @@ class SportsGameOddsWorker:
         from app.storage.store import connect
 
         with connect() as db:
-            return renew_ordinary_page(db, pull_id)
+            return renew_ordinary_page(db, pull_id, lease_id=self.ordinary_page_lease)
 
     def request_storage_interval(self):
         """Let the owned page settle and publish, then prevent another dispatch."""
@@ -501,6 +503,18 @@ class SportsGameOddsWorker:
                     complete_venues=[], received_at=received_at, receipt_index=receipt_index,
                     receipt_retrieval=retrieval, checkpoint_receipt=checkpoint), states)
 
+    @operation
+    def admit_receipt(self, receipt, retrieval, checkpoint):
+        control = self.controls()
+        if control['stopped'] or control['source_paused']:
+            raise asyncio.CancelledError()
+        if receipt['membership']['event_ids']:
+            receipt = dict(receipt, membership=dict(receipt['membership'], receipt_only=True))
+        return (yield (dict(type='sgo_receipt_only', source='sportsgameodds',
+                           receipt_sha256=receipt['receipt_sha256'], receipt_index=receipt,
+                           receipt_retrieval=retrieval, checkpoint_receipt=checkpoint),
+                       deepcopy(self.service.states)))
+
     @staticmethod
     def _prepare_page(page, ingress_bytes, collection_run=None):
         from app.dashboard.current_contract import packed_size
@@ -525,9 +539,6 @@ class SportsGameOddsWorker:
     async def _publish(self, page, *, include_alternates=False, receipt_index=None, retrieval=None,
                        checkpoint=False):
         from .bulk_checkpoint import owned_thread
-        from app.storage.acquisition_snapshot import accept_working_receipt
-        from app.storage.sgo_receipt_audit import record
-        from app.storage.store import connect
 
         tick = monotonic()
         # Large alternate pages used to prepare and serialize on the same
@@ -537,22 +548,22 @@ class SportsGameOddsWorker:
         self.metrics['excluded'] += excluded
         if prepared is None:
             if receipt_index is not None:
-                # An accepted empty/filtered page owns receipt membership and
-                # cursor progress even when there is no working row to write.
-                def retain_empty():
-                    with connect() as db:
-                        accept_working_receipt(db, receipt_index, checkpoint=checkpoint,
-                                               retrieval=retrieval)
-                        record(db, receipt_index, retrieval=retrieval)
-                await owned_thread(retain_empty)
+                result = await call(self.service, self.admit_receipt, receipt_index, retrieval, checkpoint)
+                timings.update(sql_committed_at=result['sql_committed_at'], receipt_audit=result['receipt_audit'])
+                self.metrics.update(last_commit_error=None, receipt_audit=result['receipt_audit'])
             return timings
         timings['normalized_rows'] = len(prepared['records'])
         timings['reference_rows'] = len(prepared['reference_rows'])
         # The entire page is one source-revocable transaction: prices and
         # reference evidence cannot become visible at different revisions.
         tick = monotonic()
-        await call(self.service, self.admit, **prepared, include_alternates=include_alternates,
-                   receipt_index=receipt_index, retrieval=retrieval, checkpoint=checkpoint)
+        result = await call(self.service, self.admit, **prepared, include_alternates=include_alternates,
+                            receipt_index=receipt_index, retrieval=retrieval, checkpoint=checkpoint)
+        if isinstance(result, dict):
+            if audit := result.get('receipt_audit'):
+                timings['receipt_audit'] = self.metrics['receipt_audit'] = audit
+            if committed_at := result.get('sql_committed_at'):
+                timings['sql_committed_at'] = committed_at
         timings['ingress_call_seconds'] = monotonic()-tick
         timings['ingress_returned_at'] = clock().isoformat()
         self.metrics.update(last_publication_at=timings['ingress_returned_at'], last_commit_error=None)
@@ -621,14 +632,15 @@ class SportsGameOddsWorker:
         from app.storage.acquisition_snapshot import begin
         from app.storage.store import connect
         with connect() as db:
-            return begin(db, params, at=self.now())
+            return begin(db, params, at=self.now(), lease_id=self.ordinary_page_lease)
 
     def _reject_pull(self, page, *, reason, followed_cursor):
         from app.storage.acquisition_snapshot import reject_ordinary_page
         from app.storage.store import connect
 
         with connect() as db:
-            reject_ordinary_page(db, page, reason=reason, followed_cursor=followed_cursor)
+            reject_ordinary_page(db, page, reason=reason, followed_cursor=followed_cursor,
+                                 lease_id=self.ordinary_page_lease)
 
     def _finish_discovery(self, pull_id, traversal, reason):
         from app.storage.acquisition_snapshot import finish
@@ -640,12 +652,23 @@ class SportsGameOddsWorker:
                        details=dict(reason=reason, unique_events=len(traversal._seen_events),
                                     duplicate_events=traversal.duplicate_events, authoritative_absence=False))
 
-    def _fail_pull(self, pull_id, state, reason, keep_cursor=False):
-        from app.storage.acquisition_snapshot import finish
+    def _fail_pull(self, pull_id, state, reason, keep_cursor=False, attempt_id=None):
+        from app.research.experiment import _lock
+        from app.storage.acquisition_snapshot import finish, owns_ordinary_page
         from app.storage.store import connect
-        with connect() as db:
+        with connect() as db, db.transaction():
+            _lock(db)
+            if attempt_id is not None:
+                accepted = db.execute('''SELECT membership FROM public.market_pull_receipt
+                    WHERE pull_id=%s AND attempt_id=%s''', (pull_id, attempt_id)).fetchone()
+                if accepted:
+                    membership = accepted['membership']
+                    return 'no_fact_rows' if membership.get('receipt_only') or not membership['event_ids'] else 'committed'
+            if not owns_ordinary_page(db, pull_id, self.ordinary_page_lease):
+                return
             if keep_cursor:
-                db.execute("""UPDATE public.market_pull SET details=(details-'ordinary_page_lease_until')||
+                db.execute("""UPDATE public.market_pull
+                    SET details=(details-'ordinary_page_lease_until'-'ordinary_page_lease_id')||
                     jsonb_build_object('last_failed_cursor_attempt',%s::text)
                     WHERE pull_id=%s AND state='in_progress'""", (reason, pull_id))
             else:
@@ -666,6 +689,7 @@ class SportsGameOddsWorker:
         from .bulk_checkpoint import owned_thread
         pull_id = None
         trace = None
+        self.ordinary_page_lease = str(uuid4())
         try:
             budget_admit(self.ledger, self.window_id, params['limit'] + self.experiment_reserved_objects, self.now())
             try:
@@ -770,7 +794,8 @@ class SportsGameOddsWorker:
                     from app.storage.acquisition_snapshot import receipt_index
                     if page.pull_id != pull_id:
                         raise ValueError('ordinary_pull_identity_mismatch')
-                    options.update(receipt_index=receipt_index(page), retrieval=retrieval)
+                    identity = dict(receipt_index(page), ordinary_page_lease_id=self.ordinary_page_lease)
+                    options.update(receipt_index=identity, retrieval=retrieval)
                 publish_timings = await self._publish(admitted_page, **options)
                 if isinstance(publish_timings, dict):
                     trace.update(publish_timings)
@@ -830,14 +855,33 @@ class SportsGameOddsWorker:
                     storage_retry = isinstance(exc, ActivityBudgetDelayed) and str(exc) == 'ordinary_storage_busy'
                     keep_cursor = bool(params.get('cursor')) and not isinstance(exc, RejectedCursor) and (
                         storage_retry or not getattr(self.service, 'activity_mode_enabled', False))
-                    await owned_thread(self._fail_pull, pull_id,
-                        'cancelled' if isinstance(exc, asyncio.CancelledError) else 'failed',
-                        bounded_failure_reason(exc), keep_cursor)
+                    try:
+                        accepted = await owned_thread(self._fail_pull, pull_id,
+                            'cancelled' if isinstance(exc, asyncio.CancelledError) else 'failed',
+                            bounded_failure_reason(exc), keep_cursor, (trace or {}).get('attempt_id'))
+                    except Exception as disposition_error:
+                        failure(__name__, 'sgo_pull_disposition_unconfirmed', disposition_error)
+                        if trace is not None:
+                            trace['pull_disposition'] = 'unconfirmed'
+                    else:
+                        if accepted and trace is not None:
+                            trace.update(state='complete', admission_state=accepted,
+                                         post_commit_interruption=type(exc).__name__)
+                            trace.pop('error', None)
+                            self.metrics.update(last_accepted_at=trace['received_at'], last_commit_error=None)
+                            if isinstance(exc, Exception) or (
+                                    isinstance(exc, asyncio.CancelledError) and not asyncio.current_task().cancelling()):
+                                # Ingress can discover a commit after local
+                                # adoption failed. Advance the scheduler with
+                                # that exact page unless its task was cancelled.
+                                self.events = next_events
+                                return page
             raise
         finally:
             self.collector.pull_id = None
             self.collector.parent_attempt_id = None
             self.collector.lane = None
+            self.ordinary_page_lease = None
             self.page_in_progress = False
             tick = monotonic()
             self._account_status()

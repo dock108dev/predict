@@ -57,10 +57,13 @@ deployment. It verifies the receipt's revision against the `main` workflow run
 and requires an ancestor comparison. A fixture-only follow-up therefore keeps
 the earlier failed application's changes and migration in the release plan.
 Publish-only runs and failures before SSH leave the prior base eligible. A
-cancelled run without a receipt also leaves it eligible if the exact attempt
-shows that the browser check blocked the release before any deploy step ran.
+failed or cancelled first attempt without a receipt also leaves it eligible when the
+exact attempt shows a failed preflight and a skipped release with zero deploy
+steps. The next plan compares against the last verified installed revision and
+includes changes carried over from the failed candidate.
 Ambiguous deployments, missing receipts, divergent history and capped comparisons
-broaden the focused checks and record why. After an out-of-band host image
+broaden the focused checks and record why. A skipped rerun leaves earlier deploy
+attempts unresolved. After an out-of-band host image
 rollback, manually dispatch CI with `broaden_validation=true` to qualify the
 candidate without relying on an older deployment receipt.
 
@@ -120,7 +123,7 @@ Use the existing [development environment](development.md#install-tools).
 .venv/bin/python scripts/ci/fast_checks.py --plan
 .venv/bin/python scripts/ci/fast_checks.py
 .venv/bin/python scripts/ci/fast_checks.py --paths app/research/experiment.py
-.venv/bin/python scripts/ci/fast_checks.py --browser --paths browser_tests/test_dashboard_workspace.py
+.venv/bin/python scripts/ci/fast_checks.py --browser --paths browser_tests/dashboard_workspace_support.py
 ```
 
 The plan prints the precise selected commands and browser targets. Local

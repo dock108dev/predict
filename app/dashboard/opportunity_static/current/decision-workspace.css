@@ -1,20 +1,20 @@
 :root .research-page.workbench-page.decision-workspace {
-  --decision-ink: light-dark(#141414, #f2f2f2);
-  --decision-muted: light-dark(#505050, #b8b8b8);
-  --decision-line: light-dark(#c9c9c9, #4c4c4c);
-  --decision-wash: light-dark(#f2f2f2, #262626);
-  --decision-accent: light-dark(#064fba, #8ab8ff);
+  --decision-ink: light-dark(#182638, #eef3f8);
+  --decision-muted: light-dark(#4e5d6b, #bdcbd6);
+  --decision-line: light-dark(#d8e2ea, #394955);
+  --decision-wash: light-dark(#ecf1f5, #252f3b);
+  --decision-accent: light-dark(#27668a, #9abacf);
   --decision-positive: light-dark(#006340, #65dca4);
   --decision-negative: light-dark(#a61326, #ff929e);
   --decision-warning: light-dark(#834000, #ffc275);
   --workbench-gutter: clamp(.8rem, 3vw, 2.75rem);
   --decision-nav-gap: clamp(.65rem, 2vw, 1.55rem);
   --workbench-warning: var(--decision-warning);
-  --p-bg: light-dark(#ffffff, #141414);
-  --p-surface: light-dark(#ffffff, #1b1b1b);
+  --p-bg: light-dark(#f6f8fa, #151b23);
+  --p-surface: light-dark(#fff, #1c2531);
   --p-alternate: var(--decision-wash);
-  --p-active: var(--decision-wash);
-  --p-hover: var(--decision-wash);
+  --p-hover: color-mix(in srgb, var(--p-accent) 20%, var(--p-surface));
+  --p-active: var(--p-hover);
   --p-ink: var(--decision-ink);
   --p-muted: var(--decision-muted);
   --p-line: var(--decision-line);
@@ -23,9 +23,9 @@
   --p-controlLine: light-dark(#848d99, #737e8c);
   --control-radius: .5rem;
   --control-height: 2.75rem;
-  --control-field: light-dark(#f8f9fb, #202224);
-  --control-hover: light-dark(#edf2f8, #292e35);
-  --control-strong-hover: light-dark(#08439a, #a6c9ff);
+  --control-field: light-dark(#f8fafb, #252f3b);
+  --control-hover: var(--p-hover);
+  --control-strong-hover: light-dark(#205675, #b3cede);
   --control-strong-text: light-dark(#fff, #101d30);
   --research-positive: var(--decision-positive);
   --research-negative: var(--decision-negative);
@@ -52,7 +52,7 @@
   min-height: 62px;
   padding: 0 max(var(--workbench-gutter), calc((100% - var(--workbench-width)) / 2 + var(--workbench-gutter)));
   border-block-end: 1px solid var(--line);
-  background: var(--p-bg);
+  background: var(--paper);
   color: var(--ink);
 }
 
@@ -78,12 +78,25 @@
 
 .workbench-page.decision-workspace .masthead nav a {
   min-height: 48px;
+  padding-inline: .35rem;
+  border-radius: var(--control-radius);
   color: var(--ink);
 }
 
-.workbench-page.decision-workspace .masthead nav a:is(:hover,[aria-current=page]) { color: var(--p-accent); }
-.workbench-page.decision-workspace .masthead nav a[aria-current=page]::after { background: currentColor; height:2px; }
-.workbench-page.decision-workspace .masthead nav a:focus-visible { outline-color: var(--p-focus); outline-offset: -2px; }
+.workbench-page.decision-workspace .masthead nav a:is(:hover, :focus-visible) {
+  background-color: var(--p-hover);
+  color: var(--p-accent);
+}
+.workbench-page.decision-workspace .masthead nav a[aria-current=page] { color: var(--p-accent); }
+.workbench-page.decision-workspace .masthead nav a[aria-current=page]::after {
+  background: currentColor;
+  height: 2px;
+  border-radius: 4px 4px 0 0;
+}
+.workbench-page.decision-workspace .masthead :is(nav a, .workspace-collection summary):focus-visible {
+  outline-color: var(--p-focus);
+  outline-offset: -2px;
+}
 
 .workbench-page.decision-workspace .workspace-collection {
   position: static;
@@ -182,6 +195,12 @@
   outline-offset: 2px;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .decision-workspace :is(.masthead nav a, button.control-primary, a.control-primary) {
+    transition: color 170ms ease, background-color 170ms ease, border-color 170ms ease;
+  }
+}
+
 .control-search {
   display: block;
   position: relative;
@@ -251,6 +270,7 @@ details[open] > summary.control-disclosure::after {
 .decision-workspace summary.control-disclosure:hover { background-color: var(--control-hover); }
 
 @media (forced-colors: active) {
+  .workbench-page.decision-workspace .masthead nav a[aria-current=page] { text-decoration: underline; }
   .decision-workspace select:not([multiple],[size]) {
     appearance: auto;
     background-image: none;
@@ -290,7 +310,7 @@ details[open] > summary.control-disclosure::after {
     --workbench-gutter: 12px;
     --decision-nav-gap: 8px;
   }
-  .workbench-page.decision-workspace .workspace-collection summary { max-width: 5.8rem; }
+  .workbench-page.decision-workspace .workspace-collection summary { max-width: min(8rem, 48vw); }
   .workbench-page.decision-workspace .masthead nav {
     order: 1;
     flex: 0 0 100%;
@@ -300,6 +320,6 @@ details[open] > summary.control-disclosure::after {
     gap: 0 .35rem;
     border-top: 1px solid var(--line);
   }
-  .workbench-page.decision-workspace .masthead nav a { min-height:44px; max-width:100%; overflow-wrap:anywhere; }
+  .workbench-page.decision-workspace .masthead nav a { min-height:44px; max-width:100%; padding-inline:.1rem; overflow-wrap:anywhere; }
   .workbench-page.decision-workspace .workspace-collection > div { z-index: 25; }
 }

@@ -22,7 +22,9 @@ from app.reference.records import Receipt, QuoteRevision, ReferenceGap, EVENT
 from app.reference.enrichment import enrich
 from app.reference.fixtures import FixtureClock, FixtureTransport, payload, source, assessment, before
 
-OUTPUT = Path(__file__).resolve().parents[2] / 'evidence/e2/implementation'
+ROOT = Path(__file__).resolve().parents[2]
+MIGRATIONS = ROOT / 'app/storage/migrations'
+OUTPUT = ROOT / 'evidence/e2/implementation'
 
 
 def main():
@@ -55,7 +57,7 @@ def main():
                 admin.execute(psycopg_sql(name))
         with connection('e2_source') as db:
             foundation=Store(db);foundation.migrate();foundation.migrate()
-            assert db.execute('SELECT count(*) AS n FROM schema_migration').fetchone()['n']==len(list((Path(__file__).resolve().parents[1]/'storage/migrations').glob('*.sql')))
+            assert db.execute('SELECT count(*) AS n FROM schema_migration').fetchone()['n']==len(list(MIGRATIONS.glob('*.sql')))
             sid=foundation.start('synthetic','synthetic','invented NFL E2 adapter pipeline')
             repo=ReferenceStore(db); src=source(assessed=False);repo.save(src)
             clock=FixtureClock()
@@ -163,7 +165,7 @@ def main():
         # Build capture-bundle-1 on the three-migration capture schema and restore on the installed schema.
         with connection('e2_legacy_source') as db:
             db.execute('CREATE TABLE schema_migration(version text PRIMARY KEY,sha256 text NOT NULL)')
-            for p in sorted((Path(__file__).resolve().parents[1]/'storage/migrations').glob('00[123]_*.sql')):
+            for p in sorted(MIGRATIONS.glob('00[123]_*.sql')):
                 db.execute(p.read_text());db.execute('INSERT INTO schema_migration VALUES (%s,%s)',(p.name,sha256(p.read_bytes()).hexdigest()))
             store=Store(db);sid=store.start('synthetic','synthetic','legacy capture compatibility')
             from app.arbitrage_example import synthetic_inputs, NOW

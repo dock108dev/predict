@@ -1544,10 +1544,15 @@ class FirstDecisionWaveSQL(WaveFixture):
         dispatch_board = paper_board.publish
         original_grade = paper_live_results.publish
 
-        def fail_once(db, **kwargs):
-            if not failed.is_set():
+        connection_losses = 0
+
+        def fail_dispatch(db, **kwargs):
+            nonlocal connection_losses
+            if connection_losses < 7:
+                connection_losses += 1
                 failed.set()
-                raise RuntimeError('fixture-private-error-detail')
+                db.execute('SELECT pg_terminate_backend(pg_backend_pid())')
+                raise AssertionError('disposable backend did not disconnect')
             if not allow_retry.wait(8):
                 raise AssertionError('grading did not finish while dispatch was down')
             retrying.set()
@@ -1568,7 +1573,8 @@ class FirstDecisionWaveSQL(WaveFixture):
               patch.object(paper_result_worker, 'Event', return_value=stop),
               patch.object(paper_result_worker, 'run_dashboard_decisions', dispatch),
               patch.object(paper_result_worker, 'run', grader),
-              patch.object(paper_board, 'publish', side_effect=fail_once),
+              patch.dict(paper_result_worker.DEFAULT, {'backoff_seconds': (.01, .02, .03, .04, .05)}),
+              patch.object(paper_board, 'publish', side_effect=fail_dispatch),
               patch.object(paper_board, 'dispatch_progress', side_effect=psycopg.errors.QueryCanceled()),
               patch.object(paper_live_results, 'publish', side_effect=grade),
               self.assertLogs(paper_result_worker.__name__, level='WARNING') as logs):
@@ -1596,11 +1602,153 @@ class FirstDecisionWaveSQL(WaveFixture):
                 stop.set()
                 worker.join(8)
             self.assertFalse(worker.is_alive())
-        self.assertTrue(any('paper_first_dispatch' in entry and 'RuntimeError' in entry for entry in logs.output))
-        self.assertNotIn('fixture-private-error-detail', '\n'.join(logs.output))
+        self.assertEqual(connection_losses, 7)
+        self.assertEqual(sum('paper_first_dispatch' in entry for entry in logs.output), 7)
+        self.assertTrue(any('AdminShutdown' in entry for entry in logs.output))
         with self.connect() as db:
             self.assertEqual([row['decided_at'] for row in committed_rows(db, campaign)],
                              [row['decided_at'] for row in rows])
+
+    async def test_worker_recovers_both_database_lanes_and_preserves_pending_evidence(self):
+        now = experiment.utc()
+        target = now - timedelta(seconds=1)
+        expired = now - timedelta(minutes=2)
+        with self.connect() as db:
+            campaign = fixture_campaign(db, expired)
+            db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (expired,))
+            game = seed_dashboard_wave(self, db, now, target)
+            db.execute("UPDATE public.ev_experiment_task SET state='refused' WHERE checkpoint='late'")
+            self.assertEqual(paper_board.publish(db), 1)
+            saved, = committed_rows(db, campaign)
+            ticket, = saved['payload']['tickets']
+            final_at = stamp(game['starts_at']) + timedelta(hours=3)
+            final = dict(game, source='sportsgameodds', event_id=game['source_event_id'],
+                         final=True, result='completed', home_score=110, away_score=80,
+                         receipt_sha256=hashed('retained recovery final'),
+                         received_at=final_at.isoformat(), knowledge_at=final_at.isoformat())
+            self.assertEqual(experiment.observe_outcomes(db, [final], at=final_at)['matched'], 1)
+            self.assertEqual(paper_live_results.grading_progress(db)['pending_finals'], 1)
+
+        stop = Event()
+        faults = {name: Event() for name in ('decisions', 'grading')}
+        ceilings = {name: Event() for name in faults}
+        healthy_dispatch = Event()
+        protected = Event()
+        caught_up = Event()
+        last = {}
+
+        def faultable(name, actual):
+            def poll(db, *args, **kwargs):
+                if faults[name].is_set():
+                    db.execute('SELECT pg_terminate_backend(pg_backend_pid())')
+                    raise AssertionError('disposable backend did not disconnect')
+                return actual(db, *args, **kwargs)
+            return poll
+
+        def report(name, status):
+            last[name] = status
+            if status['state'] == 'retrying' and status['failures'] >= 7:
+                ceilings[name].set()
+            if name == 'decisions' and status['state'] == 'running' and ceilings['grading'].is_set():
+                healthy_dispatch.set()
+            if name == 'grading' and status['reason'] == 'protected_t10_capture':
+                protected.set()
+            if name == 'grading' and status.get('last_committed_at'):
+                caught_up.set()
+
+        faults['grading'].set()
+        dispatch = partial(paper_result_worker.run_dashboard_decisions, connector=self.connect)
+        grader = partial(paper_result_worker.run, connector=self.connect)
+        with (patch.object(paper_result_worker.os, 'nice'),
+              patch.object(paper_result_worker.signal, 'signal'),
+              patch.object(paper_result_worker, 'Event', return_value=stop),
+              patch.object(paper_result_worker, 'run_dashboard_decisions', dispatch),
+              patch.object(paper_result_worker, 'run', grader),
+              patch.dict(paper_result_worker.DEFAULT, {'backoff_seconds': (.01, .02, .03, .04, .05)}),
+              patch.object(paper_result_worker, 'FIRST_POLL_SECONDS', .05),
+              patch.object(paper_result_worker, 'POLL_SECONDS', .05),
+              patch.object(paper_board, 'publish', side_effect=faultable('decisions', paper_board.publish)),
+              patch.object(paper_live_results, 'publish', side_effect=faultable('grading', paper_live_results.publish)),
+              self.assertLogs(paper_result_worker.__name__, level='ERROR')):
+            worker = Thread(target=paper_result_worker.main, kwargs={'report': report})
+            worker.start()
+            try:
+                self.assertTrue(ceilings['grading'].wait(5), 'grading never passed the old restart limit')
+                self.assertTrue(healthy_dispatch.wait(5), 'grading failures interrupted healthy dispatch')
+                faults['decisions'].set()
+                self.assertTrue(ceilings['decisions'].wait(5), 'dispatch never passed the old restart limit')
+                self.assertTrue(worker.is_alive())
+                for name in faults:
+                    self.assertEqual(last[name]['state'], 'retrying')
+                    self.assertIsNotNone(last[name]['retry_at'])
+                opened = experiment.utc() - timedelta(seconds=1)
+                expired_game = fixture_game('elapsed-recovery-window', expired)
+                open_game = fixture_game('open-recovery-window', opened)
+                with self.connect() as db:
+                    experiment.discover(db, [expired_game, open_game], at=expired-timedelta(minutes=1))
+                    db.execute("""UPDATE public.ev_experiment_task SET state='refused' WHERE checkpoint='late'
+                        AND game_id IN (SELECT id FROM public.ev_experiment_game WHERE source_event_id=%s)""",
+                        (expired_game['source_event_id'],))
+                for fault in faults.values():
+                    fault.clear()
+                self.assertTrue(protected.wait(5), 'a restored grading lane ignored the protected capture')
+                with self.connect() as db:
+                    self.assertEqual(paper_live_results.grading_progress(db)['pending_finals'], 1)
+                    db.execute("UPDATE public.ev_experiment_task SET state='refused' WHERE checkpoint='late'")
+                self.assertTrue(caught_up.wait(5), 'restored grading did not consume the retained final')
+                for _ in range(100):
+                    with self.connect() as db:
+                        decisions = {row['source_event_id']: row for row in committed_rows(db, campaign)}
+                    if len(decisions) == 3:
+                        break
+                    stop.wait(.03)
+                self.assertEqual(len(decisions), 3)
+                self.assertEqual(decisions['open-recovery-window']['reason'], 'dashboard_offers_unavailable')
+                self.assertIsNotNone(decisions['open-recovery-window']['board_read_at'])
+                elapsed = decisions['elapsed-recovery-window']
+                self.assertEqual((elapsed['state'], elapsed['reason'], elapsed['board_read_at']),
+                                 ('deadline_miss', 'dashboard_read_window_missed', None))
+                self.assertEqual(decisions[saved['source_event_id']]['payload'], saved['payload'])
+                with self.connect() as db:
+                    grade, = db.execute("""SELECT grade.payload, grade.outcome_id=g.outcome_id AS matching
+                        FROM paper_first_decision_grade grade JOIN ev_experiment_game g ON grade.game_id=g.id
+                        WHERE grade.campaign_id=%s""", (campaign,)).fetchall()
+                    self.assertTrue(grade['matching'])
+                    self.assertEqual(grade['payload']['tickets'][ticket['id']]['state'], 'win')
+                    self.assertEqual(paper_live_results.publish(db), 0)
+                    self.assertEqual(paper_board.publish(db), 0)
+                for name, fault in faults.items():
+                    ceilings[name].clear()
+                    fault.set()
+                self.assertTrue(all(ceiling.wait(5) for ceiling in ceilings.values()))
+            finally:
+                stop.set()
+                worker.join(3)
+            self.assertFalse(worker.is_alive(), 'Stop did not interrupt worker backoff')
+
+    async def test_worker_exposes_terminal_database_permission_and_schema_failures(self):
+        tests = (
+            (paper_result_worker.run_dashboard_decisions, 'decisions', paper_board,
+             "DO $$ BEGIN RAISE insufficient_privilege USING MESSAGE='fixture-private-detail'; END $$",
+             'database_permission_denied', '42501'),
+            (paper_result_worker.run, 'grading', paper_live_results,
+             'SELECT * FROM fixture_missing_grade_table', 'paper_database_schema_error', '42P01'),
+        )
+        for run, name, owner, statement, reason, sqlstate in tests:
+            with self.subTest(name=name):
+                reports = []
+
+                def fail(db, **_):
+                    return db.execute(statement)
+
+                with (patch.object(owner, 'publish', side_effect=fail),
+                      patch.object(paper_result_worker.evidence_publication, 'late_capture_due', return_value=False),
+                      self.assertLogs(paper_result_worker.__name__, level='ERROR') as logs):
+                    run(Event(), connector=self.connect, report=lambda lane, frame: reports.append((lane, frame)))
+                (lane, frame), = reports
+                self.assertEqual((lane, frame['state'], frame['reason'], frame['sqlstate'], frame['retry_at']),
+                                 (name, 'failed', reason, sqlstate, None))
+                self.assertNotIn('fixture-private-detail', '\n'.join(logs.output))
 
     async def test_retained_checkpoint_ticket_grade_updates_without_repricing(self):
         target = experiment.utc().replace(microsecond=0) - timedelta(seconds=3)

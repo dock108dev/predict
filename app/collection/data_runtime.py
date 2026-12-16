@@ -553,50 +553,58 @@ async def supervise_paper_results(runtime):
 
     stopping = runtime.stopping
     failures = 0
-    while not stopping.is_set() and failures < DEFAULT['reconnect_failures']:
-        started = clock()
-        try:
-            worker = await asyncio.create_subprocess_exec(
-                sys.executable, '-m', 'app.research.paper_result_worker', stdout=asyncio.subprocess.PIPE)
-        except OSError as error:
-            failure(__name__, 'paper_result_worker_start', error)
-        else:
-            for status in runtime.paper_health.values():
-                status.update(state='starting', reason=None, started_at=started.isoformat())
-                status.pop('last_attempt_at', None)
+    backoff = DEFAULT['backoff_seconds']
+    try:
+        while not stopping.is_set():
+            started = clock()
             try:
-                while line := await worker.stdout.readline():
-                    try:
-                        frame = json.loads(line)
-                        runtime.record_paper_health(frame['worker'], frame['status'])
-                    except (KeyError, TypeError, ValueError) as error:
-                        failure(__name__, 'paper_worker_status', error)
-                await worker.wait()
-            finally:
-                if worker.returncode is None:
-                    with suppress(ProcessLookupError):
-                        worker.terminate()
-                    try:
-                        await asyncio.wait_for(worker.wait(), timeout=5)
-                    except TimeoutError:
+                worker = await asyncio.create_subprocess_exec(
+                    sys.executable, '-m', 'app.research.paper_result_worker', stdout=asyncio.subprocess.PIPE)
+            except OSError as error:
+                failure(__name__, 'paper_result_worker_start', error)
+                reason = 'paper_worker_start_failed'
+            else:
+                reason = 'paper_worker_exited'
+                for status in runtime.paper_health.values():
+                    status.update(state='starting', reason=None, failures=0, started_at=started.isoformat())
+                    for key in ('last_attempt_at', 'retry_at', 'sqlstate'):
+                        status.pop(key, None)
+                try:
+                    while line := await worker.stdout.readline():
+                        try:
+                            frame = json.loads(line)
+                            runtime.record_paper_health(frame['worker'], frame['status'])
+                        except (KeyError, TypeError, ValueError) as error:
+                            failure(__name__, 'paper_worker_status', error)
+                    await worker.wait()
+                finally:
+                    if worker.returncode is None:
                         with suppress(ProcessLookupError):
-                            worker.kill()
-                        await worker.wait()
-            if not stopping.is_set():
-                logging.warning('Paper result worker exited (%s); restarting', worker.returncode)
-        if clock() - started >= timedelta(seconds=60):
-            failures = 0
-        failures += 1
+                            worker.terminate()
+                        try:
+                            await asyncio.wait_for(worker.wait(), timeout=5)
+                        except TimeoutError:
+                            with suppress(ProcessLookupError):
+                                worker.kill()
+                            await worker.wait()
+                if not stopping.is_set():
+                    logging.warning('Paper result worker exited (%s); restarting', worker.returncode)
+            if clock() - started >= timedelta(seconds=60):
+                failures = 0
+            failures += 1
+            if stopping.is_set():
+                break
+            delay = backoff[min(failures, len(backoff)) - 1]
+            status = dict(state='retrying', reason=reason, failures=failures, sqlstate=None,
+                          retry_at=(clock() + timedelta(seconds=delay)).isoformat())
+            for name in runtime.paper_health:
+                runtime.record_paper_health(name, status)
+            with suppress(TimeoutError):
+                await asyncio.wait_for(stopping.wait(), timeout=delay)
+    finally:
         if stopping.is_set():
-            break
-        terminal = failures >= DEFAULT['reconnect_failures']
-        delay = DEFAULT['backoff_seconds'][failures - 1]
-        status = dict(state='failed' if terminal else 'retrying', reason='paper_worker_exited', failures=failures,
-                      retry_at=(clock()+timedelta(seconds=delay)).isoformat() if not terminal else None)
-        for name in runtime.paper_health:
-            runtime.record_paper_health(name, status)
-        if not terminal:
-            await asyncio.sleep(delay)
+            for name in runtime.paper_health:
+                runtime.record_paper_health(name, dict(state='stopped', reason=None, sqlstate=None))
 
 
 async def observe_paper(runtime):

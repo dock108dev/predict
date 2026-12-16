@@ -3,12 +3,132 @@
 import json
 import hashlib
 import argparse
+import gzip
+from io import BytesIO
 import re
 from datetime import date
 from pathlib import Path
 import subprocess
 import tempfile
+import zipfile
 from export import export
+
+
+ARCHIVE_DEPTH = 3
+ARCHIVE_MEMBERS = 4096
+ARCHIVE_MEMBER_BYTES = 8 * 1024 * 1024
+ARCHIVE_TOTAL_BYTES = 128 * 1024 * 1024
+ARCHIVE_INPUT_BYTES = 16 * 1024 * 1024
+ARCHIVE_SUFFIXES = (".zip", ".gz", ".tar", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst")
+MEMBER_PATH = re.compile(r"[A-Za-z0-9_. ()@+/-]{1,512}")
+
+
+def safe_member(value):
+    if (
+        not MEMBER_PATH.fullmatch(value)
+        or value.startswith("/")
+        or ".." in value.split("/")
+    ):
+        raise ValueError("Unsafe scanner member path")
+    return value
+
+
+def validate_expansion(source):
+    """Check expanded bytes and nesting before giving archives to Gitleaks."""
+    remaining_bytes, remaining_members = ARCHIVE_TOTAL_BYTES, ARCHIVE_MEMBERS
+
+    def member(stream):
+        nonlocal remaining_bytes, remaining_members
+        limit = min(ARCHIVE_MEMBER_BYTES, remaining_bytes)
+        body = stream.read(limit + 1)
+        if not remaining_members or len(body) > limit:
+            raise ValueError("Scanner archive expansion budget exceeded")
+        remaining_members -= 1
+        remaining_bytes -= len(body)
+        return body
+
+    def visit(name, stream, depth):
+        nonlocal remaining_members
+        signature = stream.read(6)
+        stream.seek(0)
+        is_zip = signature.startswith(b"PK\x03\x04") or signature.startswith(
+            b"PK\x05\x06"
+        )
+        is_gzip = signature.startswith(b"\x1f\x8b")
+        if not is_zip and not is_gzip and not name.lower().endswith(ARCHIVE_SUFFIXES):
+            return
+        if depth > ARCHIVE_DEPTH:
+            raise ValueError("Scanner archive depth exceeded")
+        if is_zip:
+            with zipfile.ZipFile(stream) as archive:
+                names = set()
+                if len(archive.infolist()) > remaining_members:
+                    raise ValueError("Scanner archive member limit exceeded")
+                for item in archive.infolist():
+                    safe_member(item.filename)
+                    if item.filename in names:
+                        raise ValueError("Ambiguous scanner archive member")
+                    names.add(item.filename)
+                    if item.is_dir():
+                        if remaining_members <= 0:
+                            raise ValueError("Scanner archive member limit exceeded")
+                        remaining_members -= 1
+                        continue
+                    if item.file_size > min(ARCHIVE_MEMBER_BYTES, remaining_bytes):
+                        raise ValueError("Scanner archive member too large")
+                    with archive.open(item) as entry:
+                        visit(item.filename, BytesIO(member(entry)), depth + 1)
+        elif is_gzip:
+            with gzip.GzipFile(fileobj=stream) as archive:
+                visit(name.removesuffix(".gz"), BytesIO(member(archive)), depth + 1)
+        else:
+            raise ValueError("Unsupported scanner archive format")
+
+    for path in source.rglob("*"):
+        if not path.is_symlink() and path.is_file():
+            with path.open("rb") as stream:
+                if path.stat().st_size > ARCHIVE_INPUT_BYTES:
+                    signature = stream.read(6)
+                    stream.seek(0)
+                    if signature.startswith(
+                        (b"PK", b"\x1f\x8b")
+                    ) or path.name.lower().endswith(ARCHIVE_SUFFIXES):
+                        raise ValueError("Scanner compressed input limit exceeded")
+                visit(path.name, stream, 1)
+
+
+def location(source, path):
+    file, *members = path.split("!")
+    return "!".join(
+        [
+            str(Path(file).resolve().relative_to(source.resolve())),
+            *map(safe_member, members),
+        ]
+    )
+
+
+def scan(binary, config, source, report, *, timeout):
+    validate_expansion(source)
+    result = subprocess.run(
+        [
+            str(binary),
+            "dir",
+            str(source),
+            "--config",
+            str(config.resolve()),
+            "--redact=100",
+            "--no-banner",
+            "--report-format=json",
+            "--report-path",
+            str(report),
+            "--max-archive-depth",
+            str(ARCHIVE_DEPTH),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    return result.returncode, json.loads(report.read_text())
 
 
 def verify_rules(binary, config):
@@ -61,6 +181,11 @@ def verify_rules(binary, config):
         (root / "source" / board_name).write_text(
             f'"id": "{selector}"\n"api_key": "{selector}"\n"api_key": "{credential}"\n'
         )
+        nested = BytesIO()
+        with zipfile.ZipFile(nested, "w") as archive:
+            archive.writestr("settings.txt", f'api_key = "{credential}"\n')
+        with zipfile.ZipFile(root / "source" / "outer.zip", "w") as archive:
+            archive.writestr("inner.zip", nested.getvalue())
         expected = {
             ("app/dashboard/opportunity_board.py", 2),
             (example_name, 2),
@@ -70,33 +195,17 @@ def verify_rules(binary, config):
             (finance_name, 4),
             (board_name, 2),
             (board_name, 3),
+            ("outer.zip!inner.zip!settings.txt", 1),
         }
         report = root / "report.json"
-        result = subprocess.run(
-            [
-                str(binary),
-                "dir",
-                str(root / "source"),
-                "--config",
-                str(config.resolve()),
-                "--redact=100",
-                "--no-banner",
-                "--report-format=json",
-                "--report-path",
-                str(report),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        value = json.loads(report.read_text())
+        code, value = scan(binary, config, root / "source", report, timeout=30)
         if (
-            result.returncode != 1
+            code != 1
             or not isinstance(value, list)
             or len(value) != len(expected)
             or {
                 (
-                    str(Path(row["File"]).relative_to(root / "source")),
+                    location(root / "source", row["File"]),
                     row.get("StartLine"),
                 )
                 for row in value
@@ -107,7 +216,7 @@ def verify_rules(binary, config):
                 "Secret scanner detection/exception controls failed; no source scan can qualify"
             )
     print(
-        "Secret scanner controls: PASS; five excepted file classes checked, credential fields and unlisted event values detected"
+        "Secret scanner controls: PASS; scoped exceptions, unlisted values and a nested credential checked"
     )
 
 
@@ -138,28 +247,9 @@ def main():
             stage = "publishable file export"
             export(source, include_retained=False)
             stage = "gitleaks execution"
-            result = subprocess.run(
-                [
-                    str(binary),
-                    "dir",
-                    str(source),
-                    "--config",
-                    str(config.resolve()),
-                    "--redact=100",
-                    "--no-banner",
-                    "--report-format=json",
-                    "--report-path",
-                    str(raw_report),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
+            code, findings = scan(binary, config, source, raw_report, timeout=120)
             stage = "gitleaks report validation"
-            findings = json.loads(raw_report.read_text())
-            if not isinstance(findings, list) or result.returncode != int(
-                bool(findings)
-            ):
+            if not isinstance(findings, list) or code != int(bool(findings)):
                 raise ValueError("Scanner exit status and finding report disagree")
             # Publish only validated location metadata. Raw findings stay
             # disposable even when parsing or sanitization fails.
@@ -176,7 +266,7 @@ def main():
                     or not 0 < start <= end
                 ):
                     raise ValueError("Invalid scanner finding location")
-                path = Path(row["File"]).resolve().relative_to(source.resolve())
+                path = location(source, row["File"])
                 safe.append(
                     dict(RuleID=rule, StartLine=start, EndLine=end, File=str(path))
                 )
@@ -184,13 +274,11 @@ def main():
             (output / "secret-metrics.json").write_text(
                 json.dumps(
                     dict(
-                        status="PASS"
-                        if result.returncode == 0 and not findings
-                        else "FAIL",
+                        status="PASS" if code == 0 and not findings else "FAIL",
                         findings=len(findings),
                         severity=None,
                         tool="gitleaks 8.30.1",
-                        scope="publishable current-tree export; no owner state or historical Git scan",
+                        scope="publishable current-tree export and bounded compressed members",
                         baseline=None,
                     ),
                     indent=2,
@@ -202,12 +290,15 @@ def main():
                 len(findings),
                 "(redacted report; severity unavailable)",
             )
-            return int(result.returncode != 0 or bool(findings))
+            return int(code != 0 or bool(findings))
     except (
         OSError,
         ValueError,
         TypeError,
         KeyError,
+        RuntimeError,
+        EOFError,
+        zipfile.BadZipFile,
         subprocess.SubprocessError,
     ) as error:
         # Never copy arbitrary scanner output/exception text into published reports.

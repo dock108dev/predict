@@ -26,21 +26,56 @@ def test_upcoming_game_retry_leaves_the_error_visible_until_prices_recover():
         elif path == "/api/research/data-upcoming":
             reads += 1
             if reads == 1:
-                route.fulfill(status=503, json={"error": "Stored data reads are busy. Retry shortly."})
+                route.fulfill(
+                    status=503,
+                    json={"error": "Stored data reads are busy. Retry shortly."},
+                )
             else:
                 delayed = reads in (2, 4)
-                rows = [] if reads == 4 else [
-                    dict(id="fixture", title="Away at Home", sport="NBA",
-                         starts_at=(now + timedelta(hours=1)).isoformat(),
-                         markets=dict(spread=dict(main=[
-                             dict(book="novig", side="away", line="2.5", american=110, reference=True),
-                             dict(book="fanduel", side="home", line="-2.5", american=-110, reference=True),
-                         ]))),
-                ]
-                route.fulfill(json=dict(
-                    rows=rows, total=len(rows), read_at=now.isoformat(), offset=0, page_size=25, next_offset=None,
-                    price_sources_delayed=["trading"] if delayed else [], total_is_partial=delayed,
-                ))
+                rows = (
+                    []
+                    if reads == 4
+                    else [
+                        dict(
+                            id="fixture",
+                            title="Away at Home",
+                            sport="NBA",
+                            starts_at=(now + timedelta(hours=1)).isoformat(),
+                            markets=dict(
+                                spread=dict(
+                                    main=[
+                                        dict(
+                                            book="novig",
+                                            side="away",
+                                            line="2.5",
+                                            american=110,
+                                            reference=True,
+                                        ),
+                                        dict(
+                                            book="fanduel",
+                                            side="home",
+                                            line="-2.5",
+                                            american=-110,
+                                            reference=True,
+                                        ),
+                                    ]
+                                )
+                            ),
+                        ),
+                    ]
+                )
+                route.fulfill(
+                    json=dict(
+                        rows=rows,
+                        total=len(rows),
+                        read_at=now.isoformat(),
+                        offset=0,
+                        page_size=25,
+                        next_offset=None,
+                        price_sources_delayed=["trading"] if delayed else [],
+                        total_is_partial=delayed,
+                    )
+                )
         else:
             route.fulfill(json={})
 
@@ -64,16 +99,24 @@ def test_upcoming_game_retry_leaves_the_error_visible_until_prices_recover():
         expect(status).to_have_text("Stored data reads are busy. Retry shortly.")
         assert reads == 1
         page.clock.fast_forward(5000)
-        expect(status).to_have_text("Trading prices delayed. 1 game from available prices")
+        expect(status).to_have_text(
+            "Trading prices delayed. 1 game from available prices"
+        )
         expect(page.get_by_role("link", name="Away at Home")).to_be_visible()
-        expect(page.get_by_text("Novig · SportsGameOdds quote", exact=True)).to_be_visible()
-        expect(page.get_by_text("FanDuel · Sportsbook reference", exact=True)).to_be_visible()
+        expect(
+            page.get_by_text("Novig · SportsGameOdds quote", exact=True)
+        ).to_be_visible()
+        expect(
+            page.get_by_text("FanDuel · Sportsbook reference", exact=True)
+        ).to_be_visible()
         expect(page.locator("[data-upcoming-id]")).to_contain_text("-110")
         assert reads == 2
         page.get_by_role("button", name="Reload prices").click()
         expect(status).to_have_text("1 game")
         page.get_by_role("button", name="Reload prices").click()
-        expect(status).to_have_text("Trading prices delayed. Showing the last complete set of matches.")
+        expect(status).to_have_text(
+            "Trading prices delayed. Showing the last complete set of matches."
+        )
         expect(page.locator("[data-upcoming-id]")).to_contain_text("-110")
         assert reads == 4
         browser.close()

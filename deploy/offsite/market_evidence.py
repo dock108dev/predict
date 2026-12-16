@@ -92,24 +92,33 @@ def _verify_offsite(archive, storage, pack):
 
 
 def upload_market_evidence(root, storage, *, reclaim=False):
-    spool = root / 'r2/database-spool'
-    archive = root / 'state/predict-odds/market-evidence-v1'
+    spool = root / "r2/database-spool"
+    archive = root / "state/predict-odds/market-evidence-v1"
     # All current hosted paths share one device. Also check the actual archive
     # destination if an installation has mounted it separately.
-    if (shutil.disk_usage(spool).free < database_bytes() + MIN_FREE_BYTES + ENCODING_ALLOWANCE + BATCH_BYTES
-            or shutil.disk_usage(archive.parent).free < MIN_FREE_BYTES + BATCH_BYTES):
-        return dict(state='deferred', reason='market_archive_backup_disk_runway')
+    if (
+        shutil.disk_usage(spool).free
+        < database_bytes() + MIN_FREE_BYTES + ENCODING_ALLOWANCE + BATCH_BYTES
+        or shutil.disk_usage(archive.parent).free < MIN_FREE_BYTES + BATCH_BYTES
+    ):
+        return dict(state="deferred", reason="market_archive_backup_disk_runway")
     previous = None
+    maintenance = None
     online = None
     if reclaim:
         pending = _sql("""SELECT batch_sha256 FROM public.market_evidence_archive
             WHERE reclaimed_at IS NOT NULL AND vacuumed_at IS NULL
             ORDER BY reclaimed_at,pull_id LIMIT 1""")
         if pending and not protected_capture_pending():
-            previous = _verify_offsite(archive, storage, _collector('--verify', pending))
+            previous = _verify_offsite(
+                archive, storage, _collector("--verify", pending)
+            )
             if not protected_capture_pending():
-                previous['vacuum'] = _vacuum(pending)
-        if not pending or (previous or {}).get('vacuum', {}).get('state') == 'completed':
+                previous["vacuum"] = _vacuum(pending)
+        if (
+            not pending
+            or (previous or {}).get("vacuum", {}).get("state") == "completed"
+        ):
             online = _sql("""SELECT a.batch_sha256 FROM public.market_evidence_archive a
                 WHERE a.verified_at IS NOT NULL AND EXISTS (
                     SELECT 1 FROM public.market_pull_evidence e WHERE e.pull_id=a.pull_id)
@@ -117,47 +126,102 @@ def upload_market_evidence(root, storage, *, reclaim=False):
         else:
             # A reader still owns the freed rows. Keep exporting without
             # accumulating additional physical cleanup behind that snapshot.
+            maintenance = "market_archive_vacuum_pending"
             reclaim = False
-    pack = _collector('--verify', online) if online else _collector('--stage')
+    if protected_capture_pending():
+        result = dict(
+            state="partial" if previous else "deferred", reason="protected_capture_due"
+        )
+        if previous:
+            result["previous_reclaim"] = previous
+        return result
+    pack = _collector("--verify", online) if online else _collector("--stage")
     if pack is None:
-        return dict(previous or dict(state='caught_up'))
+        result = dict(previous or dict(state="caught_up"))
+        if maintenance:
+            result.update(state="pending_maintenance", reason=maintenance)
+        return result
     result = _verify_offsite(archive, storage, pack)
     if previous:
-        result['previous_reclaim'] = previous
+        result["previous_reclaim"] = previous
     if reclaim and protected_capture_pending():
-        return dict(result, reason='protected_capture_due')
+        return dict(result, state="partial", reason="protected_capture_due")
     if reclaim:
-        result['reclaimed'] = _reclaim(result['batch'])
-        if not protected_capture_pending():
-            result['vacuum'] = _vacuum(result['batch'])
+        result["reclaimed"] = _reclaim(result["batch"])
+        if protected_capture_pending():
+            return dict(
+                result, state="pending_maintenance", reason="protected_capture_due"
+            )
+        result["vacuum"] = _vacuum(result["batch"])
+        if result["vacuum"].get("state") == "pending":
+            maintenance = "market_archive_vacuum_pending"
+    if maintenance:
+        result.update(state="pending_maintenance", reason=maintenance)
+    return result
+
+
+def _upload_original_lane(archive, storage, lane, *, reclaim):
+    pack = _originals(lane)
+    if pack is None:
+        return dict(state="caught_up")
+    digest = pack["sha256"]
+    if not DIGEST.fullmatch(digest):
+        raise ValueError("original_evidence_archive_identity")
+    base = archive if lane == "ordinary" else archive / lane
+    key = f"original-evidence/v1/{lane}/{digest}.zip"
+    remote = storage.put_verified(base / "archive-v1" / f"{digest}.zip", key)
+    if remote["sha256"] != digest or remote["bytes"] != pack["bytes"]:
+        raise ValueError("original_evidence_archive_verification")
+    result = dict(state="verified", object_key=key, **pack)
+    if reclaim:
+        if protected_capture_pending():
+            return dict(result, state="partial", reason="protected_capture_due")
+        try:
+            result.update(_originals(lane, "--reclaim", digest))
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            return dict(
+                result,
+                state="failed",
+                reason="original_archive_reclaim_failed",
+                error=type(exc).__name__,
+            )
+        if result.get("reason"):
+            result["state"] = "partial"
     return result
 
 
 def upload_original_evidence(root, storage, *, reclaim=False):
-    archive = root / 'state/predict-odds/original-responses'
+    archive = root / "state/predict-odds/original-responses"
     if not archive.is_dir():
-        return dict(state='caught_up')
-    spool = root / 'r2/database-spool'
-    if (shutil.disk_usage(spool).free < database_bytes() + MIN_FREE_BYTES + ENCODING_ALLOWANCE + BATCH_BYTES
-            or shutil.disk_usage(archive).free < MIN_FREE_BYTES + BATCH_BYTES):
-        return dict(state='deferred', reason='original_archive_backup_disk_runway')
+        return dict(state="caught_up")
+    spool = root / "r2/database-spool"
+    if (
+        shutil.disk_usage(spool).free
+        < database_bytes() + MIN_FREE_BYTES + ENCODING_ALLOWANCE + BATCH_BYTES
+        or shutil.disk_usage(archive).free < MIN_FREE_BYTES + BATCH_BYTES
+    ):
+        return dict(state="deferred", reason="original_archive_backup_disk_runway")
     lanes = {}
-    for lane in ('ordinary', 'protected-tminus10'):
+    for lane in ("ordinary", "protected-tminus10"):
         if protected_capture_pending():
-            return dict(state='deferred', reason='protected_capture_due', lanes=lanes)
-        pack = _originals(lane)
-        if pack is None:
-            lanes[lane] = dict(state='caught_up')
+            lanes[lane] = dict(state="deferred", reason="protected_capture_due")
             continue
-        digest = pack['sha256']
-        if not DIGEST.fullmatch(digest):
-            raise ValueError('original_evidence_archive_identity')
-        base = archive if lane == 'ordinary' else archive / lane
-        key = f'original-evidence/v1/{lane}/{digest}.zip'
-        remote = storage.put_verified(base / 'archive-v1' / f'{digest}.zip', key)
-        if remote['sha256'] != digest or remote['bytes'] != pack['bytes']:
-            raise ValueError('original_evidence_archive_verification')
-        lanes[lane] = dict(state='verified', object_key=key, **pack)
-        if reclaim and not protected_capture_pending():
-            lanes[lane].update(_originals(lane, '--reclaim', digest))
-    return dict(state='completed', lanes=lanes)
+        try:
+            lanes[lane] = _upload_original_lane(archive, storage, lane, reclaim=reclaim)
+        except Exception as exc:
+            lanes[lane] = dict(
+                state="failed",
+                reason="original_archive_upload_failed",
+                error=type(exc).__name__,
+            )
+    for state in ("failed", "partial", "deferred"):
+        incomplete = next(
+            (lane for lane in lanes.values() if lane["state"] == state), None
+        )
+        if incomplete:
+            if state == "deferred" and any(
+                lane["state"] != "deferred" for lane in lanes.values()
+            ):
+                state = "partial"
+            return dict(state=state, reason=incomplete["reason"], lanes=lanes)
+    return dict(state="completed", lanes=lanes)

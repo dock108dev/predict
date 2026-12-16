@@ -2,8 +2,10 @@
 
 from collections import Counter, defaultdict
 
+from app.diagnostics import failure
+
 from .current_rows import event_id
-from .receipt_audit import MAX_FACT_BYTES, optional_write, record_items
+from .receipt_audit import MAX_FACT_BYTES, RETENTION, gap, optional_write, record_items
 from .store import encoded
 
 
@@ -25,7 +27,7 @@ def record(db, receipt, *, scopes=(), retrieval=None, reference_rows=(), outcome
     """Count provider events and attach the exact downstream outcomes known now."""
     returned = receipt['membership']['event_ids']
     if not returned:
-        return
+        return True
     outcomes = outcomes or {}
     working_links = working_links or {}
     scope_set = set(scopes)
@@ -80,4 +82,37 @@ def record(db, receipt, *, scopes=(), retrieval=None, reference_rows=(), outcome
         items.append(dict(locator=key, game_id=key, disposition=disposition, reason=reason,
             last_stage='admission', destinations=dict(links=links, reference_counts=dict(counts),
                 unaccounted_destination_count=len(all_destinations)-len(links))))
-    record_items(db, f"sgo:{receipt['attempt_id']}", items)
+    return record_items(db, f"sgo:{receipt['attempt_id']}", items)
+
+
+def record_working(db, receipt, **facts):
+    """An auxiliary failure is visible and cannot overturn working receipt acceptance."""
+    try:
+        with db.transaction():
+            complete = record(db, receipt, **facts)
+    except Exception as error:
+        failure(__name__, 'sgo_working_receipt_audit', error)
+        try:
+            with db.transaction():
+                gap(db, 'sgo', 'sgo_items', 'write_unavailable', 1)
+        except Exception as gap_error:
+            failure(__name__, 'sgo_working_receipt_audit_gap', gap_error)
+        complete = False
+    return 'recorded' if complete else 'gap'
+
+
+@optional_write('sgo_receipt_repair')
+def repair_receipt_only(db, at):
+    """Rebuild missing exclusions from immutable original receipt membership."""
+    rows = db.execute("""WITH recent_pulls AS (
+        SELECT pull_id,details FROM public.market_pull ORDER BY started_order DESC LIMIT 512
+    )
+    SELECT r.attempt_id, r.received_at, r.membership, p.details->'event_retrieval' AS retrieval
+    FROM recent_pulls p JOIN public.market_pull_receipt r USING (pull_id)
+    WHERE r.received_at >= %s AND r.membership @> '{"receipt_only":true}'
+      AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(r.membership->'event_ids') event(id)
+        WHERE NOT EXISTS (SELECT 1 FROM public.receipt_audit_item i
+            WHERE i.receipt_id='sgo:' || r.attempt_id AND i.locator=event.id))
+    ORDER BY r.received_at DESC, r.attempt_id LIMIT 8""", (at - RETENTION,)).fetchall()
+    for row in rows:
+        record_working(db, row, retrieval=row['retrieval'])

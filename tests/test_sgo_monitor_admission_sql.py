@@ -95,7 +95,7 @@ class PageTransport:
         self.started.set()
         await asyncio.sleep(HTTP_SECONDS)
         received = clock()
-        self.receipts.append(dict(receipt_sha256=sha256(body).hexdigest(),
+        self.receipts.append(dict(params=dict(params), receipt_sha256=sha256(body).hexdigest(),
                                   transport_started_at=started.isoformat(), received_at=received.isoformat(),
                                   charged_objects=max(1, len(json.loads(body)['data']))))
         return PageResponse(200, body, received.isoformat(), None, http_seconds=elapsed(started, received))
@@ -303,6 +303,201 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 FROM sgo_quote_revision WHERE is_current AND event_id=%s AND bookmaker_id='fanduel'
                 AND facts->>'odd_id'=%s AND facts->>'price_american'='+123'""",
                 (event['eventID'], HOME_SPREAD)).fetchone()['attempt_id'], indexed['attempt_id'])
+
+    async def test_receipt_only_audit_gap_preserves_cursor_and_repairs_original_membership(self):
+        from psycopg.errors import QueryCanceled
+        from app.storage import sgo_receipt_audit
+        from app.storage.acquisition_snapshot import receipt_index
+
+        worker, transport, monitor = await self.monitor_fixture()
+        status = await monitor.status()
+        job = monitor.monitor = await monitor.new_job('monitor', status)
+        empty = json.dumps(dict(data=[], success=True, nextCursor='after-empty')).encode()
+        transport.bodies.append(empty)
+        # Fail the optional item operation after the receipt already committed.
+        def after_acceptance(db, receipt, **_):
+            with self.connect() as observer:
+                self.assertIsNotNone(observer.execute("""SELECT 1 FROM market_pull_receipt
+                    WHERE pull_id=%s AND attempt_id=%s""", (receipt['pull_id'], receipt['attempt_id'])).fetchone())
+            raise QueryCanceled('fixture audit statement timed out')
+
+        with patch.object(sgo_receipt_audit, 'record', side_effect=after_acceptance):
+            await monitor.monitor_turn(status)
+        first = worker.metrics['recent_page_clocks'][-1]
+        self.assertEqual((first['state'], first['admission_state'], first['receipt_audit']),
+                         ('complete', 'no_fact_rows', 'gap'))
+        self.assertGreaterEqual(stamp(first['sql_committed_at']), stamp(first['received_at']))
+        self.assertEqual(job['traversal'].next_cursor, 'after-empty')
+        self.assertEqual(first['receipt_sha256'], sha256(empty).hexdigest())
+
+        event, unexpected = authored_events(clock())
+        second = json.dumps(dict(data=[event], success=True)).encode()
+        transport.bodies.append(second)
+        await worker.close()
+        replacement = SportsGameOddsWorker(self.service, key_loader=worker.key_loader,
+            usage_reader=worker.usage_reader, transport=transport, ledger_path=worker.ledger_path,
+            study_path=worker.study_path)
+        self.addAsyncCleanup(replacement.close)
+        await replacement.initialize()
+        self.assertEqual(len(transport.receipts), 1)
+        monitor.worker = replacement
+        await monitor.monitor_turn(status)
+        continuation = replacement.metrics['recent_page_clocks'][-1]
+        self.assertEqual(continuation['pull_id'], first['pull_id'])
+        self.assertEqual(continuation['admission_state'], 'committed')
+        self.assertEqual(transport.receipts[1]['params']['cursor'], 'after-empty')
+
+        filtered = json.dumps(dict(data=[unexpected], success=True)).encode()
+        transport.bodies.append(filtered)
+        params = replacement.params(event_ids=[event['eventID']])
+        with patch.object(sgo_receipt_audit, 'record', side_effect=after_acceptance):
+            admitted = await replacement._fetch(params)
+        third = replacement.metrics['recent_page_clocks'][-1]
+        self.assertEqual((third['state'], third['admission_state'], third['receipt_audit']),
+                         ('complete', 'no_fact_rows', 'gap'))
+        self.assertEqual((len(transport.receipts), replacement.ledger.status(replacement.window_id)['charged']), (3, 3))
+        self.assertEqual(replacement.ledger.status(replacement.window_id)['held'], 0)
+        self.assertEqual(list(replacement.events), [event['eventID']])
+        self.assertEqual(original_receipts.read_by_digest(third['receipt_sha256'],
+                                                         root=replacement.original_response_root), filtered)
+        with self.connect() as db:
+            receipts = db.execute("""SELECT p.state,r.attempt_id,r.receipt_sha256,r.received_at,r.membership
+                FROM market_pull p JOIN market_pull_receipt r USING(pull_id)
+                WHERE r.attempt_id=ANY(%s) ORDER BY r.received_at""",
+                ([first['attempt_id'], continuation['attempt_id'], third['attempt_id']],)).fetchall()
+            self.assertEqual(len(receipts), 3)
+            for saved, observed in zip(receipts, (first, continuation, third), strict=True):
+                self.assertEqual((saved['attempt_id'], saved['receipt_sha256'], saved['received_at']),
+                                 (observed['attempt_id'], observed['receipt_sha256'], stamp(observed['received_at'])))
+            self.assertEqual(receipts[0]['membership'],
+                             dict(event_ids=[], next_cursor_present=True))
+            self.assertEqual(receipts[2]['membership'], dict(event_ids=[unexpected['eventID']],
+                next_cursor_present=False, receipt_only=True))
+            self.assertEqual(receipts[2]['state'], 'partial')
+            self.assertIsNone(db.execute('SELECT 1 FROM receipt_audit_item WHERE receipt_id=%s',
+                                         (f"sgo:{third['attempt_id']}",)).fetchone())
+            self.assertIsNotNone(db.execute("""SELECT 1 FROM receipt_audit_gap
+                WHERE source='sgo' AND boundary='sgo_items' AND reason='write_unavailable'""").fetchone())
+            sgo_receipt_audit.repair_receipt_only(db, clock())
+            sgo_receipt_audit.repair_receipt_only(db, clock())
+            self.assertEqual(db.execute("""SELECT locator,disposition,reason FROM receipt_audit_item
+                WHERE receipt_id=%s""", (f"sgo:{third['attempt_id']}",)).fetchall(),
+                [dict(locator=unexpected['eventID'], disposition='excluded', reason='unexpected_returned_event')])
+
+        # The same immutable receipt can be indexed idempotently without a fresh lease.
+        identity = receipt_index(admitted)
+        identity['membership']['receipt_only'] = True
+        replay = await self.service.ingress.run(replacement.admit_receipt,
+            identity, dict(unexpected_event_ids=[unexpected['eventID']]), False)
+        self.assertEqual(replay['receipt_audit'], 'recorded')
+        self.assertEqual(len(transport.receipts), 3)
+
+    async def test_receipt_only_stop_and_pause_reject_in_flight_writes(self):
+        from threading import Event
+        from app.storage import acquisition_snapshot
+
+        worker, transport, _ = await self.monitor_fixture()
+        original = acquisition_snapshot.accept_working_receipt
+        loop = asyncio.get_running_loop()
+        params = worker.params(league=LEAGUE, starts_after=clock().isoformat())
+        captured = []
+        for control in ('stop', 'pause'):
+            with self.subTest(control=control):
+                entered, release = asyncio.Event(), Event()
+
+                def hold_after_stage(db, receipt, **options):
+                    original(db, receipt, **options)
+                    captured.append(receipt)
+                    loop.call_soon_threadsafe(entered.set)
+                    if not release.wait(5):
+                        raise TimeoutError('receipt fault fixture did not release admission')
+
+                body = json.dumps(dict(success=True, data=[], fixture_control=control)).encode()
+                transport.bodies.append(body)
+                with patch.object(acquisition_snapshot, 'accept_working_receipt', side_effect=hold_after_stage):
+                    pending = asyncio.create_task(worker._fetch(params))
+                    try:
+                        await asyncio.wait_for(entered.wait(), 5)
+                        if control == 'stop':
+                            self.service.globally_stopped = True
+                            self.service.ingress.revoke()
+                        else:
+                            self.service.paused_sources = {'sportsgameodds'}
+                            self.service.ingress.revoke('sportsgameodds')
+                    finally:
+                        release.set()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await pending
+                trace = worker.metrics['recent_page_clocks'][-1]
+                self.assertEqual(trace['state'], 'interrupted')
+                self.assertEqual(original_receipts.read_by_digest(trace['receipt_sha256'],
+                                                               root=worker.original_response_root), body)
+                with self.connect() as db:
+                    self.assertIsNone(db.execute('SELECT 1 FROM market_pull_receipt WHERE attempt_id=%s',
+                                               (trace['attempt_id'],)).fetchone())
+                    self.assertEqual(db.execute('SELECT state FROM market_pull WHERE pull_id=%s',
+                                               (trace['pull_id'],)).fetchone()['state'], 'cancelled')
+                self.service.globally_stopped = False
+                self.service.paused_sources = set()
+                with self.assertRaisesRegex(ValueError, 'ordinary_page_storage_reservation_expired'):
+                    await self.service.ingress.run(worker.admit_receipt, captured[-1], None, False)
+        self.assertEqual((len(transport.receipts), worker.ledger.status(worker.window_id)['charged']), (2, 2))
+
+    async def test_receipt_only_revocation_after_commit_preserves_the_accepted_cursor(self):
+        from threading import Event
+        from app.storage import sgo_receipt_audit
+
+        worker, transport, _ = await self.monitor_fixture()
+        entered, release = asyncio.Event(), Event()
+        loop = asyncio.get_running_loop()
+        params = worker.params(league=LEAGUE, starts_after=clock().isoformat())
+        body = json.dumps(dict(success=True, data=[], nextCursor='after-control')).encode()
+        transport.bodies.append(body)
+
+        def hold_after_commit(*_args, **_kwargs):
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(5):
+                raise TimeoutError('receipt fault fixture did not release audit')
+            return True
+
+        with patch.object(sgo_receipt_audit, 'record', side_effect=hold_after_commit):
+            pending = asyncio.create_task(worker._fetch(params))
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                self.service.paused_sources = {'sportsgameodds'}
+                self.service.ingress.revoke('sportsgameodds')
+                pending.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await pending
+            finally:
+                release.set()
+        trace = worker.metrics['recent_page_clocks'][-1]
+        self.assertEqual((trace['state'], trace['admission_state'], trace['post_commit_interruption']),
+                         ('complete', 'no_fact_rows', 'CancelledError'))
+        with self.connect() as db:
+            saved = db.execute("""SELECT state, details->>'next_cursor_hash' AS cursor FROM market_pull
+                WHERE pull_id=%s""", (trace['pull_id'],)).fetchone()
+            self.assertEqual(saved, dict(state='in_progress', cursor=sha256(b'after-control').hexdigest()))
+        self.assertEqual((len(transport.receipts), worker.ledger.status(worker.window_id)['charged']), (1, 1))
+
+    async def test_scheduler_continues_the_committed_receipt_after_postcommit_error(self):
+        worker, transport, monitor = await self.monitor_fixture()
+        status = await monitor.status()
+        job = monitor.monitor = await monitor.new_job('monitor', status)
+        transport.bodies.append(json.dumps(dict(success=True, data=[], nextCursor='durable-cursor')).encode())
+        publish = worker._publish
+
+        async def fail_after_admission(*args, **kwargs):
+            await publish(*args, **kwargs)
+            raise RuntimeError('fixture postcommit interruption')
+
+        with patch.object(worker, '_publish', side_effect=fail_after_admission):
+            await monitor.monitor_turn(status)
+        trace = worker.metrics['recent_page_clocks'][-1]
+        self.assertEqual((trace['state'], trace['admission_state'], trace['post_commit_interruption']),
+                         ('complete', 'no_fact_rows', 'RuntimeError'))
+        self.assertEqual(job['traversal'].next_cursor, 'durable-cursor')
+        self.assertEqual((len(transport.receipts), worker.ledger.status(worker.window_id)['charged']), (1, 1))
 
     async def test_storage_interruption_after_reservation_keeps_accepted_cursor(self):
         from app.collection.activity_collector import ActivityBudgetDelayed

@@ -231,6 +231,8 @@ class DatabaseIngressSink:
             self.normalizer=None
 
     def commit(self,row,states):
+        if row['type'] == 'sgo_receipt_only':
+            return self.accept_receipt_only(row, revoked=None)
         return self.finish(self.prepare(row,states), states)
 
     async def commit_async(self,row,states,revoked,*,precomputed=None,ingress_timing=None):
@@ -238,6 +240,7 @@ class DatabaseIngressSink:
         from psycopg.errors import DeadlockDetected, SerializationFailure, QueryCanceled
         retries = 0
         receipt = row.get('receipt_sha256') if isinstance(row, dict) and row.get('source')=='sportsgameodds' else None
+        receipt_only = isinstance(row, dict) and row.get('type') == 'sgo_receipt_only'
         monitor_receipt = receipt and row.get('collection_mode') == 'monitor'
         submission = monotonic() if receipt else None
         yielded_current_rows = False
@@ -255,6 +258,8 @@ class DatabaseIngressSink:
                     options = dict(precomputed=precomputed) if precomputed is not None else {}
                     if receipt and not yielded_current_rows:
                         options['yield_current_rows'] = True
+                    if receipt_only:
+                        return await ingress_thread(self.accept_receipt_only, row, revoked)
                     prepared = await ingress_thread(self.prepare, row, states, revoked, **options)
                     break
                 except (LockNotAvailable, DeadlockDetected, SerializationFailure, QueryCanceled) as exc:
@@ -262,14 +267,15 @@ class DatabaseIngressSink:
                         # PostgreSQL rolled back the entire native image or SGO
                         # page. Give that same receipt one more admission attempt.
                         retryable = (row.get('type') in ('prediction_book', 'prediction_books')
-                                     or row.get('type') == 'current_aggregate_records'
+                                     or receipt_only or row.get('type') == 'current_aggregate_records'
                                      and row.get('source') == 'sportsgameodds')
                         if retries or not retryable or revoked.is_set():
                             raise
                     from app.diagnostics import failure
                     failure(__name__, 'current_ingress_transaction_retry', exc)
                     retries += 1
-                    self.metrics['rejected_observations']-=1  # rolled back and pending, not rejected
+                    if not receipt_only:
+                        self.metrics['rejected_observations'] -= 1  # rolled back and pending, not rejected
                     self.metrics.update(transaction_retries=self.metrics.get('transaction_retries',0)+1,
                         admission_state='retrying',retry_reason=type(exc).__name__)
                     if receipt:
@@ -308,13 +314,20 @@ class DatabaseIngressSink:
             sample.update(ingress_timing or {}, transaction_retries=retries, retry_attempts=retry_attempts,
                           retry_seconds=retry_seconds, retry_backoff_seconds=retry_backoff_seconds,
                           ingress_thread_seconds=monotonic()-submission)
-        if revoked.is_set():raise asyncio.CancelledError()
+        if revoked.is_set():
+            # The durable SGO commit already won the serialized authority
+            # check. Report receipt acceptance while skipping reducer adoption.
+            if sample is not None and sample.get('sql_committed_at'):
+                return dict(current_rows_changed=prepared[2], acknowledgment=self.acknowledgment,
+                            receipt_audit=sample['receipt_audit'], sql_committed_at=sample['sql_committed_at'])
+            raise asyncio.CancelledError()
         adoption_started = monotonic() if sample is not None else None
         result = self.finish(prepared, states)
         if monitor_receipt and self.sgo_calculation_wake is not None:
             self.sgo_calculation_wake()
         if sample is not None:
             sample.update(reducer_adoption_seconds=monotonic()-adoption_started, ingress_completed_at=utc())
+            result.update(receipt_audit=sample['receipt_audit'], sql_committed_at=sample['sql_committed_at'])
         return result
 
     def finish(self,prepared,states):
@@ -332,6 +345,37 @@ class DatabaseIngressSink:
         self.error=None;self.error_details=None
         self.sequence+=1;self.metrics['admitted_observations']+=1
         return dict(service_sequence=self.sequence,current_rows_changed=changed,acknowledgment=self.acknowledgment)
+
+    def runtime_authority(self, db, row, revoked):
+        from .runtime_status import AUTHORITY_LOCK
+
+        db.execute('SELECT pg_advisory_xact_lock_shared(%s)', (AUTHORITY_LOCK,))
+        owner = db.execute('SELECT runtime_id,global_stopped,paused_sources FROM data_runtime WHERE singleton').fetchone()
+        if row['type'] not in ('source_health', 'sgo_status') and (revoked.is_set() or owner and (
+                str(owner['runtime_id']) != self.store.provider.runtime_id or owner['global_stopped']
+                or row['source'] in owner['paused_sources'] or row['type'] == 'novig_native_records'
+                and 'the_odds_api' in owner['paused_sources'])):
+            raise asyncio.CancelledError()
+        return owner
+
+    def accept_receipt_only(self, row, revoked):
+        from app.storage.acquisition_snapshot import accept_working_receipt
+        from app.storage.sgo_receipt_audit import record_working
+
+        receipt = row['receipt_index']
+        with connect() as db:
+            with db.transaction():
+                if revoked is not None:
+                    self.runtime_authority(db, row, revoked)
+                accept_working_receipt(db, receipt, checkpoint=row['checkpoint_receipt'],
+                                       retrieval=row['receipt_retrieval'])
+                if revoked is not None and revoked.is_set():
+                    raise asyncio.CancelledError()
+            # Audit evidence remains repairable from the immutable membership
+            # after the paid receipt and cursor have durably committed.
+            sql_committed_at = utc()
+            audit = record_working(db, receipt, retrieval=row['receipt_retrieval'])
+        return dict(receipt_audit=audit, sql_committed_at=sql_committed_at, acknowledgment=self.acknowledgment)
 
     def prepare(self,row,states,revoked=None,*,precomputed=None,yield_current_rows=False):
         return self._prepare(row,states,revoked,precomputed=precomputed,yield_current_rows=yield_current_rows)
@@ -527,7 +571,7 @@ class DatabaseIngressSink:
                 last_seen_changes = set() if sgo_links is not None and row.get('collection_mode', 'monitor') in ('monitor', 'live') else None
                 last_seen_projection = dashboard_publication = None
                 sql_started = phase('sql_transaction_open')
-                sql_committed_at = sql_committed = None
+                sql_committed_at = sql_committed = audit_state = None
                 with db.transaction():
                     if sgo_links is not None:
                         # Small indexed admission reads cost less than starting
@@ -550,16 +594,9 @@ class DatabaseIngressSink:
                         raise SgoCurrentRowsBusy('sgo_current_rows_busy')
                     phase('runtime_authority_check')
                     if revoked is not None:
-                        from .runtime_status import AUTHORITY_LOCK
                         phase('runtime_authority_lock_wait')
-                        db.execute('SELECT pg_advisory_xact_lock_shared(%s)', (AUTHORITY_LOCK,))
+                        owner = self.runtime_authority(db, row, revoked)
                         phase('runtime_authority_check')
-                        owner=db.execute('SELECT runtime_id,global_stopped,paused_sources FROM data_runtime WHERE singleton').fetchone()
-                        if row['type'] not in ('source_health','sgo_status') and (revoked.is_set() or owner and
-                            (str(owner['runtime_id'])!=self.store.provider.runtime_id or owner['global_stopped']
-                             or row['source'] in owner['paused_sources'] or row['type']=='novig_native_records'
-                             and 'the_odds_api' in owner['paused_sources'])):
-                            raise asyncio.CancelledError()
                     if sgo_links is not None:
                         from app.research.records import LOCK as STORAGE_ADMISSION_LOCK
 
@@ -751,13 +788,13 @@ class DatabaseIngressSink:
                         record_sportsbook(db, occurrences, received_at=row['received_at'], at=utc())
                         if (receipt := row.get('receipt_index')) is not None:
                             from app.storage.acquisition_snapshot import accept_working_receipt
-                            from app.storage.sgo_receipt_audit import record
+                            from app.storage.sgo_receipt_audit import record_working
 
                             phase('sgo_receipt_index')
                             accept_working_receipt(db, receipt, checkpoint=row['checkpoint_receipt'],
                                                    retrieval=row['receipt_retrieval'])
                             phase('sgo_receipt_audit')
-                            record(db, receipt, scopes=row['event_scopes'], retrieval=row['receipt_retrieval'],
+                            audit_state = record_working(db, receipt, scopes=row['event_scopes'], retrieval=row['receipt_retrieval'],
                                    reference_rows=row['sgo_reference_rows'], outcomes=quote_outcomes,
                                    frames=accepted_frames, working_links=sgo_links,
                                    lifecycle=dashboard_changes)
@@ -792,7 +829,7 @@ class DatabaseIngressSink:
                 commit_seconds = timings.get('commit_observation')
                 sql_finished = sql_committed if sql_committed is not None else projection_started
                 sample = dict(prepared, received_at=row['received_at'],
-                              receipt_sha256=row['receipt_sha256'], dashboard_offers=dashboard_publication['affected'],
+                              receipt_sha256=row['receipt_sha256'], receipt_audit=audit_state, dashboard_offers=dashboard_publication['affected'],
                               dashboard_published_offers=dashboard_publication['published'],
                               dashboard_expired_offers=dashboard_publication['expired'],
                               dashboard_unavailable_offers=dashboard_publication.get('unavailable', 0),

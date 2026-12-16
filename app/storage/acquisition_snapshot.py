@@ -160,7 +160,7 @@ def _scope_bytes(db):
     return db.execute("SELECT pg_total_relation_size('public.market_pull_scope') bytes").fetchone()['bytes']
 
 
-def begin(db, params, *, at):
+def begin(db, params, *, at, lease_id=None):
     """Resume only a declared discovery chain's exact accepted next cursor."""
     from app.research.experiment import _lock
 
@@ -184,12 +184,12 @@ def begin(db, params, *, at):
         _admit(db, ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES, ordinary=True)
         db.execute('''UPDATE public.market_pull
             SET details=details||jsonb_build_object('ordinary_intake',true,
-                'ordinary_page_lease_until',clock_timestamp()+%s)
-            WHERE pull_id=%s''', (ORDINARY_PAGE_LEASE, pull_id))
+                'ordinary_page_lease_until',clock_timestamp()+%s,'ordinary_page_lease_id',%s::text)
+            WHERE pull_id=%s''', (ORDINARY_PAGE_LEASE, lease_id, pull_id))
     return pull_id
 
 
-def renew_ordinary_page(db, pull_id):
+def renew_ordinary_page(db, pull_id, *, lease_id=None):
     """Verify the storage lease again after the financial reservation."""
     from app.research.experiment import _admit as admit, _lock
 
@@ -198,8 +198,9 @@ def renew_ordinary_page(db, pull_id):
         held = db.execute('''UPDATE public.market_pull
             SET details=details||jsonb_build_object('ordinary_page_lease_until',clock_timestamp()+%s)
             WHERE pull_id=%s AND state='in_progress'
+              AND details->>'ordinary_page_lease_id' IS NOT DISTINCT FROM %s
               AND (details->>'ordinary_page_lease_until')::timestamptz > clock_timestamp()
-            RETURNING pull_id''', (ORDINARY_PAGE_LEASE, pull_id)).fetchone()
+            RETURNING pull_id''', (ORDINARY_PAGE_LEASE, pull_id, lease_id)).fetchone()
         if held:
             admit(db, ORDINARY_PAGE_BYTES + ORDINARY_LEASE_METADATA_BYTES, ordinary=True)
     return bool(held)
@@ -239,8 +240,14 @@ def _accept_receipt(db, receipt, *, final_details=None, ordinary=False, committe
                 raise ValueError('acquisition_response_membership_contradictory')
             return False
         if release_lease:
-            db.execute('''UPDATE public.market_pull SET details=details-'ordinary_page_lease_until'
-                WHERE pull_id=%s AND details ? 'ordinary_page_lease_until' ''', (pull_id,))
+            released = db.execute('''UPDATE public.market_pull
+                SET details=details-'ordinary_page_lease_until'-'ordinary_page_lease_id'
+                WHERE pull_id=%s AND state='in_progress'
+                  AND details->>'ordinary_page_lease_id' IS NOT DISTINCT FROM %s
+                  AND (details->>'ordinary_page_lease_until')::timestamptz > clock_timestamp()
+                RETURNING pull_id''', (pull_id, receipt.get('ordinary_page_lease_id'))).fetchone()
+            if released is None:
+                raise ValueError('ordinary_page_storage_reservation_expired')
         cursor_mark = dict(next_cursor_hash=receipt['next_cursor_hash'])
         details_bytes = len(encoded(final_details)) * 2 + 256 if final_details else 0
         if ordinary:
@@ -282,23 +289,35 @@ def accept_ordinary_page(db, page, retrieval):
     accept_working_receipt(db, receipt_index(page), retrieval=retrieval)
 
 
-def reject_ordinary_page(db, page, *, reason, followed_cursor):
+def reject_ordinary_page(db, page, *, reason, followed_cursor, lease_id=None):
     """Record the paid response identity without granting accepted membership."""
     response = dict(attempt_id=page.attempt_id, receipt_sha256=page.receipt_sha256,
                     received_at=page.received_at, returned_events=len(page.events))
     from .sgo_receipt_audit import record
+    from app.research.experiment import _lock
 
     with db.transaction():
+        _lock(db)
+        if not owns_ordinary_page(db, page.pull_id, lease_id):
+            return
         finish(db, page.pull_id, 'partial' if followed_cursor else 'refused',
                details=dict(reason=reason, rejected_response=response))
         record(db, receipt_index(page), rejected=pull_failure_reason(reason))
+
+
+def owns_ordinary_page(db, pull_id, lease_id):
+    """Check lease ownership while holding the shared storage admission lock."""
+    return db.execute("""SELECT 1 FROM public.market_pull WHERE pull_id=%s AND state='in_progress'
+        AND details ? 'ordinary_page_lease_until'
+        AND details->>'ordinary_page_lease_id' IS NOT DISTINCT FROM %s""",
+        (pull_id, lease_id)).fetchone() is not None
 
 
 def finish(db, pull_id, state, *, details=None):
     if state not in ('complete','partial','failed','cancelled','refused'):
         raise ValueError('invalid_acquisition_terminal_state')
     with db.transaction():
-        db.execute('''UPDATE public.market_pull SET state=%s,details=(details-'ordinary_page_lease_until')||%s
+        db.execute('''UPDATE public.market_pull SET state=%s,details=(details-'ordinary_page_lease_until'-'ordinary_page_lease_id')||%s
             WHERE pull_id=%s AND state='in_progress' ''', (state,Jsonb(details or {}),pull_id))
         db.execute('''UPDATE public.market_pull_scope SET state=%s WHERE pull_id=%s
             AND state='in_progress' ''', (state,pull_id))

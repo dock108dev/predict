@@ -225,9 +225,14 @@ def release_host(tmp_path):
     payload.mkdir()
     for name in ("release.sh", "managed-config.py", "image-cleanup.py"):
         source = ROOT / "deploy" / name
-        (payload / name).write_text(
-            source.read_text() if source.exists() else "print('fixture cleanup')\n"
-        )
+        body = source.read_text() if source.exists() else "print('fixture cleanup')\n"
+        if name == "managed-config.py":
+            # This fake root has no caddy account, Unix listener or managed
+            # directory ownership. Keep the actual Compose validation.
+            body = body.replace(
+                "    owner_proxy_permissions(root)", "    pass"
+            ).replace("        owner_proxy_probe()", "        pass")
+        (payload / name).write_text(body)
     (payload / "compose.yml").write_text("original-compose\n")
     (payload / "predict.Caddyfile").write_text("candidate-proxy\n")
 
@@ -309,6 +314,31 @@ def release_host(tmp_path):
         )
         config["services"]["web"]["volumes"].append(
             dict(type="volume", source="prepared", target="/predict/prepared")
+        )
+        config["services"]["web"].pop("ports")
+        config["services"]["web"]["command"] = [
+            "python",
+            "-m",
+            "app.dashboard.web_runtime",
+            "--owner-socket",
+            "/run/predict-owner-proxy/web.sock",
+            "--port",
+            "8784",
+        ]
+        config["services"]["web"]["volumes"].extend(
+            [
+                dict(
+                    type="bind",
+                    source="/run/predict-owner-proxy",
+                    target="/run/predict-owner-proxy",
+                ),
+                dict(
+                    type="bind",
+                    source=str(tmp_path / "owner-auth"),
+                    target="/run/predict-owner-auth",
+                    read_only=True,
+                ),
+            ]
         )
         if web_state_fault == "bypass":
             config["services"]["web"]["volumes"].append(
@@ -780,18 +810,62 @@ def test_managed_caddy_staging_requires_one_known_import(tmp_path):
 
 
 def test_managed_paper_mount_is_optional_and_private_to_web(tmp_path):
-    validate = run_path(str(ROOT / "deploy/managed-config.py"))["validate_paper_credentials"]
-    key_mount = dict(type="bind", source=str(tmp_path / "novig-paper"),
-                     target="/run/predict-novig-paper", read_only=True)
-    services = {"web": {"volumes": [key_mount]}, "collector": {}, "archive": {}, "db": {}}
+    validate = run_path(str(ROOT / "deploy/managed-config.py"))[
+        "validate_paper_credentials"
+    ]
+    key_mount = dict(
+        type="bind",
+        source=str(tmp_path / "novig-paper"),
+        target="/run/predict-novig-paper",
+        read_only=True,
+    )
+    services = {
+        "web": {"volumes": [key_mount]},
+        "collector": {},
+        "archive": {},
+        "db": {},
+    }
     validate(services, tmp_path)
     key_mount["read_only"] = False
     with pytest.raises(ValueError, match="read-only web mount"):
         validate(services, tmp_path)
     key_mount["read_only"] = True
-    services["collector"]["environment"] = {"NOVIG_PAPER_TRADING_KEY_FILE": "/run/predict-novig-paper/trading.pem"}
+    services["collector"]["environment"] = {
+        "NOVIG_PAPER_TRADING_KEY_FILE": "/run/predict-novig-paper/trading.pem"
+    }
     with pytest.raises(ValueError, match="private to Predict web"):
         validate(services, tmp_path)
+
+
+def test_managed_owner_proxy_requires_permissioned_host_paths(tmp_path, monkeypatch):
+    import pwd
+    import stat
+    from types import SimpleNamespace
+
+    module = run_path(str(ROOT / "deploy/managed-config.py"))
+    validate = module["owner_proxy_permissions"]
+    monkeypatch.setattr(
+        pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=999, pw_gid=983)
+    )
+    nodes = {
+        Path("/run/predict-owner-proxy"): (stat.S_IFDIR | 0o2750, 10001, 983),
+        Path("/run/predict-caddy-admin"): (stat.S_IFDIR | 0o700, 999, 983),
+        Path("/run/predict-caddy-admin/admin.sock"): (stat.S_IFSOCK | 0o755, 999, 983),
+        tmp_path / "owner-auth": (stat.S_IFDIR | 0o700, 10001, 10001),
+        tmp_path / "owner-auth/predict-auth": (stat.S_IFREG | 0o400, 10001, 10001),
+    }
+
+    def metadata(path):
+        mode, uid, gid = nodes[path]
+        return SimpleNamespace(st_mode=mode, st_uid=uid, st_gid=gid)
+
+    monkeypatch.setattr(Path, "lstat", metadata)
+    validate(tmp_path)
+    for path, (mode, uid, gid) in list(nodes.items()):
+        nodes[path] = (mode, uid, gid + 1)
+        with pytest.raises(ValueError, match="permissioned owner proxy"):
+            validate(tmp_path)
+        nodes[path] = (mode, uid, gid)
 
 
 def test_release_reporting_distinguishes_stale_skip_from_missing_ci_gate():

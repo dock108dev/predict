@@ -114,12 +114,15 @@ def maintain(db, *, compact=True, collecting=False, yield_requested=None):
         # Each evidence cleanup commits independently so a waiting source can
         # take the writer lock before housekeeping starts its next cleanup.
         from .current_rows import LOCK as CURRENT_ROWS_LOCK
+        from .raw_failures import prune as prune_raw_failures
         from .store import now
         from .sportsgameodds_reference import prune as prune_sgo, prune_frames, prune_history
         from .native_ladder_batch import prune as prune_native_revisions
         def execute_native(query, params, *, synchronous=False):
             return db.execute(query, params)
         jobs=(
+            ('public.acquisition_receipt','acquisition_receipt','raw_failures_expired',
+             lambda:prune_raw_failures(db)),
             ('public.current_sgo_reference','sportsgameodds_reference','sgo_reference_expired',
              lambda:prune_sgo(db,at=now(),include_legacy=compact)),
             ('public.sgo_event_evidence','sgo_event_evidence','sgo_frame_expired',

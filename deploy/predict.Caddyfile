@@ -1,18 +1,10 @@
-import /etc/caddy/predict-owner-session.Caddyfile
-
 (predict_backend) {
-	reverse_proxy 127.0.0.1:8784 {
+	reverse_proxy unix//run/predict-owner-proxy/web.sock {
 		header_up Host 127.0.0.1:8784
-		header_up -Authorization
-		header_up -Cookie
 	}
 }
 
 predict.dock108.dev {
-	@browserIcon {
-		method GET HEAD
-		path /favicon.ico /apple-touch-icon.png /apple-touch-icon-precomposed.png
-	}
 	@foreignOrigin {
 		header Origin *
 		not header Origin https://predict.dock108.dev
@@ -25,8 +17,6 @@ predict.dock108.dev {
 			defer
 		}
 		respond @foreignOrigin 403
-		import predict_owner_session
-		redir @browserIcon /view/current/predict-icon.png 302
 		request_header @predictOrigin Origin http://127.0.0.1:8784
 		import predict_backend
 	}

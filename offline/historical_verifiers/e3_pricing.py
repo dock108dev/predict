@@ -26,10 +26,22 @@ from app.pricing.baseline import calculate, recompute, Estimate
 from app.pricing.storage import FairPriceStore
 
 ROOT = Path(__file__).resolve().parents[2]
+E2_EVIDENCE = ROOT / 'evidence/e2/implementation'
 OUTPUT = ROOT / 'evidence/e3/durable'
 
 
 def main():
+    reference_bundle = E2_EVIDENCE / 'reference-bundle.json'
+    capture_bundle = E2_EVIDENCE / 'legacy-capture-bundle.json'
+    missing = [
+        str(path.relative_to(ROOT))
+        for path in (reference_bundle, capture_bundle)
+        if not path.is_file()
+    ]
+    if missing:
+        raise SystemExit(
+            'Historical E3 replay requires retained E2 inputs: ' + ', '.join(missing)
+        )
     OUTPUT.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='e3pg-', dir='/tmp')).resolve()
     data, socket = root/'data', root/'socket'
@@ -71,7 +83,7 @@ def main():
             assert db.execute('SELECT count(*) AS n FROM schema_migration').fetchone()['n'] == len(list((ROOT/'app/storage/migrations').glob('*.sql')))
             refs, fair = ReferenceStore(db), FairPriceStore(db)
             # Restore the exact retained reference archive before calculating as-of estimates.
-            original_path = ROOT/'evidence/e2/implementation/reference-bundle.json'
+            original_path = reference_bundle
             refs.restore(original_path)
             refs.export(OUTPUT/'e2-reference-restored.json')
             assert (OUTPUT/'e2-reference-restored.json').read_bytes() == original_path.read_bytes()
@@ -174,7 +186,7 @@ def main():
             result['checks'].append('fresh-store reference export, six estimate exports, exclusions and exact recomputation are byte-identical')
         with connection('e3_legacy') as db:
             store = Store(db); store.migrate()
-            store.import_bundle(ROOT/'evidence/e2/implementation/legacy-capture-bundle.json')
+            store.import_bundle(capture_bundle)
             result['legacy_replay'] = store.replay_all()
             result['checks'].append('original pre-E2 capture-bundle-1 restores on five migrations and detector replay passes')
         with connection('e3_e2_capture') as db:

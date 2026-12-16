@@ -5,44 +5,73 @@ caddy=${CADDY_BIN:-caddy}
 command -v "$caddy" >/dev/null || { echo 'Caddy is required for the proxy smoke test.' >&2; exit 1; }
 work=$(mktemp -d)
 proxy_pid=
+backend_pid=
+admin="unix/$work/caddy-admin.sock"
 cleanup() {
     if [[ -n "$proxy_pid" ]]; then
         kill "$proxy_pid" 2>/dev/null || true
         wait "$proxy_pid" 2>/dev/null || true
+    fi
+    if [[ -n "$backend_pid" ]]; then
+        kill "$backend_pid" 2>/dev/null || true
+        wait "$backend_pid" 2>/dev/null || true
     fi
     rm -rf -- "$work"
 }
 trap cleanup EXIT
 
 password=proxy-smoke-fixture
-hash=$("$caddy" hash-password --plaintext "$password")
+# Deliberately cheap fixture hashes keep dozens of disposable sign-ins
+# proportional to the proxy behavior under test.
+hash='$2b$04$kZ3fvh2LgfFS1Vfowc4YCOOtjWU.fRz2UoE0m.8AQoYCQecdq6GlO'
 printf 'fixture %s\n' "$hash" > "$work/predict-auth"
 chmod 0600 "$work/predict-auth"
-python3 deploy/remember-owner.py --directory "$work"
-{
-    cat <<'CADDY'
-{
-	admin off
-}
+printf '%s\n' 2000000000 > "$work/clock"
+python - "$work" "$password" >"$work/backend.log" 2>&1 <<'PYFIXTURE' &
+from hmac import compare_digest
+from pathlib import Path
+import sys
+from aiohttp import web
 
-http://127.0.0.1:18785 {
-	@credentials header Authorization *
-	respond @credentials 500
-	@cookies header Cookie *
-	respond @cookies 500
-	@wrongHost not header Host 127.0.0.1:8784
-	respond @wrongHost 500
-	@wrongOrigin {
-		header Origin *
-		not header Origin http://127.0.0.1:8784
-	}
-	respond @wrongOrigin 500
-	respond 200
-}
-CADDY
+from app.dashboard.local_security import check_browser
+from app.dashboard.owner_session import OwnerSessions, bcrypt_matches, remember_session
+
+folder = Path(sys.argv[1])
+fixture_hash = (folder / "predict-auth").read_bytes().split()[1]
+
+def check(password, password_hash):
+    if sys.platform.startswith("linux"):
+        return bcrypt_matches(password, password_hash)
+    return compare_digest(fixture_hash, password_hash) and compare_digest(password, sys.argv[2].encode())
+
+@web.middleware
+async def verify_request(request, handler):
+    check_browser(request)
+    if request.headers.get("Authorization") or request.headers.get("Cookie"):
+        raise web.HTTPInternalServerError(reason="Proxy credentials leaked into an application route")
+    return await handler(request)
+
+sessions = OwnerSessions(folder / "predict-auth", folder / "sessions.sqlite3",
+                         clock=lambda: int((folder / "clock").read_text()), check=check)
+app = web.Application(middlewares=[sessions.protect, verify_request])
+app.on_response_prepare.append(remember_session)
+
+async def response(_request):
+    return web.Response(text="Healthy fixture")
+
+app.router.add_route("*", "/{path:.*}", response)
+web.run_app(app, host="127.0.0.1", port=18785, path=folder / "web.sock", access_log=None)
+PYFIXTURE
+backend_pid=$!
+for _ in {1..30}; do
+    [[ ! -S "$work/web.sock" ]] || break
+    if ! kill -0 "$backend_pid" 2>/dev/null; then cat "$work/backend.log" >&2; exit 1; fi
+    sleep 0.1
+done
+{
+    printf '{\n\tadmin %s\n}\n' "$admin"
     sed -e 's|^predict\.dock108\.dev {|http://localhost:18784 {|' \
-        -e 's|reverse_proxy 127.0.0.1:8784|reverse_proxy 127.0.0.1:18785|' \
-        -e "s|/etc/caddy/predict-owner-session.Caddyfile|$work/predict-owner-session.Caddyfile|" deploy/predict.Caddyfile
+        -e "s|unix//run/predict-owner-proxy/web.sock|unix/$work/web.sock|" deploy/predict.Caddyfile
 } > "$work/Caddyfile"
 
 "$caddy" validate --config "$work/Caddyfile"
@@ -60,6 +89,7 @@ check() {
     shift 3
     local method_args=(-X "$method")
     if [[ $method == HEAD ]]; then method_args=(--head); fi
+    if [[ $method == POST || $method == DELETE ]]; then method_args+=(-H 'Content-Type: application/json'); fi
     actual=$(curl --max-time 3 -sS -o /dev/null -D "$work/headers" -w '%{http_code}' \
         "${method_args[@]}" "$@" "$base$path")
     if [[ "$actual" != "$expected" ]]; then
@@ -133,7 +163,7 @@ done
 # credentials or an in-memory HTTP authentication session. localhost permits
 # Secure cookie testing without sharing the production owner's credential.
 check 200 GET /research -u "fixture:$password" --cookie-jar "$work/cookies"
-for attribute in '__Host-predict_owner=' 'Max-Age=31536000' 'Path=/' 'Secure' 'HttpOnly' 'SameSite=Lax'; do
+for attribute in '__Host-predict_owner=' 'Max-Age=2592000' 'Path=/' 'Secure' 'HttpOnly' 'SameSite=Lax'; do
     grep -qi "$attribute" "$work/headers"
 done
 for path in / /data /research /api/research/catalog /api/research/data/pulls /api/health /view/current/research.js; do
@@ -148,4 +178,51 @@ check 200 POST /api/admin/current --cookie "$work/cookies" -H 'Origin: https://p
 check 403 GET /research --cookie "$work/cookies" -H 'Origin: https://unrelated.invalid'
 check 401 GET /research -H 'Cookie: __Host-predict_owner=wrong'
 check 401 GET /research -H 'Cookie: unrelated=present'
-echo 'Persistent owner login, private whole-site access and credential stripping passed.'
+check 200 GET /api/owner-session -u "fixture:$password" --cookie-jar "$work/sibling"
+other=$(curl --max-time 3 -fsS --cookie "$work/sibling" "$base/api/owner-session" |
+    python -c 'import json,sys; print(next(s["id"] for s in json.load(sys.stdin)["sessions"] if s["current"]))')
+check 204 POST /api/owner-session/revoke --cookie "$work/cookies" \
+    -H 'Origin: https://predict.dock108.dev' --data "{\"id\":\"$other\"}"
+check 401 GET /research --cookie "$work/sibling"
+check 200 GET /research --cookie "$work/cookies"
+check 200 GET /research -u "fixture:$password" --cookie-jar "$work/sibling"
+check 204 POST /api/owner-session/revoke --cookie "$work/cookies" \
+    -H 'Origin: https://predict.dock108.dev' --data '{}'
+check 401 GET /research --cookie "$work/cookies"
+check 200 GET /research --cookie "$work/sibling"
+printf '%s\n' 2002592001 > "$work/clock"
+check 401 GET /research --cookie "$work/sibling"
+check 200 GET /research -u "fixture:$password" --cookie-jar "$work/rotated"
+next_hash='$2b$04$kZ3fvh2LgfFS1Vfowc4YCOisZ0iW7nWwa7jrHJKKRvF61hX.pvHy6'
+printf 'fixture %s\n' "$next_hash" > "$work/predict-auth.new"
+chmod 0600 "$work/predict-auth.new"
+mv "$work/predict-auth.new" "$work/predict-auth"
+check 401 GET /research --cookie "$work/rotated"
+check 401 GET /research -u "fixture:$password"
+if [[ $(uname -s) == Linux ]]; then
+    check 200 GET /research -u fixture:another-disposable-passphrase --cookie-jar "$work/current"
+else
+    cp "$work/rotated" "$work/current"
+    printf 'fixture %s\n' "$hash" > "$work/predict-auth"
+    check 200 GET /research -u "fixture:$password" --cookie-jar "$work/current"
+fi
+
+cp "$work/Caddyfile" "$work/rollback.Caddyfile"
+sed '/import predict_backend/i\
+        header X-Predict-Reload fixture
+' "$work/rollback.Caddyfile" > "$work/candidate.Caddyfile"
+"$caddy" reload --address "$admin" --config "$work/candidate.Caddyfile" --adapter caddyfile
+check 200 GET /api/health --cookie "$work/current"
+grep -qi '^X-Predict-Reload: fixture' "$work/headers"
+"$caddy" reload --address "$admin" --config "$work/rollback.Caddyfile" --adapter caddyfile
+check 200 GET /api/health --cookie "$work/current"
+! grep -qi '^X-Predict-Reload:' "$work/headers"
+check 401 GET /api/health
+printf 'fixture %s\n' "$hash" > "$work/predict-auth.new"
+chmod 0600 "$work/predict-auth.new"
+mv "$work/predict-auth.new" "$work/predict-auth"
+check 401 GET /research --cookie "$work/rotated"
+check 200 GET /research -u "fixture:$password"
+[[ $(curl --max-time 3 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18785/api/health) == 200 ]]
+[[ $(curl --max-time 3 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18785/research) == 403 ]]
+echo 'Owner sign-in, expiry, revocation, password change, Unix proxy and admin reload/rollback passed.'

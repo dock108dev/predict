@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from zipfile import ZipFile
 
 from tests.ci_support import load
 
@@ -25,9 +26,13 @@ class SecretControlIsolationTests(unittest.TestCase):
         def scan(command, **kwargs):
             source = Path(command[2])
             files = sorted(p for p in source.rglob("*") if p.is_file())
-            self.assertEqual(len(files), 5)
+            self.assertEqual(len(files), 6)
+            nested = source / "outer.zip"
+            self.assertIn(nested, files)
+            self.assertEqual(command[command.index("--max-archive-depth") + 1], "3")
             report = Path(command[command.index("--report-path") + 1])
-            findings = [dict(File=str(p), StartLine=2) for p in files]
+            findings = [dict(File=str(p), StartLine=2) for p in files if p != nested]
+            findings.append(dict(File=f"{nested}!inner.zip!settings.txt", StartLine=1))
             finance = source / "tests/fixtures/l02-native-20261104.json"
             findings.extend(dict(File=str(finance), StartLine=line) for line in (3, 4))
             board = source / "docs/examples/current-pregame-1/positive-board.json"
@@ -43,6 +48,28 @@ class SecretControlIsolationTests(unittest.TestCase):
 
 
 class SecretScanFailureTests(unittest.TestCase):
+    def test_preflight_refuses_oversize_expansion_before_scanning(self):
+        from unittest.mock import patch
+
+        module = load("secret_scan")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with ZipFile(root / "fixture.zip", "w") as archive:
+                archive.writestr("fixture.txt", "x" * 17)
+            with (
+                patch.object(module, "ARCHIVE_MEMBER_BYTES", 16),
+                patch.object(module.subprocess, "run") as scanner,
+            ):
+                with self.assertRaisesRegex(ValueError, "member too large"):
+                    module.scan(
+                        Path("gitleaks"),
+                        Path(".gitleaks.toml"),
+                        root,
+                        root / "report.json",
+                        timeout=1,
+                    )
+                scanner.assert_not_called()
+
     def test_only_validated_locations_can_enter_uploaded_reports(self):
         import sys
         from types import SimpleNamespace

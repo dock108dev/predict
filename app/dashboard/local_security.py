@@ -36,7 +36,12 @@ HEADERS = {
 def check_browser(request):
     # Derive the port from the listening socket, never from untrusted Host/Forwarded.
     address = request.transport.get_extra_info('sockname') if request.transport else None
-    hosts = {f'{host}:{address[1]}' for host in ('127.0.0.1', 'localhost')} if address else set()
+    if isinstance(address, str):
+        # The hosted listener is a permissioned Unix socket. Caddy supplies
+        # the synthetic loopback authority used by the same browser guard.
+        hosts = {'127.0.0.1:8784'}
+    else:
+        hosts = {f'{host}:{address[1]}' for host in ('127.0.0.1', 'localhost')} if address else set()
     if len(request.headers.getall('Host', [])) != 1 or request.headers['Host'] not in hosts:
         raise web.HTTPForbidden(text='Use the local dashboard address')
     sites = request.headers.getall('Sec-Fetch-Site', [])

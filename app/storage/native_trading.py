@@ -284,13 +284,14 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
     from app.collection.sgo_capabilities import CURRENT_BOOKS
     from app.collection.odds_http import BudgetStop
     from .store import ROOT
-    from . import paper_t10_trail, pregame_clock, receipt_audit
+    from . import paper_t10_trail, pregame_clock, receipt_audit, sgo_receipt_audit
 
     setup_started = monotonic()
     with db.transaction():
         db.execute("SELECT pg_advisory_xact_lock(%s)", (PUBLICATION_LOCK,))
         if prune:
             receipt_audit.prune(db, at)
+            sgo_receipt_audit.repair_receipt_only(db, at)
             db.execute("DELETE FROM public.pregame_clock WHERE source_starts_at<=%s", (at - PAST_OFFER_AGE,))
             db.execute(
                 "DELETE FROM public.native_trading_offer WHERE starts_at<=%s",

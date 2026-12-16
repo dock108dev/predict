@@ -5,20 +5,20 @@ configured read-only acquisition, Stop controls and separate saved-session reade
 It has no application accounts, tenant isolation, public webhooks, or order
 execution. Browser protections do not authenticate other local processes.
 
-The documented Hetzner deployment fronts this same loopback service with Caddy.
-Caddy terminates TLS, validates the browser Origin, and requires the existing
-owner's proxy authentication for every page, API, asset and evidence download.
-After a successful login it sets a persistent, host-only owner cookie with a
-one-year browser lifetime, Secure, HttpOnly and SameSite=Lax. A valid cookie
-allows return visits without another Basic Auth prompt. Its random bearer value
-lives in a private Caddy snippet outside Git and the application images, and
-survives normal deployments. Explicit rotation revokes existing remembered
-cookies; browser expiry alone is not server-side token expiry. The existing
-username/password remain unchanged. Foreign Origin checks still precede access,
-and protected responses remain private/no-store.
-It strips Authorization and Cookie before forwarding to the loopback service. The
-application remains a single-owner tool; the proxy supplies the deployed access
-boundary. [Hetzner boundary](hetzner.md)
+In the managed Hetzner configuration, Caddy terminates TLS, checks the browser
+Origin and forwards over a permissioned Unix socket to the hosted web process.
+The web process authenticates every public page, API, asset and download with the
+existing owner login. It strips Authorization and Cookie before dispatch to
+ordinary route handlers. The container's separate loopback listener accepts
+only the internal health check.
+
+Successful sign-in issues a random host-only cookie with Secure, HttpOnly and
+SameSite=Lax attributes. The existing private web volume retains a digest,
+password-file revision and server-enforced 30-day expiry per session across
+normal web replacement. The owner can revoke an individual session. Replacing
+the active password file invalidates its previous sessions immediately.
+Only the web process reads the private bcrypt file. Protected responses remain
+private and uncached. The [Hetzner runbook](hetzner.md) covers rollout and recovery.
 
 ## HTTP and browser boundary
 

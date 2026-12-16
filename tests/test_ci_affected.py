@@ -223,7 +223,7 @@ class AffectedSelection(unittest.TestCase):
             "tests/test_sgo_delivery_sql.py",
             "tests/test_paper_first_decision_wave_sql.py",
             "browser_tests/test_data_game_snapshot.py",
-            "browser_tests/test_dashboard_workspace.py",
+            "browser_tests/test_dashboard_workspace_sql.py",
             "browser_tests/test_paper_first_decision_wave.py",
             "browser_tests/test_sgo_dashboard_delivery.py",
         ):
@@ -233,6 +233,22 @@ class AffectedSelection(unittest.TestCase):
                 ]
                 self.assertEqual(len(owners), 1)
                 self.assertIn("scripts/ci/postgres.py", owners[0])
+        self.assertIn(
+            "browser_tests/test_dashboard_workspace.py", selected["commands"][-1]
+        )
+        self.assertNotIn("scripts/ci/postgres.py", selected["commands"][-1])
+
+    def test_dashboard_browser_helpers_select_both_owning_lanes(self):
+        root = Path(__file__).resolve().parents[1]
+        selected = self.module.plan(
+            root, ["browser_tests/dashboard_workspace_support.py"]
+        )
+        self.assertFalse(selected["fallback"])
+        sql, routed = selected["commands"]
+        self.assertIn("scripts/ci/postgres.py", sql)
+        self.assertIn("browser_tests/test_dashboard_workspace_sql.py", sql)
+        self.assertIn("browser_tests/test_dashboard_workspace.py", routed)
+        self.assertNotIn("scripts/ci/postgres.py", routed)
 
     def test_paper_reader_selects_ledger_sql_and_browser_contracts(self):
         root = Path(__file__).resolve().parents[1]

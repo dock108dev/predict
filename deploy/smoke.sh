@@ -5,12 +5,19 @@ set -euo pipefail
 # database credentials. Provider credentials and owner state stay outside it.
 scratch=$(mktemp -d)
 project="predict-smoke-$$"
-web_port=${PREDICT_SMOKE_WEB_PORT:-8784}
-web=http://127.0.0.1:$web_port
-sed "s/127\.0\.0\.1:8784:8784/127.0.0.1:$web_port:8784/" deploy/compose.yml > "$scratch/compose.yml"
+web=http://127.0.0.1:8784
+proxy_socket="$scratch/proxy/web.sock"
+sed "s|source: /run/predict-owner-proxy|source: $scratch/proxy|" deploy/compose.yml > "$scratch/compose.yml"
 sed 's|./state:/predict/.local:ro|./state:/predict/.local|' "$scratch/compose.yml" > "$scratch/compose-legacy.yml"
 manifest=compose.yml
-mkdir -p "$scratch"/{state,socket,provider-secrets,archive}
+mkdir -p "$scratch"/{state,socket,provider-secrets,archive,owner-auth,proxy}
+# The outer scratch directory is private to the runner. Give the container
+# write access and inherit the runner group only on the disposable socket.
+chmod 2777 "$scratch/proxy"
+printf '%s\n' 'fixture $2b$04$kZ3fvh2LgfFS1Vfowc4YCOC6caYRg/Djrgivlv3MjD7Qo7ghWiBzq' > "$scratch/owner-auth/predict-auth"
+chmod 0444 "$scratch/owner-auth/predict-auth"
+printf '%s\n' 'machine 127.0.0.1 login fixture password predict-compose-fixture' > "$scratch/owner.netrc"
+chmod 0600 "$scratch/owner.netrc"
 cp config/current.example.json "$scratch/state/predict-current-config.json"
 openssl rand -hex 32 > "$scratch/postgres-bootstrap"
 chmod 0777 "$scratch/state" "$scratch/socket"
@@ -25,7 +32,7 @@ compose() {
 }
 
 request() {
-    curl -H 'Host: 127.0.0.1:8784' "$@"
+    curl --unix-socket "$proxy_socket" --netrc-file "$scratch/owner.netrc" -H 'Host: 127.0.0.1:8784' "$@"
 }
 
 ledger_write_access() {
@@ -148,7 +155,7 @@ PREDICT_WEB_IMAGE="$project:web-update" compose up -d --no-deps --wait web
 [[ $(compose ps --status running --quiet db collector archive | sort) == "$data_containers" ]]
 after=$(request -fsS "$web/api/admin/status" | jq -er '.runtime_id')
 [[ "$before" == "$after" ]]
-[[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: unrelated.invalid' "$web/") == 403 ]]
+[[ $(curl --unix-socket "$proxy_socket" --netrc-file "$scratch/owner.netrc" -s -o /dev/null -w '%{http_code}' -H 'Host: unrelated.invalid' "$web/") == 403 ]]
 ledger_write_access web denied
 
 # Stop travels through the ordinary web endpoint to the collector. Both the

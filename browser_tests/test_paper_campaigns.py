@@ -265,18 +265,32 @@ def test_experiment_results_show_paired_values_and_keep_the_ledger_reachable(wid
                         unevaluated_games=1,
                     ),
                     analysis=dict(
-                        descriptive=dict(distributions=dict(
-                            observed_liquidity=dict(
-                                unit="usd", n=2, missing=1, min=42.98, median=9307.87, max=18572.76, mean=9307.87
-                            ),
-                            realized_return=dict(
-                                unit="ratio", n=2, missing=0, min=-1, median=0.25, max=1.5, mean=0.25
-                            ),
-                        )),
+                        descriptive=dict(
+                            distributions=dict(
+                                observed_liquidity=dict(
+                                    unit="usd",
+                                    n=2,
+                                    missing=1,
+                                    min=42.98,
+                                    median=9307.87,
+                                    max=18572.76,
+                                    mean=9307.87,
+                                ),
+                                realized_return=dict(
+                                    unit="ratio",
+                                    n=2,
+                                    missing=0,
+                                    min=-1,
+                                    median=0.25,
+                                    max=1.5,
+                                    mean=0.25,
+                                ),
+                            )
+                        ),
                         predictive=dict(
                             state="unavailable",
                             reason="Same-game tickets can share an outcome.",
-                        )
+                        ),
                     ),
                     calculated_at="2026-12-10T00:00:00+00:00",
                 )
@@ -323,9 +337,15 @@ def test_experiment_results_show_paired_values_and_keep_the_ledger_reachable(wid
         expect(
             page.get_by_text("Same-game tickets can share an outcome.")
         ).to_be_visible()
-        expect(page.get_by_text("3 recorded trades · 2 comparable settlements")).to_be_visible()
-        expect(page.get_by_role("row").filter(has_text="Observed liquidity")).to_contain_text("1 missing")
-        expect(page.get_by_role("row").filter(has_text="Settled return")).to_contain_text("-100.00% to 150.00%")
+        expect(
+            page.get_by_text("3 recorded trades · 2 comparable settlements")
+        ).to_be_visible()
+        expect(
+            page.get_by_role("row").filter(has_text="Observed liquidity")
+        ).to_contain_text("1 missing")
+        expect(
+            page.get_by_role("row").filter(has_text="Settled return")
+        ).to_contain_text("-100.00% to 150.00%")
         assert page.evaluate("document.documentElement.scrollWidth") == width
         nav.get_by_role("link", name="Compare").click()
         expect(page.get_by_role("heading", name="Matched games")).to_be_visible()

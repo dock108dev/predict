@@ -149,6 +149,39 @@ class RequiredEvidenceTests(unittest.TestCase):
                 module.evaluate(root, "a" * 40, "10", "2", "owner/repo", fetch)[0]
             )
 
+    def test_each_novig_browser_case_is_required_for_both_reports(self):
+        from xml.etree import ElementTree
+
+        module = load("required_evidence")
+        fast = load("fast_checks")
+        for name in (
+            "test_owner_activates_and_reopens_disarmed_configuration",
+            "test_week_report_reuses_one_capture_at_two_sizes_and_preserves_pending_grades",
+            "test_trade_detail_reopens_frozen_price_audit",
+        ):
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                sql = readiness_evidence(root)[("ci-browser", None)] / "workspace-sql"
+                path = sql / "junit.xml"
+                report = ElementTree.parse(path).getroot()
+                report.remove(report.find(f"testcase[@name='{name}']"))
+                report.set("tests", str(len(report)))
+                ElementTree.ElementTree(report).write(path)
+
+                errors, evidence = module.evaluate(
+                    root, "a" * 40, "10", "1", "owner/repo"
+                )
+                self.assertTrue(any(name in error for error in errors))
+                self.assertEqual(evidence["ci-browser"]["status"], "FAIL")
+
+                targets = json.loads((sql / "targets.json").read_text())
+                commands = [
+                    ("browser", ["--report-dir", str(sql), "--tests", *targets])
+                ]
+                (result,) = fast.preflight_evidence(commands, {})
+                self.assertEqual(result["status"], "FAIL")
+                self.assertIn(name, result["error"])
+
     def test_rerun_inventory_truncation_or_duplicates_grants_no_reuse(self):
         from unittest.mock import patch
 

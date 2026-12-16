@@ -113,3 +113,32 @@ def test_command_does_not_print_the_credential(directory, capsys):
     assert value not in output.out + output.err
     assert "configured" in output.out
     assert list(directory.glob(".predict-owner-session-*")) == []
+
+
+def test_hosted_session_epoch_revocation_and_expiry_survive_web_replacement(tmp_path):
+    from hashlib import sha256
+    from app.dashboard.owner_session import OwnerSessions, SESSION_SECONDS
+
+    credentials = tmp_path / "predict-auth"
+    fixture_credential = b"fixture $2b$04$kZ3fvh2LgfFS1Vfowc4YCOOtjWU.fRz2UoE0m.8AQoYCQecdq6GlO\n"
+    credentials.write_bytes(fixture_credential)
+    at = 2000000000
+    store = tmp_path / "sessions.sqlite3"
+    service = OwnerSessions(credentials, store, clock=lambda: at)
+    _, _, epoch = service.password()
+    first, sibling = service.issue(epoch), service.issue(epoch)
+    reopened = OwnerSessions(credentials, store, clock=lambda: at)
+    assert reopened.valid(first, epoch) and reopened.valid(sibling, epoch)
+    assert first.encode() not in store.read_bytes()
+    assert sibling.encode() not in store.read_bytes()
+    first_id = sha256(first.encode()).hexdigest()
+    reopened.revoke(first_id, epoch)
+    assert not reopened.valid(first, epoch) and reopened.valid(sibling, epoch)
+    at += SESSION_SECONDS
+    assert not reopened.valid(sibling, epoch)
+    current = reopened.issue(epoch)
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(fixture_credential)
+    replacement.replace(credentials)
+    assert reopened.password()[2] != epoch
+    assert not reopened.valid(current, reopened.password()[2])

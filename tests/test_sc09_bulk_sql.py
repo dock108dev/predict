@@ -499,6 +499,50 @@ class Checkpoints(TestCase):
                 self.assertTrue(all(bytes(r['body']).startswith(b'<unsafe malformed>') for r in rows))
             with self.assertRaises(ValueError):save_failure('kalshi',b'x'*262145,utc(),2,'decode')
 
+    def test_raw_failure_routes_respect_expiry_before_quiet_maintenance(self):
+        import asyncio
+        from datetime import datetime, timedelta, timezone
+        import json
+
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from app.collection.bulk_checkpoint import save_failure
+        from app.dashboard.raw_price_api import mount
+        from app.storage.storage_maintenance import maintain
+
+        at = datetime.now(timezone.utc)
+        with patch('app.collection.bulk_checkpoint.connect', side_effect=self.connect):
+            save_failure('kalshi', b'expired', at - timedelta(hours=25), 2, 'decode')
+            save_failure('kalshi', b'fresh', at, 2, 'decode')
+        with self.connect() as db:
+            old, fresh = [row['id'] for row in db.execute('SELECT id FROM current_acquisition_failure ORDER BY id')]
+            db.execute("""INSERT INTO acquisition_receipt (kind, source, scope, payload, started_at, query_generation)
+                          VALUES ('query','kalshi','protected','{}',%s,'protected')""", (at - timedelta(hours=25),))
+            decision_count = db.execute('SELECT count(*) n FROM paper_first_decision').fetchone()['n']
+
+        async def check():
+            app = web.Application()
+            mount(app)
+            async with TestClient(TestServer(app)) as client:
+                response = await client.get('/api/raw/failures')
+                self.assertEqual([r['id'] for r in (await response.json())['failures']], [fresh])
+                for identity, body in ((old, None), (fresh, 'fresh')):
+                    response = await client.get('/api/raw/failures', params={'id': identity})
+                    row = (await response.json())['failure']
+                    self.assertEqual(row['body'] if row else None, body)
+                response = await client.get('/api/raw/export')
+                lines = [json.loads(line) for line in (await response.text()).splitlines()]
+                self.assertEqual([r['unqualified_frame']['id'] for r in lines if 'unqualified_frame' in r], [fresh])
+                self.assertTrue(lines[-1]['export_complete'])
+
+        with patch('app.dashboard.raw_price_api.connect', side_effect=self.connect):
+            asyncio.run(check())
+        with self.connect() as db:
+            self.assertEqual(maintain(db, compact=False)['raw_failures_expired'], 1)
+            self.assertEqual(db.execute('SELECT id FROM current_acquisition_failure').fetchall(), [{'id': fresh}])
+            self.assertIsNotNone(db.execute("SELECT 1 FROM acquisition_receipt WHERE scope='protected'").fetchone())
+            self.assertEqual(db.execute('SELECT count(*) n FROM paper_first_decision').fetchone()['n'], decision_count)
+
     def test_split_evidence_turnover_reuses_toast_without_losing_receipts_or_provenance(self):
         from datetime import datetime,timezone,timedelta
         from hashlib import sha256

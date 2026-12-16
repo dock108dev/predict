@@ -34,13 +34,16 @@ without the default file can select acquisition-enabled defaults.
 | `native_sports`, `native_families` | Optional native-source overrides. Absent or empty overrides inherit the base scope. |
 | `aggregate_sports` | Optional aggregate sport override. An absent or empty list inherits `sports`. |
 | `live_enabled` | Legacy in-game option for supported native/research routes. The sample and omitted setting select pregame only; ordinary SGO Monitor/Live collection remains pregame-only regardless of this flag. |
-| `direct_kalshi_enabled`, `direct_polymarket_us_enabled` | Control the corresponding acquisition adapters. Disabling the Kalshi adapter allows SGO to supply its working prices. Polymarket US uses its native API in every configuration, including the independent Dashboard collector. |
+| `direct_kalshi_enabled` | Controls the older direct Kalshi adapter. Its working-price route can use SGO when that adapter is disabled. |
+| `direct_polymarket_us_enabled` | Controls the older direct Polymarket US adapter. The independent Dashboard collector can still acquire from the native API. Use the `polymarket_us` source pause in Administration to pause both paths. |
 
 Ordinary SGO discovery and new checkpoint requests exclude the SGO `polymarket`
 book. Historical captures preserve the original `polymarket` bookmaker identity
 and their actual request and response. Current Polymarket US prices come from
 the native API wherever the native feed has an eligible quote.
-Existing global Stop and source pauses remain in force.
+Existing global Stop and source pauses remain in force. See the
+[native trading sources](native-trading.md#source-authority-and-capture-policy)
+for the Dashboard collector's evidence and transport rules.
 
 ## Editing fee rules
 
@@ -177,9 +180,11 @@ Set `NOVIG_PAPER_TRADING_KEY_ID` there from the matching private connection
 metadata and set `NOVIG_PAPER_TRADING_KEY_FILE=/run/predict-novig-paper/trading.pem`.
 Compose passes these settings and mounts the PEM directory read-only on web.
 Stage changes through a private stream or file transfer, then apply via the
-guarded release. Settings uses a signed Paper read and shows the connection
-unavailable if Novig rejects it. The production-book study uses its existing
-collector credentials and schedule.
+guarded release. **Settings → Check Paper connection** runs one bounded signed
+read. Ordinary Settings loads show the saved status, last successful check and
+retained fill evidence. A rejected or timed-out check updates the status and
+preserves the fill. The production-book study uses its existing collector
+credentials and schedule.
 
 Save a disarmed configuration in **Experiments → Convert to live**. From the
 server environment with database access, use a currently open pregame market,

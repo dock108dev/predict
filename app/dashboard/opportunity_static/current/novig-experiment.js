@@ -112,6 +112,9 @@ export function paperConnectionStatus(connection) {
   if (connection?.state==='saved_verification') return 'Saved Paper fill verified';
   if (connection?.state==='accessible_unverified') return 'Paper credentials accepted · fill verification pending';
   if (connection?.state==='configured_unverified') return 'Paper credentials configured · verification pending';
+  if (connection?.check_reason==='timeout') return 'Paper recheck timed out';
+  if (connection?.check_reason==='response_too_large') return 'Paper recheck response exceeded the limit';
+  if (connection?.check_reason==='readback_unavailable') return 'Paper recheck unavailable';
   return 'Paper trading credentials unavailable';
 }
 

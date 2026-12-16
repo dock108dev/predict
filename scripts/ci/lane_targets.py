@@ -8,6 +8,12 @@ DASHBOARD_WIN_TARGET_CASES = tuple(
     for name in ("test_win_target_on_phone", "test_win_target_in_split_view")
 )
 DASHBOARD_WORKSPACE_BROWSER = "browser_tests/test_dashboard_workspace.py"
+DASHBOARD_WORKSPACE_SQL_BROWSER = "browser_tests/test_dashboard_workspace_sql.py"
+DASHBOARD_WORKSPACE_JOURNEYS = {
+    DASHBOARD_WORKSPACE_BROWSER,
+    DASHBOARD_WORKSPACE_SQL_BROWSER,
+}
+DASHBOARD_WORKSPACE_SUPPORT = "browser_tests/dashboard_workspace_support.py"
 DATA_BROWSER = {
     "browser_tests/test_data_game_snapshot.py",
     "browser_tests/test_personal_data_workspace.py",
@@ -18,6 +24,11 @@ SGO_EXPERIMENT_SQL = "tests/test_experiment_acquisition_sql.py"
 PAPER_FIRST_DECISION_BROWSER = "browser_tests/test_paper_first_decision_wave.py"
 PAPER_FIRST_DECISION_SQL = "tests/test_paper_first_decision_wave_sql.py"
 NOVIG_PAPER_BROWSER = "browser_tests/test_novig_paper_week.py"
+NOVIG_PAPER_CASES = (
+    f"{NOVIG_PAPER_BROWSER}::NovigPaperWeekBrowser::test_owner_activates_and_reopens_disarmed_configuration",
+    f"{NOVIG_PAPER_BROWSER}::NovigWeekReportBrowser::test_week_report_reuses_one_capture_at_two_sizes_and_preserves_pending_grades",
+    f"{NOVIG_PAPER_BROWSER}::NovigPaperWeekBrowser::test_trade_detail_reopens_frozen_price_audit",
+)
 SGO_DASHBOARD_DELIVERY_BROWSER = "browser_tests/test_sgo_dashboard_delivery.py"
 SGO_DASHBOARD_DELIVERY_SQL = "tests/test_sgo_delivery_sql.py"
 SGO_RECEIPT_RETRY_CASE = (
@@ -29,15 +40,18 @@ RECEIPT_AUDIT_API = "tests/test_receipt_audit_api.py"
 RECEIPT_AUDIT_SQL = "tests/test_receipt_audit_sql.py"
 DATA_FLOW_AUDIT_TEST = "tests/test_data_flow_audit.py"
 CURRENT_MARKET_SQL = {PAPER_FIRST_DECISION_SQL, SGO_DASHBOARD_DELIVERY_SQL}
-CURRENT_MARKET_BROWSER = DATA_BROWSER | {
-    DASHBOARD_WORKSPACE_BROWSER,
-    PAPER_FIRST_DECISION_BROWSER,
-    SGO_DASHBOARD_DELIVERY_BROWSER,
-    RECEIPT_AUDIT_BROWSER,
-}
+CURRENT_MARKET_BROWSER = (
+    DATA_BROWSER
+    | DASHBOARD_WORKSPACE_JOURNEYS
+    | {
+        PAPER_FIRST_DECISION_BROWSER,
+        SGO_DASHBOARD_DELIVERY_BROWSER,
+        RECEIPT_AUDIT_BROWSER,
+    }
+)
 SQL_BROWSER = {
     DASHBOARD_WIN_TARGET_BROWSER,
-    DASHBOARD_WORKSPACE_BROWSER,
+    DASHBOARD_WORKSPACE_SQL_BROWSER,
     "browser_tests/test_data_game_snapshot.py",
     "browser_tests/test_paper_campaign_integration.py",
     PAPER_FIRST_DECISION_BROWSER,
@@ -45,12 +59,68 @@ SQL_BROWSER = {
     SGO_DASHBOARD_DELIVERY_BROWSER,
     RECEIPT_AUDIT_BROWSER,
 }
+REQUIRED_BROWSER_CASES = {
+    DASHBOARD_WIN_TARGET_BROWSER: DASHBOARD_WIN_TARGET_CASES,
+    NOVIG_PAPER_BROWSER: NOVIG_PAPER_CASES,
+}
 
 
 def required_browser_targets(targets):
-    if DASHBOARD_WIN_TARGET_BROWSER in targets:
-        return [*targets, *DASHBOARD_WIN_TARGET_CASES]
-    return targets
+    return [
+        *targets,
+        *(
+            case
+            for target in targets
+            for case in REQUIRED_BROWSER_CASES.get(target, ())
+        ),
+    ]
+
+
+NOVIG_STREAM_SOURCE = "app/collection/novig_v3_stream.py"
+ORDINARY_PUBLICATION_SOURCE = "app/storage/ordinary_publication.py"
+NOVIG_STREAM_TESTS = {"tests/test_novig_v3_stream.py", "tests/test_novig_live_fee.py"}
+NOVIG_SIGNED_INGRESS_SQL = "tests/test_novig_current_admission.py"
+ORDINARY_AUTHORITY_SQL = {
+    f"tests/test_ordinary_publication_sql.py::OrdinarySQL::{name}"
+    for name in (
+        "test_current_native_quote_expires_and_rotation_preserves_only_the_stored_price",
+        "test_stop_pause_reconnect_expiry_and_policy_do_not_renew_prices",
+        "test_fee_expiry_does_not_withdraw_gross_or_renew_source_clock",
+        "test_failed_successor_rolls_back_staged_components",
+    )
+}
+PAPER_CONNECTION_SOURCES = {
+    "app/dashboard/paper_connection_settings.py",
+    "app/research/execution_framework.py",
+    "app/research/novig_paper_execution.py",
+}
+RAW_FAILURE_SOURCES = {
+    "app/dashboard/raw_price_api.py",
+    "app/storage/raw_failures.py",
+    "app/storage/storage_maintenance.py",
+}
+FOCUSED_BACKEND_TESTS = {
+    NOVIG_STREAM_SOURCE: (NOVIG_STREAM_TESTS, {NOVIG_SIGNED_INGRESS_SQL}),
+    ORDINARY_PUBLICATION_SOURCE: (
+        {"tests/test_novig_live_fee.py"},
+        ORDINARY_AUTHORITY_SQL | {NOVIG_SIGNED_INGRESS_SQL},
+    ),
+    **dict.fromkeys(
+        PAPER_CONNECTION_SOURCES,
+        (
+            {"tests/test_execution_framework.py"},
+            {"tests/test_execution_framework.py::ExecutionSQL"},
+        ),
+    ),
+    **dict.fromkeys(
+        RAW_FAILURE_SOURCES,
+        (
+            {"tests/test_security_hardening.py"},
+            {"tests/test_sc09_bulk_sql.py", "tests/test_storage_maintenance_sql.py"},
+        ),
+    ),
+    "app/dashboard/owner_session.py": ({"tests/test_owner_remember_cookie.py"}, set()),
+}
 
 
 CURRENT = "app/dashboard/opportunity_static/current/"
@@ -101,9 +171,8 @@ def receipt_audit_backend_path(path):
 
 def workspace_browser(path):
     targets = set()
-    if path in {
+    if path in PAPER_CONNECTION_SOURCES | {
         "app/dashboard/research_workspace_api.py",
-        "app/research/execution_framework.py",
         "app/research/novig_week_report.py",
         "app/research/paper_price_audit.py",
         CURRENT + "execution-settings.js",
@@ -145,11 +214,16 @@ def workspace_browser(path):
         "app/storage/research_catalog.py",
     }:
         targets.update(DATA_BROWSER)
-    if path in {CURRENT + "settings.js", CURRENT + "settings.html"}:
+    if path in PAPER_CONNECTION_SOURCES | {
+        CURRENT + "execution-settings.js",
+        CURRENT + "settings.js",
+        CURRENT + "settings.html",
+    }:
         targets.add(SETTINGS_BROWSER)
     if path.startswith(CURRENT + "dashboard-") or path in {
         CURRENT + "dashboard.js",
         CURRENT + "research-tools.js",
+        DASHBOARD_WORKSPACE_SUPPORT,
     }:
-        targets.add(DASHBOARD_WORKSPACE_BROWSER)
+        targets.update(DASHBOARD_WORKSPACE_JOURNEYS)
     return targets

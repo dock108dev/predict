@@ -52,7 +52,8 @@ def optional_write(boundary):
                         gap(db, 'all', boundary, 'write_unavailable', 1)
                 except (errors.DiskFull, errors.QueryCanceled, errors.LockNotAvailable):
                     # No diagnostic may overturn the surrounding admission.
-                    return
+                    pass
+                return False
         return run
     return decorate
 
@@ -60,7 +61,7 @@ def optional_write(boundary):
 @optional_write('items')
 def record_items(db, receipt_id, items):
     if not items:
-        return
+        return True
     source = receipt_id.split(':', 1)[0]
     bounded = []
     for item in items[:MAX_ITEMS]:
@@ -69,11 +70,12 @@ def record_items(db, receipt_id, items):
         bounded.append(dict(receipt_id=receipt_id, destinations=[]) | item)
     gap(db, source, 'items', 'item_bound', len(items) - len(bounded))
     if not bounded:
-        return
+        return False
     if not _has_room(db, 3 * len(encoded(bounded))):
         gap(db, source, 'items', 'storage_capacity', len(bounded))
-        return
+        return False
     _insert_items(db, bounded)
+    return len(bounded) == len(items)
 
 
 def _insert_items(db, rows):

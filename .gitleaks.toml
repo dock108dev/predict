@@ -69,3 +69,35 @@ targetRules = ["generic-api-key"]
 paths = ['''(?:^|/)docs/examples/current-pregame-1/positive-board\.json$''']
 regexTarget = "match"
 regexes = ['''id"?\s*:\s*"0a109b585d8316c25b3f7ac36e86c2cae34b4db43277f260bea4b1b9f3a8de8a"''']
+
+[[allowlists]]
+description = "Public browser CAPTCHA site key in the named retained school HTML captures"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(?:^|/)(?:app/fixtures/college-identity-20261028/arizona_tech\.html\.gz|app/fixtures/college-identity-20261028/clemson_fsu\.html\.gz|app/fixtures/college-identity-20261028/ecu\.html\.gz|app/fixtures/college-identity-20261028/fau\.html\.gz|app/fixtures/college-identity-20261028/florida_georgia\.html\.gz|app/fixtures/college-identity-20261028/oregon\.html\.gz|app/fixtures/college-identity-20261107/jax\.html\.gz|app/fixtures/college-identity-20261107/sam\.html\.gz)$''']
+regexTarget = "match"
+regexes = ['''captchaKey:"6Lc8MZoUAAAAAM62lHHFbc2suq4sN7ubpuaDH8Kh"''']
+
+[[allowlists]]
+description = "Public schedule listing and ESPN/Disney+ broadcast label in Oregon fixture"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(?:^|/)(?:app/fixtures/college-identity-20261028/oregon\.html\.gz)$''']
+regexTarget = "match"
+regexes = ['''allaccess-Live-18921","ESPN/Disney\+"''']
+
+[[allowlists]]
+description = "Exact retained disclosure document SHA256s in the sealed counterpart archive"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(?:^|/)(?:scripts/v1_counterpart_package/SOURCE\.zip!app/fixtures/retained-empty-resolution-index-v1\.json)$''']
+regexTarget = "match"
+regexes = ['''account-api-limits\.json": "1d076433c27731f454b2d75d17d25b1c2a9b77f757fd8251530d5bc21bfdca6b"''', '''account-api-limits\.json": "21643fa9706b8c1da44ac71390a9030fcf50714c21377209ccc94558bd73c4c5"''']
+
+[[allowlists]]
+description = "Exact public hockey-team UUIDs in the two sealed archived native-market fixtures"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(?:^|/)(?:scripts/v1_counterpart_package/SOURCE\.zip!app/reviews/native/retained-1694c5363a2386593b8c44f1-v1\.json|scripts/v1_coverage_package/SOURCE\.zip!app/reviews/native/retained-1694c5363a2386593b8c44f1-v1\.json)$''']
+regexTarget = "match"
+regexes = ['''hockey_team": "f61f9daa-407b-4c46-96e8-feee19cd6f51"''']

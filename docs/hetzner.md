@@ -5,44 +5,105 @@ The `archive` service exports odds history to a persistent destination with no T
 An off-host destination provides protection from loss of the application host.
 See [archive deployment and verification](odds-archive-operations.md).
 The [personal workspace](https://predict.dock108.dev/) requires the owner's
-existing login for every page, API, asset and download. Caddy is the only public
-application entry point; web stays on loopback and PostgreSQL uses a private Unix
-socket. This host is dedicated to Predict.
-Install [the site config](../deploy/predict.Caddyfile) on the server and import it
-from `/etc/caddy/Caddyfile`. Keep the user name and bcrypt hash in the separate
-`/etc/caddy/predict-auth` file readable by Caddy. The `predict` DNS record points
-to the Hetzner host. Caddy terminates TLS, checks the public origin, and forwards
-to the server's loopback interface. For private access from the Mac, use:
+login for every page, API, asset and download. Caddy terminates TLS and checks
+the public Origin. Its upstream is the permissioned Unix socket at
+`/run/predict-owner-proxy/web.sock`. Web has no published TCP port.
+Its container-only loopback listener serves the SQL health check.
+PostgreSQL uses a separate private Unix socket.
+
+### Prepare the owner proxy
+
+Prepare the host once before releasing the managed Unix proxy. The commands
+below assume the existing Debian Caddy service, Docker UID and GID 10001, and
+the `/srv/predict` deployment root. Take root-only copies of
+`/etc/caddy/Caddyfile`, the current Predict site, the previous Compose
+manifest and any existing Caddy service drop-ins for recovery.
+
+Create the dedicated credential directory. The existing username and bcrypt
+hash can seed the first installation. Use the same private file for subsequent
+password changes and replace the credential atomically.
 
 ```sh
-ssh -N -L 127.0.0.1:8784:127.0.0.1:8784 hetzner
+sudo install -d -m 0700 -o 10001 -g 10001 /srv/predict/owner-auth
+sudo install -m 0400 -o 10001 -g 10001 /etc/caddy/predict-auth /srv/predict/owner-auth/predict-auth
+sudo tee /etc/tmpfiles.d/predict-owner-proxy.conf >/dev/null <<'CONF'
+d /run/predict-owner-proxy 2750 10001 caddy -
+d /run/predict-caddy-admin 0700 caddy caddy -
+CONF
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/predict-owner-proxy.conf
 ```
 
-Open `http://127.0.0.1:8784/`. Stop the local web process first if it uses that
-port. The dashboard checks the local port as part of its browser boundary.
+The socket is created with mode `0660` in the setgid directory. Its owner is
+web and its group is Caddy. The release checks these directory identities and
+permissions before rollout and checks the actual socket as the Caddy user
+before it switches the site. The mounted credential directory is read-only
+and private to web. The credential and session tokens are excluded from logs.
 
-The release installs its managed Compose, proxy and next release-script files
-from the verified web image. It validates candidate configuration before changing
-the host and preserves the existing owner authentication file, private settings,
-provider secrets, database, archive and accounting state. Routine proxy and
-Compose changes therefore travel with the tested release.
+In the existing global options block of `/etc/caddy/Caddyfile`, set
+`admin unix//run/predict-caddy-admin/admin.sock`. Keep the current Predict
+site imported during this step. If that site uses the original static
+cookie snippet, first preserve it privately and replace the active snippet
+with Basic authentication using the same existing credential:
 
-The separate `/etc/caddy/predict-owner-session.Caddyfile` supplies remembered
-owner access. After initial provisioning of `predict-auth`, install
-[the provisioner](../deploy/remember-owner.py) as `/srv/predict/remember-owner.py`
-and run it once as root before validating the site configuration:
+```caddyfile
+(predict_owner_session) {
+    basicauth {
+        import /etc/caddy/predict-auth
+    }
+}
+```
+
+Install this service drop-in as
+`/etc/systemd/system/caddy.service.d/predict-admin.conf` so managed reloads
+continue using the restricted admin endpoint:
+
+```ini
+[Service]
+ExecReload=
+ExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --address unix//run/predict-caddy-admin/admin.sock --force
+```
+
+Validate the staged root configuration before replacing it. Reload systemd
+and restart Caddy once to move the admin listener. Verify that signed-in
+health works through the existing site, an anonymous request receives
+`401`, the admin socket has the expected owner, and TCP port 2019 is closed.
+Run `systemctl reload caddy` and repeat both HTTP checks. If the admin
+transition fails, restore the backed-up root Caddyfile and service drop-in,
+run `systemctl daemon-reload`, and restart Caddy with the protected prior
+site. Retain Basic authentication during rollback.
+
+The guarded release then installs the managed Unix proxy and Compose from its
+verified image. Previous Compose and site retain their protected loopback path
+during rollback. Caddy admin remains on the restricted Unix socket across
+ordinary application rollbacks. If the previous image is being reinstated
+after a password change, synchronize the private legacy bcrypt file first
+so the previous site challenges for the current password.
+
+### Remembered sessions
+
+Sign in with the owner password on the HTTPS workspace. The browser carries
+a Secure, HttpOnly, host-only cookie. The web process stores the hash of each
+issued token with a 30-day server expiry in its private prepared volume.
+Reloads and web replacements reuse active sessions from that volume.
+The credentials and raw cookie are stripped before product handlers run.
+
+The authenticated `GET /api/owner-session` returns session IDs, expiration
+times and the current-session marker. Send a same-origin JSON POST to
+`/api/owner-session/revoke` with the selected `id`. Sending an empty object
+revokes the current cookie. A browser that supplies valid Basic credentials
+can sign in again. Atomically replacing the private password file invalidates
+the prior password epoch and all of its sessions as soon as web reads the
+new file. Keep the legacy rollback password file synchronized privately.
+For intentionally tunneled SSH access, forward to the permissioned Unix
+socket and authenticate with the owner password:
 
 ```sh
-sudo python3 /srv/predict/remember-owner.py
+ssh -N -L 127.0.0.1:8784:/run/predict-owner-proxy/web.sock hetzner
 ```
 
-It generates a private random cookie credential, preserving the existing login.
-Repeating the command preserves existing sessions. The private snippet is not
-part of the managed image bundle and must be preserved across releases/backups.
-To revoke remembered cookies deliberately, run with `--rotate`, then validate and
-reload Caddy. Password changes require that rotation if old cookies must also be
-revoked; the token itself has no server-side expiry. No token belongs in Git,
-GitHub settings or the Mac's `.env`.
+A host still on the prior Compose and Caddy release uses the legacy tunnel
+target `127.0.0.1:8784` on the remote side. Use the HTTPS workspace for
+ordinary remembered sign-in.
 
 For initial provisioning or recovery, an administrator installs the restricted
 release script and the proxy once. Keep `/etc/caddy/Caddyfile` importing
@@ -63,13 +124,10 @@ ssh hetzner '
 After reloading, unauthenticated requests to the home page, research, APIs,
 assets and favicon must return `401` with a `WWW-Authenticate` header. Foreign
 browser origins remain refused. After signing in, normal routes and downloads
-work through the same proxy. Authorization and Cookie credentials are stripped before
-forwarding to the application.
-
-The installed Caddy 2.6 series uses `basicauth`. Validate the deployed
-site against the host's binary before changing that directive. The systemd
-reload command uses Caddy's admin API on `127.0.0.1:2019`. Keep this listener
-on loopback so managed releases can validate and reload the proxy.
+work through the permissioned proxy. Web strips the Authorization and Cookie
+headers before entering product routes. Validate the site with the installed
+Caddy binary. The protected legacy Caddy 2.6 site uses `basicauth`. The
+managed site uses the app-owned session gate and the restricted admin socket.
 
 ```sh
 curl -sS -D - -o /dev/null https://predict.dock108.dev/favicon.ico
@@ -481,9 +539,10 @@ before selecting that provider on the server.
 ## Using the personal server from the Mac
 
 Open `https://predict.dock108.dev` and sign in with the existing owner credentials.
-The proxy remembers a successful login in that browser for up to one year,
-including browser restarts and normal server deployments. Clearing site cookies,
-an expired cookie or a separate private-browsing session requires another login.
+On the Unix-proxy release, web remembers a successful login for 30 days,
+including browser restarts and normal server deployments. Clearing or
+revoking a session, expiry, or a separate private-browsing session requires
+another login.
 Hosted use requires no local `.env` change, running local app, SSH tunnel or
 provider API key. Collection, research checkpoints and exports run on the server
 without the browser open.
@@ -525,11 +584,11 @@ must account for these schema changes: an earlier image expecting the dropped
 generated tables is not schema-compatible. Preserve subsequent acquisition and
 accounting when recovering; do not restore old protected records over new ones.
 
-The private Caddy proxy authenticates every route, including `/api/pregame`,
-`/api/pregame/updates` and `/api/health`. Internal service health uses loopback
-without exposing a public health bypass. Verify the exact installed image
-revision, a normal source receipt through current-row commit, and authenticated
-browser display.
+Caddy forwards every public route through the permissioned socket and web's
+owner-session gate, including `/api/pregame`, `/api/pregame/updates` and
+`/api/health`. The separate health listener is available only inside the
+container. Verify the exact installed image revision, a normal source receipt
+through current-row commit, and authenticated browser display.
 
 ## Collection ownership and recovery
 

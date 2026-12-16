@@ -65,6 +65,15 @@ The timer also starts the job hourly at minute 37 UTC. A pending protected
 pregame capture takes priority. This upload job preserves the local copies and
 reports checksum mismatches as failures.
 
+Read the latest result with `sudo python3 /srv/predict/r2/uploader.pyz --status`.
+`completed` means every selected lane finished its bounded work. `deferred`
+means work yielded before completion. `partial` preserves completed siblings
+or verified objects whose remaining work yielded. `pending_maintenance` includes
+verified transfers with a vacuum or replacement backup still due. These states
+allow the timer to retry normally. `blocked` requires attention to a safety
+check, such as retention verification. `failed` records an operational error.
+The report retains per-lane reasons and receipts for successful uploads.
+
 The server requires a private bucket-scoped R2 key in
 `/srv/predict/r2/credentials.json`. This is a root-only file containing
 `endpoint`, `bucket`, `access_key_id` and `secret_access_key`. Install only

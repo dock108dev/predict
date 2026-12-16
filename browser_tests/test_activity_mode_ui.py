@@ -275,7 +275,8 @@ def test_settings_can_retry_stop_after_watchdog_revokes_dispatch():
     asyncio.run(journey())
 
 
-def test_settings_reports_dashboard_owners_and_independent_paper_health():
+@pytest.mark.parametrize("width", [390, 1360])
+def test_settings_reports_dashboard_owners_and_independent_paper_health(width):
     from playwright.async_api import async_playwright, expect
 
     async def journey():
@@ -363,7 +364,9 @@ def test_settings_reports_dashboard_owners_and_independent_paper_health():
 
         async with async_playwright() as pw:
             browser = await pw.chromium.launch()
-            page = await browser.new_page()
+            page = await browser.new_page(
+                locale="en-US", viewport={"width": width, "height": 900}
+            )
             await page.route("**/*", serve)
             await page.goto("https://predict.fixture/settings#collection")
             await expect(page.locator("#collection-state")).to_have_text("Running")
@@ -392,6 +395,19 @@ def test_settings_reports_dashboard_owners_and_independent_paper_health():
                 kalshi_row.get_by_role("button", name="Paused")
             ).to_be_disabled()
             assert requests == [{"action": "pause", "source": "kalshi"}]
+            grading = status["worker_health"]["paper"]["grading"]
+            retry_at = "2026-12-06T15:31:00+00:00"
+            grading.update(
+                state="retrying", reason="paper_database_unavailable", retry_at=retry_at
+            )
+            await page.get_by_role("button", name="Refresh status").click()
+            await expect(paper).to_contain_text(
+                "Retry pending · Paper database session unavailable · Next attempt"
+            )
+            await expect(paper).to_contain_text("10:31:00 AM")
+            assert await paper.locator("dd").evaluate_all(
+                "nodes => nodes.every(node => node.scrollWidth <= node.clientWidth + 1)"
+            )
             unavailable = True
             await page.get_by_role("button", name="Refresh status").click()
             await expect(page.locator("#settings-status")).to_contain_text(
@@ -404,9 +420,14 @@ def test_settings_reports_dashboard_owners_and_independent_paper_health():
                 "Status read"
             )
             unavailable = False
+            grading.update(
+                state="failed", reason="paper_database_schema_error", retry_at=None
+            )
             await page.get_by_role("button", name="Refresh status").click()
             await expect(page.locator("#settings-status")).to_be_empty()
             await expect(stop).to_be_enabled()
+            await expect(paper).to_contain_text("Paper database schema error")
+            await expect(paper).not_to_contain_text("Next attempt")
             await browser.close()
 
     asyncio.run(journey())
