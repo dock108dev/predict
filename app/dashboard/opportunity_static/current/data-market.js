@@ -369,6 +369,8 @@ export function renderMarketInput(root,value){
  const fee=payload.fee, edge=number(offer.calculation?.net_ev_percent);
  root.append(node('h3',`${row.title} · ${selection(offer)}`),priceMath({
   posted:payload.display?.posted_odds||(offer.price_units==='american_odds'?offer.price:null),
+  postedProbability:offer.price_units==='probability'?offer.price:null,
+  book:offer.venue||offer.represented_venue||offer.book,
   fair:reference?.fair_odds,fairProbability:reference?.probability,reference,side:offer.side,
   ev:edge===null?null:edge/100,fees:mode?.enabled,committed:fee?.committed_usd,
   winReceipt:fee?.cashflows?.win?.net_receipt_usd,lossReceipt:fee?.cashflows?.loss?.net_receipt_usd,

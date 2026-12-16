@@ -93,12 +93,13 @@ async function openMath(offer, family) {
     if (controller.signal.aborted) return;
     const source = node('details', undefined, 'price-math-source');
     source.append(node('summary', 'Source records'),link('Export this exact observation', endpoint, 'research-button'));
-    priceContent.replaceChildren(nativePriceMath(saved,offer),nativeHistoryPanel(exact),source);
+    priceContent.replaceChildren(nativePriceMath(saved,offer),nativeHistoryPanel(exact,offer.book),source);
   } catch {
     if (controller.signal.aborted) return;
     const unavailable = node('p', 'The exact saved calculation could not be read. These are the figures from the selected row.');
     unavailable.setAttribute('role', 'status');
-    priceContent.replaceChildren(unavailable,priceMath({posted:offer.american,fair:offer.fair_odds,ev:offer.ev}));
+    priceContent.replaceChildren(unavailable,priceMath({posted:offer.american,
+      postedProbability:offer.posted_probability,book:offer.book,fair:offer.fair_odds,ev:offer.ev}));
   }
 }
 
@@ -116,7 +117,10 @@ function mathButton(offer, family, compact = false) {
 function lineSummary(offer, family) {
   const item = node('span', undefined, 'data-main-line');
   if (offer.revision) item.dataset.offerRevision = offer.revision;
-  item.append(node('strong', offerLabel(offer, family)), node('span', odds(offer.american), 'data-main-odds'));
+  const posted = offer.book === 'novig' && offer.posted_probability != null
+    ? odds(offer.posted_probability, 'probability', offer.american, offer.book)
+    : odds(offer.american, 'american_odds', null, offer.book);
+  item.append(node('strong', offerLabel(offer, family)), node('span', posted, 'data-main-odds'));
   const source = offer.reference ? (isTradingVenue(offer.book) ? 'SportsGameOdds quote' : 'Sportsbook reference') : null;
   const meta = node('small', [venue(offer.book), source,
     offer.fair_odds && (offer.last_observed ? 'Saved fair ' : 'Fair ') + odds(offer.fair_odds),

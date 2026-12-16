@@ -178,7 +178,7 @@ function paperTradeRow(row,campaign,openRows) {
       'Result receipt': time(row.result_recorded_at),
     }));
     details.append(priceMath({
-      posted:ticket.posted_odds, postedProbability:ticket.evidence?.posted_probability,
+      posted:ticket.posted_odds, postedProbability:ticket.evidence?.posted_probability, book:ticket.venue,
       fair:ticket.fair_odds, fairProbability:ticket.probability, reference:ticket.reference_math,
       side:ticket.side, ev:ticket.ev,
       fees:row.fees_included ?? (row.board_read_at ? false : undefined),

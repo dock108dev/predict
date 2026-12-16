@@ -34,9 +34,9 @@ const price = value => {
   return `${payout} (${cents}¢)`;
 };
 const amount = value => value == null ? 'Unavailable' : usd(value);
-const signedLine = value => {
+const marketLine = (value, family) => {
   const line=number(value);
-  return line==null ? '—' : line>0 ? '+'+line : String(line);
+  return line==null ? '—' : family==='spread' && line>0 ? '+'+line : String(line);
 };
 const signedOdds = value => number(value)>0 ? '+'+number(value) : savedText(value);
 const eastern=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',
@@ -50,9 +50,10 @@ function scheduleDifference(seconds, tolerance) {
   return delta+' '+direction+' · '+(magnitude<=tolerance ? 'within' : 'outside')+' '+tolerance/60+' min tolerance';
 }
 
-function referencePrices(prices) {
-  return table(['Side','Signed line','American odds','Source clock','Received'],prices.map(quote=>[
-    quote.side,signedLine(quote.line),signedOdds(quote.price_american),clock(quote.source_at),clock(quote.received_at),
+function referencePrices(prices, family) {
+  const lineLabel=family==='total' ? 'Total' : family==='spread' ? 'Signed spread' : 'Line';
+  return table(['Side',lineLabel,'American odds','Source clock','Received'],prices.map(quote=>[
+    quote.side,marketLine(quote.line,family),signedOdds(quote.price_american),clock(quote.source_at),clock(quote.received_at),
   ]));
 }
 
@@ -72,7 +73,7 @@ function paint(body,audit,path) {
     'Reference sportsbook':ref?.book ? venue(ref.book) : 'Unavailable',
     'Fair probability':pct(ref?.fair_probability),
   }));
-  if (ref?.prices?.length) body.append(referencePrices(ref.prices));
+  if (ref?.prices?.length) body.append(referencePrices(ref.prices,ref.market?.family || quote.market?.family));
   body.append(node('h3','Simulated submission'),pairs({
     'Evidence':statusLabel(submit.evidence_kind || submit.status),
     'Result':statusLabel(submit.status),
@@ -97,7 +98,7 @@ function paint(body,audit,path) {
     ...(direct.fair_probability!=null ? {'Direct fair probability':pct(direct.fair_probability)} : {}),
     'Net EV at direct fair probability':pct(direct.modeled_net_ev),
   }));
-  if (direct.prices?.length) body.append(referencePrices(direct.prices));
+  if (direct.prices?.length) body.append(referencePrices(direct.prices,direct.family || quote.market?.family));
   if (typeof direct.url==='string' && /^https:\/\//i.test(direct.url)) body.append(link('Open sportsbook page',direct.url));
   if (direct.screenshot_available) {
     const image=node('img');

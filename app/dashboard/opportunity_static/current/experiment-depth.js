@@ -249,7 +249,7 @@ function firstDecisionRows(rows, campaign) {
     for (const ticket of row.payload?.tickets || []) {
       if (ticket.evidence?.quote_deadline_basis!=='pregame_lifecycle') continue;
       audit.append(priceMath({posted:ticket.posted_odds, postedProbability:ticket.evidence.posted_probability,
-        fair:ticket.fair_odds, fairProbability:ticket.probability, reference:ticket.reference_math,
+        book:ticket.venue, fair:ticket.fair_odds, fairProbability:ticket.probability, reference:ticket.reference_math,
         side:ticket.side, ev:ticket.ev, fees:true, committed:ticket.cash_commitment_usd,
         winReceipt:ticket.returns?.win, lossReceipt:ticket.returns?.loss, fee:ticket.fee_usd,
         upperBound:ticket.fee_is_upper_bound}));

@@ -90,6 +90,9 @@ class NovigPaperWeekBrowser(LatestBoardFixture):
                         )
                     ).to_be_visible()
                     await page.get_by_text("View math", exact=True).click()
+                    await expect(
+                        page.locator(".price-math-metrics dd").first
+                    ).to_contain_text("3.33x (+233)")
                     await page.get_by_text("Price audit", exact=True).click()
                     audit = page.locator(".experiment-price-audit")
                     await expect(
@@ -101,6 +104,9 @@ class NovigPaperWeekBrowser(LatestBoardFixture):
                     await expect(
                         audit.get_by_text("Simulated fill", exact=True)
                     ).to_be_visible()
+                    await expect(
+                        audit.locator('td[data-label="Signed spread"]')
+                    ).to_have_text(["-1.5", "+1.5"])
                     await page.reload()
             await browser.close()
 

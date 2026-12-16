@@ -149,6 +149,8 @@ def _venue_line(mark):
                      reference_book=(quote.get('saved_reference') or {}).get('book'),
                      observed_purchase_usd=saved.get('observed_purchase_usd'),
                      recorded_ev=(quote.get('last_calculation') or {}).get('net_ev_percent'))
+    elif quote['venue'] == 'novig':
+        value['posted_probability'] = quote.get('posted', {}).get('native_price_probability')
     return value
 
 

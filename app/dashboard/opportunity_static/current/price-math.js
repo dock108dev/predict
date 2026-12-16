@@ -44,7 +44,7 @@ function fairMath(reference, side, p, fair) {
   return step;
 }
 
-export function priceMath({posted, postedProbability, fair, fairProbability, ev, fees, reference, side,
+export function priceMath({posted, postedProbability, book, fair, fairProbability, ev, fees, reference, side,
   committed, winReceipt, lossReceipt, fee, upperBound, reason}) {
   const p = number(fairProbability);
   const q = number(postedProbability) ?? implied(posted);
@@ -53,10 +53,12 @@ export function priceMath({posted, postedProbability, fair, fairProbability, ev,
   const feeAmount = number(fee);
   const netLabel = fees === true ? 'EV after fees' : fees === false ? 'EV before fees' : 'Expected value';
   fair = fair || (p > 0 && p < 1 ? fairOdds(fairProbability) : null);
+  const postedLabel = book === 'novig' && postedProbability != null
+    ? odds(postedProbability, 'probability', posted, book) : odds(posted, 'american_odds', null, book);
   const root = node('div', undefined, 'price-math');
   const metrics = node('dl', undefined, 'price-math-metrics');
   for (const [label, value, note] of [
-    ['Posted odds', odds(posted), q > 0 && q < 1 && `${probability(q)} implied · ${decimal(1 / q)}× payout`],
+    ['Posted odds', postedLabel, q > 0 && q < 1 && `${probability(q)} implied${book === 'novig' ? '' : ` · ${decimal(1 / q)}× payout`}`],
     ['Fair odds', fair || 'Unavailable', p > 0 && p < 1 && `${probability(p)} fair win chance`],
     [netLabel, edge !== null ? percent(edge * 100) : 'Unavailable', null],
   ]) {
@@ -104,7 +106,8 @@ export function nativePriceMath(saved, line) {
   const reference = line && !line.fair_odds ? null : saved.reference;
   return priceMath({
     posted: line ? line.american : row.display?.posted_odds,
-    postedProbability: row.posted?.native_price_probability, fair: line ? line.fair_odds : row.display?.fair_odds,
+    postedProbability: row.posted?.native_price_probability, book: row.venue,
+    fair: line ? line.fair_odds : row.display?.fair_odds,
     fairProbability: reference?.probability, reference, side: row.side,
     ev: line ? line.ev : row.calculation?.net_ev_ratio ?? (percentage === null ? null : percentage / 100),
     fees: saved.fee_mode?.enabled, committed: outlay,

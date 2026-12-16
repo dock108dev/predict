@@ -162,7 +162,7 @@ class DataGameSnapshot(PregameFixture):
                 await expect(rows).to_have_count(2)
                 await expect(rows.first).to_contain_text("First Away at First Home")
                 await expect(rows.first).to_contain_text("Sportsbook reference")
-                await expect(rows.last).to_contain_text("+300")
+                await expect(rows.last).to_contain_text("4.00x (+300)")
                 await expect(rows.last).to_contain_text("Fair ")
                 await expect(rows.last).not_to_contain_text("+175")
                 assert await page.evaluate(
@@ -195,6 +195,9 @@ class DataGameSnapshot(PregameFixture):
                     await expect(
                         math.get_by_text("How EV was calculated")
                     ).to_be_visible()
+                    await expect(
+                        math.locator(".price-math-metrics dd").first
+                    ).to_contain_text("4.00x (+300)")
                     assert page.url == address
                     await math.get_by_role("button", name="Close").click()
                     await rows.first.locator("div > small").first.click()
