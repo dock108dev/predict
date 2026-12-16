@@ -864,7 +864,7 @@ class DashboardFollowBooks(PregameFixture):
                 await tab.evaluate("setDashboardHidden(false)")
                 await expect(
                     dialog.locator("#dashboard-odds-comparison")
-                ).to_contain_text("50%", timeout=7500)
+                ).to_contain_text("2.00x (+100)", timeout=7500)
                 await expect(result).to_contain_text("$100.00", timeout=7500)
                 await expect(budget).to_have_value("100")
                 assert any(
@@ -879,10 +879,10 @@ class DashboardFollowBooks(PregameFixture):
                 latest = publish([(".48", "40000")])
                 await advanced.get_by_role("button", name="$25", exact=True).click()
                 await expect(budget).to_have_value("25")
-                await expect(result).to_contain_text("48.00¢")
+                await expect(result).to_contain_text("2.08x (+108)")
                 release.set()
                 await expect(result).not_to_contain_text("$500.00")
-                await expect(result).to_contain_text("48.00¢")
+                await expect(result).to_contain_text("2.08x (+108)")
                 assert any(
                     packet["result"].get("preview_offer", {}).get("revision")
                     == latest["revision"]
@@ -4035,7 +4035,9 @@ def test_dashboard_keeps_exact_saved_quote_in_its_ranked_row(
         dialog.locator(INSPECTOR_DETAILS).click()
         previous = dialog.locator(".dashboard-last-calculated")
         expect(previous).to_contain_text("-0.18%")
-        expect(previous).to_contain_text("at +108")
+        expect(previous).to_contain_text(
+            "at 2.08x (+108)" if venue == "novig" else "at +108"
+        )
         expect(previous.get_by_role("link")).to_have_attribute(
             "href", re.compile("revision=original-revision")
         )
@@ -5067,7 +5069,7 @@ def test_exact_native_amount_check_reopens_without_reviving_interrupted_depth():
         earlier = dialog.locator(".amount-saved-calculation")
         earlier.get_by_text("Earlier size estimate", exact=True).click()
         expect(earlier).to_contain_text("$86.50 · Fees excluded")
-        expect(earlier).to_contain_text("50.00¢")
+        expect(earlier).to_contain_text("2.00x (+100)")
         disposition = latest.inner_text()
         dialog.get_by_role("button", name="Close", exact=True).click()
         page.reload()

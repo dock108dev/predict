@@ -3,6 +3,7 @@ import {bindDialogClose} from './dialog-close.js';
 import {createDraftGuard} from './journal-editor-state.js';
 import {priceDisplay} from './pregame-prices.js';
 import {suggestedTrades} from './bet-journal-defaults.js';
+import {novigMultiplier} from './workspace-format.js';
 
 const $=id=>document.getElementById(id), initial=new URLSearchParams(location.search);
 const node=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
@@ -31,6 +32,7 @@ function tradeDecimal(trade){
 }
 function priceText(d,row){
   if(!(d>1))return 'Unavailable';const american=d>=2?100*(d-1):-100/(d-1),odds=(american>=0?'+':'')+Math.round(american);
+  if(row?.venue==='novig')return novigMultiplier(d,'decimal_odds')+' · '+odds+' equivalent';
   return odds+' · '+(100/d).toFixed(2)+'% equivalent';
 }
 function tradePrice(trade,row={}){return trade?priceText(tradeDecimal(trade),row):'Not entered';}
@@ -42,7 +44,8 @@ function cashflows(trade){
 function priceStrip(row,trade){
   const strip=node('div',undefined,'journal-entry-prices'),flows=cashflows(trade);
   const priceMetric=(label,d)=>{const [primary,equivalent]=priceText(d,row).split(' · ');return metric(label,primary,equivalent);};
-  const after=priceMetric('After fees',flows?.netDecimal);if(flows)after.append(node('small',(ratio(trade.entry_fee)>0?'Entry fee '+money(trade.entry_fee)+' · ':'')+'Win fee '+money(trade.win_fee)));
+  const [net,netEquivalent]=priceText(flows?.netDecimal).split(' · ');
+  const after=metric('After fees',net,netEquivalent);if(flows)after.append(node('small',(ratio(trade.entry_fee)>0?'Entry fee '+money(trade.entry_fee)+' · ':'')+'Win fee '+money(trade.win_fee)));
   strip.append(priceMetric('Entry · before fees',tradeDecimal(trade)),after,metric('Win return',flows?money(flows.win):'Unavailable',flows?'Total paid '+money(flows.cost):undefined));return strip;
 }
 function metric(label,value,help){const d=node('div',undefined,'journal-figure');d.append(node('span',label),node('strong',value));if(help)d.append(node('small',help));return d;}

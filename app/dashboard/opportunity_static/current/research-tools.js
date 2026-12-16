@@ -262,7 +262,7 @@ export function amountResearch(kind,snapshot,renderResult,
     const active = output.contains(document.activeElement) && document.activeElement.matches('summary')
       ? document.activeElement.textContent : null;
     if (archived && output.querySelector('.amount-saved-calculation[open]')) archived.open = true;
-    renderResult(output,model);
+    renderResult(output,dashboard ? {...model,venue:frozen.venue} : model);
     if (archived) output.append(archived);
     let replacement;
     for (const detail of output.querySelectorAll('details')) {
@@ -294,7 +294,7 @@ export function amountResearch(kind,snapshot,renderResult,
       else if (targetProfit && section.dataset.evaluatedAmount !== input.value) {
         presentation = {...model, target_pending: true};
       }
-      draw(presentation, !targetProfit && (inactive || readFailure) ? archivedCalculation(lastModeled, frozen.fee_mode, archivedLabel, dashboard, row.venue) : null);
+      draw(presentation, !targetProfit && (inactive || readFailure) ? archivedCalculation(lastModeled, frozen.fee_mode, archivedLabel, dashboard, frozen.venue) : null);
       displayed = state;
       if (!controller) status.textContent = targetProfit ? '' : readFailure || (follow ? '' : dashboardFeedback(model.liquidity, section.dataset.evaluatedAmount));
     }

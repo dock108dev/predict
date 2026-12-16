@@ -500,8 +500,19 @@ def test_closing_market_and_fair_odds_show_exact_pick_and_alt_bracket(width, tmp
         kind="ev",
         snapshot=row,
         revision=1,
-        decision="saved",
-        trade=None,
+        decision="placed",
+        trade=dict(
+            legs=[
+                dict(
+                    price="+110",
+                    units="american_odds",
+                    stake="100",
+                    entry_fee="0",
+                    win_fee="0",
+                    loss_fee="0",
+                )
+            ]
+        ),
         created_at=row["times"]["received_at"],
         metrics=dict(
             close_state="closed", legs=[dict(close_quote=close, closing_fair=fair)]
@@ -524,6 +535,8 @@ def test_closing_market_and_fair_odds_show_exact_pick_and_alt_bracket(width, tmp
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.route("**/*", serve)
         page.goto("https://predict.fixture/my-bets")
+        expect(page.locator(".journal-entry-prices strong").first).to_have_text("2.10x")
+        expect(page.locator(".journal-entry-prices")).to_contain_text("$210.00")
         page.locator(".journal-details > summary").click()
         closing = page.get_by_role("region", name="Closing prices")
         expect(closing).to_contain_text("Exact-pick close · Novig")

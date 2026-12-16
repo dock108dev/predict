@@ -596,7 +596,7 @@ def test_market_bookmark_refuses_a_replaced_exact_offer():
         )
         row = page.locator("#catalog-rows tr")
         expect(row.locator('[data-label="Venue odds"]')).to_contain_text(
-            "2.71% (+3590)"
+            "36.90x (+3590)"
         )
         expect(row.locator('[data-label="Fair odds"]')).to_contain_text("+102")
         expect(row.locator('[data-label="Sportsbook odds"]')).to_contain_text("+150")
@@ -606,7 +606,7 @@ def test_market_bookmark_refuses_a_replaced_exact_offer():
         inspector = page.get_by_role("dialog")
         expect(inspector).to_contain_text("Stored screening EV +2.00%")
         odds = inspector.locator(".data-odds-strip")
-        expect(odds).to_contain_text("2.71% (+3590)")
+        expect(odds).to_contain_text("36.90x (+3590)")
         expect(odds).to_contain_text("+150")
         expect(odds).to_contain_text("+102")
         expect(odds).not_to_contain_text("-180")
