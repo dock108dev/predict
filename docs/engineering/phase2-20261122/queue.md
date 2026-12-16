@@ -2,12 +2,56 @@
 
 The [Predict redesign delivery tracker](../../design/redesign-delivery.md) records the Markets, Games and quantitative research assignment. This queue retains the operational pipeline and release history.
 
+## December 15 follow-up — Novig Paper, week report and guarded release
+
+The owner authorized the Novig Paper connection, read-only week report,
+Polymarket US cutover, and release verification while the original study runs.
+Kickoff used the sole clean `main` checkout at `8edb6f22158bd4d735b0cc69098408da4d69738b`.
+The source and price presentation changes from the brief are already in
+`643e160c` and `8edb6f22`. The integrated release candidate is in progress.
+
+| Writer | Owns |
+| --- | --- |
+| Novig execution | Private credential configuration, signed order reconciliation, and execution status |
+| Experiment reporting | Read-only week report, export, original decisions and grade evidence |
+| Source and delivery | Native source authority, dispatch scope, and receipt-to-frame evidence |
+| Release lead and UI QA | Shared price presentation, cross-workstream integration, host preflight, guarded deployment and installed verification |
+
+Use the first eligible ordinary collection event after installation to verify
+actual SGO scope. A fresh native receipt must link to the displayed exact
+instrument. Qualify a reprice and withdrawal through replay or naturally
+available receipts, recording which revisions each viewport actually renders.
+The existing 95% within ten seconds target is a production measurement. The
+release records the observed denominator and coverage available through the
+next ordinary eligible request, with any missing natural witness retained as
+an operating evidence gap. The owner review covers the installed engineering
+and the week-to-date report. The original 168-hour study and final analysis
+continue on their existing schedule.
+
+At kickoff, all four hosted services were healthy. Web, collector and archive
+ran `c6daabea` with schema `151_execution_framework.sql`. Collection was running with dispatch enabled
+and no source pauses. The original campaign identity, interval, three variants,
+collector acknowledgement, disarmed cash configuration, and the retained
+Iona–Charlotte audit and screenshot were read through the owner session.
+The host had 13.3 GB available and the storage view reported 1.53 GB of
+PostgreSQL runway and 12.26 GB of filesystem runway after reserved captures
+and an ordinary page. The latest off-host backup was verified at 7:12:44 PM
+Eastern and the market archive cycle finished at 7:39 PM Eastern. The release
+has no schema migration. The preflight checked the existing recovery point
+and did not run a new migration backup or restore. Both running role images
+excluded `orjson`.
+
+The guarded candidate attempts at `643e160c` and `8edb6f22` stopped before
+deployment. The retained failures include legacy alias fixtures and a browser
+expectation for the old 31% Novig presentation. The integrated candidate
+verifies the actual native authority and checks the 3.23x display against the
+same exact quote revision.
+
 ## Active experiment — Novig · Final 10 Minutes
 
-**December 15 evening priority.** Keep the hosted Novig paper campaign
-running and verify durable decisions and audit evidence. All unrelated
-engineering is deferred for tonight, including the Polymarket US cutover
-and the other backlog below. Existing scheduled operations continue.
+**December 15 activation record.** The hosted Novig paper campaign continues
+while the authorized follow-up above is in progress. Existing scheduled
+operations continue.
 
 At 7:20:10 PM Eastern, the durable readback showed the original campaign
 active in paper-only mode. The signed-in Experiments page showed the active
