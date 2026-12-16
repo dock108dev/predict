@@ -54,7 +54,7 @@ def elapsed(start, end):
 
 
 def authored_events(at):
-    """Match retained fan-out: 2 frames, 48 tradable rows, 116 references."""
+    """Replay two event frames with the former alias still present in the raw response."""
     events = []
     for index, teams in enumerate((('Georgia State Panthers', 'Norfolk State'),
                                    ('High Point Panthers', 'Saint Louis Billikens'))):
@@ -666,8 +666,8 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         sample = next(row for row in reversed(self.service.sink.metrics['recent_sgo_preparations'])
                       if row['receipt_sha256'] == page.receipt_sha256)
         self.assertEqual(len(page.events), 2)
-        self.assertEqual(len(prepare_page(page)), 116)
-        self.assertEqual(sample['records'], 46)
+        self.assertEqual(len(prepare_page(page)), 104)
+        self.assertEqual(sample['records'], 34)
         return dict(original_sha256=sha256(original).hexdigest(), original_bytes=len(original),
             timestamp_offset_seconds=offset.total_seconds(), rebased_receipt_sha256=page.receipt_sha256,
             rebased_bytes=page.payload_bytes, preparation=sample,
@@ -680,6 +680,7 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         job = await monitor.new_job('monitor', status)
         params = worker.params(league=LEAGUE, starts_after=job['run']['scope_start_at'])
         params['startsBefore'] = job['run']['scope_end_at']
+        self.assertNotIn('polymarket', params['bookmakerID'].split(','))
         events = authored_events(at)
         stretch_seconds = float(os.environ.get('PREDICT_SGO_REPLAY_PROJECTION_STALL_SECONDS', '0'))
         stalled_receipt = None
@@ -710,7 +711,9 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         queue_body(0)
         warmup = await monitor.dispatch(job, params, status)
         self.assertEqual(len(warmup.events), 2)
-        self.assertEqual(len(prepare_page(warmup)), 116)
+        refs = prepare_page(warmup)
+        self.assertEqual(len(refs), 104)
+        self.assertNotIn('polymarket', {row['bookmaker_id'] for row in refs})
         trader = NativeTrading(self, connector=self.connect_with_runtime_limits, now=clock)
         observations = self.seed_native(clock())
         seeded = await asyncio.to_thread(trader.write, observations)
@@ -783,9 +786,9 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                     self.assertEqual(item['input']['kind'], expected)
                     self.assertEqual(item['input']['revision'], stored['revision'])
                 self.assertEqual(worker.metrics['original_receipt']['reason'], 'receipt_count_cap')
-                self.assertEqual(preparation['records'], 48)
+                self.assertEqual(preparation['records'], 36)
                 self.assertEqual(preparation['event_frames'], 2)
-                self.assertEqual(preparation['reference_rows'], 116)
+                self.assertEqual(preparation['reference_rows'], 104)
                 rows.append(dict(case=case, page_bytes=page.payload_bytes, started_at=started.isoformat(),
                     finished_at=finished.isoformat(), preparation=deepcopy(preparation),
                     page_clock=deepcopy(page_clock), transport=transport.receipts[-1],
