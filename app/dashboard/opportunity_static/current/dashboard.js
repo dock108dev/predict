@@ -2143,6 +2143,11 @@ function adoptFocused(packet, pins, started, reconciliation) {
   focusedReadSport = packet.update_scope?.sport;
   if (!dashboardClock.observe(packet.served_at || packet.read_at, started,
     packet.served_at ? 0 : packet.pre_read_ms)) render(snapshot);
+  const viewKey = snapshotKey;
+  markDelivery('dashboard', packet, 'visible', {
+    current: () => snapshotKey === viewKey,
+    revisions: () => visibleBoardRevisions(packet),
+  });
   scheduleDisplay();
 }
 
@@ -2231,13 +2236,19 @@ async function refreshFocused(retry = false) {
   const ownsRead = () => focusedRead === controller && !closed && !document.hidden && snapshotKey === key;
   try {
     const adopt = (packet, started) => {
-      if (!ownsRead()) return false;
+      if (!ownsRead()) {
+        markDelivery('dashboard', packet, 'superseded');
+        return false;
+      }
       if (!Number.isFinite(Date.parse(packet.read_at)) || packet.partial ||
           !Array.isArray(packet.tracked_offers) || !Array.isArray(packet.positive_offers) ||
           (packet.confirmed_venue_books && !validVenueBookSummary(packet))) {
         throw Error('Stored live offers unavailable');
       }
-      if (compareReadTimes(packet.read_at, snapshot.read_at) < 0 || compareReadTimes(packet.read_at, focusedReadAt) < 0) return false;
+      if (compareReadTimes(packet.read_at, snapshot.read_at) < 0 || compareReadTimes(packet.read_at, focusedReadAt) < 0) {
+        markDelivery('dashboard', packet, 'superseded');
+        return false;
+      }
       const reconcile = reconciliation && reconciliation === fullReconciliation ? reconciliation : undefined;
       if (reconcile) fullReconciliation = undefined;
       adoptFocused(packet, pins, started, reconcile);
@@ -2395,7 +2406,12 @@ async function get(path, params, signal, knownVersion) {
 }
 
 function visibleBoardRevisions(packet) {
-  const published = new Set(packet.rows.flatMap(row => [row, ...(row.other_quotes || [])]).map(row => row.revision));
+  const published = new Set([
+    ...(packet.rows || []).flatMap(row => [row, ...(row.other_quotes || [])]),
+    ...(packet.tracked_offers || []),
+    ...(packet.positive_offers || []),
+    ...(packet.ranked_offers || []),
+  ].map(row => row.revision));
   return [...rows.querySelectorAll('button[data-exact-quote]')]
     .filter(inViewport)
     .map(button => activationOffers.get(button)?.revision)

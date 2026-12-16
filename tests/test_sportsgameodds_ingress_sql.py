@@ -361,6 +361,7 @@ class SportsGameOddsAtomicIngress(LatestBoardFixture):
         from datetime import timedelta
 
         from app.storage.delivery_clocks import published, recent, sgo_admitted
+        from app.storage.store import stamp
 
         with self.connect() as db, db.transaction(force_rollback=True):
             at = db.execute('SELECT clock_timestamp() at').fetchone()['at']
@@ -369,7 +370,7 @@ class SportsGameOddsAtomicIngress(LatestBoardFixture):
             published(db, [('sportsgameodds', league, received) for league in ('NHL', 'NBA')],
                       live_sportsbook=[('NHL', received, (at + timedelta(minutes=1)).isoformat()),
                                        ('NBA', received, (at - timedelta(seconds=1)).isoformat())])
-            rows = {row['league']: row for row in recent(db) if row['received_at'] == received}
+            rows = {row['league']: row for row in recent(db) if stamp(row['received_at']) == at}
             assert rows['NBA']['first_publication_write_at']
             assert rows['NBA']['first_live_sportsbook_write_at'] is None
             assert rows['NHL']['first_live_sportsbook_write_at']

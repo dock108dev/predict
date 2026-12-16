@@ -4,10 +4,12 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import skipUnless
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from tests.latest_board_fixture import LatestBoardFixture, SOCKET
@@ -30,10 +32,17 @@ class SGODashboardDelivery(PregameFixture):
         from playwright.async_api import async_playwright, expect
 
         from app.collection.current_database import DatabaseIngressSink
+        from app.collection.current_ingress import Ingress
+        from app.collection.original_receipts import read as read_original
+        from app.collection.sportsgameodds_collector import GuardedPageCollector
         from app.collection.sportsgameodds_current_rows import current_rows
+        from app.collection.sportsgameodds_ledger import ObjectLedger
+        from app.collection.sportsgameodds_transport import PageResponse
+        from app.collection.sportsgameodds_worker import SportsGameOddsWorker
         from app.comparison import fee_mode
         from app.dashboard.workspace_app import create_app
         from app.storage import native_trading
+        from app.storage.acquisition_snapshot import accept_working_receipt
         from app.storage.sportsgameodds_reference import prepare_frames, prepare_page
         from tests.current_fixture import InjectedTestProvider
         from tests.pregame_fixture import page as sgo_page, parse
@@ -137,20 +146,98 @@ class SGODashboardDelivery(PregameFixture):
                 (filler["market_id"],),
             )
 
-        async def commit_reference(data, *, material=True):
+        # Use the ordinary worker and durable ledger from dispatch through admission.
+        # Substitute only the external response and usage meter.
+        folder = Path(self.enterContext(TemporaryDirectory(prefix="predict-delivery-")))
+        ledger_path = folder / "sportsgameodds-ledger.sqlite3"
+        ledger = ObjectLedger(ledger_path)
+        reset = at + timedelta(days=1)
+        ledger.create_window("fixture", limit=100, initial_used=4, reserve=10,
+                             reset_at=reset, requests_per_minute=10)
+        self.service.database_mode = True
+        self.service.sink = ingress
+        self.service.ingress = Ingress(self.service)
+        self.enterContext(patch.object(ingress, "finish", return_value={}))
+        transport = SimpleNamespace(fetch=AsyncMock())
+        worker = SportsGameOddsWorker(self.service, transport=transport, ledger_path=ledger_path)
+        worker.key = "disposable-test"
+        worker.state = AsyncMock()
+        worker.ledger = ledger
+        worker.window_id = "fixture"
+
+        async def usage():
+            charged = ledger.status("fixture")["charged"]
+            return dict(used=4 + charged, limit=100, reset_at=reset,
+                        requests_per_minute=10, at=datetime.now(timezone.utc))
+
+        worker.collector = GuardedPageCollector(
+            ledger, "fixture", transport, controls=worker.controls, account_usage=usage,
+            receipt_retainer=worker.retain_original, eligible=worker.request_in_scope_async,
+            eligible_after_reservation=worker.dispatch_in_scope,
+        )
+        fixture_event = schedule["data"][0]["eventID"]
+        # Seed the worker's known schedule from the fixture admitted above.
+        worker.events[fixture_event] = dict(phase="pregame", starts_at=(at + timedelta(hours=1)).isoformat())
+        self.enterContext(patch("app.storage.store.connect", self.connect))
+
+        async def commit_reference(data, *, material=True, retry=False):
             received = datetime.now(timezone.utc)
-            attempt = await asyncio.to_thread(admit_page, data, received)
+            self.at = received
+            self.state.write(self.service)
+            raw = json.dumps(data).encode()
+            transport.fetch.return_value = PageResponse(200, raw, received.isoformat(), None)
+            attempts_before = transport.fetch.await_count
+            retried_receipts = []
+
+            def inject_timeout_after_index(db, receipt, **options):
+                accept_working_receipt(db, receipt, **options)
+                retried_receipts.append(receipt["attempt_id"])
+                if retry and len(retried_receipts) == 1:
+                    db.execute("SET LOCAL statement_timeout='1ms'")
+                    db.execute("SELECT pg_sleep(0.02)")
+
+            params = worker.params(event_ids=[fixture_event])
+            with patch("app.storage.acquisition_snapshot.accept_working_receipt",
+                       side_effect=inject_timeout_after_index):
+                page = await worker._fetch(params)
+            self.assertEqual(transport.fetch.await_count, attempts_before + 1)
+            self.assertEqual(retried_receipts, [page.attempt_id] * (2 if retry else 1))
+            retained, body = read_original(worker.metrics["original_receipt"]["id"],
+                                           root=worker.original_response_root)
+            self.assertEqual(body, raw)
+            self.assertEqual(retained["request_scope"], params)
+            self.assertNotIn("polymarket", params["bookmakerID"].split(","))
+            attempt = ingress.metrics["recent_sgo_preparations"][-1]
+            self.assertEqual(attempt["transaction_retries"], int(retry))
+            with ledger._connect() as ledger_db:
+                trace, = ledger_db.execute("""SELECT t.query,t.response_sha256,r.charged
+                    FROM sgo_request_trace t JOIN sgo_object_reservation r ON r.id=t.reservation_id
+                    WHERE t.reservation_id=?""", (page.attempt_id,))
+            self.assertEqual(json.loads(trace[0]), params)
+            self.assertEqual(trace[1:], (page.receipt_sha256, 1))
             with self.connect() as db:
                 commit = db.execute(
                     """SELECT s.payload FROM native_trading_offer o
                        JOIN native_trading_snapshot s ON s.id=o.snapshot_id WHERE o.id=%s""",
                     (initial["id"],),
                 ).fetchone()["payload"]
+                indexed, = db.execute("""SELECT p.request_scope,r.receipt_sha256
+                    FROM market_pull_receipt r JOIN market_pull p USING(pull_id)
+                    WHERE r.attempt_id=%s""", (page.attempt_id,))
+                saved_item, = db.execute("""SELECT destinations FROM receipt_audit_item
+                    WHERE receipt_id=%s AND locator=%s""", ("sgo:" + page.attempt_id, fixture_event))
+                admission = db.execute("""SELECT admitted_at FROM delivery_clock
+                    WHERE provider='sportsgameodds' AND league='NBA' AND received_at=%s""",
+                    (received,)).fetchone()["admitted_at"]
+            self.assertEqual(indexed, dict(request_scope=params, receipt_sha256=page.receipt_sha256))
             if material:
                 witness = commit["sgo_delivery"]
                 self.assertEqual(witness["received_at"], received.isoformat())
                 self.assertEqual(witness["receipt_sha256"], attempt["receipt_sha256"])
+                self.assertEqual(witness["receipt_id"], "sgo:" + page.attempt_id)
                 self.assertTrue(witness["inputs"])
+                self.assertTrue(set(witness["inputs"]).issubset(
+                    {link["id"] for link in saved_item["destinations"]["links"]}))
             else:
                 self.assertEqual(commit["row"], initial)
                 self.assertEqual(attempt["dashboard_offers"], 0)
@@ -160,6 +247,13 @@ class SGODashboardDelivery(PregameFixture):
                 "checked_at": received.isoformat(),
                 "commit_ms": committed.timestamp() * 1000,
                 "sql_lock_ms": attempt["sql_lock_wait_seconds"] * 1000,
+                "receipt_id": "sgo:" + page.attempt_id,
+                "pull_id": page.pull_id,
+                "digest": page.receipt_sha256,
+                "original_id": worker.metrics["original_receipt"]["id"],
+                "books": params["bookmakerID"].split(","),
+                "sql_retry_history": attempt["retry_attempts"],
+                "sql_admitted_at": admission.isoformat(),
             }
 
         def exact(row):
@@ -216,6 +310,14 @@ class SGODashboardDelivery(PregameFixture):
             await tab.add_init_script(
                 """(offer => {
               window.sgoPaints = [];
+              window.sgoDelivery = [];
+              new PerformanceObserver(list => {
+                for (const {name, detail} of list.getEntries()) {
+                  if (/^predict-(dashboard|follow)-(visible|superseded)$/.test(name)) {
+                    sgoDelivery.push({name, detail});
+                  }
+                }
+              }).observe({entryTypes: ['mark']});
               const seen = new Set();
               const read = window.fetch;
               window.fetch = async function(input, ...args) {
@@ -241,16 +343,13 @@ class SGODashboardDelivery(PregameFixture):
                   if (document.hidden || !bounds?.height) continue;
                   const message = metric.innerText;
                   const visible = bounds.bottom > 0 && bounds.top < innerHeight;
-                  // A withdrawn offer can move out of the viewport when EV order changes.
-                  const savedEV = surface === 'dashboard' && metric.querySelector('.dashboard-last-calculated');
-                  if (!visible && !savedEV) continue;
                   let exact = node.dataset.currentExact || node.querySelector('button[data-exact-quote]')?.dataset.exactQuote;
                   const preview = window.sgoFollowResult?.preview_offer;
                   if (surface === 'follow' && !exact && preview && !/% EV/.test(message) &&
                       window.sgoFollowResult.liquidity.modeled_net_ev === null) {
                     exact = JSON.stringify([preview.market_id, preview.pull_id, preview.id, preview.revision]);
                   }
-                  const key = JSON.stringify([surface, exact, message]);
+                  const key = JSON.stringify([surface, exact, message, visible]);
                   if (seen.has(key)) continue;
                   seen.add(key);
                   sgoPaints.push({surface, exact, message, visible, at: performance.timeOrigin + performance.now()});
@@ -264,7 +363,18 @@ class SGODashboardDelivery(PregameFixture):
             )
             origin = str(server.make_url("/"))
             external, responses, full_reads = [], [], []
+            response_clocks = {}
             live_statuses = []
+
+            def record_response(response):
+                endpoint = urlparse(response.url).path
+                if response.ok and endpoint in (
+                    "/api/research/dashboard", "/api/research/dashboard-live",
+                    "/api/research/dashboard-liquidity",
+                ):
+                    responses.append(response)
+                    response_clocks[response] = datetime.now(timezone.utc).timestamp() * 1000
+
             tab.on(
                 "request",
                 lambda value: (
@@ -273,20 +383,7 @@ class SGODashboardDelivery(PregameFixture):
                     else None
                 ),
             )
-            tab.on(
-                "response",
-                lambda value: (
-                    responses.append(value)
-                    if value.ok
-                    and urlparse(value.url).path
-                    in (
-                        "/api/research/dashboard",
-                        "/api/research/dashboard-live",
-                        "/api/research/dashboard-liquidity",
-                    )
-                    else None
-                ),
-            )
+            tab.on("response", record_response)
             tab.on(
                 "response",
                 lambda value: (
@@ -500,7 +597,7 @@ class SGODashboardDelivery(PregameFixture):
             books["fanduel"].update(
                 odds="+120", lastUpdatedAt=datetime.now(timezone.utc).isoformat()
             )
-            changed, changed_commit = await commit_reference(changed_page)
+            changed, changed_commit = await commit_reference(changed_page, retry=True)
             self.assertNotEqual(
                 changed["display"]["net_ev"], initial["display"]["net_ev"]
             )
@@ -605,18 +702,51 @@ class SGODashboardDelivery(PregameFixture):
                 arg=exact(withdrawn),
             )
             frames = await tab.evaluate("sgoPaints")
+            marks = await tab.evaluate("sgoDelivery")
             measurements = {}
             for kind, committed_row, clocks in (
                 ("price_change", changed, changed_commit),
                 ("withdrawal", withdrawn, withdrawn_commit),
             ):
-                first_frames = {}
+                first_frames, first_visible = {}, {}
                 for frame in frames:
                     if frame.get("exact") == exact(committed_row):
                         first_frames.setdefault(frame["surface"], frame)
+                        if frame["visible"]:
+                            first_visible.setdefault(frame["surface"], frame)
                 self.assertEqual(set(first_frames), {"dashboard", "follow"})
                 receipt, committed = clocks["receipt_ms"], clocks["commit_ms"]
+                browser_responses = {}
+                for response, packet in zip(responses, packets):
+                    route = urlparse(response.url).path
+                    if route == "/api/research/dashboard-liquidity":
+                        quotes = ((packet.get("result") or {}).get("preview_offer") or {},)
+                        surface = "follow"
+                    else:
+                        quotes = (*packet.get("rows", ()), *packet.get("tracked_offers", ()))
+                        surface = "dashboard"
+                    if any(quote.get("revision") == committed_row["revision"] for quote in quotes):
+                        browser_responses.setdefault(surface, []).append(dict(
+                            route=route, at_ms=response_clocks[response], operation_id=packet.get("operation_id")))
+                self.assertEqual(set(browser_responses), set(first_frames))
+                exact_visible_marks = {
+                    surface: [mark["detail"] for mark in marks
+                              if mark["name"] == f"predict-{surface}-visible"
+                              and committed_row["revision"] in mark["detail"]["revisions"]
+                              and any(reply["operation_id"] == mark["detail"]["operation_id"]
+                                      for reply in browser_responses[surface])]
+                    for surface in first_frames
+                }
+                if kind == "price_change":
+                    self.assertTrue(any(reply["route"] == "/api/research/dashboard-live"
+                                        for reply in browser_responses["dashboard"]))
+                    self.assertTrue(exact_visible_marks["dashboard"], marks[-8:])
+                    self.assertTrue(exact_visible_marks["follow"], marks[-8:])
                 measurements[kind] = dict(
+                    receipt={key: value for key, value in clocks.items() if not key.endswith("_ms")},
+                    revision=committed_row["revision"],
+                    browser_responses=browser_responses,
+                    viewport_marks=exact_visible_marks,
                     receipt_to_commit_ms=round(committed - receipt, 1),
                     sql_lock_ms=round(clocks["sql_lock_ms"], 1),
                     in_viewport={
@@ -630,6 +760,11 @@ class SGODashboardDelivery(PregameFixture):
                     receipt_to_frame_ms={
                         surface: round(frame["at"] - receipt, 1)
                         for surface, frame in first_frames.items()
+                    },
+                    receipt_to_visible_frame_ms={
+                        surface: round(first_visible[surface]["at"] - receipt, 1)
+                        if surface in first_visible else None
+                        for surface in first_frames
                     },
                 )
             for name in ("fanduel", "draftkings"):
@@ -712,10 +847,11 @@ class SGODashboardDelivery(PregameFixture):
             posted = row.locator('td[data-label="Posted odds"]')
             await expect(evidence).to_have_attribute("data-exact-quote", exact(short))
             await expect(follow).to_have_attribute("data-current-exact", exact(short))
-            await expect(posted).to_contain_text("31%")
+            current_odds = f"3.23x ({short['display']['posted_odds']})"
+            await expect(posted).to_contain_text(current_odds)
             await expect(ev).to_contain_text(published_ev)
             await expect(follow).to_contain_text(
-                f"Current 31% ({short['display']['posted_odds']}) · {published_ev} EV"
+                f"Current {current_odds} · {published_ev} EV"
             )
             await tab.wait_for_function(
                 "exact => new Set(sgoPaints.filter(frame => frame.exact === exact).map(frame => frame.surface)).size === 2",
@@ -749,7 +885,7 @@ class SGODashboardDelivery(PregameFixture):
             )
             await expect(follow).to_have_attribute("data-current-exact", exact(short))
             await expect(follow).to_contain_text(published_ev)
-            await expect(follow).to_contain_text("31%")
+            await expect(follow).to_contain_text(current_odds)
             await expect(tab.locator("#dashboard-rows tr").first).to_be_visible()
             # Both Follow and a new board read still use the same observation.
             await tab.get_by_role("button", name="Refresh Dashboard").click()

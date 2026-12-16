@@ -19,8 +19,9 @@ from tests.test_fee_pricing import rule
 class FeeModeSQL(PregameFixture):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        routes = patch.object(board, 'configured_routes', return_value={venue:'sportsgameodds'
-            for venue in ('kalshi', 'polymarket_us', 'novig', 'prophetx')})
+        routes = patch.object(board, 'configured_routes', return_value=dict(
+            kalshi='sportsgameodds', novig='sportsgameodds',
+            prophetx='sportsgameodds', polymarket_us='polymarket_us'))
         routes.start()
         self.addCleanup(routes.stop)
         with self.connect() as db:
@@ -50,7 +51,7 @@ class FeeModeSQL(PregameFixture):
             self.assertTrue(outcome)
             rows = db.execute('SELECT venue,payload FROM current_pregame_calculation WHERE payload IS NOT NULL').fetchall()
             self.assertTrue(rows, dict(outcome=outcome, reasons=list(db.execute('SELECT venue,reason FROM current_pregame_calculation'))))
-            self.assertTrue(any(row['venue']=='polymarket_us' for row in rows))
+            self.assertEqual({row['venue'] for row in rows}, {'kalshi', 'novig', 'prophetx'})
             for row in rows:
                 self.assertFalse(row['payload']['fee_mode']['enabled'])
                 self.assertEqual(row['payload']['fee']['entry_usd'], '0')

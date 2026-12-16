@@ -579,7 +579,7 @@ def mount(app, *, prepared=None):
             if focused:
                 # A joining client may have started after the SQL snapshot.
                 # Clock calibration is an independent timestamp, never the offer's read time.
-                value['served_at'] = datetime.now(timezone.utc).isoformat()
+                value.update(operation_id=uuid4().hex, served_at=datetime.now(timezone.utc).isoformat())
             response = web.json_response(value, headers=HEADERS)
             timings["serialization"] = (monotonic() - started) * 1000
             if focused and len(response.body) > DASHBOARD_LIVE_MAX_BYTES:
