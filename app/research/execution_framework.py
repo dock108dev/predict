@@ -1,5 +1,6 @@
 """Disarmed strategy configuration and a durable mock/Paper order lifecycle."""
 
+from collections import Counter
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from fractions import Fraction
@@ -7,10 +8,13 @@ import os
 import re
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+import httpx
 from psycopg.types.json import Jsonb
 
 from app.fees.engine import rounded
-from app.research.novig_paper_execution import PAPER_ENVIRONMENT, PAPER_KEY_ID, SubmissionUncertain, paper_connection
+from app.research.novig_paper_execution import (
+    PAPER_ENVIRONMENT, PAPER_KEY_ID, NovigPaper, SubmissionUncertain, paper_connection,
+)
 from app.storage.store import hashed, now, stamp
 
 MARKETS = ('moneyline', 'spread', 'total')
@@ -131,14 +135,41 @@ def _paper_connection(db):
         try:
             account = UUID(os.environ[PAPER_KEY_ID])
         except ValueError:
-            return status
-        row = db.execute("""SELECT max(e.recorded_at) AS at FROM public.execution_order_intent i
-            JOIN public.execution_order_event e ON e.intent_id=i.id AND e.kind='order_snapshot'
+            return dict(status, state='unavailable')
+        row = db.execute("""SELECT i.id,i.venue_order_id,i.filled_quantity,i.actual_cost,i.actual_fee,
+                   max(f.recorded_at) AS at,count(*) AS fill_count
+            FROM public.execution_order_intent i
+            JOIN public.execution_order_event f ON f.intent_id=i.id AND f.kind='fill'
             WHERE i.environment='novig_paper' AND i.connection_id=%s AND i.venue_order_id IS NOT NULL
-              AND e.evidence->>'status' IN ('OPEN', 'FILLED', 'CANCELED')""", (account,)).fetchone()
-        if row['at']:
-            status.update(state='verified', verified_at=row['at'].isoformat())
+              AND i.state='filled' AND i.filled_quantity=i.native_quantity
+              AND EXISTS (SELECT 1 FROM public.execution_order_event s WHERE s.intent_id=i.id
+                          AND s.kind='order_snapshot' AND s.evidence->>'status'='FILLED')
+            GROUP BY i.id ORDER BY at DESC,i.id LIMIT 1""", (account,)).fetchone()
+        if row:
+            status.update(state='saved_verification', verified_at=row['at'].isoformat(),
+                          intent_id=str(row['id']), order_id=str(row['venue_order_id']),
+                          filled_quantity=row['filled_quantity'], fill_count=row['fill_count'],
+                          actual_cost=_as_decimal(row['actual_cost']), actual_fee=_as_decimal(row['actual_fee']))
     return status
+
+
+def check_paper_connection(status):
+    """Probe on Settings reads after the workspace transaction releases its snapshot."""
+    if status['state'] in ('credentials_missing', 'unavailable'):
+        return status
+    try:
+        adapter = NovigPaper()
+        if status['state'] == 'saved_verification':
+            record = adapter.order_snapshot(status['order_id'])
+            if (record is None or record.get('clientId') != status['intent_id']
+                    or record.get('status') != 'FILLED' or record.get('remaining') != 0
+                    or record.get('qty') != status['filled_quantity']):
+                raise ValueError('The saved Paper fill is unavailable for signed readback.')
+            return dict(status, state='verified')
+        adapter.check_access()
+    except (httpx.HTTPError, OSError, ValueError, TypeError):
+        return dict(status, state='unavailable')
+    return dict(status, state='accessible_unverified')
 
 
 def preview(db, campaign_id):
@@ -369,15 +400,43 @@ def _fill_evidence(order, order_id, fill):
     return fill_id, evidence
 
 
-def reconcile(connect, intent_id, adapter):
+def _verify_wallet(adapter, order, order_id, venue_state, fills):
+    evidence = dict(_fill_evidence(order, order_id, fill) for fill in fills)
+    if (venue_state != 'FILLED' or len(evidence) != len(fills) or not evidence
+            or sum(fill['quantity'] for fill in evidence.values()) != order['native_quantity']):
+        raise ValueError('The signed Paper result does not contain the complete fill.')
+    expected = Counter()
+    for fill_id, fill in evidence.items():
+        expected[(str(fill_id), 'FILL', -Decimal(fill['cost']))] += 1
+        if Decimal(fill['actual_fee']):
+            expected[(str(fill_id), 'FEE', -Decimal(fill['actual_fee']))] += 1
+    times = [fill['matched_ms'] for fill in evidence.values()]
+    transactions = adapter.wallet_transactions(starts_after=min(times) - 1,
+                                              starts_before=int(stamp(now()).timestamp() * 1000) + 1)
+    references = {str(fill_id) for fill_id in evidence}
+    try:
+        observed = Counter((row['ref'], row['kind'], Decimal(row['amount'])) for row in transactions
+                           if row.get('ref') in references and row.get('kind') in ('FILL', 'FEE'))
+    except (InvalidOperation, KeyError, TypeError):
+        raise ValueError('Novig Paper returned an invalid wallet debit.') from None
+    if observed != expected:
+        raise ValueError('Signed Paper wallet debits do not match the fill cost and fee.')
+    return evidence.keys()
+
+
+def reconcile(connect, intent_id, adapter, *, verify_wallet=False):
     """Only signed wallet reads or deterministic mock records supply fills."""
     with connect() as db, db.transaction():
         order = _order(db, intent_id)
         _match_adapter(order, adapter)
+        if verify_wallet and (order['environment'] != PAPER_ENVIRONMENT or order['dispatched_at'] is None):
+            raise ValueError('Select an existing dispatched Novig Paper intent.')
         if order['dispatched_at'] is None:
             return order
     result = adapter.read(order)
     if result is None:
+        if verify_wallet:
+            raise ValueError('The saved Paper order is unavailable for signed readback.')
         return order
     record, fills = result
     order_id = UUID(record['orderId'])
@@ -389,6 +448,7 @@ def reconcile(connect, intent_id, adapter):
             or type(remaining) is not int or not 0 <= remaining <= order['native_quantity']
             or venue_state not in ('PENDING', 'OPEN', 'FILLED', 'CANCELED', 'REJECTED')):
         raise ValueError('Venue order evidence does not match the saved intent.')
+    verified_fills = _verify_wallet(adapter, order, order_id, venue_state, fills) if verify_wallet else None
     with connect() as db, db.transaction():
         current = _order(db, intent_id, lock=True)
         if current['venue_order_id'] and current['venue_order_id'] != order_id:
@@ -396,8 +456,11 @@ def reconcile(connect, intent_id, adapter):
         for fill in fills:
             fill_id, evidence = _fill_evidence(current, order_id, fill)
             _record(db, intent_id, str(fill_id), 'fill', evidence, order_id=order_id, fill_id=fill_id)
-        ledger = [row['evidence'] for row in db.execute('''SELECT evidence FROM public.execution_order_event
-                   WHERE intent_id=%s AND kind='fill' ''', (intent_id,)).fetchall()]
+        rows = db.execute('''SELECT venue_fill_id,evidence FROM public.execution_order_event
+                   WHERE intent_id=%s AND kind='fill' ''', (intent_id,)).fetchall()
+        if verified_fills is not None and {row['venue_fill_id'] for row in rows} != verified_fills:
+            raise ValueError('The signed fill listing differs from the saved Paper ledger.')
+        ledger = [row['evidence'] for row in rows]
         quantity = sum(f['quantity'] for f in ledger)
         cost = sum((Decimal(f['cost']) for f in ledger), Decimal(0))
         fee = sum((Decimal(f['actual_fee']) for f in ledger), Decimal(0))

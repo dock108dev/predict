@@ -112,10 +112,70 @@ class ExecutionSQL(LatestBoardFixture):
         with (patch.dict('os.environ', {paper.PAPER_KEY_ID: str(fixture.connection_id),
                                       paper.PAPER_KEY_FILE: '/paper-key-example.pem'}),
               self.connect() as db):
-            assert execution.settings(db)['paper_connection']['state'] == 'verified'
+            assert execution.settings(db)['paper_connection']['state'] == 'configured_unverified'
             assert revised['version'] == 2
         with pytest.raises(execution.ExecutionStopped):
             novig_paper_smoke.run(self.connect, fixture, identity, market_id, uuid4(), '0.47')
+
+    async def test_paper_wallet_readback_reopens_one_uncertain_fill_after_stop(self):
+        identity = self.source('Paper filled verification')
+        order_id, fill_id = uuid4(), uuid4()
+        market_id, outcome_id, key_id = uuid4(), uuid4(), uuid4()
+        with self.connect() as db:
+            config = execution.save_preview(db, identity)['configuration']
+
+        class SignedWalletFixture:
+            environment = paper.PAPER_ENVIRONMENT
+            connection_id = key_id
+            placements = 0
+            readable = False
+            charged = '-0.00008'
+
+            def market(self, _market_id):
+                return {'fee': PHASE_TERMS}
+
+            def place(self, order, *, at):
+                self.placements += 1
+                raise paper.SubmissionUncertain()
+
+            def read(self, order):
+                if not self.readable:
+                    return None
+                self.filled_at = int(order['dispatched_at'].timestamp() * 1000)
+                identifiers = dict(clientId=str(order['id']), orderId=str(order_id),
+                                   marketId=str(market_id), outcomeId=str(outcome_id))
+                return (dict(identifiers, qty=1, price='0.485', remaining=0, status='FILLED'),
+                        [dict(identifiers, fillId=str(fill_id), qty=1, cost='0.00485', fee='0.00008',
+                              taker=True, ts=self.filled_at)])
+
+            def wallet_transactions(self, *, starts_after, starts_before):
+                assert starts_after < self.filled_at < starts_before
+                return [dict(kind='FILL', ref=str(fill_id), amount='-0.00485'),
+                        dict(kind='FEE', ref=str(fill_id), amount=self.charged)]
+
+        active = SignedWalletFixture()
+        uncertain = novig_paper_smoke.run(self.connect, active, identity, market_id, outcome_id, '0.485')
+        assert uncertain['state'] == 'needs_reconciliation' and active.placements == 1
+        with self.connect() as db:
+            execution.stop(db, config['id'], paper.PAPER_ENVIRONMENT)
+        reopened = SignedWalletFixture()
+        with pytest.raises(ValueError, match='unavailable for signed readback'):
+            execution.reconcile(self.connect, uncertain['id'], reopened, verify_wallet=True)
+        reopened.readable = True
+        reopened.charged = '-0.00007'
+        with pytest.raises(ValueError, match='wallet debits do not match'):
+            execution.reconcile(self.connect, uncertain['id'], reopened, verify_wallet=True)
+        reopened.charged = '-0.00008'
+        result = execution.reconcile(self.connect, uncertain['id'], reopened, verify_wallet=True)
+        assert result == execution.reconcile(self.connect, uncertain['id'], reopened, verify_wallet=True)
+        assert result['id'] == uncertain['id'] and result['state'] == 'filled' and reopened.placements == 0
+        with (patch.dict('os.environ', {paper.PAPER_KEY_ID: str(key_id),
+                                      paper.PAPER_KEY_FILE: '/paper-key-example.pem'}),
+              self.connect() as db):
+            saved = execution.settings(db)['paper_connection']
+        assert saved['state'] == 'saved_verification' and saved['order_id'] == str(order_id)
+        assert saved['fill_count'] == 1 and saved['filled_quantity'] == 1
+        assert saved['actual_cost'] == '0.00485' and saved['actual_fee'] == '0.00008'
 
 
 def test_v3_rounding_uses_phase_and_fill_vwap():
@@ -176,3 +236,34 @@ def test_signed_paper_placement_and_reconciliation_are_scoped(tmp_path, monkeypa
     with pytest.raises(ValueError, match='same Novig Paper connection'):
         adapter.place(dict(record, environment='production'), at=at)
     assert captured.count('POST') == 1
+
+
+def test_settings_checks_current_credential_against_saved_fill(tmp_path, monkeypatch):
+    private = Ed25519PrivateKey.generate()
+    file = tmp_path / 'paper.pem'
+    file.write_bytes(private.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    monkeypatch.setenv(paper.PAPER_KEY_ID, str(uuid4()))
+    monkeypatch.setenv(paper.PAPER_KEY_FILE, str(file))
+    intent, order = str(uuid4()), str(uuid4())
+    saved = dict(state='saved_verification', order_id=order, intent_id=intent, filled_quantity=1)
+    status = 200
+    requests = []
+
+    def request(req):
+        requests.append(req.method)
+        assert req.url.host == 'api.paper.novig.com'
+        if req.url.path == '/v3/orders':
+            assert req.url.params['limit'] == '1'
+            return httpx.Response(status, json=dict(items=[]))
+        assert req.url.path == '/v3/orders/' + order
+        return httpx.Response(status, json=dict(orderId=order, clientId=intent, status='FILLED', qty=1, remaining=0))
+
+    monkeypatch.setattr(execution, 'NovigPaper', lambda: paper.NovigPaper(transport=httpx.MockTransport(request)))
+    assert execution.check_paper_connection(saved)['state'] == 'verified'
+    assert execution.check_paper_connection({'state': 'configured_unverified'})['state'] == 'accessible_unverified'
+    status = 401
+    assert execution.check_paper_connection(saved)['state'] == 'unavailable'
+    assert execution.check_paper_connection({'state': 'configured_unverified'})['state'] == 'unavailable'
+    file.unlink()
+    assert execution.check_paper_connection(saved)['state'] == 'unavailable'
+    assert requests == ['GET'] * 4

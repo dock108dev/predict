@@ -50,6 +50,9 @@ services:
     <<: *runtime
     image: ${PREDICT_WEB_IMAGE:-${PREDICT_IMAGE:-}}
     ports: ['127.0.0.1:8784:8784']
+    env_file:
+      - path: ./novig-paper.env
+        required: false
     environment:
       <<: *runtime-environment
       PREDICT_DB_ROLE: ${PREDICT_WEB_DB_ROLE:-prediction_arb}
@@ -67,6 +70,10 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: ./novig-paper
+        target: /run/predict-novig-paper
+        read_only: true
     networks: [web]
     tmpfs: [/tmp, '/predict/evidence:uid=10001,gid=10001,mode=0700']
     healthcheck:

@@ -169,6 +169,18 @@ trading subaccount's PEM, readable by that process. Novig Paper, production
 market data and the disarmed Novig Live configuration each use their own
 connection. [Novig environments](https://docs.novig.com/api/environments)
 
+On the guarded host, place only the scoped Paper trading key in
+`/srv/predict/novig-paper/trading.pem` with owner `10001:10001` and mode
+`0400`. The parent key directory uses owner `10001:10001` and mode `0500`.
+The optional root-owned `/srv/predict/novig-paper.env` uses mode `0600`.
+Set `NOVIG_PAPER_TRADING_KEY_ID` there from the matching private connection
+metadata and set `NOVIG_PAPER_TRADING_KEY_FILE=/run/predict-novig-paper/trading.pem`.
+Compose passes these settings and mounts the PEM directory read-only on web.
+Stage changes through a private stream or file transfer, then apply via the
+guarded release. Settings uses a signed Paper read and shows the connection
+unavailable if Novig rejects it. The production-book study uses its existing
+collector credentials and schedule.
+
 Save a disarmed configuration in **Experiments → Convert to live**. From the
 server environment with database access, use a currently open pregame market,
 an exact outcome ID from the Paper catalog and a suitable limit on the Novig
@@ -182,9 +194,17 @@ python -m app.research.novig_paper_smoke \
 
 This operator command persists and places one native contract of play money
 with a short expiry. A queued or uncertain result can be reconciled by
-rerunning the same command. It reuses the intent and reads the Paper wallet,
-including fee-bearing fills when available. Settings shows a verified
-connection after signed wallet readback confirms the order.
+rerunning the same command. It reuses the intent and reads the signed order
+and fee-bearing portfolio fills when available. For an installed check of
+a previously verified fill, use its existing intent ID.
+
+```sh
+python -m app.research.novig_paper_smoke --reconcile-intent <saved-intent-id>
+```
+
+This form requires a dispatched intent and uses signed reads to match the
+order and fill IDs to the wallet debits for cost and fee. Settings shows
+the saved fill details when the current connection can reopen the order.
 [Novig order and fills API](https://docs.novig.com/api-reference/execution/place-an-order)
 
 ## Calculation settings

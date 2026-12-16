@@ -123,7 +123,8 @@ class NovigPaper:
             response = self._request('GET', path, query=request_query)
             response.raise_for_status()
             body = response.json()
-            if not isinstance(body.get('items'), list):
+            if (not isinstance(body, dict) or not isinstance(body.get('items'), list)
+                    or any(not isinstance(item, dict) for item in body['items'])):
                 raise ValueError('Novig Paper returned an invalid personal listing.')
             yield from body['items']
             cursor = body.get('next')
@@ -138,13 +139,9 @@ class NovigPaper:
         self._paper_order(order)
         known_id = order['venue_order_id']
         if known_id:
-            response = self._request('GET', f'/v3/orders/{known_id}')
-            if response.status_code == 404:
+            record = self.order_snapshot(known_id)
+            if record is None:
                 return None
-            response.raise_for_status()
-            record = response.json()
-            if record.get('orderId') != str(known_id):
-                raise ValueError('Novig Paper returned a different order.')
         else:
             # clientId is for correlation. Check every status because the default
             # API listing only shows OPEN and a queued order can fill immediately.
@@ -160,3 +157,25 @@ class NovigPaper:
             record = next(iter(matches.values()))
         fills = list(self._listing('/v3/portfolio/fills', order=str(UUID(record['orderId']))))
         return record, fills
+
+    def order_snapshot(self, order_id):
+        order_id = str(UUID(str(order_id)))
+        response = self._request('GET', f'/v3/orders/{order_id}')
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        record = response.json()
+        if not isinstance(record, dict) or record.get('orderId') != order_id:
+            raise ValueError('Novig Paper returned a different order.')
+        return record
+
+    def check_access(self):
+        response = self._request('GET', '/v3/orders', query={'limit': 1})
+        response.raise_for_status()
+        body = response.json()
+        if not isinstance(body, dict) or not isinstance(body.get('items'), list):
+            raise ValueError('Novig Paper returned an invalid personal listing.')
+
+    def wallet_transactions(self, *, starts_after, starts_before):
+        return self._listing(f'/v3/account/subaccounts/{self.connection_id}/transactions',
+                             startsAfter=starts_after, startsBefore=starts_before)

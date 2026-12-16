@@ -6,10 +6,14 @@ import re
 import stat
 import subprocess
 import sys
+from uuid import UUID
 
 
 FILES = ("compose.yml", "predict.Caddyfile", "release.sh", "managed-config.py", "image-cleanup.py")
 MAX_FILE_BYTES = 256 * 1024
+PAPER_MOUNT = "/run/predict-novig-paper"
+PAPER_KEY_ID = "NOVIG_PAPER_TRADING_KEY_ID"
+PAPER_KEY_FILE = "NOVIG_PAPER_TRADING_KEY_FILE"
 
 
 def bundle(directory):
@@ -55,6 +59,39 @@ def database_profile(compose, root):
     return "split" if split else "legacy"
 
 
+def validate_paper_credentials(services, root):
+    source = Path(root) / "novig-paper"
+    for role, service in services.items():
+        environment = service.get("environment", {})
+        volumes = service.get("volumes", [])
+        targets = {item.get("target") for item in volumes}
+        if role != "web":
+            if (environment.keys() & {PAPER_KEY_ID, PAPER_KEY_FILE} or PAPER_MOUNT in targets
+                    or any(item.get("source") == str(source) for item in volumes)):
+                raise ValueError("Novig Paper credentials are private to Predict web")
+            continue
+        if PAPER_MOUNT in targets and mount(service, PAPER_MOUNT) != ("bind", str(source), True):
+            raise ValueError("Novig Paper needs the dedicated read-only web mount")
+        key_id, key_file = environment.get(PAPER_KEY_ID), environment.get(PAPER_KEY_FILE)
+        if not key_id and not key_file:
+            continue
+        if not key_id or key_file != PAPER_MOUNT + "/trading.pem" or PAPER_MOUNT not in targets:
+            raise ValueError("Novig Paper needs both scoped credential settings and the web mount")
+        try:
+            UUID(key_id)
+            directory = source.lstat()
+            key = (source / "trading.pem").lstat()
+            config = (Path(root) / "novig-paper.env").lstat()
+        except (OSError, ValueError):
+            raise ValueError("Novig Paper credential files or identifier are invalid") from None
+        if not (stat.S_ISDIR(directory.st_mode) and stat.S_IMODE(directory.st_mode) == 0o500
+                and directory.st_uid == 10001 and stat.S_ISREG(key.st_mode)
+                and stat.S_IMODE(key.st_mode) == 0o400 and key.st_uid == 10001
+                and stat.S_ISREG(config.st_mode) and stat.S_IMODE(config.st_mode) == 0o600
+                and config.st_uid == 0):
+            raise ValueError("Novig Paper credential files must use the private web permissions")
+
+
 def validate_compose(candidate, previous, root):
     """A release may change code/configuration, never select a new owner store."""
     root = str(Path(root).resolve())
@@ -63,6 +100,7 @@ def validate_compose(candidate, previous, root):
     if candidate.get("name") != "predict" or set(services) != {"db", "web", "collector", "archive"}:
         raise ValueError("The host must remain the dedicated Predict Compose project")
     database_profile(candidate, root)
+    validate_paper_credentials(services, root)
     if services["db"].get("network_mode") != "none":
         raise ValueError("PostgreSQL must remain network isolated")
     if services["db"].get("ports"):
@@ -106,7 +144,7 @@ def validate_compose(candidate, previous, root):
         raise ValueError("Predict web must use the dedicated prepared views mount")
     if services["web"].get("environment", {}).get("PREDICT_PREPARED_VIEWS") != prepared:
         raise ValueError("Predict web must publish prepared views to the dedicated mount")
-    allowed_web_mounts = {state, prepared, "/run/predict-postgres", "/run/predict-db-password"}
+    allowed_web_mounts = {state, prepared, "/run/predict-postgres", "/run/predict-db-password", PAPER_MOUNT}
     if any(item.get("target") not in allowed_web_mounts for item in services["web"].get("volumes", [])):
         raise ValueError("Predict web cannot add an unrecognized mount")
     if mount(services["collector"], state) != ("bind", root + "/state", False):

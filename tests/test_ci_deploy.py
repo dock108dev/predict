@@ -779,6 +779,21 @@ def test_managed_caddy_staging_requires_one_known_import(tmp_path):
         stage(main, site, destination)
 
 
+def test_managed_paper_mount_is_optional_and_private_to_web(tmp_path):
+    validate = run_path(str(ROOT / "deploy/managed-config.py"))["validate_paper_credentials"]
+    key_mount = dict(type="bind", source=str(tmp_path / "novig-paper"),
+                     target="/run/predict-novig-paper", read_only=True)
+    services = {"web": {"volumes": [key_mount]}, "collector": {}, "archive": {}, "db": {}}
+    validate(services, tmp_path)
+    key_mount["read_only"] = False
+    with pytest.raises(ValueError, match="read-only web mount"):
+        validate(services, tmp_path)
+    key_mount["read_only"] = True
+    services["collector"]["environment"] = {"NOVIG_PAPER_TRADING_KEY_FILE": "/run/predict-novig-paper/trading.pem"}
+    with pytest.raises(ValueError, match="private to Predict web"):
+        validate(services, tmp_path)
+
+
 def test_release_reporting_distinguishes_stale_skip_from_missing_ci_gate():
     report = load("release_report")
     needs = dict(

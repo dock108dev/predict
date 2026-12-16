@@ -4,6 +4,8 @@ import argparse
 from datetime import timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+import httpx
+
 from app.research import execution_framework as execution
 from app.research.novig_paper_execution import NovigPaper
 from app.storage.store import connect, now, stamp
@@ -37,17 +39,32 @@ def run(connect, adapter, campaign_id, market_id, outcome_id, price):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--campaign', required=True, help='Source paper campaign with saved disarmed configuration')
-    parser.add_argument('--market', required=True, help='Market ID from the Novig Paper catalog')
-    parser.add_argument('--outcome', required=True, help='Outcome ID inside that Paper market')
-    parser.add_argument('--price', required=True, help='Decimal limit on the Novig price grid')
+    parser.add_argument('--reconcile-intent', type=UUID, help='Reopen a dispatched Paper intent and verify its wallet')
+    parser.add_argument('--campaign', help='Source paper campaign with saved disarmed configuration')
+    parser.add_argument('--market', help='Market ID from the Novig Paper catalog')
+    parser.add_argument('--outcome', help='Outcome ID inside that Paper market')
+    parser.add_argument('--price', help='Decimal limit on the Novig price grid')
     args = parser.parse_args()
+    placement = (args.campaign, args.market, args.outcome, args.price)
+    if args.reconcile_intent and any(placement):
+        parser.error('Use the saved intent alone for reconciliation.')
+    if not args.reconcile_intent and not all(placement):
+        parser.error('Provide the campaign, Paper market, outcome and limit for placement.')
     try:
-        order = run(connect, NovigPaper(), args.campaign, args.market, args.outcome, args.price)
-    except (KeyError, ValueError) as exc:
-        parser.exit(1, f'Paper verification could not run. {exc}\n')
+        adapter = NovigPaper()
+        if args.reconcile_intent:
+            order = execution.reconcile(connect, args.reconcile_intent, adapter, verify_wallet=True)
+        else:
+            order = run(connect, adapter, *placement)
+    except (httpx.HTTPError, OSError, KeyError, ValueError, TypeError):
+        parser.exit(1, 'Paper verification could not confirm the requested result. Check the scoped connection and saved intent.\n')
     print(f'Paper intent {order["id"]}. State {order["state"]}. Venue order {order["venue_order_id"]}. '
-          f'Filled {order["filled_quantity"]}/{order["native_quantity"]}. Fee ${order["actual_fee"]}.')
+          f'Filled {order["filled_quantity"]}/{order["native_quantity"]}. '
+          f'Cost ${order["actual_cost"]}. Fee ${order["actual_fee"]}.')
+    if args.reconcile_intent:
+        if order['state'] == 'filled':
+            print('Signed Paper wallet debits match the saved fill cost and fee.')
+        return 0 if order['state'] == 'filled' else 1
     return 0 if order['state'] in ('open', 'partially_filled', 'filled', 'canceled') else 1
 
 

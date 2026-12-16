@@ -1,4 +1,5 @@
 import {byId,link,node,pairs,readJSON} from './workspace-ui.js';
+import {dateTime} from './workspace-format.js';
 import {paperConnectionStatus} from './novig-experiment.js';
 
 async function loadExecutionSettings() {
@@ -7,8 +8,17 @@ async function loadExecutionSettings() {
   try {
     const value=await readJSON('/api/research/workspace/execution');
     const entries=value.live_configurations || [];
-    root.replaceChildren(pairs({'Novig Paper':paperConnectionStatus(value.paper_connection),
-      'Novig Live':entries.length ? 'Disarmed' : 'No configuration saved'}));
+    const paper=value.paper_connection;
+    root.replaceChildren(pairs({
+      'Novig Paper':paperConnectionStatus(paper),
+      ...(paper?.state==='verified' ? {
+        'Last Paper fill':dateTime(paper.verified_at),
+        'Contracts filled':paper.filled_quantity,
+        'Paper fill cost':'$'+paper.actual_cost,
+        'Paper fee':'$'+paper.actual_fee,
+      } : {}),
+      'Novig Live':entries.length ? 'Disarmed' : 'No configuration saved',
+    }));
     if (entries.length) {
       const list=node('ul');
       for (const entry of entries) {
