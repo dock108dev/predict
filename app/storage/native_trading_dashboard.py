@@ -13,7 +13,7 @@ from app.collection.runtime_status import HEARTBEAT_SECONDS, NOVIG_WATERMARK_SQL
 from app.comparison.cashflows import exact_wire as wire
 from app.comparison.experiment_depth_execution import posted_profit_unknown
 from app.comparison.native_evidence import native_book
-from app.comparison.native_observation import IDENTITY, STREAM_BOOK_SOURCES
+from app.comparison.native_observation import IDENTITY, STREAM_BOOK_SOURCES, quote_lane
 from app.comparison.pregame_valuation import decimal_display
 from app.comparison.snapshot_fee_outcome import VENUES
 from .current_pregame_depth import unknown
@@ -236,7 +236,16 @@ def _current_reference(row):
     return None
 
 
+def _annotate_quote_lane(row, receipt_source, has_http_book):
+    if lane := quote_lane(dict(venue=row['venue'], receipts=[dict(
+        source=receipt_source, status=200 if has_http_book else None,
+    )])):
+        row['times']['quote_lane'] = lane
+
+
 def _dashboard_row(row, found):
+    if 'quote_lane' not in row['times']:
+        _annotate_quote_lane(row, found.get('receipt_source'), found.get('has_http_book'))
     if event_id := found.get('source_event_id'):
         row['source_event_id'] = event_id
     if book := found.get('reference_book'):
@@ -735,7 +744,8 @@ def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_r
             SELECT inputs,{_reference_check('inputs')} reference_checked_at
             FROM (SELECT DISTINCT reference_inputs AS inputs FROM displayed) distinct_inputs
         )
-        SELECT s.id,s.view,s.source_event_id,
+        SELECT s.id,s.view,s.source_event_id,s.book#>>'{{receipts,0,source}}' receipt_source,
+            s.book @? '$.receipts[*] ? (@.status == 200)' has_http_book,
             s.reference->'main_line_evidence' AS reference_main_line,
             s.reference->>'book' AS reference_book,
             checked.reference_checked_at {witnesses}
@@ -746,6 +756,7 @@ def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_r
         params,
     ).fetchall()
     for row in snapshots:
+        _annotate_quote_lane(row['view'], row['receipt_source'], row['has_http_book'])
         row["view"]["main_line_verified"] = verified_main_line(
             row["view"].get("line_role"), {"main_line_evidence": row["reference_main_line"]})
     return {row["id"]: row for row in snapshots}
@@ -972,6 +983,7 @@ def _current_market_heads(
         worktable_fields = f""",snap."row" AS view, snap.game_link->>'sgo_event_id' source_event_id,
             snap.reference->'main_line_evidence' reference_main_line,
             snap.reference->>'book' reference_book,
+            o.receipt_source, snap.book @? '$.receipts[*] ? (@.status == 200)' has_http_book,
             {_reference_witnesses('snap.reference')} reference_inputs,
             true show_witnesses
             {_dashboard_witness_columns('snap', 'snap."row"')}"""
@@ -1616,6 +1628,8 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
             at_posted_price=query.get('price_scope') != 'displayed_depth',
             book_evidence=projected,
         )["row"]
+        if lane := quote_lane(book):
+            updated['times']['quote_lane'] = lane
         preview = updated["liquidity"]
         # A valid price grid is independent of an available reference or fee model.
         if preview.get("limit_price") is None and target_profit is None:

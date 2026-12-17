@@ -9,6 +9,7 @@ from .current_state import SelectionError
 
 from app.collection.activity_mode import read_status
 from app.collection.current_policy import PAUSABLE_SOURCES, RETIRED_ODDS_REASON, RETIRED_ODDS_SOURCE
+from app.collection import runtime_status
 from app.comparison.sgo_reference import BEST_BOOKS
 from app.owned_work import joined_thread
 from app.storage.native_trading import REFERENCE_AGE
@@ -207,6 +208,20 @@ def mount(app, provider):
                                     lambda: status(provider))
         return web.json_response(value)
 
+    async def quote_lanes(request):
+        if request.query:
+            raise PublicRequestError('Quote feed status takes no filters.')
+
+        def read():
+            if not getattr(provider, 'database_mode', False):
+                return provider.status().get('worker_health', {}).get('quote_lanes', {})
+            with connect() as db, db.transaction():
+                db.execute("SET LOCAL statement_timeout='1s'")
+                return runtime_status.read_quote_lanes(db)
+
+        value = await joined_thread(__name__, 'quote_feed_status_after_cancellation', read)
+        return web.json_response(dict(quote_lanes=value, provider_requests=0))
+
     async def storage(request):
         if request.query:
             raise PublicRequestError('Storage status takes no filters.')
@@ -245,6 +260,7 @@ def mount(app, provider):
         return web.json_response(value)
 
     app.router.add_get('/api/workspace/collection', compact)
+    app.router.add_get('/api/workspace/quote-lanes', quote_lanes)
     app.router.add_get('/api/admin/storage', storage)
     app.router.add_get('/api/admin/status', controls)
     app.router.add_get('/api/admin/current', controls)

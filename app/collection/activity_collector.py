@@ -203,7 +203,8 @@ class ActivityCollector:
         job = self.monitor
         if job is None:
             return
-        if pull_id := job.get('last_pull_id'):
+        pending = getattr(self.worker, 'pending_publication', None)
+        if (pull_id := job.get('last_pull_id')) and (not pending or pending['pull_id'] != pull_id):
             await owned_thread(self.worker._finish_discovery, pull_id, job['traversal'], reason)
         await self.save(job, state='partial', reason=reason)
         self.monitor = None
@@ -383,6 +384,9 @@ class ActivityCollector:
         schedule = activity_mode.monitor_schedule(settings, at=at, last_slot=self.last_monitor_slot)
         slot = stamp(schedule['current_slot_at'])
         self.monitor_due = stamp(schedule['next_slot_at'])
+        self.worker.metrics['next_refresh_at'] = self.monitor_due.isoformat()
+        if (recover := getattr(self.worker, 'recover_publication', None)) and await recover():
+            return
         if self.monitor and at >= self.monitor['expires_at']:
             await self.end_monitor('discovery_turn_expired')
         plan = self.planning(status, at)

@@ -7,6 +7,7 @@ import {compareReadTimes} from './dashboard-committed.js';
 import {adjustViewport, visibleDashboardRow} from './dashboard-position.js';
 import {watchButton} from './watchlist.js';
 import {isTradingVenue} from './workspace-scope.js';
+import {quoteFreshnessChanges, quoteWasInterrupted, watchQuoteLanes} from './workspace-quote-lanes.js';
 
 const families = {moneyline: 'Moneyline', spread: 'Spread', total: 'Total'};
 const fields = ['search', 'sport', 'hours', 'date', 'family', 'odds_min', 'odds_max'];
@@ -122,11 +123,18 @@ function lineSummary(offer, family) {
     : odds(offer.american, 'american_odds', null, offer.book);
   item.append(node('strong', offerLabel(offer, family)), node('span', posted, 'data-main-odds'));
   const source = offer.reference ? (isTradingVenue(offer.book) ? 'SportsGameOdds quote' : 'Sportsbook reference') : null;
+  const priceLastKnown = offer.last_observed || quoteWasInterrupted(offer.quote_lane, offer.confirmed_at);
+  const referenceChecked = offer.reference ? offer.checked_at : offer.reference_checked_at;
+  const referenceLastKnown = referenceChecked && quoteWasInterrupted('sportsgameodds', referenceChecked);
   const meta = node('small', [venue(offer.book), source,
-    offer.fair_odds && (offer.last_observed ? 'Saved fair ' : 'Fair ') + odds(offer.fair_odds),
+    priceLastKnown && 'Last known price', referenceLastKnown && 'Last known sportsbook reference',
+    offer.fair_odds && (priceLastKnown || referenceLastKnown ? 'Saved fair ' : 'Fair ') + odds(offer.fair_odds),
     offer.reference_book && venue(offer.reference_book)].filter(Boolean).join(' · '));
   const ev = number(offer.ev);
-  if (ev !== null) meta.append(' · ', node('span', percent(ev * 100) + ' EV', ev > 0 ? 'data-positive-ev' : ''));
+  if (ev !== null) {
+    if (priceLastKnown || referenceLastKnown) meta.append(' · Recorded EV ' + percent(ev * 100));
+    else meta.append(' · ', node('span', percent(ev * 100) + ' EV', ev > 0 ? 'data-positive-ev' : ''));
+  }
   else if (offer.last_observed) {
     const recorded = number(offer.recorded_ev);
     const size = number(offer.observed_purchase_usd);
@@ -180,9 +188,10 @@ function offerList(offers, family) {
     const line = node('li');
     line.append(lineSummary(offer, family));
     const effective = afterFeeOdds(offer.fee_quote);
-    if (effective) line.append(node('small', `${effective} after fees · ${offer.fee_quote.intended_stake_usd} USD budget`));
+    if (effective && !quoteWasInterrupted(offer.quote_lane, offer.confirmed_at))
+      line.append(node('small', `${effective} after fees · ${offer.fee_quote.intended_stake_usd} USD budget`));
     if (offer.price_at || offer.checked_at) {
-      line.append(node('small', dateTime(offer.price_at || offer.checked_at)));
+      line.append(node('small', offer.confirmed_at ? `Confirmed ${dateTime(offer.confirmed_at)}` : dateTime(offer.price_at || offer.checked_at)));
     }
     if (offer.offer_id && offer.pull_id) {
       const open = mathButton(offer, family);
@@ -382,6 +391,7 @@ export function showUpcoming(query, navigate) {
   else for (const name of [...fields, 'offset']) if (query.get(name)) request.set(name, query.get(name));
   const state = {query, request, event, navigate};
   upcoming = state;
+  watchQuoteLanes(() => Boolean(upcoming));
   refresh.textContent = reloadLabel;
   refresh.onclick = () => {
     if (!state.pending) void readUpcoming(state);
@@ -576,3 +586,9 @@ function resumeUpcoming() {
 document.addEventListener('visibilitychange', () => document.hidden ? suspendUpcoming() : resumeUpcoming());
 window.addEventListener('pagehide', suspendUpcoming);
 window.addEventListener('pageshow', event => { if (event.persisted) resumeUpcoming(); });
+quoteFreshnessChanges.addEventListener('change', () => {
+  if (upcoming?.packet) {
+    upcoming.rendered = undefined;
+    renderUpcoming(upcoming, upcoming.packet);
+  }
+});

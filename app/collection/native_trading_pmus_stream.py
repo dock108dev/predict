@@ -10,7 +10,7 @@ from uuid import uuid4
 from app.adapters import polymarket_us as pmus
 from app.adapters.polymarket_us_stream import AuthenticatedTransport, WS_URL, subscription
 from app.comparison.source_clock import NATIVE_BOOK_MAX_AGE_SECONDS
-from app.comparison.native_observation import PMUS_STREAM, terms_revision
+from app.comparison.native_observation import PMUS_STREAM, confirmed_after_lane_interruption, terms_revision
 from app.storage.store import exact_time, stamp
 
 from .native_receipt_audit import physical
@@ -19,6 +19,7 @@ from .venue_access import load_credentials
 
 MAX_SLUGS = 32
 INITIAL_IMAGE_WAIT = .5
+INITIAL_SUBSCRIPTION_IMAGE_SECONDS = 16
 BOOK_AGE = timedelta(seconds=NATIVE_BOOK_MAX_AGE_SECONDS)
 PRIORITY_WINDOW = timedelta(hours=2)
 DISTANT_RETRY = timedelta(seconds=30)
@@ -102,13 +103,16 @@ def distant_identity_scope(bindings, *, at, subscribed, attempted, lead):
 
 class DashboardMarketStream:
     def __init__(self, *, now, allowed, may_subscribe=lambda: True, credentials=None, transport=None,
-                 receipt_observer=None):
+                 receipt_observer=None, progress=None, initial_image_seconds=INITIAL_SUBSCRIPTION_IMAGE_SECONDS):
         self.now, self.allowed = now, allowed
         self.may_subscribe = may_subscribe
         self.credentials = credentials or (lambda: load_credentials(['polymarket_us'])['polymarket_us'])
         self.transport = transport or (lambda credential: AuthenticatedTransport(
             credential.signer, allow_connection=True)())
         self.receipt_observer = receipt_observer
+        self.progress = progress if progress is not None else {}
+        self.initial_image_seconds = initial_image_seconds
+        self.progress["threshold_seconds"] = initial_image_seconds
         self.wanted = frozenset()
         self.wanted_markets = {}
         self.images = {}
@@ -180,6 +184,8 @@ class DashboardMarketStream:
             await self.close()
             return {}
         if not self.may_subscribe():
+            if self.task is None or self.task.done():
+                self.progress.update(state="waiting", reason="protected_capture")
             return {}
         bindings = {cid: binding for cid, binding in bindings.items()
                     if binding['venue'] == 'polymarket_us' and not binding['reason']}
@@ -190,6 +196,7 @@ class DashboardMarketStream:
         slugs = frozenset(sorted(slug for slug, identities in markets.items() if len(identities) == 1)[:MAX_SLUGS])
         if not slugs:
             await self.close()
+            self.progress.update(state="quiet", reason="no_stream_subscriptions", next_due_at=None)
             return {}
         self.high_water = {slug: value for slug, value in self.high_water.items() if slug in slugs}
         self.offered = {cid: value for cid, value in self.offered.items() if cid in bindings}
@@ -265,6 +272,8 @@ class DashboardMarketStream:
                 credential = self.credentials()
             except RuntimeError:
                 self.backoff_until = now() + 900
+                self.progress.update(state="backoff", reason="stream_credentials_unavailable",
+                                     retry_at=(self.now() + timedelta(seconds=900)).isoformat())
                 return
             while self.wanted and self.allowed() and self.may_subscribe():
                 if self.backoff_until > now():
@@ -273,12 +282,26 @@ class DashboardMarketStream:
                     break
                 socket = None
                 try:
+                    at = self.now().isoformat()
+                    self.progress.update(last_attempt_at=at, next_due_at=None)
+                    if not confirmed_after_lane_interruption(self.progress):
+                        self.progress.update(state="recovering", recovery_started_at=at)
                     socket = await self.transport(credential)
                     await self._read_connection(socket, credential)
                 except Exception:
                     # Never log connection, signature, or book message text.
+                    if self.images:
+                        failures = 0
                     failures += 1
-                    self.backoff_until = now() + min(60, 2 ** min(failures, 6))
+                    delay = min(60, 2 ** min(failures, 6))
+                    self.backoff_until = now() + delay
+                    at = self.now()
+                    if confirmed_after_lane_interruption(self.progress):
+                        self.progress["interrupted_through"] = at.isoformat()
+                    self.progress.update(state="failed" if failures >= 5 else "backoff",
+                        reason="stream_continuity_lost", stage="continuity",
+                        retry_at=(at + timedelta(seconds=delay)).isoformat(),
+                        recovery_count=failures)
                 finally:
                     self._lose_images()
                     if socket is not None:
@@ -308,8 +331,18 @@ class DashboardMarketStream:
                 command = subscription(sorted(subscribed), request, debounced=True)
                 async with asyncio.timeout(2):
                     await socket.send(json.dumps(command))
+                initial_due = self.now() + timedelta(seconds=self.initial_image_seconds)
+                self.progress.update(next_due_at=initial_due.isoformat(), last_attempt_at=requested_at)
+                if self.progress.get("state") != "recovering":
+                    self.progress.update(state="running", reason="awaiting_initial_stream_image")
             if request is None:
                 break
+            # A debounced, already-imaged stream can legitimately stay silent.
+            # Reconnect only when the entire still-current subscription misses
+            # its initial image. Partially imaged markets retain REST fallback.
+            if (not self.images and subscribed == self.wanted_markets
+                    and self.now() >= initial_due and self.may_subscribe()):
+                raise TimeoutError("stream_initial_image_overdue")
             try:
                 async with asyncio.timeout(.25):
                     raw, data = await self._frame(socket, credential, connection_id=connection_id,
@@ -318,6 +351,7 @@ class DashboardMarketStream:
                 continue
             if data.get('requestId') != request:
                 continue
+            self.progress["last_response_at"] = self.now().isoformat()
             if 'error' in data:
                 raise ValueError('polymarket_us_dashboard_subscription_failed')
             if (data.get('subscriptionType') != 'SUBSCRIPTION_TYPE_MARKET_DATA'
@@ -392,5 +426,6 @@ class DashboardMarketStream:
             market_identity=market_identity,
             reason=reason, levels=levels, native_book=dict(marketSlug=slug, state=book['state'],
                 transactTime=source, **original), receipt=proof)
+        self.progress.update(last_accepted_at=received, next_due_at=None)
         self._note_image(proof, reason=reason)
         self.incoming.set()

@@ -271,6 +271,10 @@ class DatabaseIngressSink:
                                      and row.get('source') == 'sportsgameodds')
                         if retries or not retryable or revoked.is_set():
                             raise
+                    if receipt and retries > int(yielded_current_rows) and not row.get('checkpoint_receipt'):
+                        # Return the settled page to its owner after one SQL
+                        # retry. Keep protection and cooldown outside this lock.
+                        raise
                     from app.diagnostics import failure
                     failure(__name__, 'current_ingress_transaction_retry', exc)
                     retries += 1
@@ -319,7 +323,8 @@ class DatabaseIngressSink:
             # check. Report receipt acceptance while skipping reducer adoption.
             if sample is not None and sample.get('sql_committed_at'):
                 return dict(current_rows_changed=prepared[2], acknowledgment=self.acknowledgment,
-                            receipt_audit=sample['receipt_audit'], sql_committed_at=sample['sql_committed_at'])
+                            receipt_audit=sample['receipt_audit'], sql_committed_at=sample['sql_committed_at'],
+                            reference_confirmation=sample['reference_confirmation'])
             raise asyncio.CancelledError()
         adoption_started = monotonic() if sample is not None else None
         result = self.finish(prepared, states)
@@ -327,7 +332,8 @@ class DatabaseIngressSink:
             self.sgo_calculation_wake()
         if sample is not None:
             sample.update(reducer_adoption_seconds=monotonic()-adoption_started, ingress_completed_at=utc())
-            result.update(receipt_audit=sample['receipt_audit'], sql_committed_at=sample['sql_committed_at'])
+            result.update(receipt_audit=sample['receipt_audit'], sql_committed_at=sample['sql_committed_at'],
+                          reference_confirmation=sample['reference_confirmation'])
         return result
 
     def finish(self,prepared,states):
@@ -828,6 +834,9 @@ class DatabaseIngressSink:
                 ))
                 commit_seconds = timings.get('commit_observation')
                 sql_finished = sql_committed if sql_committed is not None else projection_started
+                confirmation = next((dict(quote_id=change['input_id'], event_id=change['event_id'],
+                                          revision=change['revision']) for change, facts in quote_changes
+                                     if change['kind'] in ('changed','confirmed') and facts.get('available')), None)
                 sample = dict(prepared, received_at=row['received_at'],
                               receipt_sha256=row['receipt_sha256'], receipt_audit=audit_state, dashboard_offers=dashboard_publication['affected'],
                               dashboard_published_offers=dashboard_publication['published'],
@@ -836,6 +845,7 @@ class DatabaseIngressSink:
                               dashboard_unavailable_reason=dashboard_publication.get('reason'),
                               observation_bytes=observation_bytes, collection_mode=row.get('collection_mode'),
                               sql_committed_at=sql_committed_at,
+                              reference_confirmation=confirmation,
                               sql_committed_seconds=sql_committed-started if sql_committed is not None else None,
                               sql_lock_wait_seconds=lock_wait, sql_commit_seconds=commit_seconds,
                               sql_execution_seconds=max(0, sql_finished-sql_started-lock_wait-(commit_seconds or 0)),

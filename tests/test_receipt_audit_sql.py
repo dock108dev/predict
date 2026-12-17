@@ -152,6 +152,66 @@ class ReceiptAuditSQL(LatestBoardFixture):
                                  levels=[], reason=None, sequence=None)
         return bindings
 
+    async def test_native_publication_retries_the_accepted_receipt_without_another_request(self):
+        transport = SimpleNamespace(fetch=AsyncMock())
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            async with self.collection(folder, transport) as (worker, _ledger):
+                data = page()
+                event = data["data"][0]
+                event["status"]["startsAt"] = (self.at + timedelta(hours=1)).isoformat()
+                for odd in event["odds"].values():
+                    for quote in odd["byBookmaker"].values():
+                        quote["lastUpdatedAt"] = self.at.isoformat()
+                transport.fetch.return_value = PageResponse(200, json.dumps(data).encode(), self.at.isoformat(), None)
+                await worker._fetch(worker.params(league="NBA", starts_after=self.at.isoformat()))
+                with self.connect() as db:
+                    _, base = native_book(db, self.at)
+                bindings = self.kalshi_bindings(dict(base, source_at=None), tickers=("publication-retry-market",))
+                offer, = bindings
+                dispatches, writes = [], []
+
+                def respond(request):
+                    dispatches.append(request.url)
+                    payload = dict(orderbooks=[dict(ticker="publication-retry-market", orderbook_fp={
+                        "yes_dollars": [["0.4", "300"]], "no_dollars": [["0.68", "250"]],
+                    })])
+                    return httpx.Response(200, headers={"Date": format_datetime(self.at)}, json=payload)
+
+                owner = SimpleNamespace(service=self.service, _near_checkpoint=lambda: False)
+                trader = NativeTrading(owner, connector=self.connect, now=lambda: self.at)
+                lane = trader.progress["quote_lanes"]["kalshi_rest"]
+                original_write = trader.write
+
+                def write(values, **kwargs):
+                    writes.append(values[offer]["receipts"][0]["receipt_id"])
+                    if len(writes) == 1:
+                        return dict(state="deferred", reason="native_publication_lock_timeout")
+                    self.assertEqual(lane["state"], "recovering")
+                    self.assertEqual(lane["stage"], "publication")
+                    return original_write(values, **kwargs)
+
+                async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+                                                 now=lambda: self.at) as native:
+                    with patch.object(trader, "write", side_effect=write):
+                        await trader.publish_exchange_books(native, None, bindings, {}, self.at + timedelta(seconds=6))
+                    await trader.flush_receipts("kalshi")
+                self.assertEqual(len(writes), 2)
+                self.assertEqual(writes[0], writes[1])
+                self.assertEqual(len(dispatches), 1)
+                self.assertEqual(lane["state"], "receiving")
+                self.assertLess(stamp(lane["last_committed_confirmation_at"]), stamp(lane["last_committed_receipt_at"]))
+                self.assertGreater(stamp(lane["last_committed_confirmation_at"]), stamp(lane["interrupted_through"]))
+                with self.connect() as db:
+                    newer = db.execute("SELECT snapshot_id,book FROM native_trading_offer WHERE id=%s",
+                                       (offer,)).fetchone()
+                self.assertEqual(newer["book"]["levels"][0]["price"], "8/25")
+                self.assertEqual(newer["snapshot_id"], lane["latest_revision"])
+                receipt_id = newer["book"]["receipts"][0]["receipt_id"]
+                self.assertEqual(receipt_id, lane["response_receipt_id"])
+                reverse = self.read_audit(folder, revision=newer["snapshot_id"])["reverse"]["rows"]
+                self.assertIn(receipt_id, {row["receipt_id"] for row in reverse})
+
     async def test_partial_native_batch_and_reprice_use_exact_receipt_clocks(self):
         transport = SimpleNamespace(fetch=AsyncMock())
         with TemporaryDirectory() as directory:

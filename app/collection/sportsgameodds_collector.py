@@ -307,9 +307,12 @@ class GuardedPageCollector:
                                 trace=dict(transport_outcome='not_dispatched', transport_reason='ordinary_turn_expired'))
             raise AccountAdmissionDelayed('sgo_ordinary_turn_expired', retry_at=clock())
         dispatched_at = datetime.now(timezone.utc)
+        observe = getattr(self, 'observe_progress', None)
         response = None
         evidence = {}
         try:
+            if observe is not None:
+                observe('attempt', attempt, dispatched_at.isoformat())
             try:
                 # Bound the outstanding HTTP request. Once it returns, finish
                 # recording its charge, receipt and page outside that deadline.
@@ -319,6 +322,8 @@ class GuardedPageCollector:
                 raise TransportFailure('ordinary request exceeded its turn deadline', reason='turn_deadline') from None
             tick = monotonic()
             self.ledger.record_response(attempt, response, dispatched_at=dispatched_at)
+            if observe is not None:
+                observe('response', attempt, response.received_at, response.status)
             timings = dict(ledger_response_seconds=monotonic()-tick)
             tick = monotonic()
             if self.receipt_retainer is not None:
@@ -330,7 +335,7 @@ class GuardedPageCollector:
                                     retained_at=datetime.now(timezone.utc).timestamp(), original_id=retained.get('id'),
                                     retention_lane=retained.get('retention_lane', 'ordinary'))
             timings['archive_retention_seconds'] = monotonic()-tick
-            page = self._accept(attempt, params, response, at, timings, evidence)
+            page = self._accept(attempt, params, response, at, timings, evidence, pull_id, dispatched_at)
             return replace(page, pull_id=pull_id, attempt_id=attempt,
                            request_scope=dict(params), received_at=response.received_at,
                            http_seconds=response.http_seconds, request_started_at=dispatched_at.isoformat(),
@@ -349,13 +354,15 @@ class GuardedPageCollector:
                 incomplete = getattr(exc, 'response', None)
                 if incomplete is not None:
                     self.ledger.record_response(attempt, incomplete, dispatched_at=dispatched_at)
+                    if observe is not None:
+                        observe('response', attempt, incomplete.received_at, incomplete.status)
                 evidence.update(dispatch_at=dispatched_at.timestamp(),
                                 transport_outcome='incomplete' if incomplete is not None else 'outcome_unknown',
                                 transport_reason=getattr(exc, 'reason', None) or 'transport_unverified')
             self.ledger.interrupt(attempt, evidence='scan ended without a verifiable object charge', trace=evidence)
             raise
 
-    def _accept(self, attempt, params, response, now, timings, evidence):
+    def _accept(self, attempt, params, response, now, timings, evidence, pull_id, dispatched_at):
         if response.status == 429:
             evidence['transport_reason'] = 'provider_rate_limited'
             received = datetime.fromisoformat(response.received_at.replace('Z','+00:00'))
@@ -397,9 +404,16 @@ class GuardedPageCollector:
                         parsed_at=datetime.now(timezone.utc).timestamp())
         if wrong_league:
             evidence['item_locator'] = f'/data/{wrong_index}'
-        self.ledger.resolve(attempt, charged=charged, now=now, breakdown=dict(breakdown),
-                            evidence='provider discovery league mismatch' if wrong_league else 'parsed provider response',
-                            trace=evidence)
+        publication = getattr(self, 'working_publication', None)
+        pending = publication(pull_id, attempt, params, page, response, evidence, dispatched_at) if publication and not wrong_league else None
+        staged = self.ledger.resolve(attempt, charged=charged, now=now, breakdown=dict(breakdown),
+                                     evidence='provider discovery league mismatch' if wrong_league else 'parsed provider response',
+                                     trace=evidence, **({'working_publication': pending} if pending else {}))
+        if staged:
+            self.adopt_working_publication(pending)
+        elif pending:
+            from app.diagnostics import failure
+            failure(__name__, 'sgo_working_publication', RuntimeError('sgo_working_publication_already_pending'))
         timings['ledger_settlement_seconds'] = monotonic()-tick
         if wrong_league:
             raise DiscoveryScopeMismatch('provider discovery page returned outside requested league',

@@ -304,6 +304,126 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 AND facts->>'odd_id'=%s AND facts->>'price_american'='+123'""",
                 (event['eventID'], HOME_SPREAD)).fetchone()['attempt_id'], indexed['attempt_id'])
 
+    async def test_settled_page_recovers_through_writer_after_restart_without_provider_retry(self):
+        from psycopg import OperationalError
+        from psycopg.errors import QueryCanceled
+
+        worker, transport, monitor = await self.monitor_fixture()
+        event = authored_events(clock())[0]
+        body = json.dumps(dict(data=[event], success=True, nextCursor='interrupted-monitor-cursor')).encode()
+        transport.bodies.append(body)
+        monitor.monitor = await monitor.new_job('monitor', await monitor.status())
+        with patch.object(self.service.sink, 'prepare', side_effect=QueryCanceled('fixture writer statement timeout')) as writer:
+            await monitor.tick()
+            self.assertEqual(writer.call_count, 2)
+        trace = worker.metrics['recent_page_clocks'][-1]
+        pending = worker.ledger.working_publication()
+        self.assertEqual(trace['reason'], 'sgo_publication_retry_pending')
+        self.assertEqual(worker.quote_lane['state'], 'backoff')
+        self.assertEqual(pending['receipt_sha256'], sha256(body).hexdigest())
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) n FROM market_pull_receipt WHERE attempt_id=%s',
+                                       (pending['attempt_id'],)).fetchone()['n'], 0)
+        self.assertEqual(len(transport.receipts), 1)
+        self.assertEqual(worker.ledger.status(worker.window_id)['charged'], 1)
+
+        await worker.close()
+        time = max(clock(), stamp(pending['retry_at']))
+        replacement = SportsGameOddsWorker(self.service, key_loader=worker.key_loader,
+            usage_reader=worker.usage_reader, transport=transport, ledger_path=worker.ledger_path,
+            study_path=worker.study_path, now=lambda: time)
+        self.addAsyncCleanup(replacement.close)
+        await replacement.initialize()
+        replacement.experiment_late_windows = ((time, time+timedelta(seconds=30)),)
+        with patch.object(self.service.sink, 'prepare', wraps=self.service.sink.prepare) as writer:
+            self.assertTrue(await replacement.recover_publication())
+            self.assertEqual(replacement.quote_lane['reason'], 'protected_tminus10_capture_due')
+            writer.assert_not_called()
+            replacement.experiment_late_windows = ()
+            self.service.paused_sources.add('sportsgameodds')
+            self.assertTrue(await replacement.recover_publication())
+            writer.assert_not_called()
+            self.service.paused_sources.discard('sportsgameodds')
+            replacement.storage_interval_requested = True
+            with patch.object(replacement, '_read_publication', wraps=replacement._read_publication) as lookup:
+                self.assertTrue(await replacement.recover_publication())
+                lookup.assert_not_called()
+            replacement.storage_interval_requested = False
+            with patch.object(replacement, '_read_publication', side_effect=OperationalError('fixture read failure')):
+                self.assertTrue(await replacement.recover_publication())
+            after_read_failure = replacement.ledger.working_publication()
+            self.assertEqual(after_read_failure['attempts'], 0)
+            self.assertEqual(after_read_failure['inspection_failures'], 1)
+            time = stamp(after_read_failure['retry_at'])
+            prepare_page = replacement._prepare_page
+
+            def prepare_against_new_protection(*args):
+                prepared = prepare_page(*args)
+                replacement.experiment_late_waiting = True
+                return prepared
+
+            with patch.object(replacement, '_prepare_page', side_effect=prepare_against_new_protection):
+                self.assertTrue(await replacement.recover_publication())
+            self.assertEqual(replacement.ledger.working_publication()['attempts'], 0)
+            writer.assert_not_called()
+            replacement.experiment_late_waiting = False
+            self.assertTrue(await replacement.recover_publication())
+            writer.assert_called_once()
+        self.assertFalse(await replacement.recover_publication())
+        self.assertEqual(len(transport.receipts), 1)
+        self.assertEqual(replacement.ledger.status(replacement.window_id)['charged'], 1)
+        self.assertFalse(replacement.ledger.status(replacement.window_id)['held'])
+        self.assertEqual(replacement.quote_lane['last_committed_confirmation_at'], pending['received_at'])
+        self.assertTrue(replacement.quote_lane['latest_revision'])
+        with self.connect() as db:
+            rows = db.execute('SELECT attempt_id,receipt_sha256 FROM market_pull_receipt WHERE pull_id=%s',
+                              (pending['pull_id'],)).fetchall()
+            self.assertEqual(rows, [dict(attempt_id=pending['attempt_id'], receipt_sha256=pending['receipt_sha256'])])
+            pull = db.execute('SELECT state,details FROM market_pull WHERE pull_id=%s', (pending['pull_id'],)).fetchone()
+            self.assertEqual(pull['state'], 'partial')
+            self.assertEqual(pull['details']['reason'], 'sgo_publication_recovered')
+            self.assertEqual(pull['details']['next_cursor_hash'], sha256(b'interrupted-monitor-cursor').hexdigest())
+            current = db.execute("""SELECT facts#>>'{acquisition,attempt_id}' AS attempt_id
+                FROM sgo_quote_revision WHERE is_current AND event_id=%s AND bookmaker_id='fanduel'
+                AND facts->>'odd_id'=%s""", (event['eventID'], HOME_SPREAD)).fetchone()
+            self.assertEqual(current['attempt_id'], pending['attempt_id'])
+            lane = replacement.quote_lane
+            self.assertEqual(lane['latest_event_id'], event['eventID'])
+            self.assertEqual(db.execute('SELECT checked_receipt_sha256 FROM sgo_quote_revision WHERE id=%s AND revision=%s',
+                                       (lane['latest_quote_id'], lane['latest_revision'])).fetchone()['checked_receipt_sha256'],
+                             pending['receipt_sha256'])
+        replacement.note_quote_commit(dict(pending, pull_id='later-empty-pull', attempt_id='later-empty-attempt'), {})
+        self.assertEqual(lane['committed_receipt']['attempt_id'], 'later-empty-attempt')
+        self.assertEqual(lane['committed_quote_receipt']['attempt_id'], pending['attempt_id'])
+
+    async def test_repeated_writer_refusals_stop_recovery_at_configured_limit(self):
+        from psycopg.errors import QueryCanceled
+
+        worker, transport, monitor = await self.monitor_fixture()
+        transport.bodies.append(json.dumps(dict(data=authored_events(clock())[:1], success=True)).encode())
+        monitor.monitor = await monitor.new_job('monitor', await monitor.status())
+        with (patch.dict(self.service.config, reconnect_failures=2),
+              patch.object(self.service.sink, 'prepare', side_effect=QueryCanceled('fixture writer refusal')) as writer):
+            await monitor.tick()
+            pending = worker.pending_publication
+            for _ in range(3):
+                at = stamp(worker.pending_publication['retry_at'])
+                worker.now = lambda: at
+                self.assertTrue(await worker.recover_publication())
+            self.assertIsNone(worker.pending_publication)
+            self.assertEqual(writer.call_count, 6)
+            self.assertFalse(await worker.recover_publication())
+
+        self.assertEqual(worker.quote_lane['state'], 'failed')
+        self.assertEqual(worker.quote_lane['reason'], 'sgo_publication_retries_exhausted')
+        self.assertEqual(len(transport.receipts), 1)
+        self.assertEqual(worker.ledger.status(worker.window_id)['charged'], 1)
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT state FROM market_pull WHERE pull_id=%s',
+                                        (pending['pull_id'],)).fetchone()['state'], 'failed')
+            self.assertIsNone(db.execute('SELECT 1 FROM market_pull_receipt WHERE attempt_id=%s',
+                                         (pending['attempt_id'],)).fetchone())
+
     async def test_receipt_only_audit_gap_preserves_cursor_and_repairs_original_membership(self):
         from psycopg.errors import QueryCanceled
         from app.storage import sgo_receipt_audit

@@ -8,8 +8,10 @@ from itertools import count, islice
 from time import monotonic
 from uuid import uuid4
 
+from app.comparison.native_evidence import native_book
 from app.comparison.native_observation import (
-    PMUS_STREAM, STREAM_GAP, SYNCHRONIZED_STREAM, adopt, stream_witness,
+    PMUS_STREAM, PMUS_STREAM_LANE, REST_LANES, STREAM_GAP, SYNCHRONIZED_STREAM, WITHDRAWALS,
+    adopt, confirmed_after_lane_interruption, quote_lane, stream_witness,
 )
 from app.comparison.source_clock import native_dashboard_refresh_lead
 from app.diagnostics import failure
@@ -20,6 +22,7 @@ from app.storage.store import connect, stamp
 from .current_policy import DEFAULT, aggregate_scope, native_markets, source_paused
 from .dashboard_kalshi import Catalog
 from .dashboard_pmus import read as pmus
+from .native_experiment_depth import ordinary_book_turn
 from .native_receipt_audit import observation_receipts, physical
 from .native_trading_novig import discover as novig_discover, bindings as novig_bindings
 from .native_trading_pmus_stream import distant_identity_scope as pmus_distant_scope, subscriptions as pmus_subscriptions
@@ -35,6 +38,7 @@ IDENTITY_RETRY_WAIT = timedelta(seconds=15)
 COLD_BOOK_INTERVAL = timedelta(seconds=30)
 TURN_PAUSE_SECONDS = 2
 SGO_MONITOR_ADMISSION_PENDING = 'sgo_monitor_admission_pending'
+REST_STALL_TURNS = 2
 
 
 def _novig_audit_window(starts, at):
@@ -86,14 +90,118 @@ class NativeTrading:
         self.stream = None
         self.receipt_evidence = defaultdict(dict)
         self.receipt_gaps = Counter()
+        self.rest_sequences = Counter()
+        self.last_writer_retry = {}
         self.progress = dict(
             state="starting",
             source_authority="official_venue_apis",
             access_gaps={"prophetx": "production_market_data_key_required"},
             league_access_gaps={"prophetx": {}},
             feed_activity={},
+            quote_lanes={**{lane: dict(provider=venue, state="quiet", threshold_turns=REST_STALL_TURNS)
+                            for venue, lane in REST_LANES.items()},
+                         PMUS_STREAM_LANE: dict(provider="polymarket_us", state="quiet")},
             workers={},
         )
+
+    def _rest_turn_finished(self, native, venue, attempts):
+        lane = self.progress["quote_lanes"][REST_LANES[venue]]
+        deadline = asyncio.get_running_loop().time()
+        owned = [(task, row) for task, row in attempts.items() if row["venue"] == venue]
+        attempts = [row for _, row in owned]
+        # An overlapping reader may still own a healthy request past this
+        # turn's cutoff. Grade its transport only at completion or its own
+        # bounded response deadline. Headers (including 429) are recorded on arrival.
+        fresh = [row for task, row in owned if row.get("ordinary_dispatch")
+                 and row.get("sequence", 0) > self.rest_sequences[venue]
+                 and (task.done() or row["response_deadline"] <= deadline)]
+        if fresh:
+            self.rest_sequences[venue] = max(row["sequence"] for row in fresh)
+        if dispatched := [row for row in attempts if row.get("sequence")]:
+            last = max(dispatched, key=lambda row: row["requested_at"])
+            lane.update(last_attempt_at=last["requested_at"], attempt_receipt_id=last["receipt_id"])
+        responses = [row for row in attempts if row.get("status") is not None]
+        if responses:
+            last = max(responses, key=lambda row: row["response_at"])
+            lane.update(missed_turns=0, last_response_at=last["response_at"],
+                        last_http_status=last["status"], response_receipt_id=last["receipt_id"])
+        elif fresh:
+            lane["missed_turns"] = lane.get("missed_turns", 0) + 1
+
+        now = self.now()
+        reason_codes = {row.get("reason") for row in attempts}
+        blocked_until = getattr(native, "blocked_until", {}).get(venue)
+        if blocked_until is not None and now < blocked_until:
+            lane.update(state="waiting", reason="provider_retry_after",
+                        next_due_at=blocked_until.isoformat())
+            return
+        if "native_dashboard_source_budget" in reason_codes:
+            lane.update(state="deferred", reason="native_dashboard_source_budget")
+            return
+        if "protected_capture" in reason_codes:
+            lane.update(state="waiting", reason="protected_capture")
+            return
+        if not fresh:
+            return
+        if responses:
+            if all(row["status"] != 200 for row in responses):
+                lane.update(state="deferred", reason="native_rest_http_response")
+            elif lane.get("state") not in ("receiving", "recovering"):
+                lane.update(state="running", reason=None)
+            return
+        if lane["missed_turns"] < REST_STALL_TURNS:
+            return
+        at = now.isoformat()
+        if confirmed_after_lane_interruption(lane):
+            lane["interrupted_through"] = at
+        if not self.enabled(venue):
+            lane.update(state="waiting", reason="native_source_paused")
+            return
+        if self.protected():
+            lane.update(state="waiting", reason="protected_capture")
+            return
+        if lane.get("retry_at", "") > at:
+            state = "failed" if lane.get("recovery_escalated") else "backoff"
+            lane.update(state=state, reason="native_rest_no_response", stage="transport")
+            return
+        if any(not task.done() and row.get("response_deadline", 0) > deadline and row.get("status") is None
+               for task, row in owned):
+            lane.update(state="waiting", reason="native_rest_transport_response_pending", stage="transport")
+            return
+        if not native.replace_transport(venue):
+            lane.update(state="stalled", reason="native_rest_transport_cleanup_pending", stage="transport")
+            return
+        config = self.owner.service.config
+        repeats = lane.get("recovery_count", 0) + 1
+        retries = config.get("backoff_seconds", DEFAULT["backoff_seconds"])
+        limit = config.get("reconnect_failures", DEFAULT["reconnect_failures"])
+        escalated = repeats >= limit
+        delay = max(READ_SECONDS + TURN_PAUSE_SECONDS, retries[min(repeats - 1, len(retries) - 1)])
+        if escalated:
+            delay = max(delay, config.get("rediscovery_seconds", DEFAULT["rediscovery_seconds"]))
+        lane.update(state="failed" if escalated else "recovering", reason="native_rest_no_response", stage="transport",
+                    recovery_count=repeats, recovery_started_at=at, recovery_escalated=escalated, missed_turns=0,
+                    retry_at=(now + timedelta(seconds=delay)).isoformat())
+
+    async def _read_ordinary_rest(self, native, pending, cutoff):
+        if getattr(native, "protected", lambda: False)():
+            for venue in {book["venue"] for book in pending.values()}:
+                self.progress["quote_lanes"][REST_LANES[venue]].update(state="waiting", reason="protected_capture")
+            return {}
+        attempts = {}
+        with ordinary_book_turn(attempts):
+            result = await native.read_native(pending, cutoff, batch=True, dashboard=True)
+        for venue in {row["venue"] for row in attempts.values()}:
+            self._rest_turn_finished(native, venue, attempts)
+            if not any(row["venue"] == venue and row.get("status") == 200 for row in attempts.values()):
+                continue
+            lane = self.progress["quote_lanes"][REST_LANES[venue]]
+            observations = [book for book in result.values() if book["venue"] == venue]
+            accepted = any(not book.get("reason") or book["reason"] in WITHDRAWALS for book in observations)
+            lane["missed_confirmations"] = 0 if accepted else lane.get("missed_confirmations", 0) + 1
+            if lane["missed_confirmations"] >= REST_STALL_TURNS and lane.get("state") in ("running", "receiving"):
+                lane.update(state="deferred", reason="native_rest_confirmation_unavailable", stage="confirmation")
+        return result
 
     def enabled(self, venue=None):
         service = self.owner.service
@@ -240,6 +348,12 @@ class NativeTrading:
             self.note_receipt(row)
         for book in observations.values():
             self._note_feed_responses(book["venue"], book.get("receipts") or ())
+            lane_name = quote_lane(book)
+            if lane_name and not book.get("reason") and (observed := book.get("received_at")):
+                lane = self.progress["quote_lanes"][lane_name]
+                lane["last_accepted_at"] = max(observed, lane.get("last_accepted_at", observed))
+                if lane.get("state") not in ("recovering", "failed"):
+                    lane.update(stage="publication")
 
         tickets = {}
         for key, book in observations.items():
@@ -262,6 +376,8 @@ class NativeTrading:
                     del self.pending_publications[key]
 
     async def _save_pending(self, tickets, *, timing, wait_for_sgo_turn):
+        from psycopg.errors import LockNotAvailable, QueryCanceled
+
         from .bulk_checkpoint import owned_thread
 
         values = list(tickets.items())
@@ -271,6 +387,7 @@ class NativeTrading:
             submitted = self.now().isoformat()
             batch_started = monotonic()
             monitor_wait = 0.0
+            retried = False
             sample = {} if timing is not None or any(book.get("_record") for _, book in entries) else None
             while True:
                 if not self.enabled():
@@ -294,10 +411,24 @@ class NativeTrading:
                     elif monitor_idle is not None and not monitor_idle.is_set():
                         result = dict(state="deferred", reason=SGO_MONITOR_ADMISSION_PENDING)
                     else:
-                        result = await owned_thread(self.write, batch, **({"timing": sample} if sample is not None else {}))
+                        try:
+                            result = await owned_thread(self.write, batch,
+                                **({"timing": sample} if sample is not None else {}))
+                        except (LockNotAvailable, QueryCanceled):
+                            if not any(quote_lane(book) for book in batch.values()):
+                                raise
+                            result = dict(state="deferred", reason="native_publication_timeout")
                 reason = result.get('reason')
                 if not wait_for_sgo_turn:
                     break
+                if (not retried and reason in ("native_publication_lock_timeout", "native_publication_timeout")
+                        and self._retry_quote_publication(batch, reason)):
+                    retried = True
+                    # The pending ticket still holds the exact receipt. Drop
+                    # the local lock and re-enter the ordinary writer guards.
+                    await asyncio.sleep(0)
+                    if not self.protected() and all(self.enabled(book["venue"]) for book in batch.values()):
+                        continue
                 if reason != SGO_MONITOR_ADMISSION_PENDING:
                     break
             if skipped := len(entries) - len(batch):
@@ -326,6 +457,17 @@ class NativeTrading:
                     self._note_feed_time(venue, key, observed)
                 if "last_accepted_at" in clocks:
                     self.progress["feed_activity"][venue].update(state="receiving", reason=None)
+            for lane_name, committed in result.get("quote_lane_publications", {}).items():
+                lane = self.progress["quote_lanes"][lane_name]
+                if committed["last_committed_receipt_at"] < lane.get("last_committed_receipt_at", ""):
+                    continue
+                lane.update(committed, last_publication_at=self.now().isoformat())
+                if confirmed_after_lane_interruption(lane):
+                    lane.update(state="receiving", reason=None, stage="publication")
+                    # A publishing stream cannot reset the REST recovery cycle.
+                    lane.pop("retry_at", None)
+                    lane.pop("recovery_count", None)
+                    lane.pop("recovery_escalated", None)
             # The writer has exited its transaction. A partial admission can
             # commit rows before reporting that the remaining work deferred.
             if result.get("published", 0):
@@ -334,11 +476,39 @@ class NativeTrading:
                 for venue in {book["venue"] for book in batch.values()}:
                     self.progress["feed_activity"].setdefault(venue, {}).update(
                         state="deferred", reason=result["reason"])
+                for lane_name in {quote_lane(book) for book in batch.values()} - {None}:
+                    self.progress["quote_lanes"][lane_name].update(
+                        state="deferred", reason=result["reason"], stage="publication")
                 if timing is not None:
                     timing["disposition"] = result.get("reason")
                 self.progress.update(result)
                 return False
         self.progress.update(state="ready", reason=None)
+        return True
+
+    def _retry_quote_publication(self, batch, reason):
+        now = self.now()
+        confirmations = defaultdict(list)
+        for book in batch.values():
+            if ((lane := quote_lane(book)) and self.enabled(book["venue"]) and not book.get("reason")
+                    and book.get("valid_until") and stamp(book["valid_until"]) > now):
+                evidence = native_book(book, at=now, known_at=now)
+                if evidence["eligible"]:
+                    confirmations[lane].append(stamp(evidence["confirmed_at"]))
+        if not confirmations or self.protected():
+            return False
+        cooldown = timedelta(seconds=READ_SECONDS + TURN_PAUSE_SECONDS)
+        if any(self.last_writer_retry.get(lane, now - cooldown) + cooldown > now for lane in confirmations):
+            return False
+        for lane, clocks in confirmations.items():
+            self.last_writer_retry[lane] = now
+            progress = self.progress["quote_lanes"][lane]
+            if confirmed_after_lane_interruption(progress):
+                cutoff = min(clocks) - timedelta(microseconds=1)
+                if previous := progress.get("last_committed_confirmation_at"):
+                    cutoff = max(cutoff, stamp(previous))
+                progress["interrupted_through"] = cutoff.isoformat()
+            progress.update(state="recovering", reason=reason, stage="publication", recovery_started_at=now.isoformat())
         return True
 
     def _note_feed_time(self, venue, field, observed):
@@ -615,7 +785,7 @@ class NativeTrading:
                 return True
         return False
 
-    def _book_plan(self, venue_filter, stream=None):
+    def _book_plan(self, venue_filter, stream=None, *, hold_rest=False):
         at = self.now()
         self.planned_books[venue_filter] = planned = {}
         if venue_filter == 'novig':
@@ -635,6 +805,9 @@ class NativeTrading:
             if key[0] != venue_filter or key in by_venue[venue_filter]
         }
         self.progress["feed_activity"].setdefault(venue_filter, {})["bindings"] = bool(by_venue[venue_filter])
+        if venue_filter in REST_LANES and not by_venue[venue_filter]:
+            self.progress["quote_lanes"][REST_LANES[venue_filter]].update(
+                state="quiet", reason="no_eligible_rest_markets", next_due_at=None)
 
         def rank(item):
             key, bindings = item
@@ -664,6 +837,14 @@ class NativeTrading:
                         cid in stream_pmus and stream.covers(b) for cid, b in sides.items()
                     )}
             ranked = [rank(item) for item in groups.items()]
+            if venue in REST_LANES:
+                lane = self.progress["quote_lanes"][REST_LANES[venue]]
+                due = min((max(at, row[0]) for row in ranked if at < row[1]), default=None)
+                lane["next_due_at"] = due.isoformat() if due else None
+                if due is None or due > at:
+                    if due is None or lane.get("state") not in ("deferred", "stalled", "recovering", "backoff", "failed"):
+                        lane.update(state="quiet", reason="waiting_for_scheduled_book_turn" if due
+                                    else "no_eligible_rest_markets")
             limit = BOOKS_PER_TURN[venue]
             oldest = at - COLD_BOOK_INTERVAL
             deadline = at + native_dashboard_refresh_lead(venue)
@@ -718,7 +899,7 @@ class NativeTrading:
                 # elapsed interval from an ordinary scheduled due time.
                 ordinary_due = due_at if key in self.attempted and key not in renewing else None
                 planned[key[1:]] = (at, ordinary_due)
-                if venue != "novig":
+                if venue != "novig" and not hold_rest:
                     self.attempted[key] = at
                 result.update(bindings)
         return result, stream_pmus
@@ -840,7 +1021,7 @@ class NativeTrading:
             # A ready stream image need not spend its executable life waiting
             # for unrelated markets on the fallback HTTP lane. The fallback
             # keys are disjoint, and both batches still use the normal writer.
-            fallback = asyncio.create_task(native.read_native(pending, cutoff, batch=True, dashboard=True))
+            fallback = asyncio.create_task(self._read_ordinary_rest(native, pending, cutoff))
             try:
                 await publish_ready(results)
                 return await fallback
@@ -849,7 +1030,7 @@ class NativeTrading:
                     fallback.cancel()
                 await asyncio.gather(fallback, return_exceptions=True)
         if pending:
-            results.update(await native.read_native(pending, cutoff, batch=True, dashboard=True))
+            results.update(await self._read_ordinary_rest(native, pending, cutoff))
         return results
 
     async def publish_exchange_books(self, native, stream, plan, stream_pmus, cutoff):
@@ -1163,11 +1344,14 @@ class NativeTrading:
         worker = self.progress["workers"].setdefault("native_books_" + venue, {})
         while True:
             if not self.enabled(venue):
+                if venue in REST_LANES:
+                    self.progress["quote_lanes"][REST_LANES[venue]].update(
+                        state="waiting", reason="native_source_paused", next_due_at=None, missed_turns=0)
                 if stream is not None:
                     await stream.close()
                 await asyncio.sleep(1)
                 continue
-            plan, stream_pmus = self._book_plan(venue, stream)
+            plan, stream_pmus = self._book_plan(venue, stream, hold_rest=venue in REST_LANES and self.protected())
             checked = self.now()
             # A stream can receive a new depth image even between planned HTTP turns.
             has_inventory = activity.get("bindings")
@@ -1256,6 +1440,8 @@ class NativeTrading:
             allowed=lambda: self.enabled("polymarket_us"),
             may_subscribe=lambda: not self.protected(),
             receipt_observer=self.note_receipt,
+            progress=self.progress["quote_lanes"][PMUS_STREAM_LANE],
+            initial_image_seconds=REST_STALL_TURNS * (READ_SECONDS + TURN_PAUSE_SECONDS),
         )
 
         async def supervise(name, work, *args):

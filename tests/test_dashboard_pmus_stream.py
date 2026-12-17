@@ -210,6 +210,51 @@ def test_stream_preserves_venue_clock_on_a_quiet_synchronized_book():
     asyncio.run(run())
 
 
+def test_missing_initial_stream_images_reconnect_through_the_subscription_owner_after_protection():
+    async def run():
+        now, protected = AT, False
+
+        class SilentSocket(MarketSocket):
+            async def send(self, data):
+                self.command = json.loads(data)["subscribe"]
+
+        silent, replacement = SilentSocket(), MarketSocket()
+        sockets = iter((silent, replacement))
+        connections = []
+
+        async def connect(_):
+            socket = next(sockets)
+            connections.append(socket)
+            return socket
+
+        stream = DashboardMarketStream(now=lambda: now, allowed=lambda: True,
+            may_subscribe=lambda: not protected, transport=connect,
+            credentials=lambda: SimpleNamespace(check=lambda _: None))
+        selected = {"exact": binding("exact", terms=AT + timedelta(minutes=2))}
+        try:
+            assert not await stream.read(selected, AT + timedelta(seconds=6))
+            protected = True
+            now += timedelta(seconds=18)
+            await asyncio.sleep(.3)
+            assert connections == [silent] and not silent.closed
+            protected = False
+            async with asyncio.timeout(3):
+                while not replacement.command:
+                    await asyncio.sleep(.01)
+            assert connections == [silent, replacement] and silent.closed
+            assert stream.progress["interrupted_through"] == now.isoformat()
+            rows = await stream.read(selected, now + timedelta(seconds=6), new_only=True)
+            assert rows["exact"]["receipts"][0]["subscription_id"] == replacement.command["requestId"]
+            assert replacement.command["requestId"] != silent.command["requestId"]
+            now += timedelta(seconds=20)
+            await asyncio.sleep(.3)
+            assert connections == [silent, replacement] and not replacement.closed
+        finally:
+            await stream.close()
+
+    asyncio.run(run())
+
+
 def test_checkpoint_reads_exact_existing_stream_without_retargeting_or_renewing_clocks():
     async def run():
         now, protected, enabled = AT, False, True

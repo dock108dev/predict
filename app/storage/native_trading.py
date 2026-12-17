@@ -11,7 +11,7 @@ from app.collection.native_trading_identity import link, expected
 from app.comparison import current_pregame as math
 from app.comparison.cashflows import exact_wire as wire
 from app.comparison.native_evidence import native_book, sportsbook_reference, sportsbook_side
-from app.comparison.native_observation import IDENTITY, WITHDRAWALS, adopt, clock, material_revision, revision
+from app.comparison.native_observation import IDENTITY, WITHDRAWALS, adopt, clock, material_revision, quote_lane, revision
 from app.comparison.sgo_native_binding import pregame_subject_roles
 from app.comparison.source_clock import CURRENT_DESK_MAX_AGE_SECONDS
 from . import sgo_native_catalog
@@ -367,7 +367,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         registered = {game["event"]["id"] for game in games if game["registered"]}
         count = 0
         refs, reference_main_lines, priced_expiries = {}, {}, {}
-        notices, confirmations = {}, {}
+        notices, confirmations, quote_lane_publications = {}, {}, {}
         material_notice = False
         witnesses = {} if timing is not None else None
         matching_seconds = writes_seconds = 0.0
@@ -746,6 +746,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 if ask and ask == preceding.get("native_price_probability"):
                     confirmation["last_unchanged_price_at"] = max(
                         confirmation.get("last_unchanged_price_at", received), received)
+                if (lane := quote_lane(receipt)) and received >= quote_lane_publications.get(lane, {}).get(
+                        "last_committed_receipt_at", ""):
+                    quote_lane_publications[lane] = dict(last_committed_receipt_at=received,
+                        last_committed_confirmation_at=evidence["confirmed_at"], latest_revision=snapshot, offer_id=cid)
         receipt_audit.record_publication(db, audit_uses, list(audit_outcomes.values()))
         pregame_clock.record(db, pregame_clocks)
         paper_t10_trail.record_offer(db, [image for _, image in trail_offers.values()], at=at)
@@ -774,7 +778,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         if deferred_reason:
             return dict(state="deferred", reason=deferred_reason, published=count,
                         references=refs, reference_main_lines=reference_main_lines,
-                        priced_expiries=priced_expiries, feed_publications=feed_publications)
+                        priced_expiries=priced_expiries, feed_publications=feed_publications,
+                        quote_lane_publications=quote_lane_publications)
         return dict(state="ready", published=count, references=refs, reference_main_lines=reference_main_lines,
                     priced_expiries=priced_expiries,
-                    feed_publications=feed_publications)
+                    feed_publications=feed_publications, quote_lane_publications=quote_lane_publications)

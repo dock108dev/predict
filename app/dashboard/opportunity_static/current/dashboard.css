@@ -6,6 +6,8 @@
 .dashboard-snapshot-clock[data-state="saved"] { color: var(--decision-warning); }
 .dashboard-snapshot-clock time { font-weight: 600; }
 #dashboard-reference-issue { color: var(--decision-warning); text-decoration: underline; text-underline-offset: .13em; }
+#dashboard-quote-feeds { margin-block-start: .35rem; color: var(--decision-warning); font-size: .8rem; }
+#dashboard-quote-feeds p { margin: 0; }
 
 .dashboard-venue-books { margin: 0 0 .85rem; }
 .dashboard-venue-books h2 { margin: 0 0 .3rem; font-size: .8rem; font-weight: 650; color: var(--muted); }

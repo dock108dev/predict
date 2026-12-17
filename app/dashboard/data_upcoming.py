@@ -135,6 +135,8 @@ def _venue_line(mark):
         reference_as_of=quote.get('reference_as_of'), reference_checked_at=quote.get('reference_checked_at'),
         price_at=clocks.get('source_at') or clocks.get('received_at'),
         checked_at=clocks.get('confirmed_at') or clocks.get('received_at'),
+        confirmed_at=clocks.get('confirmed_at'),
+        quote_lane=clocks.get('quote_lane'),
         published_at=mark['published_at'].isoformat(), offer_id=quote['id'],
         revision=mark['snapshot_id'], market_id=quote['market_id'], pull_id=quote['pull_id'])
     depth = quote['liquidity']

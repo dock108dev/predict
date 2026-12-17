@@ -61,6 +61,20 @@ class RuntimeReadGuards(unittest.TestCase):
         self.assertTrue(value['active'])
         self.assertEqual(value['states']['kalshi']['source_at'], '2026-10-16T11:59:00+00:00')
 
+    def test_sgo_publication_deadline_requires_an_accepted_ordinary_attempt(self):
+        from app.collection.runtime_work import sgo_quote_lane
+
+        due = AT - timedelta(seconds=1)
+        feed = dict(state='quiet', reason='waiting_for_scheduled_sgo_turn', next_due_at=due.isoformat())
+        lane = dict(provider='sportsgameodds', state='receiving')
+        self.assertEqual(sgo_quote_lane(dict(quote_lane=lane), feed, AT)['state'], 'quiet')
+        sent = (AT-timedelta(seconds=63)).isoformat()
+        lane.update(state='running', phase='publication', last_attempt_at=sent, publication_due_at=due.isoformat())
+        report = sgo_quote_lane(dict(quote_lane=lane), feed, AT)
+        self.assertEqual((report['state'], report['reason']), ('stalled', 'sgo_publication_overdue'))
+        self.assertEqual(report['interrupted_through'], sent)
+        self.assertNotIn('interrupted_through', lane)
+
     def test_dead_future_and_stopped_runtime_fail_closed(self):
         for row in (runtime_row(heartbeat_at=AT-timedelta(seconds=HEARTBEAT_SECONDS+1)),
                     runtime_row(heartbeat_at=AT+timedelta(seconds=1)),

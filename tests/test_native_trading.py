@@ -390,6 +390,116 @@ def test_pmus_fallback_slots_serve_due_books_outside_covered_stream(monkeypatch,
     asyncio.run(exercise())
 
 
+def test_pmus_stream_keeps_delivering_across_rest_rotation_with_six_fallback_slots(monkeypatch):
+    from email.utils import format_datetime
+
+    from app.collection.current_policy import DEFAULT
+    from app.collection.native_experiment_depth import NativeExperimentDepth
+    from app.collection.native_trading import BOOKS_PER_TURN, NativeTrading
+    from app.collection.native_trading_pmus_stream import DashboardMarketStream, subscriptions
+    from app.comparison.native_observation import PMUS_STREAM
+    from tests.test_dashboard_pmus_stream import AT as stream_at, MarketSocket, binding
+
+    async def exercise():
+        at = stream_at
+        turns = []
+        pools = []
+        calls = []
+        venues = BOOKS_PER_TURN['polymarket_us']
+        service = SimpleNamespace(config=DEFAULT, dispatch=True, globally_stopped=False, paused_sources=[])
+        owner = SimpleNamespace(service=service, _near_checkpoint=lambda: False)
+        trader = NativeTrading(owner, now=lambda: at)
+        trader.bindings = {key: binding(key, hours=1, main=key in ('live', 'missing'),
+                                        terms=at+timedelta(minutes=3))
+                           for key in ('live', 'missing', 'departing', *(f'alt-{x}' for x in range(venues+1)))}
+        trader.references['departing'] = at+timedelta(minutes=2)
+
+        def market(slug):
+            return dict(marketSlug=slug, state='MARKET_STATE_OPEN', transactTime=at.isoformat(),
+                bids=[dict(px=dict(value='.50', currency='USD'), qty='100')],
+                offers=[dict(px=dict(value='.51', currency='USD'), qty='100')])
+
+        class Fixtures(MarketSocket):
+            async def send(self, data):
+                message = json.loads(data)
+                if 'unsubscribe' in message:
+                    await self.images.put(json.dumps(dict(requestId=message['unsubscribe']['requestId'],
+                                                         unsubscribed=True)))
+                else:
+                    self.command = message['subscribe']
+                    await self.update()
+
+            async def update(self):
+                for slug in set(self.command['marketSlugs']) - {'missing'}:
+                    await self.images.put(json.dumps(dict(requestId=self.command['requestId'],
+                        subscriptionType=self.command['subscriptionType'], marketData=market(slug))))
+
+        socket = Fixtures()
+
+        async def connect(_):
+            return socket
+
+        stream = DashboardMarketStream(now=lambda: at, allowed=lambda: True, transport=connect,
+                                       credentials=lambda: SimpleNamespace(check=lambda _: None))
+        trader.stream = stream
+        monkeypatch.setattr(trader, 'synchronized', lambda *_a, **_kw: {})
+
+        async def save(observations):
+            turns.append(observations)
+            return True
+
+        monkeypatch.setattr(trader, 'save', save)
+
+        def factory(venue):
+            generation = pools.count(venue)
+            pools.append(venue)
+
+            def respond(request):
+                slug = request.url.path.split('/')[-2]
+                calls.append((generation, slug))
+                if generation == 0:
+                    raise httpx.PoolTimeout('REST pool stalled', request=request)
+                return httpx.Response(200, headers={'Date': format_datetime(at, usegmt=True)},
+                                      json={'marketData': market(slug)})
+
+            return httpx.AsyncClient(transport=httpx.MockTransport(respond))
+
+        try:
+            await stream.read(subscriptions(trader.bindings, at=at, references=trader.references),
+                              at+timedelta(seconds=6))
+            async with NativeExperimentDepth(client_factory=factory, now=lambda: at) as native:
+                for number in range(3):
+                    if number == 2:
+                        trader.references.pop('departing')
+                    await socket.update()
+                    previous = len(calls)
+                    plan, desired = trader._book_plan('polymarket_us', stream)
+                    await trader.publish_exchange_books(native, stream, plan, desired, at+timedelta(seconds=6))
+                    requested = {slug for _, slug in calls[previous:]}
+                    assert len(requested) == len(calls[previous:]) <= venues
+                    if number < 2:
+                        assert len(requested) == venues
+                    assert 'missing' in requested and 'live' not in requested
+                    assert (('departing' in requested) == (number == 2))
+                    assert turns[-2]['live']['receipts'][0]['source'] == PMUS_STREAM
+                    if number == 1:
+                        assert trader.progress['quote_lanes']['polymarket_us_rest']['state'] == 'recovering'
+                    if number == 2:
+                        assert {slug for slug, book in turns[-1].items() if not book['reason']} == requested
+                    at += timedelta(seconds=32)
+            assert pools.count('polymarket_us') == 2 and pools.count('kalshi') == 1
+            assert all(generation == 1 for generation, _ in calls[previous:])
+            lane = trader.progress['quote_lanes']['polymarket_us_rest']
+            interruption = lane['interrupted_through']
+            trader.bindings.clear()
+            assert trader._book_plan('polymarket_us', stream) == ({}, {})
+            assert (lane['state'], lane['next_due_at'], lane['interrupted_through']) == ('quiet', None, interruption)
+        finally:
+            await stream.close()
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("slow_stage", ["read", "write", "failed_write"])
 def test_novig_discovery_publishes_during_a_slower_venue_catalog(monkeypatch, slow_stage):
     from app.collection import native_trading as collector

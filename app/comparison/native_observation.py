@@ -37,6 +37,8 @@ WITHDRAWALS = frozenset(
 STREAM_GAP = "native_book_gap"
 PMUS_STREAM = "polymarket_us_market_stream"
 SYNCHRONIZED_STREAM = "synchronized_native_book"
+REST_LANES = {"kalshi": "kalshi_rest", "polymarket_us": "polymarket_us_rest"}
+PMUS_STREAM_LANE = "polymarket_us_stream"
 STREAM_BOOK_SOURCES = frozenset((
     ("polymarket_us", PMUS_STREAM), ("polymarket_us", SYNCHRONIZED_STREAM),
     ("kalshi", SYNCHRONIZED_STREAM),
@@ -48,6 +50,23 @@ def stream_witness(receipt):
     if proofs and (receipt.get("venue"), proofs[0].get("source")) in STREAM_BOOK_SOURCES:
         return proofs[0]
     return None
+
+
+def quote_lane(book):
+    """Identify the feed from the exact receipt, independent of its confirmation clock."""
+    venue = book["venue"]
+    proofs = book.get("receipts") or ()
+    if proofs and proofs[0].get("source") == PMUS_STREAM:
+        return PMUS_STREAM_LANE
+    if venue in REST_LANES and any(proof.get("status") == 200 for proof in proofs):
+        return REST_LANES[venue]
+    return None
+
+
+def confirmed_after_lane_interruption(lane):
+    interrupted = lane.get("interrupted_through")
+    confirmed = lane.get("last_committed_confirmation_at")
+    return not interrupted or bool(confirmed and stamp(confirmed) > stamp(interrupted))
 
 
 def identity(receipt):

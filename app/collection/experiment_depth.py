@@ -977,7 +977,7 @@ class ExperimentDepth:
 
         try:
             async with ((self.client_factory or NovigExperimentDepth)() as novig,
-                        NativeExperimentDepth(now=self.now, allowed=lambda venue:
+                        NativeExperimentDepth(now=self.now, protected=self._near_checkpoint, allowed=lambda venue:
                             self.service.dispatch and not self.service.globally_stopped
                             and not source_paused(venue, self.service.paused_sources)) as native):
                 dashboard = NativeTrading(self, connector=self.connector, now=self.now)

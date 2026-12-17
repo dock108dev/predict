@@ -5,12 +5,20 @@ from datetime import timedelta
 
 from psycopg.errors import InsufficientPrivilege, QueryCanceled
 
+from app.comparison.native_observation import PMUS_STREAM_LANE, REST_LANES
 from app.diagnostics import failure
 from app.research.paper_board import READ_WINDOW
 from app.storage.store import stamp
 
 from .current_policy import DEFAULT, PAUSABLE_SOURCES, aggregate_provider, source_paused
 from .runtime_status import clock
+
+NATIVE_QUOTE_WORKERS = {
+    **{lane: (venue, 'native_books_' + venue) for venue, lane in REST_LANES.items()},
+    PMUS_STREAM_LANE: ('polymarket_us', 'native_stream_continuity'),
+}
+QUOTE_LANE_PROVIDERS = {**{lane: provider for lane, (provider, _) in NATIVE_QUOTE_WORKERS.items()},
+                        'sportsgameodds': 'sportsgameodds'}
 
 
 def dashboard_feeds(progress, at):
@@ -124,6 +132,23 @@ def with_controls(row):
     return dict(row, can_pause=row['provider'] in PAUSABLE_SOURCES)
 
 
+def sgo_quote_lane(metrics, feed, at):
+    lane = deepcopy(metrics.get('quote_lane') or dict(provider='sportsgameodds', state=feed['state']))
+    due_times = (lane.get('next_due_at') or feed.get('next_due_at'), lane.get('next_working_due_at'))
+    scheduled = min((stamp(due) for due in due_times if due), default=None)
+    lane['next_due_at'] = scheduled.isoformat() if scheduled else None
+    if feed['state'] in ('failed', 'retrying') and lane['state'] != 'failed':
+        lane.update(state=feed['state'], reason=feed['reason'])
+    elif lane['state'] == 'running' and lane.get('phase') == 'publication':
+        due = lane.get('publication_due_at')
+        if due and at > stamp(due):
+            lane.update(state='stalled', reason='sgo_publication_overdue',
+                        interrupted_through=lane.get('last_attempt_at'))
+    elif lane['state'] in ('starting', 'waiting', 'receiving', 'quiet') and feed['state'] in ('quiet', 'waiting'):
+        lane.update(state=feed['state'], reason=feed['reason'])
+    return lane
+
+
 def novig_interruption(work):
     for row in work.get('feeds', ()):
         if (row['provider'] == 'novig' and row['owner'] == 'dashboard_collector'
@@ -198,8 +223,10 @@ def prepare(service, experiment_depth, workers, audit, *, at=None):
     feeds = [source_feed(name, worker, service, at) for name, worker in sources.items()]
     if aggregate_provider(config) == 'sportsgameodds' and 'sportsgameodds' not in sources:
         feeds.append(source_feed('sportsgameodds', None, service, at))
-    diagnostics = {}
+    diagnostics, quote_lanes = {}, {}
     sgo = getattr(sources.get('sportsgameodds'), 'metrics', {})
+    if sgo_feed := next((row for row in feeds if row['provider'] == 'sportsgameodds'), None):
+        quote_lanes['sportsgameodds'] = sgo_quote_lane(sgo, sgo_feed, at)
     for key in ('early_checkpoint_working_admission', 'refresh_parse_failures', 'last_refresh_parse_failure'):
         if key in sgo:
             diagnostics[key] = deepcopy(sgo[key])
@@ -208,12 +235,41 @@ def prepare(service, experiment_depth, workers, audit, *, at=None):
         if (task := getattr(experiment_depth, 'task', None)) is not None and task.done():
             progress = dict(progress, state='failed', reason='dashboard_owner_exited')
         feeds += dashboard_feeds(progress, at)
+        native = progress.get('quote_lanes', {})
+        supervision = progress.get('workers', {})
+        dashboard_owner = supervision.get('native_dashboard', {})
+        for name, (provider, worker_name) in NATIVE_QUOTE_WORKERS.items():
+            lane = deepcopy(native.get(name) or dict(state='starting'))
+            lane['provider'] = provider
+            owner = supervision.get(worker_name, {})
+            if progress.get('state') == 'failed':
+                lane.update(state='failed', reason=progress.get('reason'))
+            elif dashboard_owner.get('state') in ('retrying', 'failed'):
+                lane.update(state=dashboard_owner['state'], reason=dashboard_owner.get('reason'),
+                            retry_at=dashboard_owner.get('retry_at'))
+            elif owner.get('state') in ('retrying', 'failed') and lane.get('state') != 'failed':
+                lane.update(state=owner['state'], reason=owner.get('reason'), retry_at=owner.get('retry_at'))
+            quote_lanes[name] = lane
         if turn := progress.get('novig_book_turn'):
             diagnostics['novig_book_turn'] = deepcopy(turn)
-    return dict(feeds=feeds, paper=paper_progress(workers, audit, at), diagnostics=diagnostics)
+    return dict(feeds=feeds, quote_lanes=quote_lanes, paper=paper_progress(workers, audit, at),
+                diagnostics=diagnostics)
+
+
+def apply_lane_controls(lanes, runtime):
+    for row in lanes.values():
+        if runtime['global_stopped']:
+            row.update(state='stopped', reason='collection_stopped')
+        elif source_paused(row.get('provider'), runtime['paused_sources']):
+            row.update(state='paused', reason='source_paused')
+        elif not runtime['healthy']:
+            row.update(state='unavailable', reason='collector_unavailable')
+        elif not runtime['active']:
+            row.update(state='unavailable', reason='collection_dispatch_disabled')
 
 
 def apply_controls(work, runtime):
+    apply_lane_controls(work.get('quote_lanes', {}), runtime)
     for row in work.get('feeds', ()):
         provider = row.get('provider')
         if source_paused(provider, runtime['paused_sources']):

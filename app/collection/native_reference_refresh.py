@@ -24,6 +24,7 @@ class NativeReferenceRefresh:
         self.attempted = {}
         self.next_scan = None
         self.due_at = None
+        self.next_due_at = None
 
     def plan(self, at, horizon, *, object_limit=DISTANT_EVENT_BATCH):
         worker = self.worker
@@ -34,7 +35,7 @@ class NativeReferenceRefresh:
             for eid, when in self.attempted.items()
             if at - when < REFRESH_PERIOD
         }
-        due_events = []
+        due_events, deadlines = [], []
         for eid, event in worker.events.items():
             starts = stamp(event["starts_at"])
             if (event['league'] not in leagues or starts <= at or (until is not None and starts > until)
@@ -43,10 +44,12 @@ class NativeReferenceRefresh:
             receipt = stamp(event["received_at"])
             last_polled = stamp(event.get("last_polled_at", event["received_at"]))
             due = max(receipt, last_polled, self.attempted.get(eid, receipt)) + REFRESH_PERIOD
+            deadlines.append(due)
             if due <= at:
                 due_events.append((due, eid, starts <= at + PRIORITY_WINDOW))
         due_events.sort()
         self.due_at = due_events[0][0] if due_events else None
+        self.next_due_at = min(deadlines, default=None)
         if not due_events:
             return [], False
         if due_events[0][2]:
@@ -95,6 +98,10 @@ class NativeReferenceRefresh:
         maximum = min(DISTANT_EVENT_BATCH, max(1, plan['available'])) if plan is not None else DISTANT_EVENT_BATCH
         event_ids, include_alternates = self.plan(at, status["settings"]["monitor_horizon_seconds"], object_limit=maximum)
         self.next_scan = at + self.spacing(plan, 1)
+        quote_lane = worker.metrics.get('quote_lane')
+        if quote_lane is not None:
+            next_due = self.due_at or self.next_due_at
+            quote_lane['next_working_due_at'] = next_due.isoformat() if next_due else None
         if not event_ids:
             self.skip('no_due_active_events', dict(attempted_at=at.isoformat()), update_status=False)
             return False

@@ -51,18 +51,21 @@ function harness(query=initial,{mobile=false}={}){
  const listEndpoint=(query.includes('game=')||query.includes('view=history'))?'/api/research/games':'/api/research/markets';
  const window={addEventListener(type,fn){listeners[type]=fn;},location};
  document.addEventListener=window.addEventListener;
- const context={document,window,history,location,URLSearchParams,URL,Blob,Date,Intl,JSON,Math,Number,String,Error,AbortController,AbortSignal,DOMException,console,
+ const context={document,window,history,location,URLSearchParams,URL,Blob,Date,Intl,JSON,Math,Number,String,Error,AbortController,AbortSignal,DOMException,EventTarget,Event,console,
   matchMedia:()=>({matches:mobile}),
   referenceOnly:value=>value.original_bookmaker_id==='fanduel',isTradingVenue:value=>['kalshi','polymarket','polymarket_us','novig','prophetx','prophetexchange'].includes(value),tradingContext:()=>false,
   hasSavedSession:()=>false,renderSavedSession:()=>{throw Error('unexpected legacy source read');},renderSavedCapture:()=>{throw Error('unexpected capture source read');},inspectExperiment:()=>{throw Error('unexpected checkpoint read');},closeExperiment:()=>{},
   renderInput(root,value){root.replaceChildren(new Element('p'));root.children[0].textContent='Exact evidence '+value.id+' '+value.revision;return ()=>{};},
   fetch:(url,options={})=>new Promise((resolve,reject)=>{const call={url:String(url),options,resolve,reject,settled:false,aborted:false};calls.push(call);options.signal?.addEventListener('abort',()=>{call.aborted=true;if(!call.settled){call.settled=true;reject(new DOMException('Aborted','AbortError'));}},{once:true});})};
  context.clock=value=>new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(new Date(value));
+ context.watchQuoteLanes=()=>{};
  const strip=source=>source.replace(/^import .*;\n/gm,'').replace(/export /g,'');
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/comparison-board.js','utf8'))+';return {american,rational};})()',context));
  Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/workspace-format.js','utf8'))+';return {dateTime,venue,percent,odds,selection,number,readable,fairOdds};})()',context));
  for(const [file,exports] of [
   ['workspace-ui.js','byId,link,makeRowClickable,node,readJSON'],
+  ['dashboard-committed.js','compareReadTimes'],
+  ['workspace-quote-lanes.js','quoteFreshnessChanges,quoteWasInterrupted'],
   ['dashboard-price-evidence.js','calculationReason'],
   ['price-math.js','priceMath,nativePriceMath'],
  ]) Object.assign(context,vm.runInNewContext('(()=>{'+strip(fs.readFileSync('app/dashboard/opportunity_static/current/'+file,'utf8'))+';return {'+exports+'};})()',context));

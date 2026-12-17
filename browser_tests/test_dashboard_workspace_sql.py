@@ -16,6 +16,146 @@ from tests.pregame_fixture import PregameFixture
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class DashboardUpcoming(PregameFixture):
+    async def test_rest_recovery_requires_the_exact_committed_quote_in_markets_games_and_follow(self):
+        from copy import deepcopy
+        from email.utils import format_datetime
+        import json
+
+        from aiohttp.test_utils import TestServer
+        from playwright.async_api import async_playwright, expect
+
+        from app.collection.native_trading_identity import expected
+        from app.comparison import fee_mode
+        from app.dashboard.workspace_app import create_app
+        from app.storage import native_trading
+        from tests.current_fixture import InjectedTestProvider
+        from tests.pregame_fixture import page as sgo_page
+        from tests.test_current_state import owner
+        from tests.test_native_trading_sql import native_book
+
+        await LatestBoardFixture.asyncSetUp(self)
+        at = datetime.now(timezone.utc)
+        schedule = json.loads(
+            json.dumps(sgo_page())
+            .replace('2026-11-17T19:59:00Z', (at - timedelta(minutes=1)).isoformat())
+            .replace('2026-11-17T21:00:00Z', (at + timedelta(hours=1)).isoformat())
+        )
+        with self.connect() as db:
+            with patch('tests.pregame_fixture.AT', at.isoformat()):
+                self.ingest(db, schedule)
+            fee_mode.set_enabled(db, False)
+            _, original = native_book(db, at)
+        original.update(venue='kalshi', payout_usd='1', price_bands=[['.01', '.99', '.01']],
+                        quantity_increment='1')
+        record = original['_record']
+        record['event']['provider'] = 'kalshi'
+        record['quote']['venue'] = 'kalshi'
+        record['quote']['source']['provider'] = 'kalshi'
+        record['comparison_source_metadata']['alternate'] = False
+        original['contract'].update(expected(record))
+        sequence = 9
+
+        def publish(price, *, stale=False):
+            nonlocal sequence
+            sequence += 1
+            received = datetime.now(timezone.utc)
+            confirmed = received - timedelta(hours=2) if stale else received
+            book = dict(deepcopy(original), source_at=confirmed.isoformat(), received_at=received.isoformat(),
+                        valid_until=(received + timedelta(minutes=1)).isoformat(),
+                        levels=[dict(price=price, quantity='200000')], sequence=sequence,
+                        receipts=[dict(status=200, received_at=received.isoformat(),
+                                       headers={'date': format_datetime(confirmed, usegmt=True)})])
+            with self.connect() as db:
+                outcome = native_trading.publish(db, {'target': book}, at=received)
+                self.assertEqual(outcome['published'], 1, outcome)
+                return db.execute("SELECT payload->'row' AS row FROM native_trading_snapshot "
+                                  "ORDER BY created_at DESC LIMIT 1").fetchone()['row']
+
+        initial = publish('.25', stale=True)
+        interruption = datetime.now(timezone.utc).isoformat()
+
+        def feed(state, **fields):
+            self.at = datetime.now(timezone.utc)
+            self.service.worker_health = dict(quote_lanes={'kalshi_rest': dict(
+                provider='kalshi', state=state, **fields)})
+            self.state.write(self.service)
+
+        def exact(row):
+            return json.dumps([row[key] for key in ('market_id', 'pull_id', 'id', 'revision')], separators=(',', ':'))
+
+        feed('quiet')
+        provider = InjectedTestProvider()
+        provider.database_mode = True
+        provider.status = lambda: {}
+        with patch('app.dashboard.research_api.connect', self.connect), \
+                patch('app.dashboard.workspace_collection.connect', self.connect):
+            async with TestServer(create_app(provider, owner())) as server, async_playwright() as playwright:
+                browser = await playwright.chromium.launch()
+                tab = await browser.new_page(viewport={'width': 1360, 'height': 850})
+                await tab.add_init_script("""window.setDashboardHidden = hidden => {
+                    Object.defineProperty(document, 'hidden', {configurable: true, value: hidden});
+                    document.dispatchEvent(new Event('visibilitychange'));
+                };""")
+                await tab.goto(str(server.make_url('/?board_sport=NBA&board_family=spread&board_venue=kalshi')))
+                row = tab.locator('#dashboard-rows tr[data-bet]')
+                offer = row.locator('[data-exact-quote]')
+                follow = tab.locator('#dashboard-followed-current')
+                banner = tab.locator('#dashboard-quote-feeds')
+                await expect(offer).to_have_attribute('data-exact-quote', exact(initial))
+                await expect(row).to_contain_text('25¢')
+                await expect(row).not_to_contain_text('Last known price')
+                await row.get_by_role('button', name=re.compile('Follow')).click()
+                await expect(follow).to_have_attribute('data-current-exact', exact(initial))
+
+                feed('recovering', stage='transport', interrupted_through=interruption,
+                     last_committed_confirmation_at=initial['times']['confirmed_at'])
+                await expect(banner).to_contain_text('Kalshi REST · Recovering · Provider response', timeout=7000)
+                await expect(banner).to_contain_text('Last confirmed')
+                await expect(row).to_contain_text('Last known price')
+                await expect(row).to_contain_text('Last calculated EV')
+                await expect(row.locator('.relative-age')).to_have_attribute(
+                    'data-age-at', initial['times']['confirmed_at'])
+                await expect(follow).to_contain_text('Last known 25¢')
+                await tab.set_viewport_size({'width': 390, 'height': 850})
+                await offer.click()
+                await expect(tab.locator('#dashboard-inspector-status')).to_contain_text('Last known price')
+                await expect(tab.get_by_role('dialog')).to_contain_text('Current size unavailable for the last known price.')
+                await tab.locator(INSPECTOR_DETAILS).click()
+                await expect(tab.get_by_role('link', name='View market history')).to_have_attribute(
+                    'href', re.compile(initial['revision']))
+                await tab.locator('#dashboard-back').click()
+
+                game = await browser.new_page(viewport={'width': 390, 'height': 850})
+                await game.goto(str(server.make_url('/games?' + urlencode(
+                    dict(upcoming_game=schedule['data'][0]['eventID'])))))
+                await expect(game.locator(f'[data-offer-revision="{initial["revision"]}"]').first).to_contain_text(
+                    'Last known price')
+
+                await tab.evaluate('setDashboardHidden(true)')
+                # A different offer's newer confirmation can restore the lane whilst this quote stays last known.
+                feed('receiving', last_committed_confirmation_at=datetime.now(timezone.utc).isoformat())
+                await tab.evaluate('setDashboardHidden(false)')
+                await expect(banner).to_be_hidden()
+                await expect(row).to_contain_text('Last known price')
+
+                confirmed = publish('.25')
+                await expect(offer).to_have_attribute('data-exact-quote', exact(confirmed), timeout=10000)
+                await expect(row).to_contain_text('25¢')
+                await expect(row).not_to_contain_text('Last known price')
+                await expect(follow).to_have_attribute('data-current-exact', exact(confirmed))
+
+                repaired = publish('.32')
+                await expect(offer).to_have_attribute('data-exact-quote', exact(repaired), timeout=10000)
+                await expect(row).to_contain_text('32¢')
+                await expect(row).not_to_contain_text('Last known price')
+                await expect(follow).to_have_attribute('data-current-exact', exact(repaired))
+
+                same = game.locator(f'[data-offer-revision="{repaired["revision"]}"]').first
+                await expect(same).to_be_visible(timeout=12000)
+                await expect(same).to_contain_text('Kalshi')
+                await expect(same).not_to_contain_text('Last known price')
+                await browser.close()
+
     async def test_default_keeps_negative_unranked_and_schedule_only_games(self):
         from copy import deepcopy
         import json

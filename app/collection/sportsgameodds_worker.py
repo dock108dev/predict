@@ -12,11 +12,12 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import re
+import sqlite3
 from time import monotonic
 from uuid import uuid4
 
 from .current_ingress import call, operation
-from .current_policy import ROOT, PregameWindowClosed, aggregate_scope, live_enabled
+from .current_policy import DEFAULT, ROOT, PregameWindowClosed, aggregate_scope, live_enabled
 from .sportsgameodds_adapter import Traversal, clock_sample, exact_event_retrieval
 from .sportsgameodds_collector import (
     AccountAdmissionDelayed, DailyObjectPacing, DiscoveryScopeMismatch, GuardedPageCollector,
@@ -38,6 +39,7 @@ from app.diagnostics import failure
 ALTERNATE_REFRESH_BOOKS = REQUEST_BOOKS
 ALTERNATE_REFRESH_WINDOW = timedelta(hours=2)
 SCAN_INTERVAL = timedelta(minutes=1)
+PUBLICATION_WAIT = timedelta(seconds=60)
 
 
 def credential():
@@ -140,6 +142,7 @@ class SportsGameOddsWorker:
         self.closed = False
         self.metrics = {'state':'connecting', 'requests':0, 'pages':0, 'events':0,
                         'records':0, 'excluded':0, 'next_refresh_at':None,
+                        'quote_lane': dict(provider='sportsgameodds', state='starting'),
                         'alternate_refresh': dict(resolved_requests=0, returned_events=0,
                             received_alternate_rows=0, admitted_alternate_rows=0, admitted_available_alternate_rows=0,
                             duplicate_alternate_rows=0, conflicting_alternate_lines=0, ignored_bookmaker_groups=0,
@@ -147,6 +150,7 @@ class SportsGameOddsWorker:
                             vendor_consensus_contributors='unspecified_for_filtered_response')}
         self.phase = 'initializing'
         self.page_in_progress = False
+        self.pending_publication = None
         self.storage_interval_requested = False
         self.ledger = None
         self.window_id = None
@@ -273,6 +277,11 @@ class SportsGameOddsWorker:
         self.key = key
         self.ledger_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.ledger = ObjectLedger(self.ledger_path)
+        self.pending_publication = self.ledger.working_publication()
+        if entry := self.pending_publication:
+            self.quote_lane.update(state='backoff', phase='publication', reason='sgo_publication_retry_pending',
+                                   interrupted_through=entry['interrupted_through'], retry_at=entry['retry_at'],
+                                   last_accepted_at=entry['received_at'])
         self.account_id = self.ledger.account_identity()
         self.ledger.recover_interrupted(self.account_id, now=self.now(),
                                        minimum_age=getattr(self.transport, 'timeout_seconds', 30))
@@ -290,6 +299,9 @@ class SportsGameOddsWorker:
                                               expected_reset_day=self.expected_reset_day,
                                               request_deadline=lambda: self.ordinary_dispatch_deadline,
                                               account_health=self.record_account_admission)
+        self.collector.observe_progress = self.note_quote_progress
+        self.collector.working_publication = self._working_publication
+        self.collector.adopt_working_publication = self._adopt_working_publication
         self.metrics.update(state='waiting', account_tier=observed.get('tier'),
                             reset_basis='provider_reported' if observed['reset_at'] else 'unreported')
         self._account_status()
@@ -455,7 +467,40 @@ class SportsGameOddsWorker:
         metrics = dict(state='blocked' if error else 'ready', at=self.now().isoformat())
         if error:
             metrics.update(error.diagnostic())
+            self.quote_lane.update(state='waiting', reason=error.reason_code,
+                                   retry_at=metrics.get('retry_at'))
         self.metrics['account_admission'] = metrics
+
+    @property
+    def quote_lane(self):
+        return self.metrics['quote_lane']
+
+    def note_quote_progress(self, stage, attempt_id, at, status=None):
+        lane = self.quote_lane
+        if stage == 'attempt':
+            due = ((self.collection_run or {}).get('monitor_slot_at')
+                   or self.metrics.get('dashboard_reference_refresh', {}).get('due_at')
+                   or self.metrics.get('next_refresh_at'))
+            lane.update(state='running', phase='awaiting_response', reason=None,
+                        last_attempt_at=at, scheduled_due_at=due, attempt_id=attempt_id, retry_at=None)
+        else:
+            lane.update(phase='validating_response', last_response_at=at, response_status=status)
+
+    def note_quote_commit(self, entry, timings):
+        lane = self.quote_lane
+        lane.update(state='receiving', phase='committed', reason=None, retry_at=None,
+                    last_accepted_at=entry['received_at'], publication_due_at=None,
+                    committed_receipt=dict(pull_id=entry['pull_id'], attempt_id=entry['attempt_id'],
+                                           receipt_sha256=entry['receipt_sha256']))
+        if confirmation := timings.get('reference_confirmation'):
+            if at := timings.get('sql_committed_at'):
+                lane['last_publication_at'] = at
+            if at := timings.get('sql_commit_observed_at'):
+                lane['last_commit_observed_at'] = at
+            lane.update(committed_quote_receipt=lane['committed_receipt'],
+                        last_committed_confirmation_at=entry['received_at'],
+                        latest_revision=confirmation['revision'], latest_quote_id=confirmation['quote_id'],
+                        latest_event_id=confirmation['event_id'])
 
     async def update_study(self, page=None, admitted_at=None):
         from .bulk_checkpoint import owned_thread
@@ -492,19 +537,23 @@ class SportsGameOddsWorker:
     @operation
     def admit(self, sport, records, reference_rows, event_frames, received_at, receipt_sha256, event_scopes,
               include_alternates=False, collection_run=None, receipt_index=None, retrieval=None,
-              checkpoint=False):
+              checkpoint=False, recovery_entry=None):
+        if recovery_entry is not None:
+            self._begin_publication_recovery(recovery_entry)
         if self.controls()['stopped'] or self.controls()['source_paused']:
             raise asyncio.CancelledError()
         states = deepcopy(self.service.states)
-        yield (dict(type='current_aggregate_records', source='sportsgameodds', sport=sport,
+        return (yield (dict(type='current_aggregate_records', source='sportsgameodds', sport=sport,
                     records=records, sgo_reference_rows=reference_rows, sgo_event_frames=event_frames,
                     receipt_sha256=receipt_sha256, event_scopes=event_scopes, sgo_include_alt_lines=include_alternates,
                     collection_mode=(collection_run or {}).get('kind','monitor'), collection_run=collection_run,
                     complete_venues=[], received_at=received_at, receipt_index=receipt_index,
-                    receipt_retrieval=retrieval, checkpoint_receipt=checkpoint), states)
+                    receipt_retrieval=retrieval, checkpoint_receipt=checkpoint), states))
 
     @operation
-    def admit_receipt(self, receipt, retrieval, checkpoint):
+    def admit_receipt(self, receipt, retrieval, checkpoint, *, recovery_entry=None):
+        if recovery_entry is not None:
+            self._begin_publication_recovery(recovery_entry)
         control = self.controls()
         if control['stopped'] or control['source_paused']:
             raise asyncio.CancelledError()
@@ -537,7 +586,7 @@ class SportsGameOddsWorker:
         return prepared, len(exclusions)
 
     async def _publish(self, page, *, include_alternates=False, receipt_index=None, retrieval=None,
-                       checkpoint=False):
+                       checkpoint=False, recovery_entry=None):
         from .bulk_checkpoint import owned_thread
 
         tick = monotonic()
@@ -545,10 +594,11 @@ class SportsGameOddsWorker:
         # event loop that receives both dedicated book streams.
         prepared, excluded = await owned_thread(self._prepare_page, page, self.service.config['ingress_bytes'], *([self.collection_run] if self.collection_run is not None else []))
         timings = dict(page_prepare_seconds=monotonic()-tick)
+        recovery = dict(recovery_entry=recovery_entry) if recovery_entry is not None else {}
         self.metrics['excluded'] += excluded
         if prepared is None:
             if receipt_index is not None:
-                result = await call(self.service, self.admit_receipt, receipt_index, retrieval, checkpoint)
+                result = await call(self.service, self.admit_receipt, receipt_index, retrieval, checkpoint, **recovery)
                 timings.update(sql_committed_at=result['sql_committed_at'], receipt_audit=result['receipt_audit'])
                 self.metrics.update(last_commit_error=None, receipt_audit=result['receipt_audit'])
             return timings
@@ -558,12 +608,14 @@ class SportsGameOddsWorker:
         # reference evidence cannot become visible at different revisions.
         tick = monotonic()
         result = await call(self.service, self.admit, **prepared, include_alternates=include_alternates,
-                            receipt_index=receipt_index, retrieval=retrieval, checkpoint=checkpoint)
+                            receipt_index=receipt_index, retrieval=retrieval, checkpoint=checkpoint, **recovery)
         if isinstance(result, dict):
             if audit := result.get('receipt_audit'):
                 timings['receipt_audit'] = self.metrics['receipt_audit'] = audit
             if committed_at := result.get('sql_committed_at'):
                 timings['sql_committed_at'] = committed_at
+            if confirmation := result.get('reference_confirmation'):
+                timings['reference_confirmation'] = confirmation
         timings['ingress_call_seconds'] = monotonic()-tick
         timings['ingress_returned_at'] = clock().isoformat()
         self.metrics.update(last_publication_at=timings['ingress_returned_at'], last_commit_error=None)
@@ -674,6 +726,256 @@ class SportsGameOddsWorker:
             else:
                 finish(db, pull_id, state, details=dict(reason=reason))
 
+    def _working_publication(self, pull_id, attempt, params, page, response, evidence, dispatched_at):
+        if not self.ordinary_page_lease or evidence.get('retention_state') != 'retained':
+            return
+        return dict(pull_id=pull_id, attempt_id=attempt, received_at=response.received_at,
+                    receipt_sha256=page.receipt_sha256, original_id=evidence['original_id'], params=dict(params),
+                    run=self.collection_run, lease_id=self.ordinary_page_lease, attempts=0,
+                    interrupted_through=dispatched_at.isoformat(), retry_at=self.now().isoformat())
+
+    def _adopt_working_publication(self, entry):
+        self.pending_publication = entry
+
+    def _clear_publication(self, entry):
+        self.ledger.clear_working_publication(entry['attempt_id'])
+
+    def _retained_page(self, entry):
+        from .original_receipts import PARSER_VERSION, read, safe_scope
+        from .sportsgameodds_adapter import parse_page
+
+        metadata, body = read(entry['original_id'], root=self.original_response_root)
+        params = entry['params']
+        received_at = entry['received_at']
+        if (metadata['receipt_sha256'] != entry['receipt_sha256'] or metadata['received_at'] != received_at
+                or metadata['request_scope'] != safe_scope(params) or metadata['parser_version'] != PARSER_VERSION):
+            raise ValueError('sgo_retained_receipt_identity_mismatch')
+        venues = set(params['bookmakerID'].split(',')) if 'bookmakerID' in params else None
+        return replace(parse_page(body, received_at, venues=venues), pull_id=entry['pull_id'],
+                       attempt_id=entry['attempt_id'], request_scope=params, received_at=received_at)
+
+    def _read_publication(self, entry):
+        """An interrupted acknowledgment is resolved by the exact committed receipt."""
+        from app.storage.store import connect
+
+        with connect() as db:
+            row = db.execute('''SELECT membership, receipt_sha256, received_at, statement_timestamp() AS observed_at
+                FROM market_pull_receipt WHERE pull_id=%s AND attempt_id=%s''',
+                (entry['pull_id'], entry['attempt_id'])).fetchone()
+            if row is None:
+                lease = db.execute('''SELECT 1 FROM market_pull WHERE pull_id=%s AND state='in_progress'
+                    AND details->>'ordinary_page_lease_id'=%s
+                    AND (details->>'ordinary_page_lease_until')::timestamptz > clock_timestamp()''',
+                    (entry['pull_id'], entry['lease_id'])).fetchone()
+                if not lease:
+                    raise ValueError('ordinary_page_storage_reservation_expired')
+                return None
+            if row['receipt_sha256'] != entry['receipt_sha256'] or row['received_at'] != datetime.fromisoformat(entry['received_at']):
+                raise ValueError('sgo_retained_receipt_identity_mismatch')
+            reference = db.execute('''SELECT id AS quote_id,event_id,revision FROM sgo_quote_revision
+                WHERE event_id=ANY(%s) AND is_current AND checked_receipt_sha256=%s
+                  AND checked_order=extract(epoch FROM %s::timestamptz)
+                  AND facts->'available'='true'::jsonb ORDER BY id LIMIT 1''',
+                (row['membership']['event_ids'], entry['receipt_sha256'], row['received_at'])).fetchone()
+        return dict(sql_commit_observed_at=row['observed_at'].isoformat(),
+                    reference_confirmation=reference)
+
+    def _finish_recovered_discovery(self, entry):
+        from app.storage.acquisition_snapshot import finish
+        from app.storage.store import connect
+
+        if entry['run'] and entry['run']['kind'] == 'monitor':
+            # A recovered page is working evidence. The interrupted discovery
+            # traversal no longer has proof that its full scope was covered.
+            with connect() as db:
+                finish(db, entry['pull_id'], 'partial', details=dict(reason='sgo_publication_recovered'))
+
+    def _publication_backoff(self, entry, reason):
+        delays = self.service.config.get('backoff_seconds', DEFAULT['backoff_seconds'])
+        attempt = max(entry['attempts'], entry.get('inspection_failures', 0))
+        limit = self.service.config.get('reconnect_failures', DEFAULT['reconnect_failures'])
+        exhausted = attempt >= limit
+        delay = delays[-1] if exhausted else delays[min(attempt, len(delays)-1)]
+        retry_at = self.now() + timedelta(seconds=delay)
+        updated = dict(entry, retry_at=retry_at.isoformat())
+        self.ledger.stage_working_publication(updated)
+        self.pending_publication = updated
+        self.quote_lane.update(state='failed' if exhausted else 'backoff', reason=reason, phase='publication',
+                               retry_at=updated['retry_at'], interrupted_through=entry['interrupted_through'])
+        return retry_at
+
+    def _defer_publication_recovery(self):
+        from .experiment_acquisition import REQUEST_RESERVATION_SECONDS
+
+        at = self.now()
+        if self.storage_interval_requested:
+            self.quote_lane.update(state='deferred', phase='publication', reason='storage_maintenance_pending')
+            return True
+        control = self.controls()
+        if control['stopped'] or control['source_paused']:
+            return True
+        until = max((deadline for target, deadline in self.experiment_late_windows
+                     if target - timedelta(seconds=REQUEST_RESERVATION_SECONDS) <= at + PUBLICATION_WAIT
+                     and at <= deadline), default=None)
+        if until or self.experiment_late_waiting:
+            self.quote_lane.update(state='deferred', phase='publication', reason='protected_tminus10_capture_due',
+                                   retry_at=until.isoformat() if until else None)
+            return True
+        return False
+
+    def _begin_publication_recovery(self, entry):
+        from .activity_collector import ActivityBudgetDelayed
+
+        if self._defer_publication_recovery():
+            raise ActivityBudgetDelayed('sgo_publication_retry_deferred', self.now())
+        # Check at ingress lock ownership. Preparation and the queue may
+        # have crossed into a protection window since the tick began.
+        updated = dict(entry, attempts=entry['attempts']+1, inspection_failures=0)
+        if not self.ledger.stage_working_publication(updated):
+            raise ValueError('sgo_retained_receipt_identity_mismatch')
+        self.pending_publication = updated
+        self.quote_lane.update(state='recovering', phase='publication', reason='sgo_publication_retry',
+                               recovery_started_at=self.now().isoformat(), retry_at=None)
+
+    async def recover_publication(self):
+        """Recover one settled SQL write, leaving the paid scheduler and ledger alone."""
+        from psycopg import DatabaseError, OperationalError
+        from psycopg.errors import InsufficientPrivilege, QueryCanceled
+        from .activity_collector import ActivityBudgetDelayed, check_monitor_window
+        from .bulk_checkpoint import owned_thread
+        from .odds_http import BudgetStop
+
+        entry = self.pending_publication
+        if entry is None:
+            return False
+        if self._defer_publication_recovery() or self.request_lock.locked():
+            return True
+        if self.now() < datetime.fromisoformat(entry['retry_at']):
+            return True
+        async with self.request_lock:
+            # The original storage lease fences overlap. Never mint a new pull,
+            # extend an expired lease, or allocate another provider reservation.
+            self.ordinary_page_lease = entry['lease_id']
+            self.collection_run = entry['run']
+            self.page_in_progress = True
+            reason = 'sgo_publication_retries_exhausted'
+            try:
+                retry_enabled = entry['attempts'] < self.service.config.get('reconnect_failures', DEFAULT['reconnect_failures'])
+                timings = await owned_thread(self._read_publication, entry)
+                if timings is None and retry_enabled:
+                    if self._defer_publication_recovery():
+                        return True
+                    page = await owned_thread(self._retained_page, entry)
+                    if entry['run'] and entry['run']['kind'] == 'monitor':
+                        check_monitor_window(entry['run'], page)
+                    admitted, _, next_events, retrieval = self._page_admission(page, entry['params'])
+                    timings = await self._publish_ordinary_page(page, admitted, entry['params'], retrieval,
+                                                               recovery_entry=entry)
+                    self.events = next_events
+                if timings is not None:
+                    if self._defer_publication_recovery():
+                        return True
+                    await owned_thread(self._finish_recovered_discovery, entry)
+                    self.note_quote_commit(entry, timings)
+                    self.metrics.update(last_accepted_at=entry['received_at'], last_commit_error=None)
+                    await owned_thread(self._clear_publication, entry)
+                    self.pending_publication = None
+                    return True
+            except ActivityBudgetDelayed:
+                return True
+            except (OperationalError, QueryCanceled, BudgetStop) as exc:
+                latest = self.pending_publication
+                if latest['attempts'] == entry['attempts']:
+                    count = entry.get('inspection_failures', 0)+1
+                    latest = dict(latest, inspection_failures=count)
+                self._publication_backoff(latest, 'sgo_publication_retry_pending')
+                failure(__name__, 'sgo_retained_publication', exc)
+                return True
+            except (ValueError, KeyError, OSError, EOFError, sqlite3.Error, InsufficientPrivilege) as exc:
+                reason = ('ordinary_page_storage_reservation_expired' if str(exc) == 'ordinary_page_storage_reservation_expired'
+                          else 'sgo_retained_publication_unavailable')
+                failure(__name__, 'sgo_retained_publication', exc)
+            finally:
+                self.collection_run = None
+                self.ordinary_page_lease = None
+                self.page_in_progress = False
+            try:
+                self.ordinary_page_lease = entry['lease_id']
+                await owned_thread(self._fail_pull, entry['pull_id'], 'failed', reason, False, entry['attempt_id'])
+            except DatabaseError:
+                self._publication_backoff(entry, reason)
+                return True
+            finally:
+                self.ordinary_page_lease = None
+            await owned_thread(self._clear_publication, entry)
+            self.pending_publication = None
+            self.quote_lane.update(state='failed', reason=reason, phase='publication', retry_at=None)
+        return True
+
+    async def _publish_ordinary_page(self, page, admitted, params, retrieval, *, recovery_entry=None):
+        options = dict(include_alternates=True) if params.get('includeAltLines') is True else {}
+        if recovery_entry is not None:
+            options['recovery_entry'] = recovery_entry
+        if page.pull_id:
+            from app.storage.acquisition_snapshot import receipt_index
+            identity = dict(receipt_index(page), ordinary_page_lease_id=self.ordinary_page_lease)
+            options.update(receipt_index=identity, retrieval=retrieval)
+        return await self._publish(admitted, **options)
+
+    def _page_admission(self, page, params):
+        requested = set(params.get('eventIDs', '').split(',')) - {''}
+        retrieval = exact_event_retrieval(requested, page.events, page.next_cursor) if requested else None
+        event_membership = retrieval or {}
+        resolved_aliases = event_membership.get('resolved_aliases', {})
+        omitted = event_membership.get('omitted_requested_event_ids', ())
+        unexpected = set(event_membership.get('unexpected_event_ids', ()))
+        events = tuple(event for event in page.events if event['event_id'] not in unexpected)
+        # A paid response is not a successfully admitted observation until
+        # the source-revocable ingress transaction succeeds. Stage schedule
+        # changes so a failed admission cannot postpone retry or discard an
+        # older event/alias from the in-memory schedule.
+        observed_at = self.now()
+        next_events = {event_id: event for event_id, event in self.events.items()
+                       if self.event_in_scope(event, observed_at)}
+        for event in events:
+            if event['league'] not in aggregate_scope(self.service.config):
+                raise ValueError('provider returned outside configured scope')
+            if (not self.event_in_scope(event, observed_at) or event['status'].get('ended')
+                    or event['status'].get('completed') or event['status'].get('cancelled')):
+                next_events.pop(event['event_id'], None)
+            else:
+                next_events[event['event_id']] = event
+        # SGO can return a replacement event for a requested old ID. Its
+        # explicit alias updates scheduling only; it is not cross-provider
+        # identity or authority to withdraw the old source observation.
+        for alias in resolved_aliases:
+            next_events.pop(alias, None)
+        if len(next_events) > self.max_events:
+            raise ValueError('event scheduling capacity exceeded')
+        # An empty or partial ID response is not evidence of closure.
+        # Remember the local attempt solely to avoid repeatedly spending on
+        # an omitted ID; never change its provider or receipt clocks.
+        for event_id in omitted:
+            if event_id in next_events:
+                next_events[event_id] = dict(next_events[event_id], last_polled_at=observed_at.isoformat())
+        admitted_page = page
+        if unexpected:
+            admitted_page = replace(page, events=events,
+                                    quotes=tuple(quote for quote in page.quotes if quote['event_id'] not in unexpected))
+        if getattr(self.service, 'activity_mode_enabled', False) or not live_enabled(self.service.config):
+            pregame = {event['event_id'] for event in admitted_page.events
+                       if self.event_in_scope(event, datetime.fromisoformat(event['received_at']))}
+            # A provider may report an explicit closure with started=true.
+            # Admit its lifecycle evidence without admitting post-start odds.
+            if len(pregame) != len(admitted_page.events):
+                visible = tuple(event for event in admitted_page.events if event['event_id'] in pregame or
+                           any(event['status'].get(key) is True for key in
+                               ('started', 'live', 'cancelled', 'completed', 'ended', 'delayed', 'suspended')))
+                admitted_page = replace(admitted_page, events=visible,
+                                        quotes=tuple(quote for quote in admitted_page.quotes
+                                                     if quote['event_id'] in pregame))
+        return admitted_page, events, next_events, retrieval
+
     async def _fetch_owned(self, params, *, parent_attempt_id=None):
         from psycopg import OperationalError
         from psycopg.errors import LockNotAvailable, QueryCanceled
@@ -681,6 +983,8 @@ class SportsGameOddsWorker:
         from .activity_collector import ActivityBudgetDelayed, bounded_failure_reason, budget_admit, check_monitor_window
         from .odds_http import BudgetStop
 
+        if self.pending_publication:
+            raise ActivityBudgetDelayed('sgo_publication_retry_pending', self.now()+timedelta(seconds=1))
         page_pickup_at = clock().isoformat()
         if not await self.request_in_scope_async(params):
             raise PregameWindowClosed()
@@ -736,82 +1040,46 @@ class SportsGameOddsWorker:
                         ('ignored_bookmaker_groups', 'ignored_bookmaker_groups')):
                     alternate[target] += getattr(page, field)
                 alternate['largest_page_bytes'] = max(alternate['largest_page_bytes'], page.payload_bytes)
-            requested = set(params.get('eventIDs', '').split(',')) - {''}
-            retrieval = exact_event_retrieval(requested, page.events, page.next_cursor) if requested else None
-            event_membership = retrieval or {}
-            resolved_aliases = event_membership.get('resolved_aliases', {})
-            omitted = event_membership.get('omitted_requested_event_ids', ())
-            unexpected = set(event_membership.get('unexpected_event_ids', ()))
-            events = tuple(event for event in page.events if event['event_id'] not in unexpected)
-            # A paid response is not a successfully admitted observation until
-            # the source-revocable ingress transaction succeeds. Stage schedule
-            # changes so a failed admission cannot postpone retry or discard an
-            # older event/alias from the in-memory schedule.
-            observed_at = self.now()
-            next_events = {event_id: event for event_id, event in self.events.items()
-                           if self.event_in_scope(event, observed_at)}
-            for event in events:
-                if event['league'] not in aggregate_scope(self.service.config):
-                    raise ValueError('provider returned outside configured scope')
-                if (not self.event_in_scope(event, observed_at) or event['status'].get('ended')
-                        or event['status'].get('completed') or event['status'].get('cancelled')):
-                    next_events.pop(event['event_id'], None)
-                else:
-                    next_events[event['event_id']] = event
-            # SGO can return a replacement event for a requested old ID. Its
-            # explicit alias updates scheduling only; it is not cross-provider
-            # identity or authority to withdraw the old source observation.
-            for alias in resolved_aliases:
-                next_events.pop(alias, None)
-            if len(next_events) > self.max_events:
-                raise ValueError('event scheduling capacity exceeded')
-            # An empty or partial ID response is not evidence of closure.
-            # Remember the local attempt solely to avoid repeatedly spending on
-            # an omitted ID; never change its provider or receipt clocks.
-            for event_id in omitted:
-                if event_id in next_events:
-                    next_events[event_id] = dict(next_events[event_id], last_polled_at=observed_at.isoformat())
-            admitted_page = page
-            if unexpected:
-                admitted_page = replace(page, events=events,
-                                        quotes=tuple(quote for quote in page.quotes if quote['event_id'] not in unexpected))
-            if getattr(self.service, 'activity_mode_enabled', False) or not live_enabled(self.service.config):
-                pregame = {event['event_id'] for event in admitted_page.events
-                           if self.event_in_scope(event, datetime.fromisoformat(event['received_at']))}
-                # A provider may report an explicit closure with started=true.
-                # Admit its lifecycle evidence without admitting post-start odds.
-                if len(pregame) != len(admitted_page.events):
-                    visible = tuple(event for event in admitted_page.events if event['event_id'] in pregame or
-                               any(event['status'].get(key) is True for key in
-                                   ('started', 'live', 'cancelled', 'completed', 'ended', 'delayed', 'suspended')))
-                    admitted_page = replace(admitted_page, events=visible,
-                                            quotes=tuple(quote for quote in admitted_page.quotes
-                                                         if quote['event_id'] in pregame))
+            admitted_page, events, next_events, retrieval = self._page_admission(page, params)
+            if pull_id and page.pull_id != pull_id:
+                raise ValueError('ordinary_pull_identity_mismatch')
+            # Two statements each get the existing 30-second SQL timeout.
+            # The scheduler has already accepted this page for working scope.
+            self.quote_lane.update(state='running', phase='publication', reason=None,
+                last_accepted_at=page.received_at, publication_due_at=(self.now()+PUBLICATION_WAIT).isoformat())
             try:
                 trace['scope_preparation_seconds'] = monotonic()-tick
-                options = dict(include_alternates=True) if params.get('includeAltLines') is True else {}
-                if pull_id:
-                    from app.storage.acquisition_snapshot import receipt_index
-                    if page.pull_id != pull_id:
-                        raise ValueError('ordinary_pull_identity_mismatch')
-                    identity = dict(receipt_index(page), ordinary_page_lease_id=self.ordinary_page_lease)
-                    options.update(receipt_index=identity, retrieval=retrieval)
-                publish_timings = await self._publish(admitted_page, **options)
+                publish_timings = await self._publish_ordinary_page(page, admitted_page, params, retrieval)
                 if isinstance(publish_timings, dict):
                     trace.update(publish_timings)
             except (ValueError, BudgetStop, OperationalError, QueryCanceled) as exc:
                 failure(__name__, 'sgo_page_admission_interrupted', exc)
                 reason = bounded_failure_reason(exc)
+                if self.pending_publication and (isinstance(exc, (OperationalError, QueryCanceled)) or
+                        reason in ('research_sql_runway', 'current_observation_disk_free_floor')):
+                    self.metrics['last_commit_error'] = reason
+                    trace.update(reason=reason, recovery='retained_receipt_pending')
+                    retry_at = self._publication_backoff(self.pending_publication, 'sgo_publication_retry_pending')
+                    raise ActivityBudgetDelayed('sgo_publication_retry_pending', retry_at) from exc
                 if reason in ('research_sql_runway', 'current_observation_disk_free_floor'):
                     self.metrics['last_commit_error'] = reason
+                    self.quote_lane.update(state='deferred', reason=reason, phase='publication',
+                                           interrupted_through=page.request_started_at)
                     trace.update(reason=reason)
                     raise
                 self.metrics['last_commit_error'] = 'source_commit_failed'
+                self.quote_lane.update(state='failed', reason='sgo_publication_unrecoverable', phase='publication',
+                                       interrupted_through=page.request_started_at)
                 raise RuntimeError('provider page admission interrupted') from exc
             admitted_at = self.now()
             trace['admission_state'] = 'committed' if trace.get('ingress_returned_at') else 'no_fact_rows'
             self.events = next_events
             self.metrics['last_accepted_at'] = page.received_at
+            if trace.get('sql_committed_at'):
+                self.note_quote_commit(trace, trace)
+            if self.pending_publication:
+                await owned_thread(self._clear_publication, self.pending_publication)
+                self.pending_publication = None
             trace['state'] = 'complete'
             if trace['admission_state'] == 'committed':
                 tick = monotonic()
@@ -846,6 +1114,19 @@ class SportsGameOddsWorker:
             trace['post_ingress_status_seconds'] = monotonic()-tick
             return page
         except BaseException as exc:
+            lane = self.quote_lane
+            if isinstance(exc, TransportFailure) and lane.get('phase') == 'awaiting_response':
+                lane.update(state='stalled', reason='sgo_provider_response_overdue',
+                            interrupted_through=lane['last_attempt_at'])
+            owner_revoked = self.service.globally_stopped or 'sportsgameodds' in self.service.paused_sources
+            if self.pending_publication is not None and (isinstance(exc, asyncio.CancelledError) and not owner_revoked or
+                    isinstance(exc, ActivityBudgetDelayed) and str(exc) == 'sgo_publication_retry_pending'):
+                if trace is not None:
+                    trace.update(state='interrupted', reason='sgo_publication_retry_pending')
+                raise
+            if self.pending_publication is not None:
+                await owned_thread(self._clear_publication, self.pending_publication)
+                self.pending_publication = None
             if trace is None or ('admission_state' not in trace and trace.get('state') != 'scope_rejected'):
                 if trace is not None:
                     trace.update(state='interrupted', error=type(exc).__name__)
@@ -1255,6 +1536,9 @@ class SportsGameOddsWorker:
             policy = None
             while not self.controls()['stopped'] and not self.controls()['source_paused']:
                 now = self.now()
+                if await self.recover_publication():
+                    await asyncio.sleep(1)
+                    continue
                 scanning = policy is None or now >= next_scan
                 if scanning:
                     next_scan = now + SCAN_INTERVAL

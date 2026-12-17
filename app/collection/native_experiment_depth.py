@@ -2,7 +2,9 @@
 
 import asyncio
 from collections import Counter, defaultdict
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from fractions import Fraction as F
@@ -46,6 +48,25 @@ PMUS_CURRENT_FROM = stamp(NOVEMBER_25_CUTOVER)
 PMUS_CURRENT_HASH = '51b9aa73110fe4a29d428e3ad7a6f6c26c167083b5173797adbaaa5e5c8834e9'
 PMUS_PRIOR_CURRENT_HASH = 'feb258b62257967f21f390de474bd1e7d7486a1da02f62ab54cf07a745237f87'
 DASHBOARD_BUDGET = ContextVar('native_dashboard_http_budget', default=None)
+ORDINARY_BOOK_TURN = ContextVar('native_ordinary_book_turn', default=None)
+
+
+@contextmanager
+def ordinary_book_turn(attempts):
+    token = ORDINARY_BOOK_TURN.set(attempts)
+    try:
+        yield
+    finally:
+        ORDINARY_BOOK_TURN.reset(token)
+
+
+@dataclass(eq=False, frozen=True)
+class ReadWaiter:
+    owner: asyncio.Task
+    cutoff: datetime
+    ordinary: bool
+    paced: bool
+    budget: dict | None
 
 
 def polymarket_ladders(data):
@@ -352,16 +373,24 @@ def synchronized_native(db, bindings, *, at, cutoff, venues=('kalshi', 'polymark
 
 
 class NativeExperimentDepth:
-    def __init__(self, *, client=None, now=None, concurrency=3, timeout=2.0, allowed=None):
+    def __init__(self, *, client=None, client_factory=None, now=None, concurrency=3, timeout=2.0, allowed=None,
+                 protected=lambda: False):
         self.client = client
+        self.client_factory = client_factory or (
+            lambda _venue: httpx.AsyncClient(follow_redirects=False, trust_env=False))
+        self.clients = {}
+        self.retired = {}
+        self.active_reads = defaultdict(set)
         self.now = now or (lambda: datetime.now(timezone.utc))
+        self.concurrency = concurrency
         self.semaphores = defaultdict(lambda: asyncio.Semaphore(concurrency))
         self.timeout = timeout
         self.blocked_until = {}
         self.requests = Counter()
         self.allowed = allowed or (lambda _venue: True)
+        self.protected = protected
         self.inflight = {}
-        self.read_waiters = Counter()
+        self.attempts = {}
         self.last_pmus_dispatch = float('-inf')
         self.closed = False
 
@@ -374,8 +403,7 @@ class NativeExperimentDepth:
         finally:
             DASHBOARD_BUDGET.reset(token)
 
-    def _reserve_dashboard_read(self, venue, body_limit):
-        budget = DASHBOARD_BUDGET.get()
+    def _reserve_dashboard_read(self, venue, body_limit, budget):
         if budget is None:
             return None, False
         at = asyncio.get_running_loop().time()
@@ -392,7 +420,7 @@ class NativeExperimentDepth:
 
     async def __aenter__(self):
         if self.client is None:
-            self.client = httpx.AsyncClient(follow_redirects=False, trust_env=False)
+            self.clients = {venue: self.client_factory(venue) for venue in VENUES}
         return self
 
     async def __aexit__(self, *_):
@@ -400,13 +428,70 @@ class NativeExperimentDepth:
         # Active requests own transport cleanup even after their last reader
         # leaves. Close the pool only after those requests have released it.
         await asyncio.gather(*(task for task, _ in self.inflight.values()), return_exceptions=True)
-        await self.client.aclose()
+        clients = [self.client] if self.client is not None else list(self.clients.values())
+        await asyncio.gather(*(client.aclose() for client in clients), *self.retired.values())
 
-    def _failed_read(self, url, started, cutoff, reason, receipt_id):
+    def replace_transport(self, venue):
+        """Switch new reads to this venue's new pool. Keep exact owned reads joinable."""
+        now = self.now()
+        if (self.closed or not self.allowed(venue) or self.protected() or venue not in self.clients
+                or self.blocked_until.get(venue, now) > now):
+            return False
+        if (retired := self.retired.get(venue)) is not None:
+            if not retired.done():
+                return False
+            retired.result()
+        old = self.clients[venue]
+        self.clients[venue] = self.client_factory(venue)
+        # A quarantined connection must not hold the new pool's read slots.
+        # Work that was only queued rechecks the current semaphore at dispatch.
+        self.semaphores[venue] = asyncio.Semaphore(self.concurrency)
+        self.retired[venue] = asyncio.create_task(self._retire_transport(old))
+        return True
+
+    async def _retire_transport(self, client):
+        await asyncio.gather(*self.active_reads[client], return_exceptions=True)
+        self.active_reads.pop(client, None)
+        await client.aclose()
+
+    @asynccontextmanager
+    async def _slot(self, venue, waiters):
+        loop = asyncio.get_running_loop()
+        while True:
+            semaphore = self.semaphores[venue]
+            async with semaphore:
+                while semaphore is self.semaphores[venue]:
+                    sent = self.now()
+                    live = [waiter for waiter in waiters if waiter.cutoff > sent
+                            and not waiter.owner.done() and not waiter.owner.cancelling()]
+                    delay = self.last_pmus_dispatch + PMUS_CHECKPOINT_REQUEST_INTERVAL - loop.time()
+                    reason = None
+                    if self.closed or not self.allowed(venue):
+                        reason = 'source_paused'
+                    elif not live:
+                        reason = 'cutoff_passed'
+                    elif self.blocked_until.get(venue, sent) > sent:
+                        reason = 'throttled'
+                    elif self.protected():
+                        # A live checkpoint reader can authorize the exact
+                        # shared request on its own cutoff, pacing and allowance.
+                        live = [waiter for waiter in live if not waiter.ordinary]
+                        if not live:
+                            reason = 'protected_capture'
+                    if not reason and venue == 'polymarket_us' and live[0].paced and delay > 0:
+                        remaining = (max(waiter.cutoff for waiter in live) - sent).total_seconds()
+                        if delay < remaining:
+                            await asyncio.sleep(delay)
+                            continue
+                        reason = 'cutoff_passed'
+                    yield sent, reason, live[0] if not reason else None
+                    return
+
+    def _failed_read(self, url, started, reason, receipt_id):
         finished = self.now()
         evidence = dict(requested_at=started.isoformat(), received_at=finished.isoformat(),
                         url=str(url), status=None, failure=reason, receipt_id=receipt_id)
-        return None, evidence if finished <= cutoff else None, reason
+        return None, evidence, reason
 
     async def _read(self, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False):
         """Share one in-flight HTTP receipt across exact, overlapping consumers.
@@ -418,15 +503,16 @@ class NativeExperimentDepth:
             return None, None, 'source_paused'
         if cutoff <= self.now():
             return None, None, 'cutoff_passed'
-        task = self._reserve_read(venue, url, cutoff, params=params, body_limit=body_limit, paced=paced)
-        return await self._read_result(task, venue, url, cutoff, params=params, body_limit=body_limit, paced=paced)
+        reservation = self._reserve_read(venue, url, cutoff, params=params, body_limit=body_limit, paced=paced)
+        return await self._read_result(reservation, venue, url, cutoff, params=params, body_limit=body_limit, paced=paced)
 
     @staticmethod
     def _read_key(venue, url, params, body_limit):
         pairs = params.items() if isinstance(params, dict) else params or ()
         return venue, url, tuple(sorted(pairs)), body_limit
 
-    async def _read_result(self, task, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False):
+    async def _read_result(self, reservation, venue, url, cutoff, *, params=None, body_limit=512 * 1024, paced=False):
+        task, waiters, waiter = reservation
         retry = None
         try:
             seconds = (cutoff - self.now()).total_seconds()
@@ -434,19 +520,19 @@ class NativeExperimentDepth:
                 return None, None, 'cutoff_passed'
             async with asyncio.timeout(seconds):
                 body, evidence, reason = await asyncio.shield(task)
-                if reason == 'native_dashboard_source_budget' and DASHBOARD_BUDGET.get() is None:
+                if reason == 'native_dashboard_source_budget' and not waiter.ordinary:
                     key = self._read_key(venue, url, params, body_limit)
                     current = self.inflight.get(key)
                     if current and current[0] is task:
                         self.inflight.pop(key)
                     retry = self._reserve_read(venue, url, cutoff, params=params, body_limit=body_limit, paced=paced)
-                    body, evidence, reason = await asyncio.shield(retry)
+                    body, evidence, reason = await asyncio.shield(retry[0])
         except TimeoutError:
             return None, None, 'cutoff_passed'
         finally:
-            self._release_read(task)
+            waiters.pop(waiter, None)
             if retry is not None:
-                self._release_read(retry)
+                retry[1].pop(retry[2], None)
         if evidence and stamp(evidence['received_at']) > cutoff:
             return None, None, 'cutoff_passed'
         return body, evidence, reason
@@ -455,60 +541,60 @@ class NativeExperimentDepth:
         key = self._read_key(venue, url, params, body_limit)
         current = self.inflight.get(key)
         if current is None or current[0].cancelling():
-            latest = [cutoff]
-            task = asyncio.create_task(self._read_owned(venue, url, latest, params=params,
-                                                        body_limit=body_limit, paced=paced))
-            current = self.inflight[key] = task, latest
+            waiters = {}
+            attempt = dict(venue=venue)
+            task = asyncio.create_task(self._read_owned(venue, url, waiters, attempt, params=params,
+                                                        body_limit=body_limit))
+            self.attempts[task] = attempt
+            current = self.inflight[key] = task, waiters
             def finished(done):
                 if self.inflight.get(key) is current:
                     self.inflight.pop(key,None)
+                self.attempts.pop(done, None)
             task.add_done_callback(finished)
-        task, latest = current
-        latest[0] = max(latest[0], cutoff)
-        self.read_waiters[task] += 1
-        return task
+        task, waiters = current
+        turn = ORDINARY_BOOK_TURN.get()
+        if turn is not None and task in self.attempts:
+            turn[task] = self.attempts[task]
+        budget = DASHBOARD_BUDGET.get()
+        waiter = ReadWaiter(asyncio.current_task(), cutoff, budget is not None or turn is not None, paced, budget)
+        waiters[waiter] = None
+        return task, waiters, waiter
 
-    def _release_read(self, task):
-        self.read_waiters[task] -= 1
-        if not self.read_waiters[task]:
-            del self.read_waiters[task]
-
-    async def _read_owned(self, venue, url, latest, *, params=None, body_limit=512 * 1024, paced=False):
-        async with self.semaphores[venue]:
-            loop = asyncio.get_running_loop()
-            while True:
-                if self.closed or not self.allowed(venue):
-                    return None, None, 'source_paused'
-                sent = self.now()
-                remaining = (latest[0] - sent).total_seconds()
-                if remaining <= 0 or not self.read_waiters[asyncio.current_task()]:
-                    return None, None, 'cutoff_passed'
-                if self.blocked_until.get(venue, sent) > sent:
-                    return None, None, 'throttled'
-                delay = self.last_pmus_dispatch + PMUS_CHECKPOINT_REQUEST_INTERVAL - loop.time()
-                if venue != 'polymarket_us' or not paced or delay <= 0:
-                    break
-                if delay >= remaining:
-                    return None, None, 'cutoff_passed'
-                await asyncio.sleep(delay)
-            window, deferred = self._reserve_dashboard_read(venue, body_limit)
+    async def _read_owned(self, venue, url, waiters, attempt, *, params=None, body_limit=512 * 1024):
+        async with self._slot(venue, waiters) as (sent, reason, waiter):
+            if reason:
+                attempt['reason'] = reason
+                return None, None, reason
+            window, deferred = self._reserve_dashboard_read(venue, body_limit, waiter.budget)
             if deferred:
+                attempt['reason'] = 'native_dashboard_source_budget'
                 return None, None, 'native_dashboard_source_budget'
             if venue == 'polymarket_us':
-                self.last_pmus_dispatch = loop.time()
+                self.last_pmus_dispatch = asyncio.get_running_loop().time()
             self.requests[venue] += 1
             size = 0
             receipt_id = f'{venue}:{uuid4().hex}'
+            attempt.update(requested_at=sent.isoformat(), sequence=self.requests[venue], receipt_id=receipt_id,
+                           ordinary_dispatch=waiter.ordinary,
+                           response_deadline=asyncio.get_running_loop().time() + self.timeout)
+            client = self.client if self.client is not None else self.clients[venue]
+            task = asyncio.current_task()
+            self.active_reads[client].add(task)
             try:
                 # httpcore shields pool cleanup with AnyIO. A task-level
                 # cancellation here can leave a dead connection in the pool.
                 with anyio.fail_after(self.timeout):
-                    async with self.client.stream('GET', url, params=params, timeout=self.timeout) as response:
+                    async with client.stream('GET', url, params=params, timeout=self.timeout) as response:
+                        response_at = self.now()
+                        attempt.update(status=response.status_code, response_at=response_at.isoformat())
+                        if response.status_code == 429:
+                            self._note_throttle(venue, response.headers.get('retry-after'), response_at)
                         chunks = []
                         async for chunk in response.aiter_bytes():
                             size += len(chunk)
                             if size > body_limit:
-                                return self._failed_read(response.url, sent, latest[0], 'native_book_capacity', receipt_id)
+                                return self._failed_read(response.url, sent, 'native_book_capacity', receipt_id)
                             chunks.append(chunk)
                         body = b''.join(chunks)
                         received = self.now()
@@ -518,23 +604,14 @@ class NativeExperimentDepth:
                             path=response.url.path, url=str(response.url), status=status, headers=headers,
                             date=headers.get('date'), sha256=sha256(body).hexdigest(), receipt_id=receipt_id)
             except (httpx.HTTPError, TimeoutError):
-                return self._failed_read(url, sent, latest[0], 'native_book_unavailable', receipt_id)
+                attempt['reason'] = 'native_book_unavailable'
+                return self._failed_read(url, sent, 'native_book_unavailable', receipt_id)
             finally:
+                self.active_reads[client].discard(task)
                 if window is not None:
                     window['reserved'] -= body_limit
                     window['bytes'] += size
             if status == 429:
-                pause = headers.get('retry-after')
-                try:
-                    until = received + timedelta(seconds=int(pause))
-                except (TypeError, ValueError, OverflowError):
-                    try:
-                        until = parsedate_to_datetime(pause)
-                        if until.utcoffset() is None:
-                            raise ValueError('Retry-After date needs timezone')
-                    except (TypeError, ValueError):
-                        until = received + timedelta(seconds=1)
-                self.blocked_until[venue] = max(until, self.blocked_until.get(venue, received))
                 return None, evidence, 'throttled'
             if status != 200:
                 return None, evidence, 'native_book_unavailable'
@@ -542,6 +619,18 @@ class NativeExperimentDepth:
                 return (kalshi.decode if venue == 'kalshi' else polymarket_us.decode)(body), evidence, None
             except ERRORS:
                 return None, evidence, 'native_book_invalid'
+
+    def _note_throttle(self, venue, retry_after, at):
+        try:
+            until = at + timedelta(seconds=int(retry_after))
+        except (TypeError, ValueError, OverflowError):
+            try:
+                until = parsedate_to_datetime(retry_after)
+                if until.utcoffset() is None:
+                    raise ValueError('Retry-After date needs timezone')
+            except (TypeError, ValueError):
+                until = at + timedelta(seconds=1)
+        self.blocked_until[venue] = max(until, self.blocked_until.get(venue, at))
 
     @staticmethod
     def _fresh(evidence, cutoff, source_at=None, *, dashboard=False):

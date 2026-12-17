@@ -2,6 +2,66 @@
 
 The [Predict redesign delivery tracker](../../design/redesign-delivery.md) records the Markets, Games and quantitative research assignment. This queue retains the operational pipeline and release history.
 
+## December 16 — Automatic quote feed recovery
+
+Local `main`, remote `main`, and hosted web, collector and archive started at
+`30263c7d811dba441a3df93d512bc08f248d1637`. All four services were healthy at
+9:40 PM Eastern. PostgreSQL was on `151_execution_framework.sql`, with
+dispatch enabled, no Stop or source pauses, and 3,955,481,623 database bytes.
+SportsGameOdds admission was ready at 9:42 PM. The operating cap remained
+300 returned event objects per 15 minutes and 16,800 per operating day.
+The current ordinary pacing plan allowed 3,052 objects for the day, with
+2,500 used. The next protected T−10 capture was due at 9:50 PM with a
+9:51 PM deadline, followed by 10:20–10:21 PM Eastern. Recheck before rollout.
+[Baseline release](https://github.com/dock108dev/predict/actions/runs/49958565749)
+
+| Owner | Acceptance evidence |
+| --- | --- |
+| Native collection and async transport | Replay a stuck REST pool, prove one eligible venue rotation and ordinary publication, and verify Polymarket US stream continuity, six REST slots, overlapping readers, and the reconnect controls. |
+| Data runtime and PostgreSQL | Join SportsGameOdds dispatch, response, retained receipt, settlement and working revision. Prove publication recovery under commit failure, retry and restart, with one paid dispatch and one settlement. |
+| Markets and owner diagnostics | Show separate quote confirmation and board clocks. Keep last-known price and recorded EV inspectable. Verify automatic catch-up and exact evidence in Markets, Games and Follow. |
+| Lead and reliability verification | Independently replay the baseline; verify ordering, budget, quiet states, Stop, Pause and T−10. Run the focused portable, PostgreSQL 16 and Chromium gates, coordinate guarded rollout, and join hosted ordinary collection to signed-in rows. |
+
+The four feed lanes report their own due, attempt, response, acceptance and
+commit clocks. An interruption watermark survives service replacement. A
+new board refresh or a sibling contract commit cannot clear an older quote's
+interruption. Hosted verification observes ordinary turns. Failure injection
+uses disposable fixtures.
+
+| Lane | Interruption threshold and action |
+| --- | --- |
+| Kalshi REST and Polymarket US REST | Two eligible physically dispatched turns with no HTTP response. The ordinary turn has up to six seconds to read, two seconds between turns, and a 30-second cold-book revisit. Budget deferral, a known `Retry-After`, warm stream coverage, and an absent due market do not count. Only the affected pool can rotate. Further failures use the configured backoff and rediscovery cooldown. |
+| Polymarket US stream | The exact current subscription has 16 seconds for its first image, or two maximum native turns. A missing image retains REST eligibility. A fully quiet subscription that already delivered an image keeps its existing continuity checks. Reconnection stays with the subscription owner. |
+| SportsGameOdds | Scheduled turns and provider request bounds distinguish a delayed response from idle time. An accepted page awaiting SQL has a 60-second publication deadline, allowing for two bounded statements. A retry uses its original receipt, pull and lease under the configured backoff. Protected storage and T−10 keep priority. |
+
+The baseline disposable replay produced four successive pool timeouts for
+the exact contract. A new fixture client returned 32¢. The candidate's
+PostgreSQL 16 replay published 25¢, held that revision through two failed
+ordinary turns, then published the next ordinary 32¢ book with one Kalshi
+pool replacement. Re-submitting the 25¢ receipt after the 32¢ commit left the
+new Markets revision in place.
+[Private evidence directory](../../../.local/quote-recovery-20261216/)
+
+The Polymarket US replay used the actual stream subscription reader and REST
+planner. The stream delivered through two failed REST turns. After one REST
+pool change, the next turn admitted its missing-image and departing-subscription
+fallbacks within the six-slot limit. The T−10 handoff replay prevented queued
+ordinary requests at the physical transport. A live exact checkpoint reader
+kept its cutoffs and authorized one shared request. Absent, expired and
+cancelled checkpoint readers authorized zero requests.
+
+The SportsGameOdds restart replay kept one paid dispatch and one settlement.
+The replacement worker committed the indexed original and its exact reference
+revision. Pause, a newly imminent capture, a requested storage interval and a
+failed inspection consumed no writer retry. The original storage lease still
+limits replay. Hosted observations must use the signed-in working surface and
+ordinary eligible turns.
+
+Chromium held the 25¢ fixture offer and its recorded EV open in Markets, Games
+and Follow. An exact unchanged receipt cleared its stale cue. The next 32¢
+revision appeared in all three without reloading, and the phone inspector kept
+the original quote link.
+
 ## December 16 — Kalshi and Polymarket US book transport recovery
 
 At 9:05 PM Eastern, signed-in Markets ranked the Lakers −7.5 Kalshi

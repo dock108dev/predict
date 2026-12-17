@@ -81,6 +81,93 @@ def native_book(db, at, *, source_event_id=None):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_ordinary_rest_turn_recovers_exact_kalshi_offer_through_markets(self):
+        from email.utils import format_datetime
+
+        import httpx
+
+        from app.collection.current_policy import DEFAULT
+        from app.collection.native_experiment_depth import NativeExperimentDepth
+        from app.storage.current_rows import contract_id
+
+        at = stamp(AT)
+        with self.connect() as db:
+            self.ingest(db, page())
+            _, seed = native_book(db, at)
+        local = seed['_record']
+        local['event'].update(provider='kalshi', id='fixture-kalshi')
+        local['quote'].update(venue='kalshi')
+        local['quote']['source'].update(provider='kalshi', native_event_id='fixture-kalshi',
+            native_market_id='fixture-spread', native_outcome_id='yes', native_side='yes')
+        binding = dict(seed, venue='kalshi', event_id='fixture-kalshi', market_id='fixture-spread',
+            outcome_id='yes', native_side='yes', opposite_outcome_id='no', route='fixture-spread',
+            levels=[], complete=False, receipts=[], source_at=None, received_at=None, sequence=None,
+            contract=dict(seed['contract'], **expected(local)))
+        cid = contract_id(local)
+        owner = SimpleNamespace(service=SimpleNamespace(config=DEFAULT, dispatch=True,
+            globally_stopped=False, paused_sources=[]), _near_checkpoint=lambda: False)
+        trader = NativeTrading(owner, connector=self.connect, now=lambda: at)
+        trader.bindings = {cid: binding}
+        pools = []
+        requests = []
+
+        def client_factory(venue):
+            generation = pools.count(venue)
+            pools.append(venue)
+
+            def serve(request):
+                assert venue == 'kalshi'
+                requests.append((generation, request.url.params.get_list('tickers')))
+                if generation == 0 and len(requests) > 1:
+                    raise httpx.PoolTimeout('disposable stuck pool', request=request)
+                bid = '.75' if generation == 0 else '.68'
+                depth = {'yes_dollars': [['.12', '900']], 'no_dollars': [[bid, '750']]}
+                return httpx.Response(200, headers={'Date': format_datetime(at, usegmt=True)},
+                    json={'orderbooks': [dict(ticker='fixture-spread', orderbook_fp=depth)]})
+
+            return httpx.AsyncClient(transport=httpx.MockTransport(serve))
+
+        def frame():
+            with self.connect() as db:
+                stored = db.execute('SELECT snapshot_id,book FROM native_trading_offer WHERE id=%s',
+                                    (cid,)).fetchone()
+                packet = native_trading.dashboard(db, at=at, until=at + native_trading.HORIZON,
+                    view='upcoming', live_projection=True)
+            offer = next(quote for row in packet['rows'] for quote in (row, *row['other_quotes'])
+                         if quote['id'] == cid)
+            self.assertEqual(stored['snapshot_id'], offer['revision'])
+            return offer, stored['book']
+
+        async with NativeExperimentDepth(client_factory=client_factory, now=lambda: at) as native:
+            async def ordinary():
+                await trader.publish_exchange_books(native, None, {cid: binding}, {},
+                                                     at + timedelta(seconds=6))
+
+            await ordinary()
+            old, stale_book = frame()
+            self.assertEqual(stale_book['levels'][0]['price'], '1/4')
+            for _ in range(2):
+                at += timedelta(seconds=8)
+                await ordinary()
+                self.assertEqual(frame()[0]['revision'], old['revision'])
+            lane = trader.progress['quote_lanes']['kalshi_rest']
+            self.assertEqual(lane['state'], 'recovering')
+            self.assertEqual(pools.count('kalshi'), 2)
+            self.assertEqual(pools.count('polymarket_us'), 1)
+            at += timedelta(seconds=8)
+            await ordinary()
+            fresh, book = frame()
+            # A delayed batch from the earlier pool cannot move the head back.
+            await trader.save({cid: dict(stale_book, _record=local)})
+            self.assertEqual(frame()[0]['revision'], fresh['revision'])
+
+        self.assertEqual(requests, [(0, ['fixture-spread'])] * 3 + [(1, ['fixture-spread'])])
+        self.assertNotEqual(fresh['revision'], old['revision'])
+        self.assertEqual(book['levels'][0]['price'], '8/25')
+        self.assertEqual(book['receipts'][0]['receipt_id'], lane['response_receipt_id'])
+        self.assertEqual(fresh['revision'], lane['latest_revision'])
+        self.assertEqual(lane['state'], 'receiving')
+
     async def test_new_reference_recalculates_http_and_stream_observations(self):
         from email.utils import format_datetime
         from app.comparison.native_observation import PMUS_STREAM

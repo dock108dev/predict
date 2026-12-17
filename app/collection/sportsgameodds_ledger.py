@@ -133,6 +133,11 @@ class ObjectLedger:
                 );
                 CREATE INDEX IF NOT EXISTS sgo_trace_last_http ON sgo_request_trace(response_at)
                     WHERE http_status IS NOT NULL AND response_at IS NOT NULL;
+                CREATE TABLE IF NOT EXISTS sgo_working_publication (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    attempt_id TEXT NOT NULL REFERENCES sgo_object_reservation(id),
+                    publication TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS sgo_charge_breakdown (
                     reservation_id TEXT NOT NULL REFERENCES sgo_object_reservation(id),
                     league TEXT NOT NULL, phase TEXT NOT NULL, objects INTEGER NOT NULL,
@@ -566,6 +571,33 @@ class ObjectLedger:
                 "AND created_at<=? AND (window_id=? OR substr(window_id,1,?)=?)",
                 (_time(now)-minimum_age, account, len(prefix), prefix)).rowcount
 
+    def working_publication(self):
+        """Return the one settled ordinary page still awaiting SQL disposition."""
+        with self._connect() as db:
+            row = db.execute('SELECT publication FROM sgo_working_publication WHERE singleton=1').fetchone()
+        return json.loads(row[0]) if row else None
+
+    def stage_working_publication(self, entry):
+        with self._connect() as db:
+            return self._stage_working_publication(db, entry)
+
+    @staticmethod
+    def _stage_working_publication(db, entry):
+        changed = db.execute('''INSERT INTO sgo_working_publication(singleton,attempt_id,publication)
+                SELECT 1,r.id,? FROM sgo_object_reservation r
+                JOIN sgo_request_trace t ON t.reservation_id=r.id
+                WHERE r.status='resolved' AND r.id=? AND t.pull_id=? AND t.response_sha256=?
+                  AND t.original_id=? AND t.parse_state IN ('accepted','valid_empty')
+                ON CONFLICT(singleton) DO UPDATE SET publication=excluded.publication
+                WHERE sgo_working_publication.attempt_id=excluded.attempt_id''',
+                (json.dumps(entry), entry['attempt_id'], entry['pull_id'],
+                 entry['receipt_sha256'], entry['original_id'])).rowcount
+        return changed == 1
+
+    def clear_working_publication(self, attempt_id):
+        with self._connect() as db:
+            db.execute('DELETE FROM sgo_working_publication WHERE attempt_id=?', (attempt_id,))
+
     def holds(self, window_id):
         return self._request_records(window_id, ('held', 'overrun'))
 
@@ -600,7 +632,7 @@ class ObjectLedger:
         return result
 
     def resolve(self, reservation_id: str, *, charged: int, evidence: str, now: datetime,
-                breakdown: dict[tuple[str, str], int] | None = None, trace=None) -> None:
+                breakdown: dict[tuple[str, str], int] | None = None, trace=None, working_publication=None) -> bool:
         """Resolve only with attributable evidence.
 
         Zero is allowed only when the caller has evidence that no response was
@@ -639,7 +671,11 @@ class ObjectLedger:
             if breakdown:
                 db.executemany('INSERT INTO sgo_charge_breakdown VALUES(?,?,?,?)',
                                [(reservation_id, league, phase, count) for (league, phase), count in breakdown.items()])
+            # A pre-existing pointer belongs to its original paid page. An
+            # unexpected conflict must also preserve this page's verified charge.
+            staged = bool(working_publication and self._stage_working_publication(db, working_publication))
             db.execute('COMMIT')
+        return staged
 
     def rolling_objects(self, window_id: str, *, since: datetime, include_since=False, category=None) -> int:
         """Count recent exposure across this account's pacing boundaries."""

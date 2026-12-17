@@ -1,4 +1,6 @@
 import {applyTheme, clock} from './desk-preferences.js';
+import {quoteLaneChanges, quoteLaneNames, quoteLaneReason, quoteLaneStage, quoteLaneState, quoteLanes,
+  watchQuoteLanes} from './workspace-quote-lanes.js';
 
 export const workspaceNavigation = Object.freeze([
   {href:'/', label:'Markets'},
@@ -160,14 +162,32 @@ function mountCollectionStatus(nav) {
   const marketCoverage = new URLSearchParams(location.search).get('section') === 'market-coverage';
   const referenceDetail = document.createElement('p');
   referenceDetail.hidden = true;
+  const laneDetails = document.createElement('dl');
+  laneDetails.className = 'workspace-quote-feeds';
+  laneDetails.hidden = true;
   const controls = document.createElement('a');
   controls.href = '/admin?section=operations#collection';
   controls.textContent = 'Collection controls';
-  tooltip.append(state, times, problem, referenceDetail, controls);
+  tooltip.append(state, times, problem, laneDetails, referenceDetail, controls);
   panel.append(summary, tooltip);
   nav.after(panel);
 
   let reading = false, latestReference;
+  quoteLaneChanges.addEventListener('change', () => {
+    const entries = Object.entries(quoteLanes());
+    laneDetails.hidden = !entries.length;
+    laneDetails.replaceChildren(...entries.flatMap(([id, feed]) => {
+      const name = document.createElement('dt');
+      const detail = document.createElement('dd');
+      const committed = feed.last_committed_confirmation_at || feed.last_publication_at;
+      const retry = feed.retry_at || feed.next_due_at;
+      name.textContent = quoteLaneNames[id];
+      detail.textContent = [quoteLaneState(feed), quoteLaneReason(feed) || quoteLaneStage(feed),
+        committed && `Last ${feed.last_committed_confirmation_at ? 'confirmed' : 'published'} ${formattedTime(committed)}`,
+        retry && `${feed.retry_at ? 'Retry' : 'Next check'} ${formattedTime(retry)}`].filter(Boolean).join(' · ');
+      return [name, detail];
+    }));
+  });
   function updateReference(note) {
     if (!latestReference) return;
     const issueLabel = Object.hasOwn(referenceIssueLabels, latestReference.state)
@@ -219,6 +239,7 @@ function mountCollectionStatus(nav) {
   panel.addEventListener('toggle', () => { if (panel.open) void update(); });
   document.addEventListener('visibilitychange', update);
   window.setInterval(update, 60000);
+  if (location.pathname === '/' || marketCoverage) watchQuoteLanes();
   void update();
 }
 

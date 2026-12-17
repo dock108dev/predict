@@ -1113,6 +1113,38 @@ class LatestBoardSQL(LatestBoardFixture):
         self.service.dispatch=False;self.state.write(self.service)
         self.assertFalse(self.state.read()['active'])
 
+    async def test_quote_interruptions_survive_heartbeat_controls_and_owner_replacement(self):
+        from app.collection.runtime_status import RuntimeState, read_quote_lanes
+
+        first = (self.at - timedelta(seconds=5)).isoformat()
+        trigger = self.at.isoformat()
+        self.service.worker_health = dict(quote_lanes={
+            'kalshi_rest': dict(provider='kalshi', state='recovering', interrupted_through=first),
+            'polymarket_us_stream': dict(provider='polymarket_us', state='receiving'),
+        })
+        self.state.write(self.service)
+        self.service.worker_health['quote_lanes']['kalshi_rest']['interrupted_through'] = trigger
+        self.assertTrue(self.state.write_snapshot(self.state.snapshot(self.service), heartbeat=True))
+
+        del self.service.worker_health['quote_lanes']['kalshi_rest']
+        replacement = RuntimeState(self.connect)
+        self.service.runtime_id += '-replacement'
+        replacement.write(self.service, paused_sources=['polymarket_us'])
+        with self.connect() as db:
+            lanes = read_quote_lanes(db, self.at)
+        self.assertEqual(lanes['kalshi_rest']['interrupted_through'], trigger)
+        self.assertEqual(lanes['kalshi_rest']['state'], 'starting')
+        self.assertEqual(lanes['polymarket_us_stream']['state'], 'paused')
+        self.assertNotIn('interrupted_through', lanes['polymarket_us_stream'])
+
+        stale_heartbeat = replacement.snapshot(self.service, paused_sources=['polymarket_us'])
+        replacement.write(self.service, global_stopped=True, paused_sources=['polymarket_us'])
+        self.assertFalse(replacement.write_snapshot(stale_heartbeat, heartbeat=True))
+        with self.connect() as db:
+            lanes = read_quote_lanes(db, self.at)
+        self.assertEqual({row['state'] for row in lanes.values()}, {'stopped'})
+        self.assertEqual(lanes['kalshi_rest']['interrupted_through'], trigger)
+
     async def test_source_snapshot_survives_busy_sibling_without_currentness_revival(self):
         from app.storage.current_rows import contract_id
         self.fresh_sources();self.reconcile();rows=self.rows()

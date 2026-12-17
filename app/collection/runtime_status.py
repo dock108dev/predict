@@ -24,6 +24,7 @@ STATUS_SECTIONS = ('coverage', 'quota', 'sources')
 RUNTIME_LOCK = 120013
 AUTHORITY_LOCK = 120015
 NOVIG_INTERRUPTED_THROUGH = 'novig_dashboard_interrupted_through'
+QUOTE_INTERRUPTION_TIMES = 'quote_lane_interruptions'
 
 NOVIG_WATERMARK_SQL = f"""COALESCE((data_runtime.status->>'{NOVIG_INTERRUPTED_THROUGH}')::timestamptz,
     (SELECT COALESCE(feed->>'last_accepted_at',feed->>'first_attempt_at',feed->>'last_attempt_at')::timestamptz
@@ -37,6 +38,21 @@ _NOVIG_WATERMARK = f"""jsonb_strip_nulls(jsonb_build_object('{NOVIG_INTERRUPTED_
     GREATEST({NOVIG_WATERMARK_SQL}, %s::timestamptz)))"""
 
 
+def _quote_watermarks(incoming):
+    # Keep the newest interruption for each lane across restarts and delayed
+    # heartbeats. Only the four lane clocks survive a worker generation.
+    return f"""jsonb_build_object('{QUOTE_INTERRUPTION_TIMES}', COALESCE((
+        SELECT jsonb_object_agg(lane, interrupted_at) FROM (
+            SELECT lane, max(interrupted_at::timestamptz) AS interrupted_at FROM (
+                SELECT key AS lane, value AS interrupted_at FROM
+                    jsonb_each_text(COALESCE(data_runtime.status->'{QUOTE_INTERRUPTION_TIMES}', '{{}}'::jsonb))
+                UNION ALL
+                SELECT key, value FROM jsonb_each_text({incoming})
+            ) observed GROUP BY lane
+        ) newest
+    ), '{{}}'::jsonb))"""
+
+
 def clock():
     return datetime.now(timezone.utc)
 
@@ -45,6 +61,38 @@ def _stamp(value):
     if isinstance(value, datetime):
         return value
     return datetime.fromisoformat(value.replace('Z', '+00:00'))
+
+
+def _restore_quote_interruptions(lanes, interruptions):
+    from .runtime_work import QUOTE_LANE_PROVIDERS
+
+    # A starting runtime can publish controls before its worker is attached.
+    # Keep the interruption visible during that handoff.
+    for name in interruptions.keys() & QUOTE_LANE_PROVIDERS.keys():
+        lanes.setdefault(name, dict(provider=QUOTE_LANE_PROVIDERS[name], state='starting'))
+    for name, row in lanes.items():
+        times = (row.get('interrupted_through'), interruptions.get(name))
+        latest = max((_stamp(value) for value in times if value), default=None)
+        if latest:
+            row['interrupted_through'] = latest.astimezone(timezone.utc).isoformat()
+
+
+def read_quote_lanes(db, at=None):
+    """Read the owner-facing lane clocks without opening the large status sections."""
+    from .runtime_work import apply_lane_controls
+
+    row = db.execute(f"""SELECT state, heartbeat_at, dispatch, paused_sources, global_stopped,
+        status#>'{{worker_health,quote_lanes}}' AS quote_lanes,
+        status->'{QUOTE_INTERRUPTION_TIMES}' AS interruptions FROM data_runtime WHERE singleton""").fetchone()
+    if row is None:
+        return {}
+    lanes = row['quote_lanes'] or {}
+    age = ((clock() if at is None else _stamp(at)) - _stamp(row['heartbeat_at'])).total_seconds()
+    healthy = 0 <= age <= HEARTBEAT_SECONDS and row['state'] in ('running', 'starting')
+    _restore_quote_interruptions(lanes, row['interruptions'] or {})
+    apply_lane_controls(lanes, dict(healthy=healthy, active=healthy and row['dispatch'],
+                        paused_sources=row['paused_sources'], global_stopped=row['global_stopped']))
+    return lanes
 
 
 def _pack_status_sections(status):
@@ -125,8 +173,10 @@ def read_runtime(db, at=None, *, ordinary_authority=False):
         for state in states.values():
             state.update(state='unavailable', reason_code='data_runtime_unhealthy',
                          reason='Background data runtime is stopped or its heartbeat expired.')
-    if work := status.get('worker_health'):
+    if status.get('worker_health') or status.get(QUOTE_INTERRUPTION_TIMES):
         from .runtime_work import apply_controls
+        work = status.setdefault('worker_health', {})
+        _restore_quote_interruptions(work.setdefault('quote_lanes', {}), status.get(QUOTE_INTERRUPTION_TIMES, {}))
         apply_controls(work, dict(healthy=healthy, active=healthy and row['dispatch'],
                                   paused_sources=row['paused_sources'], global_stopped=row['global_stopped']))
     reason = None
@@ -220,6 +270,10 @@ class RuntimeState:
         status['background_work'] = deepcopy(getattr(service, 'background_work', {}))
         if work := getattr(service, 'worker_health', None):
             status['worker_health'] = deepcopy(work)
+            interruptions = {name: row['interrupted_through'] for name, row in work.get('quote_lanes', {}).items()
+                             if row.get('interrupted_through')}
+            if interruptions:
+                status[QUOTE_INTERRUPTION_TIMES] = interruptions
         if status.get('database'):
             status['database']['error'] = 'database_unavailable' if status['database'].get('error') else None
         config = deepcopy(service.config)
@@ -283,15 +337,16 @@ class RuntimeState:
                 # row wait for actual control writes; expiry stays eight seconds.
                 db.execute("SET lock_timeout='100ms'")
                 interruption = novig_interruption(value['status'].get('worker_health', {}))
+                quote_interruptions = value['status'].get(QUOTE_INTERRUPTION_TIMES, {})
                 try:
                     changed=db.execute(f'''UPDATE data_runtime SET heartbeat_at=%s,
-                        source_status=%s,status=%s || {_NOVIG_WATERMARK},dispatch=%s,
+                        source_status=%s,status=%s || {_NOVIG_WATERMARK} || {_quote_watermarks('%s')},dispatch=%s,
                         revision=revision+CASE WHEN fingerprint<>%s THEN 1 ELSE 0 END,
                         fingerprint=%s
                         WHERE singleton AND runtime_id=%s AND state='running'
                         AND paused_sources=%s AND global_stopped=%s''',
                         (clock(),Jsonb(value['states']),Jsonb(value['status']),
-                         interruption,value['dispatch'],
+                         interruption,Jsonb(quote_interruptions),value['dispatch'],
                          value['fingerprint'],value['fingerprint'],value['runtime_id'],
                          Jsonb(value['paused_sources']),value['global_stopped'])).rowcount
                     if changed and interruption and interruption != self.novig_notice:
@@ -322,7 +377,8 @@ class RuntimeState:
              runtime_id=excluded.runtime_id,owner_pid=excluded.owner_pid,started_at=excluded.started_at,
              heartbeat_at=excluded.heartbeat_at,state=excluded.state,config=excluded.config,
              source_status=excluded.source_status,dispatch=excluded.dispatch,
-             status=excluded.status || {_NOVIG_WATERMARK},
+             status=excluded.status || {_NOVIG_WATERMARK} ||
+                    {_quote_watermarks(f"COALESCE(excluded.status->'{QUOTE_INTERRUPTION_TIMES}', '{{}}'::jsonb)")},
              revision=data_runtime.revision+CASE WHEN data_runtime.fingerprint<>excluded.fingerprint THEN 1 ELSE 0 END,
              fingerprint=excluded.fingerprint,paused_sources=excluded.paused_sources,
              global_stopped=excluded.global_stopped''',

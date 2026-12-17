@@ -42,7 +42,7 @@ WORKSPACE_ASSETS = frozenset("""
     research-campaigns.js research-issues.js research-quality.js research-tools.js
     research-run.js research-workspace.css research.css
     settings-accounting.js settings.css settings.js workbench-shell.css
-    watchlist.js workspace-format.js workspace-nav.js workspace-scope.js workspace-ui.js
+    watchlist.js workspace-format.js workspace-nav.js workspace-quote-lanes.js workspace-scope.js workspace-ui.js
 """.split())
 _WORKSPACE_ASSET_PATHS = {name: ASSETS / name for name in WORKSPACE_ASSETS}
 

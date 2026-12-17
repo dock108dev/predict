@@ -56,6 +56,31 @@ def test_holds_survive_restart_and_only_evidence_resolves(tmp_path):
         book.resolve('a', charged=1, evidence='duplicate', now=NOW)
 
 
+def test_working_publication_conflict_keeps_original_pointer_and_both_charges(tmp_path):
+    from hashlib import sha256
+    from app.collection.sportsgameodds_transport import PageResponse
+
+    book = ledger(tmp_path)
+    body = b'{"data":[],"success":true}'
+    response = PageResponse(200, body, NOW.isoformat(), None)
+    for index, attempt in enumerate(('first', 'overlap')):
+        pull_id = f'pull-{attempt}'
+        book.reserve('w', attempt, objects=1, now=NOW, pull_id=pull_id,
+                     request=dict(eventIDs='event', oddID='points-home-game-ml-home', limit=1),
+                     usage=dict(used=10+index, at=NOW))
+        book.record_response(attempt, response, dispatched_at=NOW)
+        publication = dict(attempt_id=attempt, pull_id=pull_id, original_id=attempt,
+                           receipt_sha256=sha256(body).hexdigest())
+        staged = book.resolve(attempt, charged=1, evidence='settled response', now=NOW,
+                              trace=dict(original_id=attempt, parse_state='valid_empty'),
+                              working_publication=publication)
+        assert staged is (index == 0)
+    reopened = ObjectLedger(book.path)
+    assert reopened.working_publication()['attempt_id'] == 'first'
+    assert reopened.status('w')['charged'] == 2
+    assert reopened.status('w')['held'] == 0
+
+
 def test_opaque_identity_preserves_legacy_hold_and_request_history(tmp_path):
     book = ObjectLedger(tmp_path / 'legacy.sqlite')
     book.create_window('legacy:old', limit=100, initial_used=0, reserve=0, requests_per_minute=2)

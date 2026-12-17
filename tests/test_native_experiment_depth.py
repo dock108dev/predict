@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from fractions import Fraction
 import json
+from types import SimpleNamespace
 from unittest import skipUnless
 
 import httpx
@@ -11,7 +12,9 @@ import pytest
 from offline.paper import reports
 from app.collection.native_experiment_depth import (
     NativeExperimentDepth, PMUS_CURRENT_HASH, PMUS_TERMS, _pmus_fee, native_bindings, synchronized_native,
+    ordinary_book_turn,
 )
+from app.collection.native_trading import NativeTrading
 from app.collection.native_trading_pmus_stream import DashboardMarketStream
 from app.storage.current_rows import event_id as current_event_id
 from app.storage.store import stamp
@@ -195,6 +198,8 @@ def test_caller_cutoff_leaves_native_http_pool_cleanup_intact():
                 await writer.wait_closed()
 
         class TracedTransport(httpx.AsyncHTTPTransport):
+            poisoned = False
+
             async def handle_async_request(self, request):
                 async def trace(name, _):
                     if name == 'http11.response_closed.started':
@@ -204,6 +209,8 @@ def test_caller_cutoff_leaves_native_http_pool_cleanup_intact():
 
                 if request.url.path == '/slow':
                     request.extensions['trace'] = trace
+                elif self.poisoned:
+                    raise httpx.PoolTimeout('fixture quarantined pool')
                 return await super().handle_async_request(request)
 
         async with await asyncio.start_server(serve, '127.0.0.1', 0) as server:
@@ -222,6 +229,37 @@ def test_caller_cutoff_leaves_native_http_pool_cleanup_intact():
                 assert receipt['status'] == 200
                 await asyncio.wait_for(first_socket_closed.wait(), timeout=1)
                 assert requests == [b'/slow', b'/fresh']
+
+            pools = []
+
+            def factory(venue):
+                transport = TracedTransport(limits=httpx.Limits(max_connections=1))
+                transport.poisoned = venue == 'kalshi' and not pools
+                pool = httpx.AsyncClient(transport=transport)
+                pools.append(pool)
+                return pool
+
+            service = SimpleNamespace(config={}, dispatch=True, globally_stopped=False, paused_sources=set())
+            owner = SimpleNamespace(service=service, _near_checkpoint=lambda: False)
+            async with NativeExperimentDepth(client_factory=factory) as client:
+                trader = NativeTrading(owner, now=client.now)
+                lane = trader.progress['quote_lanes']['kalshi_rest']
+                pmus = client.clients['polymarket_us']
+                for turn in range(2):
+                    attempts = {}
+                    with ordinary_book_turn(attempts):
+                        result = await client._read('kalshi', origin + '/fresh', client.now() + timedelta(seconds=1))
+                    assert result[2] == 'native_book_unavailable'
+                    trader._rest_turn_finished(client, 'kalshi', attempts)
+                    assert len(pools) == 2 + turn
+                assert lane['state'] == 'recovering' and lane['recovery_count'] == 1
+                assert lane['interrupted_through'] == lane['recovery_started_at']
+                assert client.clients['polymarket_us'] is pmus
+                assert client.requests['kalshi'] == 2
+                body, receipt, reason = await client._read(
+                    'kalshi', origin + '/fresh', client.now() + timedelta(seconds=1))
+                assert (body, receipt['status'], reason) == ({}, 200, None)
+                assert len(pools) == 3 and client.requests['kalshi'] == 3
 
     asyncio.run(run())
 
@@ -246,6 +284,109 @@ def test_shorter_turn_leaves_a_shared_request_for_its_other_reader():
             release.set()
             assert (await long)[2] is None
             assert requests == ['/shared']
+
+    asyncio.run(run())
+
+
+def test_replacing_polymarket_pool_keeps_the_later_cutoff_on_the_exact_owned_read():
+    async def run():
+        started, release = asyncio.Event(), asyncio.Event()
+        calls, clients = [], []
+
+        def factory(venue):
+            generation = sum(source == venue for source, _ in clients)
+
+            async def serve(request):
+                calls.append((generation, request.url.path))
+                if request.url.path == '/shared':
+                    started.set()
+                    await release.wait()
+                return httpx.Response(200, json={})
+
+            client = httpx.AsyncClient(transport=httpx.MockTransport(serve))
+            clients.append((venue, client))
+            return client
+
+        venue = 'polymarket_us'
+        async with NativeExperimentDepth(client_factory=factory, concurrency=1) as native:
+            shared = 'https://fixture/shared'
+            short = asyncio.create_task(native._read(venue, shared, native.now() + timedelta(milliseconds=50)))
+            await started.wait()
+            assert (await short)[2] == 'cutoff_passed'
+            assert native.replace_transport(venue)
+            assert not native.replace_transport(venue)
+            later = asyncio.create_task(native._read(venue, shared, native.now() + timedelta(seconds=1)))
+            alternate = await native._read(venue, 'https://fixture/alternate', native.now() + timedelta(seconds=1))
+            assert alternate[1]['status'] == 200
+            assert not clients[1][1].is_closed
+            release.set()
+            earlier = await later
+            assert stamp(earlier[1]['requested_at']) < stamp(alternate[1]['requested_at'])
+            assert earlier[1]['status'] == 200
+            await native.retired[venue]
+            assert clients[1][1].is_closed and not clients[0][1].is_closed
+            assert calls == [(0, '/shared'), (1, '/alternate')]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('checkpoint_reader', ['live', 'expired', 'cancelled', 'absent'])
+def test_queued_ordinary_read_respects_capture_protection_and_exact_checkpoint_sharing(checkpoint_reader):
+    async def run():
+        now = AT
+        protected = False
+        busy, release = asyncio.Event(), asyncio.Event()
+        requests = []
+
+        async def serve(request):
+            requests.append(request.url.path)
+            if request.url.path == '/busy':
+                busy.set()
+                await release.wait()
+            return httpx.Response(200, json={})
+
+        async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
+                                         now=lambda: now, protected=lambda: protected, concurrency=1) as native:
+            occupied = asyncio.create_task(native._read('kalshi', 'https://fixture/busy', now + timedelta(seconds=5)))
+            await busy.wait()
+            url = 'https://fixture/shared'
+            attempts = {}
+
+            async def ordinary_read():
+                with ordinary_book_turn(attempts):
+                    return await native.dashboard_call(native._read('kalshi', url, now + timedelta(seconds=5)),
+                        {'requests_per_source': 0, 'source_bytes': 0})
+
+            ordinary = asyncio.create_task(ordinary_read())
+            await asyncio.sleep(0)
+            assert attempts
+            protected = True
+            checkpoint = None
+            if checkpoint_reader != 'absent':
+                deadline = now + timedelta(seconds=1 if checkpoint_reader == 'expired' else 6)
+                checkpoint = asyncio.create_task(native._read('kalshi', url, deadline))
+                await asyncio.sleep(0)
+            if checkpoint_reader == 'expired':
+                # Keep the coroutine alive past its exact cutoff, before its
+                # event-loop timeout triggers, to exercise physical admission.
+                now += timedelta(seconds=2)
+            elif checkpoint_reader == 'cancelled':
+                checkpoint.cancel()
+            release.set()
+            assert (await occupied)[1]['status'] == 200
+            ordinary_result = await ordinary
+            attempt, = attempts.values()
+            if checkpoint_reader == 'live':
+                assert ordinary_result == await checkpoint
+                assert ordinary_result[1]['status'] == 200
+                assert attempt['ordinary_dispatch'] is False
+                assert requests == ['/busy', '/shared']
+            else:
+                assert ordinary_result == (None, None, 'protected_capture')
+                assert 'sequence' not in attempt
+                assert requests == ['/busy']
+                if checkpoint is not None:
+                    await asyncio.gather(checkpoint, return_exceptions=True)
 
     asyncio.run(run())
 
