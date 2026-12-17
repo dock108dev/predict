@@ -5,6 +5,83 @@ The [Predict redesign delivery tracker](../../design/redesign-delivery.md) recor
 Paths under `.local/` and `test-results/` refer to evidence retained in the
 original checkout. Use the linked release or workflow for hosted records.
 
+## December 16 — NFL EV and recurring Polymarket REST notice
+
+The installed revision was `e65e786061383efdc333513d4105ae75fdcd1749`.
+At 10:53 p.m. Eastern, the normal NFL worktable projected EV on 9 of the
+first 50 Polymarket US offers. Its unfiltered page ranked 50 valued Kalshi
+and Novig offers first. At the reported 10:45:41 clock, five Polymarket US
+REST reads succeeded before a Coppin State–Liberty alternate spread returned
+429. The next REST success arrived 11.96 seconds later, and the stream
+continued independently. The Markets warning was reacting to the scheduled
+status poll, while the underlying collection ran independently.
+
+Revision `71e1a2f61fa4d1e57b0a1a56b24a174ef6dcc30c` preserves
+routine retry timing in Collection. Markets raises a provider-wait warning
+for an unresolved interruption, and exact offer verification retains its
+own evidence clock. Ordinary REST fallback reuses the existing 500 ms
+Polymarket spacing. The replay exercised all six slots, honored Retry-After,
+and let a protected checkpoint dispatch after ordinary queuing stopped.
+
+Fresh Kalshi and Polymarket US books for the distant 49ers–Chargers game
+still had expired independent market terms. The existing identity owner
+now reserves a sparse turn for known distant offers when protected and
+urgent near-game work allows it. Active near-game Polymarket subscriptions
+keep their earlier priority. The same-level PostgreSQL replay renewed
+the terms using a catalog response, committed the new exact book,
+preserved the Original, and passed through genuine expiry. Novig retains
+its separate exact source clock.
+
+Polymarket also returned a valid 49.5¢ best ask with a 99.5¢ ask beyond the
+reviewed 99¢ execution ceiling. The valuation excludes that worse tail from
+modeled fills and preserves the receipt. Replaying 91 affected NFL spread
+and total snapshots recovered 91 modeled stake EVs at their recorded clocks
+and supported the posted-profit target on 79. Missing exact sportsbook
+references, unresolved tie cashflows, and inadequate depth still limit
+individual offers. Exact-revision affected preflight passed 71 Chromium,
+110 PostgreSQL 16, and 637 portable checks. The rebuilt-role system replay
+passed on the same revision, and the existing local app restarted healthy
+on port 8786.
+
+[Hosted working projection](../../../.local/nfl-ev-20261216/worktable-venues.json) ·
+[Retained pricing replay](../../../.local/nfl-ev-20261216/pmus-tail-replay.json) ·
+[Exact identity replay](../../../.local/current-nfl-ev-20261216/identity-sql/junit.xml) ·
+[REST and checkpoint tests](../../../test-results/predict-nfl-ev-20261216/pmus/) ·
+[Chromium retry notice check](../../../test-results/quote-retry-notice-20261216/junit.xml) ·
+[Affected preflight](../../../test-results/fast-browser/1797479728379686000/metrics.json) ·
+[Built-role replay](../../../test-results/predict-nfl-ev-20261216/built-final/system/system-replay.json)
+
+The authorized guarded release installed that revision on web, collector,
+and archive by 11:10 p.m. Eastern. Hosted candidate evidence passed 71
+Chromium, 110 PostgreSQL 16, and 848 portable checks. The required
+source-to-screen case passed in 21.566 seconds on the exact revision.
+All three installed image digests matched the deployment receipt.
+
+The signed-in Polymarket NFL first page went from 4 of 50 rows with numeric
+recorded EV before rollout to 50 of 50 after a full refresh. Every sampled
+refresh through 11:40:34 p.m. showed 50 of 50 and no Markets retry notice.
+The watch began with the first post-deploy refresh at 11:10:21 p.m.
+Collection showed an actual provider retry at 11:13:23 p.m. while Markets
+stayed clear. Stream confirmations continued and dispatch stayed enabled
+with no Stop or source pauses. PostgreSQL and all three role images were
+healthy at the endpoint.
+
+The endpoint NFL Polymarket working set had 50 modeled offers at the
+default $25 size, compared with four before deployment. Fresh
+Polymarket NFL venue receipts fed 60 committed revisions in the endpoint
+query. A fresh Under 47.5 book arrived at 11:34:13.493 p.m., committed
+at 11:34:13.729 p.m., and its exact revision showed −4.70% recorded EV in
+Chromium. The next NFL kickoff was 49ers–Chargers on Thursday at
+8:15 p.m. Eastern. These are upcoming-market observations. At the endpoint,
+the Polymarket NFL heads needed fresh execution terms even though the
+recorded EV remained visible.
+[Guarded release](https://github.com/dock108dev/predict/actions/runs/49972643476) ·
+[Hosted candidate evidence](../../../.local/nfl-hosted-20261216/ci/verified-candidate.json) ·
+[Browser and notice evidence](../../../.local/nfl-hosted-20261216/browser-monitor.jsonl) ·
+[Collector monitoring](../../../.local/nfl-hosted-20261216/lane-monitor.jsonl) ·
+[Endpoint working set](../../../.local/nfl-hosted-20261216/hosted-endpoint-covers-ui-window.jsonl) ·
+[Endpoint role identity](../../../.local/nfl-hosted-20261216/roles-at-end.txt)
+
 ## System replay and receipt-to-screen baseline
 
 The audit compared `30263c7d811dba441a3df93d512bc08f248d1637` with
@@ -27,6 +104,59 @@ a controlled variability baseline. The existing 3–5-second typical and
 10-second p95 reference is advisory. A run can finish once the exact provider
 receipt, SQL commit, and correct rendered state are accounted for on each
 surface, or stop early on the first conclusive invariant failure with evidence.
+
+### Local verification and closeout
+
+The integrated revision is `5105192388f31f18e9570bedbd02a9c6802ba32a`. The
+disposable PostgreSQL 16 and signed-in Chromium case matched every accepted
+SportsGameOdds receipt to the exact published offer and rendered revision.
+The FanDuel reprice moved the 30¢ offer from +66.67% to +54.87% EV. The same
+tab recovered after web replacement with the collector identity intact.
+Withdrawal cleared current EV, both Original exports matched the saved bytes,
+and passive reads dispatched zero event requests. Two intended event
+requests were charged one fixture object each. An earlier genuine revision
+was rejected even though the page, Dashboard response, and health returned 200.
+
+The local affected candidate path passed one system browser case, 69
+PostgreSQL checks and 234 portable checks. The new case took 17.127 seconds
+and its full browser lane took 18.748 seconds. Total candidate preflight was
+73.98 seconds with SQL and portable checks running in parallel. These are
+candidate costs measured separately from release preparation. A
+SportsGameOdds usage change selected the case and a docs-only change skipped
+it. Missing, skipped, failed, and wrong-revision evidence was rejected.
+Eight targeted SQL checks and 316 CI tests also passed, with the existing
+Linux-only CI test skipped on macOS.
+[Candidate metrics](../../../test-results/fast-browser/1797478757602520000/metrics.json) ·
+[CI and routing evidence](../../../test-results/predict-system-20261216/ci/) ·
+[Targeted SQL](../../../test-results/predict-system-20261216/targeted-sql/junit.xml)
+
+The built-role Compose rehearsal passed in 97.27 seconds with the exact
+revision tagged on all three built images. It passed the existing split-role,
+backup and rollback checks and the same signed-in replay through the built
+web and collector. The disposable roles and volumes were cleaned up.
+[Built-role replay](../../../test-results/predict-system-20261216/built/system/system-replay.json) ·
+[Image revisions](../../../test-results/predict-system-20261216/built/image-revisions.txt) ·
+[Rehearsal log](../../../test-results/predict-system-20261216/built/smoke.log)
+
+Two fresh runs per profile yielded eight distinct receipts and 16 exact
+phone viewport observations across Dashboard and Follow. No observations
+were missing, superseded, or later than ten seconds. Dashboard median and
+maximum were 4.317 and 4.705 seconds ordinary, and 4.262 and 4.486 seconds
+busy. Follow median and maximum were 0.286 and 0.304 seconds ordinary, and
+0.250 and 0.252 seconds busy. The busy profile raised median writer wait
+from 0.7 to 21.9 ms. Dashboard visibility spent most of its time after the
+commit. A p95 estimate requires more than the four observations per surface
+and profile collected here.
+The timed runner fingerprint includes the pre-existing queue edits only.
+[Benchmark summary and workload](../../../test-results/predict-system-20261216/benchmark/summary.md) ·
+[Raw samples and runner](../../../test-results/predict-system-20261216/benchmark/)
+
+The following NFL repair release included this system case. Hosted candidate
+preflight retained a passing exact-revision replay in its
+`personal-browser-*` evidence for `71e1a2f61fa4d1e57b0a1a56b24a174ef6dcc30c`.
+The hosted benchmark and Compose options remain available in Full validation.
+An installed latency percentile still requires a sufficient ordinary-traffic
+sample. [Hosted candidate evidence](../../../.local/nfl-hosted-20261216/ci/verified-candidate.json)
 
 ## December 16 — Automatic quote feed recovery
 
@@ -87,6 +217,54 @@ Chromium held the 25¢ fixture offer and its recorded EV open in Markets, Games
 and Follow. An exact unchanged receipt cleared its stale cue. The next 32¢
 revision appeared in all three without reloading, and the phone inspector kept
 the original quote link.
+
+The guarded release installed `e65e786061383efdc333513d4105ae75fdcd1749`
+on web, collector and archive at 10:01 PM Eastern. All four services were
+healthy. PostgreSQL remained on `151_execution_framework.sql` with dispatch
+enabled, Stop off and no source pauses. Exact CI reported 821 portable,
+252 PostgreSQL 16 and 78 Chromium results, including subtests. Release
+preparation took 33.837 seconds against its 110-second budget.
+[CI and release](https://github.com/dock108dev/predict/actions/runs/49963407138)
+· [Installed images](../../../.local/quote-recovery-20261216/installed-roles.txt)
+
+Within five minutes of collector startup, ordinary receipts had committed in
+all four lanes. During Polymarket US REST's HTTP 429, its lane waited for the
+provider retry time, and the stream remained independently available. From
+10:05:00 to 10:11:32 PM, retained Polymarket US evidence included 160 REST
+HTTP 200s, 45 REST HTTP 429s and 53 stream images. The sampled lane recorded
+no transport rotation. On the
+signed-in board at 10:06:12 PM, Kalshi Dallas–Philadelphia Over 234.5 was 28¢.
+Its exact HTTP receipt arrived at 10:05:16.854 and the revision committed at
+10:05:17.882. Follow then showed the unchanged 28¢ confirmed at 10:05:52, and
+Games history displayed the original revision at +257 with 28% implied.
+[Exact native SQL join](../../../.local/quote-recovery-20261216/browser-kalshi-sql.jsonl)
+
+SportsGameOdds dispatched the ordinary 49ers–Chargers reference read at
+10:06:34.856. The accepted original arrived at 10:06:35.139 and the working
+quote committed at 10:06:37.332. The ledger resolved one returned object. The
+working offer revision and signed-in inspector both show DraftKings at −650
+away and +476 home. The acquisition was partial with an observed cursor and
+all requested event IDs returned. The collector's evidence labels it
+`working_surface_only`.
+[Ledger](../../../.local/quote-recovery-20261216/hosted-sgo-ledger.json)
+· [Markets evidence](../../../.local/quote-recovery-20261216/browser-witnesses.json)
+· [Hosted observations](../../../.local/quote-recovery-20261216/hosted-observations.jsonl)
+
+The installed collector waited on both ordinary native REST lanes during the
+10:20 PM T−10 window. Southern University–Oregon committed on attempt one at
+10:20:06.470 PM, 53.530 seconds before the deadline. Both REST attempts in the
+pre-capture sample preceded the 10:19 PM protection window. When the window
+ended, the next ordinary Polymarket US REST and Kalshi REST publications were
+visible in PostgreSQL by 10:21:09.861 and 10:21:13.419, respectively, under the
+same collector runtime.
+[Protected capture](../../../.local/quote-recovery-20261216/installed-protected-capture.json)
+· [Window observations](../../../.local/quote-recovery-20261216/hosted-protected-window.jsonl)
+· [Post-window publications](../../../.local/quote-recovery-20261216/after-protection.json)
+
+Dead pools, retained receipt recovery and replay after collector replacement
+were proven in disposable environments. The hosted observation establishes
+ordinary collection and one naturally paced Polymarket US REST response.
+Per-market and long-running freshness remain open.
 
 ## December 16 — Kalshi and Polymarket US book transport recovery
 
