@@ -171,6 +171,48 @@ Use `--da-separation` when checking app and collector isolation, per-game
 result reuse, or publication while financial results are unavailable.
 Fixtures make zero provider requests.
 
+## SportsGameOdds system replay
+
+Install PostgreSQL 16, the locked Chromium from the browser requirements, and
+Caddy. Set `PG_CONFIG` for the disposable SQL harness and `CADDY_BIN` if
+Caddy is outside your path. Run the process-level smoke from the checkout.
+
+```sh
+.venv/bin/python scripts/ci/postgres.py --report-dir test-results/system-replay --tests browser_tests/test_system_replay.py::test_sgo_source_to_screen
+```
+
+Use an empty report directory. The replay drives the same exact offer
+through SportsGameOdds events and usage fixtures, the collector, PostgreSQL
+16, and signed-in Chromium. It records SQL and visible evidence for a reprice
+and withdrawal, verifies web replacement with the collector running, and
+checks the saved Original. The only provider traffic goes to the fixture.
+
+Run the two ordinary and two busy-slate repetitions from fresh disposable
+state with the same browser view and source turns.
+
+```sh
+.venv/bin/python scripts/ci/system_benchmark.py --report-dir test-results/system-benchmark
+```
+
+The benchmark retains the runner and workload, per-receipt stage timings,
+viewport observations, and a summary. The 3–5-second typical and 10-second
+p95 receipt-to-visibility reference is advisory. Four short replays expose
+writer delay and tell you how much these runs varied. They cannot estimate a
+hosted tail percentile.
+
+For the built-role rehearsal, build the Dockerfile's `web`, `collector`
+and `archive` targets and set `PREDICT_WEB_IMAGE`, `PREDICT_COLLECTOR_IMAGE`
+and `PREDICT_ARCHIVE_IMAGE` to those local tags.
+
+```sh
+PREDICT_REPLAY_PYTHON="$PWD/.venv/bin/python" PREDICT_CI_REPORT_ROOT=test-results/compose-rehearsal bash deploy/smoke.sh
+```
+
+The rehearsal adds a fixture provider and a loopback Caddy entry to the
+disposable Compose project. The web and collector run code from the built
+images. It keeps the existing database role and rollback checks and runs
+the same Chromium case in a fresh Compose project. See [CI and release](CI.md).
+
 ## Extended checks
 
 The manual Full validation workflow uses Ubuntu 24.04, Python 3.14, Node 24,

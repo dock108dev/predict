@@ -42,6 +42,8 @@ class RequiredEvidenceTests(unittest.TestCase):
             "missing-junit",
             "missing-sql-browser-junit",
             "missing-win-target-case",
+            "missing-system-replay",
+            "wrong-system-replay-sha",
             "extra-shard",
         ):
             with self.subTest(defect=defect), tempfile.TemporaryDirectory() as folder:
@@ -68,6 +70,16 @@ class RequiredEvidenceTests(unittest.TestCase):
                     )
                     report.set("tests", str(len(report)))
                     ElementTree.ElementTree(report).write(report_path)
+                elif defect in {"missing-system-replay", "wrong-system-replay-sha"}:
+                    replay = (
+                        paths[("ci-browser", None)] / "workspace-sql/system-replay.json"
+                    )
+                    if defect == "missing-system-replay":
+                        replay.unlink()
+                    else:
+                        raw = json.loads(replay.read_text())
+                        raw["revision"] = "b" * 40
+                        replay.write_text(json.dumps(raw))
                 elif defect in ("zero", "failed", "skipped"):
                     case = (
                         ""

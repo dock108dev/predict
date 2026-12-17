@@ -1,0 +1,43 @@
+# Disposable fixture wiring. Never included in the managed release manifest.
+services:
+  web:
+    network_mode: none
+    networks: !reset []
+    volumes:
+      - ./replay/state:/predict/.local:ro
+  collector:
+    network_mode: none
+    networks: !reset []
+    command: [python, -m, tests.system_replay.bootstrap, collector, --current-config, /replay/collector.json]
+    environment:
+      PYTHONPATH: /predict:/fixture-source
+      REPLAY_WORKDIR: /replay
+      REPLAY_PROVIDER_SOCKET: /replay/provider.sock
+    volumes:
+      - ./replay/state:/predict/.local
+      - ${PREDICT_REPLAY_TESTS:?Provide the test support directory}:/fixture-source/tests:ro
+      - ./replay:/replay
+  replay_provider:
+    image: ${PREDICT_COLLECTOR_IMAGE:-${PREDICT_IMAGE:?Set the tested collector image}}
+    command: [python, -m, tests.system_replay.fixture, serve, --workdir, /replay, --socket, /replay/provider.sock]
+    environment:
+      PYTHONPATH: /predict:/fixture-source
+    network_mode: none
+    read_only: true
+    volumes:
+      - ${PREDICT_REPLAY_TESTS:?Provide the test support directory}:/fixture-source/tests:ro
+      - ./replay:/replay
+    healthcheck:
+      test: [CMD, test, -S, /replay/provider.sock]
+      interval: 1s
+      timeout: 1s
+      retries: 10
+  replay_database_bridge:
+    image: ${PREDICT_WEB_IMAGE:-${PREDICT_IMAGE:?Set the tested web image}}
+    command: [python, /fixture/compose_bridge.py, /run/predict-postgres/.s.PGSQL.55432]
+    network_mode: bridge
+    read_only: true
+    ports: ["127.0.0.1::15432"]
+    volumes:
+      - ${PREDICT_REPLAY_TESTS:?Provide the test support directory}/system_replay/compose_bridge.py:/fixture/compose_bridge.py:ro
+      - ./socket:/run/predict-postgres:ro

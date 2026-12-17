@@ -29,13 +29,15 @@ from lane_targets import (
     SGO_DASHBOARD_DELIVERY_SQL,
     SGO_EXPERIMENT_SQL,
     SGO_MONITOR_SQL,
+    SYSTEM_REPLAY_BROWSER,
+    SYSTEM_REPLAY_CASE,
     FOCUSED_BACKEND_TESTS,
     native_dashboard_path,
     receipt_audit_backend_path,
     required_browser_targets,
     workspace_browser,
 )
-from required_evidence import validate_focused_junit
+from required_evidence import system_replay_evidence, validate_focused_junit
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE = {
@@ -100,6 +102,7 @@ DASHBOARD_PAIR_SQL = "tests/test_dashboard_pair_sql.py"
 BASELINE_BROWSER = (
     {
         DASHBOARD_PAIR_BROWSER,
+        SYSTEM_REPLAY_BROWSER,
         "browser_tests/test_experiment_workspace.py",
         "browser_tests/test_paper_campaign_integration.py",
     }
@@ -969,7 +972,7 @@ def run_checks(commands, *, root=ROOT):
     return checks, next((row["returncode"] for row in checks if row["returncode"]), 0)
 
 
-def preflight_evidence(commands, optional_skips):
+def preflight_evidence(commands, optional_skips, *, tested_sha=None):
     evidence = []
     for name, command in validation_jobs(commands):
         if name == "portable":
@@ -992,6 +995,10 @@ def preflight_evidence(commands, optional_skips):
                 required_browser_targets(targets) if name == "browser" else targets
             )
             result["tests"] = validate_focused_junit(report, required, optional_skips)
+            if SYSTEM_REPLAY_CASE in required:
+                result["system_replay"] = system_replay_evidence(
+                    report.parent, tested_sha
+                )
         except (OSError, ValueError, ParseError) as exc:
             result.update(status="FAIL", error=str(exc))
         evidence.append(result)
@@ -1028,12 +1035,22 @@ def preflight_checks(selected, output, *, include_sql, include_portable=False):
             if name == "portable"
         )
     output.mkdir(parents=True, exist_ok=True)
+    tested_sha = os.environ.get("GITHUB_SHA")
+    if SYSTEM_REPLAY_BROWSER in selected["browser"]:
+        actual_sha = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip()
+        if tested_sha and tested_sha != actual_sha:
+            raise ValueError("System replay checkout must match the candidate revision")
+        tested_sha = actual_sha
     checks, code = run_checks(commands)
     started = time.monotonic()
     evidence = []
     if not code:
         policy = json.loads((ROOT / "scripts/ci/python-policy.json").read_text())
-        evidence = preflight_evidence(commands, policy["preflight_optional_skips"])
+        evidence = preflight_evidence(
+            commands, policy["preflight_optional_skips"], tested_sha=tested_sha
+        )
         if any(result["status"] == "FAIL" for result in evidence):
             code = 1
     seconds = round(time.monotonic() - started, 3)
@@ -1041,7 +1058,7 @@ def preflight_checks(selected, output, *, include_sql, include_portable=False):
         json.dumps(
             dict(
                 schema=1,
-                tested_sha=os.environ.get("GITHUB_SHA"),
+                tested_sha=tested_sha,
                 overall="FAIL" if code else "PASS",
                 checks=checks,
                 evidence=evidence,
@@ -1058,6 +1075,12 @@ def preflight_checks(selected, output, *, include_sql, include_portable=False):
             print(
                 f"{result['name']} evidence: FAIL ({result['error']})", file=sys.stderr
             )
+        if replay := result.get("system_replay"):
+            record = f"System replay passed in {replay['seconds']}s at `{replay['revision']}`"
+            print(record)
+            if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                with Path(summary).open("a") as stream:
+                    stream.write(f"\n{record}\n")
     if evidence:
         print(f"Selected test evidence checked in {seconds}s")
     return code
@@ -1118,6 +1141,7 @@ def main(argv=None):
                 decision
                 | {
                     "browser": bool(selected["browser"]),
+                    "system_replay": SYSTEM_REPLAY_BROWSER in selected["browser"],
                     "postgres": any(
                         name == "postgres" for name, _ in selected["commands"]
                     ),
@@ -1166,6 +1190,21 @@ def main(argv=None):
         selected["notes"].append(
             f"Required candidate preflight passed {label} checks for {verified_sha}"
         )
+    if decision and SYSTEM_REPLAY_BROWSER in selected["browser"]:
+        verified_sha = os.environ.get("RELEASE_SYSTEM_REPLAY_VERIFIED_SHA")
+        if not verified_sha and os.environ.get("GITHUB_ACTIONS") == "true":
+            raise ValueError("Required system replay candidate preflight is missing")
+        if verified_sha and (
+            not re.fullmatch(r"[a-f0-9]{40}", verified_sha)
+            or verified_sha != decision["head"]
+        ):
+            raise ValueError(
+                "System replay preflight must match the planned candidate revision"
+            )
+        if verified_sha:
+            selected["notes"].append(
+                f"Required candidate preflight passed system replay for {verified_sha}"
+            )
     output = ROOT / "test-results/fast"
     reports = output / (
         str(time.time_ns()) + "-" + str(os.environ.get("GITHUB_RUN_ATTEMPT", "local"))

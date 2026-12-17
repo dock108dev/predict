@@ -257,6 +257,7 @@ def test_guarded_dispatch_includes_failed_application_commit_and_test_followup(
     plan = module.plan(ROOT, second["paths"])
     assert set(plan["browser"]) == load("lane_targets").CURRENT_MARKET_BROWSER | {
         module.DASHBOARD_PAIR_BROWSER,
+        module.SYSTEM_REPLAY_BROWSER,
         "browser_tests/test_dashboard_win_target.py",
     }
     assert followup_path in command(plan, "portable")
@@ -545,6 +546,7 @@ def test_exact_audit_path_mappings_run_in_the_owning_lane():
         "browser_tests/test_dashboard_workspace.py",
         "browser_tests/test_dashboard_workspace_sql.py",
         "browser_tests/test_sgo_dashboard_delivery.py",
+        module.SYSTEM_REPLAY_BROWSER,
     ]
     assert module.DASHBOARD_PAIR_SQL in command(dashboard, "postgres")
     assert selected("browser_tests/dashboard_workspace_support.py")["browser"] == [
@@ -595,12 +597,13 @@ def test_current_market_changes_cover_the_shared_read_consumers(path):
     assert targets.CURRENT_MARKET_BROWSER <= set(selection["browser"])
 
 
-def test_data_javascript_uses_both_exact_browser_journeys():
+def test_data_javascript_uses_browser_journeys_and_cross_process_replay():
     assert selected("app/dashboard/opportunity_static/current/data-market.js")[
         "browser"
     ] == [
         "browser_tests/test_data_game_snapshot.py",
         "browser_tests/test_personal_data_workspace.py",
+        "browser_tests/test_system_replay.py",
     ]
 
 
@@ -613,7 +616,41 @@ def test_data_javascript_uses_both_exact_browser_journeys():
     ],
 )
 def test_browser_dependencies_and_setup_select_chromium_smoke(path):
-    assert selected(path)["browser"] == ["browser_tests/test_dashboard_pair.py"]
+    assert selected(path)["browser"] == [
+        "browser_tests/test_dashboard_pair.py",
+        "browser_tests/test_system_replay.py",
+    ]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "app/collection/sportsgameodds_usage.py",
+        "app/collection/current_database.py",
+        "app/collection/data_runtime.py",
+        "app/collection/delivery_supervisor.py",
+        "app/dashboard/web_runtime.py",
+        "app/dashboard/opportunity_static/current/dashboard-delivery.js",
+        "app/dashboard/opportunity_static/current/market-evidence.css",
+        "app/storage/current_rows.py",
+        "app/storage/native_trading_sgo_publication.py",
+        "scripts/opportunity-board",
+        "deploy/compose.yml",
+        "deploy/predict.Caddyfile",
+        "tests/system_replay/provider.py",
+    ],
+)
+def test_covered_changes_select_the_system_replay_case(path):
+    targets = load("lane_targets")
+    plan = selected(path)
+    assert targets.SYSTEM_REPLAY_BROWSER in plan["browser"]
+    assert targets.SYSTEM_REPLAY_CASE in targets.required_browser_targets(
+        plan["browser"]
+    )
+
+
+def test_unrelated_documentation_skips_system_replay():
+    assert selected("docs/development.md")["browser"] == []
 
 
 def test_changed_test_files_use_correct_lanes():
@@ -1009,6 +1046,110 @@ def test_release_refuses_a_postgres_preflight_from_another_revision(monkeypatch)
         ValueError, match="preflight must match the planned candidate revision"
     ):
         module.main([])
+
+
+@pytest.mark.parametrize("proof", [None, "a" * 40, "b" * 40])
+def test_release_requires_system_replay_for_the_exact_revision(
+    monkeypatch, tmp_path, proof
+):
+    module = load("fast_checks")
+    sha = "b" * 40
+    paths = ["app/collection/sportsgameodds_usage.py"]
+    planned = module.plan(ROOT, paths)
+    assert module.SYSTEM_REPLAY_BROWSER in planned["browser"]
+    monkeypatch.setattr(module, "plan", lambda *_args, **_kwargs: planned)
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_SHA", sha)
+    monkeypatch.setenv(
+        "RELEASE_SELECTION",
+        json.dumps(
+            dict(head=sha, paths=paths, base="a" * 40, base_run=42, broad=False)
+        ),
+    )
+    monkeypatch.setenv("RELEASE_POSTGRES_VERIFIED_SHA", sha)
+    monkeypatch.setenv("RELEASE_PORTABLE_VERIFIED_SHA", sha)
+    monkeypatch.delenv("RELEASE_SYSTEM_REPLAY_VERIFIED_SHA", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    observed = []
+
+    def run(commands, *, root):
+        observed.extend(name for name, _ in commands)
+        return [], 0
+
+    monkeypatch.setattr(module, "run_checks", run)
+    if proof:
+        monkeypatch.setenv("RELEASE_SYSTEM_REPLAY_VERIFIED_SHA", proof)
+    if proof != sha:
+        with pytest.raises(ValueError, match="(?i)system replay.*preflight"):
+            module.main([])
+        assert not observed
+    else:
+        assert module.main([]) == 0
+        assert observed == ["lint", "workflow", "secrets"]
+
+
+@pytest.mark.parametrize(
+    "fault,diagnostic",
+    [
+        (None, None),
+        ("missing-junit", "junit.xml"),
+        ("missing-case", "No executed required cases"),
+        ("skipped", "Required case skipped"),
+        ("failed", "failed or no executed cases"),
+        ("missing-report", "system-replay.json"),
+        ("wrong-revision", "candidate revision"),
+    ],
+)
+def test_system_replay_preflight_requires_exact_case_and_report(
+    tmp_path, fault, diagnostic
+):
+    module = load("fast_checks")
+    sha = "a" * 40
+    target = module.SYSTEM_REPLAY_BROWSER
+    (tmp_path / "targets.json").write_text(json.dumps([target]))
+    suite = Element("testsuite", errors="0")
+    classname = "browser_tests.test_system_replay"
+    SubElement(suite, "testcase", classname=classname, name="test_another_case")
+    if fault != "missing-case":
+        case = SubElement(
+            suite,
+            "testcase",
+            classname=classname,
+            name="test_sgo_source_to_screen",
+            time="1.25",
+        )
+        if fault == "skipped":
+            SubElement(case, "skipped")
+        elif fault == "failed":
+            SubElement(case, "failure")
+    suite.set("tests", str(len(suite)))
+    suite.set("failures", str(int(fault == "failed")))
+    suite.set("skipped", str(int(fault == "skipped")))
+    if fault != "missing-junit":
+        (tmp_path / "junit.xml").write_bytes(tostring(suite))
+    if fault != "missing-report":
+        (tmp_path / "system-replay.json").write_text(
+            json.dumps(
+                dict(
+                    schema="system-replay-1",
+                    status="PASS",
+                    revision="b" * 40 if fault == "wrong-revision" else sha,
+                )
+            )
+        )
+    (result,) = module.preflight_evidence(
+        [("browser", ["--report-dir", str(tmp_path), "--tests", target])],
+        {},
+        tested_sha=sha,
+    )
+    if diagnostic:
+        assert result["status"] == "FAIL"
+        assert diagnostic in result["error"]
+    else:
+        assert result["status"] == "PASS"
+        assert result["system_replay"]["seconds"] == 1.25
+        assert result["system_replay"]["revision"] == sha
 
 
 def test_candidate_preflight_keeps_the_exact_portable_suite_without_browser_or_sql(

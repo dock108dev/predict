@@ -278,7 +278,7 @@ class AffectedSelection(unittest.TestCase):
             )
         )
 
-    def test_browser_lock_selects_only_the_installed_chromium_smoke(self):
+    def test_browser_lock_selects_chromium_and_sql_system_replays(self):
         plan = self.module.plan(
             Path(__file__).resolve().parents[1], ["requirements-browser.txt"]
         )
@@ -286,8 +286,29 @@ class AffectedSelection(unittest.TestCase):
         self.assertEqual(
             [c[1:] for c in plan["commands"]],
             [
+                [
+                    "scripts/ci/postgres.py",
+                    "--tests",
+                    "browser_tests/test_system_replay.py",
+                ],
                 ["-m", "pytest", "-q", "browser_tests/test_dashboard_pair.py"],
             ],
+        )
+
+    def test_replay_helper_runs_its_disposable_browser_without_broad_fallback(self):
+        fixture = "tests/system_replay/fixture.py"
+        target = "browser_tests/test_system_replay.py"
+        self.write(fixture, "def prepare(): pass\n")
+        self.write(
+            "tests/system_replay/process.py",
+            "from tests.system_replay import fixture\n",
+        )
+        self.write(target, "from tests.system_replay import process\n")
+        selected = self.module.plan(self.root, [fixture])
+        self.assertFalse(selected["fallback"])
+        self.assertEqual(
+            [c[1:] for c in selected["commands"]],
+            [["scripts/ci/postgres.py", "--tests", target]],
         )
 
     def test_missing_stale_or_corrupt_diagnostic_data_cannot_change_selection(self):

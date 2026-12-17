@@ -2,6 +2,29 @@
 
 The [Predict redesign delivery tracker](../../design/redesign-delivery.md) records the Markets, Games and quantitative research assignment. This queue retains the operational pipeline and release history.
 
+## System replay and receipt-to-screen baseline
+
+The audit compared `30263c7d811dba441a3df93d512bc08f248d1637` with
+the browser and PostgreSQL reports from [its guarded release](https://github.com/dock108dev/predict/actions/runs/49958565749).
+Work starts from `e65e786061383efdc333513d4105ae75fdcd1749`. The intervening
+release added quote-lane recovery, exact freshness clocks, and a persisted
+SportsGameOdds publication pointer. The replay uses that installed application
+contract. The previous release's local closeout stays in the queue.
+[Starting revision and checks](https://github.com/dock108dev/predict/actions/runs/49963407138)
+
+| Owner | Milestone evidence |
+| --- | --- |
+| System and integration | One signed-in phone and desktop journey through separate web and collector roles on disposable PostgreSQL 16. Exact reprice, online web replacement, withdrawal, dated Original, once-only fixture accounting, and stale-revision detection while HTTP stays healthy. |
+| Performance | Two fresh ordinary runs and two fresh busy-slate runs of the same scenario. Retained stage clocks and exact in-viewport observations for Dashboard and Follow, with unavailable and superseded samples reported. |
+| CI and release | Affected candidate selection and required evidence tied to the revision. The same replay under the existing manual built-role rehearsal and an opt-in hosted benchmark. |
+| Lead | Integrate fixture and built-role adapters, keep production state outside the test, run the scoped verification and retain reproducible artifacts. |
+
+Correctness gates this milestone. The owner's two repetitions per profile give
+a controlled variability baseline. The existing 3–5-second typical and
+10-second p95 reference is advisory. A run can finish once the exact provider
+receipt, SQL commit, and correct rendered state are accounted for on each
+surface, or stop early on the first conclusive invariant failure with evidence.
+
 ## December 16 — Automatic quote feed recovery
 
 Local `main`, remote `main`, and hosted web, collector and archive started at

@@ -74,6 +74,13 @@ disposable cluster in the browser job. Selected checks must pass before release.
 The run summary and `test-results/fast` retain the paths, commands and durations.
 Source lint, workflow syntax and secret checks remain baseline checks.
 
+The candidate preflight runs the signed-in SportsGameOdds system replay when
+covered collection, publication, role startup, or product UI paths change. A
+reprice and withdrawal cross the fixture provider, normal collector, PostgreSQL
+16, and Chromium. Evidence must identify the exact selected case and candidate
+revision. The case duration is reported separately from the 110-second release
+preparation budget.
+
 The fast path does not run public-user journeys, broad browser matrices,
 legacy-removal assertions, the historical test-catalog gate or every SQL shard.
 It does not assert complete regression coverage, calibrated probabilities, live
@@ -103,8 +110,14 @@ workflow or separate full-suite success is required for ordinary private use.
 [Full validation](../.github/workflows/full-validation.yml) preserves broader
 regression, browser, package/security and four-shard PostgreSQL checks for an
 explicit investigation. It is manual-only. Its optional `compose_rehearsal`
-input boots disposable storage and
-all role images, then rehearses web replacement without provider credentials.
+input boots disposable storage and all role images, checks the role cutover
+and rollback, and runs the same signed-in system replay through the built web
+and collector images. It uses disposable fixture credentials. Passing
+`system_benchmark=true` runs the isolated ordinary and busy-slate performance
+baseline. It can be combined with `compose_rehearsal=true`.
+The workflow retains the benchmark summary and raw samples in the
+`system-benchmark` artifact and the built-role report in the
+`compose-rehearsal` artifact for the dispatched revision.
 The older focused [assurance workflow](../.github/workflows/assurance.yml)
 is also manual-only. Neither adds a hidden nightly or weekly full-test gate.
 Dependabot and GitHub dependency alerts remain separate.

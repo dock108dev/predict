@@ -78,6 +78,9 @@ def readiness_evidence(root, sha="a" * 40, run="10", attempt="1"):
                     name=name,
                 )
             (sql / "junit.xml").write_bytes(tostring(report))
+            (sql / "system-replay.json").write_text(
+                json.dumps(dict(schema="system-replay-1", revision=sha, status="PASS"))
+            )
         if shard:
             (path / "toolchain.json").write_text(
                 json.dumps(

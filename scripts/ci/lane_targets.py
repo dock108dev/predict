@@ -31,6 +31,8 @@ NOVIG_PAPER_CASES = (
 )
 SGO_DASHBOARD_DELIVERY_BROWSER = "browser_tests/test_sgo_dashboard_delivery.py"
 SGO_DASHBOARD_DELIVERY_SQL = "tests/test_sgo_delivery_sql.py"
+SYSTEM_REPLAY_BROWSER = "browser_tests/test_system_replay.py"
+SYSTEM_REPLAY_CASE = f"{SYSTEM_REPLAY_BROWSER}::test_sgo_source_to_screen"
 SGO_RECEIPT_RETRY_CASE = (
     "tests.test_sportsgameodds_ingress_sql.SportsGameOddsAtomicIngress",
     "test_sql_timeout_after_receipt_index_retries_without_another_request",
@@ -57,11 +59,13 @@ SQL_BROWSER = {
     PAPER_FIRST_DECISION_BROWSER,
     NOVIG_PAPER_BROWSER,
     SGO_DASHBOARD_DELIVERY_BROWSER,
+    SYSTEM_REPLAY_BROWSER,
     RECEIPT_AUDIT_BROWSER,
 }
 REQUIRED_BROWSER_CASES = {
     DASHBOARD_WIN_TARGET_BROWSER: DASHBOARD_WIN_TARGET_CASES,
     NOVIG_PAPER_BROWSER: NOVIG_PAPER_CASES,
+    SYSTEM_REPLAY_BROWSER: (SYSTEM_REPLAY_CASE,),
 }
 
 
@@ -128,6 +132,7 @@ BROWSER_SETUP = {
     "requirements-browser.in",
     "requirements-browser.txt",
     ".github/actions/setup/action.yml",
+    ".github/actions/replay-proxy/action.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/full-validation.yml",
     ".nvmrc",
@@ -155,6 +160,92 @@ CURRENT_MARKET_SOURCES = {
     "app/storage/native_trading_values.py",
 }
 
+SYSTEM_REPLAY_SOURCES = {
+    SYSTEM_REPLAY_BROWSER,
+    SGO_DASHBOARD_DELIVERY_BROWSER,
+    ".dockerignore",
+    "Dockerfile",
+    "deploy/compose.yml",
+    "deploy/predict.Caddyfile",
+    "deploy/check-health.py",
+    "deploy/smoke.sh",
+    "deploy/smoke-proxy.sh",
+    "scripts/opportunity-board",
+    "app/collection/activity_collector.py",
+    "app/collection/activity_mode.py",
+    "app/collection/current_database.py",
+    "app/collection/current_ingress.py",
+    "app/collection/current_policy.py",
+    "app/collection/current_service.py",
+    "app/collection/data_runtime.py",
+    "app/collection/delivery_supervisor.py",
+    "app/collection/native_reference_refresh.py",
+    "app/collection/original_receipts.py",
+    "app/collection/service_secrets.py",
+    "app/dashboard/data_browser.py",
+    "app/dashboard/local_security.py",
+    "app/dashboard/opportunity_board.py",
+    "app/dashboard/owner_session.py",
+    "app/dashboard/prepared_views.py",
+    "app/dashboard/web_runtime.py",
+    "app/dashboard/workspace_app.py",
+    "app/dashboard/workspace_routes.py",
+    "app/storage/acquisition_snapshot.py",
+    "app/storage/delivery_clocks.py",
+    "app/storage/market_board.py",
+    "app/storage/pipeline_delivery.py",
+    "app/storage/store.py",
+    "scripts/ci/affected.py",
+    "scripts/ci/fast_checks.py",
+    "scripts/ci/lane_targets.py",
+    "scripts/ci/postgres.py",
+    "scripts/ci/required_evidence.py",
+    "config/current.example.json",
+    "pyproject.toml",
+    "requirements-ci.in",
+    "requirements-ci.txt",
+    "uv.lock",
+}
+
+
+def system_replay_support_path(path):
+    return path == "tests/system_replay_workload.py" or path.startswith(
+        ("tests/system_replay/", "browser_tests/system_replay/")
+    )
+
+
+def system_replay_path(path):
+    return (
+        path in (SYSTEM_REPLAY_SOURCES | CURRENT_MARKET_SOURCES | BROWSER_SETUP)
+        or receipt_audit_backend_path(path)
+        or system_replay_support_path(path)
+        or path.startswith(
+            (
+                "app/collection/runtime_",
+                "app/collection/sportsgameodds_",
+                "app/storage/current_",
+                "app/storage/migrations/",
+                "app/storage/native_trading",
+                "app/storage/sgo_",
+                "app/storage/sportsgameodds_",
+                CURRENT + "dashboard",
+                CURRENT + "data",
+                CURRENT + "receipt-audit.",
+                CURRENT + "workspace-",
+                "deploy/system-replay",
+            )
+        )
+        or path
+        in {
+            CURRENT + "decision-workspace.css",
+            CURRENT + "market-evidence.css",
+            CURRENT + "pregame.css",
+            CURRENT + "research.css",
+            CURRENT + "research-workspace.css",
+            CURRENT + "workbench-shell.css",
+        }
+    )
+
 
 def native_dashboard_path(path):
     return path.startswith("app/storage/native_trading")
@@ -171,6 +262,8 @@ def receipt_audit_backend_path(path):
 
 def workspace_browser(path):
     targets = set()
+    if system_replay_path(path):
+        targets.add(SYSTEM_REPLAY_BROWSER)
     if path in PAPER_CONNECTION_SOURCES | {
         "app/dashboard/research_workspace_api.py",
         "app/research/novig_week_report.py",

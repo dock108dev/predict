@@ -25,9 +25,11 @@ from lane_targets import (
     SGO_EXPERIMENT_SQL,
     SGO_MONITOR_SQL,
     SQL_BROWSER,
+    SYSTEM_REPLAY_BROWSER,
     FOCUSED_BACKEND_TESTS,
     native_dashboard_path,
     receipt_audit_backend_path,
+    system_replay_support_path,
     workspace_browser,
 )
 
@@ -149,8 +151,18 @@ def plan(root, paths, *, full=False):
     consumers = imported_test_helpers(root, paths)
     if consumers:
         # Known shared fixture consumers; unfamiliar dependencies broaden safely.
-        known_browser = set(BOARD_BROWSER) | DASHBOARD_WORKSPACE_JOURNEYS
-        known = SELECTABLE_SQL | known_browser | set(by_name["personal-bet-journal"])
+        known_browser = (
+            set(BOARD_BROWSER) | DASHBOARD_WORKSPACE_JOURNEYS | {SYSTEM_REPLAY_BROWSER}
+        )
+        replay_support = {
+            path for path in consumers if system_replay_support_path(path)
+        }
+        known = (
+            SELECTABLE_SQL
+            | known_browser
+            | set(by_name["personal-bet-journal"])
+            | replay_support
+        )
         if consumers - known:
             broad = True
             reasons.append(
@@ -161,6 +173,8 @@ def plan(root, paths, *, full=False):
             unit.update(consumers & portable)
             sql.update(consumers & SELECTABLE_SQL)
             browser.update(consumers & known_browser)
+            if replay_support:
+                browser.add(SYSTEM_REPLAY_BROWSER)
             reasons.append(
                 "Include inspected test-helper consumers: "
                 + ", ".join(sorted(consumers))
@@ -208,6 +222,8 @@ def plan(root, paths, *, full=False):
             reasons.append(
                 f"Shared routed and disposable Dashboard browser fixtures: {path}"
             )
+        elif system_replay_support_path(path):
+            reasons.append(f"Cross-process replay support: {path}")
         elif path in SELECTABLE_SQL:
             sql.add(path)
             reasons.append(f"Changed SQL test {path}")

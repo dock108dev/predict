@@ -7,7 +7,7 @@ import subprocess
 from xml.etree.ElementTree import ParseError
 
 from reporting import case_status, junit
-from lane_targets import SQL_BROWSER, required_browser_targets
+from lane_targets import SQL_BROWSER, SYSTEM_REPLAY_CASE, required_browser_targets
 from signals_context import actions, inherited_artifact_attempts
 from signals_evidence import artifacts
 
@@ -119,6 +119,42 @@ def validate_focused_junit(path, targets, optional_skips):
     return counts
 
 
+def system_replay_evidence(directory, candidate):
+    report = directory / "system-replay.json"
+    payload = json.loads(report.read_text())
+    if (
+        not isinstance(payload, dict)
+        or payload.get("schema") != "system-replay-1"
+        or payload.get("status") != "PASS"
+    ):
+        raise ValueError("System replay report is malformed or did not pass")
+    if (
+        not re.fullmatch(r"[0-9a-f]{40}", candidate or "")
+        or payload.get("revision") != candidate
+    ):
+        raise ValueError("System replay report must match the candidate revision")
+    module, name = SYSTEM_REPLAY_CASE.split("::")
+    classname = module.removesuffix(".py").replace("/", ".")
+    cases, _, _ = junit(directory / "junit.xml")
+    case = next(
+        (
+            case
+            for case in cases
+            if case.attrib.get("classname") == classname
+            and case.attrib.get("name") == name
+        ),
+        None,
+    )
+    if case is None or case_status(case) != "PASS":
+        raise ValueError(f"Passing system replay case not found: {SYSTEM_REPLAY_CASE}")
+    return dict(
+        case=SYSTEM_REPLAY_CASE,
+        revision=candidate,
+        report=str(report),
+        seconds=float(case.get("time")) if case.get("time") is not None else None,
+    )
+
+
 def validate(artifact, lane, shard):
     report, path = artifact["report"], artifact["path"]
     if (
@@ -170,6 +206,7 @@ def validate(artifact, lane, shard):
                 required_browser_targets(targets),
                 policy["preflight_optional_skips"],
             )
+            system_replay_evidence(sql, report.get("tested_sha"))
         else:
             toolchain = json.loads((path / "toolchain.json").read_text())
             if not isinstance(toolchain, dict) or (

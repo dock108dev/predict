@@ -41,6 +41,7 @@ jobs:
       selection: ${{ steps.plan.outputs.selection }}
       verified_sha: ${{ steps.preflight.outputs.verified_sha }}
       portable_verified_sha: ${{ steps.preflight.outputs.portable_verified_sha }}
+      system_replay_verified_sha: ${{ steps.preflight.outputs.system_replay_verified_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,6 +63,8 @@ jobs:
       - name: Install the focused browser engine
         if: fromJSON(steps.plan.outputs.selection).browser
         run: python -m playwright install --with-deps chromium
+      - uses: ./.github/actions/replay-proxy
+        if: fromJSON(steps.plan.outputs.selection).system_replay
       - name: Run selected browser, PostgreSQL and portable tests
         id: preflight
         if: fromJSON(steps.plan.outputs.selection).browser || fromJSON(steps.plan.outputs.selection).postgres || fromJSON(steps.plan.outputs.selection).portable
@@ -70,6 +73,7 @@ jobs:
           RELEASE_SELECTION: ${{ steps.plan.outputs.selection }}
           POSTGRES_PREFLIGHT: ${{ fromJSON(steps.plan.outputs.selection).postgres }}
           PORTABLE_PREFLIGHT: ${{ fromJSON(steps.plan.outputs.selection).portable }}
+          SYSTEM_REPLAY_PREFLIGHT: ${{ fromJSON(steps.plan.outputs.selection).system_replay }}
         run: |
           python scripts/ci/fast_checks.py --preflight
           if [[ "$POSTGRES_PREFLIGHT" == 'true' ]]; then
@@ -77,6 +81,9 @@ jobs:
           fi
           if [[ "$PORTABLE_PREFLIGHT" == 'true' ]]; then
             printf 'portable_verified_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$SYSTEM_REPLAY_PREFLIGHT" == 'true' ]]; then
+            printf 'system_replay_verified_sha=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           fi
       - name: Keep focused preflight evidence
         if: always() && steps.plan.outcome == 'success' && (fromJSON(steps.plan.outputs.selection).browser || fromJSON(steps.plan.outputs.selection).postgres || fromJSON(steps.plan.outputs.selection).portable)
@@ -112,6 +119,7 @@ jobs:
           RELEASE_SELECTION: ${{ needs.candidate.outputs.selection }}
           RELEASE_POSTGRES_VERIFIED_SHA: ${{ needs.candidate.outputs.verified_sha }}
           RELEASE_PORTABLE_VERIFIED_SHA: ${{ needs.candidate.outputs.portable_verified_sha }}
+          RELEASE_SYSTEM_REPLAY_VERIFIED_SHA: ${{ needs.candidate.outputs.system_replay_verified_sha }}
           GH_TOKEN: ${{ github.token }}
           SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
           SSH_KNOWN_HOSTS: ${{ vars.HETZNER_KNOWN_HOSTS }}

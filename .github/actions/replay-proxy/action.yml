@@ -1,0 +1,13 @@
+name: Disposable replay proxy
+description: Make Caddy available to the signed-in system replay without starting a service.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        work=$(mktemp -d "$RUNNER_TEMP/predict-replay-caddy.XXXXXX")
+        image=$(python -c 'from tests.system_replay.compose_proxy import CADDY_IMAGE; print(CADDY_IMAGE)')
+        docker run --rm --network none --entrypoint /bin/cat "$image" /usr/bin/caddy > "$work/caddy"
+        chmod +x "$work/caddy"
+        "$work/caddy" version
+        printf 'CADDY_BIN=%s\n' "$work/caddy" >> "$GITHUB_ENV"

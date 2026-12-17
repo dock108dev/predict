@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Use a disposable Compose project, disabled source policy, and generated
-# database credentials. Provider credentials and owner state stay outside it.
+# Preserve the role and rollback checks on disabled sources, then run the
+# shared provider replay in a fresh disposable project.
+replay_python=${PREDICT_REPLAY_PYTHON:-python3}
+report_root=${PREDICT_CI_REPORT_ROOT:-test-results/compose-rehearsal}
 scratch=$(mktemp -d)
 project="predict-smoke-$$"
-web=http://127.0.0.1:8784
-proxy_socket="$scratch/proxy/web.sock"
-sed "s|source: /run/predict-owner-proxy|source: $scratch/proxy|" deploy/compose.yml > "$scratch/compose.yml"
+web=$("$replay_python" -m tests.system_replay.compose_proxy "$scratch")
+sed 's|source: /run/predict-owner-proxy|source: ./proxy|' deploy/compose.yml > "$scratch/compose.yml"
 sed 's|./state:/predict/.local:ro|./state:/predict/.local|' "$scratch/compose.yml" > "$scratch/compose-legacy.yml"
 manifest=compose.yml
 mkdir -p "$scratch"/{state,socket,provider-secrets,archive,owner-auth,proxy}
@@ -28,11 +29,12 @@ chmod 0777 "$scratch/archive"
 chmod 0644 "$scratch/archive/.predict-archive-id"
 
 compose() {
-    docker compose --env-file /dev/null -f "$scratch/$manifest" -p "$project" --profile collection --profile archive "$@"
+    docker compose --env-file /dev/null -f "$scratch/$manifest" -f "$scratch/proxy.yml" \
+        -p "$project" --profile collection --profile archive "$@"
 }
 
 request() {
-    curl --unix-socket "$proxy_socket" --netrc-file "$scratch/owner.netrc" -H 'Host: 127.0.0.1:8784' "$@"
+    curl --netrc-file "$scratch/owner.netrc" "$@"
 }
 
 ledger_write_access() {
@@ -114,6 +116,11 @@ compose up -d --no-deps --wait --wait-timeout 180 web
 ledger_write_access web allowed
 manifest=compose.yml
 compose up -d --no-deps --wait --wait-timeout 180 web
+compose up -d --no-deps replay_proxy
+for _ in {1..25}; do
+    if request -fsS "$web/" >/dev/null 2>&1; then break; fi
+    sleep 0.2
+done
 ledger_write_access web denied
 ledger_write_access collector allowed
 first=$(request -fsS "$web/api/admin/status" | jq -er 'select(.dispatch_enabled == false and .data_runtime.healthy) | .runtime_id')
@@ -133,7 +140,7 @@ done
 request -fsS "$web/api/research/catalog" > "$scratch/research-catalog.json"
 jq -e '.schema == "predict-research-catalog-1" and .provider_requests == 0 and .scheduled_calculations == 0' "$scratch/research-catalog.json" >/dev/null
 catalog_token=$(jq -er '.token' "$scratch/research-catalog.json")
-request -fsS -X DELETE -H 'Origin: http://127.0.0.1:8784' -H 'Content-Type: application/json' "$web/api/research/read?token=$catalog_token" >/dev/null
+request -fsS -X DELETE -H "Origin: $web" -H 'Content-Type: application/json' "$web/api/research/read?token=$catalog_token" >/dev/null
 compose exec -T web python -c '
 from app.storage.store import connect
 
@@ -155,12 +162,23 @@ PREDICT_WEB_IMAGE="$project:web-update" compose up -d --no-deps --wait web
 [[ $(compose ps --status running --quiet db collector archive | sort) == "$data_containers" ]]
 after=$(request -fsS "$web/api/admin/status" | jq -er '.runtime_id')
 [[ "$before" == "$after" ]]
-[[ $(curl --unix-socket "$proxy_socket" --netrc-file "$scratch/owner.netrc" -s -o /dev/null -w '%{http_code}' -H 'Host: unrelated.invalid' "$web/") == 403 ]]
+compose exec -T web python - <<'PY'
+from base64 import b64encode
+import socket
+
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(5)
+    connection.connect("/run/predict-owner-proxy/web.sock")
+    auth = b64encode(b"fixture:predict-compose-fixture")
+    connection.sendall(b"GET / HTTP/1.1\r\nHost: unrelated.invalid\r\nAuthorization: Basic " + auth + b"\r\n\r\n")
+    with connection.makefile("rb") as response:
+        assert response.readline().startswith(b"HTTP/1.1 403"), "Foreign Host reached the owner workspace"
+PY
 ledger_write_access web denied
 
 # Stop travels through the ordinary web endpoint to the collector. Both the
 # SQL controls and independently stored ledger must remain after a restart.
-request -fsS -X POST -H 'Origin: http://127.0.0.1:8784' -H 'Content-Type: application/json' \
+request -fsS -X POST -H "Origin: $web" -H 'Content-Type: application/json' \
     --data '{"action":"stop"}' "$web/api/admin/current" |
     jq -e '.data_runtime.global_stopped' >/dev/null
 compose up -d --no-deps --force-recreate --wait --wait-timeout 180 collector
@@ -341,3 +359,6 @@ migrator python -m app.storage maintain | jq -e 'has("after_bytes") and has("rew
 [[ $(db_psql -Atqc "$manifest_sql") == "$ledger" ]]
 [[ $(db_psql -Atqc "SELECT encode(id,'hex') FROM public.odds_archive_stage") == "$staged" ]]
 echo 'Verified split reactivation, restricted migration status and maintenance on the same volume.'
+
+compose stop web collector archive replay_proxy
+"$replay_python" -m tests.system_replay.compose --report-dir "$report_root/system"

@@ -8,7 +8,11 @@ on:
         type: boolean
         default: false
       compose_rehearsal:
-        description: Also boot disposable role images and rehearse web replacement
+        description: Also rehearse web replacement and run provider replay through built roles
+        type: boolean
+        default: false
+      system_benchmark:
+        description: Also record two ordinary and two busy source-to-screen replays
         type: boolean
         default: false
 
@@ -34,17 +38,59 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          python: '3.14'
+          browser: 'true'
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
       - name: Build local candidate roles
         run: |
           docker build --target web -t predict-rehearsal-web .
           docker build --target collector -t predict-rehearsal-collector .
           docker build --target archive -t predict-rehearsal-archive .
-      - name: Exercise fresh storage and role replacement without provider credentials
+      - name: Exercise fresh storage and signed-in provider replay through built roles
         env:
           PREDICT_WEB_IMAGE: predict-rehearsal-web
           PREDICT_COLLECTOR_IMAGE: predict-rehearsal-collector
           PREDICT_ARCHIVE_IMAGE: predict-rehearsal-archive
+          PREDICT_CI_REPORT_ROOT: test-results/compose-rehearsal
         run: bash deploy/smoke.sh
+      - name: Retain built-role replay evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compose-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/compose-rehearsal/
+          if-no-files-found: error
+          retention-days: 14
+  system-benchmark:
+    name: Optional source-to-screen performance baseline
+    if: inputs.system_benchmark
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          python: '3.14'
+          browser: 'true'
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+      - uses: ./.github/actions/replay-proxy
+      - name: Measure the identical replay under both workloads
+        env:
+          PG_CONFIG: /usr/lib/postgresql/16/bin/pg_config
+        run: python scripts/ci/system_benchmark.py --report-dir test-results/system-benchmark
+      - name: Retain workload, samples and summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: system-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/system-benchmark/
+          if-no-files-found: error
+          retention-days: 14
   offline:
     name: Offline checks
     needs: quality
@@ -185,6 +231,7 @@ jobs:
       - name: Install matching Chromium and Linux system libraries
         id: chromium
         run: python -m playwright install --with-deps chromium
+      - uses: ./.github/actions/replay-proxy
       - name: Offline ordinary journey and keyboard checks
         id: browser
         env:
