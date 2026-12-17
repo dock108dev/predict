@@ -615,7 +615,7 @@ class NativeTrading:
                 return True
         return False
 
-    def _book_plan(self, venue_filter):
+    def _book_plan(self, venue_filter, stream=None):
         at = self.now()
         self.planned_books[venue_filter] = planned = {}
         if venue_filter == 'novig':
@@ -654,6 +654,15 @@ class NativeTrading:
 
         result, stream_pmus = {}, {}
         for venue, groups in by_venue.items():
+            if venue == "polymarket_us":
+                stream_pmus = pmus_subscriptions({cid: b for sides in groups.values() for cid, b in sides.items()},
+                    at=at, references=self.references)
+                if stream is not None and stream.matches_scope(stream_pmus):
+                    # Quiet synchronized images need no fallback slot. An
+                    # incomplete image or a subscription change can need REST.
+                    groups = {key: sides for key, sides in groups.items() if not all(
+                        cid in stream_pmus and stream.covers(b) for cid, b in sides.items()
+                    )}
             ranked = [rank(item) for item in groups.items()]
             limit = BOOKS_PER_TURN[venue]
             oldest = at - COLD_BOOK_INTERVAL
@@ -712,9 +721,6 @@ class NativeTrading:
                 if venue != "novig":
                     self.attempted[key] = at
                 result.update(bindings)
-            if venue == "polymarket_us":
-                stream_pmus = pmus_subscriptions({cid: b for sides in groups.values() for cid, b in sides.items()},
-                    at=at, references=self.references)
         return result, stream_pmus
 
     def _identity_scope(self, venue, attempted):
@@ -1161,7 +1167,7 @@ class NativeTrading:
                     await stream.close()
                 await asyncio.sleep(1)
                 continue
-            plan, stream_pmus = self._book_plan(venue)
+            plan, stream_pmus = self._book_plan(venue, stream)
             checked = self.now()
             # A stream can receive a new depth image even between planned HTTP turns.
             has_inventory = activity.get("bindings")

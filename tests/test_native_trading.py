@@ -330,6 +330,66 @@ def test_ready_stream_publishes_while_unrelated_rest_book_is_pending(monkeypatch
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("stream_state", ["settled", "missing_image", "changed_scope"])
+def test_pmus_fallback_slots_serve_due_books_outside_covered_stream(monkeypatch, stream_state):
+    from app.collection.native_trading import BOOKS_PER_TURN, NativeTrading
+    from app.collection.native_trading_pmus_stream import MAX_SLUGS, DashboardMarketStream
+    from tests.test_dashboard_pmus_stream import AT as stream_at
+    from tests.test_dashboard_pmus_stream import binding as pmus_binding
+
+    async def exercise():
+        cutoff = stream_at + timedelta(seconds=6)
+        trader = NativeTrading(None, now=lambda: stream_at)
+        stream = DashboardMarketStream(now=lambda: stream_at, allowed=lambda: True)
+        capacity = BOOKS_PER_TURN["polymarket_us"]
+        streamed = [f"covered-{i:02d}" for i in range(MAX_SLUGS)]
+        alternates = [f"rest-{i:02d}" for i in range(capacity + 1)]
+        for route in streamed + alternates:
+            for side in ("Long", "Short"):
+                trader.bindings[route, side] = pmus_binding(route, hours=1, main=route in streamed, side=side)
+                trader.references[route, side] = cutoff
+        for route in streamed:
+            exact_market = ("27", route, "Long", "Short")
+            stream.wanted_markets[route] = exact_market
+            stream.images[route] = {"market_identity": exact_market}
+        stream.wanted = frozenset(stream.wanted_markets)
+        witness = streamed[0]
+        if stream_state == "missing_image":
+            stream.images.pop(witness)
+        elif stream_state == "changed_scope":
+            for side in ("Long", "Short"):
+                trader.references.pop((witness, side))
+
+        async def quiet_stream(scope, deadline, **_):
+            assert deadline == cutoff
+            assert len({row["route"] for row in scope.values()}) == MAX_SLUGS
+            return {}
+
+        requested = set()
+
+        async def read_rest(bindings, deadline, *, batch, dashboard):
+            assert deadline == cutoff and batch and dashboard
+            requested.update(bindings)
+            return {}
+
+        monkeypatch.setattr(trader, "synchronized", lambda *args, **kwargs: {})
+        monkeypatch.setattr(stream, "read", quiet_stream)
+        plan, desired = trader._book_plan("polymarket_us", stream)
+        planned_routes = {route for route, _ in plan}
+        assert len(planned_routes) == capacity
+        await trader.read_exchanges(SimpleNamespace(read_native=read_rest), stream, plan, desired, cutoff)
+        if stream_state == "changed_scope":
+            assert not any((witness, side) in desired for side in ("Long", "Short"))
+            assert {(witness, "Long"), (witness, "Short")} <= requested
+        else:
+            expected = alternates[:capacity]
+            if stream_state == "missing_image":
+                expected = [witness, *expected[:-1]]
+            assert requested == {(route, side) for route in expected for side in ("Long", "Short")}
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("slow_stage", ["read", "write", "failed_write"])
 def test_novig_discovery_publishes_during_a_slower_venue_catalog(monkeypatch, slow_stage):
     from app.collection import native_trading as collector

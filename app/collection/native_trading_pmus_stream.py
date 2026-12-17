@@ -145,6 +145,11 @@ class DashboardMarketStream:
             if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
                 raise result
 
+    def matches_scope(self, bindings):
+        return self.wanted_markets.items() == {
+            (binding['route'], _market_identity(binding)) for binding in bindings.values()
+        }
+
     def covers(self, binding):
         image = self.images.get(binding['route'])
         identity = _market_identity(binding)

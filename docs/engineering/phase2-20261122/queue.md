@@ -34,7 +34,19 @@ before dispatch. Shutdown joins owned reads before closing the shared
 pool. A one-connection HTTP/1.1 replay reproduces the next-request
 failure on the installed baseline and verifies that the repaired
 client closes the first connection and then returns HTTP 200.
-The local gate passed 331 portable and 39 PostgreSQL cases.
+
+At 9:16 PM, a direct read of Polymarket US Under 213.5 returned 28¢
+while Markets still held 27¢. The normal collector committed 28¢ at
+9:20:13 PM. The signed-in board showed it at 33 seconds old and the
+same Kalshi spread at 32¢ and 47 seconds old. The protected
+Lakers–Minnesota capture committed at 9:20:12 PM before its deadline.
+
+In the scheduler replay, 32 quiet stream markets took all six planned
+slots for five consecutive turns without dispatching a REST request.
+The planner now assigns the existing six slots after accounting for
+settled stream coverage. An absent image or changed subscription keeps
+the exact market eligible for fallback. The combined local gate passed
+443 portable and 106 PostgreSQL cases.
 
 ## December 15 follow-up — workspace color and owner credential staging
 
