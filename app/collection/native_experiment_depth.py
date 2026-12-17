@@ -10,6 +10,7 @@ from hashlib import sha256
 from urllib.parse import quote, unquote
 from uuid import uuid4
 
+import anyio
 import httpx
 
 from app.adapters import kalshi, polymarket_us
@@ -362,6 +363,7 @@ class NativeExperimentDepth:
         self.inflight = {}
         self.read_waiters = Counter()
         self.last_pmus_dispatch = float('-inf')
+        self.closed = False
 
     async def dashboard_call(self, work, config):
         """Track optional HTTP allowance separately from checkpoint traffic."""
@@ -394,10 +396,10 @@ class NativeExperimentDepth:
         return self
 
     async def __aexit__(self, *_):
-        tasks = [task for task, _ in self.inflight.values()]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        self.closed = True
+        # Active requests own transport cleanup even after their last reader
+        # leaves. Close the pool only after those requests have released it.
+        await asyncio.gather(*(task for task, _ in self.inflight.values()), return_exceptions=True)
         await self.client.aclose()
 
     def _failed_read(self, url, started, cutoff, reason, receipt_id):
@@ -410,9 +412,10 @@ class NativeExperimentDepth:
         """Share one in-flight HTTP receipt across exact, overlapping consumers.
 
         Every waiter still enforces its own cutoff. Cancellation of one paper
-        decision cannot cancel an independent Dashboard consumer or vice versa.
-        Completed reads are never re-dated or used to renew their freshness.
+        decision leaves any other consumer and the transport cleanup intact.
         """
+        if self.closed:
+            return None, None, 'source_paused'
         if cutoff <= self.now():
             return None, None, 'cutoff_passed'
         task = self._reserve_read(venue, url, cutoff, params=params, body_limit=body_limit, paced=paced)
@@ -469,20 +472,16 @@ class NativeExperimentDepth:
         self.read_waiters[task] -= 1
         if not self.read_waiters[task]:
             del self.read_waiters[task]
-            if not task.done():
-                # A superseded turn releases both undispatched work and its
-                # transport slot. A peer with a later cutoff keeps ownership.
-                task.cancel()
 
     async def _read_owned(self, venue, url, latest, *, params=None, body_limit=512 * 1024, paced=False):
         async with self.semaphores[venue]:
             loop = asyncio.get_running_loop()
             while True:
-                if not self.allowed(venue):
+                if self.closed or not self.allowed(venue):
                     return None, None, 'source_paused'
                 sent = self.now()
                 remaining = (latest[0] - sent).total_seconds()
-                if remaining <= 0:
+                if remaining <= 0 or not self.read_waiters[asyncio.current_task()]:
                     return None, None, 'cutoff_passed'
                 if self.blocked_until.get(venue, sent) > sent:
                     return None, None, 'throttled'
@@ -501,7 +500,9 @@ class NativeExperimentDepth:
             size = 0
             receipt_id = f'{venue}:{uuid4().hex}'
             try:
-                async with asyncio.timeout(self.timeout):
+                # httpcore shields pool cleanup with AnyIO. A task-level
+                # cancellation here can leave a dead connection in the pool.
+                with anyio.fail_after(self.timeout):
                     async with self.client.stream('GET', url, params=params, timeout=self.timeout) as response:
                         chunks = []
                         async for chunk in response.aiter_bytes():

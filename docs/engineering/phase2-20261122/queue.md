@@ -2,6 +2,40 @@
 
 The [Predict redesign delivery tracker](../../design/redesign-delivery.md) records the Markets, Games and quantitative research assignment. This queue retains the operational pipeline and release history.
 
+## December 16 — Kalshi and Polymarket US book transport recovery
+
+At 9:05 PM Eastern, signed-in Markets ranked the Lakers −7.5 Kalshi
+offer at 25¢ and +15.35% recorded EV with a book over two hours old. The
+selected BetMGM reference was from 9:02 PM. Manual refresh advanced the
+board timestamp and returned the same venue receipt. The Polymarket US
+Under 213.5 for the game used a 1:35 PM REST observation, while the
+stream continued to publish other instruments for the same game.
+
+The hosted collector on `796141be` was still planning Kalshi reads.
+Its last successful Kalshi response was 6:59:43 PM. The retained
+Kalshi transport sample included 84 attempts without an HTTP status.
+A fresh client inside the collector container reached the same venue
+and returned a 32¢ ask for the exact spread. The running collector
+held 100 peer-closed TLS sockets, 98 on the Kalshi endpoint. The REST
+client is shared by both venues. Recent SportsGameOdds receipts
+were still committing, including the reference for this spread.
+
+The collector-only restart at 9:11 PM followed the active capture
+preflight. Dispatch resumed with no Stop or source pause. At 9:12:22 PM
+Kalshi received the exact 32¢ book, committed it at 9:12:25 PM, and
+recalculated recorded EV to −9.46%. Polymarket US REST resumed for
+multiple markets, including an exact same-game instrument with a
+retained earlier transport failure. The signed-in board showed fresh
+Kalshi quotes through the ordinary game search.
+
+The native REST client now lets its bounded transport finish pool
+cleanup after a caller's cutoff. Queued work checks for a live reader
+before dispatch. Shutdown joins owned reads before closing the shared
+pool. A one-connection HTTP/1.1 replay reproduces the next-request
+failure on the installed baseline and verifies that the repaired
+client closes the first connection and then returns HTTP 200.
+The local gate passed 331 portable and 39 PostgreSQL cases.
+
 ## December 15 follow-up — workspace color and owner credential staging
 
 The owner chose Soft Outline in steel blue with a 20% hover tint. In the

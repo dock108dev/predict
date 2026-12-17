@@ -155,7 +155,7 @@ def test_timed_out_turn_releases_transport_and_skips_its_queued_pull():
             return httpx.Response(200, json={})
 
         async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
-                                         concurrency=1) as client:
+                                         concurrency=1, timeout=0.25) as client:
             cutoff = datetime.now(timezone.utc) + timedelta(milliseconds=80)
             slow = asyncio.create_task(client._read('kalshi', 'https://fixture/slow', cutoff))
             await started.wait()
@@ -165,6 +165,63 @@ def test_timed_out_turn_releases_transport_and_skips_its_queued_pull():
             fresh = await client._read('kalshi', 'https://fixture/fresh', client.now() + timedelta(seconds=1))
             assert fresh[2] is None
             assert requests == ['slow', 'fresh']
+
+    asyncio.run(run())
+
+
+def test_caller_cutoff_leaves_native_http_pool_cleanup_intact():
+    async def run():
+        cleanup_started = asyncio.Event()
+        finish_cleanup = asyncio.Event()
+        first_socket_closed = asyncio.Event()
+        requests = []
+
+        async def serve(reader, writer):
+            try:
+                request = await reader.readuntil(b'\r\n\r\n')
+                route = request.split(b' ', 2)[1]
+                requests.append(route)
+                if route == b'/slow':
+                    writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n{')
+                    await writer.drain()
+                    writer.write_eof()
+                    await reader.read()
+                    first_socket_closed.set()
+                else:
+                    writer.write(b'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}')
+                    await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        class TracedTransport(httpx.AsyncHTTPTransport):
+            async def handle_async_request(self, request):
+                async def trace(name, _):
+                    if name == 'http11.response_closed.started':
+                        # Hold httpcore at the point where it still owns the connection.
+                        cleanup_started.set()
+                        await finish_cleanup.wait()
+
+                if request.url.path == '/slow':
+                    request.extensions['trace'] = trace
+                return await super().handle_async_request(request)
+
+        async with await asyncio.start_server(serve, '127.0.0.1', 0) as server:
+            origin = f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}'
+            transport = TracedTransport(limits=httpx.Limits(max_connections=1))
+            async with NativeExperimentDepth(client=httpx.AsyncClient(transport=transport), timeout=0.6) as client:
+                try:
+                    result = await client._read('kalshi', origin + '/slow', client.now() + timedelta(seconds=0.25))
+                finally:
+                    finish_cleanup.set()
+                assert result == (None, None, 'cutoff_passed')
+                assert cleanup_started.is_set()
+                body, receipt, reason = await client._read(
+                    'kalshi', origin + '/fresh', client.now() + timedelta(seconds=1))
+                assert (body, reason) == ({}, None)
+                assert receipt['status'] == 200
+                await asyncio.wait_for(first_socket_closed.wait(), timeout=1)
+                assert requests == [b'/slow', b'/fresh']
 
     asyncio.run(run())
 
