@@ -916,6 +916,7 @@ class NativeTrading:
         scopes = {}
         distant = {}
         urgent = set()
+        subscribed = self.stream.wanted if venue == "polymarket_us" and self.stream is not None else ()
         for cid, binding in self.bindings.items():
             if binding["venue"] != venue:
                 continue
@@ -936,8 +937,10 @@ class NativeTrading:
                     distant[key] = min(distant.get(key, not exact), not exact)
                 continue
             priced_until = self.priced_expiries.get(cid)
-            if (deadline and priced_until and priced_until > at - COLD_BOOK_INTERVAL
-                    and stamp(deadline) <= at + timedelta(seconds=READ_SECONDS)):
+            if binding.get("route") in subscribed or (
+                deadline and priced_until and priced_until > at - COLD_BOOK_INTERVAL
+                and stamp(deadline) <= at + timedelta(seconds=READ_SECONDS)
+            ):
                 urgent.add(key)
             priced = bool(venue == "kalshi" and priced_until and priced_until > at - COLD_BOOK_INTERVAL)
             expires = stamp(deadline) if priced and deadline else at
@@ -955,18 +958,18 @@ class NativeTrading:
             default=None,
         )
         # An order-book receipt cannot renew the independent catalog terms.
-        # Give one sparse turn to distant inventory without deferring a
-        # priced near occurrence whose terms can expire during a read.
+        # Give one sparse turn to distant inventory behind near subscriptions
+        # and priced near occurrences whose terms can expire during a read.
         if urgent:
             return min(urgent, key=lambda key: (scopes[key], key[1], key[0]))
         if any(start > at + IDENTITY_PRIORITY_WINDOW and at - previous < DISTANT_IDENTITY_INTERVAL
                for (_, start), previous in attempted.items()):
             return near
-        if venue == "polymarket_us" and self.stream is not None:
-            subscribed = pmus_distant_scope(self.bindings.values(), at=at, subscribed=self.stream.wanted,
+        if subscribed:
+            subscribed_scope = pmus_distant_scope(self.bindings.values(), at=at, subscribed=subscribed,
                 attempted=attempted, lead=IDENTITY_RECHECK_LEAD)
-            if subscribed is not None:
-                return subscribed
+            if subscribed_scope is not None:
+                return subscribed_scope
         return min(distant, key=lambda key: (
             attempted.get(key, at - timedelta(days=1)), distant[key], key[1], key[0],
         ), default=near)
