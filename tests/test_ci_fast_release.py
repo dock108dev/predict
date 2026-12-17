@@ -3,6 +3,9 @@
 from pathlib import Path
 from runpy import run_path
 from types import SimpleNamespace
+import json
+import os
+import sys
 import time
 
 import pytest
@@ -41,12 +44,17 @@ def release(tmp_path, monkeypatch):
         def run(self, command, **kwargs):
             self.commands.append(command)
             if command[0] == "ssh":
+                request = kwargs["stdin"].splitlines()
                 self.requests.append(kwargs["stdin"])
+                digests = " ".join(line.split()[0] for line in request[4:])
+                (self.directory / "server-release.log").write_text(
+                    f"PREDICT_RELEASE_DEPLOYED {request[1]} {digests}\n"
+                )
             if command[:2] == ["git", "rev-parse"]:
                 value = self.checkout
             elif command[:2] == ["gh", "api"]:
                 value = self.tips.pop(0)
-            elif command == ["python", "deploy/image-inputs.py"]:
+            elif command == [sys.executable, "deploy/image-inputs.py"]:
                 value = "\n".join(role + " " + "b" * 64 for role in module["ROLES"])
             elif command == ["python", "scripts/ci/fast_checks.py"]:
                 value = "focused checks passed"
@@ -83,14 +91,19 @@ def test_main_advancing_before_build_or_handoff_never_contacts_server(
     release, tips, maintenance
 ):
     release.schema_maintenance = maintenance
+    release.result["schema_maintenance"] = maintenance
     release.tips = list(tips)
     release.execute()
+    if release.result["status"] == "PASS":
+        release.handoff(dict(release.result))
     assert release.result["status"] == "SKIPPED"
     assert not release.result["deployed"]
     assert not any(command[0] == "ssh" for command in release.commands)
 
 
-def test_publish_only_has_no_server_or_main_requirement(release):
+def test_publish_only_has_no_server_or_main_requirement(release, monkeypatch):
+    for name in module["SSH_VARIABLES"]:
+        monkeypatch.delenv(name)
     release.publish_only = True
     release.execute()
     assert release.result["status"] == "PASS"
@@ -101,10 +114,12 @@ def test_publish_only_has_no_server_or_main_requirement(release):
 
 def test_current_checked_revision_hands_only_pinned_manifest_to_server(release):
     release.execute()
+    assert not release.requests and not release.result["deployed"]
+    release.handoff(dict(release.result))
     assert release.result["status"] == "PASS" and release.result["deployed"]
     assert sum(command[0] == "ssh" for command in release.commands) == 1
     assert len(release.result["images"]) == 3
-    assert release.requests[0].startswith("predict-images-fast-v1\n")
+    assert release.requests[0].startswith("predict-images-fast-v2\n" + SHA + "\n")
 
 
 @pytest.mark.parametrize(
@@ -136,13 +151,16 @@ def test_fast_release_reports_confirmed_pending_schema(
 
 def test_schema_maintenance_sends_checked_full_protocol_past_fast_budget(release):
     release.schema_maintenance = True
+    release.result["schema_maintenance"] = True
     release.started = int(time.time()) - 120
     release.execute()
+    release.handoff(dict(release.result))
     assert release.result["status"] == "PASS" and release.result["deployed"]
     assert ["python", "scripts/ci/fast_checks.py"] in release.commands
     (request,) = release.requests
     assert request.splitlines() == [
-        "predict-images-v1",
+        "predict-images-v2",
+        SHA,
         "fixture",
         "fixture-token",
         *(
@@ -150,6 +168,81 @@ def test_schema_maintenance_sends_checked_full_protocol_past_fast_budget(release
             for image in release.result["images"]
         ),
     ]
+
+
+@pytest.mark.parametrize("change", ["sha", "inputs", "digest", "role"])
+def test_handoff_rejects_manifest_that_does_not_match_checked_roles(release, change):
+    release.execute()
+    prepared = json.loads(json.dumps(release.result))
+    if change == "sha":
+        prepared["sha"] = "b" * 40
+    else:
+        prepared["images"][0][change] = "f" * 64
+    with pytest.raises(ValueError, match="checked|Checked"):
+        release.handoff(prepared)
+    assert not release.requests
+
+
+@pytest.mark.parametrize("outcome", ["superseded", "wrong-digest"])
+def test_handoff_requires_authoritative_host_receipt(release, outcome):
+    release.execute()
+    original_run = release.run
+
+    def run(command, **kwargs):
+        result = original_run(command, **kwargs)
+        if command[0] == "ssh":
+            receipt = (
+                f"PREDICT_RELEASE_SUPERSEDED {SHA}"
+                if outcome == "superseded"
+                else f"PREDICT_RELEASE_DEPLOYED {SHA} wrong-digests"
+            )
+            (release.directory / "server-release.log").write_text(receipt + "\n")
+        return result
+
+    release.run = run
+    if outcome == "superseded":
+        release.handoff(dict(release.result))
+        assert release.result["status"] == "SKIPPED"
+        assert release.result["host_unchanged"]
+    else:
+        with pytest.raises(RuntimeError, match="Host did not confirm"):
+            release.handoff(dict(release.result))
+    assert not release.result["deployed"]
+
+
+def test_ssh_sentinel_cannot_enter_worker_environment_or_artifacts(
+    release, monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+    environments = []
+    for name in module["SSH_VARIABLES"]:
+        monkeypatch.setenv(name, "fixture-ssh-sentinel")
+
+    def run(command, *, env, stderr, **kwargs):
+        environments.append(env)
+        # Model a subprocess that prints the environment inherited by the command.
+        stderr.write(
+            " ".join(env.get(name, "") for name in module["SSH_VARIABLES"]).encode()
+        )
+        return SimpleNamespace(returncode=0, stdout="synthetic execution")
+
+    monkeypatch.setattr("subprocess.run", run)
+    parent = module["Release"].run
+    for command, name in (
+        (["git"], "checkout"),
+        (["python"], "focused-checks"),
+        (["bash"], "private-proxy"),
+        (["docker"], "web-build"),
+        (["docker"], "web-publish"),
+        (["ssh"], "server-release"),
+    ):
+        parent(release, command, name=name, env=os.environ)
+    release.report()
+    assert len(environments) == 6
+    assert all(not (set(module["SSH_VARIABLES"]) & env.keys()) for env in environments)
+    for artifact in tmp_path.rglob("*"):
+        if artifact.is_file():
+            assert b"fixture-ssh-sentinel" not in artifact.read_bytes()
 
 
 def test_only_fast_preparation_uses_the_preparation_deadline(release, monkeypatch):

@@ -336,10 +336,30 @@ class SGODashboardDelivery(PregameFixture):
                 side_effect=AssertionError("Web read dispatched HTTP"),
             )
         )
-        passive_projection = self.enterContext(
+
+        def size_withdrawn_reference(
+            record, receipt, link, reference, reference_until, reason, **inputs
+        ):
+            # Qualified Follow reads must use the published EV. After withdrawal
+            # the saved observation lacks a posted-stake projection, but the
+            # current venue book can still answer the posted sizing question.
+            self.assertIsNone(
+                reference, "A qualified passive read recalculated an offer"
+            )
+            self.assertIsNone(reference_until)
+            self.assertTrue(reason)
+            self.assertEqual(receipt["market_id"], book["market_id"])
+            self.assertTrue(inputs["at_posted_price"])
+            self.assertEqual(Fraction(inputs["stake"]), 25)
+            self.assertIsNone(inputs["target_profit"])
+            return native_trading.projection(
+                record, receipt, link, reference, reference_until, reason, **inputs
+            )
+
+        withdrawal_sizing = self.enterContext(
             patch(
                 "app.storage.native_trading_dashboard.projection",
-                side_effect=AssertionError("Passive web read recalculated an offer"),
+                side_effect=size_withdrawn_reference,
             )
         )
         with patch("app.dashboard.research_api.connect", self.connect):
@@ -706,6 +726,10 @@ class SGODashboardDelivery(PregameFixture):
                     "innerWidth === 390 && document.documentElement.scrollWidth === innerWidth"
                 )
             )
+            await tab.wait_for_function(
+                "revision => window.sgoFollowResult?.preview_offer?.revision === revision",
+                arg=withdrawn["revision"],
+            )
 
             packets = [await response.json() for response in responses]
             self.assertFalse(external)
@@ -741,7 +765,13 @@ class SGODashboardDelivery(PregameFixture):
                 )
             ]
             self.assertTrue(matching)
-            self.assertIsNone(matching[-1]["result"]["liquidity"]["modeled_net_ev"])
+            depth = matching[-1]["result"]["liquidity"]
+            self.assertIsNone(depth["modeled_net_ev"])
+            self.assertEqual(depth["price_limit_policy"], "explicit_limit")
+            self.assertEqual(
+                depth["limit_price"], withdrawn["posted"]["native_price_probability"]
+            )
+            self.assertEqual(depth["intended_stake_usd"], "25")
             await tab.wait_for_function(
                 "exact => new Set(sgoPaints.filter(frame => frame.exact === exact).map(frame => frame.surface)).size === 2",
                 arg=exact(withdrawn),
@@ -997,6 +1027,6 @@ class SGODashboardDelivery(PregameFixture):
             self.assertEqual(filtered["provider_requests"], 0)
             self.assertEqual(filtered["scheduled_calculations"], 0)
             provider_http.assert_not_awaited()
-            passive_projection.assert_not_called()
+            withdrawal_sizing.assert_called()
             print(json.dumps(dict(sgo_frames=measurements)))
             await browser.close()

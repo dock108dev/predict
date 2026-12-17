@@ -19,6 +19,12 @@ export function previewDeadline(depth, quote, kickoff) {
   return quote?.eligible_until || depth.valid_until || kickoff;
 }
 
+function isPostedStake(quote, depth, stake) {
+  const price = number(quote?.posted?.native_price_probability);
+  return price !== null && depth.price_limit_policy === 'explicit_limit' &&
+    number(depth.limit_price) === price && number(depth.intended_stake_usd) === Number(stake);
+}
+
 export function followPreview(state, now, venueZero) {
   const {preview_offer: quote, liquidity: depth} = state.result;
   const until = Date.parse(previewDeadline(depth, quote, state.instrument.kickoff));
@@ -36,6 +42,8 @@ export function followPreview(state, now, venueZero) {
     reason = 'odds_outside_range';
   } else if (ev === null && (depth.reference_reason || quote?.calculation?.reason)) {
     reason = depth.reference_reason || quote.calculation.reason;
+  } else if (!isPostedStake(quote, depth, state.thresholds.min_depth_usd)) {
+    reason = 'valuation_unavailable';
   } else if (!depth.full_size_supported || capacity === null || capacity < Number(state.thresholds.min_depth_usd)) {
     reason = 'below_minimum_size';
   } else if (ev === null) reason = depth.reason || 'valuation_unavailable';
@@ -47,9 +55,9 @@ export function adoptFollow(state, packet) {
   state.readAt = packet.read_at;
   state.result = packet.result;
   state.error = undefined;
-  const quote = packet.result.preview_offer;
+  const {preview_offer: quote, liquidity: depth} = packet.result;
   const ev = number(quote?.calculation?.net_ev_percent);
-  if (ev !== null) {
+  if (ev !== null && depth.full_size_supported && isPostedStake(quote, depth, state.thresholds.min_depth_usd)) {
     state.lastEV = ev;
     state.lastEVAt = quote.calculation.as_of || quote.times?.calculated_at;
   }

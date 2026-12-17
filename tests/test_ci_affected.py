@@ -295,6 +295,34 @@ class AffectedSelection(unittest.TestCase):
             ],
         )
 
+    def test_current_ui_and_request_guard_select_the_signed_in_replay(self):
+        root = Path(__file__).resolve().parents[1]
+        target = "browser_tests/test_system_replay.py"
+        for path in (
+            "app/dashboard/opportunity_static/current/pregame-liquidity.js",
+            "app/dashboard/opportunity_static/current/price-math.js",
+            "app/dashboard/opportunity_static/current/board-elements.js",
+            "app/dashboard/request_guard.py",
+            "app/dashboard/web_runtime.py",
+        ):
+            with self.subTest(path=path):
+                plan = self.module.plan(root, [path])
+                self.assertTrue(
+                    any(
+                        "scripts/ci/postgres.py" in cmd and target in cmd
+                        for cmd in plan["commands"]
+                    )
+                )
+                if path.endswith("request_guard.py"):
+                    self.assertTrue(
+                        any(
+                            "tests/test_dashboard_security.py" in cmd
+                            for cmd in plan["commands"]
+                        )
+                    )
+        plan = self.module.plan(root, ["docs/development.md"])
+        self.assertFalse(any(target in cmd for cmd in plan["commands"]))
+
     def test_replay_helper_runs_its_disposable_browser_without_broad_fallback(self):
         fixture = "tests/system_replay/fixture.py"
         target = "browser_tests/test_system_replay.py"

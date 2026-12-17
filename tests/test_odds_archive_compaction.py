@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from datetime import date, datetime, time, timezone
 import gzip
 from hashlib import sha256
+import json
 import os
 import sys
 from threading import Event
@@ -12,6 +13,7 @@ import pytest
 
 from app.storage.odds_archive import digest, observation
 from app.storage.odds_archive_census import census
+from app.storage import odds_archive_compaction as compaction
 from app.storage.odds_archive_compaction import compact
 from app.storage import odds_archive_export as exporter
 from app.storage.odds_archive_export import DirectoryArchive, MARKER
@@ -274,3 +276,103 @@ def test_shard_and_compressed_byte_limits_bound_each_pass(archive, zstd):
     assert one_shard_by_bytes["compacted"] == 1
     assert one_shard_by_bytes["before_bytes"] <= largest
     assert sum(source.exists() for source in sources) == 1
+
+
+def test_one_shard_turn_pages_through_retained_partitions_after_restart(archive, monkeypatch):
+    days = [date(2026, 11, number) for number in (18, 19, 20, 21)]
+    paths = {}
+    for day_index, day in enumerate(days):
+        # Put most of the history inside one partition so a date cap by itself
+        # could not pass this test.
+        count = (282, 8, 2, 8)[day_index]
+        directory = archive.path / 'v1' / FEED / day.isoformat()
+        directory.mkdir(parents=True)
+        modified = datetime.combine(day, time(23), timezone.utc).timestamp()
+        for index in range(count):
+            path = directory / f'{digest([day.isoformat(), index])}.jsonl.gz'
+            item = observation(FEED, 'definition', str(index), EVENT, None,
+                               f'{day.isoformat()}T11:00:00Z', ['definition', index], {'index': index})
+            path.write_bytes(gzip.compress(encoded([item['id'], *item['body']]) + b'\n', mtime=0))
+            os.utime(path, (modified, modified))
+            paths[path] = path.read_bytes()
+
+    unreadable = archive.path / 'v1' / FEED / days[2].isoformat()
+    disappeared = next(path for path in paths if path.parent.name == days[1].isoformat())
+    examined = []
+    original_reader = compaction.read_page
+    original_stat = compaction.regular_file
+
+    def read_page(directory, offset, identity):
+        if directory == unreadable:
+            raise PermissionError(13, 'Permission denied', directory)
+        return original_reader(directory, offset, identity)
+
+    def regular_file(path):
+        if path == disappeared:
+            raise FileNotFoundError(path)
+        return original_stat(path)
+
+    def retry_next_cycle(selected, source, original, *, restore_gzip):
+        assert not restore_gzip
+        examined.append(source)
+        if len(examined) == 1:
+            raise ValueError('corrupt fixture shard')
+        return None
+
+    monkeypatch.setattr(compaction, 'read_page', read_page)
+    monkeypatch.setattr(compaction, 'regular_file', regular_file)
+    monkeypatch.setattr(compaction, 'repack', retry_next_cycle)
+
+    reports = [compact(archive, now=NOW, max_shards=1)]
+    assert reports[0]['entries_visited'] < 300
+    assert reports[0]['examined'] == 1
+    first = examined[0]
+    # Reopening constructs a new archive adapter. No directory handle or
+    # in-memory queue survives between otherwise independent invocations.
+    reopened = DirectoryArchive(archive.path, 'compaction-fixture')
+    for _ in range(len(paths) + len(days)):
+        report = compact(reopened, now=NOW, max_shards=1)
+        reports.append(report)
+        assert report['discovery_pages'] <= compaction.PAGES_PER_TURN
+        assert report['examined'] <= 1
+        if report['cycle_complete']:
+            break
+    assert reports[-1]['cycle_complete']
+    assert examined[1] != first
+    assert len(examined) == len(set(examined)) == 297
+    assert set(examined) == {path for path in paths if path.parent != unreadable and path != disappeared}
+    assert any(error['path'].endswith(days[2].isoformat()) for report in reports for error in report['errors'])
+    assert compact(reopened, now=NOW, max_shards=1)['examined'] == 1
+    assert examined[-1] == first
+    assert physical_files(archive, shards_only=True) == {
+        path.relative_to(archive.path): original for path, original in paths.items()
+    }
+    print(f'archive discovery: {len(paths)} retained paths, first turn visited {reports[0]["entries_visited"]}, '
+          f'maximum {max(report["entries_visited"] for report in reports)} entries per turn, '
+          f'{len(reports)} turns and {len(set(examined))} readable shards examined')
+
+
+@pytest.mark.parametrize('level', ['day', 'feed'])
+def test_reopened_page_never_repacks_a_replaced_directory_symlink(archive, zstd, level):
+    shards = [write_shard(archive, label=str(index))[0] for index in range(3)]
+    assert compact(archive, now=NOW, max_shards=1)['compacted'] == 1
+    directory = shards[0].parent if level == 'day' else shards[0].parent.parent
+    outside = archive.path / 'detached-partition'
+    directory.rename(outside)
+    directory.symlink_to(outside, target_is_directory=True)
+    before = {path.relative_to(outside): path.read_bytes() for path in outside.rglob('*.jsonl.*')}
+
+    reopened = DirectoryArchive(archive.path, 'compaction-fixture')
+    assert compact(reopened, now=NOW, max_shards=1)['compacted'] == 0
+    assert {path.relative_to(outside): path.read_bytes() for path in outside.rglob('*.jsonl.*')} == before
+
+
+def test_invalid_resume_file_falls_back_to_fresh_discovery(archive):
+    write_shard(archive)
+    state = archive.path / '.predict-archive-compact.json'
+    state.write_text(json.dumps({'resume': {'feed': 0, 'day': None, 'shard_page': {},
+                                            'feed_page': {'names': OLD_DAY.isoformat()}}}))
+    assert compact(archive, now=NOW, max_shards=1, dry_run=True)['candidates'] == 1
+    state.unlink()
+    os.mkfifo(state)
+    assert compact(archive, now=NOW, max_shards=1, dry_run=True)['candidates'] == 1

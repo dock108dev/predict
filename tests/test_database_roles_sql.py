@@ -151,8 +151,14 @@ def test_runtime_role_writes_and_denials(db, monkeypatch, tmp_path):
         assert web_runtime.read()['healthy']
         command = web_runtime.submit('synthetic-owner', 'stop', {})
         assert [row['id'] for row in collector_runtime.pending(collector)] == [command]
-        collector_runtime.acknowledge(command, {'stopped': True})
-        assert web_runtime.result(command)['acknowledgment'] == {'stopped': True}
+        with pytest.raises(InsufficientPrivilege):
+            web_runtime.claim(web, command, 'synthetic-owner')
+        collector_runtime.acknowledge(collector, command, {'stopped': True})
+        assert web_runtime.result(command) == {'state': 'pending', 'acknowledgment': None}
+        assert collector_runtime.claim(collector, command, 'synthetic-owner') == {'action': 'stop', 'body': {}}
+        assert web_runtime.result(command) == {'state': 'running', 'acknowledgment': None}
+        collector_runtime.acknowledge(collector, command, {'stopped': True})
+        assert web_runtime.result(command) == {'state': 'acknowledged', 'acknowledgment': {'stopped': True}}
         odds_archive.record(collector, FEED, [quote('0.52', minute=1)])
         pending_archive = staged(collector)
         assert len(pending_archive) == 1

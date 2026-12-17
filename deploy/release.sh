@@ -4,6 +4,7 @@ set -euo pipefail
 umask 077
 
 roles=(web collector archive)
+RELEASE_PROTOCOL_VERSION=2
 keys=(PREDICT_WEB_IMAGE PREDICT_COLLECTOR_IMAGE PREDICT_ARCHIVE_IMAGE)
 digest_pattern='^ghcr\.io/dock108dev/predict@sha256:[a-f0-9]{64}$'
 inputs_pattern='^[a-f0-9]{64}$'
@@ -26,6 +27,7 @@ prepare_managed() {
     (( failed == 0 )) || return 1
     python3 -I "$staging/managed-config.py" bundle "$staging" || return 1
     bash -n "$staging/release.sh" || return 1
+    grep -Fxq "RELEASE_PROTOCOL_VERSION=$RELEASE_PROTOCOL_VERSION" "$staging/release.sh" || return 1
     compose config --format json > "$staging/previous-compose.json" || return 1
     compose_file="$staging/compose.yml" compose config --format json > "$staging/candidate-compose.json" || return 1
     python3 -I "$staging/managed-config.py" validate-compose "$staging/candidate-compose.json" \
@@ -100,6 +102,39 @@ verify_health() {
 
 image_label() {
     docker image inspect --format '{{index .Config.Labels "dev.dock108.predict.role"}} {{index .Config.Labels "dev.dock108.predict.inputs"}}' "$1"
+}
+
+current_main() {
+    # The repository token stays on stdin and the HTTPS response must name the
+    # exact branch and a commit. Redirects and cached conditional reads are unused.
+    printf 'Authorization: Bearer %s\n' "$1" |
+        curl -q --silent --fail --max-time 10 --header @- \
+            --header 'Accept: application/vnd.github+json' \
+            --header 'Cache-Control: no-cache' \
+            https://api.github.com/repos/dock108dev/predict/git/ref/heads/main |
+        python3 -I -c '
+import json, re, sys
+try:
+    result = json.load(sys.stdin)
+    commit = result["object"]
+    assert result["ref"] == "refs/heads/main" and commit["type"] == "commit"
+    assert re.fullmatch(r"[a-f0-9]{40}", commit["sha"])
+except (ValueError, KeyError, AttributeError, TypeError, AssertionError):
+    sys.exit(1)
+print(commit["sha"])
+'
+}
+
+require_current_main() {
+    local tip
+    if ! tip=$(current_main "$registry_token"); then
+        echo 'Production main freshness could not be verified; current services unchanged.' >&2
+        return 1
+    fi
+    if [[ $tip != "$candidate_sha" ]]; then
+        printf 'PREDICT_RELEASE_SUPERSEDED %s\n' "$candidate_sha"
+        return 2
+    fi
 }
 
 read_installed() {
@@ -214,7 +249,7 @@ failed_release() {
 }
 
 release() {
-    local header registry_user registry_token index extra label pending
+    local header registry_user registry_token candidate_sha freshness index extra label pending
     local host_changed=0 archive_was_running='' collector_was_running='' registry_config staging
     local archive_settings archive_changed=0 archive_rollout=0 unhealthy_service='unknown' fast_release=0
     local split_roles=0 profile roles_settings roles_changed=0
@@ -225,19 +260,27 @@ release() {
     [[ ! -f archive.env ]] || compose_env=archive.env
     [[ ! -f postgres-roles.env ]] || roles_env=postgres-roles.env
 
-    IFS= read -r -t 10 header
-    IFS= read -r -t 10 registry_user
-    [[ $registry_user =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]
-    IFS= read -r -t 10 registry_token
-    if [[ $header == predict-images-fast-v1 ]]; then
+    IFS= read -r -t 10 header || return 1
+    if [[ $header == predict-images-fast-v2 ]]; then
         fast_release=1
-    else
-        [[ $header == predict-images-v1 ]]
+    elif [[ $header != predict-images-v2 ]]; then
+        echo 'Release requires the checked SHA and exact role digests (protocol v2).' >&2
+        return 1
     fi
+    IFS= read -r -t 10 candidate_sha || return 1
+    [[ $candidate_sha =~ ^[a-f0-9]{40}$ ]] || return 1
+    IFS= read -r -t 10 registry_user || return 1
+    [[ $registry_user =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || return 1
+    IFS= read -r -t 10 registry_token || return 1
+    [[ $registry_token =~ ^[a-zA-Z0-9_.-]+$ ]] || return 1
     for index in 0 1 2; do
-        read -r -t 10 "images[$index]" "inputs[$index]" extra
-        [[ ${images[$index]} =~ $digest_pattern && ${inputs[$index]} =~ $inputs_pattern && -z $extra ]]
+        read -r -t 10 "images[$index]" "inputs[$index]" extra || return 1
+        [[ ${images[$index]} =~ $digest_pattern && ${inputs[$index]} =~ $inputs_pattern && -z $extra ]] || return 1
     done
+    freshness=0
+    require_current_main || freshness=$?
+    if (( freshness == 2 )); then return 0; fi
+    (( freshness == 0 )) || return 1
 
     read_installed
     archive_settings=$(sha256sum < "$compose_env")
@@ -254,17 +297,14 @@ release() {
     staging=$(mktemp -d "$release_root/.release.XXXXXXXX")
     trap "rm -rf -- $(printf '%q' "$registry_config") $(printf '%q' "$staging")" EXIT
     printf '%s' "$registry_token" | docker --config "$registry_config" login ghcr.io -u "$registry_user" --password-stdin >/dev/null
-    unset registry_token
     for index in 0 1 2; do
         label="${roles[$index]} ${inputs[$index]}"
-        if [[ -n ${inputs[$index]} && -n ${previous[$index]} && $(image_label "${previous[$index]}" 2>/dev/null) == "$label" ]]; then
-            images[$index]=${previous[$index]}
-        else
+        if [[ ${images[$index]} != "${previous[$index]}" ]]; then
             docker --config "$registry_config" pull "${images[$index]}"
-            if [[ -n ${inputs[$index]} && $(image_label "${images[$index]}") != "$label" ]]; then
-                echo "Image role or inputs do not match ${roles[$index]}." >&2
-                return 1
-            fi
+        fi
+        if [[ $(image_label "${images[$index]}") != "$label" ]]; then
+            echo "Image role or inputs do not match ${roles[$index]}." >&2
+            return 1
         fi
     done
     rm -rf -- "$registry_config"
@@ -285,6 +325,11 @@ release() {
             return 1
         fi
     fi
+    freshness=0
+    require_current_main || freshness=$?
+    if (( freshness == 2 )); then return 0; fi
+    (( freshness == 0 )) || return 1
+    unset registry_token
     compose_file="$staging/compose.yml"
     if [[ -n ${previous[0]} ]] && ! cmp -s "$compose_file" applied-compose.yml; then
         # Host Compose changes can replace PostgreSQL. Quiesce its writers first.
@@ -364,6 +409,7 @@ release() {
     printf '%s\n' "$roles_settings" > applied-postgres-roles-env.tmp
     mv applied-postgres-roles-env.tmp applied-postgres-roles-env
     echo 'Verified images, managed host configuration and all configured service health.'
+    printf 'PREDICT_RELEASE_DEPLOYED %s %s %s %s\n' "$candidate_sha" "${images[@]}"
     if ! queue_offsite_upload; then
         echo 'Maintenance warning: could not queue the R2 upload; check the host timer.' >&2
     fi
@@ -372,13 +418,23 @@ release() {
     fi
 }
 
-resume_previous() {
-    # A failed backup or migration leaves the previous schema in place.
+resume_previous() (
+    # A failed migration command can report failure after committing. Reopen
+    # the ledger from the previous image before restarting its services.
+    local previous_pending
+    if [[ -z ${previous[0]} ]]; then
+        return 1
+    fi
+    images=("${previous[@]}")
     compose_file="$release_root/compose.yml"
+    if ! previous_pending=$(migration_count) || [[ $previous_pending != 0 ]]; then
+        echo 'Previous roles were not restarted. Verify the applied schema and retained backup before recovery.' >&2
+        return 1
+    fi
     compose start web
     if [[ -f collection-enabled ]]; then compose start collector; fi
     [[ -z $archive_was_running ]] || compose start archive
-}
+)
 
 run_release() (
     # A disconnected runner must not interrupt health verification or rollback.
@@ -388,11 +444,15 @@ run_release() (
     (release) >./last-release.log 2>&1
 )
 
+run_locked_release() (
+    exec 9>deploy.lock
+    flock -x 9 || return 1
+    run_release
+)
+
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
     cd /srv/predict
     unset DOCKER_HOST DOCKER_CONTEXT COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES
-    exec 9>deploy.lock
-    flock -x 9
-    run_release
+    run_locked_release
 fi

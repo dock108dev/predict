@@ -1,8 +1,8 @@
 """Repack verified odds archive shards without dropping any archived records."""
 
-from bisect import bisect_right
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
+import errno
 import fcntl
 import gzip
 import json
@@ -14,6 +14,7 @@ import tempfile
 import zlib
 
 from .odds_archive import FEEDS
+from .odds_archive_discovery import PAGES_PER_TURN, read_page
 from .odds_archive_shards import (
     GZIP_SUFFIX, ZSTD_SUFFIX, alternate_shard_path, compress_zstd, read_raw_exact, validate_shard,
 )
@@ -24,6 +25,8 @@ MAX_BYTES = 32 * 1024 * 1024
 FREE_BYTES = 512 * 1024 * 1024
 MIN_FILE_AGE = timedelta(days=1)
 LOCK_NAME = '.predict-archive-compaction.lock'
+FEED_ORDER = sorted(FEEDS)
+PAGE_LIMIT = object()
 
 
 def sync_directory(path):
@@ -34,25 +37,97 @@ def sync_directory(path):
         os.close(descriptor)
 
 
-def eligible(root, now, min_age_days, restore_gzip):
-    suffix = ZSTD_SUFFIX if restore_gzip else GZIP_SUFFIX
-    cutoff = now.date() - timedelta(days=min_age_days)
-    files = []
-    for feed in sorted(FEEDS):
-        directory = root / 'v1' / feed
-        if not directory.is_dir() or directory.is_symlink():
+def partition_day(name):
+    try:
+        value = date.fromisoformat(name or '')
+    except ValueError:
+        return None
+    return value if value.isoformat() == name else None
+
+
+def directory_key(root, directory, report):
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        report['errors'].append(dict(path=directory.relative_to(root).as_posix(),
+                                     error=error.strerror or type(error).__name__))
+        return None
+    return [info.st_dev, info.st_ino] if stat.S_ISDIR(info.st_mode) else None
+
+
+def refresh_page(page, identity):
+    changed = page.get('identity') not in (None, identity)
+    if changed:
+        page.clear()
+    page['identity'] = identity
+    return changed
+
+
+def next_entry(root, directory, page, report):
+    while not page.get('names'):
+        if report['discovery_pages'] == PAGES_PER_TURN:
+            return PAGE_LIMIT
+        report['discovery_pages'] += 1
+        try:
+            names, offset, identity, done = read_page(directory, page.get('offset', 0), page.get('identity'))
+        except OSError as error:
+            if error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                report['errors'].append(dict(path=directory.relative_to(root).as_posix(),
+                                             error=error.strerror or type(error).__name__))
+            return None
+        report['entries_visited'] += len(names)
+        if done:
+            return None
+        page.update(names=names, offset=offset, identity=identity)
+    return page['names'].pop(0)
+
+
+def candidates(root, cutoff, suffix, cursor, report):
+    """Keep one bounded directory page per level and advance over failed partitions."""
+    if directory_key(root, root / 'v1', report) is None:
+        report['cycle_complete'] = True
+        return
+    while cursor['feed'] < len(FEED_ORDER):
+        feed = root / 'v1' / FEED_ORDER[cursor['feed']]
+        feed_key = directory_key(root, feed, report)
+        if feed_key is None:
+            cursor.update(feed=cursor['feed'] + 1, day=None, feed_page={}, shard_page={})
             continue
-        for day in directory.iterdir():
-            if not day.is_dir() or day.is_symlink():
+        # A later turn may consume persisted names without opening another
+        # directory page. Confirm their directory still belongs to the mount.
+        if refresh_page(cursor['feed_page'], feed_key):
+            cursor.update(day=None, shard_page={})
+        if cursor['day'] is None:
+            name = next_entry(root, feed, cursor['feed_page'], report)
+            if name is PAGE_LIMIT:
+                return
+            if name is None:
+                cursor['feed'] += 1
+                cursor['feed_page'] = {}
                 continue
-            try:
-                receipt_day = date.fromisoformat(day.name)
-            except ValueError:
-                continue
-            if day.name != receipt_day.isoformat() or not restore_gzip and receipt_day > cutoff:
-                continue
-            files.extend(day.glob(f'*{suffix}'))
-    return sorted(path.relative_to(root).as_posix() for path in files if not path.name.startswith('.'))
+            day = partition_day(name)
+            if day is not None and day <= cutoff:
+                cursor['day'] = name
+            continue
+        day = feed / cursor['day']
+        if partition_day(cursor['day']) > cutoff:
+            cursor.update(day=None, shard_page={})
+            continue
+        day_key = directory_key(root, day, report)
+        if day_key is None:
+            cursor.update(day=None, shard_page={})
+            continue
+        refresh_page(cursor['shard_page'], day_key)
+        name = next_entry(root, day, cursor['shard_page'], report)
+        if name is PAGE_LIMIT:
+            return
+        if name is None:
+            cursor.update(day=None, shard_page={})
+        elif not name.startswith('.') and name.endswith(suffix):
+            yield day / name
+    report['cycle_complete'] = True
 
 
 def regular_file(path):
@@ -110,12 +185,36 @@ def repack(archive, source, original, *, restore_gzip):
     return destination_stat.st_size
 
 
-def previous_path(path):
+def empty_cursor():
+    return dict(feed=0, day=None, feed_page={}, shard_page={})
+
+
+def load_cursor(path):
     try:
-        cursor = json.loads(path.read_text()).get('last_path')
-        return cursor if isinstance(cursor, str) else ''
-    except (OSError, AttributeError, ValueError):
-        return ''
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return empty_cursor()
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                cursor = json.loads(stream.read(65536))['resume']
+        finally:
+            os.close(fd)
+        if type(cursor['feed']) is not int or not 0 <= cursor['feed'] < len(FEED_ORDER):
+            return empty_cursor()
+        if cursor['day'] is not None and not partition_day(cursor['day']):
+            return empty_cursor()
+        for page in (cursor['feed_page'], cursor['shard_page']):
+            if not isinstance(page, dict):
+                return empty_cursor()
+            offset, names = page.get('offset', 0), page.get('names', [])
+            if type(offset) is not int or not 0 <= offset < 1 << 63 or not isinstance(names, list):
+                return empty_cursor()
+            if any(not isinstance(name, str) or not name or '/' in name or '\0' in name or name in ('.', '..')
+                   for name in names):
+                return empty_cursor()
+    except (OSError, KeyError, TypeError, ValueError):
+        return empty_cursor()
+    return cursor
 
 
 def save_report(path, report):
@@ -145,7 +244,8 @@ def compact(archive, *, now=None, min_age_days=MIN_AGE_DAYS, max_shards=MAX_SHAR
     mode = 'restore' if restore_gzip else 'compact'
     state = root / f'.predict-archive-{mode}.json'
     report = dict(mode=mode, at=now.isoformat(), dry_run=dry_run, examined=0, candidates=0,
-                  compacted=0, skipped=0, errors=[], before_bytes=0, after_bytes=0, saved_bytes=0)
+                  compacted=0, skipped=0, errors=[], before_bytes=0, after_bytes=0, saved_bytes=0,
+                  shard_files=0, discovery_pages=0, entries_visited=0, cycle_complete=False)
     lock = nullcontext() if dry_run else (root / LOCK_NAME).open('a+b')
     with lock as handle:
         if handle is not None:
@@ -153,14 +253,14 @@ def compact(archive, *, now=None, min_age_days=MIN_AGE_DAYS, max_shards=MAX_SHAR
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return dict(report, busy=True)
-        files = eligible(root, now, min_age_days, restore_gzip)
-        report['shard_files'] = len(files)
-        offset = bisect_right(files, previous_path(state))
+        cursor = load_cursor(state)
+        cutoff = date.max if restore_gzip else now.date() - timedelta(days=min_age_days)
+        suffix = ZSTD_SUFFIX if restore_gzip else GZIP_SUFFIX
         scanned_bytes = 0
-        for relative in files[offset:] + files[:offset]:
-            if report['examined'] >= max_shards:
-                break
-            source = root / relative
+        paths = candidates(root, cutoff, suffix, cursor, report)
+        while report['examined'] < max_shards and (source := next(paths, None)) is not None:
+            relative = source.relative_to(root).as_posix()
+            report['shard_files'] += 1
             try:
                 original = regular_file(source)
             except FileNotFoundError:
@@ -173,6 +273,7 @@ def compact(archive, *, now=None, min_age_days=MIN_AGE_DAYS, max_shards=MAX_SHAR
             if not restore_gzip and original.st_mtime > (now - MIN_FILE_AGE).timestamp():
                 continue
             if original.st_size <= max_bytes and scanned_bytes + original.st_size > max_bytes:
+                cursor['shard_page']['names'].insert(0, source.name)
                 break
             report['examined'] += 1
             report['last_path'] = relative
@@ -196,5 +297,6 @@ def compact(archive, *, now=None, min_age_days=MIN_AGE_DAYS, max_shards=MAX_SHAR
                 report['after_bytes'] += packed_size
         report['saved_bytes'] = report['before_bytes'] - report['after_bytes']
         if not dry_run:
+            report['resume'] = empty_cursor() if report['cycle_complete'] else cursor
             save_report(state, report)
     return report

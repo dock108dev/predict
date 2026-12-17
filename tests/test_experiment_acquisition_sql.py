@@ -1336,3 +1336,14 @@ class ExperimentAcquisitionSQL(PregameFixture):
             stored=db.execute('SELECT status,heartbeat_at FROM data_runtime WHERE singleton').fetchone()
             self.assertEqual(stored['status']['sources'][0],panel)
             self.assertEqual(stored['heartbeat_at'],now)
+            # A workspace read needs the durable receipt, but submission must
+            # succeed while receipt reads are blocked in a different session.
+            def control_connection():
+                reader = self.connect()
+                reader.execute("SET statement_timeout='500ms'")
+                return reader
+
+            with db.transaction():
+                db.execute('LOCK public.market_pull_receipt IN ACCESS EXCLUSIVE MODE')
+                control = RuntimeState(control_connection).submit('after-restart', 'stop', {})
+            self.assertEqual(state.result(control)['state'], 'pending')

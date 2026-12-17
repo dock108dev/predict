@@ -101,28 +101,34 @@ class RuntimeClient:
         return status
 
     async def _command(self, action, body):
-        current = self.runtime()
+        current = await asyncio.to_thread(self.runtime)
         try:
-            identity = self.state.submit(current['runtime_id'], action, body)
+            identity = await asyncio.to_thread(self.state.submit, current['runtime_id'], action, body)
         except Exception as exc:
             failure(__name__, 'data_runtime_submit', exc)
             raise SelectionError(503, 'data_runtime_unavailable',
                                  'Background data runtime did not accept the control. Inspect its status.') from None
         deadline = time.monotonic() + COMMAND_SECONDS + 1
-        while time.monotonic() < deadline:
+        while True:
             try:
                 result = await asyncio.to_thread(self.state.result, identity)
             except Exception as exc:
                 failure(__name__, 'data_runtime_control_result', exc)
                 raise SelectionError(503, 'data_runtime_control_unknown',
                     'Control was submitted, but its acknowledgment is unavailable; inspect status before retrying.') from None
-            if result and result['state'] != 'pending':
+            if result and result['state'] == 'acknowledged':
+                return result['acknowledgment'] or {}
+            if result and result['state'] == 'failed':
                 ack = result['acknowledgment'] or {}
-                if result['state'] == 'failed':
-                    raise SelectionError(409, ack.get('error', 'data_runtime_control_failed'),
-                                         ack.get('reason', 'The owning data runtime rejected this control.'))
-                return ack
+                error = ack.get('error', 'data_runtime_control_failed')
+                raise SelectionError(503 if error == 'data_runtime_control_unknown' else 409, error,
+                                     ack.get('reason', 'The owning data runtime rejected this control.'))
+            if time.monotonic() >= deadline:
+                break
             await asyncio.sleep(.1)
+        if result and result['state'] == 'running':
+            raise SelectionError(503, 'data_runtime_control_ack_pending',
+                                 'Control started and its acknowledgment is pending; inspect status before retrying.')
         raise SelectionError(503, 'data_runtime_control_timeout',
                              'The owning data runtime did not acknowledge this control; inspect status before retrying.')
 

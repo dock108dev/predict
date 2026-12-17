@@ -175,18 +175,50 @@ The deploy job requires `HETZNER_DEPLOY_ENABLED=true` and a branch allowed by
 the `hetzner` GitHub environment. Set `HETZNER_HOST` and the pinned `HETZNER_KNOWN_HOSTS`
 entry as environment variables and `HETZNER_SSH_KEY` as an environment secret.
 The key belongs to the restricted `predict-deploy` account. GitHub's job token
-authenticates the GHCR pull and is discarded after use.
+authenticates the GHCR pull and reads the GitHub `main` reference while the host
+holds the deploy lock. The token is discarded after use.
 
 Bootstrap `deploy/compose.yml` and `deploy/release.sh` in `/srv/predict` as root.
 Keep this directory and the forced command root-owned. Subsequent managed files
 come from the validated web-image bundle. The forced command validates the role
-and build inputs of each Predict image digest; it accepts no arbitrary remote
-command or destination path.
+and build inputs of each Predict image digest. The host confirms the installed
+SHA and exact checked digests after all configured roles pass health verification.
 
 Web reads the existing state directory through a read-only mount. The collector
 keeps its existing writable files, including the SportsGameOdds ledger, protected
 originals, and staging. An image rollback can reuse the same paths. The separate
 PostgreSQL role cutover below controls SQL privileges.
+
+### Bootstrap the v2 release guard
+
+Perform this transition as part of an authorized production release. The old
+forced-command script reads the next request before it can retrieve managed
+files from the candidate web image. Its v1 parser rejects the new v2 request.
+Prepare the checked candidate first and verify the SHA-256 of its
+`deploy/release.sh` against the same checked revision on the trusted checkout.
+Transport that script and `deploy/bootstrap-release.sh` through the authorized
+root administration path. Keep the installed copies and the deployment root
+root-owned.
+
+1. Pause the restricted deployment key and drain in-flight forced commands on
+   the host before replacing any installed script. Retain the old script and
+   record the active role digests while the command is paused.
+2. Run `bash /path/to/bootstrap-release.sh /srv/predict /path/to/checked/release.sh CHECKED_SHA256`
+   as root. It holds `deploy.lock`, verifies the staged script checksum and
+   syntax, and atomically replaces only the forced-command script. Verify
+   `RELEASE_PROTOCOL_VERSION=2` in `/srv/predict/release.sh`.
+3. Restore the restricted key and dispatch current `main` through **CI**.
+   Use `schema_maintenance=true` when the candidate requires a migration.
+   Check the host receipt against the manifest. An earlier failed v2 request
+   should have left the installed image references unchanged.
+
+Normal role rollback preserves the bootstrapped guard. If a manual host restore
+reinstates a v1 script, the freshness guard is absent. Pause the restricted key,
+drain old commands, and retry the same verified bootstrap before another v2
+handoff. Keep the old script as recovery evidence and leave v1 handoffs paused.
+After migration 152 commits, the earlier images cannot reopen that schema.
+Recover the pre-migration cutover by restoring its verified backup and
+reconciling acquisition and accounting state before restarting earlier roles.
 
 Web also owns the `predict_prepared` volume for derived landing views. A single
 read-only preparation worker publishes complete versions for Dashboard,

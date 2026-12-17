@@ -324,14 +324,20 @@ class StopOwnerTests(unittest.IsolatedAsyncioTestCase):
         runtime.persist=Mock();runtime.persist_control=AsyncMock()
         runtime.selected_fees=SimpleNamespace(stop=AsyncMock(return_value=False))
         runtime.state=Mock()
-        runtime.state.pending.return_value=[dict(id='fixture-command',runtime_id='fixture-runtime',action='stop',body={})]
-        runtime.state.acknowledge.side_effect=lambda *args,**kwargs:runtime.stopping.set()
+        runtime.state.pending.return_value = [dict(id='fixture-command')]
+        runtime.state.claim.return_value = dict(action='stop', body={})
+        loop = asyncio.get_running_loop()
+        runtime.state.acknowledge.side_effect = lambda *args, **kwargs: loop.call_soon_threadsafe(runtime.stopping.set)
         await runtime.commands()
         runtime.state.pending.assert_called_once_with(db)
+        runtime.state.claim.assert_called_once_with(db, 'fixture-command', 'fixture-runtime')
         db.close.assert_called_once_with()
         self.assertFalse(service.dispatch);self.assertTrue(worker.closed)
-        args,kwargs=runtime.state.acknowledge.call_args
-        self.assertTrue(kwargs['failed']);self.assertEqual(args[1]['error'],'cleanup_safety_unresolved')
+        (connection, identity, acknowledgment), kwargs = runtime.state.acknowledge.call_args
+        self.assertIs(connection, db)
+        self.assertEqual(identity, 'fixture-command')
+        self.assertTrue(kwargs['failed'])
+        self.assertEqual(acknowledgment['error'], 'cleanup_safety_unresolved')
 
     async def test_supplemental_failure_always_revokes_ordinary_owner_and_fails_ack(self):
         for action in ('stop','pause'):

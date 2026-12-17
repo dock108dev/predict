@@ -773,7 +773,7 @@ function bookCue(row) {
   if (row.eligibility_reason) {
     const state = eligibilityLabel(row.eligibility_reason);
     const cue = node('span', state, 'dashboard-book-cue');
-    const size = number(row.liquidity?.available_purchase_usd);
+    const size = number(liquidity?.best_level_purchase_usd);
     if (row.book_status === 'fresh' && size !== null &&
         ['below_minimum_size', 'odds_outside_range'].includes(row.eligibility_reason)) {
       cue.append(node('small', `${cash.format(size)} available`));

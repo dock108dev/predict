@@ -124,6 +124,10 @@ FOCUSED_BACKEND_TESTS = {
         ),
     ),
     "app/dashboard/owner_session.py": ({"tests/test_owner_remember_cookie.py"}, set()),
+    **dict.fromkeys(
+        ("app/dashboard/request_guard.py", "app/dashboard/opportunity_board.py"),
+        ({"tests/test_dashboard_security.py"}, set()),
+    ),
 }
 
 
@@ -187,6 +191,7 @@ SYSTEM_REPLAY_SOURCES = {
     "app/dashboard/opportunity_board.py",
     "app/dashboard/owner_session.py",
     "app/dashboard/prepared_views.py",
+    "app/dashboard/request_guard.py",
     "app/dashboard/web_runtime.py",
     "app/dashboard/workspace_app.py",
     "app/dashboard/workspace_routes.py",
@@ -200,6 +205,9 @@ SYSTEM_REPLAY_SOURCES = {
     "scripts/ci/lane_targets.py",
     "scripts/ci/postgres.py",
     "scripts/ci/required_evidence.py",
+    CURRENT + "board-elements.js",
+    CURRENT + "pregame-liquidity.js",
+    CURRENT + "price-math.js",
     "config/current.example.json",
     "pyproject.toml",
     "requirements-ci.in",

@@ -43,7 +43,7 @@ def create_app(sessions=None, **kwargs):
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--port',type=int,default=8783)
-    p.add_argument('--host', choices=('127.0.0.1', '0.0.0.0'), default='127.0.0.1')
+    p.add_argument('--host', choices=('127.0.0.1',), default='127.0.0.1')
     p.add_argument('--owner-socket', type=Path)
     a=p.parse_args()
     if not 1 <= a.port <= 65535:

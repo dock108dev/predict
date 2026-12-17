@@ -163,6 +163,9 @@ def test_focused_venue_cards_adopt_current_counts_on_phone():
                 valid_until=proof["eligible_until"],
                 reference_valid_until=clock(45),
                 full_size_supported=True,
+                price_limit_policy="explicit_limit",
+                limit_price=proof["posted"]["native_price_probability"],
+                intended_stake_usd=route.request.post_data_json["amount"],
                 available_purchase_usd="75",
                 modeled_net_ev=".08",
             )

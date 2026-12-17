@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -16,6 +17,9 @@ REPOSITORY = "ghcr.io/dock108dev/predict"
 ROLES = ("web", "collector", "archive")
 PREPARATION_BUDGET_SECONDS = 110
 DIGEST = re.compile(re.escape(REPOSITORY) + r"@sha256:[a-f0-9]{64}")
+REVISION = re.compile(r"[a-f0-9]{40}")
+FINGERPRINT = re.compile(r"[a-f0-9]{64}")
+SSH_VARIABLES = ("SSH_HOST", "SSH_KEY", "SSH_KNOWN_HOSTS")
 SCHEMA_MAINTENANCE_REQUIRED = (
     "Schema maintenance required; current services unchanged. "
     "Use the full maintenance release for backup and migration."
@@ -63,6 +67,13 @@ class Release:
         )
 
     def run(self, command, *, name, env=None, stdin=None, check=True, cwd=None):
+        process_env = {
+            key: value
+            for key, value in (os.environ if env is None else env).items()
+            if key not in SSH_VARIABLES
+        }
+        if name != "main-tip":
+            process_env.pop("GH_TOKEN", None)
         log = self.directory / (name + ".log")
         with log.open("ab") as errors:
             process = subprocess.run(
@@ -70,7 +81,7 @@ class Release:
                 input=stdin,
                 stdout=subprocess.PIPE,
                 stderr=errors,
-                env=env,
+                env=process_env,
                 cwd=cwd,
                 timeout=None
                 if self.schema_maintenance or name == "server-release"
@@ -115,7 +126,22 @@ class Release:
             ],
             name="main-tip",
         ).stdout.strip()
+        if not REVISION.fullmatch(tip):
+            raise ValueError("GitHub did not return a valid main revision")
         return tip == self.sha
+
+    def verify_checkout(self):
+        if not REVISION.fullmatch(self.sha):
+            raise ValueError("Exact release SHA required")
+        actual = self.run(["git", "rev-parse", "HEAD"], name="checkout").stdout.strip()
+        if actual != self.sha:
+            raise ValueError("Checkout does not match the checked release SHA")
+
+    def inputs(self):
+        output = self.run(
+            [sys.executable, "deploy/image-inputs.py"], name="image-inputs"
+        ).stdout
+        return dict(line.split() for line in output.splitlines())
 
     def checks(self):
         return self.run(["python", "scripts/ci/fast_checks.py"], name="focused-checks")
@@ -223,11 +249,7 @@ class Release:
     def execute(self):
         if self.publish_only and self.schema_maintenance:
             raise ValueError("Publish-only and schema maintenance cannot run together")
-        if not re.fullmatch(r"[a-f0-9]{40}", self.sha):
-            raise ValueError("Exact release SHA required")
-        actual = self.run(["git", "rev-parse", "HEAD"], name="checkout").stdout.strip()
-        if actual != self.sha:
-            raise ValueError("Checkout does not match the checked release SHA")
+        self.verify_checkout()
         if not self.publish_only and not self.current():
             self.result.update(status="SKIPPED", reason="Main advanced before build")
             return
@@ -245,10 +267,7 @@ class Release:
             name="registry-login",
             stdin=os.environ["GH_TOKEN"],
         )
-        output = self.run(
-            ["python", "deploy/image-inputs.py"], name="image-inputs"
-        ).stdout
-        inputs = dict(line.split() for line in output.splitlines())
+        inputs = self.inputs()
         with ThreadPoolExecutor(max_workers=5) as pool:
             checks = pool.submit(self.phase, "checks", self.checks)
             proxy = pool.submit(self.phase, "proxy", self.proxy)
@@ -262,24 +281,54 @@ class Release:
             checks.result()
             proxy.result()
         self.result["images"] = images
-        if self.publish_only:
-            self.result.update(status="PASS", reason="Published only; no server access")
-            return
-        if os.environ.get("HETZNER_DEPLOY_ENABLED") != "true":
-            self.result.update(status="SKIPPED", reason="Server deployment is disabled")
-            return
+        if not self.schema_maintenance:
+            require_time(self.started, 0, "checked image publication")
+        self.result.update(
+            preparation_seconds=round(time.time() - self.started, 3),
+            status="PASS",
+            reason="Published only; no server access"
+            if self.publish_only
+            else "Images prepared",
+        )
+
+    def handoff(self, prepared):
+        self.verify_checkout()
+        images = prepared.get("images", [])
+        if (
+            prepared.get("sha") != self.sha
+            or prepared.get("status") != "PASS"
+            or prepared.get("publish_only") is not False
+            or prepared.get("schema_maintenance") is not self.schema_maintenance
+            or self.publish_only
+            or os.environ.get("HETZNER_DEPLOY_ENABLED") != "true"
+            or [image["role"] for image in images] != list(ROLES)
+        ):
+            raise ValueError("Production handoff requires the checked release manifest")
+        inputs = self.inputs()
+        for image in images:
+            if (
+                not DIGEST.fullmatch(image["digest"])
+                or not FINGERPRINT.fullmatch(image["inputs"])
+                or inputs[image["role"]] != image["inputs"]
+            ):
+                raise ValueError(
+                    "Checked role digests and inputs do not match the candidate"
+                )
+        self.result.update(
+            images=images, preparation_seconds=prepared["preparation_seconds"]
+        )
         if not self.current():
             self.result.update(
                 status="SKIPPED", reason="Main advanced before server handoff"
             )
             return
-        host = os.environ["SSH_HOST"]
+        host = os.environ.pop("SSH_HOST")
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]+", host):
             raise ValueError("Invalid deployment host")
         key, known = self.directory / "key", self.directory / "known_hosts"
         for path, value in (
-            (key, os.environ["SSH_KEY"]),
-            (known, os.environ["SSH_KNOWN_HOSTS"]),
+            (key, os.environ.pop("SSH_KEY")),
+            (known, os.environ.pop("SSH_KNOWN_HOSTS")),
         ):
             if not value.strip():
                 raise ValueError("Existing restricted SSH configuration is required")
@@ -287,10 +336,12 @@ class Release:
             path.chmod(0o600)
         manifest = "".join(i["digest"] + " " + i["inputs"] + "\n" for i in images)
         protocol = (
-            "predict-images-v1" if self.schema_maintenance else "predict-images-fast-v1"
+            "predict-images-v2" if self.schema_maintenance else "predict-images-fast-v2"
         )
         request = (
             protocol
+            + "\n"
+            + self.sha
             + "\n"
             + os.environ["GITHUB_ACTOR"]
             + "\n"
@@ -298,9 +349,6 @@ class Release:
             + "\n"
             + manifest
         )
-        if not self.schema_maintenance:
-            require_time(self.started, 0, "server handoff")
-        self.result["preparation_seconds"] = round(time.time() - self.started, 3)
         self.phase(
             "deploy",
             lambda: self.run(
@@ -324,6 +372,25 @@ class Release:
                 stdin=request,
             ),
         )
+        log = (self.directory / "server-release.log").read_text().splitlines()
+        if f"PREDICT_RELEASE_SUPERSEDED {self.sha}" in log:
+            self.result.update(
+                status="SKIPPED",
+                host_unchanged=True,
+                reason="Main advanced after server handoff",
+            )
+            return
+        installed = " ".join(
+            [
+                "PREDICT_RELEASE_DEPLOYED",
+                self.sha,
+                *(image["digest"] for image in images),
+            ]
+        )
+        if installed not in log:
+            raise RuntimeError(
+                "Host did not confirm the candidate and exact role digests"
+            )
         self.result.update(status="PASS", deployed=True)
 
     def report(self):
@@ -368,7 +435,23 @@ def main():
     with tempfile.TemporaryDirectory(prefix="predict-release-") as directory:
         release = Release(directory)
         try:
-            release.execute()
+            if sys.argv[1:] == ["--handoff"]:
+                release.handoff(json.loads(os.environ["RELEASE_MANIFEST"]))
+            elif not sys.argv[1:]:
+                release.execute()
+                if output := os.environ.get("GITHUB_OUTPUT"):
+                    if (
+                        release.result.get("images")
+                        and release.result["status"] == "PASS"
+                    ):
+                        with Path(output).open("a") as step:
+                            step.write(
+                                "manifest="
+                                + json.dumps(release.result, separators=(",", ":"))
+                                + "\n"
+                            )
+            else:
+                raise ValueError("Expected no arguments or --handoff")
         except Exception as error:
             release.result["reason"] = type(error).__name__ + ": " + str(error)
             raise

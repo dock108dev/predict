@@ -16,6 +16,13 @@ from app.storage.store import connect
 
 HEARTBEAT_SECONDS = 8
 COMMAND_SECONDS = 12
+CONTROL_EXPIRED = dict(error='data_runtime_control_expired',
+                       reason='Control expired before it started.')
+CONTROL_REPLACED = dict(error='runtime_conflict',
+                        reason='The owning runtime changed before this control started.')
+CONTROL_UNKNOWN = dict(error='data_runtime_control_unknown',
+                       reason='The owning runtime changed after the claim; inspect status before retrying.')
+LATEST_RECEIPT_SQL = 'SELECT received_at FROM public.market_pull_receipt ORDER BY received_at DESC LIMIT 1'
 # Ninety family cells retain latest/last-success inventory and account evidence.
 STATUS_BYTES = 1024 * 1024
 # Bound expanded bytes per section independently from the committed heartbeat size.
@@ -61,6 +68,11 @@ def _stamp(value):
     if isinstance(value, datetime):
         return value
     return datetime.fromisoformat(value.replace('Z', '+00:00'))
+
+
+def _runtime_healthy(row, at):
+    return (row is not None and row['state'] in ('running', 'starting')
+            and 0 <= (at - _stamp(row['heartbeat_at'])).total_seconds() <= HEARTBEAT_SECONDS)
 
 
 def _restore_quote_interruptions(lanes, interruptions):
@@ -142,8 +154,7 @@ def read_runtime(db, at=None, *, ordinary_authority=False):
                     config={}, states={}, revision=0, service_state='unavailable',
                     heartbeat_at=None, reason_code='data_runtime_absent')
     now = _stamp(at) if at is not None else clock()
-    age = (now - _stamp(row['heartbeat_at'])).total_seconds()
-    healthy = 0 <= age <= HEARTBEAT_SECONDS and row['state'] in ('running', 'starting')
+    healthy = _runtime_healthy(row, now)
     states = deepcopy(row['source_status'])
     status = deepcopy(row['status'])
     _unpack_status_sections(status)
@@ -153,7 +164,8 @@ def read_runtime(db, at=None, *, ordinary_authority=False):
     sgo_panels = [panel for panel in status.get('sources', [])
                   if panel.get('provider') == 'sportsgameodds']
     if sgo_panels and db.execute("SELECT to_regclass('public.market_pull_receipt') r").fetchone()['r']:
-        receipt = db.execute('SELECT max(received_at) at FROM public.market_pull_receipt').fetchone()['at']
+        latest = db.execute(LATEST_RECEIPT_SQL).fetchone()
+        receipt = latest['received_at'] if latest else None
         for panel in sgo_panels:
             previous = panel.get('last_valid_receipt_at')
             if receipt is not None and (not previous or receipt > _stamp(previous)):
@@ -403,30 +415,66 @@ class RuntimeState:
         with self.connector() as db:
             with db.transaction():
                 db.execute('SELECT pg_advisory_xact_lock(%s)', (RUNTIME_LOCK + 1,))
-                current = read_runtime(db)
-                if not current['healthy'] or current['runtime_id'] != runtime_id:
+                # Submission needs only control authority. Keep workspace diagnostics
+                # and their receipt-history lookup out of this serialized section.
+                current = db.execute('SELECT runtime_id,state,heartbeat_at FROM data_runtime WHERE singleton').fetchone()
+                if not _runtime_healthy(current, clock()) or current['runtime_id'] != runtime_id:
                     raise ValueError('data_runtime_unavailable')
                 count = db.execute("SELECT count(*) n FROM data_runtime_command WHERE state='pending'").fetchone()['n']
                 if count >= 32:
                     raise ValueError('data_runtime_control_capacity')
                 db.execute('''INSERT INTO data_runtime_command(id,runtime_id,action,body,expires_at)
-                              VALUES (%s,%s,%s,%s,%s)''',
-                           (identity, runtime_id, action, Jsonb(body), clock()+timedelta(seconds=COMMAND_SECONDS)))
+                              VALUES (%s,%s,%s,%s,clock_timestamp()+%s)''',
+                           (identity, runtime_id, action, Jsonb(body), timedelta(seconds=COMMAND_SECONDS)))
         return identity
 
     def result(self, identity):
         with self.connector() as db:
-            row = db.execute('SELECT state,acknowledgment FROM data_runtime_command WHERE id=%s', (identity,)).fetchone()
-        return row
+            row = db.execute("""SELECT state,acknowledgment,started_at,expires_at<=clock_timestamp() AS expired
+                                FROM data_runtime_command WHERE id=%s""", (identity,)).fetchone()
+        if row is None:
+            return None
+        state, acknowledgment = row['state'], row['acknowledgment']
+        if state == 'pending':
+            if row['started_at'] is not None:
+                state = 'running'
+            elif row['expired']:
+                state, acknowledgment = 'failed', CONTROL_EXPIRED
+        return dict(state=state, acknowledgment=acknowledgment)
 
     def pending(self, db):
-        db.execute("UPDATE data_runtime_command SET state='failed',acknowledgment=%s WHERE state='pending' AND expires_at<clock_timestamp()",
-                   (Jsonb(dict(error='data_runtime_control_expired', reason='Control expired before the owning runtime acknowledged it.')),))
+        # A replacement may report a claimed command as uncertain. It must
+        # never replay it, since the previous process could have made changes.
+        db.execute("""UPDATE data_runtime_command SET state='failed',
+            acknowledgment=CASE WHEN started_at IS NOT NULL THEN %s
+                WHEN expires_at<=clock_timestamp() THEN %s ELSE %s END
+            WHERE state='pending' AND (
+                (started_at IS NULL AND expires_at<=clock_timestamp())
+                OR runtime_id<>(SELECT runtime_id FROM data_runtime WHERE singleton))""",
+            (Jsonb(CONTROL_UNKNOWN), Jsonb(CONTROL_EXPIRED), Jsonb(CONTROL_REPLACED)))
         # Retain only bounded recent ACKs. No accumulating control history.
         db.execute("DELETE FROM data_runtime_command WHERE state<>'pending' AND id NOT IN (SELECT id FROM data_runtime_command WHERE state<>'pending' ORDER BY created_at DESC LIMIT 64)")
-        return db.execute("SELECT id,runtime_id,action,body FROM data_runtime_command WHERE state='pending' ORDER BY created_at LIMIT 8").fetchall()
+        return db.execute("""SELECT id FROM data_runtime_command
+            WHERE state='pending' AND started_at IS NULL ORDER BY created_at LIMIT 8""").fetchall()
 
-    def acknowledge(self, identity, result, *, failed=False):
-        with self.connector() as db:
-            db.execute("UPDATE data_runtime_command SET state=%s,acknowledgment=%s WHERE id=%s AND state='pending'",
-                       ('failed' if failed else 'acknowledged', Jsonb(result), identity))
+    def claim(self, db, identity, runtime_id):
+        with db.transaction():
+            # Lock ownership and the candidate row first. The expiry predicate
+            # must see the actual clock even when one of these locks had to wait.
+            owner = db.execute("""SELECT runtime_id,state,heartbeat_at FROM data_runtime
+                WHERE singleton AND runtime_id=%s FOR SHARE SKIP LOCKED""", (runtime_id,)).fetchone()
+            if not owner:
+                return None
+            candidate = db.execute("""SELECT id FROM data_runtime_command
+                WHERE id=%s AND runtime_id=%s AND state='pending' AND started_at IS NULL FOR UPDATE SKIP LOCKED""",
+                (identity, runtime_id)).fetchone()
+            if not candidate or not _runtime_healthy(owner, clock()):
+                return None
+            return db.execute("""UPDATE data_runtime_command SET started_at=claim.at
+                FROM (SELECT clock_timestamp() AS at) claim WHERE id=%s AND expires_at>claim.at
+                RETURNING action,body""", (identity,)).fetchone()
+
+    def acknowledge(self, db, identity, result, *, failed=False):
+        db.execute("""UPDATE data_runtime_command SET state=%s,acknowledgment=%s
+            WHERE id=%s AND state='pending' AND started_at IS NOT NULL""",
+            ('failed' if failed else 'acknowledged', Jsonb(result), identity))

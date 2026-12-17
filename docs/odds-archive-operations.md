@@ -22,7 +22,9 @@ and verifies currently staged rows once without waiting for the normal shard age
 
 The archive service checks for cleanup every five minutes and waits for
 normal exports to drain if staging is backed up. It processes at
-most 64 files and 32 MiB of compressed input per turn. It selects UTC receipt
+most 64 files and 32 MiB of compressed input per turn. Discovery reads up to
+eight small directory pages per turn and saves its place across restarts.
+It selects UTC receipt
 dates at least three calendar days old and files last written at least 24
 hours ago. Each successful conversion preserves the original uncompressed
 JSONL, shard identity, receipt clocks and row digests. It publishes and
@@ -41,7 +43,11 @@ docker compose --env-file archive.env --env-file current-images.env exec -T arch
 
 The last applied report is `/archive/.predict-archive-compact.json` in the
 archive container. It records the exact input, output and saved bytes, plus
-any per-shard errors. Export verification counters remain cumulative;
+the number of directory entries visited, per-shard errors, and whether the
+traversal reached the end of all feeds. `shard_files` counts paths encountered
+in this turn. An unreadable partition is reported and retried on the next
+traversal. Entries added or moved during a traversal can be picked up on a
+later one. Export verification counters remain cumulative;
 use the filesystem or the archive census to measure space now. On a
 workstation using Python 3.11–3.13, install the `archive` extra to read
 zstd shards. Python 3.14 includes the codec.
@@ -51,8 +57,11 @@ To suspend scheduled compaction, set
 recreate just the archive service. For a rollback to a gzip-only image,
 first suspend compaction and use `--restore-gzip --apply` repeatedly with
 the current image. Restore requires room for the expanded gzip files. Verify
-`--restore-gzip` reports zero shard files before switching the reader. A
-mounted off-host archive remains usable with the same commands. Compaction
+the archive directory contains no remaining `*.jsonl.zst` files before
+switching the reader. For example, `find /archive/v1 -type f -name '*.jsonl.zst' -print`
+inside the archive container should exit successfully with empty output after
+the workers have finished. A bounded one-turn report can be empty mid-traversal.
+A mounted off-host archive remains usable with the same commands. Compaction
 reduces storage per receipt. Set capacity for the remaining archive growth
 when provisioning a destination.
 

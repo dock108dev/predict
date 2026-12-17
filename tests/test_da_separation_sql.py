@@ -10,10 +10,11 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import sys
 from time import perf_counter
 from unittest import IsolatedAsyncioTestCase, skipUnless
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -26,8 +27,8 @@ from app.collection.current_policy import DEFAULT, GRANT
 from app.collection.data_runtime import DataRuntime
 from app.collection.local_ownership import LocalOwnership
 from app.collection.runtime_client import RuntimeClient
-from app.collection.runtime_status import RuntimeState, read_runtime
-from app.dashboard.current_state import unavailable
+from app.collection.runtime_status import COMMAND_SECONDS, RuntimeState, read_runtime
+from app.dashboard.current_state import SelectionError, unavailable
 from offline.scanner.scanner_api import Scanner, ScannerReader
 from app.storage.current_rows import CurrentRowStore, contract_id
 from app.storage.payload_codec import payload_row
@@ -312,6 +313,184 @@ class SeparationSQL(IsolatedAsyncioTestCase):
             service.ingress.revoke.assert_called_once_with()
             await proxy.close()
         finally:await runtime.close()
+
+    def stopped_control_runtime(self):
+        runtime = DataRuntime(self.service, connector=self.connect, owner=object())
+        runtime.global_stopped = self.service.globally_stopped = True
+        self.service.dispatch = False
+        self.service.workers['novig'] = SimpleNamespace()
+        self.service.recover = AsyncMock(side_effect=lambda *args: setattr(self.service, 'dispatch', True))
+
+        async def persist_control(phase='running'):
+            self.state.write(self.service, state=phase, global_stopped=runtime.global_stopped,
+                             paused_sources=runtime.paused_sources)
+
+        runtime.persist_control = AsyncMock(side_effect=persist_control)
+        self.state.write(self.service, global_stopped=True)
+        return runtime
+
+    async def wait_for_command(self, check):
+        async with asyncio.timeout(3):
+            while not (result := await asyncio.to_thread(check)):
+                await asyncio.sleep(.02)
+            return result
+
+    async def test_queued_recover_expires_while_first_command_runs_past_caller_wait(self):
+        runtime = self.stopped_control_runtime()
+        release = asyncio.Event()
+
+        async def pause_until_released(_):
+            await release.wait()
+
+        self.service.pause = pause_until_released
+
+        def pending_count():
+            with self.connect() as db:
+                return db.execute("SELECT count(*) FROM data_runtime_command WHERE state='pending'").fetchone()['count']
+
+        client = RuntimeClient(connector=self.connect)
+        pause = asyncio.create_task(client.pause('novig'))
+        await self.wait_for_command(lambda: pending_count() == 1)
+        recover = asyncio.create_task(client.recover(self.service.runtime_id, self.service.digest))
+        await self.wait_for_command(lambda: pending_count() == 2)
+        queued_at = perf_counter()
+        dispatcher = asyncio.create_task(runtime.commands())
+        try:
+            first, second = await asyncio.wait_for(
+                asyncio.gather(pause, recover, return_exceptions=True), timeout=COMMAND_SECONDS + 3)
+            self.assertIsInstance(first, SelectionError)
+            self.assertEqual(first.body['error'], 'data_runtime_control_ack_pending')
+            self.assertIsInstance(second, SelectionError)
+            self.assertEqual(second.body['error'], 'data_runtime_control_expired')
+            await asyncio.sleep(max(0, COMMAND_SECONDS + 2 - (perf_counter() - queued_at)))
+            release.set()
+
+            def settled():
+                with self.connect() as db:
+                    return db.execute("""SELECT action,state,started_at,acknowledgment
+                        FROM data_runtime_command WHERE state<>'pending' ORDER BY created_at""").fetchall()
+
+            rows = await self.wait_for_command(lambda: rows if len(rows := settled()) == 2 else None)
+            self.assertEqual([(row['action'], row['state']) for row in rows],
+                             [('pause', 'acknowledged'), ('recover', 'failed')])
+            self.assertIsNotNone(rows[0]['started_at'])
+            self.assertIsNone(rows[1]['started_at'])
+            self.assertEqual(rows[1]['acknowledgment']['error'], 'data_runtime_control_expired')
+            self.service.recover.assert_not_awaited()
+            self.assertTrue(self.state.read()['global_stopped'])
+            self.assertFalse(self.service.dispatch)
+            self.assertEqual(runtime.persist_control.await_count, 2)
+        finally:
+            runtime.begin_shutdown()
+            release.set()
+            await dispatcher
+
+    async def test_mid_batch_shutdown_does_not_claim_waiting_recover(self):
+        runtime = self.stopped_control_runtime()
+        paused, release = asyncio.Event(), asyncio.Event()
+
+        async def pause(_):
+            paused.set()
+            await release.wait()
+
+        self.service.pause = pause
+        self.state.submit(self.service.runtime_id, 'pause', {'source': 'novig'})
+        recover = self.state.submit(self.service.runtime_id, 'recover',
+            {'runtime_id': self.service.runtime_id, 'candidate_digest': self.service.digest})
+        dispatcher = asyncio.create_task(runtime.commands())
+        try:
+            await asyncio.wait_for(paused.wait(), timeout=3)
+        finally:
+            runtime.begin_shutdown()
+            release.set()
+            await dispatcher
+        self.assertEqual(self.state.result(recover)['state'], 'pending')
+        self.service.recover.assert_not_awaited()
+        self.assertTrue(self.state.read()['global_stopped'])
+        self.assertFalse(self.service.dispatch)
+
+    async def test_shutdown_during_claim_discards_claim_before_control(self):
+        runtime = self.stopped_control_runtime()
+        identity = self.service.runtime_id
+        requested = self.state.submit(identity, 'recover',
+            {'runtime_id': identity, 'candidate_digest': self.service.digest})
+        claimed, release = asyncio.Event(), Event()
+        loop = asyncio.get_running_loop()
+        claim = runtime.state.claim
+
+        def finish_claim(*args):
+            result = claim(*args)
+            if result:
+                loop.call_soon_threadsafe(claimed.set)
+                if not release.wait(5):
+                    raise TimeoutError('test did not release the committed claim')
+            return result
+
+        runtime.state.claim = finish_claim
+        dispatcher = asyncio.create_task(runtime.commands())
+        try:
+            await asyncio.wait_for(claimed.wait(), timeout=3)
+            self.assertEqual(self.state.result(requested)['state'], 'running')
+        finally:
+            runtime.begin_shutdown()
+            release.set()
+            await dispatcher
+        result = self.state.result(requested)
+        self.assertEqual(result['state'], 'failed')
+        self.assertEqual(result['acknowledgment']['error'], 'data_runtime_control_stopping')
+        self.service.recover.assert_not_awaited()
+        runtime.persist_control.assert_not_awaited()
+        self.assertTrue(self.state.read()['global_stopped'])
+
+    async def test_replaced_owner_fails_queued_and_claimed_commands_without_replaying(self):
+        runtime = self.stopped_control_runtime()
+        identity = self.service.runtime_id
+        body = {'runtime_id': identity, 'candidate_digest': self.service.digest}
+        claimed = self.state.submit(identity, 'recover', body)
+        queued = self.state.submit(identity, 'recover', body)
+
+        def claim(command):
+            with self.connect() as db:
+                return self.state.claim(db, command, identity)
+
+        concurrent = await asyncio.gather(asyncio.to_thread(claim, claimed), asyncio.to_thread(claim, claimed))
+        self.assertEqual(concurrent.count({'action': 'recover', 'body': body}), 1)
+        self.assertEqual(concurrent.count(None), 1)
+        self.assertEqual(self.state.result(claimed)['state'], 'running')
+        replacement = FixtureService()
+        replacement.dispatch = False
+        self.state.write(replacement, global_stopped=True)
+        self.assertIsNone(claim(queued))
+
+        dispatcher = asyncio.create_task(runtime.commands())
+        try:
+            await self.wait_for_command(lambda: self.state.result(queued)['state'] == 'failed')
+        finally:
+            runtime.begin_shutdown()
+            await dispatcher
+        self.assertEqual(self.state.result(queued)['acknowledgment']['error'], 'runtime_conflict')
+        self.assertEqual(self.state.result(claimed)['acknowledgment']['error'], 'data_runtime_control_unknown')
+        self.service.recover.assert_not_awaited()
+        runtime.persist_control.assert_not_awaited()
+        self.assertEqual(self.state.read()['runtime_id'], replacement.runtime_id)
+        self.assertTrue(self.state.read()['global_stopped'])
+
+    async def test_in_window_recover_and_stop_are_acknowledged(self):
+        runtime = self.stopped_control_runtime()
+        client = RuntimeClient(connector=self.connect)
+        dispatcher = asyncio.create_task(runtime.commands())
+        try:
+            recovered = await client.recover(self.service.runtime_id, self.service.digest)
+            self.assertTrue(recovered['acknowledged'])
+            self.service.recover.assert_awaited_once_with(self.service.runtime_id, self.service.digest)
+            self.assertTrue(self.state.read()['active'])
+            self.assertFalse(self.state.read()['global_stopped'])
+            self.assertTrue((await client.stop())['acknowledged'])
+            self.assertTrue(self.state.read()['global_stopped'])
+            self.assertFalse(self.state.read()['active'])
+        finally:
+            runtime.begin_shutdown()
+            await dispatcher
 
     async def test_http_scanner_filter_poll_reads_do_not_evaluate_or_dispatch(self):
         from offline.scanner.scanner_api import mount

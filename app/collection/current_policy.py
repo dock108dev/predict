@@ -1,13 +1,17 @@
 """Versioned running-app operation; separate from sealed finite policies."""
 from copy import deepcopy
+import errno
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import stat
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = 'predict-native-current-1'
 GRANT = 'predict-standing-native-20261002'
 MIB = 1024 * 1024
+CONFIG_MAX_BYTES = 8192
 APP_RUNNING_DURATION = 31536000  # Existing configuration sentinel for process lifetime.
 SPORTS = ['NFL', 'NCAAF', 'NBA', 'NCAAB', 'MLB', 'NHL']
 DEFAULT = dict(schema=VERSION, authority=GRANT, enabled=True, aggregate_enabled=True, aggregate_provider='disabled',
@@ -103,16 +107,42 @@ def live_enabled(config):
     return (config or {}).get('live_enabled') is True
 
 
+class ConfigurationFileError(ValueError):
+    """The selected path cannot supply configuration bytes safely."""
+
+
 def load(path=None):
-    explicit = path is not None
-    path = Path(path) if path else ROOT / '.local/predict-current-config.json'
-    if not path.exists():
-        if explicit:
-            raise FileNotFoundError('Explicit current configuration file does not exist')
+    selected = Path(path) if path is not None else ROOT / '.local/predict-current-config.json'
+    if path is None:
+        # A missing optional file selects defaults without opening private state.
+        try:
+            selected.lstat()
+        except FileNotFoundError:
+            return validate(DEFAULT)
+    try:
+        fd = os.open(selected, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        if path is not None:
+            raise FileNotFoundError('Explicit current configuration file does not exist') from None
         return validate(DEFAULT)
-    if path.is_symlink() or path.stat().st_size > 8192:
-        raise ValueError('Native configuration file bound')
-    return validate(json.loads(path.read_text()))
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ConfigurationFileError('Select the actual configuration JSON file instead of a symbolic link.') from None
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ConfigurationFileError('Select a regular configuration JSON file.')
+        data = bytearray()
+        while len(data) <= CONFIG_MAX_BYTES:
+            chunk = os.read(fd, CONFIG_MAX_BYTES + 1 - len(data))
+            if not chunk:
+                break
+            data.extend(chunk)
+    finally:
+        os.close(fd)
+    if len(data) > CONFIG_MAX_BYTES:
+        raise ConfigurationFileError(f'Configuration JSON exceeds {CONFIG_MAX_BYTES:,} bytes. Shorten the file and try again.')
+    return validate(json.loads(data.decode('utf-8')))
 
 
 def candidate():

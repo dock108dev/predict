@@ -92,11 +92,12 @@ class DashboardUpcoming(PregameFixture):
         initial = publish(".25", stale=True)
         interruption = datetime.now(timezone.utc).isoformat()
 
-        def feed(state, **fields):
+        def feed(state, *, extra_lanes=None, **fields):
             self.at = datetime.now(timezone.utc)
             self.service.worker_health = dict(
                 quote_lanes={
-                    "kalshi_rest": dict(provider="kalshi", state=state, **fields)
+                    "kalshi_rest": dict(provider="kalshi", state=state, **fields),
+                    **(extra_lanes or {}),
                 }
             )
             self.state.write(self.service)
@@ -151,10 +152,21 @@ class DashboardUpcoming(PregameFixture):
                     "next_due_at": (at + timedelta(minutes=1)).isoformat(),
                     "last_committed_confirmation_at": initial["times"]["confirmed_at"],
                 }
-                feed("waiting", **retry)
+                feed(
+                    "waiting",
+                    **retry,
+                    extra_lanes={
+                        "polymarket_us_rest": dict(
+                            provider="polymarket_us", state="waiting", **retry
+                        ),
+                    },
+                )
                 collection = tab.locator(".workspace-collection")
                 await collection.locator("summary").click()
                 diagnostics = collection.locator(".workspace-quote-feeds")
+                await expect(diagnostics).to_contain_text(
+                    "Polymarket US REST", timeout=7000
+                )
                 await expect(diagnostics).to_contain_text(
                     "Waiting for the provider’s retry window", timeout=7000
                 )
@@ -262,13 +274,18 @@ class DashboardUpcoming(PregameFixture):
         from aiohttp.test_utils import TestServer
         from playwright.async_api import async_playwright, expect
 
-        from app.collection.native_trading_identity import expected
+        from app.collection.native_trading_identity import (
+            expected,
+            native_event,
+            record,
+        )
         from app.comparison import fee_mode
         from app.dashboard.workspace_app import create_app
         from app.storage import native_trading
         from tests.current_fixture import InjectedTestProvider
         from tests.pregame_fixture import page as sgo_page
         from tests.test_current_state import owner
+        from tests.test_liquidity_execution import admitted
         from tests.test_native_trading_sql import native_book
 
         at = datetime.now(timezone.utc)
@@ -478,6 +495,70 @@ class DashboardUpcoming(PregameFixture):
                     has_text="EV unavailable"
                 )
             ).to_have_count(2)
+            nfl_at = datetime.now(timezone.utc)
+            kickoff = nfl_at + timedelta(hours=1)
+            event = native_event(
+                "novig",
+                "nfl-ranked",
+                "NFL",
+                kickoff,
+                {"home": "NFL:DEN", "away": "NFL:SEA"},
+                {"home": "Denver Broncos", "away": "Seattle Seahawks"},
+                proof={"fixture": "exact team roles"},
+            )
+            selected = record(
+                "novig",
+                event,
+                "nfl-ranked-spread",
+                "home",
+                "buy",
+                "spread",
+                "home",
+                "-1.5",
+                settlement={},
+                main=True,
+            )
+            nfl_book = dict(
+                admitted((".25", 20000), league="NFL", line="-1.5"),
+                event_id=event["id"],
+                market_id="nfl-ranked-spread",
+                outcome_id="home",
+                opposite_outcome_id="away",
+                native_side="buy",
+                _record=selected,
+                sequence=1,
+                source_at=nfl_at.isoformat(),
+                received_at=nfl_at.isoformat(),
+                valid_until=kickoff.isoformat(),
+            )
+            nfl_book["contract"].update(expected(selected))
+            fair = dict(probability=".275", fair_odds="+264", book="pinnacle")
+            with (
+                self.connect() as db,
+                patch(
+                    "app.storage.native_trading.reference",
+                    return_value=(fair, kickoff, None),
+                ),
+            ):
+                assert (
+                    native_trading.publish(db, {"nfl": nfl_book}, at=nfl_at)[
+                        "published"
+                    ]
+                    == 1
+                )
+            await tab.goto(
+                str(
+                    server.make_url(
+                        "/?board_sport=NFL&board_family=spread&board_view=ranked"
+                    )
+                )
+            )
+            nfl = (
+                tab.get_by_role("table", name="Ranked EV")
+                .locator("tbody tr")
+                .filter(has_text="Denver Broncos -1.5")
+            )
+            await expect(nfl.locator(".dashboard-quoted-ev")).to_contain_text("+10.00%")
             await browser.close()
 
 
@@ -973,6 +1054,36 @@ class DashboardFollowBooks(PregameFixture):
                 )
                 await expect(button).to_be_visible()
                 row_top = (await button.bounding_box())["y"]
+                row = button.locator("xpath=ancestor::tr")
+                await row.get_by_role("button", name=re.compile(r"^Follow ")).click()
+                current = tab.locator("#dashboard-followed-current")
+                await expect(current).to_have_attribute(
+                    "data-current-exact", re.compile(initial["revision"])
+                )
+                await expect(current).to_contain_text("$25.00 at posted odds or better")
+                thin_posted = publish([(".25", "8000"), (".30", "50000")])
+                await expect(current).to_contain_text("Below minimum size")
+                if view == "ranked":
+                    await expect(row).to_contain_text("$20.00 available")
+                    await expect(row).not_to_contain_text("$170.00 available")
+                await expect(current).not_to_contain_text("% EV")
+                await expect(current).not_to_contain_text("at posted odds or better")
+                assert not await current.get_attribute("data-current-exact")
+                assert any(
+                    packet["result"].get("preview_offer", {}).get("revision")
+                    == thin_posted["revision"]
+                    and packet["result"]["liquidity"]["available_purchase_usd"] == "20"
+                    for packet in previews
+                )
+                await tab.get_by_role("button", name="Unfollow").click()
+                initial = publish([(".25", "10000"), (".30", "300000")])
+                identity.update(
+                    pull_id=initial["pull_id"], revision=initial["revision"]
+                )
+                await expect(button).to_have_attribute(
+                    "data-exact-quote", re.compile(initial["revision"])
+                )
+                amount_requests.clear()
                 await button.click()
                 await expect(dialog).to_be_visible()
                 await dialog.locator(INSPECTOR_DETAILS).click()

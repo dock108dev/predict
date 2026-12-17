@@ -1,11 +1,17 @@
 """General native transport/admission/scheduling; all observations are synthetic."""
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from app.collection.current_native import NativeWorker, balanced_markets
+from app.collection import current_policy
 from app.collection.current_policy import DEFAULT, validate, native_scope, native_markets, aggregate_scope
 from offline.odds_api.requests import aggregate_markets
 from app.collection.admission_enrichment import us_score
@@ -60,6 +66,43 @@ class AdmissionDiagnostics(unittest.TestCase):
 
 
 class Configuration(unittest.TestCase):
+    def test_opened_config_type_and_byte_boundary_through_launcher(self):
+        sample = current_policy.ROOT / 'config/current.example.json'
+        original = sample.read_bytes()
+        launcher = current_policy.ROOT / 'scripts/opportunity-board'
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            existing = root / 'existing.json'
+            existing.write_bytes(original.replace(b'NFL', b'NBA'))
+            saved_bytes = existing.read_bytes()
+            limit = root / 'limit.json'
+            limit.write_bytes(original.ljust(8192))
+            oversized = root / 'oversized.json'
+            oversized.write_bytes(original.ljust(8193))
+            malformed = root / 'malformed.json'
+            malformed.write_bytes(b'{bad}')
+            linked = root / 'linked.json'
+            linked.symlink_to(existing)
+            missing = root / 'missing.json'
+            dangling = root / 'dangling.json'
+            dangling.symlink_to(missing)
+            fifo = root / 'fifo.json'
+            os.mkfifo(fifo)
+            for path, expected, message in (
+                (sample, 0, 'Valid configuration'), (existing, 0, 'NBA'), (limit, 0, 'Valid configuration'),
+                (oversized, 1, 'exceeds 8,192 bytes'), (malformed, 1, 'line 1, column 2'),
+                (linked, 1, 'symbolic link'), (dangling, 1, 'symbolic link'), (missing, 1, 'file missing'),
+                (fifo, 1, 'regular configuration JSON file'), (root, 1, 'regular configuration JSON file'),
+            ):
+                with self.subTest(path=path.name):
+                    result = subprocess.run([sys.executable, launcher, 'check-config', '--current-config', path],
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    self.assertIn(message, result.stdout if expected == 0 else result.stderr)
+            self.assertEqual(existing.read_bytes(), saved_bytes)
+            with patch.object(current_policy, 'ROOT', root):
+                self.assertEqual(current_policy.load(), validate(DEFAULT))
+
     def test_legacy_fallback_and_explicit_native_transition_preserve_aggregate_request_identity(self):
         legacy=dict(deepcopy(DEFAULT),sports=['NFL'],families=['moneyline'],aggregate_sports=[])
         legacy.pop('native_sports');legacy.pop('native_families')

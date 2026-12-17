@@ -237,7 +237,7 @@ decision application disabled for that loader check.
 Default pytest discovery starts in `tests/`, `browser_tests/` and
 `integration_tests/`. Saved diagnostics under `test-results/` are outside the
 default search. Database integration cases run through `scripts/ci/postgres.py`
-and skip when invoked without its disposable cluster. Normal collection also excludes five historical modules whose
+and skip when invoked without its disposable cluster. Normal collection also excludes historical modules whose
 fixtures live under the ignored `evidence/` directory. Pass a module by
 filename to opt in, for example `.venv/bin/python -m pytest -q tests/test_public_page.py`.
 Restore the corresponding retained evidence to its original paths first.
@@ -247,8 +247,36 @@ Restore the corresponding retained evidence to its original paths first.
 | `test_native_books.py` | `native-gap-derived-20260930-v1/captured-pages.json` and `native-books-20260930/run-spec.json` |
 | `test_native_gap.py` | `native-probe-r2-derived-20260930-v1/captured-pages.json`, `native-gap-probe-20260930/run-spec.json` and `native-gap-preparation-20260930/participant-bindings.json` |
 | `test_native_metadata_repair.py` | `native-nyi-tor-20260930-v1/run-spec.json` and the saved session under `native-nyi-tor-attempt-5c26ecaf-d41b-4589-a590-d2423e2aa62d/5da7cfc8-926c-4591-a6e9-e3354942d45b/` |
+| `test_public_contracts.py` | The verified `public-contract-bindings-20260930-v1/` bundle and matching baseline inputs described below |
 | `test_public_page.py` | `public-nfl-reference/vegasinsider.html` and `public-nfl-reference/capture.json` |
 | `test_research_loop.py` | The same public page inputs and `multi-game/sessions/5c9b7dca-a813-4d77-80f5-0691d06068eb/` |
+
+#### Public contract provenance
+
+Restore the exact September 30 public contract bundle under
+`evidence/public-contract-bindings-20260930-v1/`. Verify its original
+`artifact-manifest.json` and the source digests in the
+[public contract registry](../app/fixtures/public-contracts-v1.json).
+The baseline provenance case reads every registry `sources` path, then
+checks `baseline.json` against the named tracked files, the sealed source
+package and these additional retained inputs under `evidence/`.
+
+- `source-engineering-extension-20260930-v1/requirement-status.json`
+- `source-engineering-extension-20260930-v1/external-blockers.json`
+- `public-contract-integration-20261001-v1/verification/pre-repair-session_history.py`
+
+The December 17 audit could not locate the verified bundle. The first missing
+input for the baseline case was `public/us-fees.md`. The award identity case
+requires `public/retained-award-records.json` from that same bundle. Both
+historical provenance claims remain unverified for the audit candidate.
+Use the exact retained bytes with the registry hashes when they become
+available. Today's provider pages and newly assembled award records cannot
+verify those historical claims.
+
+```sh
+.venv/bin/python -m pytest -q tests/test_public_contracts.py \
+  -k 'all_public_sources_are_retained or retained_awards_without_literal_year'
+```
 
 ## Synthetic preview
 

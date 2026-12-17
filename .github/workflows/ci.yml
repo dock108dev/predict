@@ -21,10 +21,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: predict-personal-${{ github.event_name == 'push' && 'main' || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
-
 env:
   RELEASE_SHA: ${{ github.sha }}
   CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -93,12 +89,13 @@ jobs:
           path: test-results/fast-browser/
           if-no-files-found: warn
           retention-days: 7
-  personal:
-    name: Personal beta checks and deploy
+  prepare:
+    name: Prepare checked personal release
     needs: candidate
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    environment: hetzner
+    outputs:
+      manifest: ${{ steps.prepare.outputs.manifest }}
     permissions:
       contents: read
       packages: write
@@ -111,6 +108,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/fast-checks
       - uses: ./.github/actions/personal-release
+        id: prepare
         with:
           publish-only: ${{ inputs.publish_only || false }}
           schema-maintenance: ${{ inputs.schema_maintenance || false }}
@@ -121,17 +119,71 @@ jobs:
           RELEASE_PORTABLE_VERIFIED_SHA: ${{ needs.candidate.outputs.portable_verified_sha }}
           RELEASE_SYSTEM_REPLAY_VERIFIED_SHA: ${{ needs.candidate.outputs.system_replay_verified_sha }}
           GH_TOKEN: ${{ github.token }}
-          SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
-          SSH_KNOWN_HOSTS: ${{ vars.HETZNER_KNOWN_HOSTS }}
-          SSH_HOST: ${{ vars.HETZNER_HOST }}
-          HETZNER_DEPLOY_ENABLED: ${{ vars.HETZNER_DEPLOY_ENABLED }}
-      - name: Keep focused validation and release evidence
+      - name: Keep focused validation and prepared image evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: personal-beta-${{ github.run_id }}-${{ github.run_attempt }}
+          name: personal-prepared-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             test-results/fast/
             test-results/release/
           if-no-files-found: warn
           retention-days: 7
+  personal:
+    name: Personal beta checks and deploy
+    needs: prepare
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.manifest != '' && !inputs.publish_only && vars.HETZNER_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    environment: hetzner
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Hand off exact checked digests
+        env:
+          RELEASE_MANIFEST: ${{ needs.prepare.outputs.manifest }}
+          RELEASE_SCHEMA_MAINTENANCE: ${{ inputs.schema_maintenance || false }}
+          GH_TOKEN: ${{ github.token }}
+          SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.HETZNER_KNOWN_HOSTS }}
+          SSH_HOST: ${{ vars.HETZNER_HOST }}
+          HETZNER_DEPLOY_ENABLED: ${{ vars.HETZNER_DEPLOY_ENABLED }}
+        run: python3 deploy/fast-release.py --handoff
+      - name: Keep production handoff evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: personal-beta-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/
+          if-no-files-found: warn
+          retention-days: 7
+  advisory:
+    name: Exact release image advisories
+    needs: prepare
+    if: needs.prepare.outputs.manifest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan the checked release digests and pinned bases
+        env:
+          RELEASE_MANIFEST: ${{ needs.prepare.outputs.manifest }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/image_advisories.py
+      - name: Retain image advisory evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-advisories-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/image-advisories/
+          if-no-files-found: error
+          retention-days: 14

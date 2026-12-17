@@ -1,6 +1,8 @@
 """Offline browser-boundary regressions; owner cannot collect or read credentials."""
 import json
 import asyncio
+import subprocess
+import sys
 import unittest
 from decimal import Decimal
 from unittest.mock import AsyncMock, Mock, patch
@@ -8,6 +10,16 @@ from aiohttp.test_utils import AioHTTPTestCase
 from app.dashboard.multi_game_server import create_app
 from app.dashboard.local_security import HEADERS
 from app.dashboard.query_policy import decimal_input
+
+
+def test_dashboard_startup_rejects_non_loopback_listener():
+    result = subprocess.run(
+        [sys.executable, "-m", "app.dashboard.opportunity_board", "--host", "0.0.0.0"],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 2
+    assert "invalid choice" in result.stderr
+    assert "127.0.0.1" in result.stderr
 
 
 class BrowserBoundary(AioHTTPTestCase):

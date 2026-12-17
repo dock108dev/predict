@@ -6,6 +6,7 @@ HISTORICAL_REPLAYS = {
     "test_native_books.py",
     "test_native_gap.py",
     "test_native_metadata_repair.py",
+    "test_public_contracts.py",
     "test_public_page.py",
     "test_research_loop.py",
 }

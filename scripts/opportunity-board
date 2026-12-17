@@ -95,8 +95,8 @@ def start_role(role, folder, args):
     command = [str(ROOT / '.venv/bin/python'), '-m']
     if role == 'data':
         command += ['app.collection.data_runtime']
-        if args.current_config:
-            command += ['--current-config', str(Path(args.current_config).resolve())]
+        if args.current_config is not None:
+            command += ['--current-config', str(Path(args.current_config).absolute())]
     else:
         port = args.port
         while port < 65536:
@@ -143,17 +143,21 @@ def start_role(role, folder, args):
 
 def check_configuration(path):
     sys.path.insert(0, str(ROOT))
-    from app.collection.current_policy import (RETIRED_ODDS_SOURCE, aggregate_provider,
+    from app.collection.current_policy import (ConfigurationFileError, RETIRED_ODDS_SOURCE, aggregate_provider,
         aggregate_scope, live_enabled, load, native_markets, native_scope)
 
-    config_path = Path(path) if path else ROOT / '.local/predict-current-config.json'
+    config_path = Path(path) if path is not None else ROOT / '.local/predict-current-config.json'
     try:
         config = load(config_path)
     except FileNotFoundError:
         raise SystemExit('Configuration file missing. Copy config/current.example.json or select an existing file.') from None
     except json.JSONDecodeError as error:
         raise SystemExit(f'Invalid configuration JSON at line {error.lineno}, column {error.colno}.') from None
-    except (OSError, UnicodeError, TypeError, ValueError):
+    except ConfigurationFileError as error:
+        raise SystemExit(str(error)) from None
+    except OSError:
+        raise SystemExit('Cannot read the configuration file. Check its path and permissions.') from None
+    except (UnicodeError, TypeError, ValueError):
         raise SystemExit('Invalid configuration. Check the fields and allowed values in docs/configuration.md.') from None
 
     native_enabled = 'enabled' if config['enabled'] else 'disabled'

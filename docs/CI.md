@@ -16,15 +16,16 @@ continues to own affected runtime and release checks.
 [CI](../.github/workflows/ci.yml) runs on pushes to `main` and manual dispatch.
 A required candidate job selects tests and runs the affected Playwright,
 PostgreSQL and portable checks against the exact candidate revision. The
-personal release job has 110 seconds to prepare the release, including setup,
-source validation, image verification and publication. GitHub queue time,
-candidate validation and host rollout are measured separately. Failure in either
-job prevents a successful deployment receipt.
+preparation job has 110 seconds for setup, source validation, image verification
+and publication on the fast release path. GitHub queue time, candidate
+validation and host rollout are measured separately. Failure in either job
+prevents a production handoff.
 
 After locked tool installation, focused validation runs alongside private-proxy
 checks and image preparation/publication. Every selected check, the proxy check
-and all image identities must pass before SSH handoff. Publishing a candidate
-image does not authorize its deployment. After handoff, the job waits for the
+and all image identities must pass before SSH handoff. A successful preparation
+emits the checked SHA, exact role digests and role input fingerprints. After
+handoff, the deployment job waits for the
 host's health checks and any rollback under the host's existing Compose wait limits.
 
 The candidate job runs browser, SQL and portable checks concurrently. Larger
@@ -90,10 +91,10 @@ workflow was removed.
 ## Personal release
 
 Only current `main` deploys to [the personal workspace](https://predict.dock108.dev/).
-The same job reuses content-identified role images and BuildKit layers,
-publishes pinned digests and invokes the restricted server
-release. Provider credentials never enter CI. GitHub's temporary token supplies
-registry access; the existing `hetzner` environment supplies restricted SSH access.
+The preparation job reuses content-identified role images and BuildKit layers
+and publishes pinned digests. Only the handoff step receives the restricted
+`hetzner` SSH credential. Publish-only and validation runs use the temporary
+GitHub registry token without entering that environment.
 
 The host validates managed configuration and protected storage bindings, rolls
 affected roles, checks all configured service health, and installs the matching
@@ -101,9 +102,25 @@ proxy/Compose/release files. Current and previous images remain available for
 rollback. Obsolete-image cleanup runs only after a healthy release and preserves
 both image sets and all container images. [Server operations](hetzner.md)
 
-A superseded revision is skipped instead of replacing newer code. Manual rescue
-runs use the same focused checks and release behavior. No second manual deployment
-workflow or separate full-suite success is required for ordinary private use.
+Automatic and manual handoffs share the same host lock through health checks
+and any rollback. The host serializes handoffs as they arrive, preserving
+pending requests even when a superseded preparation finishes late. It verifies
+current `main` through GitHub while it holds that lock and checks the exact
+role digests. It skips a superseded candidate and rejects unavailable or invalid
+freshness evidence before rollout. Manual rescue runs use the same release
+checks. The first v2 handoff requires the one-time
+[host guard bootstrap](hetzner.md#bootstrap-the-v2-release-guard).
+
+The independent **Exact release image advisories** job scans the same published
+role digests, the pinned Dockerfile bases, and the Compose PostgreSQL image. It
+uses a digest-pinned Trivy container and one advisory database digest across all
+targets. The `image-advisories` artifact records the release SHA, AMD64 image
+IDs, scan results, scanner image, database OCI digest and extracted
+database checksum. Set `TRIVY_DB_DIGEST` to reproduce the scan with that
+database while its OCI blob remains available. Review findings in the
+security maintenance queue. An unavailable scan is recorded separately from a
+clean scan. This job runs beside deployment under the existing deployment checks
+and authorization.
 
 ## Optional extended checks
 

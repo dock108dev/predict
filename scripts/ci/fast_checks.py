@@ -752,7 +752,7 @@ def github(path):
 def stopped_before_release(prefix, run):
     conclusion = run.get("conclusion")
     # A skipped release in a rerun gives no evidence about earlier attempts.
-    if conclusion not in {"failure", "cancelled"} or run["run_attempt"] != 1:
+    if conclusion not in {"success", "failure", "cancelled"} or run["run_attempt"] != 1:
         return False
     value = json.loads(
         github(
@@ -763,7 +763,7 @@ def stopped_before_release(prefix, run):
     minimum_jobs = 1 if conclusion == "cancelled" else 2
     if (
         value["total_count"] != len(jobs)
-        or not minimum_jobs <= len(jobs) <= 2
+        or not minimum_jobs <= len(jobs) <= 4
         or any(
             job["status"] != "completed"
             or (job["run_id"], job["run_attempt"], job["head_sha"])
@@ -780,8 +780,30 @@ def stopped_before_release(prefix, run):
     release_results = (
         {"skipped", "cancelled"} if conclusion == "cancelled" else {"skipped"}
     )
+    if any(job["name"] == "Prepare checked personal release" for job in jobs):
+        # The preparation and advisory jobs receive no host credential. Use
+        # completed exact-attempt job data to prove the handoff never started.
+        handoff = [
+            job for job in jobs if job["name"] == "Personal beta checks and deploy"
+        ]
+        names = {job["name"] for job in jobs}
+        return (
+            len(candidate) == len(handoff) == 1
+            and len(names) == len(jobs)
+            and names
+            <= {
+                "Select release checks and run affected browser tests",
+                "Prepare checked personal release",
+                "Personal beta checks and deploy",
+                "Exact release image advisories",
+            }
+            and handoff[0]["conclusion"] in release_results
+            and handoff[0]["steps"] == []
+        )
     return (
-        len(candidate) == 1
+        conclusion != "success"
+        and len(jobs) <= 2
+        and len(candidate) == 1
         and candidate[0]["conclusion"] in ("failure", conclusion)
         and all(
             job is candidate[0]
@@ -836,7 +858,12 @@ def installed_release(repository, run_id):
             and receipt["publish_only"] is False
         ):
             return sha, run["id"]
-        if receipt["deployed"] is not False or "deploy" in receipt["phases"]:
+        if receipt["deployed"] is not False or (
+            "deploy" in receipt["phases"]
+            and not (
+                receipt["status"] == "SKIPPED" and receipt.get("host_unchanged") is True
+            )
+        ):
             raise ValueError(
                 f"CI run {run['id']} attempted a deployment without a confirmed result"
             )

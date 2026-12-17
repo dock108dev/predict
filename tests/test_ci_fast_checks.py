@@ -632,6 +632,10 @@ def test_browser_dependencies_and_setup_select_chromium_smoke(path):
         "app/dashboard/web_runtime.py",
         "app/dashboard/opportunity_static/current/dashboard-delivery.js",
         "app/dashboard/opportunity_static/current/market-evidence.css",
+        "app/dashboard/opportunity_static/current/pregame-liquidity.js",
+        "app/dashboard/opportunity_static/current/price-math.js",
+        "app/dashboard/opportunity_static/current/board-elements.js",
+        "app/dashboard/request_guard.py",
         "app/storage/current_rows.py",
         "app/storage/native_trading_sgo_publication.py",
         "scripts/opportunity-board",
@@ -651,6 +655,51 @@ def test_covered_changes_select_the_system_replay_case(path):
 
 def test_unrelated_documentation_skips_system_replay():
     assert selected("docs/development.md")["browser"] == []
+
+
+@pytest.mark.parametrize(
+    ("steps", "safe"),
+    [([], True), ([{"name": "Hand off exact checked digests"}], False)],
+)
+def test_split_publish_only_or_disabled_handoff_keeps_verified_base(
+    monkeypatch, steps, safe
+):
+    module = load("fast_checks")
+    run = dict(id=99, run_attempt=1, head_sha="a" * 40, conclusion="success")
+    jobs = [
+        ("Select release checks and run affected browser tests", "success", []),
+        ("Prepare checked personal release", "success", []),
+        ("Personal beta checks and deploy", "skipped", steps),
+        ("Exact release image advisories", "success", []),
+    ]
+    monkeypatch.setattr(
+        module,
+        "github",
+        lambda _: json.dumps(
+            dict(
+                total_count=len(jobs),
+                jobs=[
+                    dict(
+                        name=name,
+                        conclusion=status,
+                        steps=job_steps,
+                        status="completed",
+                        run_id=99,
+                        run_attempt=1,
+                        head_sha=run["head_sha"],
+                    )
+                    for name, status, job_steps in jobs
+                ],
+            )
+        ).encode(),
+    )
+    assert module.stopped_before_release("repos/test/actions", run) is safe
+
+
+def test_request_guard_routes_to_security_tests():
+    assert "tests/test_dashboard_security.py" in command(
+        selected("app/dashboard/request_guard.py"), "portable"
+    )
 
 
 def test_changed_test_files_use_correct_lanes():

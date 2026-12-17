@@ -1493,6 +1493,22 @@ def follow_instrument(value):
     )
 
 
+def _follow_published_quote(current, stake):
+    quote = current["quote"]
+    depth = quote.get("dashboard_depth")
+    basis = wire(F(stake))
+    # Observed quotes can carry a sweep in liquidity. Only the qualified
+    # Dashboard depth is suitable for Follow's posted-price request.
+    if (depth and quote["revision"] == current["snapshot_id"]
+            and depth.get("price_limit_policy") == "explicit_limit"
+            and depth.get("limit_price") == quote["posted"]["native_price_probability"]
+            and depth.get("intended_stake_usd") == quote["calculation"].get("basis_usd") == basis
+            and depth.get("fee_mode") == current["fee_mode"]
+            and depth.get("full_size_supported") and quote["calculation"].get("net_ev_ratio") is not None):
+        return quote
+    return None
+
+
 def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, follow=False):
     from app.dashboard.local_security import PublicRequestError
     from app.comparison.fee_mode import read as read_fee_mode
@@ -1598,14 +1614,13 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
             )
         return unavailable(book_reason)
     mode = current["fee_mode"] if current else read_fee_mode(db)
-    if follow and current and (F(stake) == F(DASHBOARD_MIN_DEPTH_USD) or value["fee_mode"] != mode):
-        offer = current["quote"]
+    at_posted_price = query.get("price_scope") != "displayed_depth"
+    if (follow and current and not invalid and at_posted_price and target_profit is None
+            and (offer := _follow_published_quote(current, stake))):
         valid_until = book_until.isoformat()
         limit_reason = "kickoff" if book_until == kickoff else "market_lifecycle"
-        preview = dict(offer["liquidity"], published_at=row["published_at"].isoformat(),
+        preview = dict(offer["dashboard_depth"], published_at=row["published_at"].isoformat(),
                        valid_until=valid_until, book_valid_until=valid_until)
-        if invalid:
-            preview["reference_reason"] = invalid
         offer.update(eligible_until=valid_until, eligible_until_reason=limit_reason, reference=ref)
         return dict(output, liquidity=preview, liquidity_evidence=book, preview_offer=offer)
     if preview_requested:
@@ -1625,7 +1640,7 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
             stake=stake,
             target_profit=target_profit,
             fee_mode=mode,
-            at_posted_price=query.get('price_scope') != 'displayed_depth',
+            at_posted_price=at_posted_price,
             book_evidence=projected,
         )["row"]
         if lane := quote_lane(book):
@@ -1645,6 +1660,13 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
             commitment = F(preview["modeled_stake_usd"])
             preview["unfilled_stake_usd"] = wire(F(stake) - commitment)
             preview["modeled_win_receipt_usd"] = wire(commitment + F(preview["modeled_win_profit_usd"]))
+        if follow and updated["calculation"]["net_ev_ratio"] is not None:
+            if preview["full_size_supported"] and F(preview.get("available_purchase_usd") or 0) >= F(stake):
+                updated["calculation"] = dashboard_calculation(preview)
+            else:
+                preview["modeled_net_ev"] = updated["display"]["net_ev"] = None
+                updated["calculation"].update(status="unavailable", net_ev_ratio=None, net_ev_percent=None,
+                                              reason="below_minimum_size")
         output["liquidity_evidence"] = book
         output["preview_offer"] = dict(
             **{field: value["row"][field] for field in ("id", "market_id", "pull_id", "revision")},

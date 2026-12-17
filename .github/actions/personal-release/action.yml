@@ -1,5 +1,5 @@
-name: Validate and release
-description: Validate beside image preparation, then deploy the exact checked main revision
+name: Prepare checked release
+description: Validate beside image preparation, then emit the exact checked manifest
 inputs:
   publish-only:
     description: Publish images without accessing the server
@@ -7,10 +7,15 @@ inputs:
   schema-maintenance:
     description: Run the host's guarded backup and migration protocol
     default: 'false'
+outputs:
+  manifest:
+    description: SHA and exact checked and published role identities
+    value: ${{ steps.prepare.outputs.manifest }}
 runs:
   using: composite
   steps:
-    - name: Validate, prepare images and release checked main
+    - name: Validate and prepare images for checked main
+      id: prepare
       shell: bash
       env:
         RELEASE_PUBLISH_ONLY: ${{ inputs.publish-only }}

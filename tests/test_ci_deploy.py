@@ -3,6 +3,9 @@ from runpy import run_path
 import subprocess
 import sys
 import json
+import os
+import shutil
+from hashlib import sha256
 
 import pytest
 
@@ -13,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "deploy/release.sh"
 ROLES = ("web", "collector", "archive")
 DIGEST_PREFIX = "ghcr.io/dock108dev/predict@sha256:"
+SHA = "a" * 40
 
 
 @pytest.mark.parametrize(
@@ -187,6 +191,33 @@ def test_role_fingerprints_route_shared_and_role_only_changes(path, affected):
     assert {role for role in ROLES if before[role] != after[role]} == affected
 
 
+def test_advisory_targets_follow_checked_role_and_base_digests():
+    module = load("image_advisories")
+    manifest = dict(
+        sha=SHA,
+        status="PASS",
+        images=[
+            dict(role=role, digest=DIGEST_PREFIX + ch * 64)
+            for role, ch in zip(ROLES, "abc", strict=True)
+        ],
+    )
+    sources = (
+        (ROOT / "Dockerfile").read_text(),
+        (ROOT / "deploy/compose.yml").read_text(),
+    )
+    targets = module.targets(manifest, SHA, *sources)
+    assert tuple(targets) == (*ROLES, "base-uv", "base-dependencies", "postgres")
+    assert all(module.PIN.fullmatch(ref) for ref in targets.values())
+    assert [targets[role] for role in ROLES] == [
+        entry["digest"] for entry in manifest["images"]
+    ]
+    with pytest.raises(ValueError, match="checked revision"):
+        module.targets(manifest, "b" * 40, *sources)
+    mutable = sources[0].replace(targets["base-uv"], "ghcr.io/astral-sh/uv:latest")
+    with pytest.raises(ValueError, match="all be pinned"):
+        module.targets(manifest, SHA, mutable, sources[1])
+
+
 @pytest.fixture
 def release_host(tmp_path):
     previous = [DIGEST_PREFIX + value * 64 for value in "abc"]
@@ -219,6 +250,8 @@ def release_host(tmp_path):
         "#!/bin/sh\nprintf 'systemctl %s\\n' \"$*\" >> invocations\n"
         "if [ -f fail-proxy ]; then rm fail-proxy; exit 1; fi\n"
     )
+    if not shutil.which("flock"):
+        (executable / "flock").write_text("#!/bin/sh\nexit 0\n")
     for file in executable.iterdir():
         file.chmod(0o755)
     payload = tmp_path / "bundle"
@@ -301,10 +334,13 @@ def release_host(tmp_path):
         split_roles=False,
         web_state_fault=None,
         interrupted_dump=False,
+        migration_failure_after_commit=False,
         database_caps=("4", "4"),
+        requested_sha=SHA,
+        tip_sequence=None,
+        protocol_override=None,
+        release_script=RELEASE,
     ):
-        import os
-
         config = configuration(read_only_web=web_state_fault != "writable")
         for role, cap in zip(("web", "collector"), database_caps, strict=True):
             config["services"][role]["environment"]["PREDICT_DATABASE_CAP_GIB"] = cap
@@ -398,10 +434,26 @@ def release_host(tmp_path):
         if legacy:
             installed.unlink()
             (tmp_path / "current-image").write_text(previous[0] + "\n")
-        protocol = "predict-images-fast-v1" if fast else "predict-images-v1"
-        header = protocol + "\nfixture-user\nfixture-token\n"
+        protocol = protocol_override or (
+            "predict-images-fast-v2" if fast else "predict-images-v2"
+        )
+        header = protocol + "\n"
+        if protocol.endswith("-v2"):
+            header += requested_sha + "\n"
+        header += "fixture-user\nfixture-token\n"
+        supplied_images = [
+            new if name in changed else old
+            for name, old, new in zip(ROLES, previous, candidate, strict=True)
+        ]
+        if legacy:
+            supplied_images = candidate
         request = header + "".join(
-            f"{image} {key}\n" for image, key in zip(candidate, new_inputs, strict=True)
+            f"{image} {key}\n"
+            for image, key in zip(supplied_images, new_inputs, strict=True)
+        )
+        invocations.write_text("")
+        (tmp_path / "main-tips").write_text(
+            "\n".join(tip_sequence or [SHA, SHA]) + "\n"
         )
         result = subprocess.run(
             [
@@ -417,8 +469,24 @@ bad_archive=$6
 unhealthy_reused=$7
 cleanup_failure=$8
 interrupted_dump=$9
+migration_failure_after_commit=${10}
 CADDY_DIRECTORY="$PWD/caddy"
 cleanup_images() { echo cleanup-images >> invocations; [[ $cleanup_failure == 0 ]]; }
+curl() {
+    read -r token_header
+    [[ $token_header == 'Authorization: Bearer fixture-token' ]] || return 1
+    echo lookup-main >> invocations
+    tip=$(head -1 main-tips)
+    tail -n +2 main-tips >main-tips.next
+    mv main-tips.next main-tips
+    [[ $tip != unavailable ]] || return 22
+    printf '{"ref":"refs/heads/main","object":{"type":"commit","sha":"%s"}}\n' "$tip"
+}
+flock() {
+    # Exercise the lock wrapper portably; actual flock is used on Linux.
+    echo "lock $*" >> invocations
+    if command -v flock >/dev/null 2>&1; then command flock "$@"; fi
+}
 docker() {
     printf '%s\n' "$*" >> invocations
     case "$1 $2" in
@@ -428,7 +496,7 @@ docker() {
         'rm managed-fixture') ;;
         'inspect --format')
             if [[ $4 == "fixture-$unhealthy_reused" ]]; then echo 'running unhealthy'; else echo 'running healthy'; fi ;;
-        --config*) if [[ $3 == login ]]; then cat >/dev/null; fi ;;
+        --config*) if [[ $3 == login ]]; then [[ $(cat) == fixture-token && $6 == fixture-user ]]; fi ;;
         'compose --env-file')
             shift
             compose_path=
@@ -448,7 +516,11 @@ docker() {
                     ;;
                 run)
                     if [[ $* == *' python -c '* ]]; then
+                        if [[ $PREDICT_WEB_IMAGE == "$old_web" && -f migration-committed ]]; then return 1; fi
                         if [[ $PREDICT_WEB_IMAGE == "$old_web" ]]; then echo 0; else echo "$pending_fixture"; fi
+                    elif [[ $* == *' app.storage migrate' && $migration_failure_after_commit == 1 ]]; then
+                        touch migration-committed
+                        return 1
                     fi
                     ;;
                 up)
@@ -462,12 +534,14 @@ docker() {
 }
 if [[ $interrupted_dump == 1 ]]; then
     release
-else
+elif ! declare -F run_locked_release >/dev/null; then
     run_release
+else
+    run_locked_release
 fi
 """,
                 "fixture",
-                str(RELEASE),
+                str(release_script),
                 str(pending),
                 str(int(bad_web)),
                 candidate[0],
@@ -476,6 +550,7 @@ fi
                 unhealthy_reused,
                 str(int(cleanup_failure)),
                 str(int(interrupted_dump)),
+                str(int(migration_failure_after_commit)),
             ],
             cwd=tmp_path,
             input=request,
@@ -489,6 +564,139 @@ fi
         return result, invocations.read_text().splitlines()
 
     return previous, candidate, installed, image_env, run
+
+
+@pytest.mark.parametrize("fast", [True, False])
+@pytest.mark.parametrize("failure", ["stale", "invalid", "unavailable"])
+def test_host_freshness_before_rollout(release_host, fast, failure):
+    previous, _, installed, image_env, run = release_host
+    value = {"stale": "b" * 40, "invalid": "not-a-sha", "unavailable": "unavailable"}[
+        failure
+    ]
+    result, commands = run(changed={"web"}, fast=fast, tip_sequence=[SHA, value])
+    assert commands[:2] == ["lock -x 9", "lookup-main"]
+    assert commands.count("lookup-main") == 2
+    assert not any(" up " in line or " stop " in line for line in commands)
+    assert installed.read_text() == image_env(previous)
+    if failure == "stale":
+        assert result.returncode == 0
+        assert f"PREDICT_RELEASE_SUPERSEDED {SHA}" in result.stderr
+    else:
+        assert result.returncode != 0
+        assert "freshness could not be verified" in result.stderr
+    assert "PREDICT_RELEASE_DEPLOYED" not in result.stderr
+
+
+def test_delayed_handoff_cannot_replace_newer_release(release_host):
+    _, candidate, installed, image_env, run = release_host
+    newer = "b" * 40
+    healthy, _ = run(
+        changed=set(ROLES), requested_sha=newer, tip_sequence=[newer, newer]
+    )
+    assert healthy.returncode == 0, healthy.stderr
+    assert " ".join(["PREDICT_RELEASE_DEPLOYED", newer, *candidate]) in healthy.stderr
+    delayed, commands = run(changed=set(), requested_sha=SHA, tip_sequence=[newer])
+    assert delayed.returncode == 0
+    assert f"PREDICT_RELEASE_SUPERSEDED {SHA}" in delayed.stderr
+    assert commands == ["lock -x 9", "lookup-main"]
+    assert installed.read_text() == image_env(candidate)
+
+
+def test_v2_rejects_legacy_protocol_before_role_work(release_host):
+    _, _, _, _, run = release_host
+    result, commands = run(changed={"web"}, protocol_override="predict-images-fast-v1")
+    assert result.returncode != 0
+    assert "protocol v2" in result.stderr
+    assert commands == ["lock -x 9"]
+
+
+def test_bootstrap_retries_after_old_script_is_restored(release_host):
+    previous, _, installed, image_env, run = release_host
+    live = installed.with_name("release.sh")
+    # The old parser accepts only v1. This parser is also rehearsed against
+    # the exact retained script locally (see the host runbook).
+    legacy = (
+        "run_release() { read -r header; "
+        "[[ $header == predict-images-fast-v1 || $header == predict-images-v1 ]]; }\n"
+    )
+    if exact_legacy := os.environ.get("PREDICT_PRE_V2_RELEASE"):
+        legacy = Path(exact_legacy).read_text()
+    live.write_text(legacy)
+    result, commands = run(changed={"web"}, release_script=live)
+    assert result.returncode != 0
+    assert not any(" up " in line or " stop " in line for line in commands)
+    assert installed.read_text() == image_env(previous)
+
+    checked = RELEASE
+    if built_web := os.environ.get("PREDICT_RELEASE_CANDIDATE_IMAGE"):
+        checked = live.with_name("built-release.sh")
+        container = subprocess.check_output(
+            [
+                "docker",
+                "create",
+                "--network",
+                "none",
+                "--read-only",
+                "--cap-drop",
+                "ALL",
+                "--entrypoint",
+                "/bin/true",
+                built_web,
+            ],
+            text=True,
+            timeout=30,
+        ).strip()
+        try:
+            subprocess.run(
+                [
+                    "docker",
+                    "cp",
+                    container + ":/predict/deploy/managed/release.sh",
+                    str(checked),
+                ],
+                check=True,
+                timeout=30,
+            )
+        finally:
+            subprocess.run(["docker", "rm", container], check=True, timeout=30)
+        assert checked.read_bytes() == RELEASE.read_bytes()
+        shutil.copyfile(checked, live.parent / "bundle/release.sh")
+
+    def bootstrap(digest):
+        env = dict(
+            os.environ, PATH=str(live.parent / "bin") + os.pathsep + os.environ["PATH"]
+        )
+        return subprocess.run(
+            [
+                "bash",
+                str(ROOT / "deploy/bootstrap-release.sh"),
+                str(live.parent),
+                str(checked),
+                digest,
+            ],
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+
+    assert bootstrap("f" * 64).returncode != 0
+    assert live.read_text() == legacy
+    digest = sha256(checked.read_bytes()).hexdigest()
+    assert bootstrap(digest).returncode == 0
+    assert live.read_text() == RELEASE.read_text()
+    assert installed.read_text() == image_env(previous)
+    failed, _ = run(changed={"web"}, bad_web=True, release_script=live)
+    assert failed.returncode != 0
+    assert "Restored the previous images" in failed.stderr
+    assert live.read_text() == RELEASE.read_text()
+
+    live.write_text(legacy)
+    assert "RELEASE_PROTOCOL_VERSION" not in live.read_text()
+    assert bootstrap(digest).returncode == 0
+    healthy, _ = run(changed={"web"}, release_script=live)
+    assert healthy.returncode == 0, healthy.stderr
+    assert "PREDICT_RELEASE_DEPLOYED" in healthy.stderr
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -657,6 +865,21 @@ def test_fast_release_of_unchanged_schema_uses_no_backup(release_host):
     assert not any(
         " pg_dump " in line or "app.storage migrate" in line for line in commands
     )
+
+
+def test_failed_migration_command_after_commit_cannot_restart_older_roles(release_host):
+    previous, _, installed, image_env, run = release_host
+    result, commands = run(
+        changed=set(ROLES), pending=1, migration_failure_after_commit=True
+    )
+    assert result.returncode != 0
+    assert "Previous roles were not restarted" in result.stderr
+    assert any(" pg_dump " in line for line in commands)
+    assert any(" app.storage migrate" in line for line in commands)
+    assert not any(
+        " start " in line or " up -d --no-deps " in line for line in commands
+    )
+    assert installed.read_text() == image_env(previous)
 
 
 def test_guarded_release_accepts_shared_bounded_sql_increase(release_host):

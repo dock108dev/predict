@@ -351,24 +351,38 @@ class DataRuntime:
     async def poll_commands(self, db):
         from .bulk_checkpoint import owned_thread
         while not self.stopping.is_set():
-            for command in await owned_thread(self.state.pending, db):
+            for pending in await owned_thread(self.state.pending, db):
+                if self.stopping.is_set():
+                    break
+                identity = pending['id']
+                command = await owned_thread(self.state.claim, db, identity, self.service.runtime_id)
+                if command is None:
+                    # Refresh the queue on the next tick without overtaking a
+                    # command whose owner or row was briefly locked.
+                    break
+                # Shutdown can start while the claim transaction is on a worker thread.
+                if self.stopping.is_set():
+                    await owned_thread(self.state.acknowledge, db, identity, dict(
+                        error='data_runtime_control_stopping',
+                        reason='The owning runtime started shutting down before this control ran.'), failed=True)
+                    break
+                failed = False
                 try:
-                    if command['runtime_id'] != self.service.runtime_id:
-                        raise SelectionError(409, 'runtime_conflict', 'The owning runtime changed before this control was applied.')
                     details = await self.control(command['action'], command['body'])
                     await self.persist_control()
                     result = dict(acknowledged=True, runtime_id=self.service.runtime_id,
                                   action=command['action'])
-                    if isinstance(details,dict):result.update(details)
-                    await asyncio.to_thread(self.state.acknowledge, command['id'], result)
+                    if isinstance(details, dict):
+                        result.update(details)
                 except SelectionError as exc:
                     await self.persist_control()
-                    await asyncio.to_thread(self.state.acknowledge, command['id'], exc.body, failed=True)
+                    failed, result = True, exc.body
                 except Exception as exc:
                     failure(__name__, 'data_runtime_control', exc)
                     await self.persist_control()
-                    await asyncio.to_thread(self.state.acknowledge, command['id'],
-                        dict(error='data_runtime_control_failed', reason='The owning data runtime could not safely finish this control.'), failed=True)
+                    failed, result = True, dict(error='data_runtime_control_failed',
+                        reason='The owning data runtime could not safely finish this control.')
+                await owned_thread(self.state.acknowledge, db, identity, result, failed=failed)
             await asyncio.sleep(.1)
 
     async def control(self, action, body):
