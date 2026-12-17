@@ -167,6 +167,44 @@ def test_kalshi_identity_refresh_protects_priced_deadline_within_existing_turns(
     assert trader._identity_scope("kalshi", {urgent: at}) == ("NBA", at + timedelta(minutes=30))
 
 
+@pytest.mark.parametrize("venue", ("kalshi", "polymarket_us"))
+def test_identity_refresh_rotates_due_distant_occurrences_after_near_work(venue):
+    at = stamp("2026-11-27T23:50:00Z")
+    trader = NativeTrading(SimpleNamespace(), now=lambda: at)
+    starts = {
+        "near": at + timedelta(hours=1),
+        "nfl": at + timedelta(hours=21),
+        "other": at + timedelta(hours=22),
+        "beyond": at + timedelta(hours=25),
+    }
+    for key, start in starts.items():
+        trader.bindings[key] = dict(
+            venue=venue,
+            reason=None,
+            terms_valid_until=(at - timedelta(seconds=5)).isoformat(),
+            _record=dict(
+                event=dict(competition="NFL", scheduled_start=start.isoformat()),
+                comparison_source_metadata=dict(alternate=key == "nfl"),
+            ),
+        )
+    trader.references["nfl"] = at + timedelta(hours=20)
+    trader.priced_expiries["near"] = at + timedelta(seconds=2)
+    near, nfl, other = [("NFL", starts[key]) for key in ("near", "nfl", "other")]
+
+    assert trader._identity_scope(venue, {}) == near
+    attempts = {near: at}
+    assert trader._identity_scope(venue, attempts) == nfl
+    attempts[nfl] = at
+    assert trader._identity_scope(venue, attempts) is None
+    at += timedelta(seconds=30)
+    # Even while an ordinary near scope is due again, the distant cohort
+    # retains its previously budgeted turn.
+    trader.priced_expiries.clear()
+    assert trader._identity_scope(venue, attempts) == other
+    trader.bindings["other"]["reason"] = "native_market_halted"
+    assert trader._identity_scope(venue, attempts) == nfl
+
+
 def test_native_revision_regression_and_sequence_conflict_cannot_replace_book():
     previous = book()
     changed = dict(previous, levels=[dict(price=".30", quantity="5000")])
@@ -245,8 +283,8 @@ def test_polymarket_dashboard_keeps_quiet_stream_authority_until_continuity_is_l
     requests = []
 
     class REST:
-        async def read_native(self, pending, _cutoff, *, batch, dashboard):
-            assert batch and dashboard
+        async def read_native(self, pending, _cutoff, *, batch, pace_polymarket, dashboard):
+            assert batch and pace_polymarket and dashboard
             if pending:
                 requests.append(set(pending))
             return {cid: dict(row, source_at=now[0].isoformat(), received_at=now[0].isoformat(),

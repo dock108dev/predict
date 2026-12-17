@@ -44,20 +44,28 @@ export const quoteLaneState = row => row.state === 'quiet' && !row.next_due_at
   ? 'Quiet' : states[row.state] || 'Checking';
 export const quoteLaneStage = row => stageLabels[row.stage || row.phase];
 export const quoteLaneReason = row => reasons[row.reason];
-export const quoteLaneAlert = row => !quietStates.has(row.state);
 const suspended = row => ['stopped', 'paused', 'unavailable'].includes(row?.state);
 const authority = lanes => JSON.stringify(Object.keys(quoteLaneNames).map(lane => [lane,
   suspended(lanes[lane]), lanes[lane]?.interrupted_through]));
+
+function interruptionPending(row, confirmed) {
+  const through = row.interrupted_through;
+  return Number.isFinite(Date.parse(through)) && (!Number.isFinite(Date.parse(confirmed)) ||
+    compareReadTimes(confirmed, through) <= 0);
+}
+
+export function quoteLaneAlert(row) {
+  if (row.state === 'waiting' && row.reason === 'provider_retry_after') {
+    return interruptionPending(row, row.last_committed_confirmation_at);
+  }
+  return !quietStates.has(row.state);
+}
 
 // A source recovery never advances a different instrument's evidence. Even
 // after the lane resumes, every price must clear its own interruption clock.
 export function quoteWasInterrupted(lane, confirmed, lanes = latest) {
   const status = lanes[lane];
-  if (!status) return false;
-  if (suspended(status)) return true;
-  const through = status.interrupted_through;
-  return Number.isFinite(Date.parse(through)) && (!Number.isFinite(Date.parse(confirmed)) ||
-    compareReadTimes(confirmed, through) <= 0);
+  return Boolean(status && (suspended(status) || interruptionPending(status, confirmed)));
 }
 
 async function refresh() {

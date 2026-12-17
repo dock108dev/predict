@@ -145,19 +145,28 @@ def _book(receipt, quote_price, *, bands):
     else:
         prices = None
         best_limit = native_limit(quote_price, bands)
+    polymarket_max = native_limit(F(1), bands) if receipt['venue'] == 'polymarket_us' else None
     levels = []
+    previous = F(0)
     for level in receipt["levels"]:
         price, quantity = F(level["price"]), F(level["quantity"])
         orders = tuple(map(F, level["orders"])) if "orders" in level else None
-        if (not 0 < price < 1 or (price not in prices if prices is not None else price != native_limit(price, bands))
-                or quantity <= 0
-                or (levels and price <= levels[-1][0])
+        if (not 0 < price < 1 or quantity <= 0 or price <= previous
                 or (orders is not None and (sum(orders) != quantity or any(size <= 0 for size in orders)))):
+            raise ValueError("depth_book_invalid")
+        previous = price
+        # Polymarket US can append worse asks above its reviewed execution grid.
+        # They prove the retained ladder crossed the limit but cannot be filled
+        # in this model. A book without an admitted best price still fails closed.
+        if polymarket_max is not None and levels and price > polymarket_max:
+            continue
+        on_grid = price in prices if prices is not None else price == native_limit(price, bands)
+        if not on_grid:
             raise ValueError("depth_book_invalid")
         levels.append((price, quantity, orders))
     # Every order at a retained price is included. A discarded worse level
     # or a last retained price at the limit proves no better level is hidden.
-    complete = receipt["complete"] is True or bool(levels and levels[-1][0] >= best_limit)
+    complete = receipt["complete"] is True or bool(levels and previous >= best_limit)
     return best_limit, levels, [(p, q, orders) for p, q, orders in levels if p <= best_limit], complete
 
 

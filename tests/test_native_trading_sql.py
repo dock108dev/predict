@@ -168,6 +168,100 @@ class NativeTradingSQL(PregameFixture):
         self.assertEqual(fresh['revision'], lane['latest_revision'])
         self.assertEqual(lane['state'], 'receiving')
 
+    async def test_distant_identity_renewal_restores_execution_for_same_book(self):
+        from email.utils import format_datetime
+
+        import httpx
+
+        from app.collection.current_policy import DEFAULT
+        from app.collection.native_experiment_depth import NativeExperimentDepth
+        from app.storage.current_rows import contract_id
+
+        at = stamp(AT)
+        kickoff = at + timedelta(hours=21)
+        feed = page()
+        feed["data"][0]["status"]["startsAt"] = kickoff.isoformat()
+        with self.connect() as db:
+            self.ingest(db, feed)
+            fee_mode.set_enabled(db, False)
+            _, seed = native_book(db, at)
+        record = seed["_record"]
+        record["event"].update(provider="kalshi", id="distant-kalshi")
+        record["quote"].update(venue="kalshi")
+        record["quote"]["source"].update(
+            provider="kalshi", native_event_id="distant-kalshi", native_market_id="distant-spread",
+            native_outcome_id="yes", native_side="yes",
+        )
+        market_id = "distant-spread"
+        expired = at - timedelta(seconds=2)
+        binding = dict(seed, venue="kalshi", event_id="distant-kalshi", market_id=market_id,
+                       outcome_id="yes", native_side="yes", opposite_outcome_id="no", route=market_id,
+                       levels=[], complete=False, receipts=[], source_at=None, received_at=None,
+                       sequence=None, contract=dict(seed["contract"], **expected(record)),
+                       terms_valid_until=expired.isoformat())
+        cid = contract_id(record)
+        owner = SimpleNamespace(service=SimpleNamespace(config=DEFAULT, dispatch=True,
+            globally_stopped=False, paused_sources=[]), _near_checkpoint=lambda: False)
+        trader = NativeTrading(owner, connector=self.connect, now=lambda: at)
+        trader.bindings = {cid: binding}
+
+        def serve(request):
+            self.assertEqual(request.url.params.get_list("tickers"), [market_id])
+            depth = {"yes_dollars": [[".12", "900"]], "no_dollars": [[".75", "750"]]}
+            return httpx.Response(200, headers={"Date": format_datetime(at, usegmt=True)},
+                json={"orderbooks": [dict(ticker=market_id, orderbook_fp=depth)]})
+
+        def current():
+            with self.connect() as db:
+                offer, = native_trading_dashboard.current_offers(db, at=at, ids=[cid], exact=True)
+                return offer
+
+        async with NativeExperimentDepth(
+            client_factory=lambda venue: httpx.AsyncClient(transport=httpx.MockTransport(serve)),
+            now=lambda: at,
+        ) as native:
+            async def ordinary():
+                await trader.publish_exchange_books(native, None, trader.bindings, {},
+                                                     at + timedelta(seconds=6))
+
+            await ordinary()
+            original = current()
+            self.assertEqual(stamp(original["payload"]["book"]["valid_until"]), expired)
+            self.assertFalse(original["executable"])
+            self.assertIsNotNone(original["reference"])
+            at += timedelta(seconds=8)
+            deadline = at + timedelta(seconds=9)
+            dispatched = asyncio.Event()
+
+            async def renew(_, client, league, offers, *, cutoff, products, discover_window):
+                self.assertIs(client, native)
+                self.assertEqual(league, record["event"]["competition"])
+                self.assertEqual(discover_window, (kickoff, kickoff + timedelta(milliseconds=1)))
+                dispatched.set()
+                return {cid: dict(binding, terms_valid_until=deadline.isoformat())}
+
+            with patch("app.collection.native_trading.Catalog.read", new=renew):
+                refresh = asyncio.create_task(trader.refresh_identity(None, native, "kalshi"))
+                try:
+                    await asyncio.wait_for(dispatched.wait(), timeout=3)
+                    self.assertEqual(stamp(trader.bindings[cid]["terms_valid_until"]), deadline)
+                finally:
+                    refresh.cancel()
+                    await asyncio.gather(refresh, return_exceptions=True)
+            await ordinary()
+
+        renewed = current()
+        self.assertTrue(renewed["executable"])
+        self.assertEqual(renewed["state"]["execution_valid_until"], deadline)
+        self.assertEqual(renewed["payload"]["book"]["levels"], original["payload"]["book"]["levels"])
+        self.assertNotEqual(renewed["snapshot_id"], original["snapshot_id"])
+        with self.connect() as db:
+            saved = db.execute("SELECT payload FROM native_trading_snapshot WHERE id=%s",
+                               (original["snapshot_id"],)).fetchone()["payload"]
+            self.assertEqual(saved, original["payload"])
+        at = deadline
+        self.assertFalse(current()["executable"])
+
     async def test_new_reference_recalculates_http_and_stream_observations(self):
         from email.utils import format_datetime
         from app.comparison.native_observation import PMUS_STREAM

@@ -11,10 +11,10 @@ import pytest
 
 from offline.paper import reports
 from app.collection.native_experiment_depth import (
-    NativeExperimentDepth, PMUS_CURRENT_HASH, PMUS_TERMS, _pmus_fee, native_bindings, synchronized_native,
-    ordinary_book_turn,
+    NativeExperimentDepth, PMUS_CHECKPOINT_REQUEST_INTERVAL, PMUS_CURRENT_HASH, PMUS_TERMS,
+    _pmus_fee, native_bindings, synchronized_native, ordinary_book_turn,
 )
-from app.collection.native_trading import NativeTrading
+from app.collection.native_trading import BOOKS_PER_TURN, READ_SECONDS, NativeTrading
 from app.collection.native_trading_pmus_stream import DashboardMarketStream
 from app.storage.current_rows import event_id as current_event_id
 from app.storage.store import stamp
@@ -442,6 +442,74 @@ def test_polymarket_checkpoint_rest_limit_counts_markets_and_honors_dispatch_cut
     assert books['main-long']['receipts'] == books['main-short']['receipts']
     assert books['other-long']['reason'] == 'cutoff_passed'
     assert books['deferred']['reason'] == 'native_book_capacity'
+
+
+@pytest.mark.parametrize('boundary', ['ordinary', 'retry_after', 'protected_capture'])
+def test_polymarket_ordinary_fallback_spaces_physical_requests(boundary):
+    async def run():
+        calls = []
+        active = peak_active = 0
+        capture_due = False
+        venue = 'polymarket_us'
+        loop = asyncio.get_running_loop()
+
+        async def serve(request):
+            nonlocal active, peak_active, capture_due
+            slug = request.url.path.split('/')[-2]
+            dispatched = loop.time()
+            too_soon = bool(calls) and dispatched - calls[-1][1] < PMUS_CHECKPOINT_REQUEST_INTERVAL * .9
+            calls.append((slug, dispatched))
+            now = datetime.now(timezone.utc)
+            headers = {'Date': format_datetime(now, usegmt=True)}
+            if too_soon or boundary == 'retry_after':
+                return httpx.Response(429, headers=headers | {'Retry-After': '9'})
+            if boundary == 'ordinary':
+                active += 1
+                peak_active = max(peak_active, active)
+                await asyncio.sleep(PMUS_CHECKPOINT_REQUEST_INTERVAL * 1.25)
+                active -= 1
+            elif not capture_due:
+                # The checkpoint becomes due during the first physical request.
+                await asyncio.sleep(PMUS_CHECKPOINT_REQUEST_INTERVAL / 5)
+                capture_due = True
+            return httpx.Response(200, headers=headers, json={'marketData': dict(
+                marketSlug=slug, state='MARKET_STATE_OPEN', transactTime=now.isoformat(),
+                bids=[dict(px=dict(value='0.50', currency='USD'), qty='100')],
+                offers=[dict(px=dict(value='0.51', currency='USD'), qty='100')])})
+
+        async with NativeExperimentDepth(client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
+                                         protected=lambda: capture_due) as native:
+            trader = NativeTrading(None, now=native.now)
+            markets = {f'slug-{i}': binding(venue, f'slug-{i}', 'Long', 'Short')
+                       for i in range(BOOKS_PER_TURN[venue])}
+            start = native.now()
+            cutoff = start + timedelta(seconds=READ_SECONDS)
+            books = await trader._read_ordinary_rest(native, markets, cutoff)
+            lane = trader.progress['quote_lanes']['polymarket_us_rest']
+            if boundary == 'ordinary':
+                assert len(calls) == len(markets) == 6
+                gaps = [later[1] - first[1] for first, later in zip(calls, calls[1:])]
+                assert min(gaps) >= PMUS_CHECKPOINT_REQUEST_INTERVAL * .99
+                assert 1 < peak_active <= native.concurrency
+                assert all(book['reason'] is None and stamp(book['received_at']) < cutoff
+                           for book in books.values())
+            elif boundary == 'retry_after':
+                assert len(calls) == 1
+                assert all(book['reason'] == 'throttled' for book in books.values())
+                assert lane['reason'] == 'provider_retry_after'
+                assert stamp(lane['next_due_at']) >= start + timedelta(seconds=9)
+                assert lane['missed_turns'] == 0
+            else:
+                assert len(calls) == 1
+                assert sorted(book['reason'] or 'published' for book in books.values()) == (
+                    ['protected_capture'] * 5 + ['published'])
+                # A protected caller can still use the same paced transport.
+                checkpoint = binding(venue, 'checkpoint', 'Long', 'Short')
+                exact = await native.read_native({'checkpoint': checkpoint}, cutoff, pace_polymarket=True)
+                assert len(calls) == 2 and calls[-1][0] == 'checkpoint'
+                assert exact['checkpoint']['reason'] is None
+
+    asyncio.run(run())
 
 
 def test_synchronized_polymarket_uses_only_exact_outcomes_and_original_clocks():

@@ -298,9 +298,9 @@ def test_ready_stream_publishes_while_unrelated_rest_book_is_pending(monkeypatch
             assert deadline == cutoff and new_only and not acknowledge
             return {"stream": streamed}
 
-        async def read_rest(bindings, deadline, *, batch, dashboard):
+        async def read_rest(bindings, deadline, *, batch, pace_polymarket, dashboard):
             assert bindings == {"rest": rest}
-            assert deadline == cutoff and batch and dashboard
+            assert deadline == cutoff and batch and pace_polymarket and dashboard
             rest_started.set()
             await stream_published.wait()
             return {"rest": rest}
@@ -367,8 +367,8 @@ def test_pmus_fallback_slots_serve_due_books_outside_covered_stream(monkeypatch,
 
         requested = set()
 
-        async def read_rest(bindings, deadline, *, batch, dashboard):
-            assert deadline == cutoff and batch and dashboard
+        async def read_rest(bindings, deadline, *, batch, pace_polymarket, dashboard):
+            assert deadline == cutoff and batch and pace_polymarket and dashboard
             requested.update(bindings)
             return {}
 

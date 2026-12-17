@@ -107,6 +107,44 @@ def test_polymarket_retail_fee_changes_ev_as_well_as_posted_win_target():
     assert F(budget['modeled_net_ev']) == F('7.25') / F('52.75')
 
 
+def test_polymarket_worse_book_tail_does_not_invalidate_supported_prices():
+    # A retained NFL book offered 49.5 cents and extended to 99.5 cents,
+    # above the reviewed 99-cent execution grid for that market.
+    book = dict(admitted(('.495', '2208.23'), ('.995', '640000'),
+                         league='NFL', complete=False),
+                venue='polymarket_us', payout_usd='1', quantity_increment='.01',
+                price_bands=[['.01', '.99', '.005']],
+                fee=dict(model='polymarket_us_standard_taker_bound', coefficient='.11'))
+    probability = '903/1846'
+    sized = preview(book, stake='100', probability=probability)
+    trimmed = dict(book, levels=book['levels'][:1], complete=True)
+    expected = preview(trimmed, stake='100', probability=probability)
+    for key in ('modeled_net_ev', 'modeled_native_quantity', 'modeled_entry_fee_usd',
+                'available_native_quantity', 'availability_is_lower_bound'):
+        assert sized[key] == expected[key]
+    assert sized['full_size_supported']
+    assert F(sized['best_price']) == F('.495')
+    assert sized['modeled_net_ev'] is not None
+    assert len(book['levels']) == 2
+
+    inputs = dict(at=AT, target='25', probability=probability, expected=None, fees_enabled=True)
+    posted = evaluate_at_posted_profit(book, **inputs)
+    expected_posted = evaluate_at_posted_profit(trimmed, **inputs)
+    assert posted['target_status'] == 'supported'
+    assert posted['modeled_net_ev'] == expected_posted['modeled_net_ev']
+    assert posted['at_price_liquidity']['status'] == 'lower_bound'
+    for key in ('total_purchase_usd', 'remaining_purchase_usd',
+                'total_net_win_profit_usd', 'remaining_net_win_profit_usd'):
+        assert posted['at_price_liquidity'][key] == expected_posted['at_price_liquidity'][key]
+    for unverified_price in ('.005', '.493', '1'):
+        levels_with_invalid_price = sorted(
+            [*book['levels'], dict(price=unverified_price, quantity='1')],
+            key=lambda level: F(level['price']),
+        )
+        assert preview(dict(book, levels=levels_with_invalid_price))['reason'] == 'depth_book_invalid'
+    assert preview(dict(book, levels=book['levels'][1:]))['reason'] == 'depth_book_invalid'
+
+
 def test_posted_profit_withholds_ev_when_maker_fee_allocation_is_unknown():
     book = admitted(('.25', 15000), coefficient='.03')
     inputs = dict(at=AT, target='25', probability='.275', expected=None)

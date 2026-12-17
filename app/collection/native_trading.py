@@ -35,6 +35,9 @@ MAX_BINDINGS = 32768
 WRITE_BATCH = 24
 IDENTITY_RECHECK_LEAD = timedelta(seconds=18)
 IDENTITY_RETRY_WAIT = timedelta(seconds=15)
+DISTANT_IDENTITY_INTERVAL = timedelta(seconds=30)
+IDENTITY_PRIORITY_WINDOW = timedelta(hours=2)
+DASHBOARD_DISCOVERY_WINDOW = timedelta(hours=24)
 COLD_BOOK_INTERVAL = timedelta(seconds=30)
 TURN_PAUSE_SECONDS = 2
 SGO_MONITOR_ADMISSION_PENDING = 'sgo_monitor_admission_pending'
@@ -190,7 +193,11 @@ class NativeTrading:
             return {}
         attempts = {}
         with ordinary_book_turn(attempts):
-            result = await native.read_native(pending, cutoff, batch=True, dashboard=True)
+            # Use the same venue pacing as exact checkpoints so a full
+            # fallback turn cannot send all six Polymarket books at once.
+            result = await native.read_native(
+                pending, cutoff, batch=True, pace_polymarket=True, dashboard=True
+            )
         for venue in {row["venue"] for row in attempts.values()}:
             self._rest_turn_finished(native, venue, attempts)
             if not any(row["venue"] == venue and row.get("status") == 200 for row in attempts.values()):
@@ -726,7 +733,7 @@ class NativeTrading:
                 if b.get("_record")
                 and self.now()
                 < stamp(b["_record"]["event"]["scheduled_start"])
-                <= self.now() + timedelta(hours=24)
+                <= self.now() + DASHBOARD_DISCOVERY_WINDOW
             }
             self.references = {
                 cid: value
@@ -907,13 +914,15 @@ class NativeTrading:
     def _identity_scope(self, venue, attempted):
         at = self.now()
         scopes = {}
+        distant = {}
+        urgent = set()
         for cid, binding in self.bindings.items():
             if binding["venue"] != venue:
                 continue
             event = binding["_record"]["event"]
             start = stamp(event["scheduled_start"])
             key = event["competition"], start
-            if not at < start <= at + timedelta(hours=2):
+            if not at < start <= at + DASHBOARD_DISCOVERY_WINDOW:
                 continue
             deadline = binding.get("terms_valid_until")
             if deadline and stamp(deadline) > at + IDENTITY_RECHECK_LEAD:
@@ -921,7 +930,15 @@ class NativeTrading:
             if key in attempted and at - attempted[key] < IDENTITY_RETRY_WAIT:
                 continue
             exact = bool(self.references.get(cid) and self.references[cid] > at)
+            if start > at + IDENTITY_PRIORITY_WINDOW:
+                main = binding["_record"].get("comparison_source_metadata", {}).get("alternate") is False
+                if deadline and not binding.get("reason") and (exact or main):
+                    distant[key] = min(distant.get(key, not exact), not exact)
+                continue
             priced_until = self.priced_expiries.get(cid)
+            if (deadline and priced_until and priced_until > at - COLD_BOOK_INTERVAL
+                    and stamp(deadline) <= at + timedelta(seconds=READ_SECONDS)):
+                urgent.add(key)
             priced = bool(venue == "kalshi" and priced_until and priced_until > at - COLD_BOOK_INTERVAL)
             expires = stamp(deadline) if priced and deadline else at
             # Preserve an in-window priced book before refreshing an
@@ -937,10 +954,22 @@ class NativeTrading:
             ),
             default=None,
         )
-        if near is not None or venue != "polymarket_us" or self.stream is None:
+        # An order-book receipt cannot renew the independent catalog terms.
+        # Give one sparse turn to distant inventory without deferring a
+        # priced near occurrence whose terms can expire during a read.
+        if urgent:
+            return min(urgent, key=lambda key: (scopes[key], key[1], key[0]))
+        if any(start > at + IDENTITY_PRIORITY_WINDOW and at - previous < DISTANT_IDENTITY_INTERVAL
+               for (_, start), previous in attempted.items()):
             return near
-        return pmus_distant_scope(self.bindings.values(), at=at, subscribed=self.stream.wanted,
-            attempted=attempted, lead=IDENTITY_RECHECK_LEAD)
+        if venue == "polymarket_us" and self.stream is not None:
+            subscribed = pmus_distant_scope(self.bindings.values(), at=at, subscribed=self.stream.wanted,
+                attempted=attempted, lead=IDENTITY_RECHECK_LEAD)
+            if subscribed is not None:
+                return subscribed
+        return min(distant, key=lambda key: (
+            attempted.get(key, at - timedelta(days=1)), distant[key], key[1], key[0],
+        ), default=near)
 
     async def refresh_identity(self, _, native, venue):
         """Renew identity for known priority occurrences independently of depth."""

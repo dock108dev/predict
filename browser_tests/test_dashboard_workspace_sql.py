@@ -146,6 +146,25 @@ class DashboardUpcoming(PregameFixture):
                     "data-current-exact", exact(initial)
                 )
 
+                retry = {
+                    "reason": "provider_retry_after",
+                    "next_due_at": (at + timedelta(minutes=1)).isoformat(),
+                    "last_committed_confirmation_at": initial["times"]["confirmed_at"],
+                }
+                feed("waiting", **retry)
+                collection = tab.locator(".workspace-collection")
+                await collection.locator("summary").click()
+                diagnostics = collection.locator(".workspace-quote-feeds")
+                await expect(diagnostics).to_contain_text(
+                    "Waiting for the provider’s retry window", timeout=7000
+                )
+                await expect(diagnostics).to_contain_text("Next check")
+                await expect(banner).to_be_hidden()
+                await expect(follow).to_have_attribute(
+                    "data-current-exact", exact(initial)
+                )
+                await collection.locator("summary").click()
+
                 feed(
                     "recovering",
                     stage="transport",
@@ -163,6 +182,11 @@ class DashboardUpcoming(PregameFixture):
                 )
                 await expect(follow).to_contain_text("Last known 25¢")
                 await tab.set_viewport_size({"width": 390, "height": 850})
+                feed("waiting", interrupted_through=interruption, **retry)
+                await expect(banner).to_contain_text(
+                    "Waiting for the provider’s retry window", timeout=7000
+                )
+                await expect(follow).to_contain_text("Last known 25¢")
                 await offer.click()
                 await expect(
                     tab.locator("#dashboard-inspector-status")

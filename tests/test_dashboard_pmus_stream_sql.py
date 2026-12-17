@@ -94,7 +94,7 @@ class DashboardMarketStreamSQL(LatestBoardFixture):
         trader.stream, socket = await market_stream(lambda: now[0])
         trader.stream.receipt_observer = trader.note_receipt
 
-        async def no_fallback(needed, cutoff, *, batch, dashboard):
+        async def no_fallback(needed, cutoff, *, batch, pace_polymarket, dashboard):
             self.assertFalse(needed)
             return {}
 
