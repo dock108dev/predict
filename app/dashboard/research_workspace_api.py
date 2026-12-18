@@ -199,6 +199,30 @@ def mount(app):
         value['paper_connection'] = paper_connection.saved(value['paper_connection'])
         return _response(value)
 
+    async def novig_paper_control(request):
+        from app.research import novig_paper_automation as automation
+
+        body = await read_json(request)
+        if request.query or body not in ({"action": "activate"}, {"action": "stop"}):
+            raise PublicRequestError('Choose Activate or Stop for the Win $25 campaign.')
+        try:
+            value = await work(automation.change_control, body['action'], read_only=False)
+        except (OSError, ValueError) as exc:
+            message = str(exc) if str(exc).startswith(('The ', 'Novig Paper is stopped')) else (
+                'Check the server-side Novig Paper connection before activation.')
+            raise PublicRequestError(message) from None
+        return _response(dict(paper_automation=value))
+
+    async def novig_paper_result(request):
+        from app.research import novig_paper_automation as automation
+
+        if request.query and (len(request.query) != 1 or request.query.get('export') != '1'):
+            raise PublicRequestError('Select a saved Novig Paper attempt.')
+        campaign_id = _identity(request.match_info['campaign_id'])
+        ticket_id = _identity(request.match_info['ticket_id'])
+        value = await work(automation.read_result, campaign_id, ticket_id, timeout=5)
+        return _response(value, filename=f'predict-novig-paper-{ticket_id[:12]}.json' if request.query else None)
+
     async def recheck_paper(request):
         from app.research import execution_framework
 
@@ -334,6 +358,8 @@ def mount(app):
     app.router.add_post(BASE + '/campaigns/{campaign_id}/convert-to-live', convert_to_live)
     app.router.add_get(BASE + '/execution', execution_settings, allow_head=False)
     app.router.add_post(BASE + '/execution/paper/recheck', recheck_paper)
+    app.router.add_post(BASE + '/execution/paper/control', novig_paper_control)
+    app.router.add_get(BASE + '/campaigns/{campaign_id}/novig-paper/{ticket_id}', novig_paper_result)
     app.router.add_get(BASE + '/experiment-comparison', compare_experiments)
     app.router.add_get(BASE + "/result-evidence/{result_id}", result_evidence)
     app.router.add_get(BASE + "/runs/{run_id}", run)

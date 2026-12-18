@@ -1,4 +1,4 @@
-"""Supervise the web server and its independent read preparation worker."""
+"""Supervise the web server and its background workers."""
 
 import signal
 import subprocess
@@ -16,6 +16,7 @@ def main():
     commands = [
         [sys.executable, "-m", "app.dashboard.opportunity_board", *args],
         [sys.executable, "-m", "app.dashboard.prepared_worker"],
+        [sys.executable, "-m", "app.research.novig_paper_automation"],
     ]
     children = []
     try:

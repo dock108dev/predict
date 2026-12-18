@@ -259,6 +259,7 @@ def main(argv=None):
                     "tests/test_paper_first_decision_wave_sql.py",
                     "tests/test_paper_price_audit_sql.py",
                     "tests/test_execution_framework.py::ExecutionSQL",
+                    "tests/test_novig_paper_automation.py::AutomationSQL",
                     "tests/test_paper_result_queue_sql.py",
                     "tests/test_market_census.py",
                     "tests/test_sc09_bulk_sql.py",

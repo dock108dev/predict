@@ -449,6 +449,13 @@ def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=
                 (row['campaign_id'], book['event_id'], native_start)).fetchone()
             if prior:
                 return 0
+    if variant == 'win_25' and state == 'trade' and winning_offer and tickets:
+        from . import novig_paper_automation
+        automate = row['campaign_id'] == novig_paper_automation.CAMPAIGN
+        if automate:
+            novig_paper_automation.activation_lock(db, shared=True)
+    else:
+        automate = False
     expires = min((stamp(ticket['quote_expires_at']) for ticket in tickets), default=None)
     if post_only:
         expires = stamp(post_only['quote_expires_at'])
@@ -511,6 +518,8 @@ def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=
             from .paper_price_audit import freeze_decision
             freeze_decision(db, row, post_only or tickets[0], winning_offer,
                             observed_at=at, decided_at=saved['decided_at'])
+            if automate:
+                novig_paper_automation.enqueue(db, row, tickets[0], winning_offer, decided_at=saved['decided_at'])
     return int(saved is not None)
 
 

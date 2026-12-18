@@ -6,7 +6,27 @@ const path='/api/research/workspace/execution';
 const root=byId('execution-state');
 const button=byId('paper-recheck');
 const feedback=byId('paper-recheck-status');
+const automation=byId('paper-automation');
+let controlPending=false;
 let saved=null;
+
+async function updateAutomation(action) {
+  controlPending=true;
+  render();
+  feedback.textContent=action==='stop' ? 'Stopping new Paper orders…' : 'Activating Novig Paper…';
+  try {
+    const value=await readJSON(path+'/paper/control',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action}),
+    });
+    saved.paper_automation=value.paper_automation;
+    feedback.textContent=action==='stop' ? 'New Paper orders are stopped.' : 'Novig Paper is active.';
+  } catch (error) {
+    feedback.textContent=error.message || 'The Novig Paper setting could not be saved.';
+  } finally {
+    controlPending=false;
+    render();
+  }
+}
 let rechecking=false;
 
 function render() {
@@ -37,6 +57,25 @@ function render() {
     root.append(list);
   }
   button.disabled=rechecking || paper?.state==='credentials_missing';
+  automation.replaceChildren();
+  const control=saved.paper_automation;
+  if (control) {
+    const states={active:'Active',inactive:'Inactive',stopped:'Stopped',expired:'Expired'};
+    automation.append(node('h3','Win $25 automation'),pairs({
+      'Novig Paper orders':states[control.state],
+      ...(control.activated_at ? {'Activated':dateTime(control.activated_at)} : {}),
+      ...(control.stopped_at ? {'Stopped':dateTime(control.stopped_at)} : {}),
+      'Campaign cutoff':dateTime(control.cutoff_at),
+    }));
+    if (['active','inactive'].includes(control.state)) {
+      const action=control.state==='active' ? 'stop' : 'activate';
+      const toggle=node('button',action==='stop' ? 'Stop Paper orders' : 'Activate Paper orders');
+      toggle.type='button';
+      toggle.disabled=controlPending || action==='activate' && paper?.state==='credentials_missing';
+      toggle.addEventListener('click',()=>void updateAutomation(action));
+      automation.append(toggle);
+    }
+  }
 }
 
 async function loadExecutionSettings() {

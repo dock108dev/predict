@@ -186,6 +186,21 @@ retained fill evidence. A rejected or timed-out check updates the status and
 preserves the fill. The production-book study uses its existing collector
 credentials and schedule.
 
+In **Settings → Execution → Win $25 automation**, activate the saved Win $25
+campaign to submit qualifying decisions prospectively. The campaign uses its
+existing pregame window and cutoff. **Stop Paper orders** fences fresh sends for
+this campaign, including across configuration edits. Already claimed attempts
+remain eligible for signed reconciliation. The worker runs with the web role
+and its Paper key. The collector writes the handoff with the frozen decision.
+
+The Paper worker independently verifies the Paper event, selection and book.
+It uses a fill-or-kill limit for the full number of contracts needed to win
+$25 net at the worst allowed fill price and fragmented fees. The modeled
+ticket's all-in amount caps the order. Stricter saved risk settings also
+apply. For a configured daily loss cap, this play-money path conservatively
+counts cash spent that Eastern day as at risk. Experiments shows the decision
+and the linked Paper disposition with its own evidence export.
+
 Save a disarmed configuration in **Experiments → Convert to live**. From the
 server environment with database access, use a currently open pregame market,
 an exact outcome ID from the Paper catalog and a suitable limit on the Novig

@@ -2,6 +2,7 @@
 
 from base64 import b64encode
 import asyncio
+from datetime import timedelta
 from hashlib import sha256
 import json
 import os
@@ -13,7 +14,7 @@ from uuid import UUID
 
 import httpx
 
-from app.storage.store import encoded
+from app.storage.store import encoded, now, stamp
 
 
 PAPER_ENVIRONMENT = 'novig_paper'
@@ -125,8 +126,39 @@ class NovigPaper:
             raise ValueError('Novig Paper returned a different market.')
         return body
 
-    def place(self, order, *, at):
+    def events(self, *, league, start_ms):
+        return self._listing('/v3/catalog/events', league=league, status='OPEN_PREGAME',
+                             startsAfter=start_ms - 1, startsBefore=start_ms + 1)
+
+    def event_markets(self, event_id):
+        return self._listing('/v3/catalog/markets', event=str(UUID(event_id)),
+                             marketType='MONEY,SPREAD,TOTAL')
+
+    def fresh_publication(self, path, *, seconds, query=None):
+        from app.collection.novig_experiment_depth import HTTP_EVIDENCE, _cache_origin, _expiry, _fresh
+
+        requested = stamp(now())
+        response = self._request('GET', path, query=query)
+        received = stamp(now())
+        response.raise_for_status()
+        receipt = {key: response.headers[key] for key in HTTP_EVIDENCE if key in response.headers}
+        receipt.update(requested_at=requested.isoformat(), received_at=received.isoformat(),
+                       sha256=sha256(response.content).hexdigest(), path=path)
+        # Signed catalog reads normally have no cache header. Age and Date
+        # still bound the evidence even when the origin serves an uncached body.
+        receipt.setdefault('cache-control', 'no-store')
+        if _fresh(receipt, received, seconds, allow_no_store=True):
+            raise ValueError('paper_publication_stale')
+        expires = (_cache_origin(receipt) + timedelta(seconds=seconds)
+                   if receipt['cache-control'] == 'no-store' else _expiry(receipt, seconds))
+        return response.json(), dict(receipt, valid_until=expires.isoformat())
+
+    def place(self, order, *, at, send_by=None):
         self._paper_order(order)
+        if order.get('time_in_force') == 'FOK':
+            if send_by is None or stamp(now()) >= min(send_by, order['expires_at']):
+                return dict(code='paper_evidence_expired_before_post', unsent=True)
+            return self._post(order, tif='FOK')
         # The same ID from a production quote cannot authorize this request. Resolve
         # it again on Paper, on the saved market, using the Paper trading key.
         try:
@@ -146,14 +178,22 @@ class NovigPaper:
                 return dict(code='paper_order_window_closed')
         except (httpx.HTTPError, ValueError, TypeError, KeyError):
             return dict(code='paper_market_preflight_unavailable')
+        return self._post(order, tif='GTT', ttl=ttl)
+
+    def _post(self, order, *, tif, ttl=None):
         body = dict(clientId=str(order['id']), outcomeId=str(order['outcome_id']),
-                    price=format(order['limit_price'], 'f'), qty=order['native_quantity'], tif='GTT', ttl=ttl)
+                    price=format(order['limit_price'], 'f'), qty=order['native_quantity'], tif=tif)
+        if ttl is not None:
+            body['ttl'] = ttl
         try:
             response = self._request('POST', '/v3/orders', body=body)
             payload = response.json()
             if response.status_code == 201 and payload.get('clientId') == str(order['id']):
                 return dict(order_id=UUID(payload['orderId']))
             if response.status_code in (400, 401, 403, 404, 409, 413, 422, 423, 429, 451):
+                code = payload.get('code')
+                if isinstance(code, str) and code.isascii() and code.replace('_', '').isalnum() and len(code) <= 80:
+                    return dict(code=code)
                 return dict(code='paper_request_rejected_' + str(response.status_code))
         except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
             pass

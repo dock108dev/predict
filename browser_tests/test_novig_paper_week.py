@@ -357,3 +357,90 @@ class NovigPaperWeekBrowser(LatestBoardFixture):
                     )
                     await page.close()
             await browser.close()
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class NovigPaperAutomationBrowser(WaveFixture):
+    async def test_full_size_paper_order_preserves_original_and_exports_signed_fills(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from aiohttp import encode_basic_auth, web
+        from app.research import novig_paper_automation as auto
+        from tests.novig_paper_fixture import PaperVenue, fingerprint, seed, setup_campaign
+        from tests.system_replay.fixture import USERNAME, PASSWORD
+
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        venue = PaperVenue(temporary.name)
+        with self.connect() as db:
+            setup_campaign(db, experiment.utc())
+            database_roles.enable(db)
+        provider = InjectedTestProvider()
+        provider.database_mode = True
+        provider.status = lambda: {}
+        app = create_app(provider, owner())
+        auth = encode_basic_auth(USERNAME, PASSWORD)
+
+        @web.middleware
+        async def private_owner(request, handler):
+            if request.headers.get('Authorization') != auth:
+                raise web.HTTPUnauthorized(headers={'WWW-Authenticate':'Basic realm="Predict fixture"'})
+            return await handler(request)
+
+        app.middlewares.insert(0, private_owner)
+        def role(name):
+            import psycopg
+            from app.storage.payload_codec import payload_row
+            return psycopg.connect(host=SOCKET,port=55432,user=name,dbname=self.name,
+                                   autocommit=True,row_factory=payload_row,connect_timeout=5)
+
+        with (patch('app.dashboard.research_workspace_api.connect', lambda: role(database_roles.WEB)),
+              patch.dict(os.environ, venue.env)):
+            async with TestServer(app) as server, async_playwright() as runtime:
+                browser = await runtime.chromium.launch(executable_path=os.getenv('PREDICT_CI_CHROMIUM'))
+                assert (await (await browser.new_context()).request.get(str(server.make_url('/settings')))).status == 401
+                context = await browser.new_context(http_credentials=dict(username=USERNAME,password=PASSWORD),
+                                                    viewport=dict(width=390,height=844))
+                tab = await context.new_page()
+                await tab.goto(str(server.make_url('/settings')))
+                await tab.get_by_role('button',name='Activate Paper orders').click()
+                await expect(tab.get_by_role('button',name='Stop Paper orders')).to_be_visible()
+                with self.connect() as db:
+                    seed(self,db,venue)
+                with role(database_roles.COLLECTOR) as collector:
+                    assert paper_board.publish(collector) >= 1
+                with self.connect() as db:
+                    before = fingerprint(db)
+                    value, = [saved['value'] for saved in before['paper_first_decision']
+                              if saved['value']['campaign_id'] == auto.CAMPAIGN]
+                    ticket, = value['payload']['tickets']
+                auto.tick(partial(role,database_roles.WEB),adapter_factory=venue.adapter)
+                with self.connect() as db:
+                    assert before == fingerprint(db)
+                    assert len(venue.posts) == 1
+                for width in (390,1360):
+                    await tab.set_viewport_size(dict(width=width,height=844))
+                    await tab.goto(str(server.make_url('/experiments?campaign='+auto.CAMPAIGN+'&view=games')))
+                    filled = tab.locator('[data-novig-paper-status="filled"]')
+                    await expect(filled).to_be_visible()
+                    await expect(filled).to_contain_text('Amount spent including fees')
+                    await expect(filled).to_contain_text('Net win if selection wins')
+                    path = await filled.get_by_role('link',name='Export Paper evidence').get_attribute('href')
+                    response = await context.request.get(str(server.make_url(path)))
+                    assert response.ok and 'attachment' in response.headers['content-disposition']
+                    saved = await response.json()
+                    assert saved['ticket_id'] == ticket['id'] and saved['venue_order_id'] == venue.order
+                    assert saved['filled_quantity'] == saved['native_quantity']
+                    assert not saved['reason']
+                    assert [event['venue_fill_id'] for event in saved['events'] if event['kind']=='fill'] == [venue.fill]
+                    assert await tab.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                    if artifact := os.environ.get('PREDICT_CI_REPORT_ROOT'):
+                        await tab.screenshot(path=Path(artifact)/f'novig-paper-{width}.png',full_page=True)
+                        import json
+                        (Path(artifact)/'ticket-to-order.json').write_text(
+                            json.dumps({'modeled_ticket':ticket,'execution':saved},indent=2)+'\n')
+                assert len(venue.posts)==1
+                await tab.goto(str(server.make_url('/settings')))
+                await tab.get_by_role('button',name='Stop Paper orders').click()
+                await expect(tab.locator('#paper-automation')).to_contain_text('Stopped')
+                await browser.close()

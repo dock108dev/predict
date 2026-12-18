@@ -1,3 +1,4 @@
+import {paperExecution} from './novig-paper-result.js';
 import {byId,link,makeRowClickable,node,pairs,pct,readJSON,time,usd} from './workspace-ui.js';
 import {firstDecisions} from './experiment-depth.js';
 import {fairOdds,number,odds,selection,venue} from './workspace-format.js';
@@ -185,6 +186,8 @@ function paperTradeRow(row,campaign,openRows) {
       committed:ticket.cash_commitment_usd, winReceipt:ticket.returns?.win,
       lossReceipt:ticket.returns?.loss, fee:ticket.fee_usd, upperBound:ticket.fee_is_upper_bound,
     }));
+    const execution=row.paper_executions?.[ticket.id];
+    if (execution) details.append(paperExecution(execution,campaignId));
     if (campaign.configuration?.variant) details.append(priceAudit(campaignId,ticket.id));
   }
   sources.append(node('summary','Source records'),pairs({

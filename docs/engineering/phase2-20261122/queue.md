@@ -5,6 +5,17 @@ The [Predict redesign delivery tracker](../../design/redesign-delivery.md) recor
 Paths under `.local/` and `test-results/` refer to evidence retained in the
 original checkout. Use the linked release or workflow for hosted records.
 
+## December 18 — Automatic Novig Paper orders for Win $25
+
+The collector commits a Paper work item with each new qualifying Win $25
+ticket after activation. The web role verifies the exact Paper contract and
+full-size cost, uses the existing signed order ledger to claim one FOK send,
+and publishes signed execution evidence alongside the modeled trade in
+Experiments. Settings provides campaign activation and Stop. Existing
+December 22 cutoff, frozen evidence, and Novig Live controls govern as before.
+
+[Assignment, implementation, and verification](../novig-paper-execution-20261218.md)
+
 ## December 16 — NFL EV and recurring Polymarket REST notice
 
 The installed revision was `e65e786061383efdc333513d4105ae75fdcd1749`.

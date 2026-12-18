@@ -89,6 +89,14 @@ def read_first_decisions(db, identity, *, day=None):
                                    else row['deadline_at'] + DECISION_GRACE).isoformat())
         for row in rows[:512]
     ]
+    from .novig_paper_automation import results
+    paper_executions = results(db, identity, [ticket['id'] for row in decisions
+                                            for ticket in row['payload'].get('tickets', ())])
+    for row in decisions:
+        linked = {ticket['id']: paper_executions[ticket['id']] for ticket in row['payload'].get('tickets', ())
+                  if ticket['id'] in paper_executions}
+        if linked:
+            row['paper_executions'] = linked
     return dict(campaign_id=identity, date=day, decisions=decisions, truncated=len(rows) > 512)
 
 
@@ -176,6 +184,13 @@ def read_paper_trades(db, identity=None, *, page=1, filters=None, oldest=False):
         CROSS JOIN LATERAL (SELECT grade.payload->'tickets'->(ticket.value->>'id') AS result) AS graded
         WHERE d.campaign_id=%s AND d.state='trade' ''', (campaign['id'],)).fetchone()
     _retained_trade_references(db, rows[:size])
+    from .novig_paper_automation import results
+    paper_executions = results(db, campaign['id'], [ticket['id'] for row in rows[:size] for ticket in row['tickets']])
+    for row in rows[:size]:
+        linked = {ticket['id']: paper_executions[ticket['id']] for ticket in row['tickets']
+                  if ticket['id'] in paper_executions}
+        if linked:
+            row['paper_executions'] = linked
     return dict(campaign=campaign, campaigns=choices, summary=summary, has_next=len(rows) > size,
                 rows=[{key: value.isoformat() if isinstance(value, datetime) else value
                        for key, value in row.items()} for row in rows[:size]])

@@ -205,7 +205,8 @@ def save_preview(db, campaign_id, risk=None):
 def settings(db):
     rows = db.execute('''SELECT DISTINCT ON (campaign_id) * FROM public.execution_configuration
                          ORDER BY campaign_id,version DESC''').fetchall()
-    return dict(paper_connection=_paper_connection(db),
+    from .novig_paper_automation import control
+    return dict(paper_connection=_paper_connection(db), paper_automation=control(db),
                 live_configurations=[_public_configuration(row) for row in rows])
 
 
@@ -231,6 +232,11 @@ def modeled_fee(terms, phase, price, quantity, *, taker=True):
     fee = Fraction(coefficient) * price * (1 - price) * quantity * Fraction(NATIVE_PAYOUT)
     charged = rounded(fee, Fraction(FEE_GRID), ROUND_CEILING)
     return Decimal(charged.numerator) / Decimal(charged.denominator)
+
+
+def max_fee_price(limit):
+    # P(1-P) peaks at one half, which can be inside the allowed fill range.
+    return min(limit, Decimal('.5'))
 
 
 def _connection(db, configuration_id, environment):
@@ -285,7 +291,8 @@ def _order(db, intent_id, *, lock=False):
 
 
 def create_intent(db, *, intent_id, configuration_id, environment, market_id, outcome_id, connection_id,
-                  limit_price, native_quantity, expires_at, fee_terms, phase, evidence_reference, at=None):
+                  limit_price, native_quantity, expires_at, fee_terms, phase, evidence_reference, at=None,
+                  time_in_force='GTT'):
     """Use server-resolved evidence. Caller commits the intent before dispatch."""
     at = stamp(at or now())
     expires_at = stamp(expires_at)
@@ -296,16 +303,19 @@ def create_intent(db, *, intent_id, configuration_id, environment, market_id, ou
         raise ValueError('An evidence reference is required.')
     intent_id, market_id, outcome_id, connection_id = map(
         lambda value: UUID(str(value)), (intent_id, market_id, outcome_id, connection_id))
+    if time_in_force not in ('GTT', 'FOK') or time_in_force == 'FOK' and environment != PAPER_ENVIRONMENT:
+        raise ValueError('Choose a supported execution time in force.')
     estimated = modeled_fee(fee_terms, phase, price, native_quantity)
     # Every execution fill rounds once. Reserving one rounded fee per
     # contract bounds the charge even if the order matches in many fills.
-    fee_bound = modeled_fee(fee_terms, phase, price, 1) * native_quantity
+    fee_bound = modeled_fee(fee_terms, phase,
+                            max_fee_price(price) if time_in_force == 'FOK' else price, 1) * native_quantity
     maximum = price * native_quantity * NATIVE_PAYOUT + fee_bound
     evidence = dict(reference=evidence_reference, fee_terms=fee_terms, phase=phase, payout_usd='0.01')
     contract = dict(configuration_id=configuration_id, environment=environment, market_id=market_id,
                     outcome_id=outcome_id, connection_id=connection_id, limit_price=price,
                     native_quantity=native_quantity, expires_at=expires_at, estimated_fee=estimated,
-                    maximum_cash=maximum, evidence_reference=evidence)
+                    maximum_cash=maximum, evidence_reference=evidence, time_in_force=time_in_force)
     with db.transaction():
         control = _connection(db, configuration_id, environment)
         existing = _order(db, intent_id)
@@ -319,9 +329,10 @@ def create_intent(db, *, intent_id, configuration_id, environment, market_id, ou
             raise ValueError('Choose a future intent expiry.')
         return db.execute('''INSERT INTO public.execution_order_intent (id, configuration_id, environment,
             market_id,outcome_id,connection_id,limit_price,native_quantity,expires_at,estimated_fee,maximum_cash,
-            evidence_reference,created_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+            evidence_reference,created_at,time_in_force)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
             (intent_id, configuration_id, environment, market_id, outcome_id, connection_id,
-             price, native_quantity, expires_at, estimated, maximum, Jsonb(evidence), at)).fetchone()
+             price, native_quantity, expires_at, estimated, maximum, Jsonb(evidence), at, time_in_force)).fetchone()
 
 
 def _match_adapter(order, adapter):
@@ -330,9 +341,8 @@ def _match_adapter(order, adapter):
         raise ValueError('Execution adapter and intent environments must match.')
 
 
-def dispatch(connect, intent_id, adapter, *, at=None):
+def dispatch(connect, intent_id, adapter, *, at=None, validate=None, send_by=None):
     """Claim a single placement attempt durably, then cross the transport boundary."""
-    at = stamp(at or now())
     with connect() as db, db.transaction():
         previous = _order(db, intent_id)
         _match_adapter(previous, adapter)
@@ -340,25 +350,53 @@ def dispatch(connect, intent_id, adapter, *, at=None):
         order = _order(db, intent_id, lock=True)
         if order['state'] != 'queued' or order['dispatched_at'] is not None:
             return order
-        if control['stopped'] or at >= order['expires_at']:
-            code = 'stopped' if control['stopped'] else 'expired'
-            _record(db, intent_id, 'local_rejection', 'rejected', {'code': code})
-            return db.execute('''UPDATE public.execution_order_intent SET state='rejected'
-                                 WHERE id=%s RETURNING *''', (intent_id,)).fetchone()
         if adapter.environment == PAPER_ENVIRONMENT:
             db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))',
                        ('execution-paper-dispatch:' + str(adapter.connection_id),))
-            uncertain = db.execute('''SELECT 1 FROM public.execution_order_intent
-                WHERE environment=%s AND connection_id=%s AND state='needs_reconciliation'
-                  AND dispatched_at IS NOT NULL AND id<>%s LIMIT 1''',
-                (adapter.environment, adapter.connection_id, intent_id)).fetchone()
-            if uncertain:
-                raise ValueError('Reconcile the unresolved Novig Paper attempt before dispatching another.')
+            uncertain = db.execute('''SELECT 1 FROM public.execution_order_intent i
+                JOIN public.execution_configuration c ON c.id=i.configuration_id
+                WHERE i.environment=%s AND (
+                    i.connection_id=%s OR (i.time_in_force='FOK' AND c.campaign_id=(
+                        SELECT campaign_id FROM public.execution_configuration WHERE id=%s)))
+                  AND (i.state='needs_reconciliation' OR (i.time_in_force='FOK' AND i.state='queued'))
+                  AND i.dispatched_at IS NOT NULL AND i.id<>%s LIMIT 1''',
+                (adapter.environment, adapter.connection_id, order['configuration_id'], intent_id)).fetchone()
+        else:
+            uncertain = False
+        at = stamp(at or now())
+        if order['time_in_force'] == 'FOK' and (not validate or send_by is None):
+            raise ValueError('FOK requires a fresh campaign validation and send deadline.')
+        code = ('stopped' if control['stopped'] else 'expired' if at >= order['expires_at']
+                else 'paper_reconciliation_hold' if uncertain and validate else None)
+        if uncertain and not code:
+            raise ValueError('Reconcile the unresolved Novig Paper attempt before dispatching another.')
+        if not code and validate:
+            code, send_by = validate(db, order, send_by)
+            at = stamp(now())
+            if not code and at >= min(order['expires_at'], send_by):
+                code = 'paper_evidence_expired'
+        if code:
+            _record(db, intent_id, 'local_rejection', 'rejected', {'code': code})
+            return db.execute('''UPDATE public.execution_order_intent SET state='rejected'
+                                 WHERE id=%s RETURNING *''', (intent_id,)).fetchone()
         db.execute('''UPDATE public.execution_order_intent SET state='needs_reconciliation',dispatched_at=%s
                       WHERE id=%s''', (at, intent_id))
         _record(db, intent_id, 'dispatch_started', 'dispatch_started', {'at': at.isoformat()})
     try:
-        response = adapter.place(order, at=at)
+        if send_by is not None:
+            # A Stop or shorter cutoff can commit after the durable claim.
+            # Keep the second guard adjacent to transport and record a known
+            # no-send when it fails. A crash here remains uncertain.
+            with connect() as db, db.transaction():
+                control = _connection(db, order['configuration_id'], adapter.environment)
+                if control['stopped']:
+                    code = 'stopped'
+                else:
+                    code, send_by = validate(db, order, send_by)
+            response = (dict(code=code, unsent=True) if code
+                        else adapter.place(order, at=at, send_by=send_by))
+        else:
+            response = adapter.place(order, at=at)
     except SubmissionUncertain:
         response = None
     with connect() as db, db.transaction():
@@ -371,7 +409,7 @@ def dispatch(connect, intent_id, adapter, *, at=None):
             raise ValueError('Venue order confirmation conflicts with reconciled order.')
         state = 'queued' if order_id else 'rejected'
         _record(db, intent_id, 'venue_submission_response', state,
-                {'code': response.get('code')}, order_id=order_id)
+                {'code': response.get('code'), 'unsent': response.get('unsent', False)}, order_id=order_id)
         if current['state'] != 'needs_reconciliation' or current['venue_order_id']:
             return current
         return db.execute('''UPDATE public.execution_order_intent SET state=%s,venue_order_id=%s
@@ -384,7 +422,9 @@ def _fill_evidence(order, order_id, fill):
     if (UUID(fill['orderId']) != order_id or UUID(fill['marketId']) != order['market_id']
             or UUID(fill['outcomeId']) != order['outcome_id']
             or fill.get('clientId', str(order['id'])) != str(order['id'])
-            or type(quantity) is not int or not 0 < quantity <= order['native_quantity']
+            or type(quantity) is not int or quantity <= 0
+            or order.get('time_in_force') != 'FOK' and quantity > order['native_quantity']
+            or order.get('time_in_force') == 'FOK' and 'fee' not in fill
             or type(fill['taker']) is not bool or type(fill['ts']) is not int):
         raise ValueError('Fee-bearing fill does not match the saved order.')
     cost = _decimal(fill['cost'], 'fill cost')
@@ -454,6 +494,9 @@ def reconcile(connect, intent_id, adapter, *, verify_wallet=False):
             or type(remaining) is not int or not 0 <= remaining <= order['native_quantity']
             or venue_state not in ('PENDING', 'OPEN', 'FILLED', 'CANCELED', 'REJECTED')):
         raise ValueError('Venue order evidence does not match the saved intent.')
+    fok = order['time_in_force'] == 'FOK'
+    if fok and record.get('tif') != 'FOK':
+        raise ValueError('Signed order time in force differs from the saved FOK.')
     verified_fills = _verify_wallet(adapter, order, order_id, venue_state, fills) if verify_wallet else None
     with connect() as db, db.transaction():
         current = _order(db, intent_id, lock=True)
@@ -474,12 +517,27 @@ def reconcile(connect, intent_id, adapter, *, verify_wallet=False):
         outside_limit = (quantity > total or cost + fee > current['maximum_cash']
                          or any(f['over_limit'] or f['unexpected_maker_fee'] for f in ledger))
         checksum = dict(status=venue_state, remaining=remaining, order_id=str(order_id))
+        if fok:
+            reason = record.get('rejectReason') or record.get('reason')
+            if isinstance(reason, str):
+                checksum['reason'] = reason[:256]
         _record(db, intent_id, 'snapshot:' + hashed(checksum), 'order_snapshot', checksum, order_id=order_id)
         # A derived filled state requires the corresponding fee-bearing records.
         if outside_limit:
             _record(db, intent_id, 'venue_execution_limit_conflict', 'needs_reconciliation',
                     {'code': 'venue_execution_limit_conflict'}, order_id=order_id)
             state = 'needs_reconciliation'
+        elif fok:
+            if venue_state == 'FILLED' and remaining == 0 and quantity == total:
+                state = 'filled'
+            elif venue_state in ('REJECTED', 'CANCELED') and quantity == 0 and remaining in (0, total):
+                state = 'rejected' if venue_state == 'REJECTED' else 'canceled'
+            elif venue_state == 'PENDING' and quantity == 0 and remaining == total:
+                state = 'queued'
+            else:
+                _record(db, intent_id, 'fok_conflict:' + hashed(checksum), 'needs_reconciliation',
+                        dict(checksum, code='paper_fok_inconsistent'), order_id=order_id)
+                state = 'needs_reconciliation'
         elif current['state'] in FINAL:
             state = current['state']
         elif quantity == total:
@@ -496,7 +554,7 @@ def reconcile(connect, intent_id, adapter, *, verify_wallet=False):
             state = 'needs_reconciliation' if quantity else 'rejected'
         return db.execute('''UPDATE public.execution_order_intent SET
             venue_order_id=%s,state=%s,filled_quantity=%s,actual_cost=%s,actual_fee=%s WHERE id=%s RETURNING *''',
-            (order_id, state, min(quantity, total), cost, fee, intent_id)).fetchone()
+            (order_id, state, quantity if fok else min(quantity, total), cost, fee, intent_id)).fetchone()
 
 
 class DeterministicMock:

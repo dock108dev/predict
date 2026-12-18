@@ -1,0 +1,76 @@
+import {link,node,pairs} from './workspace-ui.js';
+import {dateTime} from './workspace-format.js';
+
+const states={
+  pending:'Waiting for Paper checks',
+  skipped:'Skipped',
+  submitted:'Submitted',
+  filled:'Filled',
+  rejected_unfilled:'Rejected unfilled',
+  awaiting_reconciliation:'Awaiting reconciliation',
+};
+
+const reasons={
+  paper_stopped:'Paper execution was stopped.',
+  stopped:'Paper execution was stopped.',
+  expired:'The order deadline elapsed.',
+  paper_campaign_expired:'The saved campaign expired.',
+  paper_cutoff_elapsed:'The pregame cutoff elapsed.',
+  paper_occurrence_rescheduled:'The saved schedule changed.',
+  paper_collection_stopped:'Collection or the Novig source was stopped.',
+  paper_source_identity_unverified:'The frozen ticket lacks verified event identity or payout terms.',
+  paper_source_market_changed:'The original market changed or closed.',
+  paper_source_offer_unavailable:'The original offer is unavailable.',
+  paper_reference_stale:'The frozen reference expired.',
+  paper_reference_changed:'The exact sportsbook reference changed.',
+  paper_event_ambiguous:'More than one Paper event matched.',
+  paper_event_unavailable:'The exact Paper event is unavailable.',
+  paper_event_changed:'The Paper event changed or closed.',
+  paper_participant_roles_unverified:'Paper did not confirm home and away.',
+  paper_market_ambiguous:'More than one Paper market matched the ticket.',
+  paper_exact_market_unavailable:'Paper did not confirm the same side, line, period and settlement terms.',
+  paper_market_changed:'The exact Paper market changed or closed.',
+  paper_book_identity_unverified:'The Paper book could not be verified against the exact market.',
+  paper_publication_stale:'The Paper quote or catalog evidence was stale.',
+  paper_evidence_expired:'The Paper quote or reference expired before dispatch.',
+  paper_evidence_expired_before_post:'The Paper quote or reference expired before the order was sent.',
+  paper_insufficient_depth:'Paper showed too little depth for the full order.',
+  paper_odds_outside_range:'Paper odds were outside the experiment bounds.',
+  paper_fee_terms_unverified:'Paper fees could not be verified.',
+  paper_ev_at_or_below_minimum:'After-fee EV was at or below the required threshold.',
+  paper_cost_ceiling:'The full order exceeded the ticket or configured spending limit.',
+  paper_reconciliation_hold:'An earlier Paper attempt still needs reconciliation.',
+  paper_signed_confirmation_pending:'Waiting for the signed order and fills.',
+  paper_fok_inconsistent:'Signed evidence showed an inconsistent fill-or-kill result.',
+  paper_fok_rejected:'Novig rejected the fill-or-kill order.',
+  paper_fok_canceled:'Novig canceled the order without a fill.',
+  paper_connection_unavailable:'The server could not open the Paper connection.',
+  paper_catalog_or_book_unavailable:'The Paper catalog or book could not be read.',
+};
+
+const cash=new Intl.NumberFormat('en-US',{
+  style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:5,
+});
+
+export function paperExecution(result,campaignId) {
+  const section=node('section',undefined,'experiment-paper-execution');
+  section.dataset.novigPaperStatus=result.status;
+  section.append(node('h3','Novig Paper · '+(states[result.status] || result.status)));
+  if (result.reason) section.append(node('p',reasons[result.reason] || result.reason.replaceAll('_',' ')));
+  if (result.filled_quantity) {
+    section.append(pairs({
+      'Contracts filled':result.filled_quantity+' / '+result.native_quantity,
+      'Average execution price':(100*Number(result.average_price)).toFixed(3)+'¢',
+      'Amount spent including fees':cash.format(result.spent),
+      'Fees':cash.format(result.actual_fee),
+      'Net win if selection wins':cash.format(result.net_win_usd),
+    }));
+  }
+  if (result.dispatched_at) section.append(pairs({'Dispatch claimed':dateTime(result.dispatched_at)}));
+  const path='/api/research/workspace/campaigns/'+encodeURIComponent(campaignId)+
+    '/novig-paper/'+encodeURIComponent(result.ticket_id);
+  const links=node('div',undefined,'workspace-links');
+  links.append(link('Paper order evidence',path),link('Export Paper evidence',path+'?export=1'));
+  section.append(links);
+  return section;
+}

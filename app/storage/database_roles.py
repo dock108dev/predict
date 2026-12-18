@@ -153,6 +153,11 @@ def _grant_policy(db):
               'execution_control', 'execution_order_intent'), WEB)
         for table, columns in EXECUTION_WEB_COLUMNS.items():
             grant_updates(db, 'public', table, columns, WEB)
+    if db.execute("SELECT to_regclass('public.novig_paper_activation') IS NOT NULL AS present").fetchone()['present']:
+        grant(db, 'INSERT', 'public', ('novig_paper_activation',), WEB)
+        grant_updates(db, 'public', 'novig_paper_activation', ('stopped_at',), WEB)
+        grant_updates(db, 'public', 'novig_paper_work', ('intent_id', 'skip_reason', 'paper_evidence'), WEB)
+        grant(db, 'INSERT', 'public', ('novig_paper_work',), COLLECTOR)
     db.execute('REVOKE INSERT ON public.research_market_census FROM predict_web')
     db.execute('REVOKE INSERT, UPDATE, DELETE ON public.research_market_census_retry FROM predict_web')
     if db.execute("SELECT to_regclass('public.sgo_last_seen') IS NOT NULL AS present").fetchone()['present']:

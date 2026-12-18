@@ -1,3 +1,4 @@
+import {paperExecution} from './novig-paper-result.js';
 import {count, label, link, makeRowClickable, node, pairs, pct, readJSON, table, time, usd} from './workspace-ui.js';
 import {novigMultiplier, selection, venue} from './workspace-format.js';
 import {t10TrailHref} from './paper-t10-link.js';
@@ -253,6 +254,8 @@ function firstDecisionRows(rows, campaign) {
         side:ticket.side, ev:ticket.ev, fees:true, committed:ticket.cash_commitment_usd,
         winReceipt:ticket.returns?.win, lossReceipt:ticket.returns?.loss, fee:ticket.fee_usd,
         upperBound:ticket.fee_is_upper_bound}));
+      const execution=row.paper_executions?.[ticket.id];
+      if (execution) detail.append(paperExecution(execution,campaignId));
       if (campaignId && row.payload?.experiment_policy) audit.append(priceAudit(campaignId,ticket.id));
     }
     const intent=row.payload?.post_only;

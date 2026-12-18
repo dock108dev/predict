@@ -93,6 +93,7 @@ NOVIG_BINDING = {
 HYBRID_REPLAY = "tests/test_paper_campaigns_sql.py::CampaignSQL::test_all_sports_replays_original_books_then_collects_at_the_future_cutoff"
 MIXED_SQL = {
     "tests/test_execution_framework.py": ("ExecutionSQL",),
+    "tests/test_novig_paper_automation.py": ("AutomationSQL",),
     "tests/test_market_census.py": ("MarketCensusSQL",),
     "tests/test_mens_d1_coverage_api.py": ("MensD1CoverageSQL",),
     "tests/test_native_experiment_depth.py": ("NativeReplacementSQL",),
