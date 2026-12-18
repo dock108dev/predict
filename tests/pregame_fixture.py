@@ -11,6 +11,7 @@ from app.collection.sportsgameodds_adapter import parse_page
 from app.collection.sportsgameodds_current_rows import current_rows
 from app.storage.current_rows import CurrentRowStore
 from app.storage.sportsgameodds_reference import (
+    apply_event_lifecycle,
     prepare_page,
     prepare_frames,
     upsert_rows,
@@ -88,13 +89,16 @@ class PregameFixture(LatestBoardFixture):
             from app.comparison import fee_mode
             fee_mode.set_enabled(db, True)
 
-    def ingest(self, db, data):
+    def ingest(self, db, data, *, lifecycle=False):
         parsed = parse(data)
         refs = prepare_page(parsed)
         with db.transaction():
             upsert_rows(db, refs)
-            upsert_frames(db, prepare_frames(parsed, refs))
+            frames = prepare_frames(parsed, refs)
+            upsert_frames(db, frames)
             records = current_rows(parsed, parsed.receipt_sha256)[0]
+            if lifecycle:
+                _, records = apply_event_lifecycle(db, frames, refs, records)
             CurrentRowStore(db).upsert_records(records, now=AT)
         return records
 

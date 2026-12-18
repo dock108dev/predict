@@ -75,6 +75,17 @@ def dependency_id(event_id):
     return 'sgo-native-catalog:novig:' + event_id
 
 
+def _role_identity(value):
+    subjects = value.get('subject_roles')
+    conflict = value.get('subject_role_conflict')
+    if not (subjects or conflict):
+        return {}
+    event = value.get('event') or {}
+    return dict(subjects=subjects, conflict=bool(conflict), event_id=event.get('eventId'),
+                league=event.get('league'), start=event.get('startsTs'), status=event.get('status'),
+                has_role_anchor=bool(value.get('subject_role_anchors')))
+
+
 def dependencies(db, event_ids=None, *, at=None, native_ids=None):
     if not _exists(db):
         return []
@@ -114,9 +125,9 @@ def write(db, event_id, facts):
                 revision=EXCLUDED.revision,facts=EXCLUDED.facts
             WHERE EXCLUDED.observed_at > sgo_event_evidence.observed_at''',
             (event_id, at, expiry, hashed(facts), Jsonb(facts))).rowcount
-        identity_keys = ('subject_roles', 'subject_role_conflict')
-        if admitted and any(facts.get(key) != preceding.get(key) for key in identity_keys):
+        identity = _role_identity(facts)
+        if admitted and identity != _role_identity(preceding):
             from .native_trading_sgo_publication import queue_identity
 
             queue_identity(db, event_id, kind='catalog_subject_roles', observed_at=at,
-                           revision=hashed({key: facts.get(key) for key in identity_keys}))
+                           revision=hashed(identity))

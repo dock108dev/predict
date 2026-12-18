@@ -10,6 +10,7 @@ from app.storage.pregame_clock import KICKOFF_TOLERANCE
 from app.storage.store import hashed, stamp
 
 
+OCCURRENCE_POLICY_VERSION = 2
 SPORT = dict(
     NFL="american_football",
     NCAAF="american_football",
@@ -267,9 +268,15 @@ def _novig_role_proof(event, anchor, source_roles, native_roles):
         or (source.get("shared_provider_ids") or {}).get("novig_event") != event["id"]
         or proof["sgo_event_id"] != source["id"]
         or proof["subjects"] != subjects
-        or stamp(source["scheduled_start"]) != stamp(event["scheduled_start"])
     ):
         return None
+    source_start = stamp(source["scheduled_start"])
+    native_start = stamp(event["scheduled_start"])
+    if native_start != source_start:
+        catalog_start = proof.get("catalog_start")
+        if (not catalog_start or stamp(catalog_start) != native_start
+                or not all(team.startswith(source["competition"] + ":") for team in source_roles.values())):
+            return None
     # Exact subject IDs may establish unresolved aliases. A known canonical
     # team disagreement remains a contradiction even with typed event links.
     if any(
@@ -360,12 +367,20 @@ def link(event, anchors, *, prior=None, for_timing=False):
         if len(set(source_roles.values())) != 2 or not all(source_roles.values()):
             continue
         novig_roles = None
-        if source_roles != native_roles:
+        subject_witness = anchor.get("novig_subject_roles") or {}
+        separate_clocks = (event["provider"] == "novig" and subject_witness.get("event_id") == event["id"]
+                           and bool(subject_witness.get("catalog_start")))
+        if source_roles != native_roles or separate_clocks:
             novig_roles = _novig_role_proof(event, anchor, source_roles, native_roles)
-            if not novig_roles:
-                if typed or retained or set(source_roles.values()) == set(native_roles.values()):
-                    conflicts[source["id"]] = "team_role_conflict"
+        if separate_clocks and not novig_roles:
+            observed_subjects = (event.get("native_role_evidence") or {}).get("subjects")
+            if not same_time or observed_subjects and observed_subjects != subject_witness["subjects"]:
+                conflicts[source["id"]] = "occurrence_start_or_subject_conflict"
                 continue
+        if source_roles != native_roles and not novig_roles:
+            if typed or retained or set(source_roles.values()) == set(native_roles.values()):
+                conflicts[source["id"]] = "team_role_conflict"
+            continue
         method = (
             "typed_source_event_and_retained_subject_roles"
             if novig_roles

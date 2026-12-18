@@ -175,6 +175,7 @@ def queue_schedule_change(db, event_id, previous, current, *, observed_at):
 
 def drain_identity(db, *, at, paused=(), check_policy=False):
     """Run a bounded retained-evidence turn under the native publication owner."""
+    from app.collection.native_trading_identity import OCCURRENCE_POLICY_VERSION
     from app.normalization.college_registry import sgo_registry
     from app.normalization.pregame_team_reviews import REVIEWS
     from .native_trading import HORIZON
@@ -185,7 +186,7 @@ def drain_identity(db, *, at, paused=(), check_policy=False):
     if check_policy:
         db.execute("DELETE FROM public.native_trading_identity_pending WHERE observed_at < %s",
                    (at - HORIZON,))
-        policy = hashed([sgo_registry().fingerprint, REVIEWS])
+        policy = hashed([sgo_registry().fingerprint, REVIEWS, OCCURRENCE_POLICY_VERSION])
         installed = db.execute("""INSERT INTO public.native_trading_identity_policy VALUES(true,%s)
             ON CONFLICT(singleton) DO UPDATE SET revision=EXCLUDED.revision
             WHERE native_trading_identity_policy.revision<>EXCLUDED.revision

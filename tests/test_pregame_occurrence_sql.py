@@ -8,11 +8,12 @@ from app.collection.native_trading_identity import expected
 from app.dashboard.data_upcoming import read
 from app.storage.current_rows import contract_id
 from app.storage.store import stamp
-from app.storage import native_trading, native_trading_sgo_publication as publication
+from app.storage import native_trading, native_trading_sgo_publication as publication, sgo_native_catalog
 from tests.latest_board_fixture import SOCKET
 from tests.pregame_fixture import PregameFixture
 from tests.pregame_occurrence_replay import (
-    CINCINNATI, CINCINNATI_NATIVE, CLOCK, COLORADO_STATE, FIXTURE, LOYOLA, PIEDMONT, observations, seed,
+    BINGHAMTON, CINCINNATI, CINCINNATI_NATIVE, CLOCK, COLORADO_STATE, FIXTURE, LOYOLA, NEW_HAVEN,
+    PIEDMONT, SCREEN_CLOCK, SCREEN_FIXTURE, observations, screen_catalogs, seed, seed_screen,
 )
 
 
@@ -23,6 +24,71 @@ class PregameOccurrenceSQL(PregameFixture):
         with self.connect() as db:
             db.execute("""TRUNCATE native_trading_book_summary,native_trading_offer,
                 native_trading_snapshot,native_trading_sgo_game,native_trading_identity_pending""")
+
+    async def test_catalog_clock_correction_republishes_without_repricing_screen_splits(self):
+        at = SCREEN_CLOCK
+        catalogs = screen_catalogs(at)
+        witness = catalogs[NEW_HAVEN]
+        event_id = witness["event"]["eventId"]
+        later_start = stamp(SCREEN_FIXTURE["frames"][NEW_HAVEN]["starts_at"])
+        earlier_start = later_start - timedelta(minutes=1)
+        earlier_offer = next(item["offer_id"] for item in SCREEN_FIXTURE["offers"]
+                             if item["record"]["event"]["id"] == event_id and item["replay_probability"])
+        earlier_catalog = dict(witness,
+                               event=dict(witness["event"], startsTs=witness["event"]["startsTs"] + 60_000),
+                               observed_at=(stamp(witness["observed_at"]) - timedelta(minutes=1)).isoformat(),
+                               expires_at=(stamp(witness["expires_at"]) - timedelta(minutes=1)).isoformat())
+
+        def published(db):
+            return db.execute("""SELECT o.snapshot_id,o.book,o.net_ev,o.game_link,s.payload
+                FROM native_trading_offer o JOIN native_trading_snapshot s ON s.id=o.snapshot_id
+                WHERE o.id=%s""", (earlier_offer,)).fetchone()
+
+        with self.connect() as db:
+            sgo_native_catalog.write(db, BINGHAMTON, catalogs[BINGHAMTON])
+            sgo_native_catalog.write(db, NEW_HAVEN, earlier_catalog)
+            seed_screen(db, self.ingest, at=at)
+            before = published(db)
+            assert before["game_link"]["status"] == "unresolved" and before["net_ev"] is None
+            db.execute("DELETE FROM native_trading_identity_pending")
+        assert read(self.connect, {"sport":"NCAAB"}, at=at)["total"] == 3
+
+        with self.connect() as db:
+            quotes = db.execute("SELECT id,revision FROM sgo_quote_revision ORDER BY id,revision").fetchall()
+            sgo_native_catalog.write(db, NEW_HAVEN, witness)
+            result = publication.drain_identity(db, at=at)
+            assert result["published"] >= 1, result
+            after = published(db)
+            assert after["book"] == before["book"] and after["snapshot_id"] != before["snapshot_id"]
+            assert after["game_link"]["native_start"] == earlier_start.isoformat()
+            assert after["game_link"]["sgo_start"] == later_start.isoformat()
+            assert after["payload"]["reference"]["event_id"] == NEW_HAVEN and after["net_ev"] is not None
+            assert db.execute("SELECT id,revision FROM sgo_quote_revision ORDER BY id,revision").fetchall() == quotes
+            repeated = dict(witness, observed_at=(stamp(witness["observed_at"]) + timedelta(seconds=1)).isoformat())
+            sgo_native_catalog.write(db, NEW_HAVEN, repeated)
+            assert publication.drain_identity(db, at=at) is None
+            assert published(db)["snapshot_id"] == after["snapshot_id"]
+
+        packet = read(self.connect, {"sport":"NCAAB"}, at=at)
+        assert [g["id"] for g in packet["rows"]] == [BINGHAMTON, NEW_HAVEN]
+        assert packet["provider_requests"] == packet["scheduled_calculations"] == 0
+        for game_id, searches in ((BINGHAMTON, ("BING @ NIAG", "Binghamton Bearcats at Niagara")),
+                                  (NEW_HAVEN, ("NHVN vs. STBK", "New Haven Chargers at Stony Brook Seawolves"))):
+            for search in searches:
+                assert [g["id"] for g in read(self.connect, {"search":search}, at=at)["rows"]] == [game_id]
+
+        for start in (earlier_start, later_start):
+            game, = read(self.connect, {"event":"novig:" + event_id, "start":start.isoformat()}, at=at)["rows"]
+            assert game["id"] == NEW_HAVEN
+            assert {stamp(m["start"]) for m in game["members"] if m["event_id"] == event_id} == {
+                earlier_start, later_start}
+            lines = [line for market in game["markets"].values() for slot in ("main", "alternates")
+                     for line in market[slot]]
+            novig, = [line for line in lines if line["book"] == "novig"]
+            assert (novig["offer_id"], stamp(novig["source_start"]), novig["revision"], novig["american"]) == (
+                earlier_offer, earlier_start, after["snapshot_id"], -1329)
+            kalshi, = [line for line in game["markets"]["moneyline"]["main"] if line["book"] == "kalshi"]
+            assert kalshi["american"] == 1150 and kalshi["ev"] is None
 
     async def test_retained_incidents_keep_exact_selected_offers_and_sources(self):
         with self.connect() as db:

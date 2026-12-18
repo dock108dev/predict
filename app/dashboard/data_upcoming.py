@@ -151,6 +151,7 @@ def _venue_line(mark):
         confirmed_at=clocks.get('confirmed_at'),
         quote_lane=clocks.get('quote_lane'),
         published_at=mark['published_at'].isoformat(), offer_id=quote['id'],
+        source_event_id=quote['native_source']['native_event_id'], source_start=mark['member_start'].isoformat(),
         revision=mark['snapshot_id'], market_id=quote['market_id'], pull_id=quote['pull_id'])
     depth = quote['liquidity']
     if depth.get('full_size_supported') and depth.get('fee_mode'):

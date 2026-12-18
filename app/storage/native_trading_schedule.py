@@ -145,16 +145,29 @@ def occurrence_groups(db, members, *, at):
         if len(accepted) == 1 and all(e["status"] == "matched" for e in links):
             key, = accepted
             typed = any(e["method"].startswith("typed_") for e in links)
-            proposals[key, cohort[0]["provider"]].append((typed, cohort))
+            witnesses = [(e.get("evidence") or {}).get("novig_subject_roles") for e in links]
+            witness = witnesses[0] if all(w == witnesses[0] for w in witnesses) else None
+            proposals[key, cohort[0]["provider"]].append((typed, cohort, witness))
         else:
             unanchored.append(cohort)
 
     grouped = {key: [member] for key, member in sgo.items()}
     for (key, _), candidates in proposals.items():
-        trusted = [cohort for typed, cohort in candidates if typed]
-        picked = trusted or [cohort for _, cohort in candidates]
-        for _, cohort in candidates:
-            if len(picked) == 1 and picked[0] is cohort:
+        trusted = [candidate for candidate in candidates if candidate[0]]
+        picked = trusted or candidates
+        subject_proof = picked[0][2] or {}
+        # The catalog can corroborate two recorded clocks for one typed event.
+        # Both cohorts must name the same event and carry the same ordered
+        # subject witness. Retain the exact source tuple from each clock.
+        witnessed_clocks = subject_proof.get("catalog_start") and {
+            key[1], stamp(subject_proof["catalog_start"])}
+        same_subjects = len(picked) == 2 and all(
+            witness == subject_proof and all(m["source_id"] == subject_proof["event_id"] for m in cohort)
+            for _, cohort, witness in picked
+        ) and {c[0]["kickoff"] for _, c, _ in picked} == witnessed_clocks
+        for candidate in candidates:
+            _, cohort, _ = candidate
+            if candidate in picked and (len(picked) == 1 or same_subjects):
                 grouped[key].extend(cohort)
             else:
                 for member in cohort:

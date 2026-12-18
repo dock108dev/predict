@@ -1,0 +1,2238 @@
+{
+  "clock": "2026-12-18 20:14:56+00:00",
+  "captured_at": "2026-12-18 20:14:56.272227+00:00",
+  "hosted_revision": "71e1a2f61fa4d1e57b0a1a56b24a174ef6dcc30c",
+  "events": [
+    "qp3Uz948DtopQ5xKg847",
+    "z4i2X5sB2wtQ2cywkvoG"
+  ],
+  "notes": [
+    "The fixture retains source roles, IDs, exact kickoffs, sportsbook price pairs, native top asks and quantities, and Novig catalog role proofs.",
+    "Acquisition/confirmation clocks are controlled in replay for freshness, and the signed-in browser shifts the fixture clock and all kickoffs together.",
+    "The 23:31 Novig cohort contained 38 unpriced heads. Its representative offer has empty depth."
+  ],
+  "frames": {
+    "qp3Uz948DtopQ5xKg847": {
+      "starts_at": "2026-12-18T23:31:00.000Z",
+      "event_context": {
+        "phase": "pregame",
+        "teams": {
+          "away": {
+            "id": "NEW_HAVEN_CHARGERS_NCAAB",
+            "name": "New Haven Chargers"
+          },
+          "home": {
+            "id": "STONY_BROOK_NCAAB",
+            "name": "Stony Brook Seawolves"
+          }
+        },
+        "league": "NCAAB",
+        "scores": {},
+        "status": {
+          "live": false,
+          "ended": false,
+          "status": null,
+          "delayed": false,
+          "started": false,
+          "canceled": null,
+          "cancelled": false,
+          "completed": false,
+          "finalized": false,
+          "postponed": null,
+          "suspended": null
+        },
+        "game_results": {},
+        "starts_at_original": "2026-12-18T23:31:00.000Z",
+        "bookmaker_event_links": {
+          "novig": {
+            "host": "novig.com",
+            "path": "/event-markets/01a27c0e-5531-72e3-829e-790c4e06396d/sportsgameodds"
+          },
+          "betmgm": {
+            "host": "www.nj.betmgm.com",
+            "path": "/en/sports/events/new-haven-at-stony-brook-20197049"
+          },
+          "fanduel": {
+            "host": "sportsbook.fanduel.com",
+            "path": "/basketball/-/36449256"
+          },
+          "pinnacle": {
+            "host": "www.pinnacle.com",
+            "path": "/en/basketball/ncaa/new-haven-vs-stony-brook/1642095594"
+          },
+          "draftkings": {
+            "host": "sportsbook.draftkings.com",
+            "path": "/event/35213133"
+          },
+          "polymarket": {
+            "host": "polymarket.com",
+            "path": "/event/cbb-nhvn-stbr-2026-12-18"
+          }
+        }
+      },
+      "receipt_sha256": "42d6634f9379c093089f3c10e087bd13fdcd69337212d08a63c0b54f22838c31"
+    },
+    "z4i2X5sB2wtQ2cywkvoG": {
+      "starts_at": "2026-12-18T23:30:00.000Z",
+      "event_context": {
+        "phase": "pregame",
+        "teams": {
+          "away": {
+            "id": "BINGHAMTON_NCAAB",
+            "name": "Binghamton Bearcats"
+          },
+          "home": {
+            "id": "NIAGARA_NCAAB",
+            "name": "Niagara"
+          }
+        },
+        "league": "NCAAB",
+        "scores": {},
+        "status": {
+          "live": false,
+          "ended": false,
+          "status": null,
+          "delayed": false,
+          "started": false,
+          "canceled": null,
+          "cancelled": false,
+          "completed": false,
+          "finalized": false,
+          "postponed": null,
+          "suspended": null
+        },
+        "game_results": {},
+        "starts_at_original": "2026-12-18T23:30:00.000Z",
+        "bookmaker_event_links": {
+          "novig": {
+            "host": "novig.com",
+            "path": "/event-markets/01a27c0e-54bd-7e83-bef0-0a5e8abad08f/sportsgameodds"
+          },
+          "betmgm": {
+            "host": "www.nj.betmgm.com",
+            "path": "/en/sports/events/binghamton-at-niagara-20197048"
+          },
+          "fanduel": {
+            "host": "sportsbook.fanduel.com",
+            "path": "/basketball/-/36449254"
+          },
+          "pinnacle": {
+            "host": "www.pinnacle.com",
+            "path": "/en/basketball/ncaa/binghamton-vs-niagara/1642100881"
+          },
+          "draftkings": {
+            "host": "sportsbook.draftkings.com",
+            "path": "/event/35213132"
+          },
+          "polymarket": {
+            "host": "polymarket.com",
+            "path": "/event/cbb-bing-niagra-2026-12-18"
+          }
+        }
+      },
+      "receipt_sha256": "2bf56722596561337192f37c30a526c163dba6c37bfc332200b1110a4a837771"
+    }
+  },
+  "catalogs": {
+    "qp3Uz948DtopQ5xKg847": {
+      "event": {
+        "league": "NCAAB",
+        "status": "OPEN_PREGAME",
+        "eventId": "01a27c0e-5531-72e3-829e-790c4e06396d",
+        "startsTs": 1797636600000
+      },
+      "source": "novig-public-v3-catalog",
+      "expires_at": "2026-12-18T20:03:05+00:00",
+      "observed_at": "2026-12-18T19:48:05.585159+00:00",
+      "sgo_event_id": "qp3Uz948DtopQ5xKg847",
+      "event_receipt": {
+        "age": null,
+        "date": "Fri, 18 Dec 2026 19:48:05 GMT",
+        "etag": null,
+        "path": "/v3/public/catalog/events/01a27c0e-5531-72e3-829e-790c4e06396d",
+        "sha256": "a666d33dbce759a6fa31a9809f5f953951b735eb5e5773e802de78d71645e820",
+        "observed_at": "2026-12-18T19:48:05.413826+00:00",
+        "cache_control": "public, max-age=15, stale-while-revalidate=15"
+      },
+      "subject_roles": {
+        "away": "1ac52653-00ff-4488-928b-b521d8d19b49",
+        "home": "64a33542-a9d9-4e29-a11f-83e53b5fb7dd"
+      },
+      "subject_role_anchors": [
+        {
+          "strike": "-15.5",
+          "market_id": "01a2867b-046f-7bb2-a73a-071077ec9ea4",
+          "sgo_frame": "7c405c45bf55f8388b4b7960168dbdcd163383d9bf9bf167006fa93d9e5ce63b",
+          "source_url": "https://docs.novig.com/api/catalog",
+          "away_outcome": "01a2867b-046f-7bb2-a73a-07354fd524df",
+          "away_subject": "1ac52653-00ff-4488-928b-b521d8d19b49",
+          "home_outcome": "01a2867b-046f-7bb2-a73a-0728131627b4",
+          "home_subject": "64a33542-a9d9-4e29-a11f-83e53b5fb7dd"
+        }
+      ],
+      "subject_role_conflict": false
+    },
+    "z4i2X5sB2wtQ2cywkvoG": {
+      "event": {
+        "league": "NCAAB",
+        "status": "OPEN_PREGAME",
+        "eventId": "01a27c0e-54bd-7e83-bef0-0a5e8abad08f",
+        "startsTs": 1797636600000
+      },
+      "source": "novig-public-v3-catalog",
+      "expires_at": "2026-12-18T20:02:01+00:00",
+      "observed_at": "2026-12-18T19:47:02.139328+00:00",
+      "sgo_event_id": "z4i2X5sB2wtQ2cywkvoG",
+      "event_receipt": {
+        "age": null,
+        "date": "Fri, 18 Dec 2026 19:47:01 GMT",
+        "etag": null,
+        "path": "/v3/public/catalog/events/01a27c0e-54bd-7e83-bef0-0a5e8abad08f",
+        "sha256": "af401e78a3ac6b8b73bdf78636b7226543fe4afd141bc2e2cb9e9b45a902503b",
+        "observed_at": "2026-12-18T19:47:02.011259+00:00",
+        "cache_control": "public, max-age=15, stale-while-revalidate=15"
+      },
+      "subject_roles": {
+        "away": "c3df8acb-97db-41fe-bbfb-e69594c34468",
+        "home": "8af54584-ffd4-4054-b2e7-5137dea5c706"
+      },
+      "subject_role_anchors": [
+        {
+          "strike": "-2.5",
+          "market_id": "01a28717-9182-7b32-a31d-f52e08434e23",
+          "sgo_frame": "7c405c45bf55f8388b4b7960168dbdcd163383d9bf9bf167006fa93d9e5ce63b",
+          "source_url": "https://docs.novig.com/api/catalog",
+          "away_outcome": "01a28717-9182-7b32-a31d-f542111989f2",
+          "away_subject": "c3df8acb-97db-41fe-bbfb-e69594c34468",
+          "home_outcome": "01a28717-9182-7b32-a31d-f53e49710952",
+          "home_subject": "8af54584-ffd4-4054-b2e7-5137dea5c706"
+        }
+      ],
+      "subject_role_conflict": false
+    }
+  },
+  "offers": [
+    {
+      "offer_id": "01f61770007af17dd7ae33eebd25e4b9f176a8f0c353d228e77d6857e7608f0d",
+      "record": {
+        "event": {
+          "id": "01a27c0e-5531-72e3-829e-790c4e06396d",
+          "away": "novig:team:1ac52653-00ff-4488-928b-b521d8d19b49",
+          "home": "novig:team:64a33542-a9d9-4e29-a11f-83e53b5fb7dd",
+          "sport": "basketball",
+          "title": "NHVN at STBK",
+          "provider": "novig",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "NHVN": "novig:team:1ac52653-00ff-4488-928b-b521d8d19b49",
+            "STBK": "novig:team:64a33542-a9d9-4e29-a11f-83e53b5fb7dd"
+          },
+          "occurrence_id": "01a27c0e-5531-72e3-829e-790c4e06396d",
+          "scheduled_start": "2026-12-18T23:31:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "opticodds": "20261218EA6A182C",
+            "sportradar_match_urn": "sr:match:74320974"
+          },
+          "native_role_evidence": {
+            "method": "documented_home_handicap_and_both_native_subject_ids",
+            "receipt": {
+              "date": "Fri, 18 Dec 2026 02:49:40 GMT",
+              "path": "/v3/public/catalog/events/01a27c0e-5531-72e3-829e-790c4e06396d",
+              "params": {},
+              "sha256": "cafb20159e7fbae2e627cb8262600dd3be073e8a625b4cb7b7434327821920ac",
+              "source": "novig_public_v3",
+              "status": 200,
+              "x-cache": "Miss from cloudfront",
+              "receipt_id": "novig:1c4a3a9cc19c42278d3e971cefb4eb86",
+              "received_at": "2026-12-18T02:49:40.793144+00:00",
+              "requested_at": "2026-12-18T02:49:40.670457+00:00",
+              "x-request-id": "6b249f44ca7138eff6fd15fb91bf4955",
+              "cache-control": "public, max-age=15, stale-while-revalidate=15"
+            },
+            "subjects": {
+              "away": "1ac52653-00ff-4488-928b-b521d8d19b49",
+              "home": "64a33542-a9d9-4e29-a11f-83e53b5fb7dd"
+            },
+            "source_url": "https://docs.novig.com/api/catalog",
+            "vendor_ids": {
+              "opticodds": "20261218EA6A182C",
+              "sportradar_match_urn": "sr:match:74320974"
+            },
+            "schedule_matchup": {
+              "away": "NCAAB:M:D1:NCAA470",
+              "home": "NCAAB:M:D1:NCAA683",
+              "title": "New Haven at Stony Brook"
+            }
+          }
+        },
+        "quote": {
+          "venue": "novig",
+          "source": {
+            "provider": "novig",
+            "native_line": "299/2",
+            "native_side": "buy",
+            "native_event_id": "01a27c0e-5531-72e3-829e-790c4e06396d",
+            "native_market_id": "01a28704-81b5-7143-9b24-921d65361eae",
+            "native_outcome_id": "01a28704-81b5-7143-9b24-9232f8b56845"
+          }
+        },
+        "selection": {
+          "predicate": "under",
+          "participant": null,
+          "signed_line": "299/2"
+        },
+        "market_identity": {
+          "rules": "bf9a6f36e0e20b5e2abcd2ccef79d87c9128f915f0f259ae82e555ea13419e9c",
+          "family": "total",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": null
+        }
+      },
+      "side": "under",
+      "opposite_outcome_id": "01a28704-81b5-7143-9b24-922863530b78",
+      "replay_probability": null,
+      "replay_quantity": null,
+      "captured_snapshot": "53e2e17b3d52a8affeedbfab2b23fc9a98a2395f88715d8d6f019c1dba25b9eb",
+      "captured_reference_status": "occurrence_identity_conflict",
+      "observed_american": null
+    },
+    {
+      "offer_id": "027b196d984f46198084c327c4a0b568b85ca2e0bf3a909c1a25f85aedac45a8",
+      "record": {
+        "event": {
+          "id": "KXNCAAMBSPREAD-26DEC18NHCSTON",
+          "away": "NCAAB:M:D1:NCAA470",
+          "home": "NCAAB:M:D1:NCAA683",
+          "sport": "basketball",
+          "title": "New Haven at Stony Brook",
+          "provider": "kalshi",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "New Haven": "NCAAB:M:D1:NCAA470",
+            "Stony Brook": "NCAAB:M:D1:NCAA683"
+          },
+          "occurrence_id": "KXNCAAMBGAME-26DEC18NHCSTON",
+          "scheduled_start": "2026-12-18T23:30:00+00:00",
+          "occurrence_links": [
+            "KXNCAAMBGAME-26DEC18NHCSTON",
+            "KXNCAAMBSPREAD-26DEC18NHCSTON",
+            "KXNCAAMBTOTAL-26DEC18NHCSTON"
+          ],
+          "shared_provider_ids": {},
+          "native_role_evidence": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA470",
+              "home": "NCAAB:M:D1:NCAA683"
+            },
+            "version": "kalshi-structured-role-1",
+            "event_id": "KXNCAAMBGAME-26DEC18NHCSTON",
+            "schedule": {
+              "roles": {
+                "away": "NCAAB:M:D1:NCAA470",
+                "home": "NCAAB:M:D1:NCAA683"
+              },
+              "kickoff": "2026-12-18T23:30:00Z",
+              "milestone": "41f10e9e-19ab-5a33-bfb2-33423c1a8109",
+              "observed_at": "2026-12-18T19:55:16.012653+00:00",
+              "source_sha256": "2e723d95f0023fadc534d847b3a0a625e40ff49d75d857d06cf9171cd48efa5e",
+              "native_team_ids": {
+                "away": "8cca7e7e-c649-4b7d-8ace-b3856dcc090a",
+                "home": "4de65a88-d924-4c25-804d-33ae3fa01dd2"
+              }
+            },
+            "witnesses": [
+              {
+                "label": "Stony Brook",
+                "canonical": "NCAAB:M:D1:NCAA683",
+                "native_id": "4de65a88-d924-4c25-804d-33ae3fa01dd2"
+              },
+              {
+                "label": "New Haven",
+                "canonical": "NCAAB:M:D1:NCAA470",
+                "native_id": "8cca7e7e-c649-4b7d-8ace-b3856dcc090a"
+              }
+            ]
+          }
+        },
+        "quote": {
+          "venue": "kalshi",
+          "source": {
+            "provider": "kalshi",
+            "native_line": "-73/2",
+            "native_side": "yes",
+            "native_event_id": "KXNCAAMBSPREAD-26DEC18NHCSTON",
+            "native_market_id": "KXNCAAMBSPREAD-26DEC18NHCSTON-STON37",
+            "native_outcome_id": "yes"
+          }
+        },
+        "selection": {
+          "predicate": "cover",
+          "participant": "NCAAB:M:D1:NCAA683",
+          "signed_line": "-73/2"
+        },
+        "market_identity": {
+          "rules": "bdfd4af8bb4e451fc5396644f3dcbf491c130ef1f24fb3eaf6181db5e37d5a6f",
+          "family": "spread",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": null
+        }
+      },
+      "side": "home",
+      "opposite_outcome_id": "no",
+      "replay_probability": "1/25",
+      "replay_quantity": "278.12",
+      "captured_snapshot": "048b36b1ca100f83e20b79b95b45c12c9b73ded9da0b48576139b97a37dc6220",
+      "captured_reference_status": "occurrence_unmatched",
+      "observed_american": null
+    },
+    {
+      "offer_id": "062f90f2b67daf46fa387778286bb8ea6c015bbefffb2c7aba215debd4c9a536",
+      "record": {
+        "event": {
+          "id": "KXNCAAMBTOTAL-26DEC18BINGNIAG",
+          "away": "NCAAB:M:D1:NCAA62",
+          "home": "NCAAB:M:D1:NCAA482",
+          "sport": "basketball",
+          "title": "Binghamton at Niagara",
+          "provider": "kalshi",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "Niagara": "NCAAB:M:D1:NCAA482",
+            "Binghamton": "NCAAB:M:D1:NCAA62"
+          },
+          "occurrence_id": "KXNCAAMBGAME-26DEC18BINGNIAG",
+          "scheduled_start": "2026-12-18T23:30:00+00:00",
+          "occurrence_links": [
+            "KXNCAAMBGAME-26DEC18BINGNIAG",
+            "KXNCAAMBSPREAD-26DEC18BINGNIAG",
+            "KXNCAAMBTOTAL-26DEC18BINGNIAG"
+          ],
+          "shared_provider_ids": {},
+          "native_role_evidence": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA62",
+              "home": "NCAAB:M:D1:NCAA482"
+            },
+            "version": "kalshi-structured-role-1",
+            "event_id": "KXNCAAMBGAME-26DEC18BINGNIAG",
+            "schedule": {
+              "roles": {
+                "away": "NCAAB:M:D1:NCAA62",
+                "home": "NCAAB:M:D1:NCAA482"
+              },
+              "kickoff": "2026-12-18T23:30:00Z",
+              "milestone": "4d77b5a2-20f4-5d02-803e-53a64ab5e0a8",
+              "observed_at": "2026-12-18T19:43:01.927123+00:00",
+              "source_sha256": "86da92520b2551013d76c7fb54bba251906f0dc2758c1f6d9765662137e4c138",
+              "native_team_ids": {
+                "away": "b8f2cdd6-4f43-41af-aa41-a32440aa0755",
+                "home": "7bdcc51a-2bf5-4dd2-a98c-67ca7e71c8d7"
+              }
+            },
+            "witnesses": [
+              {
+                "label": "Niagara",
+                "canonical": "NCAAB:M:D1:NCAA482",
+                "native_id": "7bdcc51a-2bf5-4dd2-a98c-67ca7e71c8d7"
+              },
+              {
+                "label": "Binghamton",
+                "canonical": "NCAAB:M:D1:NCAA62",
+                "native_id": "b8f2cdd6-4f43-41af-aa41-a32440aa0755"
+              }
+            ]
+          }
+        },
+        "quote": {
+          "venue": "kalshi",
+          "source": {
+            "provider": "kalshi",
+            "native_line": "245/2",
+            "native_side": "no",
+            "native_event_id": "KXNCAAMBTOTAL-26DEC18BINGNIAG",
+            "native_market_id": "KXNCAAMBTOTAL-26DEC18BINGNIAG-123",
+            "native_outcome_id": "no"
+          }
+        },
+        "selection": {
+          "predicate": "under",
+          "participant": null,
+          "signed_line": "245/2"
+        },
+        "market_identity": {
+          "rules": "29a8afbb60365ae3b432c906df2b323bfcc5f208424cf0c1ae898f0b825ccf22",
+          "family": "total",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": null
+        }
+      },
+      "side": "under",
+      "opposite_outcome_id": "yes",
+      "replay_probability": "3/20",
+      "replay_quantity": "5.00",
+      "captured_snapshot": "581d282fbbbe7ae4b585c72952c80ffbc35e60362abce75f78d5db2a87eff703",
+      "captured_reference_status": null,
+      "observed_american": null
+    },
+    {
+      "offer_id": "0bf544334111c426a92c901b4948981a424dbbba47476d288b595cbcb2e2879a",
+      "record": {
+        "event": {
+          "id": "KXNCAAMBTOTAL-26DEC18NHCSTON",
+          "away": "NCAAB:M:D1:NCAA470",
+          "home": "NCAAB:M:D1:NCAA683",
+          "sport": "basketball",
+          "title": "New Haven at Stony Brook",
+          "provider": "kalshi",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "New Haven": "NCAAB:M:D1:NCAA470",
+            "Stony Brook": "NCAAB:M:D1:NCAA683"
+          },
+          "occurrence_id": "KXNCAAMBGAME-26DEC18NHCSTON",
+          "scheduled_start": "2026-12-18T23:30:00+00:00",
+          "occurrence_links": [
+            "KXNCAAMBGAME-26DEC18NHCSTON",
+            "KXNCAAMBSPREAD-26DEC18NHCSTON",
+            "KXNCAAMBTOTAL-26DEC18NHCSTON"
+          ],
+          "shared_provider_ids": {},
+          "native_role_evidence": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA470",
+              "home": "NCAAB:M:D1:NCAA683"
+            },
+            "version": "kalshi-structured-role-1",
+            "event_id": "KXNCAAMBGAME-26DEC18NHCSTON",
+            "schedule": {
+              "roles": {
+                "away": "NCAAB:M:D1:NCAA470",
+                "home": "NCAAB:M:D1:NCAA683"
+              },
+              "kickoff": "2026-12-18T23:30:00Z",
+              "milestone": "41f10e9e-19ab-5a33-bfb2-33423c1a8109",
+              "observed_at": "2026-12-18T20:02:07.460946+00:00",
+              "source_sha256": "753d10f1ba9247eb83953a9e96efe38dc5b711855193d9818a26b96740d1c32c",
+              "native_team_ids": {
+                "away": "8cca7e7e-c649-4b7d-8ace-b3856dcc090a",
+                "home": "4de65a88-d924-4c25-804d-33ae3fa01dd2"
+              }
+            },
+            "witnesses": [
+              {
+                "label": "Stony Brook",
+                "canonical": "NCAAB:M:D1:NCAA683",
+                "native_id": "4de65a88-d924-4c25-804d-33ae3fa01dd2"
+              },
+              {
+                "label": "New Haven",
+                "canonical": "NCAAB:M:D1:NCAA470",
+                "native_id": "8cca7e7e-c649-4b7d-8ace-b3856dcc090a"
+              }
+            ]
+          }
+        },
+        "quote": {
+          "venue": "kalshi",
+          "source": {
+            "provider": "kalshi",
+            "native_line": "299/2",
+            "native_side": "yes",
+            "native_event_id": "KXNCAAMBTOTAL-26DEC18NHCSTON",
+            "native_market_id": "KXNCAAMBTOTAL-26DEC18NHCSTON-150",
+            "native_outcome_id": "yes"
+          }
+        },
+        "selection": {
+          "predicate": "over",
+          "participant": null,
+          "signed_line": "299/2"
+        },
+        "market_identity": {
+          "rules": "ec9cd60594b98c4a097c4a06fdafc721213a37e96d58ab7b2c5f364adbd7861c",
+          "family": "total",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": null
+        }
+      },
+      "side": "over",
+      "opposite_outcome_id": "no",
+      "replay_probability": "1/10",
+      "replay_quantity": "4.00",
+      "captured_snapshot": "c1aa61a1eeddff9680f02a602c195dab3f68c93d5f9fede039a3f803ff149c5c",
+      "captured_reference_status": "occurrence_unmatched",
+      "observed_american": null
+    },
+    {
+      "offer_id": "0f248fca2a0d53d9ad309d99e157372d22c799730f09543db555846ba2e94417",
+      "record": {
+        "event": {
+          "id": "KXNCAAMBSPREAD-26DEC18BINGNIAG",
+          "away": "NCAAB:M:D1:NCAA62",
+          "home": "NCAAB:M:D1:NCAA482",
+          "sport": "basketball",
+          "title": "Binghamton at Niagara",
+          "provider": "kalshi",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "Niagara": "NCAAB:M:D1:NCAA482",
+            "Binghamton": "NCAAB:M:D1:NCAA62"
+          },
+          "occurrence_id": "KXNCAAMBGAME-26DEC18BINGNIAG",
+          "scheduled_start": "2026-12-18T23:30:00+00:00",
+          "occurrence_links": [
+            "KXNCAAMBGAME-26DEC18BINGNIAG",
+            "KXNCAAMBSPREAD-26DEC18BINGNIAG",
+            "KXNCAAMBTOTAL-26DEC18BINGNIAG"
+          ],
+          "shared_provider_ids": {},
+          "native_role_evidence": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA62",
+              "home": "NCAAB:M:D1:NCAA482"
+            },
+            "version": "kalshi-structured-role-1",
+            "event_id": "KXNCAAMBGAME-26DEC18BINGNIAG",
+            "schedule": {
+              "roles": {
+                "away": "NCAAB:M:D1:NCAA62",
+                "home": "NCAAB:M:D1:NCAA482"
+              },
+              "kickoff": "2026-12-18T23:30:00Z",
+              "milestone": "4d77b5a2-20f4-5d02-803e-53a64ab5e0a8",
+              "observed_at": "2026-12-18T19:43:01.927123+00:00",
+              "source_sha256": "86da92520b2551013d76c7fb54bba251906f0dc2758c1f6d9765662137e4c138",
+              "native_team_ids": {
+                "away": "b8f2cdd6-4f43-41af-aa41-a32440aa0755",
+                "home": "7bdcc51a-2bf5-4dd2-a98c-67ca7e71c8d7"
+              }
+            },
+            "witnesses": [
+              {
+                "label": "Niagara",
+                "canonical": "NCAAB:M:D1:NCAA482",
+                "native_id": "7bdcc51a-2bf5-4dd2-a98c-67ca7e71c8d7"
+              },
+              {
+                "label": "Binghamton",
+                "canonical": "NCAAB:M:D1:NCAA62",
+                "native_id": "b8f2cdd6-4f43-41af-aa41-a32440aa0755"
+              }
+            ]
+          }
+        },
+        "quote": {
+          "venue": "kalshi",
+          "source": {
+            "provider": "kalshi",
+            "native_line": "-45/2",
+            "native_side": "yes",
+            "native_event_id": "KXNCAAMBSPREAD-26DEC18BINGNIAG",
+            "native_market_id": "KXNCAAMBSPREAD-26DEC18BINGNIAG-BING23",
+            "native_outcome_id": "yes"
+          }
+        },
+        "selection": {
+          "predicate": "cover",
+          "participant": "NCAAB:M:D1:NCAA62",
+          "signed_line": "-45/2"
+        },
+        "market_identity": {
+          "rules": "b004c76ec67c2ef5f66faefe1b1095abdd7739fb9e2566a056f3c9e0879c5f0b",
+          "family": "spread",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": null
+        }
+      },
+      "side": "away",
+      "opposite_outcome_id": "no",
+      "replay_probability": "3/50",
+      "replay_quantity": "5.00",
+      "captured_snapshot": "b30ff45eb504b3f163e717f20664e07d426e7b8de927b1bd9a314e2790415f77",
+      "captured_reference_status": null,
+      "observed_american": null
+    },
+    {
+      "offer_id": "12a1b6da26e8dab517b2937d4a69defc266d93123eed679abcb42a7f3870aa83",
+      "record": {
+        "event": {
+          "id": "01a27c0e-54bd-7e83-bef0-0a5e8abad08f",
+          "away": "novig:team:c3df8acb-97db-41fe-bbfb-e69594c34468",
+          "home": "novig:team:8af54584-ffd4-4054-b2e7-5137dea5c706",
+          "sport": "basketball",
+          "title": "BING at NIAG",
+          "provider": "novig",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "BING": "novig:team:c3df8acb-97db-41fe-bbfb-e69594c34468",
+            "NIAG": "novig:team:8af54584-ffd4-4054-b2e7-5137dea5c706"
+          },
+          "occurrence_id": "01a27c0e-54bd-7e83-bef0-0a5e8abad08f",
+          "scheduled_start": "2026-12-18T23:30:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "opticodds": "202612181FA250A8",
+            "sportradar_match_urn": "sr:match:73809084"
+          },
+          "native_role_evidence": {
+            "method": "documented_home_handicap_and_both_native_subject_ids",
+            "receipt": {
+              "date": "Fri, 18 Dec 2026 20:02:11 GMT",
+              "path": "/v3/public/catalog/events",
+              "params": {
+                "limit": 240,
+                "league": "NCAAB",
+                "status": "OPEN_PREGAME",
+                "startsAfter": 1797631199999,
+                "startsBefore": 1797638400000
+              },
+              "sha256": "ccbb2bb37694d9232b407749ebfcb0a9e0fedefa7a3d0bfc9d0477addba5db9a",
+              "source": "novig_public_v3",
+              "status": 200,
+              "x-cache": "Miss from cloudfront",
+              "receipt_id": "novig:62be266189c049ce8c880f6da5dda9d0",
+              "received_at": "2026-12-18T20:02:11.715952+00:00",
+              "requested_at": "2026-12-18T20:02:11.080270+00:00",
+              "x-request-id": "6b259143f34b8dd4602042a0347dd007",
+              "cache-control": "public, max-age=15, stale-while-revalidate=15"
+            },
+            "subjects": {
+              "away": "c3df8acb-97db-41fe-bbfb-e69594c34468",
+              "home": "8af54584-ffd4-4054-b2e7-5137dea5c706"
+            },
+            "source_url": "https://docs.novig.com/api/catalog",
+            "vendor_ids": {
+              "opticodds": "202612181FA250A8",
+              "sportradar_match_urn": "sr:match:73809084"
+            },
+            "schedule_matchup": {
+              "away": "NCAAB:M:D1:NCAA62",
+              "home": "NCAAB:M:D1:NCAA482",
+              "title": "Binghamton at Niagara"
+            }
+          }
+        },
+        "quote": {
+          "venue": "novig",
+          "source": {
+            "provider": "novig",
+            "native_line": null,
+            "native_side": "buy",
+            "native_event_id": "01a27c0e-54bd-7e83-bef0-0a5e8abad08f",
+            "native_market_id": "01a27c0e-550c-7313-907a-4cf32462acf1",
+            "native_outcome_id": "01a27c0e-550c-7313-907a-4d1c6c3ed4b2"
+          }
+        },
+        "selection": {
+          "predicate": "win",
+          "participant": "novig:team:c3df8acb-97db-41fe-bbfb-e69594c34468",
+          "signed_line": null
+        },
+        "market_identity": {
+          "rules": "6d75affc8258873ba7b7707659541285ab80b27cd798c67fa7ca280ff6e0858d",
+          "family": "moneyline",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": false
+        }
+      },
+      "side": "away",
+      "opposite_outcome_id": "01a27c0e-550c-7313-907a-4d061d647daa",
+      "replay_probability": "41/100",
+      "replay_quantity": "120168",
+      "captured_snapshot": "57ef891620b014eeac8b1ec2cf049e2b377fd9dd68fb1605206dfa41286f82c6",
+      "captured_reference_status": null,
+      "observed_american": 144
+    },
+    {
+      "offer_id": "1344eb818bd87bab9b17f634f76c36a1e72eed7f2097f4a5e2225a725af2a894",
+      "record": {
+        "event": {
+          "id": "KXNCAAMBGAME-26DEC18NHCSTON",
+          "away": "NCAAB:M:D1:NCAA470",
+          "home": "NCAAB:M:D1:NCAA683",
+          "sport": "basketball",
+          "title": "New Haven at Stony Brook",
+          "provider": "kalshi",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "New Haven": "NCAAB:M:D1:NCAA470",
+            "Stony Brook": "NCAAB:M:D1:NCAA683"
+          },
+          "occurrence_id": "KXNCAAMBGAME-26DEC18NHCSTON",
+          "scheduled_start": "2026-12-18T23:30:00+00:00",
+          "occurrence_links": [
+            "KXNCAAMBGAME-26DEC18NHCSTON",
+            "KXNCAAMBSPREAD-26DEC18NHCSTON",
+            "KXNCAAMBTOTAL-26DEC18NHCSTON"
+          ],
+          "shared_provider_ids": {},
+          "native_role_evidence": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA470",
+              "home": "NCAAB:M:D1:NCAA683"
+            },
+            "version": "kalshi-structured-role-1",
+            "event_id": "KXNCAAMBGAME-26DEC18NHCSTON",
+            "schedule": {
+              "roles": {
+                "away": "NCAAB:M:D1:NCAA470",
+                "home": "NCAAB:M:D1:NCAA683"
+              },
+              "kickoff": "2026-12-18T23:30:00Z",
+              "milestone": "41f10e9e-19ab-5a33-bfb2-33423c1a8109",
+              "observed_at": "2026-12-18T20:02:07.460946+00:00",
+              "source_sha256": "753d10f1ba9247eb83953a9e96efe38dc5b711855193d9818a26b96740d1c32c",
+              "native_team_ids": {
+                "away": "8cca7e7e-c649-4b7d-8ace-b3856dcc090a",
+                "home": "4de65a88-d924-4c25-804d-33ae3fa01dd2"
+              }
+            },
+            "witnesses": [
+              {
+                "label": "Stony Brook",
+                "canonical": "NCAAB:M:D1:NCAA683",
+                "native_id": "4de65a88-d924-4c25-804d-33ae3fa01dd2"
+              },
+              {
+                "label": "New Haven",
+                "canonical": "NCAAB:M:D1:NCAA470",
+                "native_id": "8cca7e7e-c649-4b7d-8ace-b3856dcc090a"
+              }
+            ]
+          }
+        },
+        "quote": {
+          "venue": "kalshi",
+          "source": {
+            "provider": "kalshi",
+            "native_line": null,
+            "native_side": "yes",
+            "native_event_id": "KXNCAAMBGAME-26DEC18NHCSTON",
+            "native_market_id": "KXNCAAMBGAME-26DEC18NHCSTON-NHC",
+            "native_outcome_id": "yes"
+          }
+        },
+        "selection": {
+          "predicate": "win",
+          "participant": "NCAAB:M:D1:NCAA470",
+          "signed_line": null
+        },
+        "market_identity": {
+          "rules": "0f833452c920b13f1deeec8ad07811a4ac527fe92c5834fcef0eb1e333740cc9",
+          "family": "moneyline",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": false
+        }
+      },
+      "side": "away",
+      "opposite_outcome_id": "no",
+      "replay_probability": "2/25",
+      "replay_quantity": "75381.82",
+      "captured_snapshot": "9adc9ff45a9e429c618982099d105be1cde9263b07a6a7a94052bbccd69b03be",
+      "captured_reference_status": "occurrence_unmatched",
+      "observed_american": 1150
+    },
+    {
+      "offer_id": "1b008084a0ea83baadf83c7ab79e44b96ddcd78fc2b9aeb795a89dcc4e89e3ce",
+      "record": {
+        "event": {
+          "id": "01a27c0e-54bd-7e83-bef0-0a5e8abad08f",
+          "away": "novig:team:c3df8acb-97db-41fe-bbfb-e69594c34468",
+          "home": "novig:team:8af54584-ffd4-4054-b2e7-5137dea5c706",
+          "sport": "basketball",
+          "title": "BING at NIAG",
+          "provider": "novig",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "BING": "novig:team:c3df8acb-97db-41fe-bbfb-e69594c34468",
+            "NIAG": "novig:team:8af54584-ffd4-4054-b2e7-5137dea5c706"
+          },
+          "occurrence_id": "01a27c0e-54bd-7e83-bef0-0a5e8abad08f",
+          "scheduled_start": "2026-12-18T23:30:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "opticodds": "202612181FA250A8",
+            "sportradar_match_urn": "sr:match:73809084"
+          },
+          "native_role_evidence": {
+            "method": "documented_home_handicap_and_both_native_subject_ids",
+            "receipt": {
+              "date": "Fri, 18 Dec 2026 20:02:11 GMT",
+              "path": "/v3/public/catalog/events",
+              "params": {
+                "limit": 240,
+                "league": "NCAAB",
+                "status": "OPEN_PREGAME",
+                "startsAfter": 1797631199999,
+                "startsBefore": 1797638400000
+              },
+              "sha256": "ccbb2bb37694d9232b407749ebfcb0a9e0fedefa7a3d0bfc9d0477addba5db9a",
+              "source": "novig_public_v3",
+              "status": 200,
+              "x-cache": "Miss from cloudfront",
+              "receipt_id": "novig:62be266189c049ce8c880f6da5dda9d0",
+              "received_at": "2026-12-18T20:02:11.715952+00:00",
+              "requested_at": "2026-12-18T20:02:11.080270+00:00",
+              "x-request-id": "6b259143f34b8dd4602042a0347dd007",
+              "cache-control": "public, max-age=15, stale-while-revalidate=15"
+            },
+            "subjects": {
+              "away": "c3df8acb-97db-41fe-bbfb-e69594c34468",
+              "home": "8af54584-ffd4-4054-b2e7-5137dea5c706"
+            },
+            "source_url": "https://docs.novig.com/api/catalog",
+            "vendor_ids": {
+              "opticodds": "202612181FA250A8",
+              "sportradar_match_urn": "sr:match:73809084"
+            },
+            "schedule_matchup": {
+              "away": "NCAAB:M:D1:NCAA62",
+              "home": "NCAAB:M:D1:NCAA482",
+              "title": "Binghamton at Niagara"
+            }
+          }
+        },
+        "quote": {
+          "venue": "novig",
+          "source": {
+            "provider": "novig",
+            "native_line": "281/2",
+            "native_side": "buy",
+            "native_event_id": "01a27c0e-54bd-7e83-bef0-0a5e8abad08f",
+            "native_market_id": "01a2867b-f8f6-7fd0-a9dd-f666dd1d9a06",
+            "native_outcome_id": "01a2867b-f8f6-7fd0-a9dd-f68c76d0b87a"
+          }
+        },
+        "selection": {
+          "predicate": "under",
+          "participant": null,
+          "signed_line": "281/2"
+        },
+        "market_identity": {
+          "rules": "bf9a6f36e0e20b5e2abcd2ccef79d87c9128f915f0f259ae82e555ea13419e9c",
+          "family": "total",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": null
+        }
+      },
+      "side": "under",
+      "opposite_outcome_id": "01a2867b-f8f6-7fd0-a9dd-f67f1fb0af9f",
+      "replay_probability": "49/100",
+      "replay_quantity": "36879",
+      "captured_snapshot": "06783f0d43c6867fa73ed8a8b814bdd23b60cb7316e411b136e041be00006952",
+      "captured_reference_status": null,
+      "observed_american": 104
+    },
+    {
+      "offer_id": "3cfbcf49dcba62a4a3a55eaf36eeb94f20e5fa9550751c5d9fc2267a45352a6e",
+      "record": {
+        "event": {
+          "id": "346288",
+          "away": "NCAAB:M:D1:NCAA62",
+          "home": "NCAAB:M:D1:NCAA482",
+          "sport": "basketball",
+          "title": "Binghamton at Niagara",
+          "provider": "polymarket_us",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "Niagara": "NCAAB:M:D1:NCAA482",
+            "Binghamton": "NCAAB:M:D1:NCAA62"
+          },
+          "occurrence_id": "346288",
+          "scheduled_start": "2026-12-18T23:30:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "sportradar": "8c8dc64a-14a9-4fb4-9b5f-862fc2966616"
+          },
+          "native_role_evidence": {
+            "url": "https://gateway.polymarket.us/v1/events?tagSlug=cbb&active=true&closed=false&period=NS&startTimeMin=2026-12-18T23%3A29%3A59%2B00%3A00&startTimeMax=2026-12-18T23%3A30%3A01.001000%2B00%3A00&orderBy=startTime&limit=20&offset=0&sportsMarketTypes=basketball_team_full_game_winner",
+            "date": "Fri, 18 Dec 2026 14:51:12 GMT",
+            "path": "/v1/events",
+            "sha256": "82f3998045eca85c822abfa25c291d2e4bb47b202ef7a8e65294d9fecfa52c29",
+            "status": 200,
+            "headers": {
+              "date": "Fri, 18 Dec 2026 14:51:12 GMT",
+              "expires": "Fri, 18 Dec 2026 14:51:42 GMT",
+              "cache-control": "public, max-age=30",
+              "last-modified": "Fri, 18 Dec 2026 14:51:12 GMT",
+              "cf-cache-status": "EXPIRED"
+            },
+            "receipt_id": "polymarket_us:0d64157e030b447eb9dfa71853b8823b",
+            "received_at": "2026-12-18T14:51:12.356884+00:00",
+            "requested_at": "2026-12-18T14:51:12.158024+00:00",
+            "native_team_ids": {
+              "away": "1679",
+              "home": "1834"
+            }
+          }
+        },
+        "quote": {
+          "venue": "polymarket_us",
+          "source": {
+            "provider": "polymarket_us",
+            "native_line": "3/2",
+            "native_side": "Long",
+            "native_event_id": "346288",
+            "native_market_id": "3635184",
+            "native_outcome_id": "7269374"
+          }
+        },
+        "selection": {
+          "predicate": "cover",
+          "participant": "NCAAB:M:D1:NCAA62",
+          "signed_line": "3/2"
+        },
+        "market_identity": {
+          "rules": "a4b8de6159b05387436919559432743ab75c23aafc7100e13a8740bdc0fbd507",
+          "family": "spread",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": false,
+          "main_line_witness": {
+            "source_url": "https://gateway.polymarket.us/v1/events?tagSlug=cbb&active=true&closed=false&period=NS&startTimeMin=2026-12-18T23%3A29%3A59%2B00%3A00&startTimeMax=2026-12-18T23%3A30%3A01.001000%2B00%3A00&orderBy=startTime&limit=20&offset=0&sportsMarketTypes=basketball_team_full_game_spread",
+            "source_sha256": "a9f386c441e922dd5b45522f67e5896e971120c83b3d52d1b22b5772b5d6f013",
+            "native_market_id": "3635184"
+          }
+        }
+      },
+      "side": "away",
+      "opposite_outcome_id": "7269375",
+      "replay_probability": "9/20",
+      "replay_quantity": "4",
+      "captured_snapshot": "de0688515f6bbc49a2a04f1e2d48f4694cb80c205d4d39a54ebe3259b22e3777",
+      "captured_reference_status": null,
+      "observed_american": null
+    },
+    {
+      "offer_id": "4c1095f695cd7c4ef00596c019fb71f6b30be103b670aa681c5bd3e1d5ef15a6",
+      "record": {
+        "event": {
+          "id": "KXNCAAMBGAME-26DEC18BINGNIAG",
+          "away": "NCAAB:M:D1:NCAA62",
+          "home": "NCAAB:M:D1:NCAA482",
+          "sport": "basketball",
+          "title": "Binghamton at Niagara",
+          "provider": "kalshi",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "Niagara": "NCAAB:M:D1:NCAA482",
+            "Binghamton": "NCAAB:M:D1:NCAA62"
+          },
+          "occurrence_id": "KXNCAAMBGAME-26DEC18BINGNIAG",
+          "scheduled_start": "2026-12-18T23:30:00+00:00",
+          "occurrence_links": [
+            "KXNCAAMBGAME-26DEC18BINGNIAG",
+            "KXNCAAMBSPREAD-26DEC18BINGNIAG",
+            "KXNCAAMBTOTAL-26DEC18BINGNIAG"
+          ],
+          "shared_provider_ids": {},
+          "native_role_evidence": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA62",
+              "home": "NCAAB:M:D1:NCAA482"
+            },
+            "version": "kalshi-structured-role-1",
+            "event_id": "KXNCAAMBGAME-26DEC18BINGNIAG",
+            "schedule": {
+              "roles": {
+                "away": "NCAAB:M:D1:NCAA62",
+                "home": "NCAAB:M:D1:NCAA482"
+              },
+              "kickoff": "2026-12-18T23:30:00Z",
+              "milestone": "4d77b5a2-20f4-5d02-803e-53a64ab5e0a8",
+              "observed_at": "2026-12-18T20:02:07.460946+00:00",
+              "source_sha256": "753d10f1ba9247eb83953a9e96efe38dc5b711855193d9818a26b96740d1c32c",
+              "native_team_ids": {
+                "away": "b8f2cdd6-4f43-41af-aa41-a32440aa0755",
+                "home": "7bdcc51a-2bf5-4dd2-a98c-67ca7e71c8d7"
+              }
+            },
+            "witnesses": [
+              {
+                "label": "Niagara",
+                "canonical": "NCAAB:M:D1:NCAA482",
+                "native_id": "7bdcc51a-2bf5-4dd2-a98c-67ca7e71c8d7"
+              },
+              {
+                "label": "Binghamton",
+                "canonical": "NCAAB:M:D1:NCAA62",
+                "native_id": "b8f2cdd6-4f43-41af-aa41-a32440aa0755"
+              }
+            ]
+          }
+        },
+        "quote": {
+          "venue": "kalshi",
+          "source": {
+            "provider": "kalshi",
+            "native_line": null,
+            "native_side": "yes",
+            "native_event_id": "KXNCAAMBGAME-26DEC18BINGNIAG",
+            "native_market_id": "KXNCAAMBGAME-26DEC18BINGNIAG-BING",
+            "native_outcome_id": "yes"
+          }
+        },
+        "selection": {
+          "predicate": "win",
+          "participant": "NCAAB:M:D1:NCAA62",
+          "signed_line": null
+        },
+        "market_identity": {
+          "rules": "1f6d271b644c7f01558d51a9224aff03b66ddf2d66970cb894d7d6e653ca3849",
+          "family": "moneyline",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": false
+        }
+      },
+      "side": "away",
+      "opposite_outcome_id": "no",
+      "replay_probability": "41/100",
+      "replay_quantity": "915.71",
+      "captured_snapshot": "2612831a894a80c7c26411cf393b09c31530805210749d0b24e05ec05069adda",
+      "captured_reference_status": null,
+      "observed_american": null
+    },
+    {
+      "offer_id": "62f9277d5a792d36a66766a2c8cf695e6cd1b16647540a1e0b32bc732ddf759c",
+      "record": {
+        "event": {
+          "id": "346290",
+          "away": "NCAAB:M:D1:NCAA470",
+          "home": "NCAAB:M:D1:NCAA683",
+          "sport": "basketball",
+          "title": "New Haven at Stony Brook",
+          "provider": "polymarket_us",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "New Haven": "NCAAB:M:D1:NCAA470",
+            "Stony Brook": "NCAAB:M:D1:NCAA683"
+          },
+          "occurrence_id": "346290",
+          "scheduled_start": "2026-12-18T23:31:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "sportradar": "3122d170-bebd-447c-ad2e-a7cf9e2d5927"
+          },
+          "native_role_evidence": {
+            "url": "https://gateway.polymarket.us/v1/events?tagSlug=cbb&active=true&closed=false&period=NS&startTimeMin=2026-12-18T23%3A30%3A59%2B00%3A00&startTimeMax=2026-12-18T23%3A31%3A01.001000%2B00%3A00&orderBy=startTime&limit=20&offset=0&sportsMarketTypes=basketball_team_full_game_winner",
+            "date": "Fri, 18 Dec 2026 19:30:46 GMT",
+            "path": "/v1/events",
+            "sha256": "71713bf5daf37cf414741b03a2d99ae72f5cc61ee923dce3aa3c8d846520d571",
+            "status": 200,
+            "headers": {
+              "date": "Fri, 18 Dec 2026 19:30:46 GMT",
+              "expires": "Fri, 18 Dec 2026 19:31:16 GMT",
+              "cache-control": "public, max-age=30",
+              "last-modified": "Fri, 18 Dec 2026 19:30:46 GMT",
+              "cf-cache-status": "EXPIRED"
+            },
+            "receipt_id": "polymarket_us:66d60944c1734966acd4bcdaedbb9bee",
+            "received_at": "2026-12-18T19:30:46.976716+00:00",
+            "requested_at": "2026-12-18T19:30:46.696849+00:00",
+            "native_team_ids": {
+              "away": "2025",
+              "home": "1672"
+            }
+          }
+        },
+        "quote": {
+          "venue": "polymarket_us",
+          "source": {
+            "provider": "polymarket_us",
+            "native_line": null,
+            "native_side": "Short",
+            "native_event_id": "346290",
+            "native_market_id": "3202365",
+            "native_outcome_id": "6404045"
+          }
+        },
+        "selection": {
+          "predicate": "win",
+          "participant": "NCAAB:M:D1:NCAA683",
+          "signed_line": null
+        },
+        "market_identity": {
+          "rules": "0270760e01fd14d96112d056af581d9dcfdf1a5e863cf16bd61ffb6e022888f5",
+          "family": "moneyline",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": false,
+          "main_line_witness": {
+            "source_url": "https://gateway.polymarket.us/v1/events?tagSlug=cbb&active=true&closed=false&period=NS&startTimeMin=2026-12-18T23%3A30%3A59%2B00%3A00&startTimeMax=2026-12-18T23%3A31%3A01.001000%2B00%3A00&orderBy=startTime&limit=20&offset=0&sportsMarketTypes=basketball_team_full_game_winner",
+            "source_sha256": "71713bf5daf37cf414741b03a2d99ae72f5cc61ee923dce3aa3c8d846520d571",
+            "native_market_id": "3202365"
+          }
+        }
+      },
+      "side": "home",
+      "opposite_outcome_id": "6404044",
+      "replay_probability": "93/100",
+      "replay_quantity": "3171/50",
+      "captured_snapshot": "98921eab46d118e8984fc8b91fa364eff877e94835b1c0f89c14cf49b0a6a5e9",
+      "captured_reference_status": null,
+      "observed_american": -1329
+    },
+    {
+      "offer_id": "6da3c33459fbd706330ad7abfb251bbcf03c8e8f4b8ab7c3dbd4ff7169770e5c",
+      "record": {
+        "event": {
+          "id": "01a27c0e-5531-72e3-829e-790c4e06396d",
+          "away": "novig:team:1ac52653-00ff-4488-928b-b521d8d19b49",
+          "home": "novig:team:64a33542-a9d9-4e29-a11f-83e53b5fb7dd",
+          "sport": "basketball",
+          "title": "NHVN at STBK",
+          "provider": "novig",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "NHVN": "novig:team:1ac52653-00ff-4488-928b-b521d8d19b49",
+            "STBK": "novig:team:64a33542-a9d9-4e29-a11f-83e53b5fb7dd"
+          },
+          "occurrence_id": "01a27c0e-5531-72e3-829e-790c4e06396d",
+          "scheduled_start": "2026-12-18T23:30:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "opticodds": "20261218EA6A182C",
+            "sportradar_match_urn": "sr:match:74320974"
+          },
+          "native_role_evidence": {
+            "method": "documented_home_handicap_and_both_native_subject_ids",
+            "receipt": {
+              "date": "Fri, 18 Dec 2026 20:02:11 GMT",
+              "path": "/v3/public/catalog/events",
+              "params": {
+                "limit": 240,
+                "league": "NCAAB",
+                "status": "OPEN_PREGAME",
+                "startsAfter": 1797631199999,
+                "startsBefore": 1797638400000
+              },
+              "sha256": "ccbb2bb37694d9232b407749ebfcb0a9e0fedefa7a3d0bfc9d0477addba5db9a",
+              "source": "novig_public_v3",
+              "status": 200,
+              "x-cache": "Miss from cloudfront",
+              "receipt_id": "novig:62be266189c049ce8c880f6da5dda9d0",
+              "received_at": "2026-12-18T20:02:11.715952+00:00",
+              "requested_at": "2026-12-18T20:02:11.080270+00:00",
+              "x-request-id": "6b259143f34b8dd4602042a0347dd007",
+              "cache-control": "public, max-age=15, stale-while-revalidate=15"
+            },
+            "subjects": {
+              "away": "1ac52653-00ff-4488-928b-b521d8d19b49",
+              "home": "64a33542-a9d9-4e29-a11f-83e53b5fb7dd"
+            },
+            "source_url": "https://docs.novig.com/api/catalog",
+            "vendor_ids": {
+              "opticodds": "20261218EA6A182C",
+              "sportradar_match_urn": "sr:match:74320974"
+            },
+            "schedule_matchup": {
+              "away": "NCAAB:M:D1:NCAA470",
+              "home": "NCAAB:M:D1:NCAA683",
+              "title": "New Haven at Stony Brook"
+            }
+          }
+        },
+        "quote": {
+          "venue": "novig",
+          "source": {
+            "provider": "novig",
+            "native_line": null,
+            "native_side": "buy",
+            "native_event_id": "01a27c0e-5531-72e3-829e-790c4e06396d",
+            "native_market_id": "01a27c0e-5579-7381-8d91-715586443818",
+            "native_outcome_id": "01a27c0e-5579-7381-8d91-716a9d3f16f2"
+          }
+        },
+        "selection": {
+          "predicate": "win",
+          "participant": "novig:team:64a33542-a9d9-4e29-a11f-83e53b5fb7dd",
+          "signed_line": null
+        },
+        "market_identity": {
+          "rules": "6d75affc8258873ba7b7707659541285ab80b27cd798c67fa7ca280ff6e0858d",
+          "family": "moneyline",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": false
+        }
+      },
+      "side": "home",
+      "opposite_outcome_id": "01a27c0e-5579-7381-8d91-7171e9c910fe",
+      "replay_probability": "93/100",
+      "replay_quantity": "446059",
+      "captured_snapshot": "3cc9be4cad59dec96716fe32f09400a43ef009d8b5d6217043b7c380c17161d3",
+      "captured_reference_status": "occurrence_identity_conflict",
+      "observed_american": -1329
+    },
+    {
+      "offer_id": "9a512820134fe1499a9d42ce77374aca3eb76a17688627dd456df838e8b5dd41",
+      "record": {
+        "event": {
+          "id": "01a27c0e-54bd-7e83-bef0-0a5e8abad08f",
+          "away": "novig:team:c3df8acb-97db-41fe-bbfb-e69594c34468",
+          "home": "novig:team:8af54584-ffd4-4054-b2e7-5137dea5c706",
+          "sport": "basketball",
+          "title": "BING at NIAG",
+          "provider": "novig",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "BING": "novig:team:c3df8acb-97db-41fe-bbfb-e69594c34468",
+            "NIAG": "novig:team:8af54584-ffd4-4054-b2e7-5137dea5c706"
+          },
+          "occurrence_id": "01a27c0e-54bd-7e83-bef0-0a5e8abad08f",
+          "scheduled_start": "2026-12-18T23:30:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "opticodds": "202612181FA250A8",
+            "sportradar_match_urn": "sr:match:73809084"
+          },
+          "native_role_evidence": {
+            "method": "documented_home_handicap_and_both_native_subject_ids",
+            "receipt": {
+              "date": "Fri, 18 Dec 2026 20:02:11 GMT",
+              "path": "/v3/public/catalog/events",
+              "params": {
+                "limit": 240,
+                "league": "NCAAB",
+                "status": "OPEN_PREGAME",
+                "startsAfter": 1797631199999,
+                "startsBefore": 1797638400000
+              },
+              "sha256": "ccbb2bb37694d9232b407749ebfcb0a9e0fedefa7a3d0bfc9d0477addba5db9a",
+              "source": "novig_public_v3",
+              "status": 200,
+              "x-cache": "Miss from cloudfront",
+              "receipt_id": "novig:62be266189c049ce8c880f6da5dda9d0",
+              "received_at": "2026-12-18T20:02:11.715952+00:00",
+              "requested_at": "2026-12-18T20:02:11.080270+00:00",
+              "x-request-id": "6b259143f34b8dd4602042a0347dd007",
+              "cache-control": "public, max-age=15, stale-while-revalidate=15"
+            },
+            "subjects": {
+              "away": "c3df8acb-97db-41fe-bbfb-e69594c34468",
+              "home": "8af54584-ffd4-4054-b2e7-5137dea5c706"
+            },
+            "source_url": "https://docs.novig.com/api/catalog",
+            "vendor_ids": {
+              "opticodds": "202612181FA250A8",
+              "sportradar_match_urn": "sr:match:73809084"
+            },
+            "schedule_matchup": {
+              "away": "NCAAB:M:D1:NCAA62",
+              "home": "NCAAB:M:D1:NCAA482",
+              "title": "Binghamton at Niagara"
+            }
+          }
+        },
+        "quote": {
+          "venue": "novig",
+          "source": {
+            "provider": "novig",
+            "native_line": "5/2",
+            "native_side": "buy",
+            "native_event_id": "01a27c0e-54bd-7e83-bef0-0a5e8abad08f",
+            "native_market_id": "01a28717-9182-7b32-a31d-f52e08434e23",
+            "native_outcome_id": "01a28717-9182-7b32-a31d-f542111989f2"
+          }
+        },
+        "selection": {
+          "predicate": "cover",
+          "participant": "novig:team:c3df8acb-97db-41fe-bbfb-e69594c34468",
+          "signed_line": "5/2"
+        },
+        "market_identity": {
+          "rules": "e1104d8eb71951aaa3ae13ce1e750857caf90be4b691f6bd868db4091d6404d3",
+          "family": "spread",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": null
+        }
+      },
+      "side": "away",
+      "opposite_outcome_id": "01a28717-9182-7b32-a31d-f53e49710952",
+      "replay_probability": "93/200",
+      "replay_quantity": "6826",
+      "captured_snapshot": "4fa7382a313dde249d31f848a3a763c658fc7f169a9eb654941c0f0fde68d1bd",
+      "captured_reference_status": null,
+      "observed_american": 115
+    },
+    {
+      "offer_id": "a3efecc39ea975ec92c388249d43a1735bb810b0a5a836fbac07907d51c4f35d",
+      "record": {
+        "event": {
+          "id": "346290",
+          "away": "NCAAB:M:D1:NCAA470",
+          "home": "NCAAB:M:D1:NCAA683",
+          "sport": "basketball",
+          "title": "New Haven at Stony Brook",
+          "provider": "polymarket_us",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "New Haven": "NCAAB:M:D1:NCAA470",
+            "Stony Brook": "NCAAB:M:D1:NCAA683"
+          },
+          "occurrence_id": "346290",
+          "scheduled_start": "2026-12-18T23:31:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "sportradar": "3122d170-bebd-447c-ad2e-a7cf9e2d5927"
+          },
+          "native_role_evidence": {
+            "url": "https://gateway.polymarket.us/v1/events?tagSlug=cbb&active=true&closed=false&period=NS&startTimeMin=2026-12-18T22%3A59%3A59%2B00%3A00&startTimeMax=2026-12-19T01%3A00%3A01%2B00%3A00&orderBy=startTime&limit=20&offset=0&sportsMarketTypes=basketball_team_full_game_winner",
+            "date": "Fri, 18 Dec 2026 19:38:49 GMT",
+            "path": "/v1/events",
+            "sha256": "76b310e6be06f905212560ad8095d05261736ac541df76af238a86b3c960f3a3",
+            "status": 200,
+            "headers": {
+              "date": "Fri, 18 Dec 2026 19:38:49 GMT",
+              "expires": "Fri, 18 Dec 2026 19:39:19 GMT",
+              "cache-control": "public, max-age=30",
+              "last-modified": "Fri, 18 Dec 2026 19:38:49 GMT",
+              "cf-cache-status": "EXPIRED"
+            },
+            "receipt_id": "polymarket_us:b2d269df49ef4340a27aa8ab090eb3b0",
+            "received_at": "2026-12-18T19:38:49.075631+00:00",
+            "requested_at": "2026-12-18T19:38:48.785921+00:00",
+            "native_team_ids": {
+              "away": "2025",
+              "home": "1672"
+            }
+          }
+        },
+        "quote": {
+          "venue": "polymarket_us",
+          "source": {
+            "provider": "polymarket_us",
+            "native_line": "255/2",
+            "native_side": "Short",
+            "native_event_id": "346290",
+            "native_market_id": "3634552",
+            "native_outcome_id": "7268111"
+          }
+        },
+        "selection": {
+          "predicate": "under",
+          "participant": null,
+          "signed_line": "255/2"
+        },
+        "market_identity": {
+          "rules": "98388e3609c501d0671c45e890aa4cfa3f8cb3664ce61723c19524330ed87aa4",
+          "family": "total",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": false,
+          "main_line_witness": {
+            "source_url": "https://gateway.polymarket.us/v1/events?tagSlug=cbb&active=true&closed=false&period=NS&startTimeMin=2026-12-18T22%3A59%3A59%2B00%3A00&startTimeMax=2026-12-19T01%3A00%3A01%2B00%3A00&orderBy=startTime&limit=20&offset=0&sportsMarketTypes=basketball_team_full_game_total",
+            "source_sha256": "a2f52abffa183b1cd51d3b1d992118601741b2cdc56cb1bfd18b2c094494b323",
+            "native_market_id": "3634552"
+          }
+        }
+      },
+      "side": "under",
+      "opposite_outcome_id": "7268110",
+      "replay_probability": "49/100",
+      "replay_quantity": "47001/100",
+      "captured_snapshot": "78112524a6d71df9bbed151d4686bce1b46642926a06f183271f091f237ab431",
+      "captured_reference_status": null,
+      "observed_american": 104
+    },
+    {
+      "offer_id": "f2f59e883e31b92c81c830fc93841f5750a9d02f1d7308b4f74086b54cfd3016",
+      "record": {
+        "event": {
+          "id": "346290",
+          "away": "NCAAB:M:D1:NCAA470",
+          "home": "NCAAB:M:D1:NCAA683",
+          "sport": "basketball",
+          "title": "New Haven at Stony Brook",
+          "provider": "polymarket_us",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "New Haven": "NCAAB:M:D1:NCAA470",
+            "Stony Brook": "NCAAB:M:D1:NCAA683"
+          },
+          "occurrence_id": "346290",
+          "scheduled_start": "2026-12-18T23:31:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "sportradar": "3122d170-bebd-447c-ad2e-a7cf9e2d5927"
+          },
+          "native_role_evidence": {
+            "url": "https://gateway.polymarket.us/v1/events?tagSlug=cbb&active=true&closed=false&period=NS&startTimeMin=2026-12-18T22%3A59%3A59%2B00%3A00&startTimeMax=2026-12-19T01%3A00%3A01%2B00%3A00&orderBy=startTime&limit=20&offset=0&sportsMarketTypes=basketball_team_full_game_winner",
+            "date": "Fri, 18 Dec 2026 19:38:49 GMT",
+            "path": "/v1/events",
+            "sha256": "76b310e6be06f905212560ad8095d05261736ac541df76af238a86b3c960f3a3",
+            "status": 200,
+            "headers": {
+              "date": "Fri, 18 Dec 2026 19:38:49 GMT",
+              "expires": "Fri, 18 Dec 2026 19:39:19 GMT",
+              "cache-control": "public, max-age=30",
+              "last-modified": "Fri, 18 Dec 2026 19:38:49 GMT",
+              "cf-cache-status": "EXPIRED"
+            },
+            "receipt_id": "polymarket_us:b2d269df49ef4340a27aa8ab090eb3b0",
+            "received_at": "2026-12-18T19:38:49.075631+00:00",
+            "requested_at": "2026-12-18T19:38:48.785921+00:00",
+            "native_team_ids": {
+              "away": "2025",
+              "home": "1672"
+            }
+          }
+        },
+        "quote": {
+          "venue": "polymarket_us",
+          "source": {
+            "provider": "polymarket_us",
+            "native_line": "-31/2",
+            "native_side": "Short",
+            "native_event_id": "346290",
+            "native_market_id": "3630212",
+            "native_outcome_id": "7259431"
+          }
+        },
+        "selection": {
+          "predicate": "cover",
+          "participant": "NCAAB:M:D1:NCAA683",
+          "signed_line": "-31/2"
+        },
+        "market_identity": {
+          "rules": "040d4ffa959b1b5c88b95e437ea3ca3e0e1caaff1e8400e722f947666f079787",
+          "family": "spread",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": false,
+          "main_line_witness": {
+            "source_url": "https://gateway.polymarket.us/v1/events?tagSlug=cbb&active=true&closed=false&period=NS&startTimeMin=2026-12-18T22%3A59%3A59%2B00%3A00&startTimeMax=2026-12-19T01%3A00%3A01%2B00%3A00&orderBy=startTime&limit=20&offset=0&sportsMarketTypes=basketball_team_full_game_spread",
+            "source_sha256": "a18ed64d2925322b81e7a0fd223e948026c96f932c29787d3aa25fd23e5efde2",
+            "native_market_id": "3630212"
+          }
+        }
+      },
+      "side": "home",
+      "opposite_outcome_id": "7259430",
+      "replay_probability": "1/2",
+      "replay_quantity": "65037/25",
+      "captured_snapshot": "a8c7c62ace4fc4a16a577c3c797a473808922ff5575da4de0e2eebafe9dfde88",
+      "captured_reference_status": null,
+      "observed_american": 100
+    }
+  ],
+  "reference": [
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "total",
+        "side": "under",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "line": "128.5",
+        "source_at": "2026-12-18T05:04:21.782Z",
+        "price_american": "-109"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "betmgm",
+        "market": "spread",
+        "side": "home",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "line": "-1.5",
+        "source_at": "2026-12-18T14:19:30.000Z",
+        "price_american": "-110"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "total",
+        "side": "under",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "line": "128.5",
+        "source_at": "2026-12-18T05:02:22.000Z",
+        "price_american": "-110"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "spread",
+        "side": "away",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "line": "14.5",
+        "source_at": "2026-12-18T03:54:36.761Z",
+        "price_american": "-106"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "betmgm",
+        "market": "spread",
+        "side": "home",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "line": "-2.5",
+        "source_at": "2026-12-18T20:03:49.000Z",
+        "price_american": "-115"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "total",
+        "side": "over",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "line": "126.5",
+        "source_at": "2026-12-18T14:22:01.238Z",
+        "price_american": "-116"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "total",
+        "side": "under",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "line": "127.5",
+        "source_at": "2026-12-18T20:02:59.735Z",
+        "price_american": "-111"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "total",
+        "side": "over",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "line": "128.5",
+        "source_at": "2026-12-18T05:02:22.000Z",
+        "price_american": "-110"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "draftkings",
+        "market": "spread",
+        "side": "away",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "line": "3.5",
+        "source_at": "2026-12-18T20:04:50.050Z",
+        "price_american": "-118"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "draftkings",
+        "market": "spread",
+        "side": "home",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "line": "-1.5",
+        "source_at": "2026-12-18T14:19:59.489Z",
+        "price_american": "-108"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "draftkings",
+        "market": "moneyline",
+        "side": "away",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "line": null,
+        "source_at": "2026-12-18T20:04:50.050Z",
+        "price_american": "+130"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "draftkings",
+        "market": "total",
+        "side": "over",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "line": "139.5",
+        "source_at": "2026-12-18T03:54:25.887Z",
+        "price_american": "-114"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "betmgm",
+        "market": "spread",
+        "side": "away",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "line": "-1.5",
+        "source_at": "2026-12-18T11:07:27.000Z",
+        "price_american": "-105"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "spread",
+        "side": "away",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "line": "15.5",
+        "source_at": "2026-12-18T20:02:59.735Z",
+        "price_american": "-109"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "total",
+        "side": "under",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "line": "126.5",
+        "source_at": "2026-12-18T13:52:51.000Z",
+        "price_american": "-110"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "betmgm",
+        "market": "total",
+        "side": "over",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "line": "139.5",
+        "source_at": "2026-12-18T03:16:31.000Z",
+        "price_american": "-115"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "betmgm",
+        "market": "moneyline",
+        "side": "home",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "line": null,
+        "source_at": "2026-12-18T20:03:49.000Z",
+        "price_american": "-155"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "draftkings",
+        "market": "spread",
+        "side": "home",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "line": "-2.5",
+        "source_at": "2026-12-18T16:22:47.439Z",
+        "price_american": "-107"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "draftkings",
+        "market": "spread",
+        "side": "away",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "line": "1.5",
+        "source_at": "2026-12-18T14:19:59.489Z",
+        "price_american": "-112"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "total",
+        "side": "under",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "line": "127.5",
+        "source_at": "2026-12-18T20:02:06.000Z",
+        "price_american": "-115"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "betmgm",
+        "market": "total",
+        "side": "under",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "line": "139.5",
+        "source_at": "2026-12-18T03:16:31.000Z",
+        "price_american": "-105"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "moneyline",
+        "side": "home",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "line": null,
+        "source_at": "2026-12-18T20:02:06.000Z",
+        "price_american": "-2000"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "draftkings",
+        "market": "spread",
+        "side": "home",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "line": "-3.5",
+        "source_at": "2026-12-18T20:04:50.050Z",
+        "price_american": "-103"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "betmgm",
+        "market": "spread",
+        "side": "home",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "line": "1.5",
+        "source_at": "2026-12-18T11:07:27.000Z",
+        "price_american": "-115"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "total",
+        "side": "under",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "line": "129.5",
+        "source_at": "2026-12-18T05:41:27.280Z",
+        "price_american": "-114"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "total",
+        "side": "under",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "line": "129.5",
+        "source_at": "2026-12-18T05:39:15.000Z",
+        "price_american": "-115"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "draftkings",
+        "market": "total",
+        "side": "under",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "line": "140.5",
+        "source_at": "2026-12-18T20:04:50.050Z",
+        "price_american": "-108"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "betmgm",
+        "market": "total",
+        "side": "under",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "line": "140.5",
+        "source_at": "2026-12-18T20:03:49.000Z",
+        "price_american": "-110"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "moneyline",
+        "side": "away",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "line": null,
+        "source_at": "2026-12-18T20:02:59.735Z",
+        "price_american": "+980"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "betmgm",
+        "market": "spread",
+        "side": "away",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "line": "1.5",
+        "source_at": "2026-12-18T14:19:30.000Z",
+        "price_american": "-110"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "draftkings",
+        "market": "moneyline",
+        "side": "home",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "line": null,
+        "source_at": "2026-12-18T20:04:50.050Z",
+        "price_american": "-158"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "draftkings",
+        "market": "spread",
+        "side": "away",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "line": "2.5",
+        "source_at": "2026-12-18T16:22:47.439Z",
+        "price_american": "-113"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "spread",
+        "side": "home",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "line": "-14.5",
+        "source_at": "2026-12-18T03:54:36.761Z",
+        "price_american": "-114"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "spread",
+        "side": "home",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "line": "-14.5",
+        "source_at": "2026-12-18T03:52:57.000Z",
+        "price_american": "-118"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "spread",
+        "side": "home",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "line": "-15.5",
+        "source_at": "2026-12-18T20:02:06.000Z",
+        "price_american": "-110"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "spread",
+        "side": "away",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "line": "15.5",
+        "source_at": "2026-12-18T20:02:06.000Z",
+        "price_american": "-110"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "draftkings",
+        "market": "total",
+        "side": "under",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "line": "139.5",
+        "source_at": "2026-12-18T03:54:25.887Z",
+        "price_american": "-106"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "moneyline",
+        "side": "home",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "line": null,
+        "source_at": "2026-12-18T20:02:59.735Z",
+        "price_american": "-1520"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "total",
+        "side": "over",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "line": "129.5",
+        "source_at": "2026-12-18T05:41:27.280Z",
+        "price_american": "-106"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "total",
+        "side": "over",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "line": "126.5",
+        "source_at": "2026-12-18T13:52:51.000Z",
+        "price_american": "-110"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "betmgm",
+        "market": "moneyline",
+        "side": "away",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "line": null,
+        "source_at": "2026-12-18T20:03:49.000Z",
+        "price_american": "+125"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "total",
+        "side": "over",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "line": "127.5",
+        "source_at": "2026-12-18T20:02:06.000Z",
+        "price_american": "-105"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "draftkings",
+        "market": "total",
+        "side": "over",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "line": "140.5",
+        "source_at": "2026-12-18T20:04:50.050Z",
+        "price_american": "-112"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "total",
+        "side": "over",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "line": "128.5",
+        "source_at": "2026-12-18T05:04:21.782Z",
+        "price_american": "-111"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "total",
+        "side": "over",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "line": "129.5",
+        "source_at": "2026-12-18T05:39:15.000Z",
+        "price_american": "-105"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "total",
+        "side": "over",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "line": "127.5",
+        "source_at": "2026-12-18T20:02:59.735Z",
+        "price_american": "-108"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "total",
+        "side": "under",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "line": "126.5",
+        "source_at": "2026-12-18T14:22:01.238Z",
+        "price_american": "-105"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "spread",
+        "side": "away",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "line": "14.5",
+        "source_at": "2026-12-18T03:52:57.000Z",
+        "price_american": "-102"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "betmgm",
+        "market": "total",
+        "side": "over",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "line": "140.5",
+        "source_at": "2026-12-18T20:03:49.000Z",
+        "price_american": "-110"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "draftkings",
+        "market": "spread",
+        "side": "home",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "line": "-15.5",
+        "source_at": "2026-12-18T20:02:59.735Z",
+        "price_american": "-111"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "z4i2X5sB2wtQ2cywkvoG",
+        "venue": "betmgm",
+        "market": "spread",
+        "side": "away",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "line": "2.5",
+        "source_at": "2026-12-18T20:03:49.000Z",
+        "price_american": "-105"
+      }
+    },
+    {
+      "facts": {
+        "event_id": "qp3Uz948DtopQ5xKg847",
+        "venue": "betmgm",
+        "market": "moneyline",
+        "side": "away",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "line": null,
+        "source_at": "2026-12-18T20:02:06.000Z",
+        "price_american": "+950"
+      }
+    }
+  ]
+}

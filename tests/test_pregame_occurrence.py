@@ -2,9 +2,11 @@ from datetime import timedelta
 
 import pytest
 
-from app.collection.native_trading_identity import native_event, team_evidence
+from app.collection.native_trading_identity import link, native_event, team_evidence
+from app.comparison.sgo_native_binding import pregame_subject_roles
 from app.storage.native_trading_schedule import occurrence_groups, schedule_matches
 from app.storage.store import stamp
+from tests.pregame_occurrence_replay import NEW_HAVEN, SCREEN_CLOCK, SCREEN_FIXTURE
 
 AT = stamp("2026-12-18T18:49:00Z")
 START = stamp("2026-12-18T21:30:00Z")
@@ -80,3 +82,34 @@ def test_verified_abbreviation_search_preserves_exact_member():
     assert schedule_matches(result, "Cincinnati Bearcats vs Alabama Crimson Tide")
     assert not schedule_matches(result, "Alabama at Cincinnati")
     assert {m["event_id"] for m in result["members"]} == {"a","kalshi:b"}
+
+
+def test_novig_clock_witness_rejects_other_starts_roles_and_cutoff():
+    fixture = SCREEN_FIXTURE
+    witness = dict(fixture["catalogs"][NEW_HAVEN], revision="retained-catalog")
+    source_start = stamp(fixture["frames"][NEW_HAVEN]["starts_at"])
+    catalog_start = source_start - timedelta(minutes=1)
+    native_id = witness["event"]["eventId"]
+    native = next(o["record"]["event"] for o in fixture["offers"]
+                  if o["record"]["event"]["id"] == native_id and o["replay_probability"])
+    source = dict(member("sportsgameodds", NEW_HAVEN, league="NCAAB",
+                         roles=("NCAAB:M:D1:NCAA683", "NCAAB:M:D1:NCAA470"))["facts"],
+                  scheduled_start=source_start.isoformat(), shared_provider_ids={"novig_event":native_id})
+    proof = pregame_subject_roles(source, witness, at=SCREEN_CLOCK)
+    assert stamp(proof["catalog_start"]) == catalog_start
+    anchor = dict(event=source, canonical_game_id=NEW_HAVEN, novig_subject_roles=proof)
+    assert link(native, [anchor])["method"] == "typed_source_event_and_retained_subject_roles"
+    corrected_roles = dict(native, home=source["home"], away=source["away"])
+    other_start = dict(corrected_roles, scheduled_start=(catalog_start - timedelta(minutes=1)).isoformat())
+    assert link(other_start, [anchor], for_timing=True)["status"] == "unresolved"
+    roles = dict(native["native_role_evidence"], subjects={"away":proof["subjects"]["home"],
+                                                         "home":proof["subjects"]["away"]})
+    conflict = dict(corrected_roles, native_role_evidence=roles)
+    assert link(conflict, [anchor], for_timing=True)["status"] == "unresolved"
+    assert link(dict(conflict, scheduled_start=source_start.isoformat()), [anchor])["status"] == "unresolved"
+    beyond_window = dict(witness, event=dict(witness["event"], startsTs=witness["event"]["startsTs"] - 900_000))
+    assert pregame_subject_roles(source, beyond_window, at=SCREEN_CLOCK) is None
+    baseball = dict(source, competition="MLB")
+    assert pregame_subject_roles(baseball, dict(witness, event=dict(witness["event"], league="MLB")), at=SCREEN_CLOCK) is None
+    assert pregame_subject_roles(dict(source, replacement_game_id="replacement"), witness, at=SCREEN_CLOCK) is None
+    assert pregame_subject_roles(source, witness, at=catalog_start) is None
