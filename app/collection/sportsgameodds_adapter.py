@@ -308,6 +308,8 @@ def parse_page(body, received_at, *, leagues=LEAGUES, venues=None, validation=No
                          'postponed', 'delayed', 'suspended', 'finalized', 'status')},
                      'scores': scores, 'game_results': game_results,
                      'received_at': received_at}
+        if league == 'MLB' and type(event.get('gameNumber')) is int and event['gameNumber'] in (1, 2):
+            event_row['game_number'] = event['gameNumber']
         if league == 'NHL' and (status.get('completed') is True or status.get('finalized') is True):
             proof = nhl_scoring(event, event_id=event_id, starts_at=event_row['starts_at'],
                                 team_ids={role: team['id'] for role, team in names.items()}, final_scores=game_results)

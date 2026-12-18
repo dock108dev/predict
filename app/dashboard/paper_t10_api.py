@@ -56,6 +56,11 @@ FILTERS = {
     "game_id": "t.game_id",
     "schedule_id": "t.schedule_id",
     "target_at": "t.target_at",
+    "source_start": """(SELECT COALESCE(s.payload#>>'{value,starts_at}',
+        b.payload#>>'{value,starts_at}')::timestamptz FROM public.ev_experiment_record s
+        LEFT JOIN public.ev_experiment_record b
+          ON b.id=s.payload#>>'{value,$ev_checkpoint_ref}' AND b.kind='blob'
+        WHERE s.id=t.schedule_id)""",
 }
 
 
@@ -113,12 +118,13 @@ def _filters(query):
             or "event_id" in query and "game_id" in query):
         raise PublicRequestError("Choose a valid T−10 game or decision.")
     selected = dict(query)
-    if "target_at" in selected:
-        try:
-            exact_time(selected["target_at"])
-            selected["target_at"] = stamp(selected["target_at"])
-        except (ValueError, ArithmeticError):
-            raise PublicRequestError("Choose a valid T−10 target with a time zone.") from None
+    for key in ("target_at", "source_start"):
+        if key in selected:
+            try:
+                exact_time(selected[key])
+                selected[key] = stamp(selected[key])
+            except (ValueError, ArithmeticError):
+                raise PublicRequestError("Choose a valid T−10 time with a time zone.") from None
     return selected
 
 

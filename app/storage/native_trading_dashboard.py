@@ -17,7 +17,7 @@ from app.comparison.native_observation import IDENTITY, STREAM_BOOK_SOURCES, quo
 from app.comparison.pregame_valuation import decimal_display
 from app.comparison.snapshot_fee_outcome import VENUES
 from .current_pregame_depth import unknown
-from .native_trading_schedule import schedule_display
+from .native_trading_schedule import occurrence_groups, schedule_display, schedule_matches
 from .pregame_known_withdrawals import phase_closed, reference_known_unavailable
 from .store import hashed, stamp
 from .native_trading_values import (
@@ -246,8 +246,12 @@ def _annotate_quote_lane(row, receipt_source, has_http_book):
 def _dashboard_row(row, found):
     if 'quote_lane' not in row['times']:
         _annotate_quote_lane(row, found.get('receipt_source'), found.get('has_http_book'))
+    if found.get("member_start"):
+        row["member_start"] = found["member_start"].isoformat()
     if event_id := found.get('source_event_id'):
         row['source_event_id'] = event_id
+        if (source_start := (found.get('game_link') or {}).get('sgo_start')):
+            row['source_start'] = source_start
     if book := found.get('reference_book'):
         row['reference_book'] = book
     if (until := found.get('execution_valid_until')) and not found.get('observed'):
@@ -597,79 +601,75 @@ def _retained_dashboard_depth(
     return retained
 
 
-def current_games(db, *, at, until, sport=None, family=None, venue=None, search=None, event=None):
-    """Read current occurrences and their board coverage inside the caller's snapshot."""
+def current_games(db, *, at, until, sport=None, family=None, venue=None, search=None, event=None, start=None):
+    """Read and group the bounded, committed schedule before availability or search filters."""
     from app.collection.current_policy import SPORTS
-    from .research_catalog import game_search
+    from app.collection.sportsgameodds_current_rows import event_record
+    from app.normalization.college_registry import sgo_registry
 
-    search_filter, terms = game_search(search, "event_id") if search else ("true", [])
-    games = db.execute(
-        """WITH schedule AS (
-            SELECT e.native_event_id event_id, e.competition league,
-                e.scheduled_start::timestamptz kickoff, e.facts->>'title' title,
-                e.facts->>'home' home, e.facts->>'away' away,
-                e.facts->>'game_number' game_number, NULL::jsonb teams,
-                e.native_event_id trail_event_id,
-                e.facts#>>'{shared_provider_ids,novig_event}' linked_novig, NULL::jsonb novig_link,
-                NULL::text schedule_title
+    leagues = [sport] if sport else list(SPORTS)
+    members = db.execute(
+        f"""WITH schedule AS (
+            SELECT e.native_event_id source_id, e.competition league,
+                e.scheduled_start::timestamptz kickoff, e.facts, NULL::jsonb frame
             FROM public.current_event e
-            WHERE e.provider='sportsgameodds' AND NOT COALESCE("""
-        + phase_closed("e")
-        + """,false)
+            WHERE e.provider='sportsgameodds' AND e.competition=ANY(%(leagues)s)
+              AND e.scheduled_start::timestamptz>%(at)s AND e.scheduled_start::timestamptz<=%(until)s
+              AND NOT COALESCE({phase_closed("e")},false)
             UNION ALL
-            SELECT f.event_id, f.facts#>>'{event_context,league}' league,
-                (f.facts->>'starts_at')::timestamptz kickoff,
-                concat(f.facts#>>'{event_context,teams,away,name}', ' at ',
-                       f.facts#>>'{event_context,teams,home,name}') title,
-                NULL,NULL,f.facts#>>'{event_context,game_number}',
-                f.facts#>'{event_context,teams}',f.event_id,NULL,
-                f.facts#>'{event_context,bookmaker_event_links,novig}',NULL
+            SELECT f.event_id, context.facts->>'league',
+                (f.facts->>'starts_at')::timestamptz, NULL, f.facts
             FROM public.current_sgo_event_frame f
             CROSS JOIN LATERAL (SELECT f.facts->'event_context' AS facts) context
-            WHERE f.facts#>>'{event_context,phase}'='pregame'
-              AND NOT COALESCE("""
-        + phase_closed("context")
-        + """,false)
+            WHERE context.facts->>'phase'='pregame' AND context.facts->>'league'=ANY(%(leagues)s)
+              AND (f.facts->>'starts_at')::timestamptz>%(at)s AND (f.facts->>'starts_at')::timestamptz<=%(until)s
+              AND NOT COALESCE({phase_closed("context")},false)
               AND NOT EXISTS (SELECT 1 FROM public.current_event e
                   WHERE e.provider='sportsgameodds' AND e.native_event_id=f.event_id)
         ), offered AS (
-            SELECT DISTINCT ON (event_id)
-                COALESCE(o.sgo_event_id,o.venue || ':' || o.native_event_id) event_id,
-                o.league,COALESCE(o.sgo_start,o.starts_at) kickoff,o.offer_id
-            FROM public.native_trading_book_summary o """
-        + _source_event()
-        + """ WHERE o.starts_at>%s AND o.starts_at<=%s
-              AND o.published_at<=%s AND o.league=ANY(%s)
-              AND (%s::text IS NULL OR o.family=%s)
-              AND (%s::text IS NULL OR o.venue=%s)
-              AND (source_event.scheduled_start IS NULL
-                   OR source_event.scheduled_start::timestamptz=o.sgo_start)
-              AND NOT """
-        + _game_closed()
-        + """ ORDER BY event_id,o.starts_at,o.published_at DESC,o.offer_id
-        ), games AS (
-            SELECT s.*,o.event_id IS NOT NULL has_offers FROM schedule s LEFT JOIN offered o USING(event_id)
-            WHERE %s::boolean OR o.event_id IS NOT NULL
-            UNION ALL
-            SELECT o.event_id,o.league,o.kickoff,head.record#>>'{event,title}',
-                COALESCE(head.record#>>'{event,native_role_evidence,schedule_matchup,home}',head.record#>>'{event,home}'),
-                COALESCE(head.record#>>'{event,native_role_evidence,schedule_matchup,away}',head.record#>>'{event,away}'),
-                head.record#>>'{event,game_number}',NULL,
-                head.game_link->>'sgo_event_id',NULL,NULL,
-                head.record#>>'{event,native_role_evidence,schedule_matchup,title}',true
-            FROM offered o JOIN public.native_trading_offer head ON head.id=o.offer_id
-            WHERE NOT EXISTS (SELECT 1 FROM schedule s WHERE s.event_id=o.event_id)
+            SELECT DISTINCT ON (o.venue,o.native_event_id,o.starts_at)
+                o.venue,o.native_event_id,o.league,o.starts_at,o.offer_id,
+                bool_or((%(family)s::text IS NULL OR o.family=%(family)s)
+                        AND (%(venue)s::text IS NULL OR o.venue=%(venue)s))
+                    OVER (PARTITION BY o.venue,o.native_event_id,o.starts_at) has_offers
+            FROM public.native_trading_book_summary o {_source_event()}
+            WHERE o.starts_at>%(at)s AND o.starts_at<=%(until)s AND o.published_at<=%(at)s
+              AND o.league=ANY(%(leagues)s) AND NOT {_game_closed(clock_parameter="%(at)s")}
+            ORDER BY o.venue,o.native_event_id,o.starts_at,o.published_at DESC,o.offer_id
         )
-        SELECT * FROM games
-        WHERE kickoff>%s AND kickoff<=%s AND league=ANY(%s)
-          AND (%s::text IS NULL OR event_id=%s)
-          AND """
-        + search_filter
-        + " ORDER BY kickoff,league,title,event_id",
-        (at, until, at, [sport] if sport else list(SPORTS), family, family, venue, venue, at, not (venue or family),
-         at, until, [sport] if sport else list(SPORTS), event, event, *terms),
+        SELECT source_id event_id, source_id, 'sportsgameodds' provider, league, kickoff,
+            facts, frame, false has_offers FROM schedule
+        UNION ALL
+        SELECT o.venue || ':' || o.native_event_id,o.native_event_id,o.venue,o.league,o.starts_at,
+            head.record->'event',NULL,o.has_offers
+        FROM offered o JOIN public.native_trading_offer head ON head.id=o.offer_id
+        ORDER BY kickoff,league,event_id""",
+        dict(at=at, until=until, leagues=leagues, family=family, venue=venue)
     ).fetchall()
-    return games
+    for member in members:
+        if frame := member.pop("frame"):
+            context = dict(frame["event_context"], event_id=member["source_id"], starts_at=frame["starts_at"])
+            member["facts"] = event_record(context, frame["receipt_sha256"], frame["received_at"], sgo_registry())
+            member["kickoff"] = stamp(member["facts"]["scheduled_start"])
+        elif member["provider"] == "sportsgameodds":
+            # Older schedule rows and diagnostic inserts can omit event fields.
+            member["facts"] = dict(id=member["source_id"], competition=member["league"],
+                                   scheduled_start=member["kickoff"].isoformat(), **{
+                key: value for key, value in member["facts"].items() if key not in ("id", "competition", "scheduled_start")
+            })
+        else:
+            # Several heads can supply the same native source tuple. Use its
+            # admitted event competition, even if a legacy head disagrees.
+            member["league"] = member["facts"]["competition"]
+    members = sorted((member for member in members if at < member["kickoff"] <= until
+                      and member["league"] in leagues),
+                     key=lambda member: (member["kickoff"], member["league"], member["event_id"]))
+    games = occurrence_groups(db, members, at=at)
+    if event:
+        return [game for game in games if any(member["event_id"] == event and
+                (start is None or member["kickoff"] == start) for member in game["members"])]
+    return [game for game in games if (not (family or venue) or game["has_offers"])
+            and schedule_matches(game, search)]
 
 
 def _first_page_heads(db, *, at, until, limit):
@@ -832,7 +832,7 @@ def _dashboard_live_packet(tracked, positive, displayed, last_calculations, refe
                 ranked_offers=[current_offer(row, show_witnesses=False) for row in ranked])
 
 def _current_market_heads(
-    db, *, parameters, at, timings, event=None, games=None, ids=None, pins=(),
+    db, *, parameters, at, timings, event=None, games=None, members=None, ids=None, pins=(),
     search=None, update_scope=None, focused=False, compact=None,
     qualified=True, stake=None, shortest=None, longest=None, filter_odds=False, priced_only=False, main_only=False,
     paper=False, observed=False, include_recheck=False, worktable=False,
@@ -872,7 +872,7 @@ def _current_market_heads(
     if event is not None:
         parameters["event"] = event
         selected_venues += f" AND {occurrence_id}=%(event)s"
-    if games is not None:
+    if games is not None and members is None:
         occurrences = tuple(games)
         if len(occurrences) == 1:
             parameters["occurrence_event"], parameters["occurrence_start"] = occurrences[0]
@@ -883,6 +883,13 @@ def _current_market_heads(
             parameters.update(events=list(events), starts=list(starts))
             selected_venues += f""" AND ({occurrence_id},{occurrence_start}) IN (
                     SELECT * FROM unnest(%(events)s::text[],%(starts)s::timestamptz[]))"""
+    if members is not None:
+        venues, events, starts, leagues = zip(*members, strict=True)
+        parameters.update(member_venues=list(venues), member_events=list(events), member_starts=list(starts),
+                          member_leagues=list(leagues))
+        selected_venues += """ AND (o.venue,o.native_event_id,o.starts_at,o.league) IN (
+            SELECT * FROM unnest(%(member_venues)s::text[],%(member_events)s::text[],
+                                 %(member_starts)s::timestamptz[],%(member_leagues)s::text[]))"""
     if ids is not None:
         parameters["ids"] = list(ids)
         selected_venues += " AND o.id=ANY(%(ids)s)"
@@ -1042,7 +1049,7 @@ def _current_market_heads(
         COALESCE(rank.calculation->>'reason',rank.liquidity->>'reference_reason',
                  rank.liquidity->>'reason') valuation_reason,
         {calculation_fields},
-        {occurrence_start} occurrence_start,
+        {occurrence_start} occurrence_start, o.starts_at member_start,
         LEAST(o.lifecycle_until,o.starts_at,
             (source_event.scheduled_start)::timestamptz) ranked_until,
         rank.display->>'posted_odds' posted_odds,snap.fee_mode,
@@ -1134,7 +1141,7 @@ def _current_market_heads(
 
 
 def current_offers(
-    db, *, at, until=None, games=None, sport=None, family=None, event=None, ids=None,
+    db, *, at, until=None, games=None, members=None, sport=None, family=None, event=None, ids=None,
     paper=False, exact=False, priced_only=False, main_only=False, observed=False, include_recheck=False,
 ):
     """Read current offers on the Dashboard's published basis without paging.
@@ -1142,11 +1149,11 @@ def current_offers(
     A paper read adds the exact sizing inputs and retains observed offers for
     the decision record. The executable flag identifies candidates for sizing.
     """
-    if (games is not None and not games) or (ids is not None and not ids):
+    if (games is not None and not games) or (members is not None and not members) or (ids is not None and not ids):
         return []
     pins = list(ids or ()) if exact else []
     rows, tracked, mode, *_ = _current_market_heads(
-        db, at=at, timings={}, event=event, games=games, ids=ids, pins=pins,
+        db, at=at, timings={}, event=event, games=games, members=members, ids=ids, pins=pins,
         priced_only=priced_only, main_only=main_only, include_recheck=include_recheck,
         observed=observed,
         parameters=dict(at=at, until=min(until or at + HORIZON, at + HORIZON),
@@ -1176,7 +1183,8 @@ def current_offers(
         offers.append(dict(
             snapshot_id=row["snapshot_id"], published_at=row["published_at"], game_link=link, quote=quote,
             event_id=link.get("sgo_event_id") or quote["venue"] + ":" + quote["native_source"]["native_event_id"],
-            starts_at=row["occurrence_start"], reference=None if reason else saved["reference"],
+            starts_at=row["occurrence_start"], member_start=row["member_start"],
+            reference=None if reason else saved["reference"],
             reference_valid_until=None if reason else row["reference_valid_until"],
             executable=bool(row["fresh"] and not row["execution_expired"] and row["posted_probability"]),
             **({key: saved[key] for key in ("book", "record")} if paper else {}),

@@ -922,7 +922,7 @@ def _prepare_frames(page, rows):
                      event_context=dict(league=event['league'], phase=event['phase'], teams=event['teams'],
                                         status=event['status'], scores=event.get('scores', {}),
                                         game_results=event.get('game_results', {})))
-        for field in ('bookmaker_event_links', 'previous_starts_at', 'starts_at_original'):
+        for field in ('bookmaker_event_links', 'previous_starts_at', 'starts_at_original', 'game_number'):
             if event.get(field):
                 facts['event_context'][field] = event[field]
         if page.request_scope:
@@ -959,7 +959,7 @@ def upsert_frames(db, frames, *, accepted=None):
         context = facts.get('event_context')
         context_required = {'league', 'phase', 'teams', 'status', 'scores', 'game_results'}
         if context is not None and (not isinstance(context, dict) or not context_required <= set(context)
-                or set(context) - context_required - {'bookmaker_event_links', 'previous_starts_at', 'starts_at_original'}
+                or set(context) - context_required - {'bookmaker_event_links', 'previous_starts_at', 'starts_at_original', 'game_number'}
                 or len(encoded(context)) > 8192):
             raise ValueError('sgo event context invalid')
         if (facts['provider'] != 'sportsgameodds' or facts['event_id'] != frame['event_id']
@@ -988,6 +988,8 @@ def upsert_frames(db, frames, *, accepted=None):
         raise ValueError('sgo frame storage capacity')
     previous = {r['event_id']: r for r in db.execute(
         'SELECT event_id,facts FROM current_sgo_event_frame WHERE event_id=ANY(%s)', (list(ids),)).fetchall()}
+    from .native_trading_sgo_publication import queue_schedule_change
+
     replaced = []
     changed = 0
     for frame in frames:
@@ -997,8 +999,12 @@ def upsert_frames(db, frames, *, accepted=None):
             WHERE EXCLUDED.received_order > sgo_event_evidence.received_order''',
             (frame['event_id'], frame['received_order'], frame['expires_at'], len(encoded(frame['facts'])), Jsonb(frame['facts'])))
         changed += result.rowcount
-        if result.rowcount and accepted is not None:
-            accepted.add(frame['event_id'])
+        if result.rowcount:
+            prior = (previous.get(frame['event_id']) or {}).get('facts') or {}
+            queue_schedule_change(db, frame['event_id'], prior, frame['facts'],
+                                  observed_at=frame['facts']['received_at'])
+            if accepted is not None:
+                accepted.add(frame['event_id'])
         if result.rowcount and frame['event_id'] in previous:
             replaced.append(previous[frame['event_id']])
     archive_revisions(db, 'frame', replaced)

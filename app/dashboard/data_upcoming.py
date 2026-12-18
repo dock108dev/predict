@@ -39,7 +39,7 @@ def _bound(query, name):
 
 
 def validate(query):
-    if set(query) - {'event', 'search', 'sport', 'date', 'family', 'hours', 'odds_min', 'odds_max', 'offset'}:
+    if set(query) - {'event', 'start', 'search', 'sport', 'date', 'family', 'hours', 'odds_min', 'odds_max', 'offset'}:
         raise PublicRequestError('Invalid upcoming Data filters.')
     if len(query.get('search', '')) > 150 or len(query.get('event', '')) > 256:
         raise PublicRequestError('The search or game identity is too long.')
@@ -54,6 +54,13 @@ def validate(query):
             raise ValueError()
     except ValueError:
         raise PublicRequestError('Choose a valid page or Eastern game date.') from None
+    if query.get('start'):
+        try:
+            if not query.get('event'):
+                raise ValueError()
+            stamp(query['start'])
+        except (ValueError, TypeError):
+            raise PublicRequestError('Choose a valid game start.') from None
     minimum, maximum = _bound(query, 'odds_min'), _bound(query, 'odds_max')
     if minimum is not None and maximum is not None and minimum > maximum:
         raise PublicRequestError('Minimum odds must be at or below maximum odds.')
@@ -75,7 +82,7 @@ def _best_prices(offers):
     return result
 
 
-def _reference_lines(db, games, families, *, at, in_range):
+def _reference_lines(db, games, families, *, at, in_range, detail=False):
     """Read accepted, exact sportsbook main lines when no venue mark is available."""
     references = defaultdict(list)
     if not games:
@@ -87,7 +94,7 @@ def _reference_lines(db, games, families, *, at, in_range):
         FROM unnest(%(events)s::text[],%(starts)s::timestamptz[]) AS game(event_id,starts_at)
         JOIN public.sgo_quote_revision q ON q.event_id=game.event_id AND q.is_current
         WHERE q.bookmaker_id=ANY(%(books)s) AND q.facts->>'market'=ANY(%(families)s)
-          AND q.facts->>'period'='game' AND q.facts->>'alternate'='false'
+          AND q.facts->>'period'='game' AND (%(detail)s OR q.facts->>'alternate'='false')
           AND q.facts->>'partition' IS DISTINCT FROM 'three_way'
           AND q.facts->>'phase'='pregame'
           AND q.facts->>'available'='true' AND q.facts->>'provider_available'='true'
@@ -96,7 +103,7 @@ def _reference_lines(db, games, families, *, at, in_range):
           AND (q.facts->>'starts_at')::timestamptz=game.starts_at
           AND NOT ''' + reference_known_unavailable('q.id', dashboard=True) + '''
         ORDER BY q.event_id,q.facts->>'market',q.bookmaker_id,q.id''',
-        dict(events=list(events), starts=list(starts), books=list(REQUEST_BOOKS), families=families, at=at))
+        dict(events=list(events), starts=list(starts), books=list(REQUEST_BOOKS), families=families, at=at, detail=detail))
     for row in rows:
         facts = row['facts']
         price = int(facts['price_american'])
@@ -105,13 +112,19 @@ def _reference_lines(db, games, families, *, at, in_range):
             continue
         game = games[row['event_id'], row['starts_at']]
         side = facts.get('canonical_side') or facts['side']
-        away, separator, home = game['title'].partition(' at ')
-        labels = dict(away=away, home=home) if separator else {}
-        references[row['event_id'], facts['market']].append(dict(
+        labels = {role: team['name'] for role, team in (facts.get('teams') or {}).items()}
+        if not labels:
+            away, separator, home = game['title'].partition(' at ')
+            labels = dict(away=away, home=home) if separator else {}
+        references[row['event_id'], row['starts_at'], facts['market']].append(dict(
             side=side, label=labels.get(side), line=facts['line'], american=price,
             book=row['bookmaker_id'], price_at=(row['price_at'] or stamp(facts['source_at'])).isoformat(),
             checked_at=row['checked_at'].isoformat(), reference=True,
-            revision=row['revision'], offer_id=row['id'], period='full_game'))
+            revision=row['revision'], offer_id=row['id'], period='full_game',
+            source_event_id=row['event_id'], source_start=row['starts_at'].isoformat(),
+            source_outcome_id=facts['odd_id'], source_team_id=(facts.get('teams', {}).get(side) or {}).get('id'),
+            attempt_id=(facts.get('acquisition') or {}).get('attempt_id'),
+            role='alternate' if facts.get('alternate') else 'main'))
     return references
 
 
@@ -164,6 +177,7 @@ def _ev_order(line):
 def read(connector, query, *, at=None):
     offset, minimum, maximum = validate(query)
     event = query.get('event') or None
+    event_start = stamp(query['start']) if query.get('start') else None
     families = [query['family']] if query.get('family') and not event else list(FAMILIES)
     eastern_day = date.fromisoformat(query['date']) if query.get('date') and not event else None
     horizon = timedelta(hours=int(query.get('hours') or 24) if not event else 24)
@@ -178,7 +192,11 @@ def read(connector, query, *, at=None):
         db.execute("SET LOCAL jit='off'")
         at = stamp(at) if at else db.execute('SELECT transaction_timestamp() at').fetchone()['at']
         sport, search = (None, None) if event else (query.get('sport') or None, query.get('search') or None)
-        games = current_games(db, at=at, until=at + horizon, event=event, sport=sport, search=search)
+        games = current_games(db, at=at, until=at + horizon, event=event, start=event_start,
+                              sport=sport, search=search)
+        ambiguous = bool(event and len(games) > 1)
+        if ambiguous:
+            games = []
         by_occurrence = {(row['event_id'], row['kickoff']): row for row in games
                          if not eastern_day or row['kickoff'].astimezone(EASTERN).date() == eastern_day}
         # Schedule membership is already known unless a price filter is
@@ -188,10 +206,18 @@ def read(connector, query, *, at=None):
             schedule_total = len(by_occurrence)
             by_occurrence = dict(list(by_occurrence.items())[offset:offset + PAGE_SIZE])
         slots = defaultdict(list)
+        native_members, reference_members = {}, {}
+        for key, game in by_occurrence.items():
+            for member in game['members']:
+                provider, source_id, start = (member[field] for field in ('provider', 'source_id', 'kickoff'))
+                if provider == 'sportsgameodds':
+                    reference_members[source_id, start] = game
+                else:
+                    native_members[provider, source_id, start, member["league"]] = key
         if by_occurrence:
             try:
                 with db.transaction():
-                    offers = current_offers(db, at=at, until=at + horizon, games=by_occurrence,
+                    offers = current_offers(db, at=at, until=at + horizon, games=by_occurrence, members=native_members,
                                             priced_only=True, observed=True,
                                             main_only=not event, include_recheck=bool(event),
                                             family=families[0] if len(families) == 1 else None)
@@ -201,25 +227,37 @@ def read(connector, query, *, at=None):
             for mark in offers:
                 line = _venue_line(mark)
                 if line and in_range(line['american']):
-                    slots[mark['event_id'], mark['quote']['family']].append(line)
+                    quote = mark['quote']
+                    member = (quote['venue'], quote['native_source']['native_event_id'],
+                              mark['member_start'], quote['league'])
+                    slots[*native_members[member], quote['family']].append(line)
         try:
             with db.transaction():
-                references = _reference_lines(db, by_occurrence, families, at=at, in_range=in_range)
+                references = _reference_lines(db, reference_members, families, at=at, in_range=in_range, detail=bool(event))
         except QueryCanceled:
             delayed.append('sportsbook')
             references = defaultdict(list)
 
     values = []
     for (key, kickoff), row in by_occurrence.items():
-        game = dict(id=key, title=row['title'], sport=row['league'], starts_at=kickoff.isoformat(), markets={})
+        game = dict(id=key, title=row['title'], sport=row['league'], starts_at=kickoff.isoformat(), markets={},
+                    source_event_id=row['trail_event_id'],
+                    source_start=row['trail_start'].isoformat() if row['trail_start'] else None)
+        if event:
+            game['members'] = [dict(provider=member['provider'], id=member['event_id'], event_id=member['source_id'],
+                                    title=member['facts'].get('title'), start=member['kickoff'].isoformat(),
+                                    membership=member['membership'], roles=member['roles'],
+                                    participant_evidence=member['role_evidence'] or member['facts'].get('participant_evidence'))
+                               for member in row['members']]
         for family in families:
-            lines = sorted((line for line in slots[key, family] if not line.get('last_observed')), key=_ev_order)
+            lines = sorted((line for line in slots[key, kickoff, family] if not line.get('last_observed')), key=_ev_order)
             main = [line for line in lines if line['role'] == 'main']
-            books = references[key, family]
+            books = references[row['trail_event_id'], row['trail_start'], family]
             if event:
-                market = dict(main=main, references=books,
+                market = dict(main=main, references=[line for line in books if line['role'] == 'main'],
+                              alternate_references=[line for line in books if line['role'] == 'alternate'],
                               alternates=[line for line in lines if line['role'] != 'main'],
-                              last_observed=[line for line in slots[key, family] if line.get('last_observed')])
+                              last_observed=[line for line in slots[key, kickoff, family] if line.get('last_observed')])
             else:
                 market = dict(main=main[:1] or _best_prices(books))
             game['markets'][family] = market
@@ -231,7 +269,7 @@ def read(connector, query, *, at=None):
     return dict(rows=rows, total=total, offset=offset, page_size=PAGE_SIZE,
                 total_is_partial=total_is_partial,
                 next_offset=offset + PAGE_SIZE if not total_is_partial and offset + PAGE_SIZE < total else None,
-                read_at=at.isoformat(), price_sources_delayed=delayed, provider_requests=0, scheduled_calculations=0)
+                ambiguous_game=ambiguous, read_at=at.isoformat(), price_sources_delayed=delayed, provider_requests=0, scheduled_calculations=0)
 
 
 def research_for_game(connector, event_id, kickoff):

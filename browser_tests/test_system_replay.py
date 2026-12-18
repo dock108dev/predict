@@ -9,6 +9,7 @@ import pytest
 
 from tests.system_replay.fixture import write_json
 from tests.system_replay.process import process_backend
+from tests.system_replay.pregame_occurrence import replay_incident_games
 from tests.system_replay.scenario import run_scenario
 
 
@@ -50,5 +51,6 @@ def test_sgo_source_to_screen(tmp_path):
                 profile=profile,
                 revision=revision,
             )
+            await replay_incident_games(backend, report_dir)
 
     asyncio.run(run())

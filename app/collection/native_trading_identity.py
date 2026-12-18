@@ -180,38 +180,79 @@ def _sgo_d1_alias(label, day):
     )
 
 
+@lru_cache(maxsize=4096)
+def team_evidence(label, typed_id, league, venue, start, *, registry=None):
+    """Adjudicate a label and typed source ID independently for an ordered role."""
+    from app.normalization.college_registry import sgo_registry
+    from app.normalization.pregame_team_reviews import VERSION, team_review
+    from .admission_enrichment import college_entrant, repair_registry
+
+    day = stamp(start).date()
+    registry = registry or (sgo_registry() if venue == "sportsgameodds" else repair_registry())
+    named, typed, sources = team_review(venue, league, day, label, typed_id)
+    identities = registry.resolve("team", label, league=league, venue=venue)
+    mapped = registry.resolve("team", league=league, venue=venue, environment="production",
+                              native_id=typed_id)
+    named.update(identities.candidates)
+    typed.update(mapped.candidates)
+    alias = None
+    if league == "NCAAF" and label and not identities.candidates:
+        if canonical := college_entrant(label, league):
+            named.add(canonical)
+            alias = dict(method="exact_institutional_alias", canonical=canonical)
+    if league == "NCAAB" and label and not identities.candidates:
+        alias = _sgo_d1_alias(label, day)
+        if alias:
+            named.add(alias["canonical"])
+    retained = _college_aliases().get((league, venue, typed_id if venue == "novig" else label))
+    if retained:
+        if venue == "novig":
+            typed.add(retained["canonical"])
+        else:
+            named.add(retained["canonical"])
+    conflict = len(typed) > 1 or bool(typed and named and not typed <= named)
+    candidates = typed or named
+    canonical = next(iter(candidates)) if len(candidates) == 1 and not conflict else None
+    method = ("typed_source_id" if typed else (alias or {}).get("method") or
+              ("reviewed_provider_alias" if sources else "registry_alias"))
+    return dict(label=label, typed_id=typed_id, venue=venue, league=league,
+                status=("conflicting" if conflict else "resolved" if canonical else
+                        "ambiguous" if candidates or league == "NCAAB" and label
+                        and label.casefold() in ("csu", "loyola") else "unresolved"),
+                canonical=canonical, candidates=sorted(named | typed), method=method,
+                registry_version=registry.version, review_version=VERSION,
+                sources=[*sources, *((alias or {}).get("sources") or ())], provenance=[*identities.provenance, *mapped.provenance],
+                **({"school_evidence": alias} if alias else {}),
+                **{key: value for key, value in (retained or {}).items() if key != "canonical"})
+
+
 def _roles(event, venue):
-    """Resolve only reviewed source-local team IDs without rewriting evidence."""
+    """Resolve retained ordered roles without rewriting the recorded selection."""
     roles = {role: event.get(role) for role in ("home", "away")}
     league = event["competition"]
-    if league not in ("NCAAF", "NCAAB"):
+    if venue not in ("sportsgameodds", "novig"):
         return roles, {}
     evidence = {}
     for role, current in roles.items():
-        alias = None
-        if (
-            venue == "sportsgameodds"
-            and current == f"sportsgameodds:{league}:{event['id']}:{role}"
-        ):
-            observed = [
-                name
-                for name, value in event.get("participants", {}).items()
-                if value == current
-            ]
-            if len(observed) == 1:
-                alias = observed[0]
-        if venue == "novig":
-            subject = (
-                (event.get("native_role_evidence") or {}).get("subjects", {}).get(role)
-            )
-            if subject and current == "novig:team:" + subject:
-                alias = subject
-        proof = _college_aliases().get((league, venue, alias))
-        if not proof and alias and league == "NCAAB" and venue == "sportsgameodds":
-            proof = _sgo_d1_alias(alias, stamp(event["scheduled_start"]).date())
-        if proof:
-            roles[role] = proof["canonical"]
-            evidence[role] = proof
+        if not current:
+            continue
+        saved = (event.get("participant_evidence") or {}).get(role) or {}
+        names = [name for name, value in event.get("participants", {}).items() if value == current]
+        label = saved.get("label") or (names[0] if len(names) == 1 else None)
+        subject = (event.get("native_role_evidence") or {}).get("subjects", {}).get(role)
+        typed_id = saved.get("typed_id") or subject
+        source_local = current in (f"sportsgameodds:{league}:{event['id']}:{role}",
+                                   f"novig:team:{subject}")
+        if not (saved or source_local or subject):
+            continue
+        proof = team_evidence(label, typed_id, league, venue, event["scheduled_start"])
+        canonical = proof["canonical"]
+        if proof["status"] == "conflicting" or canonical and not source_local and canonical != current:
+            roles[role] = None
+            evidence[role] = dict(proof, status="conflicting", stored=current)
+        elif canonical and (source_local or saved):
+            roles[role] = canonical
+            evidence[role] = dict(proof, role=role)
     return roles, evidence
 
 
@@ -246,6 +287,12 @@ def link(event, anchors, *, prior=None, for_timing=False):
     native_start = stamp(event["scheduled_start"])
     native_roles, native_aliases = _roles(event, event["provider"])
     occurrence = event.get("occurrence_id", event["id"])
+    if (any(not team for team in native_roles.values())
+            or len(set(native_roles.values())) != 2
+            or event.get("schedule_conflict") or event.get("occurrence_conflict")):
+        return dict(canonical_game_id="source:" + event["provider"] + ":" + occurrence,
+                    sgo_event_id=None, status="unresolved", reason="occurrence_identity_conflict",
+                    native_start=event["scheduled_start"], evidence={"native_roles": native_aliases})
     venue_ids = {event["id"], occurrence, *event.get("occurrence_links", ())}
     previous_sgo = (
         prior.get("sgo_event_id")
@@ -281,6 +328,16 @@ def link(event, anchors, *, prior=None, for_timing=False):
                 conflicts[source["id"]] = "typed_event_id_conflict"
             continue
         typed = bool(venue_id or common)
+        if (typed or retained) and abs(stamp(source["scheduled_start"]) - native_start) > KICKOFF_TOLERANCE:
+            previous = {stamp(value) for value in (*source.get("previous_starts_at", ()), source.get("original_start"))
+                        if value}
+            if native_start not in previous:
+                conflicts[source["id"]] = "occurrence_start_conflict"
+                continue
+        if not same_time and event.get("game_number") != source.get("game_number"):
+            if typed or retained:
+                conflicts[source["id"]] = "occurrence_number_conflict"
+            continue
         if not (typed or same_time or retained or nearby):
             continue
         # Baseball needs an occurrence number or a shared event ID. A time

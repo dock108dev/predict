@@ -19,7 +19,7 @@ from .novig_experiment_depth import (
 )
 
 
-def roles(markets, league):
+def roles(markets, league, start=None):
     """The documented spread strike is the home handicap; subject IDs bind names.
 
     Every available nonzero full-game spread must corroborate the same two
@@ -56,11 +56,18 @@ def roles(markets, league):
     home, away = next(iter(pairs))
     subjects = dict(home=home, away=away)
     labels = {side: names[subject] for side, subject in subjects.items()}
-    canonical = {
-        side: resolve_team(dict(id=subject, name=labels[side]), league, "novig")
-        or "novig:team:" + subject
-        for side, subject in subjects.items()
-    }
+    canonical = {}
+    from .native_trading_identity import team_evidence
+
+    for side, subject in subjects.items():
+        if start:
+            proof = team_evidence(labels[side], subject, league, "novig", start)
+            if proof["status"] == "conflicting":
+                raise ValueError("novig_subject_role_conflict")
+            team = proof["canonical"]
+        else:
+            team = resolve_team(dict(id=subject, name=labels[side]), league, "novig")
+        canonical[side] = team or "novig:team:" + subject
     return canonical, labels, subjects
 
 
@@ -90,11 +97,11 @@ def bindings(event, markets, event_proof, *, at, dashboard=False):
     ):
         return {}
     members = {mid: m for mid, m in markets.items() if m["eventId"] == eid}
-    canonical, labels, subjects = roles(members, league)
+    start = datetime.fromtimestamp(event["startsTs"] / 1000, timezone.utc)
+    canonical, labels, subjects = roles(members, league, start)
     # Keep the verified market roles and odds labels as admitted. The full
     # event name can resolve the schedule when those labels are abbreviations.
     matchup = _schedule_matchup(event.get("description"), league, canonical, subjects) if dashboard else None
-    start = datetime.fromtimestamp(event["startsTs"] / 1000, timezone.utc)
     external = event.get("ids") or {}
     shared = {}
     for native_key, typed_key, pattern in (

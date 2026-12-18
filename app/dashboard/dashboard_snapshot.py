@@ -7,7 +7,7 @@ import re
 
 from app.storage.current_pregame_depth import unknown
 from app.storage.native_trading_dashboard import BOOK_GAP, _stored_calculation, dashboard_price
-from app.storage.native_trading_schedule import schedule_display
+from app.storage.native_trading_schedule import schedule_display, schedule_matches
 from app.storage.store import hashed, stamp
 
 
@@ -50,7 +50,12 @@ class DashboardSnapshot:
         earliest, latest = dashboard_price(odds_max), dashboard_price(odds_min)
         until = self.at + horizon
         term = (search or '').casefold()
-        schedule, represented, options, candidates = [], set(), [], []
+        schedule = [game for kickoff, game in self.schedule
+                    if upcoming and kickoff <= until and (not sport or sport == game['league'])
+                    and schedule_matches(game, search)]
+        matching_members = {(member["event_id"], stamp(member["kickoff"]))
+                            for game in schedule for member in game.get("members", ())}
+        represented, options, candidates = set(), [], []
         book_markets = defaultdict(dict)
         known_markets = defaultdict(set)
         last_priced = {}
@@ -63,7 +68,11 @@ class DashboardSnapshot:
                     continue
                 event = row.get('source_event_id') or row.get('canonical_game_id')
                 native = row.get('native_source', {})
-                if not _search(term, row.get('game'), event, native.get('native_event_id')):
+                native_id = native.get('native_event_id')
+                covered_event = f"{row['venue']}:{native_id}" if native_id else event
+                member_start = stamp(row["member_start"]) if row.get("member_start") else kickoff
+                if ((covered_event, member_start) not in matching_members
+                        and not _search(term, row.get('game'), event, native_id)):
                     continue
                 if novig and _unconfirmed_novig(row, novig):
                     row, ev = _unconfirm_novig(row), None
@@ -81,10 +90,7 @@ class DashboardSnapshot:
                             last_priced[row['venue']] = max(last_priced.get(row['venue'], ''), received)
                 if venue and row.get('venue') != venue:
                     continue
-                native_event = native.get('native_event_id')
-                covered_event = row.get('source_event_id') or (
-                    f"{row['venue']}:{native_event}" if native_event else event)
-                represented.add((covered_event, kickoff))
+                represented.add((covered_event, member_start))
                 visible_offers += 1
                 unavailable += bool(row.get('_valuation_unavailable'))
                 in_band = price is not None and earliest <= price <= latest
@@ -110,10 +116,6 @@ class DashboardSnapshot:
                 kept.sort(key=lambda item: _order(item, view, sort))
                 options.append(kept)
         options.sort(key=lambda group: _order(group[0], view, sort))
-        for kickoff, game in self.schedule:
-            if (upcoming and kickoff <= until and (not sport or sport == game['league'])
-                    and _search(term, game['title'], game['event_id'])):
-                schedule.append(game)
         rows = []
         for group in options[offset:offset + limit]:
             first, *others = [_display(row, view, ev, outside) for row, _, ev, outside in group]

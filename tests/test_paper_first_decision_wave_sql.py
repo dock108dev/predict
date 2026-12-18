@@ -391,6 +391,22 @@ class FirstDecisionWaveSQL(WaveFixture):
                     ticket, = decision['payload']['tickets']
                     self.assertEqual(ticket['venue'], 'novig')
                     self.assertGreaterEqual(Fraction(ticket['win_profit_usd']), Fraction(variant['target_profit_usd']))
+            frozen = db.execute("""SELECT campaign_id,payload FROM paper_price_audit_decision
+                ORDER BY campaign_id""").fetchall()
+            # A repaired exact link may name a different sportsbook event.
+            # Each variant has already acted on this exact native occurrence.
+            for witness in frozen:
+                claimed = next(row for row in due if row['campaign_id'] == witness['campaign_id'])
+                market = witness['payload']['market']
+                winning_offer = {'book': {'event_id':market['event_id'],
+                                         'contract':{'starts_at':market['native_start_at']}}}
+                relinked = dict(claimed, source_event_id='late-verified-source-alias',
+                                game_id='alias-game-id', schedule_id='alias-schedule-id')
+                self.assertEqual(paper_board._save(db, relinked, 'pass', 'alias_recheck', now,
+                                                   winning_offer=winning_offer), 0)
+                self.assertFalse(paper_board._within_read_window(relinked, kickoff))
+            self.assertEqual(db.execute("""SELECT campaign_id,payload FROM paper_price_audit_decision
+                ORDER BY campaign_id""").fetchall(), frozen)
             expires = stamp(week['expires_at'])
             last_target = expires - timedelta(seconds=20)
             seed_dashboard_wave(self, db, last_target, last_target,

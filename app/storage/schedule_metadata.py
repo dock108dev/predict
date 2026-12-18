@@ -73,6 +73,21 @@ def retained_binding(previous,event,contract,*,captured_at,path,snapshot_sha256,
     return binding(dict(previous,schedule_metadata=metadata))
 
 
+def _same_sgo_participants(previous, incoming):
+    from app.collection.native_trading_identity import _roles
+
+    if any(previous.get(key) != incoming.get(key) for key in ('game_number', 'replacement_game_id')):
+        return False
+    for role in ('home', 'away'):
+        a, b = ((row.get('participant_evidence') or {}).get(role, {}).get('typed_id')
+                for row in (previous, incoming))
+        if a and b and a != b:
+            return False
+    prior, _ = _roles(previous, 'sportsgameodds')
+    current, _ = _roles(incoming, 'sportsgameodds')
+    return prior == current and all(current.values()) and len(set(current.values())) == 2
+
+
 def choose(previous, incoming, *, observed_at=None):
     """Select independently observed event metadata, or retain a bounded refusal."""
     if previous is None:return incoming
@@ -93,7 +108,15 @@ def choose(previous, incoming, *, observed_at=None):
         result['schedule_recovery']=dict(reason='fresh_metadata_after_observed_legacy_conflict',
             prior=deepcopy(conflict),prior_start=previous['scheduled_start'])
         return result
-    if old and new and old.get('received_at') and new.get('received_at') and old['authority']==new['authority'] and core(previous)==core(incoming):
+    same_authority = bool(old and new and old['authority'] == new['authority'])
+    same_core = core(previous) == core(incoming)
+    if same_authority and old['authority'][:2] == ['sportsgameodds', 'event']:
+        if old.get('received_at') and new.get('received_at') and exact_time(new['received_at']) < exact_time(old['received_at']):
+            return previous
+        # Role refinement plus a newer schedule clock can describe the same
+        # occurrence even when a former source-local name acquired an ID.
+        same_core = same_core or _same_sgo_participants(previous, incoming)
+    if same_authority and old.get('received_at') and new.get('received_at') and same_core:
         a,b=exact_time(old['received_at']),exact_time(new['received_at'])
         if b<a:return previous
         if b>a:return incoming

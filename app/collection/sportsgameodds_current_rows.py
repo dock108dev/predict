@@ -42,11 +42,22 @@ def linked_event_ids(links):
     return ids
 
 
-def participant_ids(teams, league, event_id, registry):
+def participant_ids(teams, league, event_id, registry, *, start=None, evidence=None):
+    from .native_trading_identity import team_evidence
+
     ids = {}
     for role in ('home', 'away'):
-        team = registry.resolve('team', teams[role]['name'], league=league, venue='sportsgameodds')
-        ids[role] = team.canonical_id if team.status == 'resolved' else f'sportsgameodds:{league}:{event_id}:{role}'
+        team = teams[role]
+        if start:
+            proof = team_evidence(team['name'], team.get('id'), league, 'sportsgameodds', start,
+                                  registry=registry)
+            canonical = proof['canonical']
+            if evidence is not None:
+                evidence[role] = dict(proof, role=role)
+        else:
+            canonical = registry.resolve('team', team['name'], league=league,
+                                         venue='sportsgameodds').canonical_id
+        ids[role] = canonical or f'sportsgameodds:{league}:{event_id}:{role}'
     return ids
 
 
@@ -55,11 +66,15 @@ def event_record(event, receipt_sha256, received_at, registry):
     league = event['league']
     teams = event['teams']
     home_name, away_name = (teams[role]['name'] for role in ('home', 'away'))
-    ids = participant_ids(teams, league, event_id, registry)
+    evidence = {}
+    ids = participant_ids(teams, league, event_id, registry, start=event['starts_at'], evidence=evidence)
     row = dict(id=event_id, sport=SPORTS[league], competition=league, season='unverified', stage='unverified',
                scheduled_start=event['starts_at'], **ids,
+               participant_evidence=evidence,
                participants={teams[role]['name']: team for role, team in ids.items()},
                title=away_name + ' at ' + home_name, status=sgo_event_status(event['status']))
+    if event.get('game_number') is not None:
+        row['game_number'] = event['game_number']
     previous_starts = sorted({stamp(value) for value in event.get('previous_starts_at', ())}
                              - {stamp(event['starts_at'])})
     if previous_starts:

@@ -1243,7 +1243,7 @@ function renderEvidence(row, evidence, signal, archived, follow, initialAnchor) 
     });
     const actions = node('div', undefined, 'dashboard-evidence-actions');
     actions.append(originalHistory, currentHistory);
-    if (row.source_event_id) actions.append(t10TrailLink({event_id: row.source_event_id}));
+    if (row.source_event_id) actions.append(t10TrailLink({event_id:row.source_event_id, source_start:row.source_start}));
     if (row.revision) actions.append(link('Trace this offer revision',
       '/admin?' + new URLSearchParams({section: 'data-flow', revision: row.revision})));
     const saved = row.savedSnapshot || follow ? facts([
@@ -1341,8 +1341,10 @@ async function inspect(row, lastStatus, origin) {
   content.replaceChildren(progress);
   inspectorEvidence.replaceChildren();
   inspectorHistory.replaceChildren();
-  const game = row.source_event_id ? link('View game', '/games?' + new URLSearchParams({upcoming_game:row.source_event_id,
-    sport:row.league})) : null;
+  const nativeEvent = row.native_source?.native_event_id;
+  const gameId = nativeEvent && row.member_start ? `${row.venue}:${nativeEvent}` : row.source_event_id;
+  const game = gameId ? link('View game', '/games?' + new URLSearchParams({upcoming_game:gameId,
+    upcoming_start:row.member_start || row.kickoff, sport:row.league})) : null;
   inspectorActions.replaceChildren(...[game, row.native_source && watchButton({kind:'market', identity: instrumentKey(row),
     title: bet(row) + ' · ' + bookName(row.venue), subtitle: row.game, sport: row.league,
     observedAt: row.times?.source_at || row.times?.received_at,
@@ -1471,15 +1473,27 @@ function dashboardState(packet, hasRows) {
   return 'No ranked live offers match these filters.';
 }
 
-function renderSchedule(games = [], slate = false) {
-  const upcoming = games.filter(game => Date.parse(game.kickoff) > dashboardClock.now());
-  byId('dashboard-schedule-title').textContent = slate ? field('horizon_hours').selectedOptions[0].textContent
-    : 'Scheduled games without venue offers';
-  scheduleOnly.hidden = !upcoming.length;
-  scheduleGames.replaceChildren(...upcoming.map(game => {
+let showFullSchedule = false;
+function renderSchedule(games = [], missing = [], showSlate = false) {
+  const cutoff = dashboardClock.now();
+  const scheduled = games.filter(game => Date.parse(game.kickoff) > cutoff);
+  const all = showSlate || showFullSchedule;
+  const visible = all ? scheduled : missing.filter(game => Date.parse(game.kickoff) > cutoff);
+  byId('dashboard-schedule-title').textContent = showSlate ? field('horizon_hours').selectedOptions[0].textContent
+    : all || !visible.length ? 'Scheduled games' : 'Scheduled games without venue offers';
+  scheduleOnly.hidden = !scheduled.length;
+  const toggle = byId('dashboard-schedule-toggle');
+  toggle.hidden = showSlate || scheduled.length === missing.length;
+  toggle.textContent = all ? 'Show games without venue offers' : 'Show full schedule';
+  toggle.onclick = () => {
+    showFullSchedule = !showFullSchedule;
+    renderSchedule(games, missing, showSlate);
+  };
+  scheduleGames.replaceChildren(...visible.map(game => {
     const item = node('li');
-    item.append(link(game.title, '/games?' + new URLSearchParams({upcoming_game: game.event_id, sport: game.league})),
-      ` · ${game.league} · ${dateTime(game.kickoff)}`);
+    item.append(link(game.title, '/games?' + new URLSearchParams({
+      upcoming_game:game.event_id, upcoming_start:game.kickoff, sport:game.league,
+    })), ` · ${game.league} · ${dateTime(game.kickoff)}`);
     return item;
   }));
 }
@@ -2048,7 +2062,7 @@ function render(packet) {
     rankedCount.title = `${count} on this page`;
   }
   const needSlate = upcomingView() && !currentRows.length && packet.scheduled_games?.some(game => Date.parse(game.kickoff) > now);
-  renderSchedule(needSlate ? packet.scheduled_games : packet.schedule_only, needSlate);
+  renderSchedule(packet.scheduled_games, packet.schedule_only, needSlate);
   renderArrivals(packet, now);
   const focused = document.activeElement;
   const focusedBet = focused?.closest('[data-bet]')?.dataset.bet;

@@ -1,6 +1,6 @@
 import {dateTime, number, odds, percent, selection, venue} from './workspace-format.js';
 import {byId, link, makeRowClickable, node, readJSON} from './workspace-ui.js';
-import {afterFeeOdds} from './dashboard-price-evidence.js';
+import {afterFeeOdds, calculationReason} from './dashboard-price-evidence.js';
 import {nativeHistoryPanel} from './data-market.js';
 import {nativePriceMath, priceMath} from './price-math.js';
 import {compareReadTimes} from './dashboard-committed.js';
@@ -43,6 +43,7 @@ export function upcomingGameHref(query) {
   const filters = query.has('game_filters') ? new URLSearchParams(query.get('game_filters')) : query;
   const next = gameFilters(filters);
   next.set('upcoming_game', query.get('upcoming_game'));
+  if (query.get('upcoming_start')) next.set('upcoming_start', query.get('upcoming_start'));
   return gamesPath + '?' + next;
 }
 
@@ -53,16 +54,17 @@ function gameFilters(query) {
 function gameLink(game, query, navigate) {
   const next = new URLSearchParams(query);
   next.set('upcoming_game', game.id);
+  next.set('upcoming_start', game.starts_at);
   const link = node('a', game.title, 'data-game-link');
   const action = node('span', 'View game ›', 'data-game-action');
   action.setAttribute('aria-hidden', 'true');
   link.append(action);
-  link.dataset.upcomingControl = 'game:' + game.id;
+  link.dataset.upcomingControl = 'game:' + game.id + '@' + game.starts_at;
   link.href = gamesPath + '?' + next;
   link.addEventListener('click', event => {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    returnToGame = game.id;
+    returnToGame = {id:game.id, start:game.starts_at};
     navigate(next);
   });
   return link;
@@ -155,6 +157,7 @@ function grid(games, query, navigate) {
   for (const game of games) {
     const row = node('article', undefined, 'data-game-row');
     row.dataset.upcomingId = game.id;
+    row.dataset.upcomingStart = game.starts_at;
     row.dataset.upcomingAnchor = game.id;
     const matchup = node('div');
     const heading = node('h3');
@@ -192,6 +195,14 @@ function offerList(offers, family) {
       line.append(node('small', `${effective} after fees · ${offer.fee_quote.intended_stake_usd} USD budget`));
     if (offer.price_at || offer.checked_at) {
       line.append(node('small', offer.confirmed_at ? `Confirmed ${dateTime(offer.confirmed_at)}` : dateTime(offer.price_at || offer.checked_at)));
+    }
+    if (!offer.reference && offer.ev == null && !offer.last_observed && offer.basis?.reason) {
+      line.append(node('small', calculationReason(offer.basis.reason)));
+    }
+    if (offer.attempt_id) {
+      line.append(link('Source receipt', '/admin?' + new URLSearchParams({
+        section:'data-flow', receipt:'sgo:' + offer.attempt_id,
+      }), 'research-button'));
     }
     if (offer.offer_id && offer.pull_id) {
       const open = mathButton(offer, family);
@@ -255,7 +266,7 @@ export function gameResearch(eventId, kickoff) {
   return panel;
 }
 
-function renderGame(game, query, navigate, disclosureState, focusHeading, research) {
+function renderGame(game, query, navigate, disclosureState, focusHeading, research, ambiguous) {
   const header = node('header', undefined, 'data-game-detail-heading');
   const back = node('button', 'Back to games');
   back.type = 'button';
@@ -263,7 +274,8 @@ function renderGame(game, query, navigate, disclosureState, focusHeading, resear
   back.onclick = () => {
     const next = new URLSearchParams(query);
     next.delete('upcoming_game');
-    returnToGame = query.get('upcoming_game');
+    next.delete('upcoming_start');
+    returnToGame = {id:game?.id || query.get('upcoming_game'), start:game?.starts_at || query.get('upcoming_start')};
     navigate(next);
   };
   const heading = node('h2', game?.title || 'Game unavailable');
@@ -273,13 +285,20 @@ function renderGame(game, query, navigate, disclosureState, focusHeading, resear
   results.append(header);
   if (focusHeading) heading.focus({preventScroll:true});
   if (!game) {
-    results.append(node('p', 'This game may have started or its schedule may have changed. Search Market history for saved captures.'));
+    results.append(node('p', ambiguous
+      ? 'This link matches more than one start. Choose the game and start from the Games list.'
+      : 'This game may have started or its schedule may have changed. Search Market history for saved captures.'));
     return;
   }
   results.append(node('p', game.sport + ' · ' + dateTime(game.starts_at), 'research-muted'));
   const history = node('a', 'View game history', 'research-button');
-  const saved = new URLSearchParams({view:gamesPath === '/games' ? 'history' : 'captures', event_id:game.history_event_id || game.id,
+  const primary = game.members?.find(member => member.id === game.id);
+  const saved = new URLSearchParams({view:gamesPath === '/games' ? 'history' : 'captures',
+    event_id:game.source_event_id || game.history_event_id || primary?.event_id || game.id,
+    game_start:game.source_start || game.starts_at,
     upcoming_game:query.get('upcoming_game'), game_filters:gameFilters(query).toString()});
+  if (primary && !game.source_event_id) saved.set('provider', primary.provider);
+  if (query.get('upcoming_start')) saved.set('upcoming_start', query.get('upcoming_start'));
   history.href = gamesPath + '?' + saved;
   history.onclick = event => {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -294,6 +313,16 @@ function renderGame(game, query, navigate, disclosureState, focusHeading, resear
   actions.append(history, watch);
   results.append(actions);
   if (research) results.append(research);
+  if (game.members?.length) {
+    const list = node('ul');
+    const reasons = {occurrence_identity_conflict:'Team or event evidence conflicts',
+      occurrence_unmatched:'Cross-source match unverified', ambiguous_occurrence:'More than one possible game'};
+    for (const member of game.members) {
+      const reason = reasons[member.membership];
+      list.append(node('li', `${member.provider === 'sportsgameodds' ? 'SportsGameOdds' : venue(member.provider)} · ${member.title || member.event_id} · ${dateTime(member.start)} · ${member.event_id}${reason ? ' · ' + reason : ''}`));
+    }
+    results.append(disclosure('sources', 'Game sources', list, disclosureState));
+  }
   if (Object.values(game.markets).some(market => !Array.isArray(market.references) || !Array.isArray(market.alternates))) {
     results.append(node('p', 'Some market details are unavailable. Showing the prices received.', 'research-muted'));
   }
@@ -302,13 +331,22 @@ function renderGame(game, query, navigate, disclosureState, focusHeading, resear
     section.dataset.upcomingAnchor = family;
     section.append(node('h3', families[family]));
     const references = market.references || [];
-    const alternates = market.alternates || [];
+    const alternates = (market.alternates || []).filter(offer => offer.role !== 'unknown');
+    const unclassified = (market.alternates || []).filter(offer => offer.role === 'unknown');
     if (market.main.length) section.append(offerList(market.main, family));
     else if (!references.length) section.append(node('p', 'No current main lines.', 'research-muted'));
     if (references.length) {
       const label = references.some(offer => isTradingVenue(offer.book)) ? 'SportsGameOdds main lines' : 'Sportsbook main lines';
       section.append(disclosure(family + ':references', label,
         offerList(references, family), disclosureState, !market.main.length));
+    }
+    if (market.alternate_references?.length) {
+      section.append(disclosure(family + ':alternate-references', 'SportsGameOdds alternate lines',
+        offerList(market.alternate_references, family), disclosureState));
+    }
+    if (unclassified.length) {
+      section.append(disclosure(family + ':unclassified', 'Unclassified lines (' + unclassified.length + ')',
+        offerList(unclassified, family), disclosureState));
     }
     if (alternates.length) {
       const best = number(alternates[0].ev);
@@ -387,7 +425,10 @@ export function showUpcoming(query, navigate) {
     form.elements.namedItem('search').focus({preventScroll: true});
   };
   const request = new URLSearchParams();
-  if (event) request.set('event', event);
+  if (event) {
+    request.set('event', event);
+    if (query.get('upcoming_start')) request.set('start', query.get('upcoming_start'));
+  }
   else for (const name of [...fields, 'offset']) if (query.get(name)) request.set(name, query.get(name));
   const state = {query, request, event, navigate};
   upcoming = state;
@@ -473,12 +514,17 @@ function renderUpcoming(state, packet) {
   let message = '';
   if (event) {
     const game = packet.rows[0];
-    if (game && !game.id.includes(':') && state.researchStart !== game.starts_at) {
-      state.researchStart = game.starts_at;
-      state.researchPanel = gameResearch(game.history_event_id || game.id, game.starts_at);
+    const researchId = game?.source_event_id ?? (game && !game.id.includes(':') ? game.id : null);
+    const researchStart = game?.source_start || game?.starts_at;
+    const researchKey = researchId && JSON.stringify([researchId, researchStart]);
+    if (state.researchKey !== researchKey) {
+      state.researchKey = researchKey;
+      state.researchPanel = researchKey ? gameResearch(researchId, researchStart) : undefined;
+    }
+    if (state.researchPanel) {
       state.researchPanel.querySelector('summary').dataset.upcomingControl = 'research';
     }
-    renderGame(game, query, navigate, disclosureState, !state.packet, state.researchPanel);
+    renderGame(game, query, navigate, disclosureState, !state.packet, state.researchPanel, packet.ambiguous_game);
   }
   else if (packet.rows.length) {
     const view = grid(packet.rows, query, navigate);
@@ -489,7 +535,9 @@ function renderUpcoming(state, packet) {
       (packet.total_is_partial ? ' from available prices' : '');
     pageButtons(packet, query, navigate);
     if (returnToGame) {
-      const row = [...view.querySelectorAll('[data-upcoming-id]')].find(item => item.dataset.upcomingId === returnToGame);
+      const row = [...view.querySelectorAll('[data-upcoming-id]')].find(item =>
+        item.dataset.upcomingId === returnToGame.id && (!returnToGame.start ||
+        Date.parse(item.dataset.upcomingStart) === Date.parse(returnToGame.start)));
       row?.querySelector('a')?.focus();
       returnToGame = null;
     }
@@ -529,7 +577,12 @@ async function readUpcoming(state) {
     if (controller.signal.aborted) return;
     if (!response.ok || !Array.isArray(packet?.rows) || !Number.isFinite(Date.parse(packet.read_at)) || packet.partial)
       throw Error(packet?.message || packet?.error || 'Current prices could not be read.');
-    if (state.event && (packet.rows.length > 1 || packet.rows.some(game => game.id !== state.event))) {
+    if (state.event && (packet.rows.length > 1 || packet.rows.some(game => {
+      const start = state.request.get('start');
+      if (!start && game.id === state.event) return false;
+      return !game.members?.some(member => member.id === state.event &&
+        (!start || Date.parse(member.start) === Date.parse(start)));
+    }))) {
       throw Error('The stored response did not match this game.');
     }
     if (packet.rows.some(game => !game || typeof game.id !== 'string' || !game.markets ||

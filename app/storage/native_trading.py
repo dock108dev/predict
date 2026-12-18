@@ -154,7 +154,7 @@ def anchors(db, at, *, novig_events=(), novig_starts=()):
     return rows
 
 
-def reference_inputs(eid, observations, at, *, paper=False):
+def reference_inputs(eid, observations, at, *, paper=False, kickoff=None):
     def eligible(price):
         if paper:
             # Preserve the current paper policy and its archived witnesses.
@@ -169,7 +169,8 @@ def reference_inputs(eid, observations, at, *, paper=False):
             eid: [
                 entry
                 for entry in observations
-                if eligible(entry["facts"])
+                if (kickoff is None or entry["facts"].get("starts_at") and stamp(entry["facts"]["starts_at"]) == kickoff)
+                and eligible(entry["facts"])
             ]
         }
     )
@@ -179,7 +180,10 @@ def reference(record, game_link, observations, *, at, paper=False):
     if game_link["status"] != "matched":
         return None, None, game_link["reason"]
     if not isinstance(observations, math.ReferenceInputs):
-        observations = reference_inputs(game_link["sgo_event_id"], observations, at, paper=paper)
+        observations = reference_inputs(game_link["sgo_event_id"], observations, at, paper=paper,
+                                        kickoff=stamp(game_link["sgo_start"]) if game_link.get("sgo_start") else None)
+    if record["market_identity"].get("period", "full_game") != "full_game":
+        return None, None, "reference_period_unverified"
     try:
         result = math.reference(record, observations, at=at, include_required_prices=not paper)
     except ValueError as exc:
@@ -277,7 +281,7 @@ def event_league(record):
     return record["event"]["competition"]
 
 
-def publish(db, observations, *, at, prune=False, reference_only=False, timing=None, sgo_delivery=None):
+def publish(db, observations, *, at, prune=False, reference_only=False, timing=None, sgo_delivery=None, identity_only=False):
     """One ordered current observation per exact native selection across restarts."""
     at = stamp(at)
     from app.collection.current_storage_policy import BOARD_SQL_BYTE_CAP, board_sql_usage, require_disk_space
@@ -528,15 +532,19 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 if timing_link["status"] == "matched":
                     pregame_clock.note(pregame_clocks, timing_link, venue=receipt["venue"],
                                        native_event_id=record["quote"]["source"]["native_event_id"])
+            if identity_only and prior_link and not prior_link.get("reference_publication_reason") and all(
+                prior_link.get(key) == game_link.get(key) for key in (*_DASHBOARD_OCCURRENCE, "status", "reason")
+            ):
+                continue
             eid = game_link.get("sgo_event_id")
-            if eid not in cached:
-                rows = (
-                    read_event(db, eid, bookmakers=CURRENT_BOOKS.union(math.BEST_BOOKS), dashboard=True)
-                    if eid
-                    else []
-                )
-                cached[eid] = reference_inputs(eid, rows, at), rows
-            indexed, rows = cached[eid]
+            source_start = stamp(game_link["sgo_start"]) if game_link.get("sgo_start") else None
+            if (eid, source_start) not in cached:
+                rows = (read_event(db, eid, bookmakers=CURRENT_BOOKS.union(math.BEST_BOOKS), dashboard=True)
+                        if eid else [])
+                if source_start is not None:
+                    rows = [row for row in rows if stamp(row["facts"]["starts_at"]) == source_start]
+                cached[eid, source_start] = reference_inputs(eid, rows, at), rows
+            indexed, rows = cached[eid, source_start]
             ref, reference_until, reason = reference(record, game_link, indexed, at=at)
             if matching_started is not None:
                 matching_seconds += monotonic() - matching_started

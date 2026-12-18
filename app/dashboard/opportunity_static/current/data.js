@@ -26,7 +26,7 @@ function navigate(query,replace=false){history[replace?'replaceState':'pushState
 function formFilters(){const query=new URLSearchParams();for(const [id,key]of Object.entries(fields))if(id!=='view'&&$(id).value.trim())query.set(key,$(id).value.trim());if($('alternates').checked)query.set('include_alternates','1');return query;}
 function appliedFilters(query,historical){
  const filters=new URLSearchParams();
- for(const key of [...Object.values(fields),'include_alternates','event_id']){
+ for(const key of [...Object.values(fields),'include_alternates','event_id','game_start']){
   if(key==='view'||historical&&['sort','include_alternates'].includes(key))continue;
   const value=query.get(key)||(key==='sport'?query.get('league'):key==='sort'?'capture_desc':null);
   if(value?.trim())filters.set(key,value.trim());

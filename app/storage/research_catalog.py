@@ -121,7 +121,7 @@ STATUS = """CASE WHEN venue IS NULL THEN 'unavailable'
  WHEN net_ev>0 THEN 'positive' WHEN net_ev<0 THEN 'negative'
  WHEN net_ev=0 THEN 'zero' ELSE 'unavailable' END"""
 FILTERS = ('provider', 'original_bookmaker_id', 'sport', 'family', 'event_id')
-READ_FILTERS = (*FILTERS, 'search', 'calculation_status', 'max_age_minutes', 'date', 'reference_scope',
+READ_FILTERS = (*FILTERS, 'search', 'calculation_status', 'max_age_minutes', 'date', 'game_start', 'reference_scope',
                 'include_alternates', 'sort')
 SCOPED_SELECTIONS = ('game_id', 'contract_id', 'exact_bet_id')
 
@@ -166,6 +166,9 @@ def selection(filters):
     if filters.get('date'):
         clauses.append("(game_start_at AT TIME ZONE 'America/New_York')::date=%s::date")
         args.append(filters['date'])
+    if filters.get('game_start'):
+        clauses.append("game_start_at=%s::timestamptz")
+        args.append(filters['game_start'])
     if filters.get('game_id'):
         clauses.append('game_id=%s')
         args.append(filters['game_id'])

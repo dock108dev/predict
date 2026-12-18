@@ -58,16 +58,21 @@ def repair_registry():
 def resolve_team(team, competition, venue):
     """Exact observed name/native ID; safeName is evidence, never a fuzzy alias."""
     reg=repair_registry()
-    resolutions=[reg.resolve('team',team.get(k),league=competition,venue=venue,environment='production',native_id=team.get('id')) for k in ('name','safeName') if team.get(k)]
-    # Unmapped IDs may bind by exact names. A mapped ID disagreeing with an
-    # unknown display abbreviation needs its exact full name; a known different
-    # team is a contradiction.
-    known={r.canonical_id for r in resolutions if r.status=='resolved'}
-    if any(r.status=='conflicting' and len(r.candidates)>1 for r in resolutions) or len(known)>1:return None
-    if len(known)==1:return next(iter(known))
-    if competition in ('NCAAF','NCAAB'):
-        return college_entrant(team.get('safeName') or team.get('name'),competition)
-    return None
+    labels = [team[key] for key in ('name', 'safeName') if team.get(key)]
+    typed = reg.resolve('team', league=competition, venue=venue, environment='production',
+                        native_id=team.get('id')).canonical_id
+    named = set()
+    for label in labels:
+        result = reg.resolve('team', label, league=competition, venue=venue)
+        if result.status == 'resolved':
+            named.add(result.canonical_id)
+        elif result.status == 'ambiguous':
+            if typed and typed not in result.candidates:
+                return None
+        elif competition in ('NCAAF', 'NCAAB') and (entrant := college_entrant(label, competition)):
+            named.add(entrant)
+    candidates = named | ({typed} if typed else set())
+    return next(iter(candidates)) if len(candidates) == 1 else None
 
 
 @lru_cache(maxsize=1024)

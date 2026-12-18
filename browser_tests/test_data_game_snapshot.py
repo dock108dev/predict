@@ -289,7 +289,12 @@ class DataGameSnapshot(PregameFixture):
             assert abs(await page.evaluate("scrollY") - scroll) <= 1
 
             refresh = page.get_by_role("button", name="Reload prices")
-            match = "**/api/research/data-upcoming?event=event"
+            def match(url):
+                parsed = urlsplit(url)
+                query = parse_qs(parsed.query)
+                return (parsed.path == "/api/research/data-upcoming"
+                        and query.get("event") == ["event"]
+                        and stamp(query["start"][0]) == stamp(kickoff))
             await page.route(match, lambda route: route.fulfill(json=a), times=1)
             await refresh.click()
             await expect(page.locator("#data-upcoming-results")).to_have_attribute(

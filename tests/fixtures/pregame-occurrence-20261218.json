@@ -1,0 +1,3084 @@
+{
+  "description": "Retained schedule and reference facts at the original clock. Native offer identities come from incident heads, including one exact older Colorado State snapshot. The six reported displayed odds supply replay prices. Depth, fee terms, and other replay book clocks are synthesized. The older Colorado State head has no replay depth.",
+  "clock": "2026-12-18 18:49:12.687879+00:00",
+  "events": [
+    "1XWtSb9uoALdAIYB0bWe",
+    "egSmJ7pt4Ymg0zFOCQge",
+    "KVnr3wV8YjpVVIg1vzkB",
+    "R31HbcFWRx4ZwSpZ7C40"
+  ],
+  "frames": {
+    "1XWtSb9uoALdAIYB0bWe": {
+      "event_id": "1XWtSb9uoALdAIYB0bWe",
+      "provider": "sportsgameodds",
+      "starts_at": "2026-12-18T19:30:00.000Z",
+      "received_at": "2026-12-18T18:25:38.446164+00:00",
+      "event_context": {
+        "phase": "pregame",
+        "teams": {
+          "away": {
+            "id": "CINCINNATI_NCAAF",
+            "name": "Cincinnati"
+          },
+          "home": {
+            "id": "ALABAMA_NCAAF",
+            "name": "Alabama"
+          }
+        },
+        "league": "NCAAF",
+        "scores": {},
+        "status": {
+          "live": false,
+          "ended": false,
+          "status": null,
+          "delayed": false,
+          "started": false,
+          "canceled": null,
+          "cancelled": false,
+          "completed": false,
+          "finalized": false,
+          "postponed": null,
+          "suspended": null
+        },
+        "game_results": {},
+        "starts_at_original": "2026-12-18T19:30:00.000Z",
+        "bookmaker_event_links": {
+          "novig": {
+            "host": "novig.com",
+            "path": "/event-markets/01a2511d-626e-78a1-90ee-d41e39f3e42a/sportsgameodds"
+          },
+          "caesars": {
+            "host": "sportsbook.caesars.com",
+            "path": "/us/nj/bet/americanfootball/4fb90118-39cc-4642-906c-a26edf416e2d/cincinnati-bearcats-at-alabama-crimson-tide"
+          },
+          "fanduel": {
+            "host": "sportsbook.fanduel.com",
+            "path": "/football/-/36409360"
+          },
+          "pinnacle": {
+            "host": "www.pinnacle.com",
+            "path": "/en/football/ncaa/cincinnati-vs-alabama/1641857836"
+          },
+          "draftkings": {
+            "host": "sportsbook.draftkings.com",
+            "path": "/event/35159059"
+          },
+          "polymarket": {
+            "host": "polymarket.com",
+            "path": "/event/cfb-cin-ala-2026-12-18"
+          }
+        }
+      },
+      "receipt_sha256": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365"
+    },
+    "KVnr3wV8YjpVVIg1vzkB": {
+      "event_id": "KVnr3wV8YjpVVIg1vzkB",
+      "provider": "sportsgameodds",
+      "starts_at": "2026-12-18T19:00:00.000Z",
+      "received_at": "2026-12-18T18:34:49.064036+00:00",
+      "event_context": {
+        "phase": "pregame",
+        "teams": {
+          "away": {
+            "id": "PIEDMONT_NCAAB",
+            "name": "Piedmont Lions"
+          },
+          "home": {
+            "id": "CHARLESTON_SOUTHERN_NCAAB",
+            "name": "Charleston Southern Buccaneers"
+          }
+        },
+        "league": "NCAAB",
+        "scores": {},
+        "status": {
+          "live": false,
+          "ended": false,
+          "status": null,
+          "delayed": false,
+          "started": false,
+          "canceled": null,
+          "cancelled": false,
+          "completed": false,
+          "finalized": false,
+          "postponed": null,
+          "suspended": null
+        },
+        "game_results": {},
+        "previous_starts_at": [
+          "2026-12-18T18:00:00.000Z"
+        ],
+        "starts_at_original": "2026-12-18T19:00:00.000Z",
+        "bookmaker_event_links": {
+          "polymarket": {
+            "host": "polymarket.com",
+            "path": "/event/cbb-piedmo-chsou-2026-12-18"
+          }
+        }
+      },
+      "receipt_sha256": "fe011857c7a7ca62eefbd951c4f9d6659dd59ae7b1a633d5b3eee45c86788055"
+    },
+    "R31HbcFWRx4ZwSpZ7C40": {
+      "event_id": "R31HbcFWRx4ZwSpZ7C40",
+      "provider": "sportsgameodds",
+      "starts_at": "2026-12-18T19:00:00.000Z",
+      "received_at": "2026-12-18T18:35:28.101888+00:00",
+      "event_context": {
+        "phase": "pregame",
+        "teams": {
+          "away": {
+            "id": "LOYOLA_CHICAGO_NCAAB",
+            "name": "Loyola Chicago"
+          },
+          "home": {
+            "id": "FLORIDA_ATLANTIC_NCAAB",
+            "name": "Florida Atlantic Owls"
+          }
+        },
+        "league": "NCAAB",
+        "scores": {},
+        "status": {
+          "live": false,
+          "ended": false,
+          "status": null,
+          "delayed": false,
+          "started": false,
+          "canceled": null,
+          "cancelled": false,
+          "completed": false,
+          "finalized": false,
+          "postponed": null,
+          "suspended": null
+        },
+        "game_results": {},
+        "starts_at_original": "2026-12-18T19:00:00.000Z",
+        "bookmaker_event_links": {
+          "novig": {
+            "host": "novig.com",
+            "path": "/event-markets/01a27b16-f070-7dd0-ae91-585078ae5003/sportsgameodds"
+          },
+          "betmgm": {
+            "host": "www.nj.betmgm.com",
+            "path": "/en/sports/events/loyola-chicago-at-florida-atlantic-neutral-venue-20197043"
+          },
+          "fanduel": {
+            "host": "sportsbook.fanduel.com",
+            "path": "/basketball/-/36449230"
+          },
+          "pinnacle": {
+            "host": "www.pinnacle.com",
+            "path": "/en/basketball/ncaa/loyola-chicago-vs-florida-atlantic/1642077282"
+          },
+          "draftkings": {
+            "host": "sportsbook.draftkings.com",
+            "path": "/event/35213127"
+          },
+          "polymarket": {
+            "host": "polymarket.com",
+            "path": "/event/cbb-flatl-loych-2026-12-18"
+          }
+        }
+      },
+      "receipt_sha256": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63"
+    },
+    "egSmJ7pt4Ymg0zFOCQge": {
+      "event_id": "egSmJ7pt4Ymg0zFOCQge",
+      "provider": "sportsgameodds",
+      "starts_at": "2026-12-18T21:30:00.000Z",
+      "received_at": "2026-12-18T18:36:09.901920+00:00",
+      "event_context": {
+        "phase": "pregame",
+        "teams": {
+          "away": {
+            "id": "COLORADO_STATE_NCAAB",
+            "name": "Colorado State Rams"
+          },
+          "home": {
+            "id": "NEVADA_NCAAB",
+            "name": "Nevada Wolf Pack"
+          }
+        },
+        "league": "NCAAB",
+        "scores": {},
+        "status": {
+          "live": false,
+          "ended": false,
+          "status": null,
+          "delayed": false,
+          "started": false,
+          "canceled": null,
+          "cancelled": false,
+          "completed": false,
+          "finalized": false,
+          "postponed": null,
+          "suspended": null
+        },
+        "game_results": {},
+        "previous_starts_at": [
+          "2026-12-19T01:30:00.000Z"
+        ],
+        "starts_at_original": "2026-12-18T21:30:00.000Z",
+        "bookmaker_event_links": {
+          "novig": {
+            "host": "novig.com",
+            "path": "/event-markets/01a27ba0-6965-7531-82ae-cecc22e27051/sportsgameodds"
+          },
+          "betmgm": {
+            "host": "www.nj.betmgm.com",
+            "path": "/en/sports/events/colorado-state-at-nevada-neutral-venue-20197044"
+          },
+          "fanduel": {
+            "host": "sportsbook.fanduel.com",
+            "path": "/basketball/-/36449233"
+          },
+          "pinnacle": {
+            "host": "www.pinnacle.com",
+            "path": "/en/basketball/ncaa/colorado-state-vs-nevada/1642100866"
+          },
+          "draftkings": {
+            "host": "sportsbook.draftkings.com",
+            "path": "/event/35213128"
+          },
+          "polymarket": {
+            "host": "polymarket.com",
+            "path": "/event/cbb-colst-nevada-2026-12-18"
+          }
+        }
+      },
+      "receipt_sha256": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011"
+    }
+  },
+  "reference": [
+    {
+      "input_id": "fe0e0eb590126e409de8a9a9e24667bd469736a0c3a2a3448fde4f24f1cebf22",
+      "revision": "6040c3e2bdc7008fcae2afa34abc2c57d3b8ab418f31bbcb8dad606c91a89a50",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "caesars",
+        "side": "over",
+        "line": "148.5",
+        "source_at": "2026-12-18T18:35:20.000Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "fb178f5df28f455b803f9f290a02140f3736f69f74272352a29ee40f1b7ae5b9",
+      "revision": "20fa1cbd511ba234f07acc56b293af56616fbabd18f0a5a65a4b4051f61c7f5e",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "draftkings",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:35:57.677Z",
+        "price_american": "-219",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "f5a5dc7879e62de86c7e8aa3884886c7d3159b3230947a4d75f9a21f7529f03d",
+      "revision": "e1e5a71643958845cea6eb66c26bcb223e59f13cf014ebd31a7b185ff405161f",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "fanduel",
+        "side": "under",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:35:40.330Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "f05776cca487066e97fed78daf926d39e86d448befde34cb683598d4e50c802c",
+      "revision": "48901f3a0c4681db77205e75ad54f07112a030a5b32b1c859ca09a59d789f05a",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "betmgm",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:35:00.032Z",
+        "price_american": "+180",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "edb6cbc4940a8b93445c4289ec16586ace1adc025d3b00a1c992528bed8315a1",
+      "revision": "e67f4d38d094026076441fc5b1f707b59b21a6cb16184fffea6a4a4bce24f9e6",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "prophetexchange",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:35:00.032Z",
+        "price_american": "+192",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "e02451e4beb9bad34abf0a519e9ad3de5f2e47d01ef51a2a3a6735add0ebed45",
+      "revision": "da440e7573f36e214d0f8f2884f3f21cc064675534f1fc4e0f7a431844bc3ec5",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "caesars",
+        "side": "home",
+        "line": "-5",
+        "source_at": "2026-12-18T18:35:20.000Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "dc346722ccbcb1caa0354a4084867208be63c98b1cb6a96bc51716982d222b08",
+      "revision": "79078f1606e38d1a26993bd37cde5d2bebc0fb744c932d4f7e1c1c55120b90f9",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "kalshi",
+        "side": "away",
+        "line": "4.5",
+        "source_at": "2026-12-18T18:35:42.352Z",
+        "price_american": "+101",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "d3b5bcb4f312909c585a7b44cdcc52631bc0509f61dff99f243991f1a6676dba",
+      "revision": "2c9e810aef7b01d40ecc85a4909ab12ccbb3d958323ec2955424f6b37c773789",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "fanduel",
+        "side": "over",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:35:40.330Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "d173d6d204f7b93d555a0f78e35b51fa4dbe24c69071e7a7a2b9b461af3be922",
+      "revision": "5273b0e6970c0a9c42f0ede0c88e1f385f0bfbba50b35e4721cc2bae2c782a33",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "kalshi",
+        "side": "over",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:35:43.702Z",
+        "price_american": "-103",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "cef57071184e969ba51b2b99b2c995a76b931af563351ce6eb37eeef21b9e376",
+      "revision": "2c5549fd4615cdafb2c4beee269fdf5601c8f8fdb5c72d6ac75a3647fd547854",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "fanduel",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:35:40.330Z",
+        "price_american": "+168",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "ce6e060ae74a39b832c35fb13519e1fc96362c01367b4a77f0fa010cd23ae7e7",
+      "revision": "7b467eb961594acc46baa75617e35825fda9dbd096cae91d5c008798e98bfbe4",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "draftkings",
+        "side": "over",
+        "line": "148.5",
+        "source_at": "2026-12-18T18:35:57.677Z",
+        "price_american": "-113",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "cbe92c4a21d44836e3d10cbeeea0bf1c0b440e33b776e2dde5e65328c48a8ec7",
+      "revision": "689740175a2e232b5358e83dcbdaf2b65f94b732cfa66ac1327814c6984899f3",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "prophetexchange",
+        "side": "under",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:35:00.032Z",
+        "price_american": "-113",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "cae0f754c73b3541e7c8f2925489febc9304eac125dbfb1d861a5cf8fb1cab54",
+      "revision": "be14add0373d5f748c9e0e048a7b96ea2a2e27f5ba20f2c866932adbea4e2caa",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "kalshi",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:35:40.451Z",
+        "price_american": "+181",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "c396ec7a9ce3899bcf89cb15ecd8ca0fc91ff94b43906e19733c6f7d68615c4c",
+      "revision": "df16271520ea45092454ff12f39c373111f889334c1b5b8e7047765e9dc76323",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "draftkings",
+        "side": "home",
+        "line": "-4.5",
+        "source_at": "2026-12-18T18:35:57.677Z",
+        "price_american": "-114",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "b28e51518dd042ffbb293bb841e152c6dd2419d342448d5ea1924d9a2d6e6d89",
+      "revision": "36dd62f2b90e27fdae322f067df9d8f33587b6056e337cef36a8c5fbbf6c1628",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "caesars",
+        "side": "under",
+        "line": "148.5",
+        "source_at": "2026-12-18T18:35:20.000Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "aebaea8d4339e3a83e67b714bf3b736b08342887bc13ac107cc378aa4868848c",
+      "revision": "a41d123603bdd1883b9b15faabe76b6881134d1724d1a2dfbea6f5ac4dd08bbd",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "novig",
+        "side": "over",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:35:42.645Z",
+        "price_american": "+104",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "ae5797cc2dc6067f9b575293413c5a5dfdb493f693f276e4bd97bd141d4afedb",
+      "revision": "ecd9b8d70821bcb0285bcf22fda759635287229cd33ab1e3de211b2f56cb246f",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "novig",
+        "side": "under",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:35:42.645Z",
+        "price_american": "-111",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "a633cb8793d48231f7e35253e94e5f85ae1ef4522bbe51b89900fb2d8dd37841",
+      "revision": "8b1ef558daeec6106789c32d26ac81c5e90decbdf9e46d9ae9d78c11ebfcf7ac",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "novig",
+        "side": "away",
+        "line": "4.5",
+        "source_at": "2026-12-18T18:35:42.645Z",
+        "price_american": "+106",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "a4bd794b0b9cc11b8febd4e035e8ef49166f632b74a2e75dc13ee021a978cf2c",
+      "revision": "5b9ccb370fe1d30639cf36349a1c918fee049359a889d3fea023df0e6f039ced",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "fanduel",
+        "side": "home",
+        "line": "-4.5",
+        "source_at": "2026-12-18T18:35:40.330Z",
+        "price_american": "-120",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "a1f75ce854a748f46547c59fe0ce3e9ca52e8418f9de2a915806eff903831c91",
+      "revision": "399cb221fb6de3fe9871ae1ee0dab93cf2b60d4ba84bdcc9a137e58a47afe048",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "fanduel",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:35:40.330Z",
+        "price_american": "-205",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "9df5ade596425e541c138cb85700b1e1c5c75c868a8dc1064c0ad83643a0e2f2",
+      "revision": "bf3f8918646968de9f502091f3f0cc7eef9ebf7d1bd8b0676a28871ddea3f8a7",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "kalshi",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:35:40.451Z",
+        "price_american": "-218",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "9ccc6635caa611b49375fa7dec3bbc5cc17adece0e4ba59c1742f219d8e4a2f0",
+      "revision": "885b158e0d6b489d7c8eaea41336b9a0fdf39b0ea8830cc83b9caab4b244aedb",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "prophetexchange",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:35:00.032Z",
+        "price_american": "-200",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "99fe65fc6e7c2e27236c215fc7e43184e602cd72764c48e152a55667918224fd",
+      "revision": "20e89b78e2aae0ed7ff660b0bf2907ce69f25b191830a297def15875face6619",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "draftkings",
+        "side": "away",
+        "line": "4.5",
+        "source_at": "2026-12-18T18:35:57.677Z",
+        "price_american": "-106",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "93f91b4f35a9d62a9b14b33c13de3bf350138122e60b3ce840cab1e1032677d3",
+      "revision": "dbe067272c98d0a705ab998b83d479c275f9c0bab602a682319239a20f615729",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "fanduel",
+        "side": "away",
+        "line": "4.5",
+        "source_at": "2026-12-18T18:35:40.330Z",
+        "price_american": "-102",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "7f88e7589b479a31ab4b9eb0e690b274a9e157c73069064d50720c91cccdbaca",
+      "revision": "7643abff46eb551de55cc8e630894b40533da39dea6309c18dde4d0d19653dba",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "caesars",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:35:20.000Z",
+        "price_american": "+185",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "7ee1a25bb7cc7597aa4655fa42ddd3246a9098e821ebda6257e3952630478dcf",
+      "revision": "7c66afa02dbbd546ac3ac32960fbe9b00c0dd5ca74c86870f5e67a8830eeed88",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "caesars",
+        "side": "away",
+        "line": "5",
+        "source_at": "2026-12-18T18:35:20.000Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "60bacbb60603733ae1f1650ea61c87b9d36aa2ace42967dfc5dcf8e14e3e1e68",
+      "revision": "bcdb721ab560388c227cf2852959a6f05a817058a5fa76b8b59064dff8a4849b",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "betmgm",
+        "side": "home",
+        "line": "-4.5",
+        "source_at": "2026-12-18T18:35:00.032Z",
+        "price_american": "-118",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "56fd12c54941fc89d31db5189f78521ad55687ac552785117fe040b3c54a92b7",
+      "revision": "85090afc685eb8b5e6a3dec3c753d6a5ea1274bae256b6ac05414fcaa385cdc8",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "prophetexchange",
+        "side": "over",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:35:00.032Z",
+        "price_american": "+110",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "5527ea3e88eb32520e933ba6ce374d9812030bc07ffb60f98c3e57b2f75f370e",
+      "revision": "7e7cd5de9c2d4de97cdd13f62d80ca7e7a9c5e36eb0e0aaafb81d383fdbca0a2",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "novig",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:35:42.645Z",
+        "price_american": "+194",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "537392b1ef3255c3d0ca3049e84c0577aef110d198161aa030f4c3062c975213",
+      "revision": "b2623ac5a48c46f6c048b7847ea5320c9c2a16e09fd344bf31eaffa05a6bc14a",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "betmgm",
+        "side": "under",
+        "line": "148.5",
+        "source_at": "2026-12-18T18:35:00.032Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "4aec8930637c60f52aedf9fd391b03b1640368d8f055dd919893667c018d2a46",
+      "revision": "9711fd502396efbb2e229d243a4ef7a9f106da940c213416f055d1773c71c426",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "prophetexchange",
+        "side": "home",
+        "line": "-4.5",
+        "source_at": "2026-12-18T18:35:00.032Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "4aa96e07e34204fc48b88dd9a2ca64f8542b5e188869ce6b1ef9e4f51be2d629",
+      "revision": "966ba2438206055ab5203fdede59a06f05696865d57b3500bc677464f70cafcd",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "betmgm",
+        "side": "over",
+        "line": "148.5",
+        "source_at": "2026-12-18T18:35:00.032Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "478f55cfc9d2f827f15a93a37fdcc6d0e4ff4b879c70a214453b1cc97a9ca10c",
+      "revision": "a1dc389b14eef29fffe27b0f50f30fb8223771107c1e54524ff2845f6c2f93c6",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "betmgm",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:35:00.032Z",
+        "price_american": "-222",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "45918bb4836183d5c21a80f0b3a87d51921db1688b9d8d7234272881efbf6bb3",
+      "revision": "da8615a5899a05c7c5b37d4504c8bf5b64bb1438489c665803a46dbcbdc19025",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "betmgm",
+        "side": "away",
+        "line": "4.5",
+        "source_at": "2026-12-18T18:35:00.032Z",
+        "price_american": "-102",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "457dfec59b2566e285c6aa18f8586a8c562744757c279bbeba3616036563a924",
+      "revision": "db5ed41ba7d1c7e3f463a6798060dea5376d9fd8d9f92f5260d4c5dd85fce184",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "novig",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:35:42.645Z",
+        "price_american": "-199",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "41ddb32dbf0f880203bdb983c929805fff44ffb6dc1bd659e60ac2918fa74439",
+      "revision": "6e077c06ede3a364bec957692aecdc1696563c827036289cafd2e97e7acb5d3c",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "draftkings",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:35:57.677Z",
+        "price_american": "+179",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "2ee2ff0dc6a4da2529c040963e31b979708dee31664c61a96185ad8677a033f0",
+      "revision": "1ac66a4ab73a91bc61c7edaba61211b112e9d035df463e46d31257724068dca2",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "draftkings",
+        "side": "under",
+        "line": "148.5",
+        "source_at": "2026-12-18T18:35:57.677Z",
+        "price_american": "-107",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "22b86a2323edf450e1f5682b9016bdba506272673581b81087af95dc7a0ec194",
+      "revision": "18579598ec5f853a2911a84ad3107d103e7fc76c6ac6450935382685e4d45a01",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "kalshi",
+        "side": "under",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:35:43.702Z",
+        "price_american": "-121",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "1a40d2422530001fc2dfef6444f929fa4df1f71d21d62c48a8fa065cd62c390b",
+      "revision": "3777fbaad43c3501d3eccd7ccf75df44c1840b50ac5dffb39eaa9e9d539c7327",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "prophetexchange",
+        "side": "away",
+        "line": "4.5",
+        "source_at": "2026-12-18T18:35:00.032Z",
+        "price_american": "+106",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "178ed94c5cda9fc828cfcef993371fe69d72b74a1aec49415008b75ae3ce27e9",
+      "revision": "a97e4dec55f7d42032637a092708735092c6f85819706c6048d5c6015f44d0a5",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "novig",
+        "side": "home",
+        "line": "-4.5",
+        "source_at": "2026-12-18T18:35:42.645Z",
+        "price_american": "-111",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "1752ca65c79333ae49325ce636e1687d856de50b8331ce8ed10e8cf4e6b1cc30",
+      "revision": "ccccc9a3568ae8e02384d337af65e7977830f23241227dc13131301c40dddf02",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "caesars",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:35:20.000Z",
+        "price_american": "-225",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "000a8310bf1ab5e4bce9485ebc999e97271ed77ef69a8359eb723b5e34853792",
+      "revision": "b674365e13172a21be9241f42bda44a721c06fb45389837d0636c6f5a81e83ab",
+      "receipt": "058a435c21af195f88ecf81d9c5a72a8194153ef931cbd5ad8a4bf947b052011",
+      "facts": {
+        "event_id": "egSmJ7pt4Ymg0zFOCQge",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "kalshi",
+        "side": "home",
+        "line": "-4.5",
+        "source_at": "2026-12-18T18:35:42.352Z",
+        "price_american": "-121",
+        "received_at": "2026-12-18T18:36:09.901920+00:00"
+      }
+    },
+    {
+      "input_id": "edf89ca79e6a9a1c17fd8f23aa5f9c33c220cdb6ff1994df23977ea90f750be6",
+      "revision": "22cd480b6f10667ed81c62792bc67879f531d08dc39dcfd5ef644e80c5f23700",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "caesars",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:21:56.000Z",
+        "price_american": "-135",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "e8153fb8570c3c1569210e17cad323504408a5d54d8336c4ce8e2baedaf3590c",
+      "revision": "70f2809675c64cf3ae068b45067c3b159c97090360d4153c20560e395a3b97d0",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "caesars",
+        "side": "away",
+        "line": "-2",
+        "source_at": "2026-12-18T18:21:56.000Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "df464fc144e8e980adb64dfcbef81cd55ce9bf1ec792f3b0bf1b26d0fc090f49",
+      "revision": "006fd1461b4f3b4183c8a4533a6c6e4625a9602016d3e8132bda68496fcf4c13",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "draftkings",
+        "side": "over",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:35:15.148Z",
+        "price_american": "-105",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "de98b68f7b03773ee0878caaa91d21fa2724db2b8f1aadf9f4fc447056955efd",
+      "revision": "99138bac2af00166f8ab646b56768ddc3324c45ae7cc92e6401ab40eb0c08895",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "draftkings",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:35:15.148Z",
+        "price_american": "-138",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "d6f461764c34bd117d2ad57c64d0eec928ea24712c578148db441a6240cfd95c",
+      "revision": "c2d545c4378f6b0bb2f62077bf4d220cc29bd2d5265b5e4e73e292d9520aca57",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "fanduel",
+        "side": "under",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:34:25.000Z",
+        "price_american": "-115",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "d598dc2a31218bd4662f0af9bd07c6d05b13ad38ad650c50e8f8b4f958839c56",
+      "revision": "d1d454a0e82b4738221cd9188d038851e798062992837ad3436c649c18c6f623",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "novig",
+        "side": "home",
+        "line": "2.5",
+        "source_at": "2026-12-18T18:35:09.878Z",
+        "price_american": "-106",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "d1e4036c913560d9529f9c21e17523d5664d8e856e51088f0f855c8f0ffdf93c",
+      "revision": "8bede1a7e4fe9f2a08b207be3a8eaf35f5578731c88636898697f964d4150f88",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "caesars",
+        "side": "home",
+        "line": "2",
+        "source_at": "2026-12-18T18:21:56.000Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "d1909afdf0c19c51339f2e7573fde8082b7b3e1bc24f7cca633ba65972cfc6cb",
+      "revision": "50cd5633706bc4bc2f8fda05eac5bdd8daea3bce9a6b29c1db1c59d768a72be5",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "betmgm",
+        "side": "home",
+        "line": "1.5",
+        "source_at": "2026-12-18T18:34:44.000Z",
+        "price_american": "-105",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "d17c759df5e5cb839d7def498a818da71fdb2ef06211e620d11995887044ef48",
+      "revision": "ad8b081a2d5eeb6f10f020953a9f1c334b3ad490101a4598883fd7114a51af1d",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "kalshi",
+        "side": "over",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:34:42.685Z",
+        "price_american": "-107",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "cf4a2fdbd8a7bc50f768da05befffba08760f78dd75ecc6654e497d9c44d348f",
+      "revision": "da97dbf1053458edf5a0995af4dfa9b92b6e2a71c6061d180752732b2d47051f",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "novig",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:35:09.878Z",
+        "price_american": "-130",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "ccf4c4d9f0e01a327d6958862855e7838b24127281290dced9d81e30f425ecbf",
+      "revision": "bab2c6539e6d136c2275613a3981db72af2eb5218b73da60afa43fdf835f7513",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "caesars",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:21:56.000Z",
+        "price_american": "+115",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "c796e01bd9ea21a19b05a7a2bf6f7dc81e489a443748fac1714973ca23092b22",
+      "revision": "7b2b5d658580c2a29bdaafd3e2e6e40c35e58c421c3e414123f15b9521ed0bf0",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "kalshi",
+        "side": "away",
+        "line": "-1.5",
+        "source_at": "2026-12-18T18:34:40.794Z",
+        "price_american": "-126",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "be36da3806265f06aff31b3baeae993c0d5ffc52b05163e840947e0ea022f9a8",
+      "revision": "00654d0109548f850bc870c7b5711cab54641ceb9df367884c43a506eaf3f21c",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "betmgm",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:34:44.000Z",
+        "price_american": "-140",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "9b33a9cc165d8478767049198162c05617041f548aeab0980757e1c037708a26",
+      "revision": "9e55153b60b7d68e7730a8082aad1a3cba8a86f4508cc71aa9267c1773b9f935",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "kalshi",
+        "side": "home",
+        "line": "1.5",
+        "source_at": "2026-12-18T18:34:40.794Z",
+        "price_american": "+105",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "9a771079bdb890bfa499595e78f26e96ec6213d585bdf04f138e0b1374ec97ee",
+      "revision": "be8f8106094d6afcae11cfe6bcef57857e49f79221f97b2630c364a6dc99f0e6",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "fanduel",
+        "side": "away",
+        "line": "-2.5",
+        "source_at": "2026-12-18T18:34:25.000Z",
+        "price_american": "-106",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "8a1da0c4350cca759583e0ecb0f5c613fbe1a78c8558e651d3f26922ddc5a324",
+      "revision": "48b456388c25eee434586a8718f7a4ac5ff6a65a603a264d3b0a1e8ade2b0407",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "draftkings",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:35:15.148Z",
+        "price_american": "+114",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "8a04c77e7663aee56d08afd09586b4704f62b4de04bdd24f0aa829f1008f8323",
+      "revision": "5e75ce653e30d43612520c18f7b66d9d57b6930ac1c894f1495b0c9bff5940f1",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "betmgm",
+        "side": "under",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:34:44.000Z",
+        "price_american": "-115",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "7d5cb15fd96cc7b7421efcc69a06e16503155d54f4ed6d9e4eec1a70b13345ae",
+      "revision": "9caad3974f39d4145b865ceff447f449dbb847d9244c63156be198f2f770a48d",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "novig",
+        "side": "under",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:35:09.878Z",
+        "price_american": "+100",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "7c065e89c7ca351059cdb81ff7635ea6975f09d7af00cb2b6af9eaf81c612ff0",
+      "revision": "98e74924e0a8d2393389e9301495011b314a94477e94bc9a2300fe7c2ca616a5",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "draftkings",
+        "side": "under",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:35:15.148Z",
+        "price_american": "-115",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "79b46ed03b9361ead4f9c9b4d7dfe05f19ca4259b6f91a477848bfa4b5af99e2",
+      "revision": "b2dd21ba211a9453fc5a863a3d18da81144c14a3fe7654a3a8ccfe6e73a9ba56",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "prophetexchange",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:16:00.000Z",
+        "price_american": "-127",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "78147ec6745b02e3f90a47369cc6c47855e2340f042875868c7c01ba5a3733ec",
+      "revision": "ed486e237663e41fe5386499372c65263af70425967701b21f81027e709bdad4",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "fanduel",
+        "side": "over",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:34:25.000Z",
+        "price_american": "-105",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "72fea16b93c70ec6c0b86783168a3d069ac5d3f81a7fd0e66b1e29802cd07058",
+      "revision": "a32103bc0bbbe4404e5193333b7372b2b4a74de1bcbfc1a9658c74c1b4ce05b2",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "prophetexchange",
+        "side": "over",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:16:00.000Z",
+        "price_american": "+100",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "702f3fa28b7f29e86e3a96cc8ff9696e767829e6ab123cbabf253977159bbf9f",
+      "revision": "5841af298c009a664f00a761428f365610ca8ea8c3c722c4eec64653cc98ef82",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "fanduel",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:34:25.000Z",
+        "price_american": "-134",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "6b49822ce0913a4f524733933660cbd51e30603a407a80e48fc26a68f4a7ac2a",
+      "revision": "a291f11a17e875bb5f691188ed6ad5e1f5f56c1567329d6c368c2251ce0cdf74",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "fanduel",
+        "side": "home",
+        "line": "2.5",
+        "source_at": "2026-12-18T18:34:25.000Z",
+        "price_american": "-114",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "5e7b96bf3b43b816dbff5f4ddb1298ffb6e031d30e87c726333790bc610660ce",
+      "revision": "8155068f9e62f500f652c1ba7d89815584b57428910f94c2d40151455271b6a0",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "novig",
+        "side": "over",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:35:09.878Z",
+        "price_american": "-102",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "5c11806e7ba2f5211f422d6010de0b2392924d94a3ad048e0f25bd5ba42593a2",
+      "revision": "307379ff18796b3a89140593bc1453dd212ab436763edf1bc2aa11411627e69a",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "prophetexchange",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:16:00.000Z",
+        "price_american": "+123",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "59f782d9f2063d78fa5588af4fcdb749f3804c0bb0dea25d245060af168054ea",
+      "revision": "d6581d1f0fbae6d05837d37e0c57cc848cd5c96d4d7473fc49484ba3e8fbb4e5",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "novig",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:35:09.878Z",
+        "price_american": "+127",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "56271440d3006e957227affb60d1904c03b124df103dd4df9497922b34fd5b20",
+      "revision": "1a427db9ffe731b7078ad2546af66978d0f345332a254324b7cdf1a816ec1799",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "draftkings",
+        "side": "away",
+        "line": "-1.5",
+        "source_at": "2026-12-18T18:35:15.148Z",
+        "price_american": "-120",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "533480c8aefe3eef9295829adc0a079ce51085b71fc2f93b128e5fea86e13517",
+      "revision": "3b4946319032f7a4e54a980e4c49e90a8029819943650887f6ae5650b2211087",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "prophetexchange",
+        "side": "home",
+        "line": "2.5",
+        "source_at": "2026-12-18T18:16:00.000Z",
+        "price_american": "-112",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "50809f355ef90a2bb4a93fedf382b98e67a06db66a0300fb5d3a03125ebdccf3",
+      "revision": "8f39dc538f9e20ca89c244b8794252087c6c116a129c876af30532d968018271",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "betmgm",
+        "side": "away",
+        "line": "-1.5",
+        "source_at": "2026-12-18T18:34:44.000Z",
+        "price_american": "-115",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "4ffeb46862eb9bab6f06514cb2b0e866243592c24c0a45e9fc320da8932d341a",
+      "revision": "ecdabe6f6c19b209e46eec45eeb16b8a855ce7256fc614fcbb471d99aeeb1491",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "prophetexchange",
+        "side": "away",
+        "line": "-2.5",
+        "source_at": "2026-12-18T18:16:00.000Z",
+        "price_american": "+110",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "46022efa0437bddac8f7f9ecdd72f2e8cf40de3167456c62e5c791709ebeb46d",
+      "revision": "c3dcd1acaff1e8fd2eeab0220b8874b2b40b016f4d42ca2f4bab57c2abdc59c4",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "caesars",
+        "side": "under",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:21:56.000Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "30c991d7c9d9f109520e8375561712a6896cfd7899664a6b48060feef3048a63",
+      "revision": "c88bc0bb13f628aba5d05c56e4ec725576d1f75cd9755859492bfbe55c83bc79",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "betmgm",
+        "side": "over",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:34:44.000Z",
+        "price_american": "-105",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "2f262bddf4b7087a0696c551ceb6d25d68b67501eb13fe3267547685ebb8cae0",
+      "revision": "1de13fbedbbeb0ea98581a4e18b39e0e2ba840668e7f60fcae8e06cbe9451c24",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "novig",
+        "side": "away",
+        "line": "-2.5",
+        "source_at": "2026-12-18T18:35:09.878Z",
+        "price_american": "+104",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "2c5426e64b1a26540f494e1461c2490304fa3b5fa53393eec1434ce283daf5b7",
+      "revision": "e28fdf3aa4e5b2461d5c6fd75a1521db2ef2ed3ba9dea32862746b869917e401",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "prophetexchange",
+        "side": "under",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:16:00.000Z",
+        "price_american": "-104",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "2ac859096c2c9f897b34c88892826f86bae80cde4a54178ad2e4d83ca8a9df44",
+      "revision": "23d2258108214d36b87a199b9584b8afef79bc18f9b4cf9168e4b7cfffa423b5",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "caesars",
+        "side": "over",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:21:56.000Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "271ac7d30a89ab6ec43c93097a90d13416621a3443966f7a87f30187e0148692",
+      "revision": "ba9d77180ee1eaa7fd25aa42a1835a69c25502eb52daed751f288ac860222a35",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "betmgm",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:34:44.000Z",
+        "price_american": "+115",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "2691f585b0d6b46eb7b53eb1eb6967b8b67e2d9a3f1196af120427d092c44086",
+      "revision": "1e18a5f007f23e20ae3bee919c67c2006eafb76cad54149f65148581f661a335",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "draftkings",
+        "side": "home",
+        "line": "1.5",
+        "source_at": "2026-12-18T18:35:15.148Z",
+        "price_american": "-101",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "1af023f1b841caf5d7d2631142f4da6d468f93de63f1128fc1d44be6ffb09ea0",
+      "revision": "de191dcd1da475df57d7d814f7466976bfad88dd8d94b18af1155c589d52efdf",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "kalshi",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:34:38.653Z",
+        "price_american": "+114",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "0dd91815b5778cc3112f6fec728a7a022c99cba3ad1fcdbc576642482eb35c3b",
+      "revision": "2b1a9bfa6808d6072d749d2adfebb948494e221a6782eb55f3291d912ea33414",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "kalshi",
+        "side": "under",
+        "line": "149.5",
+        "source_at": "2026-12-18T18:34:42.685Z",
+        "price_american": "-112",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "0bc28b9ecfec292b063442094523e5b6fc93d01a5c7e9a7a2980485fadb4340b",
+      "revision": "2d0927cd44bb4c184e1a405033078a97012eeed9c5dadabba89bcc237fc714ff",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "kalshi",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:34:38.653Z",
+        "price_american": "-137",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "0ae843a9981ddb0c967ebac7f325120550f90af759fff8eecaf741f43251fd0e",
+      "revision": "fabe0215c8b76d447264d6e2c39eaf8c2a80d7157b0704e98f47b3c4d8999821",
+      "receipt": "56d9c8731b4b86336c4cf463a501ae04edf1374f08b6a14e2a06cf744b80ac63",
+      "facts": {
+        "event_id": "R31HbcFWRx4ZwSpZ7C40",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "fanduel",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:34:25.000Z",
+        "price_american": "+112",
+        "received_at": "2026-12-18T18:35:28.101888+00:00"
+      }
+    },
+    {
+      "input_id": "9cf4e2d486737897cf26730924f53b82c70335ee965d2c000c53ef3045b60891",
+      "revision": "1296a69ba4e6d6c5f6af41f13062eda4d9521d61c49648efd1e46aae3194129f",
+      "receipt": "fe011857c7a7ca62eefbd951c4f9d6659dd59ae7b1a633d5b3eee45c86788055",
+      "facts": {
+        "event_id": "KVnr3wV8YjpVVIg1vzkB",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "kalshi",
+        "side": "home",
+        "line": "-45.5",
+        "source_at": "2026-12-18T18:34:40.794Z",
+        "price_american": "+114",
+        "received_at": "2026-12-18T18:34:49.064036+00:00"
+      }
+    },
+    {
+      "input_id": "793606caef6418a30f71ff4d5f34fdc751498bc225f4c54711963d80fa0d1b23",
+      "revision": "c036d12de055c1bec4e08cbca73a0f4b04b2e5dc2f0394ba50104a2029f60c15",
+      "receipt": "fe011857c7a7ca62eefbd951c4f9d6659dd59ae7b1a633d5b3eee45c86788055",
+      "facts": {
+        "event_id": "KVnr3wV8YjpVVIg1vzkB",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "kalshi",
+        "side": "under",
+        "line": "161.5",
+        "source_at": "2026-12-18T18:34:42.685Z",
+        "price_american": "+101",
+        "received_at": "2026-12-18T18:34:49.064036+00:00"
+      }
+    },
+    {
+      "input_id": "36db75a58dbf73548d019c0db080c29b39b447cfd4ed26ffe176d886bf4cc742",
+      "revision": "80a4abfbaf0fe964d6ec7f22841c3be40db0b27b64c26a7cf7a066d1f26f90f5",
+      "receipt": "fe011857c7a7ca62eefbd951c4f9d6659dd59ae7b1a633d5b3eee45c86788055",
+      "facts": {
+        "event_id": "KVnr3wV8YjpVVIg1vzkB",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "kalshi",
+        "side": "away",
+        "line": "45.5",
+        "source_at": "2026-12-18T18:34:40.794Z",
+        "price_american": "-168",
+        "received_at": "2026-12-18T18:34:49.064036+00:00"
+      }
+    },
+    {
+      "input_id": "14fa7b45aa515116e5a8877566195a5c47d61a7fad6efac692e5aa299014db19",
+      "revision": "beba2cf0d92a1acc362c6cf743055d6b2bce19a77531e5743973b33d2c37a02d",
+      "receipt": "fe011857c7a7ca62eefbd951c4f9d6659dd59ae7b1a633d5b3eee45c86788055",
+      "facts": {
+        "event_id": "KVnr3wV8YjpVVIg1vzkB",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "kalshi",
+        "side": "over",
+        "line": "161.5",
+        "source_at": "2026-12-18T18:34:42.685Z",
+        "price_american": "-126",
+        "received_at": "2026-12-18T18:34:49.064036+00:00"
+      }
+    },
+    {
+      "input_id": "f3dd540958c9c9e692faa31d2b27d6510dc122af79d8a7a3ee75e86e17e4494d",
+      "revision": "392038091f1b386a57bb8526618a8471190ab109fdeddc478c4195aaeb7bc54c",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "prophetexchange",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:13:55.000Z",
+        "price_american": "+495",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "ef0a936832bc6cef8fbff7d45e5fb187d338fbcc29c4f4aa37854cb8a4508af4",
+      "revision": "555bef477315c017f279443b4d1e75ac589b4af97f002ed554c3c7e84b2320c6",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "draftkings",
+        "side": "under",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:25:32.448Z",
+        "price_american": "-115",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "eb89a24c0c841ca66716c68abc18b1535bf766d5a6ed71c290e076ed90d3fa4f",
+      "revision": "05ba3bb0c6200bec79e511a794e7aa15e284357559949eb86fdd771e28cc7a42",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "fanduel",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:25:21.414Z",
+        "price_american": "+440",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "e4a2da9cbb4f51a723dbfd368f8c12b3403d82ef63a2f5869a6d807f315aef3e",
+      "revision": "7d951c34037a1f6e1220f63c493b4cc86838735157a553e9eb84670bc9a7e9fa",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "novig",
+        "side": "away",
+        "line": "13.5",
+        "source_at": "2026-12-18T18:25:27.583Z",
+        "price_american": "+111",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "d33e2915f3c0a974adcb1854f355bd45371edf29fd9d013d95b3d69a5c3484be",
+      "revision": "9c875047bc251513fdf1884911ff288d9062068ca91ab5237371bf8221f1d9d5",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "caesars",
+        "side": "home",
+        "line": "-14",
+        "source_at": "2026-12-18T18:24:17.000Z",
+        "price_american": "-104",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "d0a5c6b6a75288dc71cc386045b983982681d4f65d821662fa9047c95f693166",
+      "revision": "83a3a722b322a5eb3556f8084a110e883c1bc934b2641a99eeb02bebb18da5c5",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "caesars",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:24:17.000Z",
+        "price_american": "+425",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "cb531808a6b54703cc852ca8795f997e37a601e01c766b8c07565bb043396403",
+      "revision": "ed8a88a33415dcec942a79bd796a1c0c383f2cc6d3988b3ac845aab06c9dade8",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "draftkings",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:25:32.448Z",
+        "price_american": "-575",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "c2ac3e329074fd44e0a5b738a1bbccdcb965ccaac00cd2e5662fa38b5cb08cc1",
+      "revision": "2304e662068c30e7141b226c52b0490e47093134f44fe41ea5db7ef46a888733",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "fanduel",
+        "side": "home",
+        "line": "-13.5",
+        "source_at": "2026-12-18T18:25:21.414Z",
+        "price_american": "-120",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "afdea5409b409e5f5af873dd66c1ef7cb4b831acdd91ee47fb571aa06b6a401f",
+      "revision": "0697b45cb12e70d55649622b1cf29e0d2e3a808c7b71764572af97d3b802b184",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "draftkings",
+        "side": "away",
+        "line": "14",
+        "source_at": "2026-12-18T18:25:32.448Z",
+        "price_american": "-115",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "a999eded6966ac7391f533264edbd9aa2ac1821ab191fc2a2056b89b5b64692b",
+      "revision": "1b8348b016064fec474b6bf3bb28c34e301f3dc3fc51d749c3c15def9f6f24d9",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "fanduel",
+        "side": "under",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:25:21.414Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "9a2fee8a7f3e69357287e91eb322fc8ba3b0813accc8cc1e0b70bc9c2bf8e757",
+      "revision": "c37553a3431614cccabeeaaa21445ddda232b53ef23866187544db5cd3a8f017",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "betmgm",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:25:32.274Z",
+        "price_american": "+450",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "979e6a01df5a5d5aded653d1342c3fbff2118f0384ec0484e5f03643e1959bf5",
+      "revision": "15a188e6b2b63464836c7db99044aaa2d3906dae701ad28e81c0c8eea78c0708",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "kalshi",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:24:38.826Z",
+        "price_american": "-564",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "9380befb630e6eee6fa542ae934c0b10103eaf192ed2b59c7f775a63d3283e05",
+      "revision": "3ed1044908ba796e817a360ba52b156b76b8fb45e2b121654200bf4061aa6681",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "novig",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:25:27.583Z",
+        "price_american": "-488",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "8fa295b4fbdc5a84db9425e2d8ae4eccdacfb46aef7b34c0208cf062a25cb5f7",
+      "revision": "5fc2938efed74bc38e0f20541f43710661dc3665f679e9eab6d28795df72c0c1",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "kalshi",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:24:38.826Z",
+        "price_american": "+456",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "8c7fdaeb25a26dff749e5a75f84e6dd3956995e787bf811b140045c3c02e926b",
+      "revision": "4206da934ed24383b81e43c6bae490ab6b34a73c9e2547abf2025eb0fd2b9766",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "novig",
+        "side": "over",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:25:27.583Z",
+        "price_american": "-104",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "7fcaebfd49e1810fbfd5109c3108d70d7f6101cebef90ce533bd020a400d514b",
+      "revision": "7da188b7e6fac3f85cd1dd3180ff700edc1b70f83757232d563715993aa481d7",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "betmgm",
+        "side": "over",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:25:32.274Z",
+        "price_american": "-105",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "7e141ed6c9a028d908894adb8f7b9acfa262bc26fccc4e471f674310b5fc9245",
+      "revision": "0b4c5d893d72c93f43eb0bf1e1bd89ebac4d7ccabadf9ed6ed546d07b5c11692",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "caesars",
+        "side": "over",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:24:17.000Z",
+        "price_american": "-106",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "75cdec630de3d9cc0671ddbc0772b8920a30c284114af5d1a05dcef1e638aab8",
+      "revision": "0ba580d4054795c16eb9373e765b0188625464c9b2277bc4e3406af602d52cbe",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "kalshi",
+        "side": "home",
+        "line": "-13.5",
+        "source_at": "2026-12-18T18:25:00.993Z",
+        "price_american": "-121",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "7154fbdf9aa51f7a8f7b2d57b31551ef526f093555d377dd15643751a2639214",
+      "revision": "27d7a06cfbb9331ea535d9ab4956ea28d5a04ac0ebc638646ba330d21153be64",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "prophetexchange",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:13:55.000Z",
+        "price_american": "-520",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "7132e77a0941862a31f12c1ec17c10110effb763d8802ad0dd1131bf0725bb9c",
+      "revision": "b309508e1b96800219a1210dbd5e9a69d9be799e9c92cad2bcef26dc0d11d2f7",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "prophetexchange",
+        "side": "under",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:13:55.000Z",
+        "price_american": "-101",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "6f51d65af35de880aba71fdbc31e741c4e2f0facf5d07f0465d25c5c3205d9c3",
+      "revision": "7ff47a2e20a91634b5f2c90738718f2483b9c2144e9fe60bc1f571ab80bf3b61",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "betmgm",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:25:32.274Z",
+        "price_american": "-600",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "6ea797a0a0eca1f1bc0e1b482fcab3827fff38e71f42d3f68e700db4b776ac72",
+      "revision": "ba481873dd05bb8068b8f24bf2a6fd03dde4d49ce88fa666be9bda0ffc5923fe",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "prophetexchange",
+        "side": "away",
+        "line": "13.5",
+        "source_at": "2026-12-18T18:13:55.000Z",
+        "price_american": "+107",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "6e54475952365f996cfd60090795c4010ef55b2999d06012225833f7d66dd8f5",
+      "revision": "6a4552ba3549e72231217061a8bb792fad23f31000c48ece22c08cc02bbbed63",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "caesars",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:24:17.000Z",
+        "price_american": "-590",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "6c963871a68e38b3aca417fc24e5d4d972bc5073c129235ba845bf2a3fd3fd1a",
+      "revision": "723cc9209f88a1da87265c898fdacf35585c084ce8179d2215ee9cebd9489ab1",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "draftkings",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:25:32.448Z",
+        "price_american": "+425",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "618105d67b33ba19cb4448490533c9b0a14bcaf08af60770a9e6af4dbc03a3cf",
+      "revision": "8b84258f00a2c098578e18940b25f416adba3aafd910c0f289bed55989bb6a67",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "draftkings",
+        "side": "over",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:25:32.448Z",
+        "price_american": "-105",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "60fed19ca1a8919dd64c4b08316fcfe149dc6be342f50a5466e6bf62b08dddd7",
+      "revision": "c01308c8b468db906b9b0a0aa98f9519761effdfff63128be560cf7247f7f7ce",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "betmgm",
+        "side": "away",
+        "line": "14",
+        "source_at": "2026-12-18T18:25:32.274Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "5b2f6447fd8f3f4b17882f01060cabcdcbe2603fdbd0ae891c346a62d83d9a18",
+      "revision": "594d1c22185f93a80d38b8d61d642d7105540f7a1b52f22725aace7388d11f5e",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "caesars",
+        "side": "away",
+        "line": "14",
+        "source_at": "2026-12-18T18:24:17.000Z",
+        "price_american": "-117",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "5757374669f3d69de10799e84c46defbf972368e9d99fc2bb6e8015d77308584",
+      "revision": "4274679ba56e30498bbb924e475f518baeab4ea0f068b49c2d5e7eb6765c426c",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "betmgm",
+        "side": "under",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:25:32.274Z",
+        "price_american": "-112",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "50731449ddc6eff77b4bccefcd6361b2400c8fb3265cc64f6d0c738c14452020",
+      "revision": "f423e5db4b3de4d53e6bb6a54e42c67bf4c806999be74ffbcf09902dbb80c09e",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "betmgm",
+        "side": "home",
+        "line": "-14",
+        "source_at": "2026-12-18T18:25:32.274Z",
+        "price_american": "-108",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "4b0ad5216c7aa0f17d9b460709b0a71a90ad49d6615b881f5f06ce8887d4252f",
+      "revision": "5b645660c12dc17dba649eade2eeb707d5f4d58b9dbd0fb14e046f89f267c059",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "caesars",
+        "side": "under",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:24:17.000Z",
+        "price_american": "-114",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "4743ff5cd0b06d2ec7afa868832bca5e5987918316cf74483ec6b0e342699a26",
+      "revision": "3a9aa72b7b653596e9ea91f785b455b7d60bf9541b5335df8b3ff6bf2647cfc7",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "novig",
+        "side": "home",
+        "line": "-13.5",
+        "source_at": "2026-12-18T18:25:27.583Z",
+        "price_american": "-113",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "3ff1b2cbaafe37aa1fce7f9c08d2f6e4172726f0806080b994c142c83f0eed02",
+      "revision": "9ce915c4b7c5eafc57e27a23cfec1f023b357a2700b2453792670aa12b192684",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "prophetexchange",
+        "side": "over",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:13:55.000Z",
+        "price_american": "-102",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "3f1665ecfe5b5a91b31193401b28ffbc3d1c9ae48c1c05bf41b913245b077c46",
+      "revision": "95cce0ad89f4b5bce5b30e9b092e9134271fabe8a0115ae61a522d73236b2c66",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "fanduel",
+        "side": "away",
+        "line": "13.5",
+        "source_at": "2026-12-18T18:25:21.414Z",
+        "price_american": "+100",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "3878271589c62852f55c2f37c31459c89a946b64b809406b041b357ed20123f5",
+      "revision": "2032b8df5ae9c545edcaee3f54f7ce3647b6fdc17d9bfa619041ea8bd3d2050d",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-ml-home",
+        "opposing_odd_id": "points-away-game-ml-away",
+        "market": "moneyline",
+        "venue": "fanduel",
+        "side": "home",
+        "line": null,
+        "source_at": "2026-12-18T18:25:21.414Z",
+        "price_american": "-610",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "3820df30e429f10d26dfc87900d7abe3037dbd169ac17777a71954e7b7111e1c",
+      "revision": "0c8a88d6a8c3f915b7223fd8c1fcd6e5754554a4288476a928856e73db75ab98",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-ml-away",
+        "opposing_odd_id": "points-home-game-ml-home",
+        "market": "moneyline",
+        "venue": "novig",
+        "side": "away",
+        "line": null,
+        "source_at": "2026-12-18T18:25:27.583Z",
+        "price_american": "+471",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "3613bbcd30ac2d9f306316c4db1f24be10e1c26eb18e3443687c4ee3104a08e1",
+      "revision": "e883ecf5ab06baf8fc80ba9d122979bc46f0ec13725d34de52fab181645927fe",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "novig",
+        "side": "under",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:25:27.583Z",
+        "price_american": "+100",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "24959d6c667b87ffa03c4d79a2c1691cebec67a4698cc81ce5b2393e6949e2c3",
+      "revision": "02812e3037d500175afb24a0ec4d4bf472682860b9b76a16394ec5e635c06659",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-away-game-sp-away",
+        "opposing_odd_id": "points-home-game-sp-home",
+        "market": "spread",
+        "venue": "kalshi",
+        "side": "away",
+        "line": "13.5",
+        "source_at": "2026-12-18T18:25:00.993Z",
+        "price_american": "+101",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "1d6105af5a0518c45ab65c73314826925cab869ffeed03ab9f21e741a83ecd08",
+      "revision": "ece2774e34b615b7475922f5ee8d890e6242fa2e9b0950c8b9aad449340cb3fe",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "fanduel",
+        "side": "over",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:25:21.414Z",
+        "price_american": "-110",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "1850328da9d742a1606cbc59529519d888beccb125c1e4fd06e461a3ce5e240e",
+      "revision": "fe37c2a5939258a58c2cec96f245f977bd09acc2eba30e5d2f6303bf8ed7c813",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-under",
+        "opposing_odd_id": "points-all-game-ou-over",
+        "market": "total",
+        "venue": "kalshi",
+        "side": "under",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:25:15.334Z",
+        "price_american": "-107",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "06f98350c3bf76ad07d6c04d34c241d32705b7f369384563fc8fe20cab17e89d",
+      "revision": "e21a0d636ba8fc695a1b9bf9cf83c87cc4a4f9d74307df119ff78d74bcd3cb03",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "draftkings",
+        "side": "home",
+        "line": "-14",
+        "source_at": "2026-12-18T18:25:32.448Z",
+        "price_american": "-105",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "051f8d160650c88e985b6a08edbdd3af0bf7e167c9c0670be4178ea0539b2987",
+      "revision": "ff210cc1f260d5e3ee170208fa7e5be6ee1993d919c7c6128204ab540ef73555",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-all-game-ou-over",
+        "opposing_odd_id": "points-all-game-ou-under",
+        "market": "total",
+        "venue": "kalshi",
+        "side": "over",
+        "line": "55.5",
+        "source_at": "2026-12-18T18:25:15.334Z",
+        "price_american": "-112",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    },
+    {
+      "input_id": "0147cad61c29292f5ba8872ce32f99dbf7f68855c5c1c05b892080964c44c297",
+      "revision": "5d904e80aa25cd71ac270910112534a16af68950dc180c07033b3872b76a8f9e",
+      "receipt": "00e6f4075e5b4c4de8b451275414a8949fb1e4c636e0c36b43628773e33ed365",
+      "facts": {
+        "event_id": "1XWtSb9uoALdAIYB0bWe",
+        "odd_id": "points-home-game-sp-home",
+        "opposing_odd_id": "points-away-game-sp-away",
+        "market": "spread",
+        "venue": "prophetexchange",
+        "side": "home",
+        "line": "-13.5",
+        "source_at": "2026-12-18T18:13:55.000Z",
+        "price_american": "-111",
+        "received_at": "2026-12-18T18:25:38.446164+00:00"
+      }
+    }
+  ],
+  "offers": [
+    {
+      "offer_id": "273383dbc5baa4ef69cf0b3e339dfb7fb3317501d344d1c5ed1c2144a6e91535",
+      "record": {
+        "event": {
+          "id": "01a2511d-626e-78a1-90ee-d41e39f3e42a",
+          "away": "novig:team:9df623e6-e13d-479a-8f78-7d34433fc721",
+          "home": "NCAAF:ALA",
+          "sport": "american_football",
+          "title": "CIN at ALA",
+          "provider": "novig",
+          "competition": "NCAAF",
+          "game_number": null,
+          "participants": {
+            "ALA": "NCAAF:ALA",
+            "CIN": "novig:team:9df623e6-e13d-479a-8f78-7d34433fc721"
+          },
+          "occurrence_id": "01a2511d-626e-78a1-90ee-d41e39f3e42a",
+          "scheduled_start": "2026-12-18T19:30:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "opticodds": "20261218B33AB1E9",
+            "sportradar_match_urn": "sr:match:76881338"
+          },
+          "native_role_evidence": {
+            "subjects": {
+              "away": "9df623e6-e13d-479a-8f78-7d34433fc721",
+              "home": "1bec1192-05d5-4328-a2c0-ce7ca3a99d7b"
+            },
+            "method": "documented_home_handicap_and_both_native_subject_ids",
+            "schedule_matchup": {
+              "away": "NCAAF:NCAA140",
+              "home": "NCAAF:ALA",
+              "title": "Cincinnati at Alabama"
+            }
+          }
+        },
+        "quote": {
+          "venue": "novig",
+          "source": {
+            "provider": "novig",
+            "native_line": null,
+            "native_side": "buy",
+            "native_event_id": "01a2511d-626e-78a1-90ee-d41e39f3e42a",
+            "native_market_id": "01a2511d-62f4-72a0-8269-986a9a5ed301",
+            "native_outcome_id": "01a2511d-62f4-72a0-8269-988550e5337d"
+          }
+        },
+        "selection": {
+          "predicate": "win",
+          "participant": "novig:team:9df623e6-e13d-479a-8f78-7d34433fc721",
+          "signed_line": null
+        },
+        "market_identity": {
+          "rules": "4ca0db36a2855f7eb962e103669d31663d0210eeac83ce5d5c14fd088addd156",
+          "family": "moneyline",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": false
+        }
+      },
+      "role": "main",
+      "side": "away",
+      "captured_book_clock": "2026-12-18T19:29:00.137010+00:00",
+      "captured_snapshot": "3c4d0d36c0bddc54afdfc541106cc7ede1b492995c3c6c0d8bd7bdc333b35956",
+      "previous_snapshot": null,
+      "replay_probability": "0.17",
+      "observed_american": 488,
+      "opposite_outcome_id": "01a2511d-62f4-72a0-8269-987a0eedbdb4"
+    },
+    {
+      "offer_id": "16a38f3446c26a9ec9e652b84aab2189a9cfbe1d2b22d714b56c2c224f7089f5",
+      "record": {
+        "event": {
+          "id": "KXNCAAFGAME-26DEC18CINALA",
+          "away": "NCAAF:NCAA140",
+          "home": "NCAAF:ALA",
+          "sport": "american_football",
+          "title": "Cincinnati at Alabama",
+          "provider": "kalshi",
+          "competition": "NCAAF",
+          "game_number": null,
+          "participants": {
+            "Alabama": "NCAAF:ALA",
+            "Cincinnati": "NCAAF:NCAA140"
+          },
+          "occurrence_id": "KXNCAAFGAME-26DEC18CINALA",
+          "scheduled_start": "2026-12-18T19:30:00+00:00",
+          "occurrence_links": [
+            "KXNCAAFGAME-26DEC18CINALA",
+            "KXNCAAFSPREAD-26DEC18CINALA",
+            "KXNCAAFTOTAL-26DEC18CINALA"
+          ],
+          "shared_provider_ids": {},
+          "native_role_evidence": {
+            "witnesses": [
+              {
+                "label": "Alabama",
+                "canonical": "NCAAF:ALA",
+                "native_id": "d76c78bf-3249-4d7a-86d6-df7df6c0fb60"
+              },
+              {
+                "label": "Cincinnati",
+                "canonical": "NCAAF:NCAA140",
+                "native_id": "03b992e9-aa9a-461d-b54b-0ae4034a0190"
+              }
+            ],
+            "version": "kalshi-structured-role-1"
+          }
+        },
+        "quote": {
+          "venue": "kalshi",
+          "source": {
+            "provider": "kalshi",
+            "native_line": null,
+            "native_side": "yes",
+            "native_event_id": "KXNCAAFGAME-26DEC18CINALA",
+            "native_market_id": "KXNCAAFGAME-26DEC18CINALA-ALA",
+            "native_outcome_id": "yes"
+          }
+        },
+        "selection": {
+          "predicate": "win",
+          "participant": "NCAAF:ALA",
+          "signed_line": null
+        },
+        "market_identity": {
+          "rules": "77599c4f1ec92a22d8abadca9f3ae05582e7a23043c47e349f56fd467014ac05",
+          "family": "moneyline",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": false
+        }
+      },
+      "role": "main",
+      "side": "home",
+      "captured_book_clock": "2026-12-18T19:29:51.049729+00:00",
+      "captured_snapshot": "e92f12c446d718e38a778964811bca489de35adc47a704b58462c642a2936e51",
+      "previous_snapshot": null,
+      "replay_probability": "0.84",
+      "observed_american": -525,
+      "opposite_outcome_id": "no"
+    },
+    {
+      "offer_id": "0d59728d7f59e1a0ce736ea144137a1a0f5b6b794a2741940ac83b0412c3ea53",
+      "record": {
+        "event": {
+          "id": "356592",
+          "away": "NCAAF:NCAA140",
+          "home": "NCAAF:ALA",
+          "sport": "american_football",
+          "title": "Cincinnati at Alabama",
+          "provider": "polymarket_us",
+          "competition": "NCAAF",
+          "game_number": null,
+          "participants": {
+            "Alabama": "NCAAF:ALA",
+            "Cincinnati": "NCAAF:NCAA140"
+          },
+          "occurrence_id": "356592",
+          "scheduled_start": "2026-12-18T19:30:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "sportradar": "5ccc3779-076b-4e52-ab39-b2b3f4c77653"
+          },
+          "native_role_evidence": {
+            "native_team_ids": {
+              "away": "1070",
+              "home": "1259"
+            }
+          }
+        },
+        "quote": {
+          "venue": "polymarket_us",
+          "source": {
+            "provider": "polymarket_us",
+            "native_line": null,
+            "native_side": "Short",
+            "native_event_id": "356592",
+            "native_market_id": "3288430",
+            "native_outcome_id": "6576169"
+          }
+        },
+        "selection": {
+          "predicate": "win",
+          "participant": "NCAAF:ALA",
+          "signed_line": null
+        },
+        "market_identity": {
+          "rules": "38b8641ac450468d93256ba2427899e8238af7ef2ffbe1e2f2041b773fce3871",
+          "family": "moneyline",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": false,
+          "main_line_witness": {
+            "source_url": "https://gateway.polymarket.us/v1/events?tagSlug=cfb&active=true&closed=false&period=NS&startTimeMin=2026-12-18T19%3A29%3A59%2B00%3A00&startTimeMax=2026-12-18T19%3A30%3A01.001000%2B00%3A00&orderBy=startTime&limit=20&offset=0&sportsMarketTypes=football_team_full_game_winner",
+            "source_sha256": "b8fb504a976e176835b34de583d21a79f574ca2fb654e840b500d3e81831050f",
+            "native_market_id": "3288430"
+          }
+        }
+      },
+      "role": "main",
+      "side": "home",
+      "captured_book_clock": "2026-12-18T19:29:50.951655+00:00",
+      "captured_snapshot": "4bae4823a2494e932da2b5911dae3a2b365136de63e40ed52731f7cb7a66c4a9",
+      "previous_snapshot": null,
+      "replay_probability": "0.835",
+      "observed_american": -506,
+      "opposite_outcome_id": "6576168"
+    },
+    {
+      "offer_id": "a45cac3a7c8e015841234a15c73f1efac04a52920e9ea1b8905b2cc2ebf700a9",
+      "record": {
+        "event": {
+          "id": "01a27ba0-6965-7531-82ae-cecc22e27051",
+          "away": "novig:team:8612d385-f3f7-4359-9c2e-eb411770e5d7",
+          "home": "novig:team:6a9220ad-a673-452f-a9dc-d60894e45ecc",
+          "sport": "basketball",
+          "title": "CSU at NEV",
+          "provider": "novig",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "CSU": "novig:team:8612d385-f3f7-4359-9c2e-eb411770e5d7",
+            "NEV": "novig:team:6a9220ad-a673-452f-a9dc-d60894e45ecc"
+          },
+          "occurrence_id": "01a27ba0-6965-7531-82ae-cecc22e27051",
+          "scheduled_start": "2026-12-18T21:30:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "opticodds": "20261218EE4F6377",
+            "sportradar_match_urn": "sr:match:73411594"
+          },
+          "native_role_evidence": {
+            "subjects": {
+              "away": "8612d385-f3f7-4359-9c2e-eb411770e5d7",
+              "home": "6a9220ad-a673-452f-a9dc-d60894e45ecc"
+            },
+            "method": "documented_home_handicap_and_both_native_subject_ids"
+          }
+        },
+        "quote": {
+          "venue": "novig",
+          "source": {
+            "provider": "novig",
+            "native_line": null,
+            "native_side": "buy",
+            "native_event_id": "01a27ba0-6965-7531-82ae-cecc22e27051",
+            "native_market_id": "01a27ba0-69b4-7190-8bae-e7359967152f",
+            "native_outcome_id": "01a27ba0-69b4-7190-8bae-e755e5e3c423"
+          }
+        },
+        "selection": {
+          "predicate": "win",
+          "participant": "novig:team:8612d385-f3f7-4359-9c2e-eb411770e5d7",
+          "signed_line": null
+        },
+        "market_identity": {
+          "rules": "6d75affc8258873ba7b7707659541285ab80b27cd798c67fa7ca280ff6e0858d",
+          "family": "moneyline",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": false
+        }
+      },
+      "role": "main",
+      "side": "away",
+      "captured_book_clock": "2026-12-18T19:30:27.842558+00:00",
+      "captured_snapshot": "12365a04ff2e2639f7a7b017ef88643aa1047c2eb7f43d30d2d6c673ce6dba6a",
+      "previous_snapshot": null,
+      "replay_probability": "0.34",
+      "observed_american": 194,
+      "opposite_outcome_id": "01a27ba0-69b4-7190-8bae-e7418163d1eb"
+    },
+    {
+      "offer_id": "fd9b9802e89de9f2d99eab7bc97025f0ad714337b514120ef7030f46cc2e446a",
+      "record": {
+        "event": {
+          "id": "01a27ba0-6965-7531-82ae-cecc22e27051",
+          "away": "novig:team:8612d385-f3f7-4359-9c2e-eb411770e5d7",
+          "home": "novig:team:6a9220ad-a673-452f-a9dc-d60894e45ecc",
+          "sport": "basketball",
+          "title": "CSU at NEV",
+          "provider": "novig",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "CSU": "novig:team:8612d385-f3f7-4359-9c2e-eb411770e5d7",
+            "NEV": "novig:team:6a9220ad-a673-452f-a9dc-d60894e45ecc"
+          },
+          "occurrence_id": "01a27ba0-6965-7531-82ae-cecc22e27051",
+          "scheduled_start": "2026-12-18T21:30:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "opticodds": "20261218EE4F6377",
+            "sportradar_match_urn": "sr:match:73411594"
+          },
+          "native_role_evidence": {
+            "subjects": {
+              "away": "8612d385-f3f7-4359-9c2e-eb411770e5d7",
+              "home": "6a9220ad-a673-452f-a9dc-d60894e45ecc"
+            },
+            "method": "documented_home_handicap_and_both_native_subject_ids"
+          }
+        },
+        "quote": {
+          "venue": "novig",
+          "source": {
+            "provider": "novig",
+            "native_line": "9/2",
+            "native_side": "buy",
+            "native_event_id": "01a27ba0-6965-7531-82ae-cecc22e27051",
+            "native_market_id": "01a28563-c970-7413-984e-61f8563a654f",
+            "native_outcome_id": "01a28563-c970-7413-984e-621f004e57d0"
+          }
+        },
+        "selection": {
+          "predicate": "cover",
+          "participant": "novig:team:8612d385-f3f7-4359-9c2e-eb411770e5d7",
+          "signed_line": "9/2"
+        },
+        "market_identity": {
+          "rules": "e1104d8eb71951aaa3ae13ce1e750857caf90be4b691f6bd868db4091d6404d3",
+          "family": "spread",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": null
+        }
+      },
+      "role": "unknown",
+      "side": "away",
+      "captured_book_clock": "2026-12-18T19:30:28.483845+00:00",
+      "captured_snapshot": "a8779f99c20bc093233cdf5d712ea0abb4df92b48b3c34de6856fa2682d416b7",
+      "previous_snapshot": null,
+      "replay_probability": "0.485",
+      "observed_american": 106,
+      "opposite_outcome_id": "01a28563-c970-7413-984e-620ba42f20ee"
+    },
+    {
+      "offer_id": "b7d6dd12dfbcdd7bb2fc15da4e17526c76afb6db07528d702ec923fccb765ab6",
+      "record": {
+        "event": {
+          "id": "01a27ba0-6965-7531-82ae-cecc22e27051",
+          "away": "novig:team:8612d385-f3f7-4359-9c2e-eb411770e5d7",
+          "home": "novig:team:6a9220ad-a673-452f-a9dc-d60894e45ecc",
+          "sport": "basketball",
+          "title": "CSU at NEV",
+          "provider": "novig",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "CSU": "novig:team:8612d385-f3f7-4359-9c2e-eb411770e5d7",
+            "NEV": "novig:team:6a9220ad-a673-452f-a9dc-d60894e45ecc"
+          },
+          "occurrence_id": "01a27ba0-6965-7531-82ae-cecc22e27051",
+          "scheduled_start": "2026-12-18T21:30:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "opticodds": "20261218EE4F6377",
+            "sportradar_match_urn": "sr:match:73411594"
+          },
+          "native_role_evidence": {
+            "subjects": {
+              "away": "8612d385-f3f7-4359-9c2e-eb411770e5d7",
+              "home": "6a9220ad-a673-452f-a9dc-d60894e45ecc"
+            },
+            "method": "documented_home_handicap_and_both_native_subject_ids"
+          }
+        },
+        "quote": {
+          "venue": "novig",
+          "source": {
+            "provider": "novig",
+            "native_line": "297/2",
+            "native_side": "buy",
+            "native_event_id": "01a27ba0-6965-7531-82ae-cecc22e27051",
+            "native_market_id": "01a28563-c970-7413-984e-631931098570",
+            "native_outcome_id": "01a28563-c970-7413-984e-63355a44d4df"
+          }
+        },
+        "selection": {
+          "predicate": "under",
+          "participant": null,
+          "signed_line": "297/2"
+        },
+        "market_identity": {
+          "rules": "bf9a6f36e0e20b5e2abcd2ccef79d87c9128f915f0f259ae82e555ea13419e9c",
+          "family": "total",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": null
+        }
+      },
+      "role": "unknown",
+      "side": "under",
+      "captured_book_clock": "2026-12-18T19:30:27.842558+00:00",
+      "captured_snapshot": "683c9eaf31b43ccca26cb517f2c91c5ec7134202a93379131ce0fc53e01e1d63",
+      "previous_snapshot": null,
+      "replay_probability": "0.5",
+      "observed_american": 100,
+      "opposite_outcome_id": "01a28563-c970-7413-984e-632d27c3972b"
+    },
+    {
+      "offer_id": "be012e211e5a4a052f661c6081b468550f2142eaee651bb80151f1ffd6c01a6e",
+      "record": {
+        "event": {
+          "id": "01a27ba0-6965-7531-82ae-cecc22e27051",
+          "away": "novig:team:8612d385-f3f7-4359-9c2e-eb411770e5d7",
+          "home": "novig:team:6a9220ad-a673-452f-a9dc-d60894e45ecc",
+          "sport": "basketball",
+          "title": "CSU at NEV",
+          "provider": "novig",
+          "competition": "NCAAB",
+          "game_number": null,
+          "participants": {
+            "CSU": "novig:team:8612d385-f3f7-4359-9c2e-eb411770e5d7",
+            "NEV": "novig:team:6a9220ad-a673-452f-a9dc-d60894e45ecc"
+          },
+          "occurrence_id": "01a27ba0-6965-7531-82ae-cecc22e27051",
+          "scheduled_start": "2026-12-18T21:30:00+00:00",
+          "occurrence_links": [],
+          "shared_provider_ids": {
+            "opticodds": "20261218EE4F6377",
+            "sportradar_match_urn": "sr:match:73411594"
+          },
+          "native_role_evidence": {
+            "subjects": {
+              "away": "8612d385-f3f7-4359-9c2e-eb411770e5d7",
+              "home": "6a9220ad-a673-452f-a9dc-d60894e45ecc"
+            },
+            "method": "documented_home_handicap_and_both_native_subject_ids"
+          }
+        },
+        "quote": {
+          "venue": "novig",
+          "source": {
+            "provider": "novig",
+            "native_line": "55/2",
+            "native_side": "buy",
+            "native_event_id": "01a27ba0-6965-7531-82ae-cecc22e27051",
+            "native_market_id": "01a285f1-fa3a-7763-8eb8-2bd6a59f4823",
+            "native_outcome_id": "01a285f1-fa3a-7763-8eb8-2bf2da9a6122"
+          }
+        },
+        "selection": {
+          "predicate": "cover",
+          "participant": "novig:team:8612d385-f3f7-4359-9c2e-eb411770e5d7",
+          "signed_line": "55/2"
+        },
+        "market_identity": {
+          "rules": "e1104d8eb71951aaa3ae13ce1e750857caf90be4b691f6bd868db4091d6404d3",
+          "family": "spread",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": null
+        }
+      },
+      "role": "unknown",
+      "side": "away",
+      "captured_book_clock": "2026-12-17T21:52:25.767536+00:00",
+      "captured_snapshot": "6312b3cf1060623cd71ceba28a79696f0f3df2c8b2f53cf10b8b546acd407c74",
+      "previous_snapshot": "6312b3cf1060623cd71ceba28a79696f0f3df2c8b2f53cf10b8b546acd407c74",
+      "replay_probability": null,
+      "observed_american": null,
+      "opposite_outcome_id": "01a285f1-fa3a-7763-8eb8-2be7b222b775"
+    },
+    {
+      "offer_id": "0492b24f33512f645d8af9113865d98b2ca92ef790ffa825c76a113583319b4c",
+      "record": {
+        "event": {
+          "id": "KXNCAAFSPREAD-26DEC18CINALA",
+          "away": "NCAAF:NCAA140",
+          "home": "NCAAF:ALA",
+          "sport": "american_football",
+          "title": "Cincinnati at Alabama",
+          "provider": "kalshi",
+          "competition": "NCAAF",
+          "game_number": null,
+          "participants": {
+            "Alabama": "NCAAF:ALA",
+            "Cincinnati": "NCAAF:NCAA140"
+          },
+          "occurrence_id": "KXNCAAFGAME-26DEC18CINALA",
+          "scheduled_start": "2026-12-18T19:30:00+00:00",
+          "occurrence_links": [
+            "KXNCAAFGAME-26DEC18CINALA",
+            "KXNCAAFSPREAD-26DEC18CINALA",
+            "KXNCAAFTOTAL-26DEC18CINALA"
+          ],
+          "shared_provider_ids": {},
+          "native_role_evidence": {
+            "witnesses": [
+              {
+                "label": "Alabama",
+                "canonical": "NCAAF:ALA",
+                "native_id": "d76c78bf-3249-4d7a-86d6-df7df6c0fb60"
+              },
+              {
+                "label": "Cincinnati",
+                "canonical": "NCAAF:NCAA140",
+                "native_id": "03b992e9-aa9a-461d-b54b-0ae4034a0190"
+              }
+            ],
+            "version": "kalshi-structured-role-1"
+          }
+        },
+        "quote": {
+          "venue": "kalshi",
+          "source": {
+            "provider": "kalshi",
+            "native_line": "43/2",
+            "native_side": "no",
+            "native_event_id": "KXNCAAFSPREAD-26DEC18CINALA",
+            "native_market_id": "KXNCAAFSPREAD-26DEC18CINALA-ALA22",
+            "native_outcome_id": "no"
+          }
+        },
+        "selection": {
+          "predicate": "cover",
+          "participant": "NCAAF:NCAA140",
+          "signed_line": "43/2"
+        },
+        "market_identity": {
+          "rules": "81489de67e6879afea74452c8b9eb36a4a4986e5ef8b7431ace16da71813952b",
+          "family": "spread",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": null
+        }
+      },
+      "role": "unknown",
+      "side": "away",
+      "captured_book_clock": "2026-12-18T19:29:37.448940+00:00",
+      "captured_snapshot": "ced4bb30edf63ebf698c128dd1dc99a93d649a650039a861e30f5828fa723389",
+      "previous_snapshot": null,
+      "replay_probability": "0.5",
+      "observed_american": 100,
+      "opposite_outcome_id": "yes"
+    },
+    {
+      "offer_id": "08cf84d747c390ca020765bdde2b9aff4cebf1f676ea691640e1108bd14d2d2a",
+      "record": {
+        "event": {
+          "id": "KXNCAAFTOTAL-26DEC18CINALA",
+          "away": "NCAAF:NCAA140",
+          "home": "NCAAF:ALA",
+          "sport": "american_football",
+          "title": "Cincinnati at Alabama",
+          "provider": "kalshi",
+          "competition": "NCAAF",
+          "game_number": null,
+          "participants": {
+            "Alabama": "NCAAF:ALA",
+            "Cincinnati": "NCAAF:NCAA140"
+          },
+          "occurrence_id": "KXNCAAFGAME-26DEC18CINALA",
+          "scheduled_start": "2026-12-18T19:30:00+00:00",
+          "occurrence_links": [
+            "KXNCAAFGAME-26DEC18CINALA",
+            "KXNCAAFSPREAD-26DEC18CINALA",
+            "KXNCAAFTOTAL-26DEC18CINALA"
+          ],
+          "shared_provider_ids": {},
+          "native_role_evidence": {
+            "witnesses": [
+              {
+                "label": "Alabama",
+                "canonical": "NCAAF:ALA",
+                "native_id": "d76c78bf-3249-4d7a-86d6-df7df6c0fb60"
+              },
+              {
+                "label": "Cincinnati",
+                "canonical": "NCAAF:NCAA140",
+                "native_id": "03b992e9-aa9a-461d-b54b-0ae4034a0190"
+              }
+            ],
+            "version": "kalshi-structured-role-1"
+          }
+        },
+        "quote": {
+          "venue": "kalshi",
+          "source": {
+            "provider": "kalshi",
+            "native_line": "135/2",
+            "native_side": "no",
+            "native_event_id": "KXNCAAFTOTAL-26DEC18CINALA",
+            "native_market_id": "KXNCAAFTOTAL-26DEC18CINALA-68",
+            "native_outcome_id": "no"
+          }
+        },
+        "selection": {
+          "predicate": "under",
+          "participant": null,
+          "signed_line": "135/2"
+        },
+        "market_identity": {
+          "rules": "2f937a860301305b3065e0b63600d635968d5ef40bb4a01c6586832e39df0400",
+          "family": "total",
+          "period": "full_game"
+        },
+        "comparison_source_metadata": {
+          "alternate": null
+        }
+      },
+      "role": "unknown",
+      "side": "under",
+      "captured_book_clock": "2026-12-18T19:29:13.222653+00:00",
+      "captured_snapshot": "75e99351e39e697a10b970045d83d5b5ae6d0c34ec6bf9f94d7a89e75a1a96d2",
+      "previous_snapshot": null,
+      "replay_probability": "0.5",
+      "observed_american": 100,
+      "opposite_outcome_id": "yes"
+    }
+  ]
+}

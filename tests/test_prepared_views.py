@@ -116,62 +116,39 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
         asyncio.run(check())
 
 
-def test_dashboard_schedule_groups_participants_and_kickoff_before_selecting_missing_games():
+def test_dashboard_schedule_uses_exact_group_members_for_coverage_and_search():
     kickoff = NOW + timedelta(hours=1)
+    native_start = kickoff - timedelta(minutes=5)
 
-    def game(event_id, title, **overrides):
-        return dict(dict(event_id=event_id, title=title, league='NCAAB', kickoff=kickoff.isoformat(),
-                         home='portland', away='lamar'), **overrides)
+    def member(event_id, start=kickoff):
+        return dict(event_id=event_id, kickoff=start.isoformat())
+
+    def game(event_id, title, members, **overrides):
+        return dict(dict(event_id=event_id, title=title, league='NCAAB',
+                         kickoff=kickoff.isoformat(), members=members), **overrides)
 
     quote = dict(id='spread', league='NCAAB', family='spread', venue='kalshi', game='LAM at Portland',
                  canonical_game_id='source:kalshi:moneyline', native_source=dict(native_event_id='spread'),
-                 kickoff=kickoff.isoformat(), posted=dict(native_price_probability='1/2'),
+                 kickoff=kickoff.isoformat(), member_start=native_start.isoformat(),
+                 posted=dict(native_price_probability='1/2'),
                  calculation=dict(net_ev_ratio='1/10'), book_status='fresh')
-    novig_id = '01a251f9-b036-7311-969e-db918c1fb7dd'
-    games = [game('kalshi:moneyline', 'LAM at Portland'), game('kalshi:spread', 'Lamar at Portland'),
-             game('polymarket_us:game', 'Lamar at Portland'),
-             game(f'novig:{novig_id}', 'LAM at Portland', away='novig:team:lam'),
-             game('sgo-game', 'Lamar Cardinals at Portland', trail_event_id='sgo-game',
-                  novig_link=dict(host='novig.com', path=f'/event-markets/{novig_id}/sportsgameodds')),
-             game('rematch', 'Lamar Cardinals at Portland', kickoff=(kickoff + timedelta(hours=1)).isoformat()),
-             game('numbered', 'Lamar Cardinals at Portland', game_number='2'),
-             game('other', 'Lamar at Portland', away='different-lamar')]
+    games = [
+        game('sgo-game', 'Lamar Cardinals at Portland',
+             [member('sgo-game'), member('kalshi:moneyline', native_start),
+              member('kalshi:spread', native_start), member('polymarket_us:game')],
+             trail_event_id='sgo-game', aliases={'away':['lamar','lam'], 'home':['portland']}),
+        game('other', 'Lamar at Portland', [member('other'), member('kalshi:spread')]),
+        game('rematch', 'Lamar Cardinals at Portland',
+             [member('rematch', kickoff + timedelta(hours=1))], kickoff=(kickoff + timedelta(hours=1)).isoformat()),
+    ]
     board = DashboardSnapshot(dict(rows=[quote], read_at=NOW.isoformat(), scheduled_games=games))
     packet = board.select(None, None, None, **DEFAULT_VIEW)
-    assert [row['event_id'] for row in packet['scheduled_games']] == ['sgo-game', 'numbered', 'other', 'rematch']
+    assert [row['event_id'] for row in packet['scheduled_games']] == ['sgo-game', 'other', 'rematch']
     assert packet['scheduled_games'][0]['trail_event_id'] == 'sgo-game'
-    assert [row['event_id'] for row in packet['schedule_only']] == ['numbered', 'other', 'rematch']
-    narrow = board.select('NCAAB', 'spread', 'kalshi', **DEFAULT_VIEW)
+    assert [row['event_id'] for row in packet['schedule_only']] == ['other', 'rematch']
+    narrow = board.select('NCAAB', 'spread', 'kalshi', **(DEFAULT_VIEW | {'search':'Lamar @ Portland'}))
     assert [row['event_id'] for row in narrow['scheduled_games']] == ['sgo-game']
     assert not narrow['schedule_only']
-
-
-def test_dashboard_schedule_accepts_fifteen_minutes_without_chaining_occurrences():
-    kickoff = NOW + timedelta(hours=1)
-
-    def game(event_id, minutes, **fields):
-        return dict(dict(event_id=event_id, title='San Antonio Spurs at Boston Celtics', league='NBA',
-                         home='NBA:BOS', away='NBA:SAS',
-                         kickoff=(kickoff + timedelta(minutes=minutes)).isoformat(), has_offers=False), **fields)
-
-    quote = dict(id='offer', league='NBA', family='moneyline', venue='novig', native_source=dict(native_event_id='game'),
-                 kickoff=game('novig:game', 5)['kickoff'], book_status='fresh')
-    board = DashboardSnapshot(dict(rows=[quote], read_at=NOW.isoformat(), scheduled_games=[
-        game('rematch', 16),
-        game('sportsbook', 15, trail_event_id='sportsbook'),
-        game('kalshi:game', 0),
-        game('novig:game', 5),
-        game('game-two', 5, game_number='2'),
-        game('reverse-roles', 5, home='NBA:SAS', away='NBA:BOS'),
-        game('unknown-teams', 5, home=None),
-    ]))
-    packet = board.select(None, None, None, **DEFAULT_VIEW)
-    assert [g['event_id'] for g in packet['scheduled_games']] == [
-        'game-two', 'reverse-roles', 'unknown-teams', 'sportsbook', 'rematch',
-    ]
-    assert packet['scheduled_games'][-2]['kickoff'] == game('sportsbook', 15)['kickoff']
-    assert packet['scheduled_games'][-2]['trail_event_id'] == 'sportsbook'
-    assert [g['event_id'] for g in packet['schedule_only']] == ['game-two', 'reverse-roles', 'unknown-teams', 'rematch']
 
 
 def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_path):

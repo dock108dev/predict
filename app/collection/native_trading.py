@@ -305,6 +305,10 @@ class NativeTrading:
                 prune = self.last_pruned is None or at - self.last_pruned >= timedelta(minutes=1)
                 result = (publish(db, accepted, at=at, prune=prune, timing=timing)
                           if timing is not None else publish(db, accepted, at=at, prune=prune))
+                if not self.protected():
+                    from app.storage.native_trading_sgo_publication import drain_identity
+
+                    drain_identity(db, at=at, paused=paused, check_policy=prune)
                 commit_started = monotonic()
                 if timing is not None:
                     timing["commit_started_at"] = self.now().isoformat()

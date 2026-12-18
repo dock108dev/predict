@@ -1103,6 +1103,7 @@ def test_reviewed_maine_alias_links_retained_noon_occurrence_with_original_odds(
                     revision="original",
                     facts=dict(
                         venue=book,
+                        starts_at=kickoff,
                         market="moneyline",
                         period="game",
                         phase="pregame",

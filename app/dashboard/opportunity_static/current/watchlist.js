@@ -62,7 +62,7 @@ function savedGame(entry) {
   const {gameId, historyId, sport, startsAt, source} = entry;
   if (source) return '/games?' + params({evidence: 'populations', event_id: historyId, provider: source, sport});
   return Date.parse(startsAt) > Date.now() && gameId
-    ? '/games?' + params({upcoming_game: gameId, sport})
+    ? '/games?' + params({upcoming_game: gameId, upcoming_start: startsAt, sport})
     : '/games?' + params({view: 'history', event_id: historyId || gameId, sport});
 }
 

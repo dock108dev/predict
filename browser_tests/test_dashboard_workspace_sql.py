@@ -449,9 +449,8 @@ class DashboardUpcoming(PregameFixture):
             ).to_have_attribute(
                 "href",
                 "/admin?"
-                + urlencode(
-                    dict(section="t-10", event_id=schedule["data"][0]["eventID"])
-                ),
+                + urlencode(dict(section="t-10", event_id=schedule["data"][0]["eventID"],
+                                 source_start=schedule["data"][0]["status"]["startsAt"])),
             )
             await expect(
                 dialog.locator("#dashboard-odds-comparison").get_by_text("Saved ask")
@@ -464,7 +463,7 @@ class DashboardUpcoming(PregameFixture):
             await expect(games).to_contain_text("Schedule Only at Orlando Magic")
             await expect(
                 games.get_by_role("link", name="Schedule Only at Orlando Magic")
-            ).to_have_attribute("href", "/games?upcoming_game=Schedule-Only&sport=NBA")
+            ).to_have_attribute("href", re.compile(r"^/games\?upcoming_game=Schedule-Only&upcoming_start=.*&sport=NBA$"))
             await tab.clock.fast_forward(15_000)
             await expect(observed.locator('td[data-label="Posted odds"]')).to_have_text(
                 observed_price

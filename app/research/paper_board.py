@@ -433,6 +433,22 @@ def _post_only_intent(row, offer, at, until, rejections):
 
 def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=0, observation=None,
           winning_offer=None, post_only=None):
+    variant = _novig_variant(row)
+    if variant and winning_offer:
+        book = winning_offer['book']
+        native_start = stamp(book['contract']['starts_at'])
+        # A verified alias correction can move an offer to another SGO
+        # source ID. The frozen native event and start still occupy this
+        # campaign's prospective decision.
+        with db.transaction():
+            db.execute('SELECT pg_advisory_xact_lock(%s,hashtext(%s))',
+                       (DISPATCH_LOCK, book['event_id']))
+            prior = db.execute("""SELECT 1 FROM public.paper_price_audit_decision
+                WHERE campaign_id=%s AND payload#>>'{market,event_id}'=%s
+                  AND (payload#>>'{market,native_start_at}')::timestamptz=%s LIMIT 1""",
+                (row['campaign_id'], book['event_id'], native_start)).fetchone()
+            if prior:
+                return 0
     expires = min((stamp(ticket['quote_expires_at']) for ticket in tickets), default=None)
     if post_only:
         expires = stamp(post_only['quote_expires_at'])
@@ -440,7 +456,7 @@ def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=
     deadline = row.get('decision_deadline', row['deadline_at'])
     payload = dict(title=row['title'], league=row['league'], tickets=list(tickets),
                    source='dashboard', fees_included=fees)
-    if variant := _novig_variant(row):
+    if variant:
         payload.update(experiment_policy=paper_campaigns.NOVIG_WEEK, variant=variant)
     if post_only:
         payload['post_only'] = post_only

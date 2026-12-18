@@ -107,9 +107,16 @@ def write(db, event_id, facts):
                            (event_id,)).fetchone()['n']
         if count >= MAX_EVENTS or sql_usage(db) + 2 * len(body) >= SQL_BYTE_CAP:
             raise ValueError('sgo_native_catalog_storage_capacity')
-        db.execute('''INSERT INTO sgo_event_evidence (kind,event_id,observed_at,expires_at,revision,facts)
+        preceding = read(db, [event_id], include_markets=False).get(event_id, {})
+        admitted = db.execute('''INSERT INTO sgo_event_evidence (kind,event_id,observed_at,expires_at,revision,facts)
             VALUES ('catalog',%s,%s,%s,%s,%s) ON CONFLICT(kind,event_id) DO UPDATE
             SET observed_at=EXCLUDED.observed_at,expires_at=EXCLUDED.expires_at,
                 revision=EXCLUDED.revision,facts=EXCLUDED.facts
             WHERE EXCLUDED.observed_at > sgo_event_evidence.observed_at''',
-            (event_id, at, expiry, hashed(facts), Jsonb(facts)))
+            (event_id, at, expiry, hashed(facts), Jsonb(facts))).rowcount
+        identity_keys = ('subject_roles', 'subject_role_conflict')
+        if admitted and any(facts.get(key) != preceding.get(key) for key in identity_keys):
+            from .native_trading_sgo_publication import queue_identity
+
+            queue_identity(db, event_id, kind='catalog_subject_roles', observed_at=at,
+                           revision=hashed({key: facts.get(key) for key in identity_keys}))

@@ -394,6 +394,12 @@ def mount(app, *, prepared=None):
                     raise ValueError()
             except ValueError:
                 raise PublicRequestError('Invalid game date; use YYYY-MM-DD.') from None
+        if query.get('game_start'):
+            try:
+                if not query.get('event_id') or datetime.fromisoformat(query['game_start']).tzinfo is None:
+                    raise ValueError()
+            except ValueError:
+                raise PublicRequestError('An exact event and game start are required.') from None
         if query.get('calculation_status') not in (None, '', 'positive', 'negative', 'zero', 'unavailable', 'reference_only'):
             raise PublicRequestError('Unknown calculation status.')
         if query.get('reference_scope') not in (None, '', 'selected', 'all'):

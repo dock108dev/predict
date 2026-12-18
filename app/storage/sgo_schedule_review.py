@@ -93,6 +93,8 @@ def reconcile_stored(db, *, at):
         if not candidates:
             return
         db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
+        from .native_trading_sgo_publication import queue_identity
+
         for row in db.execute('SELECT id,facts FROM current_event WHERE id=ANY(%s)',
                               ([r['id'] for r in candidates],)).fetchall():
             event = correct(row['facts'], at=at)
@@ -102,3 +104,5 @@ def reconcile_stored(db, *, at):
             db.execute("""UPDATE current_event SET scheduled_start=%s, facts=%s, revision=%s,
                           expires_order=greatest(expires_order,%s) WHERE id=%s""",
                        (start, Jsonb(event), hashed(event), exact_time(start), row['id']))
+            queue_identity(db, event['id'], kind='reviewed_schedule', observed_at=at,
+                           revision=hashed(event))

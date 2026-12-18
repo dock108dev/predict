@@ -1730,7 +1730,6 @@ class NativeTradingSQL(PregameFixture):
             witness = capture_catalog(sgo_id, native_id, official, receipt(EVENT_PATH, AT),
                 [(dict(items=[spread]), receipt(MARKETS_PATH, AT))], linked_outcomes, sgo_frame=frame)
             self.assertLess(stamp(witness['expires_at']), at)
-            sgo_native_catalog.write(db, source_id, witness)
             # An earlier schedule-only current row has no typed link even
             # though the accepted frame and official catalog now have it.
             db.execute("""UPDATE current_event SET facts=facts-'shared_provider_ids'
@@ -1752,7 +1751,15 @@ class NativeTradingSQL(PregameFixture):
                 return db.execute('''SELECT game_link,book,net_ev,reference_valid_until
                     FROM native_trading_offer WHERE native_event_id=%s''', (EVENT,)).fetchone()
 
+            before_role = saved()
+            self.assertEqual(before_role['game_link']['status'], 'unresolved')
+            self.assertIsNone(before_role['net_ev'])
+            from app.storage.native_trading_sgo_publication import drain_identity
+
+            sgo_native_catalog.write(db, source_id, witness)
+            self.assertEqual(drain_identity(db, at=at)['published'], 1)
             original = saved()
+            self.assertEqual(original['book'], before_role['book'])
             self.assertEqual(original['game_link']['sgo_event_id'], source_id)
             self.assertGreater(original['net_ev'], 0)
             self.assertEqual(original['reference_valid_until'], stamp(source['scheduled_start']))

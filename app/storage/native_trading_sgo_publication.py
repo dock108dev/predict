@@ -7,6 +7,7 @@ from app.collection.current_policy import source_paused
 from app.comparison.pregame_reference import target
 from app.comparison.sgo_reference import BEST_BOOKS
 from app.comparison.snapshot_fee_outcome import VENUES
+from .pregame_clock import KICKOFF_TOLERANCE
 
 OFFER_LINE = """CASE WHEN o.family='moneyline' THEN ''
     WHEN o.family='spread' AND o.book#>>'{contract,selected_side}'='away'
@@ -47,7 +48,7 @@ class NativePublicationDeferred(Exception):
     """Abort an optional native write batch without rejecting sportsbook evidence."""
 
 
-def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, receipt_id=None):
+def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, receipt_id=None, identity_only=False):
     """Calculate only affected exact heads and commit their witness with the page.
 
     An unchanged exact check has already advanced the quote's receipt clock.
@@ -62,6 +63,15 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
     at = stamp(at or received_at)
     events = sorted({change["event_id"] for change in changes})
     paused_venues = sorted(venue for venue in VENUES if source_paused(venue, paused))
+    has_identity = any(change["family"] is None for change in changes)
+    identity_candidates = """ OR EXISTS (
+        SELECT 1 FROM source AS dependency WHERE dependency.event_id=e.native_event_id
+          AND dependency.family IS NULL
+          AND (abs(extract(epoch FROM o.starts_at-e.scheduled_start::timestamptz)) <= %s
+               OR e.facts->'shared_provider_ids'->>(o.venue || '_event') IN
+                    (o.native_event_id,o.record#>>'{event,occurrence_id}'))
+    )""" if has_identity else ""
+    timing_allowance = (KICKOFF_TOLERANCE.total_seconds(),) if has_identity else ()
     rows = db.execute(f"""WITH source AS MATERIALIZED (
         SELECT * FROM jsonb_to_recordset(%s) AS i(
             event_id text,family text,line text,input_id text,revision text,kind text)
@@ -75,7 +85,7 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
         SELECT o.id,e.native_event_id,o.family,{OFFER_LINE}
         FROM public.current_event e
         JOIN public.native_trading_offer o ON o.league=e.competition
-          AND o.starts_at=e.scheduled_start::timestamptz
+          AND (o.starts_at=e.scheduled_start::timestamptz {identity_candidates})
         WHERE e.provider='sportsgameodds' AND e.native_event_id=ANY(%s)
           AND o.active AND o.game_link->>'status' IS DISTINCT FROM 'matched'
           AND o.starts_at>%s AND NOT (o.venue=ANY(%s))
@@ -90,12 +100,13 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
     SELECT o.id,a.inputs,o.book->>'lifecycle_valid_until' AS lifecycle_valid_until
     FROM affected a
     JOIN public.native_trading_offer o ON o.id=a.id ORDER BY o.id""",
-        (Jsonb(changes), events, at, paused_venues, events, at, paused_venues)).fetchall()
+        (Jsonb(changes), events, at, paused_venues, *timing_allowance,
+         events, at, paused_venues)).fetchall()
     if not rows:
         return dict(affected=0, published=0, expired=0)
     # Revalue the recorded native price without renewing its receipt clocks.
     eligible = {row["id"]: row["inputs"] for row in rows
-                if not row["lifecycle_valid_until"] or stamp(row["lifecycle_valid_until"]) > at}
+                if identity_only or not row["lifecycle_valid_until"] or stamp(row["lifecycle_valid_until"]) > at}
     expired = len(rows) - len(eligible)
     if not eligible:
         return dict(affected=len(rows), published=0, expired=expired)
@@ -113,7 +124,8 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
         # The surrounding transaction owns accepted SGO facts. The savepoint
         # discards all native snapshot mutations if the batch fits only partly.
         with db.transaction():
-            result = publish(db, observations, at=at, reference_only=True, sgo_delivery=delivery)
+            result = publish(db, observations, at=at, reference_only=True, sgo_delivery=delivery,
+                             identity_only=identity_only)
             if result["state"] == "deferred":
                 raise NativePublicationDeferred(result["reason"])
     except NativePublicationDeferred as error:
@@ -133,3 +145,93 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
             (reason, list(observations), reason))
         return dict(affected=len(rows), published=0, expired=expired, unavailable=len(delivery), reason=reason)
     return dict(affected=len(rows), published=result["published"], expired=expired)
+
+
+def queue_identity(db, event_id, *, kind, observed_at, revision):
+    """Record material identity evidence in the transaction that accepted it."""
+    db.execute("""INSERT INTO public.native_trading_identity_pending
+        (event_id, kind, observed_at, revision) VALUES (%s,%s,%s,%s)
+        ON CONFLICT (event_id,kind) DO UPDATE
+        SET observed_at=EXCLUDED.observed_at, revision=EXCLUDED.revision, processed=ARRAY[]::text[]
+        WHERE EXCLUDED.observed_at>=native_trading_identity_pending.observed_at
+          AND EXCLUDED.revision<>native_trading_identity_pending.revision""",
+        (event_id, kind, observed_at, revision))
+
+
+def queue_schedule_change(db, event_id, previous, current, *, observed_at):
+    from .store import hashed, stamp
+
+    def identity(frame):
+        context = frame.get("event_context") or {}
+        start = frame.get("starts_at")
+        return (stamp(start).isoformat() if start else None,
+                *(context.get(key) for key in ("league", "teams", "game_number", "bookmaker_event_links")))
+
+    signature = identity(current)
+    if signature != identity(previous):
+        queue_identity(db, event_id, kind="schedule_identity", observed_at=observed_at,
+                       revision=hashed(signature))
+
+
+def drain_identity(db, *, at, paused=(), check_policy=False):
+    """Run a bounded retained-evidence turn under the native publication owner."""
+    from app.normalization.college_registry import sgo_registry
+    from app.normalization.pregame_team_reviews import REVIEWS
+    from .native_trading import HORIZON
+    from .store import hashed
+
+    if source_paused("sportsgameodds", paused):
+        return
+    if check_policy:
+        db.execute("DELETE FROM public.native_trading_identity_pending WHERE observed_at < %s",
+                   (at - HORIZON,))
+        policy = hashed([sgo_registry().fingerprint, REVIEWS])
+        installed = db.execute("""INSERT INTO public.native_trading_identity_policy VALUES(true,%s)
+            ON CONFLICT(singleton) DO UPDATE SET revision=EXCLUDED.revision
+            WHERE native_trading_identity_policy.revision<>EXCLUDED.revision
+            RETURNING revision""", (policy,)).fetchone()
+        if installed:
+            # One pass over the current acquisition horizon per registry
+            # revision. The ongoing owner drains one occurrence per turn.
+            db.execute("""INSERT INTO public.native_trading_identity_pending
+                (event_id,kind,observed_at,revision)
+                SELECT native_event_id,'identity_policy',%s,%s FROM public.current_event
+                WHERE provider='sportsgameodds' AND scheduled_start::timestamptz>%s
+                    AND scheduled_start::timestamptz<=%s
+                ON CONFLICT(event_id,kind) DO UPDATE
+                SET revision=EXCLUDED.revision, observed_at=EXCLUDED.observed_at, processed=ARRAY[]::text[]""",
+                (at, policy, at, at + HORIZON))
+    enabled = sorted(venue for venue in VENUES if not source_paused(venue, paused))
+    row = db.execute("""SELECT p.event_id
+        FROM public.native_trading_identity_pending p
+        LEFT JOIN current_event e ON e.provider='sportsgameodds' AND e.native_event_id=p.event_id
+        WHERE p.observed_at<=%s AND NOT p.processed@>%s::text[]
+        ORDER BY e.scheduled_start::timestamptz NULLS LAST,p.observed_at,p.event_id LIMIT 1
+        FOR UPDATE OF p SKIP LOCKED""", (at, enabled)).fetchone()
+    if not row:
+        return
+    event = row["event_id"]
+    changes = db.execute("""SELECT kind,revision,observed_at,processed
+        FROM public.native_trading_identity_pending
+        WHERE event_id=%s AND observed_at<=%s AND NOT processed@>%s::text[]
+        ORDER BY kind FOR UPDATE SKIP LOCKED""", (event, at, enabled)).fetchall()
+    if not changes:
+        return
+    observed = max(item["observed_at"] for item in changes)
+    result = publish_page(db, [
+        dict(event_id=event, family=None, line=None, input_id=event + ":" + item["kind"],
+             revision=item["revision"], material=True, kind=item["kind"])
+        for item in changes
+    ], received_at=observed, receipt_sha256=hashed([event, [item["revision"] for item in changes]]),
+        paused=paused, at=at, identity_only=True)
+    if not result.get("reason"):
+        for item in changes:
+            completed = sorted(set(item["processed"]) | set(enabled))
+            if set(completed) >= set(VENUES):
+                db.execute("""DELETE FROM public.native_trading_identity_pending
+                    WHERE event_id=%s AND kind=%s AND revision=%s""", (event, item["kind"], item["revision"]))
+            else:
+                db.execute("""UPDATE public.native_trading_identity_pending SET processed=%s
+                    WHERE event_id=%s AND kind=%s AND revision=%s""",
+                    (completed, event, item["kind"], item["revision"]))
+    return result
