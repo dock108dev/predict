@@ -88,6 +88,13 @@ class NativeTradingSQL(PregameFixture):
         from app.storage.store import hashed
         from tests.novig_paper_fixture import production_receipt, running_sources
 
+        def clear_runtime():
+            with self.connect() as db:
+                db.execute("DELETE FROM public.data_runtime")
+
+        # The other native publication fixtures exercise a writer without a persisted owner.
+        self.addCleanup(clear_runtime)
+        clear_runtime()
         at = stamp(AT)
         monitor_idle = Event()
         monitor_idle.set()
