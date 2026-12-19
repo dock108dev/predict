@@ -25,6 +25,8 @@ REVIEWS = (
      ("Mercyh", "Mercyhurst", "Mercyhurst Lakers"), "EZRQzzuUQc3Izr67W4zo"),
     ("NCAAB", "NCAAB:M:D1:NCAA416", "MICHIGAN_STATE_NCAAB", "c0949909-8a30-4edc-88a6-3de58703ce34",
      ("Michigan St.", "Michigan State", "Michigan State Spartans"), "3QuYwrBosGBDCnyu8Aqo"),
+    ("NCAAB", "NCAAB:M:D1:NCAA249", "GEORGE_WASHINGTON_NCAAB", "4b5e4333-968a-4012-b942-8af2f0a48cdf",
+     ("George Washington", "George Washington Revolutionaries"), "slfq0mFPSeF9CK5BeQ5c"),
 )
 
 

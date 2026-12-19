@@ -561,5 +561,128 @@
         }
       }
     ]
+  },
+  "slfq0mFPSeF9CK5BeQ5c": {
+    "source": {
+      "id": "slfq0mFPSeF9CK5BeQ5c",
+      "title": "San Francisco at George Washington Revolutionaries",
+      "competition": "NCAAB",
+      "scheduled_start": "2026-12-19T23:00:00+00:00",
+      "home": "sportsgameodds:NCAAB:slfq0mFPSeF9CK5BeQ5c:home",
+      "away": "NCAAB:M:D1:NCAA629",
+      "participants": {
+        "San Francisco": "NCAAB:M:D1:NCAA629",
+        "George Washington Revolutionaries": "sportsgameodds:NCAAB:slfq0mFPSeF9CK5BeQ5c:home"
+      },
+      "participant_evidence": {
+        "away": {
+          "label": "San Francisco",
+          "typed_id": "SAN_FRANCISCO_NCAAB",
+          "status": "resolved"
+        },
+        "home": {
+          "label": "George Washington Revolutionaries",
+          "typed_id": "GEORGE_WASHINGTON_NCAAB",
+          "status": "unresolved"
+        }
+      }
+    },
+    "native": [
+      {
+        "id": "KXNCAAMBGAME-26DEC19GWSF",
+        "title": "George Washington at San Francisco",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T23:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA629",
+        "away": "NCAAB:M:D1:NCAA249",
+        "participants": {
+          "San Francisco": "NCAAB:M:D1:NCAA629",
+          "George Washington": "NCAAB:M:D1:NCAA249"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC19GWSF",
+        "provider": "kalshi",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA249",
+              "home": "NCAAB:M:D1:NCAA629"
+            },
+            "kickoff": "2026-12-19T23:00:00Z",
+            "milestone": "fb00ff84-da99-57ac-9f3c-10e138d941e7",
+            "source_sha256": "d38855ab927f7ea1a0d1a983371d2aaef55b57a7b1baee0a3d88f442951d9ab5"
+          }
+        }
+      },
+      {
+        "id": "KXNCAAMBSPREAD-26DEC19GWSF",
+        "title": "George Washington at San Francisco",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T23:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA629",
+        "away": "NCAAB:M:D1:NCAA249",
+        "participants": {
+          "San Francisco": "NCAAB:M:D1:NCAA629",
+          "George Washington": "NCAAB:M:D1:NCAA249"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC19GWSF",
+        "provider": "kalshi",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA249",
+              "home": "NCAAB:M:D1:NCAA629"
+            },
+            "kickoff": "2026-12-19T23:00:00Z",
+            "milestone": "fb00ff84-da99-57ac-9f3c-10e138d941e7",
+            "source_sha256": "b81e6a6d09646abb4766806fbd7af0fd7a185035dd343371d198d7c30c4b2630"
+          }
+        }
+      },
+      {
+        "id": "KXNCAAMBTOTAL-26DEC19GWSF",
+        "title": "George Washington at San Francisco",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T23:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA629",
+        "away": "NCAAB:M:D1:NCAA249",
+        "participants": {
+          "San Francisco": "NCAAB:M:D1:NCAA629",
+          "George Washington": "NCAAB:M:D1:NCAA249"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC19GWSF",
+        "provider": "kalshi",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA249",
+              "home": "NCAAB:M:D1:NCAA629"
+            },
+            "kickoff": "2026-12-19T23:00:00Z",
+            "milestone": "fb00ff84-da99-57ac-9f3c-10e138d941e7",
+            "source_sha256": "b81e6a6d09646abb4766806fbd7af0fd7a185035dd343371d198d7c30c4b2630"
+          }
+        }
+      },
+      {
+        "id": "350466",
+        "title": "San Francisco at George Washington",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T23:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA249",
+        "away": "NCAAB:M:D1:NCAA629",
+        "participants": {
+          "San Francisco": "NCAAB:M:D1:NCAA629",
+          "George Washington": "NCAAB:M:D1:NCAA249"
+        },
+        "occurrence_id": "350466",
+        "provider": "polymarket_us",
+        "shared_provider_ids": {
+          "sportradar": "ad08ddfd-7b2a-4981-9c19-046cfbc50e91"
+        }
+      }
+    ]
   }
 }

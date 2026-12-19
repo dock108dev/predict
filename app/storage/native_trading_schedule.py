@@ -35,6 +35,12 @@ NEUTRAL_SCHEDULE_REVIEWS = {
         {"away": "NCAAB:M:D1:NCAA260", "home": "NCAAB:M:D1:NCAA416"},
         "https://msuspartans.com/news/2026/12/18/mens-basketball-no-4-michigan-state-plays-gonzaga-on-saturday-in-the-acrisure-classic-in-palm-springs",
     ),
+    "slfq0mFPSeF9CK5BeQ5c": (
+        "KXNCAAMBGAME-26DEC19GWSF", "2026-12-19T23:00:00Z",
+        "fb00ff84-da99-57ac-9f3c-10e138d941e7",
+        {"away": "NCAAB:M:D1:NCAA629", "home": "NCAAB:M:D1:NCAA249"},
+        "https://gwsports.com/news/2026/12/18/mens-basketball-mens-basketball-takes-aim-at-san-francisco-no-18-utah-state-in-final-non-conference-matchup",
+    ),
 }
 
 
