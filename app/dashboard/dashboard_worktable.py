@@ -12,7 +12,7 @@ from aiohttp import web
 
 from app.diagnostics import failure
 from app.storage.store import hashed, stamp
-from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot, apply_saved_availability, page_etag
+from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot, apply_quote_deadlines, apply_saved_availability, page_etag
 from .local_security import HEADERS
 from .prepared_views import MAX_FRAME_BYTES, VIEW_TTL, _encoded, utc
 
@@ -122,7 +122,8 @@ class DashboardWorktable:
         version = packet['snapshot_version']
         availability_revision = hashed(self.novig)
         etag = page_etag(version, {**selection, **{name: str(value) for name, value in options.items()},
-                                   'availability': availability_revision})
+                                   'availability': availability_revision,
+                                   'quote_expiry': snapshot.quote_expiry_revision(at) if snapshot is not None else 0})
         headers = {**HEADERS, 'ETag': f'"{etag}"', 'Server-Timing': 'worktable;desc="published rows"'}
         if state == 'ready' and known_version == headers['ETag']:
             return web.Response(status=304, headers=headers)
@@ -130,7 +131,8 @@ class DashboardWorktable:
             packet = snapshot.select(**selection, **options, novig=self.novig)
         else:
             packet = apply_saved_availability(packet, self.novig)
-        return web.json_response(dict(packet, operation_id=uuid4().hex, snapshot_etag=etag, snapshot_state=state,
+        return web.json_response(dict(apply_quote_deadlines(packet, at), operation_id=uuid4().hex,
+                                      snapshot_etag=etag, snapshot_state=state,
                                       availability_revision=availability_revision,
                                       publication_revision=packet['read_at'], delivery_due_at=deadline.isoformat(),
                                       snapshot_valid_until=deadline.isoformat(),

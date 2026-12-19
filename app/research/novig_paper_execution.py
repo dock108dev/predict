@@ -84,9 +84,9 @@ class NovigPaper:
         url = PAPER_HOST + path + ('?' + query_text if query_text else '')
         return url, headers, content
 
-    def _request(self, method, path, *, query=None, body=None):
+    def _request(self, method, path, *, query=None, body=None, timeout=8):
         url, headers, content = self._signed_request(method, path, query=query, body=body)
-        with httpx.Client(transport=self._transport, timeout=8, follow_redirects=False, trust_env=False) as client:
+        with httpx.Client(transport=self._transport, timeout=timeout, follow_redirects=False, trust_env=False) as client:
             return client.request(method, url, headers=headers, content=content)
 
     async def probe(self, order_id=None):
@@ -156,9 +156,10 @@ class NovigPaper:
     def place(self, order, *, at, send_by=None):
         self._paper_order(order)
         if order.get('time_in_force') == 'FOK':
-            if send_by is None or stamp(now()) >= min(send_by, order['expires_at']):
+            remaining = (min(send_by, order['expires_at']) - stamp(now())).total_seconds() if send_by else 0
+            if remaining <= 0:
                 return dict(code='paper_evidence_expired_before_post', unsent=True)
-            return self._post(order, tif='FOK')
+            return self._post(order, tif='FOK', timeout=min(8, remaining))
         # The same ID from a production quote cannot authorize this request. Resolve
         # it again on Paper, on the saved market, using the Paper trading key.
         try:
@@ -180,13 +181,13 @@ class NovigPaper:
             return dict(code='paper_market_preflight_unavailable')
         return self._post(order, tif='GTT', ttl=ttl)
 
-    def _post(self, order, *, tif, ttl=None):
+    def _post(self, order, *, tif, ttl=None, timeout=8):
         body = dict(clientId=str(order['id']), outcomeId=str(order['outcome_id']),
                     price=format(order['limit_price'], 'f'), qty=order['native_quantity'], tif=tif)
         if ttl is not None:
             body['ttl'] = ttl
         try:
-            response = self._request('POST', '/v3/orders', body=body)
+            response = self._request('POST', '/v3/orders', body=body, timeout=timeout)
             payload = response.json()
             if response.status_code == 201 and payload.get('clientId') == str(order['id']):
                 return dict(order_id=UUID(payload['orderId']))

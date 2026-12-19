@@ -42,7 +42,11 @@ RECEIPT_AUDIT_BROWSER = "browser_tests/test_receipt_audit.py"
 RECEIPT_AUDIT_API = "tests/test_receipt_audit_api.py"
 RECEIPT_AUDIT_SQL = "tests/test_receipt_audit_sql.py"
 DATA_FLOW_AUDIT_TEST = "tests/test_data_flow_audit.py"
-CURRENT_MARKET_SQL = {PAPER_FIRST_DECISION_SQL, SGO_DASHBOARD_DELIVERY_SQL}
+CURRENT_MARKET_SQL = {
+    PAPER_FIRST_DECISION_SQL,
+    SGO_DASHBOARD_DELIVERY_SQL,
+    "tests/test_pregame_occurrence_sql.py",
+}
 CURRENT_MARKET_BROWSER = (
     DATA_BROWSER
     | DASHBOARD_WORKSPACE_JOURNEYS
@@ -162,6 +166,7 @@ CURRENT_MARKET_SOURCES = {
     "app/storage/native_trading_dashboard.py",
     "app/storage/native_trading_sgo_publication.py",
     "app/storage/native_trading_paper.py",
+    "app/storage/native_trading_quote.py",
     "app/storage/native_trading_schedule.py",
     "app/storage/native_trading_values.py",
 }

@@ -1,5 +1,7 @@
 """Publish exact native reference dependencies inside SGO source admission."""
 
+from datetime import timedelta
+
 from psycopg.errors import DiskFull, LockNotAvailable, QueryCanceled
 from psycopg.types.json import Jsonb
 
@@ -8,6 +10,7 @@ from app.comparison.pregame_reference import target
 from app.comparison.sgo_reference import BEST_BOOKS
 from app.comparison.snapshot_fee_outcome import VENUES
 from .pregame_clock import KICKOFF_TOLERANCE
+from .paper_t10_trail import LEAD
 
 OFFER_LINE = """CASE WHEN o.family='moneyline' THEN ''
     WHEN o.family='spread' AND o.book#>>'{contract,selected_side}'='away'
@@ -51,17 +54,19 @@ class NativePublicationDeferred(Exception):
 def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, receipt_id=None, identity_only=False):
     """Calculate only affected exact heads and commit their witness with the page.
 
-    An unchanged exact check has already advanced the quote's receipt clock.
-    Readers join that clock by exact input identity without copying the book.
+    An unchanged check advances the source witness. Close to the campaign
+    window, a still-executable Novig main may also commit that witness with
+    its existing book and deadline.
     """
     from .native_trading import publish
     from .store import stamp
 
-    changes = [change for change in changes if change["material"]]
+    changes = [change for change in changes if change["material"] or change["kind"] == "confirmed"]
     if not changes:
         return dict(affected=0, published=0, expired=0)
     at = stamp(at or received_at)
     events = sorted({change["event_id"] for change in changes})
+    material_events = sorted({change["event_id"] for change in changes if change["material"]})
     paused_venues = sorted(venue for venue in VENUES if source_paused(venue, paused))
     has_identity = any(change["family"] is None for change in changes)
     identity_candidates = """ OR EXISTS (
@@ -72,17 +77,23 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
                     (o.native_event_id,o.record#>>'{event,occurrence_id}'))
     )""" if has_identity else ""
     timing_allowance = (KICKOFF_TOLERANCE.total_seconds(),) if has_identity else ()
+    from app.collection.novig_experiment_depth import BOOK_FRESH_SECONDS
+
+    confirmation_through = at + LEAD + timedelta(seconds=BOOK_FRESH_SECONDS)
     rows = db.execute(f"""WITH source AS MATERIALIZED (
         SELECT * FROM jsonb_to_recordset(%s) AS i(
-            event_id text,family text,line text,input_id text,revision text,kind text)
+            event_id text,family text,line text,input_id text,revision text,kind text,material boolean)
     ), candidates AS MATERIALIZED (
-        SELECT o.id,o.game_link->>'sgo_event_id' event_id,o.family,{OFFER_LINE} line
+        SELECT o.id,o.game_link->>'sgo_event_id' event_id,o.family,{OFFER_LINE} line,
+            (o.venue='novig' AND o.line_role='main' AND o.starts_at<=%s AND o.reference_valid_until>%s
+             AND o.book->>'reason' IS NULL AND o.book#>'{{levels,0}}' IS NOT NULL
+             AND (o.book->>'valid_until')::timestamptz>%s) confirmation_ready
         FROM public.native_trading_offer o
         WHERE o.active AND o.game_link->>'status'='matched'
           AND o.game_link->>'sgo_event_id'=ANY(%s)
           AND o.starts_at>%s AND NOT (o.venue=ANY(%s))
         UNION ALL
-        SELECT o.id,e.native_event_id,o.family,{OFFER_LINE}
+        SELECT o.id,e.native_event_id,o.family,{OFFER_LINE},false
         FROM public.current_event e
         JOIN public.native_trading_offer o ON o.league=e.competition
           AND (o.starts_at=e.scheduled_start::timestamptz {identity_candidates})
@@ -92,16 +103,17 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
     ), affected AS (
         SELECT o.id,jsonb_object_agg(source.input_id,
             jsonb_build_object('revision',source.revision,'kind',source.kind)
-            ORDER BY source.kind) inputs
+            ORDER BY source.kind) inputs, bool_or(source.material) material
         FROM source JOIN candidates o ON o.event_id=source.event_id
             AND (source.family IS NULL OR (source.family=o.family AND source.line=o.line))
+        WHERE source.material OR o.confirmation_ready
         GROUP BY o.id
     )
-    SELECT o.id,a.inputs,o.book->>'lifecycle_valid_until' AS lifecycle_valid_until
+    SELECT o.id,a.inputs,a.material,o.book->>'lifecycle_valid_until' AS lifecycle_valid_until
     FROM affected a
     JOIN public.native_trading_offer o ON o.id=a.id ORDER BY o.id""",
-        (Jsonb(changes), events, at, paused_venues, *timing_allowance,
-         events, at, paused_venues)).fetchall()
+        (Jsonb(changes), confirmation_through, at, at, events, at, paused_venues, *timing_allowance,
+         material_events, at, paused_venues)).fetchall()
     if not rows:
         return dict(affected=0, published=0, expired=0)
     # Revalue the recorded native price without renewing its receipt clocks.
@@ -137,13 +149,15 @@ def publish_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None
     if reason:
         # The native price and immutable revision remain available while
         # valuation waits for another publication opportunity.
-        db.execute("""UPDATE public.native_trading_offer o
-            SET game_link=o.game_link || jsonb_build_object('reference_publication_reason',%s::text),
-                net_ev=NULL
-            WHERE o.id=ANY(%s) AND (o.net_ev IS NOT NULL
-              OR o.game_link->>'reference_publication_reason' IS DISTINCT FROM %s)""",
-            (reason, list(observations), reason))
-        return dict(affected=len(rows), published=0, expired=expired, unavailable=len(delivery), reason=reason)
+        material = [row["id"] for row in rows if row["material"] and row["id"] in delivery]
+        if material:
+            db.execute("""UPDATE public.native_trading_offer o
+                SET game_link=o.game_link || jsonb_build_object('reference_publication_reason',%s::text),
+                    net_ev=NULL
+                WHERE o.id=ANY(%s) AND (o.net_ev IS NOT NULL
+                  OR o.game_link->>'reference_publication_reason' IS DISTINCT FROM %s)""",
+                (reason, material, reason))
+        return dict(affected=len(rows), published=0, expired=expired, unavailable=len(material), reason=reason)
     return dict(affected=len(rows), published=result["published"], expired=expired)
 
 

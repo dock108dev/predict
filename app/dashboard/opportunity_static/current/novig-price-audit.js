@@ -65,6 +65,14 @@ function paint(body,audit,path) {
   body.replaceChildren(node('h3','Decision quote'),pairs({
     'Decision recorded':clock(quote.decision_at),
     'Novig ask':price(quote.book?.ask_price),
+    ...(quote.sizing_basis==='net_win' ? {
+      'Sizing basis':amount(quote.target_profit_usd)+' net win',
+      'Approved limit':price(quote.approved_limit_price),
+      'Effective price with fees':price(quote.effective_price),
+      'All-in cost':amount(quote.cash_commitment_usd),
+      'Book valid until':clock(quote.book_valid_until),
+      'Reference valid until':clock(quote.reference_valid_until),
+    } : {}),
     'Best ask (native contracts)':savedText(quote.book?.available_best_ask_quantity),
     'Intended quantity':savedText(quote.intended_native_quantity),
     'Modeled fee':amount(quote.modeled_fee_usd),

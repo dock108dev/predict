@@ -312,6 +312,7 @@ def main(argv=None):
                     "tests/test_sgo_last_seen_sql.py",
                     "tests/test_sgo_monitor_admission_sql.py",
                     "tests/test_sgo_native_catalog_sql.py",
+                    "tests/test_pregame_occurrence_sql.py",
                     "tests/test_sportsgameodds_ingress_sql.py",
                     "tests/test_sportsgameodds_reference_sql.py",
                     "tests/test_ev_experiment_sql.py",

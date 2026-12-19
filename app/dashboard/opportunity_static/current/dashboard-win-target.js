@@ -1,4 +1,5 @@
 import {depthFeeAssumption} from './pregame-liquidity.js';
+import {calculationReason, quoteExecutionReason} from './dashboard-price-evidence.js';
 import {number, percent} from './workspace-format.js';
 import {node, usd} from './workspace-ui.js';
 
@@ -44,11 +45,13 @@ export function targetProfitSummary(modeled) {
     } else if (modeled.amount_read_failed) {
       status.textContent = 'Liquidity check failed.';
     } else if (!supported) {
-      status.textContent = ['native_book_gap', 'native_book_confirmation_expired'].includes(depth.reason) ? 'Current size unavailable.' :
-        depth.reason === 'native_game_started' ? 'Game started.' :
-        depth.reason === 'confirmed_empty' ? 'No liquidity at this price.' : 'Target size unavailable.';
+      status.textContent = depth.reason === 'native_game_started' ? 'Game started.' :
+        depth.reason === 'confirmed_empty' ? 'No liquidity at this price.' :
+        calculationReason(depth.reason) || 'Target size unavailable.';
     } else if (expected === null) {
       status.textContent = 'EV unavailable.';
+    } else if (modeled.preview_offer?.quote_authority && !modeled.preview_offer.quote_authority.eligible) {
+      status.textContent = quoteExecutionReason(modeled.preview_offer.quote_authority);
     }
   }
   return [summary, available !== null || remaining !== null ? liquidity : null, status.textContent ? status : null].filter(Boolean);

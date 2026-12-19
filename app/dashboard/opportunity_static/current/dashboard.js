@@ -3,7 +3,7 @@ import {betKey, compareReadTimes, mergeCommittedOffers, venueOfferKey, withLiveR
 import {inViewport, markDelivery, noteDeliveryResponse} from './dashboard-delivery.js';
 import {adoptFollow, followPreview, followVenueZero, previewDeadline} from './dashboard-follow.js';
 import {opposingLegs} from './dashboard-pairs.js';
-import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, referenceComparisons} from './dashboard-price-evidence.js';
+import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, quoteExecutionReason, referenceComparisons} from './dashboard-price-evidence.js';
 import {targetProfitSummary} from './dashboard-win-target.js';
 import {nativeHistoryPanel} from './data-market.js';
 import {clock} from './desk-preferences.js';
@@ -314,7 +314,7 @@ function referencePrice(reference) {
 function priceBasis(depth) {
   const budget = number(depth?.intended_stake_usd);
   const profit = number(depth?.target_profit_usd);
-  return profit !== null ? `To win ${cash.format(profit)}` : budget !== null ? `${cash.format(budget)} budget` : null;
+  return profit !== null ? `${cash.format(profit)} net win` : budget !== null ? `${cash.format(budget)} stake` : null;
 }
 
 function showReferences(reference) {
@@ -498,6 +498,8 @@ function visibleQuote(row, now) {
 }
 
 function quoteStatus(row) {
+  const executionIssue = !row.savedSnapshot && quoteExecutionReason(row.quote_authority, dashboardClock.now());
+  if (executionIssue) return executionIssue;
   if (row.eligibility_reason) return eligibilityLabel(row.eligibility_reason);
   if (row.last_seen) return ({closed: 'Market closed', withdrawn: 'Quote withdrawn',
     replaced: 'Quote replaced', interrupted: 'Venue feed interrupted'})[row.last_seen.reason]
@@ -739,6 +741,7 @@ function recentButton(key) {
 
 function quoteAgeClock(row) {
   if (row.price_is_saved && row.saved_price_at) return row.saved_price_at;
+  if (row.venue === 'novig') return row.times?.source_at || row.times?.received_at;
   return row.times?.confirmed_at || row.times?.source_at ||
     (row.native_source ? row.times?.received_at : undefined);
 }
@@ -749,6 +752,7 @@ function showQuoteAge(row, now = dashboardClock.now()) {
 
 function quoteAge(row) {
   if (row.price_is_saved && row.saved_price_at) return ageNode(row.saved_price_at, 'Last seen ', dashboardClock.now());
+  if (row.venue === 'novig') return ageNode(quoteAgeClock(row), 'Observed ', dashboardClock.now());
   if (row.times?.confirmed_at) {
     const now = dashboardClock.now();
     const confirmation = ageNode(row.times.confirmed_at, 'Confirmed ', now);
@@ -979,6 +983,7 @@ function savedFairBadge(row) {
 function offerRow(row, expanded, sharedBasis) {
   const tr = node('tr', undefined, 'workspace-open-row');
   tr.dataset.bet = betKey(row);
+  if (row.revision) tr.dataset.offerRevision = row.revision;
   tr.setAttribute('role', 'row');
   activationOffers.set(tr, row);
   tr.onclick = event => {
@@ -987,10 +992,10 @@ function offerRow(row, expanded, sharedBasis) {
   };
   cell(tr, 'Game', node('strong', row.game), node('small', `${row.league} · ${dateTime(row.kickoff)}`));
   const period = row.period && row.period !== 'full_game' ? ` · ${readable(row.period)}` : '';
-  const role = row.line_role === 'main' || row.line_role === 'alternate' ? row.line_role
+  const role = row.quote_authority ? row.line_role : row.line_role === 'main' || row.line_role === 'alternate' ? row.line_role
     : row.sportsbook_line_role || (row.main_line_verified ? 'main' : null);
   const line = ['spread', 'total'].includes(row.family) && role
-    ? role === 'main' ? ' · Main line' : ' · Alternate' : '';
+    ? ({main: ' · Main line', alternate: ' · Alternate', unknown: ' · Unverified'})[role] : '';
   const market = node('small');
   market.append(node('span', `${bookName(row.venue)} · `, 'dashboard-inline-venue'), readable(row.family) + period + line);
   cell(tr, 'Bet', evidenceButton(row, bet(row)), market,
@@ -1026,13 +1031,16 @@ function offerRow(row, expanded, sharedBasis) {
   const unavailable = !row.savedSnapshot && !liveEV(row);
   const history = (row.observed_board || historical) && unavailable ? lastCalculatedEV(row, true) : null;
   const quoted = node('span', unavailable ? 'EV unavailable' : value, 'dashboard-quoted-ev');
-  quoted.dataset.sign = unavailable || value === 'EV unavailable' ? 'unavailable' : row.calculation.status;
+  const executionIssue = !row.savedSnapshot && quoteExecutionReason(row.quote_authority, dashboardClock.now());
+  quoted.dataset.sign = unavailable || value === 'EV unavailable' || executionIssue ? 'unavailable' : row.calculation.status;
   const fee = row.savedSnapshot && row.savedLiquidity?.fee_mode && value !== 'EV unavailable'
     ? [node('small', row.savedLiquidity.fee_mode.enabled ? 'Fees included' : 'Fees excluded')] : [];
-  const reason = unavailable && !saved && calculationReason(row.calculation?.reason || row.eligibility_reason);
+  const reason = unavailable && !saved && (executionIssue ||
+    calculationReason(row.calculation?.reason || row.eligibility_reason));
   if (row.referenceIssue || reason) quoted.title = row.referenceIssue || reason;
   cell(tr, row.savedSnapshot ? 'Saved EV' : row.observed_board ? 'Recorded EV' : 'EV', history || quoted,
-    ...(!unavailable && !row.savedSnapshot && row.reference_status === 'last_known' ? [node('small', lastKnownSportsbookEV)] : []), ...fee);
+    ...(!unavailable && executionIssue ? [node('small', executionIssue)] :
+      !unavailable && !row.savedSnapshot && row.reference_status === 'last_known' ? [node('small', lastKnownSportsbookEV)] : []), ...fee);
   cell(tr, row.savedSnapshot ? 'Book status' : row.observed_board ? 'Observed size' : 'Executable size', bookCue(row));
   cell(tr, 'Quote age', ...(showQuoteAge(row) ? [quoteAge(row)] : []));
   return tr;
@@ -1040,6 +1048,8 @@ function offerRow(row, expanded, sharedBasis) {
 
 function updateOfferRow(element, replacement) {
   element.onclick = replacement.onclick;
+  if (replacement.dataset.offerRevision) element.dataset.offerRevision = replacement.dataset.offerRevision;
+  else delete element.dataset.offerRevision;
   activationOffers.set(element, activationOffers.get(replacement));
   for (let i = 0; i < replacement.cells.length; i++) {
     const cell = element.cells[i];
@@ -2177,6 +2187,8 @@ function scheduleDisplay() {
   const notices = [boardPublishedAt(snapshot), ...quotes.map(quoteAgeClock)]
     .map(at => Date.parse(at) + freshnessNoticeMs + 1);
   const lifecycle = [...quotes.map(marketDeadline), ...notices,
+    ...quotes.flatMap(row => [Date.parse(row.quote_authority?.book_valid_until),
+      Date.parse(row.quote_authority?.reference_valid_until)]),
     ...(snapshot.scheduled_games || []).map(game => Date.parse(game.kickoff)),
     Date.parse(snapshot.snapshot_expires_at)];
   const deadline = Math.min(...lifecycle.filter(at => at > now));

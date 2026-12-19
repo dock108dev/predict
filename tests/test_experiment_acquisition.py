@@ -272,7 +272,7 @@ def test_checkpoint_ingress_revocation_leaves_scheduler_running(tmp_path):
         scheduler = acquisition.ExperimentAcquisition(worker.service)
         worker._publish = AsyncMock(side_effect=asyncio.CancelledError)
 
-        await scheduler._publish_early_working_page(worker, page)
+        await scheduler._publish_checkpoint_working_page(worker, page, checkpoint='early')
 
         admission = worker.metrics['early_checkpoint_working_admission']
         assert (admission['state'], admission['reason']) == ('skipped', 'working_ingress_revoked')

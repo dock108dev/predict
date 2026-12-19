@@ -393,6 +393,8 @@ def plan(root, paths, *, broad=False):
             pure.update(
                 {
                     "tests/test_native_trading.py",
+                    "tests/test_native_trading_quote.py",
+                    "tests/test_pregame_occurrence.py",
                     "tests/test_native_trading_prophetx.py",
                     "tests/test_native_observation.py",
                 }

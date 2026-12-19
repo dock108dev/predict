@@ -223,7 +223,7 @@ class DashboardWinTarget(PregameFixture):
                     f'#dashboard-rows button[data-quote$=":{exact["id"]}"]'
                 ).first
                 dialog = tab.get_by_role("dialog")
-                target = dialog.get_by_role("combobox", name="To win")
+                target = dialog.get_by_role("combobox", name="Net win target")
                 depth = dialog.locator(".dashboard-target-liquidity")
                 async with tab.expect_response(
                     lambda response: for_target(response, "25")

@@ -6,7 +6,7 @@ here creates an account partition, retries an uncertain request or releases a
 financial hold.
 """
 import asyncio
-from collections import defaultdict
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import replace
@@ -486,6 +486,7 @@ class ExperimentAcquisition:
         self.last_discovery = None
         self.last_comparison = None
         self.last_outcome_recovery = None
+        self.late_working_pages = deque(maxlen=LATE_BATCH_SIZE)
         self.progress = dict(state='starting', version=VERSION)
 
     async def start(self):
@@ -666,7 +667,7 @@ class ExperimentAcquisition:
 
     async def _complete_turn(self, worker, task, acquired):
         if task['checkpoint'] == 'early':
-            await self._publish_early_working_page(worker, acquired['page'])
+            await self._publish_checkpoint_working_page(worker, acquired['page'], checkpoint='early')
         try:
             deadline = stamp(task['deadline_at'])
             if task['checkpoint'] == 'early' and acquired['known_at'] > deadline:
@@ -683,8 +684,15 @@ class ExperimentAcquisition:
             else:
                 self.progress = dict(self.progress, state='ready', last_saved=saved,
                                      last_completed_at=worker.now().isoformat())
+                generation = acquired.get('working_generation')
+                if task['checkpoint'] == 'late' and saved['state'] == 'captured' and generation is not None:
+                    # The paid original and checkpoint have committed. Keep at
+                    # most one protected batch in memory for working ingress.
+                    if len(self.late_working_pages) == self.late_working_pages.maxlen:
+                        worker.metrics['late_working_pages_rotated'] = worker.metrics.get('late_working_pages_rotated', 0) + 1
+                    self.late_working_pages.append((worker, generation, acquired['page']))
 
-    async def _publish_early_working_page(self, worker, page):
+    async def _publish_checkpoint_working_page(self, worker, page, *, checkpoint, generation=None):
         event = page.events[0]
         status = event['status']
         controls = worker.controls()
@@ -701,7 +709,8 @@ class ExperimentAcquisition:
             try:
                 from app.storage.acquisition_snapshot import receipt_index
                 timings = await worker._publish(page, include_alternates=True,
-                                                receipt_index=receipt_index(page), checkpoint=True)
+                    receipt_index=receipt_index(page), checkpoint=True,
+                    **({'checkpoint_generation': generation} if generation is not None else {}))
             except asyncio.CancelledError:
                 if asyncio.current_task().cancelling():
                     raise
@@ -712,7 +721,44 @@ class ExperimentAcquisition:
             else:
                 admission.update(state='committed' if timings.get('ingress_returned_at') else 'no_rows',
                                  **timings)
-        worker.metrics['early_checkpoint_working_admission'] = admission
+        worker.metrics[f'{checkpoint}_checkpoint_working_admission'] = admission
+
+    def _exact_novig_working_scope(self, page, at):
+        event, = page.events
+        with self.connector() as db:
+            return db.execute("""SELECT EXISTS (
+                SELECT 1 FROM public.current_event source
+                JOIN public.native_trading_offer o ON o.game_link->>'sgo_event_id'=source.native_event_id
+                WHERE source.provider='sportsgameodds' AND source.native_event_id=%s
+                  AND source.scheduled_start::timestamptz=%s
+                  AND o.game_link->>'status'='matched'
+                  AND (o.game_link->>'sgo_start')::timestamptz=source.scheduled_start::timestamptz
+                  AND o.venue='novig' AND o.active AND o.starts_at>%s
+                  AND o.family IN ('moneyline','spread','total')
+                  AND o.book#>>'{contract,period}'='full_game'
+            ) AS in_scope""", (event['event_id'], stamp(event['starts_at']), at)).fetchone()['in_scope']
+
+    async def _drain_late_working_page(self, worker):
+        async with worker.request_lock:
+            if worker.experiment_late_waiting or late_protection_active(worker):
+                return False
+            owner, generation, page = self.late_working_pages[0]
+            current = getattr(worker, 'checkpoint_working_generation', lambda: None)
+            reason = None
+            if owner is not worker or generation != current() or any(worker.controls().values()):
+                reason = 'working_ingress_revoked'
+            elif not await owned_thread(self._exact_novig_working_scope, page, worker.now()):
+                reason = 'no_exact_novig_working_occurrence'
+            if worker.experiment_late_waiting or late_protection_active(worker):
+                return False
+            self.late_working_pages.popleft()
+            if reason:
+                worker.metrics['late_checkpoint_working_admission'] = dict(
+                    state='skipped', reason=reason, received_at=page.received_at,
+                )
+            else:
+                await self._publish_checkpoint_working_page(worker, page, checkpoint='late', generation=generation)
+            return True
 
     async def _capture_batch(self, worker, tasks):
         members = []
@@ -732,8 +778,10 @@ class ExperimentAcquisition:
 
         while members:
             try:
+                generation = getattr(worker, 'checkpoint_working_generation', lambda: None)()
                 acquired = await acquire(worker, members[0], eligible=self._excluded_members,
                                          request_locked=True, batch=members)
+                acquired['working_generation'] = generation
             except BatchAuthorityChanged as exc:
                 # No dispatch occurred. Remove revoked claims and independently
                 # recheck the remaining exact members under a fresh reservation.
@@ -812,6 +860,7 @@ class ExperimentAcquisition:
         if controls['stopped'] or controls['source_paused']:
             worker.experiment_late_windows = ()
             worker.experiment_reserved_objects = worker.experiment_reserved_requests = 0
+            self.late_working_pages.clear()
             self.last_discovery = None
             self.progress = dict(state='source_stopped_or_paused', version=VERSION)
             return
@@ -847,6 +896,8 @@ class ExperimentAcquisition:
                 return True
             task = None
         else:
+            if self.late_working_pages and not worker.request_lock.locked():
+                return await self._drain_late_working_page(worker)
             task = await owned_thread(self._claim, worker.now())
         if task is None:
             at = worker.now()
@@ -870,7 +921,9 @@ class ExperimentAcquisition:
                     raise CheckpointUnavailable('experiment_authority_or_window_closed')
                 worker.page_in_progress = True
                 try:
+                    generation = getattr(worker, 'checkpoint_working_generation', lambda: None)()
                     acquired = await acquire(worker, task, eligible=self._authorized, request_locked=True)
+                    acquired['working_generation'] = generation
                     await self._complete_turn(worker, task, acquired)
                 finally:
                     worker.page_in_progress = False

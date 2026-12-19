@@ -9,6 +9,7 @@ from app.research import paper_sportsbook_capture
 from app.storage import native_trading
 from app.storage.store import stamp
 from tests.latest_board_fixture import SOCKET
+from tests.novig_paper_fixture import production_receipt, running_sources
 from tests.pregame_fixture import page
 from tests.test_native_trading_sql import native_book
 from tests.test_paper_first_decision_wave_sql import WaveFixture, seed_dashboard_wave
@@ -37,12 +38,13 @@ class PaperPriceAuditSQL(WaveFixture):
             campaign = week['id']
             comparison = next(item['id'] for item in week['variants'] if item['key'] == 'win_5')
             now = experiment.utc()
+            running_sources(db, now)
             target = now - timedelta(seconds=20)
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (now,))
             with (patch('tests.test_paper_first_decision_wave_sql.page', two_even_sides),
                   patch('tests.test_paper_first_decision_wave_sql.native_book', priced_book)):
                 game = seed_dashboard_wave(self, db, now, target,
-                    quotes=[(market_id, '.47', '9144')], main_spread=market_id)
+                    quotes=[(market_id, '.47', '9144')], main_spread=market_id, production=True)
             committed = paper_board.publish(db)
             assert committed >= 2, db.execute('SELECT campaign_id,window_evidence FROM public.paper_t10_trail').fetchall()
             ledger = db.execute('SELECT payload FROM public.paper_first_decision WHERE campaign_id=%s',
@@ -62,7 +64,7 @@ class PaperPriceAuditSQL(WaveFixture):
             book.update(market_id=market_id, sequence=11, levels=[dict(price='.48', quantity='8000')])
             book['_record']['quote']['source']['native_market_id'] = market_id
             book['_record']['comparison_source_metadata']['alternate'] = False
-            assert native_trading.publish(db, {market_id: book}, at=sampled)['published'] == 1
+            assert native_trading.publish(db, {market_id: production_receipt(book)}, at=sampled)['published'] == 1
             paper_price_audit_worker.tick(db, 'dispatch', Event())
             after = paper_price_audit.read_audit(db, campaign, ticket_id)
             assert after['simulated_submission']['status'] == 'pass'

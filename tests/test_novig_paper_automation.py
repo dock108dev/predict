@@ -1,6 +1,7 @@
 """Verify prospective Paper decisions, signed FOK dispatch and recovery."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from decimal import Decimal
 from fractions import Fraction as F
 from tempfile import TemporaryDirectory
@@ -9,9 +10,12 @@ from unittest.mock import patch
 
 import pytest
 
+from app.comparison.native_observation import revision
 from app.research import execution_framework as execution, experiment, novig_paper_automation as auto, paper_board
+from app.storage import native_trading
+from app.storage.store import stamp
 from tests.latest_board_fixture import SOCKET
-from tests.novig_paper_fixture import PaperVenue, fingerprint, seed, setup_campaign
+from tests.novig_paper_fixture import PaperVenue, fingerprint, production_receipt, seed, setup_campaign
 from tests.test_execution_framework import PHASE_TERMS
 from tests.test_paper_first_decision_wave_sql import WaveFixture, committed_rows
 
@@ -36,6 +40,33 @@ def test_full_size_checks_fragmented_fee_rounding_and_strict_ev():
         with pytest.raises(auto.Skip, match='ev_at_or_below'):
             auto.full_size({F('.50'):10000}, {'preGame':None},
                            dict(decision,reference={'fair_probability':p}), risk)
+
+
+def test_paper_adverse_price_and_fee_checks_retain_both_evs():
+    decision = dict(version=auto.EXECUTION_AUDIT_VERSION, target_profit_usd='25', minimum_ev='.03',
+                    approved_limit_price='.445', approved_adverse_price_movement=None,
+                    modeled_net_ev='.08', effective_price=str(F('.4825') / F('1.08')),
+                    reference={'fair_probability':'.4825'}, cash_commitment_usd='30')
+    risk = execution._default_risk(decision)
+    zero_fee = {'preGame': None}
+
+    evidence = {}
+    with pytest.raises(auto.Skip, match='paper_ev_at_or_below_minimum'):
+        auto.full_size({F('.50'): 20000}, zero_fee, decision, risk, evidence=evidence)
+    sizing = evidence['sizing']
+    assert F(sizing['dashboard_ev']) == F('.08')
+    assert F(sizing['paper_ev']) == F('-.035')
+    assert sizing['limits_checked'][0]['depth'] == 20000
+
+    with pytest.raises(auto.Skip, match='paper_price_movement_limit'):
+        auto.full_size({F('.45'): 20000}, zero_fee, decision, risk, evidence=evidence)
+    assert F('.03') < F(evidence['sizing']['paper_ev']) < F('.08')
+
+    with pytest.raises(auto.Skip, match='paper_effective_price_worse'):
+        auto.full_size({F('.445'): 20000}, PHASE_TERMS, decision, risk, evidence=evidence)
+    assert F(evidence['sizing']['limits_checked'][-1]['fee_bound']) > 0
+    better = auto.full_size({F('.445'): 20000}, zero_fee, decision, risk, evidence=evidence)
+    assert F(better['ev']) > F('.08') and F(better['minimum_net_win']) >= 25
 
 
 def test_catalog_roles_use_exact_ordered_labels_for_environment_local_subjects():
@@ -68,7 +99,10 @@ class AutomationSQL(WaveFixture):
         with self.connect() as db:
             seed(self, db, venue, **kwargs)
             self.assertGreater(paper_board.publish(db), 0)
-            return committed_rows(db, auto.CAMPAIGN)[-1]
+            rows = committed_rows(db, auto.CAMPAIGN)
+            assert rows, db.execute('SELECT window_evidence FROM paper_t10_trail WHERE campaign_id=%s',
+                                    (auto.CAMPAIGN,)).fetchall()
+            return rows[-1]
 
     def run_tick(self, venue):
         auto.tick(self.connect, adapter_factory=venue.adapter)
@@ -141,6 +175,92 @@ class AutomationSQL(WaveFixture):
             assert result['reason'] == 'FOK_INSUFFICIENT_DEPTH'
             assert result['filled_quantity'] == 0
 
+    def test_worse_paper_quote_skips_without_a_send_and_retains_preflight(self):
+        with TemporaryDirectory() as root:
+            venue = self.configure(root)
+            for index, (ask, reason) in enumerate((
+                ('.31', 'paper_price_movement_limit'),
+                ('.74', 'paper_ev_at_or_below_minimum'),
+            )):
+                venue.sr = f'sr:match:{738234 + index}'
+                venue.ask = Decimal(ask)
+                ticket, = self.write(venue, label=f'adverse-{index}')['payload']['tickets']
+                self.run_tick(venue)
+                with self.connect() as db:
+                    result = auto.read_result(db, auto.CAMPAIGN, ticket['id'])
+                assert result['status'] == 'skipped' and result['reason'] == reason, result
+                assert result['dispatched_at'] is None
+                evidence = result['paper_evidence']
+                assert evidence['levels'] == [{'price': str(F(ask)), 'quantity': 5000}]
+                assert evidence['sizing']['dashboard_ev'] == ticket['ev']
+                assert F(evidence['sizing']['paper_ev']) < F(ticket['ev'])
+                assert evidence['decision_to_preflight_seconds'] >= 0
+                assert len(evidence['preflights']) == 1
+            assert venue.posts == []
+
+    def test_expired_production_quote_waits_for_an_exact_unchanged_confirmation(self):
+        with TemporaryDirectory() as root:
+            venue = self.configure(root)
+            with self.connect() as db:
+                seed(self, db, venue, label='stale-then-confirm', quote_age=timedelta(seconds=25))
+                saved = db.execute('''SELECT o.snapshot_id,s.payload FROM native_trading_offer o
+                    JOIN native_trading_snapshot s ON s.id=o.snapshot_id WHERE o.venue=%s''', ('novig',)).fetchone()
+                paper_board.publish(db)
+                assert committed_rows(db, auto.CAMPAIGN) == []
+                trace = db.execute('SELECT window_evidence FROM paper_t10_trail WHERE campaign_id=%s',
+                                   (auto.CAMPAIGN,)).fetchone()['window_evidence']
+                assert trace['reasons']['native_book_confirmation_expired']['count'] == 1
+
+                receipt = saved['payload']['book']
+                checked = experiment.utc()
+                original_until = stamp(receipt['valid_until'])
+                confirmed = production_receipt(dict(
+                    receipt, _record=saved['payload']['record'],
+                    received_at=checked.isoformat(), valid_until=(checked+timedelta(seconds=18)).isoformat(),
+                ))
+                assert native_trading.publish(db, {receipt['market_id']: confirmed}, at=checked)['published'] == 1
+                assert paper_board.publish(db) > 0, db.execute(
+                    'SELECT window_evidence FROM paper_t10_trail WHERE campaign_id=%s',
+                    (auto.CAMPAIGN,)).fetchone()
+                row, = committed_rows(db, auto.CAMPAIGN)
+                ticket, = row['payload']['tickets']
+                assert ticket['frozen_quote_id'] != saved['snapshot_id']
+                assert stamp(ticket['evidence']['book_valid_until']) > original_until
+                assert F(ticket['evidence']['posted_probability']) == F('.30')
+                assert ticket['evidence']['book_revision'] == revision(receipt)
+                assert row['quote_expires_at'] == stamp(ticket['evidence']['book_valid_until'])
+            self.run_tick(venue)
+            assert len(venue.posts) == 1
+
+    def test_production_reprice_after_paper_preflight_fences_send(self):
+        with TemporaryDirectory() as root:
+            venue = self.configure(root)
+            ticket, = self.write(venue)['payload']['tickets']
+
+            def reprice():
+                with self.connect() as db:
+                    payload = db.execute('SELECT payload FROM native_trading_snapshot WHERE id=%s',
+                                         (ticket['frozen_quote_id'],)).fetchone()['payload']
+                    book = payload['book']
+                    observed = experiment.utc()
+                    new = production_receipt(dict(
+                        book, _record=payload['record'], sequence=book['sequence']+1,
+                        source_at=observed.isoformat(), received_at=observed.isoformat(),
+                        valid_until=(observed+timedelta(seconds=20)).isoformat(),
+                        levels=[dict(price='.31', quantity='6000')],
+                    ))
+                    assert native_trading.publish(db, {book['market_id']: new}, at=observed)['published'] == 1
+
+            venue.after_book = reprice
+            self.run_tick(venue)
+            assert venue.posts == []
+            with self.connect() as db:
+                result = auto.read_result(db, auto.CAMPAIGN, ticket['id'])
+            assert result['status'] == 'skipped' and result['reason'] == 'paper_source_price_changed', result
+            recheck = result['paper_evidence']['send_recheck']['production_confirmed']
+            assert recheck['revision'] != ticket['frozen_quote_id']
+            assert F(recheck['book']['ask_price']) == F('.31')
+
     def test_partial_fok_is_held_with_signed_actuals(self):
         with TemporaryDirectory() as root:
             venue = self.configure(root)
@@ -190,8 +310,6 @@ class AutomationSQL(WaveFixture):
             assert result['status'] == 'skipped' and result['reason'] == 'paper_stopped', result
 
     def test_cutoff_and_schedule_change_after_book_read_fence_send(self):
-        from datetime import timedelta
-
         with TemporaryDirectory() as root:
             venue = self.configure(root)
             row = self.write(venue, label='a-schedule')

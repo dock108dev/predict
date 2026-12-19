@@ -1,5 +1,6 @@
 """Select Dashboard pages from one committed, already valued worktable."""
 
+from bisect import bisect_right
 from datetime import timedelta
 from fractions import Fraction
 from collections import Counter, defaultdict
@@ -7,6 +8,7 @@ import re
 
 from app.storage.current_pregame_depth import unknown
 from app.storage.native_trading_dashboard import BOOK_GAP, _stored_calculation, dashboard_price
+from app.storage.native_trading_quote import expiry_reason
 from app.storage.native_trading_schedule import schedule_display, schedule_matches
 from app.storage.store import hashed, stamp
 
@@ -28,6 +30,20 @@ class DashboardSnapshot:
         for group in packet.pop('rows'):
             other = group.pop('other_quotes', ())
             self.groups.append([self._quote(row) for row in (group, *other)])
+        deadlines = set()
+        for group in self.groups:
+            for row, *_ in group:
+                authority = row.get('quote_authority')
+                if not authority or not authority['eligible']:
+                    continue
+                book = stamp(authority['book_valid_until'])
+                reference = stamp(authority['reference_valid_until'])
+                deadlines.add(book)
+                if reference < book:
+                    # The reference expires first. The book can supersede
+                    # that explanation once its own confirmation ends.
+                    deadlines.add(reference)
+        self.quote_expiries = sorted(deadlines)
         self.schedule = [(stamp(game['kickoff']), game) for game in packet.pop('scheduled_games', ())]
         for key in ('positive_offers', 'schedule_only', 'tracked_offers', 'ranked_offers'):
             packet.pop(key, None)
@@ -41,6 +57,9 @@ class DashboardSnapshot:
         ev = row.get('calculation', {}).get('net_ev_ratio')
         return row, stamp(row['kickoff']) if row.get('kickoff') else None, (
             Fraction(price) if price else None), Fraction(ev) if ev is not None else None
+
+    def quote_expiry_revision(self, at):
+        return bisect_right(self.quote_expiries, at)
 
     def select(self, sport, family, venue, *, view, offset, limit, horizon, search, sort,
                odds_min, odds_max, filter_odds, novig=None):
@@ -206,6 +225,8 @@ def _unconfirm_novig(row):
     value.pop('dashboard_depth', None)
     if not value.get('last_calculation') and row['liquidity'].get('modeled_net_ev') is not None:
         value['last_calculation'] = _stored_calculation(row, row['liquidity'], row['calculation'])
+    if authority := row.get('quote_authority'):
+        value['quote_authority'] = dict(authority, eligible=False, reason=BOOK_GAP)
     return value
 
 
@@ -230,7 +251,23 @@ def apply_saved_availability(packet, novig):
     if any(_unconfirmed_novig(item, novig) for row in packet['rows']
            for item in (row, *row.get('other_quotes', ()))):
         summary = dict(summary, venues=[row for row in summary.get('venues', ()) if row['venue'] != 'novig'])
-    return dict(packet, rows=rows, venue_books=venues, confirmed_venue_books=summary)
+    positives = [row for row in packet.get('positive_offers', ()) if not _unconfirmed_novig(row, novig)]
+    return dict(packet, rows=rows, positive_offers=positives, venue_books=venues, confirmed_venue_books=summary)
+
+
+def apply_quote_deadlines(packet, at):
+    def apply(row):
+        authority = row.get('quote_authority')
+        if authority and authority['eligible']:
+            reason = expiry_reason(at=at, book_valid_until=authority['book_valid_until'],
+                                   reference_valid_until=authority['reference_valid_until'])
+            if reason:
+                return dict(row, quote_authority=dict(authority, eligible=False, reason=reason))
+        return row
+
+    rows = [dict(apply(row), other_quotes=[apply(quote) for quote in row.get('other_quotes', ())])
+            for row in packet['rows']]
+    return dict(packet, rows=rows, positive_offers=[apply(row) for row in packet.get('positive_offers', ())])
 
 
 def page_etag(version, selection):

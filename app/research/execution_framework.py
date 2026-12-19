@@ -393,8 +393,10 @@ def dispatch(connect, intent_id, adapter, *, at=None, validate=None, send_by=Non
                     code = 'stopped'
                 else:
                     code, send_by = validate(db, order, send_by)
-            response = (dict(code=code, unsent=True) if code
-                        else adapter.place(order, at=at, send_by=send_by))
+                # Keep the schedule, quote and Stop fences through the bounded
+                # request so another process cannot invalidate them before POST.
+                response = (dict(code=code, unsent=True) if code
+                            else adapter.place(order, at=at, send_by=send_by))
         else:
             response = adapter.place(order, at=at)
     except SubmissionUncertain:

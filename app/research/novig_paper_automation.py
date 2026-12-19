@@ -14,7 +14,9 @@ from app.collection.novig_experiment_depth import (
     BOOK_FRESH_SECONDS, BOOK_LEVELS, CATALOG_FRESH_SECONDS, EVENT_FRESH_SECONDS,
     MARKET_TYPES, _outcomes, _price_quantity,
 )
+from app.comparison.experiment_depth_execution import evaluate_current_net_win
 from app.comparison.sgo_native_binding import settlement_profile
+from app.comparison.sgo_reference import american_probability
 from app.diagnostics import failure
 from app.normalization.names import name_key
 from app.storage.native_trading_dashboard import current_offers
@@ -22,7 +24,7 @@ from app.storage.store import connect, hashed, now, stamp
 
 from . import execution_framework as execution
 from .novig_paper_execution import NovigPaper, PAPER_ENVIRONMENT
-from .paper_price_audit import REFERENCE_KEYS, _quote_identity
+from .paper_price_audit import EXECUTION_AUDIT_VERSION, _book_observation, _quote_identity
 
 CAMPAIGN = '2a43aff6ce9bd211f49e94174809a0860a7dacd081c9dbb3f506b8df4617c218'
 POLICY = 'novig-final-ten-minutes-1'
@@ -108,8 +110,7 @@ def enqueue(db, row, ticket, offer, *, decided_at):
                     labels={side: labels.get(event[side]) for side in ('home', 'away')},
                     subjects=event.get('native_role_evidence', {}).get('subjects'),
                     market_rules=offer['record']['market_identity']['rules'],
-                    reference_valid_until=(stamp(offer['reference_valid_until']).isoformat()
-                                           if offer.get('reference_valid_until') else None))
+                    reference_valid_until=ticket['evidence']['reference_valid_until'])
     db.execute('''INSERT INTO public.novig_paper_work(campaign_id,ticket_id,game_id,match_key,source_evidence)
         SELECT campaign_id,%s,%s,%s,%s FROM public.novig_paper_activation
         WHERE campaign_id=%s AND activated_at<%s AND stopped_at IS NULL
@@ -235,30 +236,38 @@ def resolve_paper(adapter, decision, source, evidence):
         seen.add(order_id)
         price, quantity = _price_quantity(order)
         levels[price] = levels.get(price, 0) + quantity
-    evidence.update(book_receipt=book_receipt, sequence=orderbook['seq'],
+    expires = min(stamp(r['valid_until']) for r in (event_receipt, market_receipt, book_receipt))
+    evidence.update(book_receipt=book_receipt, sequence=orderbook['seq'], book_valid_until=expires.isoformat(),
                     levels=[{'price': str(p), 'quantity': qty} for p, qty in sorted(levels.items())])
-    return levels, min(stamp(r['valid_until']) for r in (event_receipt, market_receipt, book_receipt))
+    return levels, expires
 
 
-def full_size(levels, terms, decision, risk):
+def full_size(levels, terms, decision, risk, *, evidence=None):
     """Use a conservative worst-price debit including one fee rounding per unit."""
     target = F(decision['target_profit_usd'])
-    odds_min, odds_max = F(1, 4), F(3, 4)
+    odds_min = american_probability(str(decision.get('odds_maximum', 300)))
+    odds_max = american_probability(str(decision.get('odds_minimum', -300)))
     minimum = max(F(decision['minimum_ev']), F(risk['minimum_ev'] or 0))
     probability = F(decision['reference']['fair_probability'])
-    original_limit = F(decision['book']['ask_price'])
+    original_limit = F(decision.get('approved_limit_price') or decision['book']['ask_price'])
+    adverse = F(risk['price_movement_limit'] or 0)
+    if decision.get('version') == EXECUTION_AUDIT_VERSION:
+        adverse = min(adverse, F(decision['approved_adverse_price_movement'] or 0))
+    effective = F(decision['effective_price']) if decision.get('effective_price') is not None else None
     ceiling = min(F(value) for value in (decision['cash_commitment_usd'], risk['per_order_budget'],
                   risk['per_game_budget']) if value is not None)
+    checked = []
+    if evidence is not None:
+        evidence['sizing'] = dict(basis='net_win', target_profit_usd=str(target), minimum_ev=str(minimum),
+                                  dashboard_ev=decision.get('modeled_net_ev'), approved_limit=str(original_limit),
+                                  adverse_price_movement=str(adverse), approved_effective_price=(
+                                      None if effective is None else str(effective)),
+                                  maximum_cash=str(ceiling), paper_ev=None, limits_checked=checked)
     if not isinstance(terms, dict) or 'preGame' not in terms:
         raise Skip('paper_fee_terms_unverified')
-    depth, reason = 0, 'paper_insufficient_depth'
+    depth = 0
     for price in sorted(levels):
         depth += levels[price]
-        if not odds_min <= price <= odds_max:
-            raise Skip('paper_odds_outside_range')
-        if risk['price_movement_limit'] is not None and abs(price - original_limit) > F(risk['price_movement_limit']):
-            reason = 'paper_price_movement_limit'
-            continue
         limit = execution._limit_price(Decimal(price.numerator) / Decimal(price.denominator))
         try:
             fee = F(execution.modeled_fee(terms, 'OPEN_PREGAME', execution.max_fee_price(limit), 1))
@@ -267,20 +276,104 @@ def full_size(levels, terms, decision, risk):
         unit = price / 100 + fee
         win = F(1, 100) - unit
         ev = probability / (100 * unit) - 1
+        quantity = -(-target // win) if win > 0 else None
+        plan = dict(limit=str(limit), quantity=quantity, depth=depth, ev=str(ev), effective_price=str(100 * unit),
+                    unit_fee_bound=str(fee), fee_bound=str(quantity * fee) if quantity is not None else None,
+                    maximum_cash=str(quantity * unit) if quantity is not None else None,
+                    minimum_net_win=str(quantity * win) if quantity is not None else None)
+        checked.append(plan)
+        if evidence is not None:
+            evidence['sizing']['paper_ev'] = str(ev)
+        if not odds_min <= price <= odds_max:
+            raise Skip('paper_odds_outside_range')
         if ev <= minimum:
             raise Skip('paper_ev_at_or_below_minimum')
         if win <= 0:
             raise Skip('paper_net_win_unavailable')
-        quantity = -(-target // win)
+        if price > original_limit + adverse:
+            raise Skip('paper_price_movement_limit')
+        if not adverse and effective is not None and 100 * unit > effective:
+            raise Skip('paper_effective_price_worse')
         if quantity * unit > ceiling:
             raise Skip('paper_cost_ceiling')
         if depth >= quantity:
-            return dict(limit=limit, quantity=quantity, depth=depth, maximum_cash=str(quantity * unit),
-                        minimum_net_win=str(quantity * win), ev=str(ev), fee_bound=str(quantity * fee))
-    raise Skip(reason)
+            return dict(plan, limit=limit)
+    raise Skip('paper_insufficient_depth')
 
 
-def _authority(db, item):
+def _reference_basis(prices):
+    """Compare contribution, role and prices independently of confirmation clocks."""
+    fields = ('venue', 'input_id', 'odd_id', 'opposing_odd_id', 'side', 'line', 'price_american', 'alternate',
+              'phase', 'starts_at', 'partition', 'market', 'period', 'available')
+    return {tuple(price.get(key) for key in fields) for price in prices}
+
+
+def _production_confirmed(offer, decision, at, evidence):
+    state, book = offer['state'], offer['book']
+    frozen_book = decision['source_book']
+    if (state['game_closed'] or state['outside_window'] or state['schedule_changed'] or not state['active']
+            or not book or _quote_identity(book) != decision['market']
+            or offer['record']['market_identity']['rules'] != decision['market_rules']
+            or book['contract']['settlement'] != frozen_book['contract']['settlement']):
+        raise Skip('paper_source_market_changed')
+
+    authority = offer['quote_authority']
+    current = offer['reference']
+    saved = decision['reference']
+    if evidence is not None:
+        evidence['production_confirmed'] = dict(
+            observed_at=at.isoformat(), revision=offer['snapshot_id'], book=_book_observation(book),
+            reason=authority['reason'],
+            **{key: value.isoformat() if value is not None else None for key, value in authority.items()
+               if key in ('book_valid_until', 'reference_valid_until', 'reference_checked_at')},
+        )
+    reason = authority['reason']
+    if reason == 'native_book_confirmation_expired':
+        raise Skip('paper_source_book_stale')
+    if reason == 'reference_stale':
+        raise Skip('paper_reference_stale')
+    if (not current or any(current.get(key) != saved[key] for key in ('book', 'event_id', 'market', 'selection_policy'))
+            or F(current['probability']) != F(saved['fair_probability'])
+            or current['selected_outcome'] != saved['selected_side']
+            or _reference_basis(current['prices']) != _reference_basis(saved['prices'])
+            or _reference_basis(current.get('required_input_prices', ())) != _reference_basis(saved['qualifying_prices'])):
+        raise Skip('paper_reference_changed')
+    if not authority['eligible']:
+        if reason and reason.startswith('reference_'):
+            raise Skip('paper_reference_unverified')
+        raise Skip('paper_source_execution_unavailable')
+
+    book_until = authority['book_valid_until']
+    # Same sequence may renew unchanged economics only with a newer admitted receipt.
+    if stamp(book['received_at']) <= stamp(decision['book']['received_at']):
+        book_until = min(book_until, stamp(decision['book_valid_until']))
+    if at >= book_until:
+        raise Skip('paper_source_book_stale')
+    reference_until = authority['reference_valid_until']
+    if authority['reference_checked_at'] <= stamp(saved['reference_checked_at']):
+        reference_until = min(reference_until, stamp(decision['reference_valid_until']))
+    if at >= reference_until:
+        raise Skip('paper_reference_stale')
+    latest = evaluate_current_net_win(book, at=at, target=decision['target_profit_usd'],
+                                      probability=saved['fair_probability'], expected=decision['expected'],
+                                      book_valid_until=book_until)
+    if evidence is not None:
+        evidence['production_confirmed'].update(
+            modeled_net_ev=latest.get('modeled_net_ev'), size_status=latest['size_status'],
+            modeled_native_quantity=latest.get('modeled_native_quantity'),
+        )
+    if F(book['levels'][0]['price']) != F(decision['approved_limit_price']):
+        raise Skip('paper_source_price_changed')
+    if (not latest['full_size_supported'] or F(latest.get('available_native_quantity') or 0)
+            < F(decision['intended_native_quantity'])):
+        raise Skip('paper_source_depth_unavailable')
+    if (not latest['eligible'] or F(latest['modeled_net_ev']) < F(decision['modeled_net_ev'])
+            or F(latest['modeled_stake_usd']) > F(decision['cash_commitment_usd'])):
+        raise Skip('paper_source_economics_changed')
+    return min(book_until, reference_until)
+
+
+def _authority(db, item, *, evidence=None):
     """Read the current occurrence and the exact frozen reference basis."""
     at = _clock()
     decision = item['payload']
@@ -291,6 +384,8 @@ def _authority(db, item):
         raise Skip('paper_outside_activation')
     if at >= _cutoff(campaign):
         raise Skip('paper_campaign_expired')
+    if decision.get('version') != EXECUTION_AUDIT_VERSION or decision['quote_environment'] != 'production':
+        raise Skip('paper_quote_authority_unpinned')
     source_id, source_start = decision['source_event_id'], stamp(decision['source_start_at'])
     kickoff = stamp(decision['kickoff_at'])
     game = db.execute('''SELECT g.schedule_id,g.state,e.scheduled_start,
@@ -312,11 +407,7 @@ def _authority(db, item):
     risk = config['risk']
     if decision['market']['family'] not in risk['eligible_markets']:
         raise Skip('paper_market_outside_risk_settings')
-    reference_deadline = item['source_evidence']['reference_valid_until']
-    if not reference_deadline or at >= stamp(reference_deadline):
-        raise Skip('paper_reference_stale')
-    deadline = min(_cutoff(campaign), item['quote_expires_at'], stamp(reference_deadline),
-                   kickoff - timedelta(seconds=risk['pregame_cutoff_seconds']))
+    deadline = min(_cutoff(campaign), kickoff - timedelta(seconds=risk['pregame_cutoff_seconds']))
     if at >= deadline:
         raise Skip('paper_cutoff_elapsed')
 
@@ -324,44 +415,37 @@ def _authority(db, item):
                           paper=True, observed=True, exact=True, at=at)
     if len(read) != 1:
         raise Skip('paper_source_offer_unavailable')
-    offer = read[0]
-    state = offer['state']
-    if (state['game_closed'] or state['outside_window'] or state['schedule_changed'] or not state['active']
-            or not offer['book'] or _quote_identity(offer['book']) != decision['market']):
-        raise Skip('paper_source_market_changed')
-    old = decision['reference']
-    current = offer['reference']
-    if (not current or not offer['reference_valid_until'] or at >= offer['reference_valid_until']
-            or any(current.get(key) != old[key] for key in ('book', 'event_id', 'market', 'selection_policy'))
-            or F(current['probability']) != F(old['fair_probability'])
-            or current['selected_outcome'] != old['selected_side']
-            or {tuple(price.get(k) for k in REFERENCE_KEYS) for price in current['prices']}
-               != {tuple(price.get(k) for k in REFERENCE_KEYS) for price in old['prices']}):
-        raise Skip('paper_reference_changed')
-    deadline = min(deadline, offer['reference_valid_until'], state['ranked_until'])
+    deadline = min(deadline, _production_confirmed(read[0], decision, at, evidence))
     if _clock() >= deadline:
         raise Skip('paper_cutoff_elapsed')
     return config, deadline
 
 
 def _validate(db, item, order, stop, send_by):
+    from app.collection.runtime_status import AUTHORITY_LOCK
     from app.research import records
     from app.storage.native_trading import PUBLICATION_LOCK
     from app.storage.pregame_clock import CLOCK_LOCK
 
     if stop.is_set():
         return 'paper_worker_stopping', send_by
-    for lock in (PUBLICATION_LOCK, records.CURRENT_LOCK, records.LOCK):
+    for lock in (PUBLICATION_LOCK, records.CURRENT_LOCK, records.LOCK, AUTHORITY_LOCK):
         if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s) AS held', (lock,)).fetchone()['held']:
             return 'paper_current_authority_busy', send_by
     if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s,hashtext(%s)) AS held',
                       (CLOCK_LOCK, item['payload']['source_event_id'])).fetchone()['held']:
         return 'paper_schedule_authority_busy', send_by
     db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', ('execution-config:' + CAMPAIGN,))
+    evidence = {}
     try:
-        config, deadline = _authority(db, item)
+        config, deadline = _authority(db, item, evidence=evidence)
     except Skip as error:
-        return str(error), send_by
+        reason = str(error)
+        evidence.update(reason=reason, checked_at=_clock().isoformat())
+        db.execute('''UPDATE public.novig_paper_work SET paper_evidence=paper_evidence
+            || jsonb_build_object('send_recheck',%s::jsonb) WHERE campaign_id=%s AND ticket_id=%s''',
+            (Jsonb(evidence), CAMPAIGN, item['ticket_id']))
+        return reason, send_by
     send_by = min(deadline, send_by)
     if config['id'] != order['configuration_id']:
         return 'paper_execution_settings_changed', send_by
@@ -397,19 +481,36 @@ def _validate(db, item, order, stop, send_by):
 
 
 def _save_skip(db, item, reason, evidence):
-    db.execute('''UPDATE public.novig_paper_work SET skip_reason=%s,
-        paper_evidence=COALESCE(%s,paper_evidence) WHERE campaign_id=%s AND ticket_id=%s''',
-        (reason, Jsonb(evidence) if evidence else None, CAMPAIGN, item['ticket_id']))
+    _save_preflight(db, item, evidence, reason=reason)
+
+
+def _save_preflight(db, item, evidence, *, reason=None, intent_id=None):
+    ended_at = _clock()
+    evidence.update(observed_at=ended_at.isoformat(), reason=reason,
+                    decision_to_preflight_seconds=(ended_at - item['decided_at']).total_seconds())
+    if evidence.get('started_at'):
+        evidence['preflight_seconds'] = (ended_at - stamp(evidence['started_at'])).total_seconds()
+    db.execute('''UPDATE public.novig_paper_work SET skip_reason=%s, intent_id=COALESCE(%s,intent_id),
+        paper_evidence=%s::jsonb || jsonb_build_object(
+            'preflights',COALESCE(paper_evidence->'preflights',
+                CASE WHEN paper_evidence IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(paper_evidence) END)
+                ||jsonb_build_array(%s::jsonb))
+        WHERE campaign_id=%s AND ticket_id=%s''',
+        (reason, intent_id, Jsonb(evidence), Jsonb(evidence), CAMPAIGN, item['ticket_id']))
 
 
 def _execute(db, connector, adapter, item, stop):
-    evidence = {}
+    decision = item['payload']
+    started = _clock()
+    evidence = dict(environment=PAPER_ENVIRONMENT, started_at=started.isoformat(),
+                    dashboard_ev=decision.get('modeled_net_ev'), dashboard_revision=decision.get('offer_revision'))
     try:
-        config, deadline = _authority(db, item)
-        levels, paper_valid_until = resolve_paper(adapter, item['payload'], item['source_evidence'], evidence)
-        plan = full_size(levels, evidence['fee_terms'], item['payload'], config['risk'])
+        config, deadline = _authority(db, item, evidence=evidence)
+        levels, paper_valid_until = resolve_paper(adapter, decision, item['source_evidence'], evidence)
+        plan = full_size(levels, evidence['fee_terms'], decision, config['risk'], evidence=evidence)
         evidence['size'] = dict(plan, limit=str(plan['limit']))
         send_by = min(deadline, paper_valid_until)
+        evidence['send_by'] = send_by.isoformat()
         if _clock() >= send_by:
             raise Skip('paper_evidence_expired')
         intent_id = uuid5(NAMESPACE_URL, f"predict:novig-paper:{CAMPAIGN}:{item['ticket_id']}")
@@ -429,9 +530,7 @@ def _execute(db, connector, adapter, item, stop):
                     connection_id=adapter.connection_id, limit_price=plan['limit'], native_quantity=plan['quantity'],
                     expires_at=deadline, fee_terms=evidence['fee_terms'], phase='OPEN_PREGAME',
                     evidence_reference=item['ticket_id'], time_in_force='FOK')
-            db.execute('''UPDATE public.novig_paper_work SET intent_id=%s,paper_evidence=%s
-                WHERE campaign_id=%s AND ticket_id=%s''',
-                (intent_id, Jsonb(evidence), CAMPAIGN, item['ticket_id']))
+            _save_preflight(db, item, evidence, intent_id=intent_id)
     except (Skip, execution.ExecutionStopped) as error:
         _save_skip(db, item, 'paper_stopped' if isinstance(error, execution.ExecutionStopped) else str(error), evidence)
         return
@@ -467,7 +566,7 @@ def _reconcile(connector, intent_id, adapter):
 
 
 def tick(connector=connect, *, adapter_factory=NovigPaper, stop=None):
-    """Poll durable work under a session lock. Network I/O holds no SQL transaction."""
+    """Poll durable work under a session lock. Prefetch before claiming dispatch."""
     stop = stop or Event()
     with connector() as db:
         db.execute("SET statement_timeout='4s'")
@@ -528,8 +627,7 @@ def results(db, campaign_id, tickets, *, audit=False):
     for row in rows:
         reason = row['skip_reason']
         latest = row.pop('latest') or {}
-        source = row.pop('paper_evidence') if audit else None
-        row.pop('paper_evidence', None)
+        source = row.pop('paper_evidence')
         if not reason:
             reason = latest.get('code') or latest.get('reason')
         if row['skip_reason'] or (row['state'] == 'rejected' and (not row['dispatched_at'] or latest.get('unsent'))):
@@ -548,6 +646,12 @@ def results(db, campaign_id, tickets, *, audit=False):
             status = 'pending'
         view = {key: _wire(value) for key, value in row.items() if key not in ('skip_reason', 'state')}
         view.update(status=status, reason=reason, venue_status=latest.get('status'))
+        if sizing := (source or {}).get('sizing'):
+            checked = sizing['limits_checked']
+            limit = checked[-1] if checked else {}
+            view['preflight'] = dict(dashboard_ev=sizing['dashboard_ev'], paper_ev=sizing['paper_ev'],
+                                     limit=limit.get('limit'), quantity=limit.get('quantity'),
+                                     depth=limit.get('depth'), fee_bound=limit.get('fee_bound'))
         if row['filled_quantity']:
             payout = row['filled_quantity'] * execution.NATIVE_PAYOUT
             spent = row['actual_cost'] + row['actual_fee']

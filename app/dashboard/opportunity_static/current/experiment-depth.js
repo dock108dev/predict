@@ -197,6 +197,16 @@ const firstReasons={ev_below_floor:'Below the minimum EV',qualified_paper_trade:
 const windowReasons={
   no_accepted_offer:'No accepted venue offer', offer_invalidated:'Offer changed, closed, or lost continuity',
   reference_unavailable:'Exact sportsbook reference unavailable', unverified_main_line:'Full-game main line unverified',
+  native_book_confirmation_expired:'Novig book confirmation expired',
+  native_book_confirmation_unavailable:'Novig book confirmation unavailable',
+  native_book_gap:'Novig book continuity was interrupted',
+  native_schedule_changed:'The event schedule changed',
+  reference_withdrawn:'A sportsbook side was withdrawn',
+  reference_revision_changed:'The exact sportsbook reference changed',
+  reference_two_trusted_books_required:'Fewer than two exact sportsbook pairs',
+  reference_confirmation_unavailable:'Exact sportsbook confirmation unavailable',
+  reference_source_interrupted:'Sportsbook confirmation was interrupted',
+  reference_stale:'Sportsbook confirmation expired',
   odds_outside_range:'Odds outside the campaign range', ev_below_minimum:'EV below the campaign threshold',
   fees_or_terms_unverified:'Fees or settlement terms unverified', insufficient_size:'Insufficient size at the posted ask',
   game_occupied:'Game already has a recorded bet', journal_read_failed:'Couldn’t check recorded bets',
@@ -245,17 +255,18 @@ function firstDecisionRows(rows, campaign) {
     }
     const audit=node('details');
     const campaignId = row.campaign_id || campaign;
-    const summary=node('summary',row.payload?.quote_deadline_basis==='pregame_lifecycle' ? 'View math' : 'Decision details');
+    const basis=row.payload?.quote_deadline_basis;
+    const summary=node('summary',basis==='pregame_lifecycle' || basis==='book_and_reference' ? 'View math' : 'Decision details');
     audit.append(summary);
     for (const ticket of row.payload?.tickets || []) {
-      if (ticket.evidence?.quote_deadline_basis!=='pregame_lifecycle') continue;
+      const execution=row.paper_executions?.[ticket.id];
+      if (execution) detail.append(paperExecution(execution,campaignId));
+      if (!['pregame_lifecycle','book_and_reference'].includes(ticket.evidence?.quote_deadline_basis)) continue;
       audit.append(priceMath({posted:ticket.posted_odds, postedProbability:ticket.evidence.posted_probability,
         book:ticket.venue, fair:ticket.fair_odds, fairProbability:ticket.probability, reference:ticket.reference_math,
         side:ticket.side, ev:ticket.ev, fees:true, committed:ticket.cash_commitment_usd,
         winReceipt:ticket.returns?.win, lossReceipt:ticket.returns?.loss, fee:ticket.fee_usd,
         upperBound:ticket.fee_is_upper_bound}));
-      const execution=row.paper_executions?.[ticket.id];
-      if (execution) detail.append(paperExecution(execution,campaignId));
       if (campaignId && row.payload?.experiment_policy) audit.append(priceAudit(campaignId,ticket.id));
     }
     const intent=row.payload?.post_only;
@@ -270,8 +281,8 @@ function firstDecisionRows(rows, campaign) {
       'Decision deadline':exactClock(row.decision_deadline_at),
       ...(row.payload?.source==='dashboard' ? {'Prices checked':exactClock(row.board_read_at || evidence?.checked_at)} :
         {'Odds received':exactClock(row.source_commit_at),'Evidence saved':exactClock(row.official_recorded_at)}),
-      ...(row.quote_expires_at ? {[row.payload?.quote_deadline_basis==='pregame_lifecycle'
-        ? 'Pregame offer deadline' : 'Recorded confirmation cutoff']:exactClock(row.quote_expires_at)} : {}),
+      ...(row.quote_expires_at ? {[basis==='pregame_lifecycle' ? 'Pregame offer deadline'
+        : 'Recorded confirmation cutoff']:exactClock(row.quote_expires_at)} : {}),
     }));
     if (campaignId && row.game_id) audit.append(link('Capture log',t10TrailHref({...row,campaign_id:campaignId})));
     item.append(detail,audit);

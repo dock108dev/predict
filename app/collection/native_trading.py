@@ -49,6 +49,10 @@ def _novig_audit_window(starts, at):
     return target - timedelta(seconds=BOOK_FRESH_SECONDS) <= at < target + READ_WINDOW
 
 
+def _novig_confirmation_window(starts, at):
+    return _novig_audit_window(starts, at) or in_final_pregame_window(starts, at)
+
+
 def _choose_books(due, limit):
     # Use at most half this cohort's existing slots for verified main lines.
     # Remaining slots preserve the oldest-due rotation and its broad discovery.
@@ -786,11 +790,8 @@ class NativeTrading:
             **books,
         }
 
-    def _novig_main_line(self, sides, at):
+    def _novig_main_line(self, sides):
         for cid, binding in sides.items():
-            expires = self.references.get(cid)
-            if not expires or expires <= at:
-                continue
             alternate = binding["_record"].get("comparison_source_metadata", {}).get("alternate")
             if alternate is False or (alternate is None and self.reference_main_lines.get(cid)):
                 return True
@@ -872,9 +873,10 @@ class NativeTrading:
                     and oldest < expiry <= deadline
                     and self.attempted.get(key, oldest) <= last_attempt
                 )
-                main_pregame = (venue == 'novig' and hot and in_final_pregame_window(starts, at)
-                                and self._novig_main_line(sides, at))
-                if main_pregame or (venue == 'novig' and hot and _novig_audit_window(starts, at)):
+                audit_window = venue == 'novig' and _novig_audit_window(starts, at)
+                main_pregame = (venue == 'novig' and (hot or audit_window)
+                                and _novig_confirmation_window(starts, at) and self._novig_main_line(sides))
+                if main_pregame or (hot and audit_window):
                     self.novig_priority_turn = True
                     if can_renew or (due_at <= at and (expiry is None or expiry <= deadline)):
                         live = expiry is not None and at < expiry
@@ -1267,7 +1269,7 @@ class NativeTrading:
                     break
                 outcome = outcomes[eid, mid]
                 starts = outcome['starts_at']
-                pregame_main = starts and in_final_pregame_window(starts, at) and self._novig_main_line(sides, at)
+                pregame_main = starts and _novig_confirmation_window(starts, at) and self._novig_main_line(sides)
                 audit_book = in_trail(outcome) and any((until := self.references.get(cid)) and until > at
                                                        for cid in sides)
                 # These clocks belong to the previously accepted market and

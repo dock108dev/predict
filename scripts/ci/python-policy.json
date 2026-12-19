@@ -19,6 +19,7 @@
     "tests/test_sgo_last_seen_sql.py": "Required in the disposable PostgreSQL lane. Checks that materially changed sportsbook prices replace the saved Last seen record.",
     "tests/test_sgo_monitor_admission_sql.py": "Required in the disposable PostgreSQL lane. Exercises capped receipt retention, consecutive ordinary Monitor worker pages, exact native publication and the admission guard under concurrent native writes.",
     "tests/test_sgo_native_catalog_sql.py": "Required in the disposable PostgreSQL lane. Exercises exact Novig catalog evidence, replacement and expiry.",
+    "tests/test_pregame_occurrence_sql.py": "Required in the disposable PostgreSQL lane. Exercises Novig occurrence matching, schedule corrections and retained price identity.",
     "tests/test_fee_pricing_sql.py": "Required in scripts/ci/postgres.py against verified disposable PostgreSQL 16: database fee edits reach SGO exchange rows, retain source clocks and leave unrelated venue output unchanged. No provider requests or owner state.",
     "tests/test_current_pregame_sql.py": "Required in the disposable PostgreSQL lane. Checks coherent pregame publication, ordering, fees and schedule corrections.",
     "tests/test_sportsgameodds_ingress_sql.py": "Required in the disposable PostgreSQL lane. Exercises atomic SGO admission, delivery clocks and account-safe source control.",

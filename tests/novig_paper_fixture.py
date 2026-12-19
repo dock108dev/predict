@@ -1,6 +1,7 @@
 """The real T−10 writer and a signed Paper transport with separate venue IDs."""
 
 from datetime import timedelta
+from decimal import Decimal
 from email.utils import format_datetime
 from fractions import Fraction as F
 import json
@@ -13,6 +14,8 @@ import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
+from app.collection.novig_experiment_depth import MARKETS_PATH, _fee
+from app.comparison.experiment_depth_execution import NOVIG_PRICE_BANDS
 from app.comparison.sgo_native_binding import settlement_profile
 from app.research import execution_framework as execution, experiment, novig_paper_automation as auto
 from app.research import paper_campaigns
@@ -37,6 +40,7 @@ class PaperVenue:
         self.sr = 'sr:match:123456'
         self.posts = []
         self.mode = 'fill'
+        self.ask = Decimal('.285')
         self.after_book = None
         self.order_record = None
         self.readable = True
@@ -84,7 +88,7 @@ class PaperVenue:
                 self.after_book()
             # Price is the opposite resting bid. The new buy crosses at 0.285.
             value = dict(marketId=self.market,seq=11,orders={self.away:[
-                dict(orderId=self.bid,price='0.715',qty=50 if self.mode=='thin' else 5000)]})
+                dict(orderId=self.bid,price=str(1-self.ask),qty=50 if self.mode=='thin' else 5000)]})
         elif path == '/v3/orders' and request.method == 'POST':
             body = json.loads(request.content)
             self.posts.append(body)
@@ -107,7 +111,6 @@ class PaperVenue:
         elif path == '/v3/portfolio/fills':
             value = {'items':[]}
             if self.mode != 'race':
-                from decimal import Decimal
                 r = self.order_record
                 qty = r['qty']-1 if self.mode == 'partial' else r['qty']
                 fill = {k:r[k] for k in ('orderId','clientId','outcomeId','marketId')}
@@ -130,14 +133,29 @@ def setup_campaign(db, at):
     with patch.object(paper_campaigns, 'hashed', side_effect=cid):
         week = paper_campaigns.activate_novig_week(db)
     execution.save_preview(db, auto.CAMPAIGN)
-    db.execute("""INSERT INTO data_runtime(singleton,runtime_id,owner_pid,started_at,heartbeat_at,state,config,
-                  source_status,dispatch,status,fingerprint) VALUES (true,'fixture',1,%s,%s,'running',
-                  '{}'::jsonb,'{}'::jsonb,true,'{}'::jsonb,'fixture')
-                  ON CONFLICT (singleton) DO UPDATE SET dispatch=true,global_stopped=false,paused_sources='[]'""", (at, at))
+    running_sources(db, at)
     return [row['id'] for row in week['variants'] if row['id'] != week['id']]
 
 
-def seed(fixture, db, venue, *, label='fixture-win-25', price='.30'):
+def running_sources(db, at):
+    db.execute("""INSERT INTO data_runtime(singleton,runtime_id,owner_pid,started_at,heartbeat_at,state,config,
+                  source_status,dispatch,status,fingerprint) VALUES (true,'fixture',1,%s,%s,'running',
+                  '{}'::jsonb,'{}'::jsonb,true,'{}'::jsonb,'fixture')
+                  ON CONFLICT (singleton) DO UPDATE SET heartbeat_at=EXCLUDED.heartbeat_at,
+                      state='running',dispatch=true,global_stopped=false,paused_sources='[]'""", (at, at))
+
+
+def production_receipt(book):
+    book['price_bands'] = [list(band) for band in NOVIG_PRICE_BANDS]
+    book['receipts'] = [dict(source='novig_public_v3', status=200,
+                             path=f"{MARKETS_PATH}/{book['market_id']}/book", sequence=book['sequence'],
+                             date=format_datetime(stamp(book['received_at']), usegmt=True),
+                             requested_at=book['received_at'], received_at=book['received_at'], sha256='1'*64)]
+    return book
+
+
+def seed(fixture, db, venue, *, label='fixture-win-25', price='.30', quote_age=timedelta(),
+         production_fee=False):
     now = experiment.utc()
     target = now - timedelta(seconds=1)
     venue.start = stamp(experiment.clock(target+timedelta(minutes=10)))
@@ -154,12 +172,14 @@ def seed(fixture, db, venue, *, label='fixture-win-25', price='.30'):
         names = {identity:name for name,identity in event['participants'].items()}
         venue.labels = {side:names[event[side]] for side in venue.subjects}
         record['market_identity']['rules'] = hashed(settlement_profile('NBA','spread',F('-1.5'),'FMV'))
+        if production_fee:
+            book['fee'] = _fee(PHASE_TERMS, stamp(book['received_at']), dashboard=True)
         return source, book
 
     with patch('tests.test_paper_first_decision_wave_sql.native_book', side_effect=source_book):
-        return seed_dashboard_wave(fixture, db, now, target, variant=(label,'BOS','LAL'),
+        return seed_dashboard_wave(fixture, db, now-quote_age, target, variant=(label,'BOS','LAL'),
                                    quotes=[('production-market-'+label,price,'6000')],
-                                   main_spread='production-market-'+label, selected_bid='.26')
+                                   main_spread='production-market-'+label, selected_bid='.26', production=True)
 
 
 def fingerprint(db):

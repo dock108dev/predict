@@ -4,12 +4,14 @@ from datetime import timedelta
 from math import ceil
 
 from app.storage.native_trading import PRIORITY_WINDOW
+from app.storage.paper_t10_trail import LEAD
 from app.storage.store import stamp
 from .activity_collector import ActivityBudgetDelayed, admit_dispatch, bounded_failure_reason
 from .current_policy import PregameWindowClosed, aggregate_scope
-from .experiment_acquisition import late_protection_until
+from .experiment_acquisition import REQUEST_RESERVATION_SECONDS, late_protection_until
 from .sportsgameodds_adapter import exact_event_retrieval
 from .sportsgameodds_collector import AccountAdmissionDelayed
+from .sportsgameodds_current_rows import linked_event_ids
 from .sportsgameodds_schedule import response_object_charge
 
 REQUEST_SPACING = timedelta(seconds=15)
@@ -36,6 +38,7 @@ class NativeReferenceRefresh:
             if at - when < REFRESH_PERIOD
         }
         due_events, deadlines = [], []
+        approach = at + LEAD + timedelta(seconds=2 * REQUEST_RESERVATION_SECONDS)
         for eid, event in worker.events.items():
             starts = stamp(event["starts_at"])
             if (event['league'] not in leagues or starts <= at or (until is not None and starts > until)
@@ -46,18 +49,25 @@ class NativeReferenceRefresh:
             due = max(receipt, last_polled, self.attempted.get(eid, receipt)) + REFRESH_PERIOD
             deadlines.append(due)
             if due <= at:
-                due_events.append((due, eid, starts <= at + PRIORITY_WINDOW))
+                # Prioritize only already-due requests for a linked Novig
+                # occurrence approaching T−10. The protected capture, request
+                # spacing and object budget still govern dispatch.
+                novig_priority = starts <= approach and bool(
+                    linked_event_ids(event.get("bookmaker_event_links") or {}).get("novig_event")
+                )
+                due_events.append((not novig_priority, starts if novig_priority else due,
+                                   due, eid, starts <= at + PRIORITY_WINDOW))
         due_events.sort()
-        self.due_at = due_events[0][0] if due_events else None
+        self.due_at = due_events[0][2] if due_events else None
         self.next_due_at = min(deadlines, default=None)
         if not due_events:
             return [], False
-        if due_events[0][2]:
-            return [due_events[0][1]], True
+        if due_events[0][-1]:
+            return [due_events[0][-2]], True
         # Batch only consecutive oldest main-line requests. An alternate-line
         # request retains its turn and never changes which event is due first.
         event_ids = []
-        for _, eid, include_alternates in due_events[:object_limit]:
+        for *_, eid, include_alternates in due_events[:object_limit]:
             if include_alternates:
                 break
             event_ids.append(eid)

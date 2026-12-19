@@ -166,6 +166,36 @@ class SgoDeliverySQL(PregameFixture):
                                            at=at, stake="25", follow=True)
         return quote, follow
 
+    def test_unchanged_t10_reference_commits_with_original_finite_book_deadline(self):
+        event = deepcopy(self.events[TARGET])
+        event_id = "delivery-t10-confirmation"
+        event["eventID"] = event_id
+        at = clock()
+        event["status"]["startsAt"] = (at + timedelta(minutes=9)).isoformat()
+        self.ingest_page([event])
+        with self.connect() as db:
+            source = db.execute("""SELECT facts FROM current_event
+                WHERE provider='sportsgameodds' AND native_event_id=%s""", (event_id,)).fetchone()["facts"]
+            book = self.exact_book(source, 0, at=at)
+            book["_record"]["comparison_source_metadata"]["alternate"] = False
+            offer_id = contract_id(book["_record"])
+            self.assertEqual(native_trading.publish(db, {offer_id: book}, at=clock())["published"], 1)
+        original = self.snapshot(offer_id)
+        self.assertEqual(original["snapshot"]["row"]["main_line"], {"role": "main", "source": "novig"})
+        self.assertIsNotNone(original["snapshot"]["reference"])
+
+        for odd in event["odds"].values():
+            for price in odd["byBookmaker"].values():
+                price["lastUpdatedAt"] = clock().isoformat()
+        confirmation = self.ingest_page([event])
+        confirmed = self.snapshot(offer_id)
+        self.assertEqual(confirmation["scheduled_offers"], 1)
+        self.assertNotEqual(confirmed["snapshot_id"], original["snapshot_id"])
+        self.assertEqual(confirmed["snapshot"]["book"], original["snapshot"]["book"])
+        self.assertEqual(confirmed["snapshot"]["row"]["reference_as_of"],
+                         original["snapshot"]["row"]["reference_as_of"])
+        self.assertEqual(confirmed["snapshot"]["row"]["reference_checked_at"], confirmation["received_at"])
+
     def test_confirmation_preserves_original_price_clock_then_change_and_withdrawal_commit(self):
         from app.dashboard.data_upcoming import read as read_upcoming
 

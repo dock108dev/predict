@@ -70,6 +70,7 @@ class DataGameSnapshot(PregameFixture):
             return web.json_response({})
 
         app.router.add_get("/data", data_page)
+        app.router.add_get("/games", data_page)
         app.router.add_get("/view/current/{name}", asset)
         app.router.add_get("/api/workspace/collection", collection)
         with (
@@ -82,6 +83,114 @@ class DataGameSnapshot(PregameFixture):
         ):
             research_api.mount(app, prepared=prepared)
         return app, reads
+
+    async def test_games_uses_exact_book_main_numbers_and_keeps_an_expired_quote(self):
+        from app.collection.native_trading_identity import expected, record
+
+        observed = datetime.now(timezone.utc) - timedelta(minutes=6)
+        checked = observed - timedelta(seconds=1)
+        kickoff = (observed + timedelta(hours=1)).isoformat()
+        schedule = json.loads(
+            json.dumps(fixture_page())
+            .replace("2026-11-17T19:59:00Z", checked.isoformat())
+            .replace("2026-11-17T21:00:00Z", kickoff)
+        )
+        for odd in schedule["data"][0]["odds"].values():
+            multiplier = -1 if odd["sideID"] == "home" else 1
+            prototype = odd["byBookmaker"]["fanduel"]
+            odd["byBookmaker"] = {
+                "prophetx": odd["byBookmaker"]["prophetx"],
+                **{
+                    book: dict(
+                        prototype,
+                        spread=str(multiplier * line),
+                        altLines=[
+                            dict(prototype, spread=str(multiplier * other))
+                            for other in (4 - line, 3.5)
+                        ],
+                    )
+                    for book, line in (
+                        ("fanduel", 1.5),
+                        ("draftkings", 1.5),
+                        ("betmgm", 2.5),
+                        ("caesars", 2.5),
+                    )
+                },
+            }
+
+        with (
+            self.connect() as db,
+            patch("tests.pregame_fixture.AT", checked.isoformat()),
+        ):
+            self.ingest(db, schedule)
+            _, original = native_book(db, observed)
+            books = {}
+            for line, ask in (("-1.5", ".25"), ("-2.5", ".30"), ("-3.5", ".35")):
+                for side in ("home", "away"):
+                    book = deepcopy(original)
+                    outcome = line + "-" + side
+                    signed = line if side == "home" else line.removeprefix("-")
+                    selected = record(
+                        "novig",
+                        original["_record"]["event"],
+                        line,
+                        outcome,
+                        "buy",
+                        "spread",
+                        side,
+                        signed,
+                        settlement={},
+                        main=None,
+                    )
+                    book.update(
+                        _record=selected,
+                        market_id=line,
+                        outcome_id=outcome,
+                        levels=[dict(price=ask, quantity="200000")],
+                        contract=dict(book["contract"], **expected(selected)),
+                        receipts=[
+                            dict(
+                                source="novig_public_v3",
+                                status=200,
+                                sequence=10,
+                                received_at=observed.isoformat(),
+                            )
+                        ],
+                    )
+                    books[outcome] = book
+            assert native_trading.publish(db, books, at=observed)["published"] == 6
+
+        app, _ = self.workspace()
+        async with TestServer(app) as server, async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            for width in (1180, 390):
+                page = await browser.new_page(viewport={"width": width, "height": 760})
+                await page.goto(str(server.make_url("/games")))
+                game = page.locator("[data-upcoming-id]")
+                await expect(game).to_have_count(1)
+                preview = game.locator("section").nth(1)
+                await expect(preview).to_contain_text("4.00x (+300)")
+                await expect(preview).not_to_contain_text("3.33x")
+                await game.get_by_role("link").click()
+                spread = page.locator('[data-upcoming-anchor="spread"]')
+                main = spread.locator(":scope > ul")
+                await expect(main.locator(".data-main-line")).to_have_count(2)
+                await expect(main).to_contain_text(
+                    "Saved venue confirmation window ended"
+                )
+                await expect(main).to_contain_text("Recorded EV")
+                await spread.get_by_text("Other main lines", exact=True).click()
+                other = spread.locator('[data-upcoming-disclosure="spread:other-main"]')
+                await expect(other).to_contain_text("3.33x")
+                await expect(other).to_contain_text("Main line at BetMGM, Caesars")
+                await expect(
+                    spread.get_by_text("Alternates (2)", exact=False)
+                ).to_be_visible()
+                assert await page.evaluate(
+                    "document.documentElement.scrollWidth === innerWidth"
+                )
+                await page.close()
+            await browser.close()
 
     async def test_upcoming_data_groups_main_lines_and_opens_alternates_by_game(self):
         from app.collection.native_trading_identity import expected, record

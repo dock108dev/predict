@@ -169,6 +169,8 @@ class ExperimentAcquisitionSQL(PregameFixture):
         await worker._publish(original, include_alternates=True)
         with self.connect() as db:
             _, book = native_book(db, worker.now())
+            book['_record']['comparison_source_metadata']['alternate'] = False
+            book['receipts'] = [dict(source='novig_public_v3', status=200)]
             self.assertEqual(native_trading.publish(db, {'native': book}, at=worker.now())['published'], 1)
             baseline = db.execute('SELECT id,snapshot_id,net_ev FROM public.native_trading_offer').fetchone()
         self.assertIsNone(baseline['net_ev'])
@@ -252,7 +254,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
             seen, = current_offers(db, at=now, games={(event_id, start)}, paper=True)
             self.assertEqual((visible['revision'], seen['snapshot_id']), (head['snapshot_id'],) * 2)
             self.assertIsNotNone(seen['reference'])
-            self.assertTrue(seen['executable'])
+            self.assertTrue(seen['executable'], seen.get('quote_authority'))
             trail = db.execute('SELECT * FROM public.paper_t10_trail WHERE campaign_id=%s', (campaign,)).fetchone()
             self.assertEqual(trail['sportsbook_received_at'], stamp(paid_page.received_at))
             self.assertEqual(trail['working_disposition'], 'working_admitted')
@@ -276,6 +278,103 @@ class ExperimentAcquisitionSQL(PregameFixture):
                              withdrawn)
         self.assertEqual(len(requests), 1)
         self.assertEqual(worker.ledger.status(worker.window_id)['charged'], 1)
+
+    async def test_protected_late_receipt_reaches_novig_screen_after_original_commit(self):
+        from fractions import Fraction
+
+        from app.collection import current_database
+        from app.collection.current_policy import DEFAULT
+        from app.collection.current_service import CurrentService
+        from app.collection.local_ownership import LocalOwnership
+        from app.collection.runtime_status import RuntimeState
+        from app.collection.sportsgameodds_worker import SportsGameOddsWorker
+        from app.dashboard.current_state import CurrentStore
+        from app.storage import native_trading
+        from app.storage.native_trading_paper import paper_offers
+        from app.storage.store import stamp
+        from tests.test_native_trading_sql import native_book
+
+        now = datetime.now(timezone.utc)
+        start = now + timedelta(minutes=9, seconds=57)
+        data = source_data(start)
+        event_id = data['data'][0]['eventID']
+        initial = deepcopy(data)
+        for odd in initial['data'][0]['odds'].values():
+            odd['byBookmaker'] = {'fanduel': odd['byBookmaker']['fanduel']}
+        original = self.frame(initial)
+        account_service, account, requests = self.worker(data)
+        service = CurrentService(dict(DEFAULT, **account_service.config), directory=self.directory / 'current',
+            ownership=LocalOwnership(self.directory / 'owner'), database_mode=True)
+        service.dispatch = True
+        service.store = CurrentStore(service)
+        service.sink = current_database.DatabaseIngressSink(service.store, service.config)
+        self.addAsyncCleanup(service.store.close)
+        RuntimeState(self.connect).write(service)
+        worker = SportsGameOddsWorker(service, transport=account.transport,
+                                     ledger_path=self.directory / 'ledger.sqlite3')
+        worker.ledger, worker.window_id = account.ledger, account.window_id
+        worker.collector, worker.key = account.collector, account.key
+        worker.expected_reset_day = None
+        service.workers['sportsgameodds'] = worker
+        self.enterContext(patch.object(acquisition, 'connect', self.connect))
+        self.enterContext(patch.object(current_database, 'connect', self.connect))
+
+        await worker._publish(original, include_alternates=True)
+        at = worker.now()
+        with self.connect() as db:
+            db.execute('TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot')
+            _, book = native_book(db, at, source_event_id=event_id)
+            book['_record']['comparison_source_metadata']['alternate'] = False
+            book['receipts'] = [dict(source='novig_public_v3', status=200)]
+            self.assertEqual(native_trading.publish(db, {'native': book}, at=at)['published'], 1)
+            early = now - timedelta(minutes=10)
+            experiment.discover(db, [acquisition.event_metadata(original.events[0], original.receipt_sha256)], at=early)
+            claim, = experiment.due(db, at=early, limit=1)
+            experiment.fail_checkpoint(db, claim['game_id'], 'early', 'fixture_early_unavailable',
+                                       token=claim['token'], at=early)
+
+        def screen(db):
+            return paper_offers(db, game=(event_id, start), at=worker.now(), minimum_ev=Fraction(3, 100),
+                                observed=True, venue='novig', require_execution_authority=True)
+
+        scheduler = acquisition.ExperimentAcquisition(service, connector=self.connect)
+        self.assertTrue(await scheduler.tick())
+        self.assertTrue(acquisition.late_protection_active(worker))
+        queued, = scheduler.late_working_pages
+        _, _, paid_page = queued
+        with self.connect() as db:
+            pull = db.execute('SELECT state,details FROM public.market_pull WHERE pull_id=%s', (paid_page.pull_id,)).fetchone()
+            self.assertEqual(pull['state'], 'complete')
+            self.assertIsNotNone(pull['details']['checkpoint_identity']['id'])
+            self.assertNotIn('working_receipt_attempt', pull['details'])
+            before = screen(db)
+            self.assertEqual(before.rejections, {'reference_two_trusted_books_required': 1})
+
+        # Allow the already-fetched page to enter working ingress after the
+        # protected reservation closes, with the game still in T−10.
+        worker.experiment_late_windows = ()
+        self.assertTrue(await scheduler.tick())
+        self.assertEqual(worker.metrics['late_checkpoint_working_admission']['state'], 'committed')
+        self.assertEqual(len(requests), 1)
+        settled = worker.ledger.status(worker.window_id)
+        self.assertEqual((settled['charged'], settled['held']), (1, 0))
+        with self.connect() as db:
+            candidate, = screen(db).candidates
+            self.assertEqual(candidate['book']['valid_until'], book['valid_until'])
+            self.assertEqual(candidate['quote_authority']['reference_checked_at'], stamp(paid_page.received_at))
+            details = db.execute('SELECT details FROM public.market_pull WHERE pull_id=%s', (paid_page.pull_id,)).fetchone()['details']
+            self.assertEqual(details['checkpoint_identity'], pull['details']['checkpoint_identity'])
+            self.assertEqual(details['timings'], pull['details']['timings'])
+            self.assertEqual(details['working_receipt_attempt'], paid_page.attempt_id)
+
+        # An older queued generation is discarded even if the runtime has
+        # already reopened before the acquisition owner next checks Stop.
+        scheduler.late_working_pages.append(queued)
+        service.ingress.revoke()
+        with patch.object(worker, '_publish', wraps=worker._publish) as working:
+            self.assertTrue(await scheduler.tick())
+        working.assert_not_awaited()
+        self.assertEqual(worker.metrics['late_checkpoint_working_admission']['reason'], 'working_ingress_revoked')
 
     def late_pair(self):
         return self.late_window(2)

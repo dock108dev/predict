@@ -67,32 +67,49 @@ def validate(query):
     return offset, minimum, maximum
 
 
+def _schedule_side(offer):
+    return offer.get('schedule_side', offer['side'])
+
+
+def _main_number(offer, family):
+    if family == 'moneyline':
+        return None
+    line = Fraction(offer['line'])
+    return -line if family == 'spread' and _schedule_side(offer) == 'away' else line
+
+
+def _primary_main_number(main, books, family):
+    # An explicit venue main takes priority. A fallback main is attributed
+    # to the complete exact sportsbook pairs that deal that number.
+    if main:
+        pairs = defaultdict(set)
+        venue_mains = set()
+        for offer in main:
+            number = _main_number(offer, family)
+            evidence = offer.get('main_line') or {}
+            pairs[number].update(evidence.get('main_books') or ())
+            if evidence.get('source') == 'novig':
+                venue_mains.add(number)
+        return _main_number(min(main, key=lambda offer: (
+            _main_number(offer, family) not in venue_mains,
+            -len(pairs[_main_number(offer, family)]), _ev_order(offer),
+        )), family)
+    counts = Counter(_main_number(offer, family) for offer in books)
+    return min(counts, key=lambda line: (-counts[line], str(line)))
+
+
 def _preview_prices(main, books, family):
     """Use one main number per family, with up to one price for each side."""
     if not (main or books):
         return []
     sides = ('over', 'under') if family == 'total' else ('away', 'home')
-
-    def side(offer):
-        return offer.get('schedule_side', offer['side'])
-
-    def number(offer):
-        if family == 'moneyline':
-            return None
-        line = Fraction(offer['line'])
-        return -line if family == 'spread' and side(offer) == 'away' else line
-
-    if main:
-        selected = number(main[0])
-    else:
-        counts = Counter(map(number, books))
-        selected = min(counts, key=lambda line: (-counts[line], str(line)))
+    selected = _primary_main_number(main, books, family)
     # Native prices lead in their existing rank order. A reference can fill
     # the other side only on the same number, without being treated as EV.
     picks = {}
     for offer in (*main, *sorted(books, key=lambda item: (-item['american'], item['book']))):
-        if number(offer) == selected:
-            picks.setdefault(side(offer), offer)
+        if _main_number(offer, family) == selected:
+            picks.setdefault(_schedule_side(offer), offer)
     return [picks[role] for role in sides if role in picks]
 
 
@@ -148,10 +165,10 @@ def _venue_line(mark):
     price = display.get('posted_odds')
     saved = (quote.get('saved_price') if quote['venue'] == 'novig'
              and quote.get('book_status') == 'needs_recheck' else None)
-    if not price or not (mark['executable'] or saved):
+    if not price or not (quote.get('book_status') == 'fresh' or saved):
         return None
     role = quote['line_role']
-    if role == 'unknown':
+    if role == 'unknown' and quote['venue'] != 'novig':
         role = quote.get('sportsbook_line_role') or (
             'main' if verified_main_line(role, mark['reference']) else role)
     value = dict(
@@ -161,6 +178,7 @@ def _venue_line(mark):
         reference_book=(mark['reference'] or {}).get('book'),
         basis=calculation, reference_status=quote.get('reference_status'),
         reference_as_of=quote.get('reference_as_of'), reference_checked_at=quote.get('reference_checked_at'),
+        quote_authority=quote.get('quote_authority'), main_line=quote.get('main_line'),
         price_at=clocks.get('source_at') or clocks.get('received_at'),
         checked_at=clocks.get('confirmed_at') or clocks.get('received_at'),
         confirmed_at=clocks.get('confirmed_at'),
@@ -276,7 +294,10 @@ def read(connector, query, *, at=None):
             main = [line for line in lines if line['role'] == 'main']
             books = references[row['trail_event_id'], row['trail_start'], family]
             if event:
-                market = dict(main=main, references=[line for line in books if line['role'] == 'main'],
+                primary = _primary_main_number(main, (), family) if main else None
+                market = dict(main=[line for line in main if _main_number(line, family) == primary],
+                              other_main=[line for line in main if _main_number(line, family) != primary],
+                              references=[line for line in books if line['role'] == 'main'],
                               alternate_references=[line for line in books if line['role'] == 'alternate'],
                               alternates=[line for line in lines if line['role'] != 'main'],
                               last_observed=[line for line in slots[key, kickoff, family] if line.get('last_observed')])

@@ -175,7 +175,7 @@ export function amountResearch(kind,snapshot,renderResult,
     'Read-only research · total cash budget, including acquisition fees. No quote or bet is saved.','comparison-context');
   const budgetLabel = dashboard ? 'Cash budget' : 'Illustrative cash budget';
   const form = node('form');
-  const label = node('label', targetProfit ? 'To win' : budgetLabel+' ($)');
+  const label = node('label', targetProfit ? 'Net win target' : budgetLabel+' ($)');
   const input = node(targetProfit ? 'select' : 'input');
   if (targetProfit) {
     form.className = 'dashboard-target-picker';

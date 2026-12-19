@@ -12,6 +12,7 @@ from .native_trading_dashboard import (
     _dashboard_exclusion,
     _dashboard_row,
     _rank_dashboard_depth,
+    _reference_state_matches,
 )
 from .native_trading_values import DASHBOARD_MIN_DEPTH_USD, HORIZON, verified_main_line
 from .store import stamp
@@ -30,7 +31,7 @@ class PaperOffers:
     examples: dict = field(default_factory=dict)
 
 
-def _paper_inputs(db, candidate_ids, witness_id):
+def _paper_inputs(db, candidate_ids, witness_id, *, confirmations=False):
     ids = list(candidate_ids)
     if witness_id and witness_id not in ids:
         ids.append(witness_id)
@@ -38,17 +39,29 @@ def _paper_inputs(db, candidate_ids, witness_id):
         return {}
     # The occurrence already supplied exact head IDs. Keep the planner on
     # those indexed reads even when a busy slate leaves many retained images.
-    rows = db.execute("""SELECT requested.id,saved."row" view,saved.book,
+    rows = db.execute(f"""SELECT requested.id,saved."row" view,saved.book,
         saved.dashboard_depth committed_depth,saved.dashboard_calculation committed_calculation,
         CASE WHEN requested.id=ANY(%(candidates)s) THEN saved.record END record,
-        CASE WHEN requested.id=ANY(%(candidates)s) THEN saved.reference END reference
+        CASE WHEN requested.id=ANY(%(candidates)s) THEN saved.reference END reference,
+        CASE WHEN %(confirmations)s AND requested.id=ANY(%(candidates)s) THEN (
+          SELECT jsonb_agg(jsonb_build_object(
+            'input_id',current_input.id,'input_revision',current_input.revision,
+            'checked_at',to_timestamp(COALESCE(current_input.checked_order,current_input.received_order)),
+            'receipt_sha256',COALESCE(current_input.checked_receipt_sha256,current_input.facts->>'receipt_sha256'))
+            ORDER BY current_input.id)
+          FROM jsonb_array_elements(COALESCE(NULLIF(saved.reference->'required_input_prices','null'::jsonb),
+              saved.reference->'prices')) witness
+          JOIN public.sgo_quote_revision current_input
+            ON current_input.id=witness->>'input_id' AND current_input.is_current
+            AND ({_reference_state_matches()})
+        ) END reference_confirmations
         FROM unnest(%(ids)s::text[]) requested(id)
         JOIN LATERAL (
             SELECT payload FROM public.native_trading_snapshot WHERE id=requested.id LIMIT 1
         ) s ON true CROSS JOIN LATERAL jsonb_to_record(s.payload) saved(
             "row" jsonb, book jsonb, record jsonb, reference jsonb,
             dashboard_depth jsonb, dashboard_calculation jsonb
-        )""", dict(ids=ids, candidates=list(candidate_ids))).fetchall()
+        )""", dict(ids=ids, candidates=list(candidate_ids), confirmations=confirmations)).fetchall()
     return {row['id']: row for row in rows}
 
 
@@ -82,6 +95,9 @@ def _paper_offer(db, row, saved, *, at, mode):
                 game_link=row['game_link'], lifecycle_until=row['ranked_until'], observed=row['observed'],
                 quote=quote, event_id=row['game_link']['sgo_event_id'], starts_at=row['occurrence_start'],
                 reference=saved['reference'], reference_valid_until=row['reference_valid_until'],
+                reference_confirmations=saved['reference_confirmations'],
+                quote_authority=row.get('quote_authority'), line_role=row['line_role'],
+                requires_execution_authority=row.get('requires_execution_authority', False),
                 executable=row['paper_executable'], book=saved['book'], record=saved['record'])
 
 
@@ -93,11 +109,15 @@ def current_paper_revision(db, *, game, offer, at):
                         qualified=True, fresh_only=False, sport=None, family=None, venue=None,
                         sort_age=False, pins=[]),
     )
+    if offer.get('requires_execution_authority'):
+        return any(row['snapshot_id'] == offer['snapshot_id'] and row['quote_authority']['eligible']
+                   and row['line_role'] == 'main' for row in rows)
     return any(row['snapshot_id'] == offer['snapshot_id'] and row['fresh'] and row['posted_probability']
                and row['paper_has_reference'] and _current_reference(row) is None for row in rows)
 
 
-def paper_offers(db, *, game, at, minimum_ev, timings=None, observed=False, venue=None, post_only=False):
+def paper_offers(db, *, game, at, minimum_ev, timings=None, observed=False, venue=None, post_only=False,
+                 require_execution_authority=False, odds_min=F(1, 4), odds_max=F(3, 4)):
     """Screen one occurrence under the caller's committed read snapshot."""
     timings = {} if timings is None else timings
     rows, _, mode, _, head_count = _current_market_heads(
@@ -117,17 +137,27 @@ def paper_offers(db, *, game, at, minimum_ev, timings=None, observed=False, venu
             examples.setdefault(reason, row['snapshot_id'])
 
     for row in rows:
-        row['paper_executable'] = bool(row['fresh'] and not row['execution_expired'] and row['posted_probability'])
+        row['requires_execution_authority'] = require_execution_authority
+        if require_execution_authority:
+            authority = row['quote_authority']
+            row['paper_executable'] = authority['eligible']
+            if not authority['eligible']:
+                reject(authority['reason'], row)
+                continue
+        else:
+            row['paper_executable'] = bool(row['fresh'] and not row['execution_expired'] and row['posted_probability'])
         if not row['paper_executable']:
             reject('offer_invalidated' if row['book_reason'] or not row['active'] else
                    'insufficient_size' if row['book_observed'] else 'no_accepted_offer', row)
             continue
-        if not row['paper_has_reference'] or _current_reference(row):
+        if not require_execution_authority and (not row['paper_has_reference'] or _current_reference(row)):
             reject('reference_unavailable', row)
             continue
         usable.append(row)
         if observed:
-            if (not verified_main_line(row['line_role'], {'main_line_evidence': row['paper_reference_main']})
+            main = (row['line_role'] == 'main' if require_execution_authority
+                    else verified_main_line(row['line_role'], {'main_line_evidence': row['paper_reference_main']}))
+            if (not main
                     or row['paper_period'] != 'full_game' or row['paper_family'] not in ('moneyline', 'spread', 'total')):
                 reject('unverified_main_line', row)
                 continue
@@ -146,7 +176,7 @@ def paper_offers(db, *, game, at, minimum_ev, timings=None, observed=False, venu
             # The maker price is below this ask. The ask's EV and odds band
             # cannot screen it out before both observed sides are available.
             candidates[row['snapshot_id']] = row
-        elif not F(1, 4) <= price <= F(3, 4):
+        elif not odds_min <= price <= odds_max:
             reject('odds_outside_range', row)
         elif probability / price - 1 < minimum_ev:
             reject('ev_below_minimum', row)
@@ -160,7 +190,7 @@ def paper_offers(db, *, game, at, minimum_ev, timings=None, observed=False, venu
     timings['screen'] = (monotonic() - start) * 1000
 
     start = monotonic()
-    inputs = _paper_inputs(db, candidates, witness_id)
+    inputs = _paper_inputs(db, candidates, witness_id, confirmations=require_execution_authority)
     requested = {**candidates, **({witness_id: witness} if witness_id else {})}
     hydrated = {}
     for key, row in requested.items():

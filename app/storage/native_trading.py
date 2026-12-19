@@ -15,6 +15,7 @@ from app.comparison.native_observation import IDENTITY, WITHDRAWALS, adopt, cloc
 from app.comparison.sgo_native_binding import pregame_subject_roles
 from app.comparison.source_clock import CURRENT_DESK_MAX_AGE_SECONDS
 from . import sgo_native_catalog
+from . import native_trading_quote
 from .current_rows import contract_id
 from .pregame_known_withdrawals import phase_closed
 from .sportsgameodds_reference import read_event
@@ -408,9 +409,11 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         priors = ({row["id"]: row for row in db.execute(prior_sql, (prior_ids,))}
                   if bulk_priors and prior_ids else {})
 
-        def remember(cid, reference_until, book, ref):
+        def remember(cid, reference_until, book, ref, line_role=None):
             refs[cid] = reference_until
-            reference_main_lines[cid] = bool(reference_until and (ref or {}).get("main_line_evidence") is True)
+            reference_main_lines[cid] = line_role == "main" or bool(
+                reference_until and line_role in (None, "unknown") and (ref or {}).get("main_line_evidence") is True
+            )
             # This receipt clock is a collection-priority hint. The eligible
             # Dashboard book has an independent kickoff/lifecycle deadline.
             priced_expiries[cid] = (
@@ -502,7 +505,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                         reported["received_at"]
                     ) < stamp(receipt["received_at"]):
                         note_input(reported, cid, "excluded", "native_book_not_adopted", "admission")
-                        remember(cid, prior["reference_valid_until"], receipt, prior["reference"])
+                        remember(cid, prior["reference_valid_until"], receipt, prior["reference"], prior["line_role"])
                         continue
                     record = prior["record"]
                     admitted_at = prior["evidence_admitted_at"] or prior["published_at"]
@@ -511,7 +514,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             if evidence["reason"] and not receipt.get("reason") and not reference_only:
                 if prior:
                     note_input(receipt, cid, "rejected", evidence["reason"], "admission")
-                    remember(cid, prior["reference_valid_until"], prior["book"], prior["reference"])
+                    remember(cid, prior["reference_valid_until"], prior["book"], prior["reference"], prior["line_role"])
                     continue
                 receipt = dict(receipt, reason=evidence["reason"], levels=[], complete=False)
             prior_link = prior["game_link"] if prior else None
@@ -546,6 +549,17 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 cached[eid, source_start] = reference_inputs(eid, rows, at), rows
             indexed, rows = cached[eid, source_start]
             ref, reference_until, reason = reference(record, game_link, indexed, at=at)
+            main_line = None
+            if receipt["venue"] == "novig":
+                main_line = native_trading_quote.classify_novig_line(
+                    record, indexed if game_link["status"] == "matched" else {}, at=at,
+                )
+                if ref:
+                    # Both sides keep their own conservative EV reference. They
+                    # carry the same attributed role for their market.
+                    books = main_line.get("main_books", ())
+                    ref = dict(ref, main_line_evidence=bool(books),
+                               main_line_reference_book=books[0] if books else None)
             if matching_started is not None:
                 matching_seconds += monotonic() - matching_started
             payload = projection(
@@ -566,6 +580,10 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                               record, game_link, ref, reason, payload["sgo_comparison"], mode,
                               payload["book_evidence"]]
             current_row = payload["row"]
+            if main_line is not None:
+                current_row.update(line_role=main_line["role"], main_line=main_line)
+                payload["novig_quote"] = native_trading_quote.novig_quote_terms(receipt)
+                snapshot_parts.extend((payload["novig_quote"], main_line))
             times = current_row["times"]
             state_changed_at = times.get("confirmed_at") or times.get("source_at") or times.get("received_at")
             changed_book = not prior or material_revision(prior["book"]) != evidence["state_revision"]
@@ -630,7 +648,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     count += 1
                     notices[receipt["venue"], event_league(record), current_row["family"]] = snapshot
                     material_notice = True
-                remember(cid, reference_until, receipt, ref)
+                remember(cid, reference_until, receipt, ref, current_row["line_role"])
                 continue
             payload["row"].update(
                 revision=snapshot,
@@ -715,7 +733,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                                            source=receipt["venue"], receipts=receipt_ids))
             available -= saved["bytes"]
             count += 1
-            remember(cid, reference_until, receipt, ref)
+            remember(cid, reference_until, receipt, ref, value["line_role"])
             scope = receipt["venue"], event_league(record), value["family"]
             notices[scope] = snapshot
             if (changed_book or receipt.get("reason") == "native_book_gap" or reference_only

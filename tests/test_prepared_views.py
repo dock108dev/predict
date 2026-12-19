@@ -151,6 +151,66 @@ def test_dashboard_schedule_uses_exact_group_members_for_coverage_and_search():
     assert not narrow['schedule_only']
 
 
+def test_dashboard_cache_validator_tracks_executable_quote_deadlines(tmp_path):
+    at = NOW
+
+    def quote(identity, book_seconds, reference_seconds, *, reason=None):
+        return dict(
+            id=identity, league='NCAAB', family='spread', venue='novig', game='Away at Home',
+            kickoff=(NOW + timedelta(minutes=8)).isoformat(), book_status='fresh',
+            posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'),
+            quote_authority=dict(
+                eligible=reason is None, reason=reason,
+                book_valid_until=(NOW + timedelta(seconds=book_seconds)).isoformat(),
+                reference_valid_until=(NOW + timedelta(seconds=reference_seconds)).isoformat(),
+            ),
+        )
+
+    worktable = DashboardWorktable(PreparedViews(tmp_path), None)
+    worktable.default.snapshot = DashboardSnapshot(dict(
+        rows=[quote('eligible', 6, 2), quote('alternate', 4, 4, reason='alternate_line'),
+              quote('book-first', 8, 10)], read_at=NOW.isoformat(),
+        snapshot_built_at=NOW.isoformat(), snapshot_version='one-snapshot',
+    ))
+    selection = dict(sport=None, family=None, venue=None)
+
+    def response(etag=None):
+        return worktable.response(None, None, etag, selection, DEFAULT_VIEW)
+
+    def authority(packet, key, identity):
+        return next(row['quote_authority'] for row in packet[key] if row['id'] == identity)
+
+    with patch('app.dashboard.dashboard_worktable.utc', side_effect=lambda: at):
+        initial = response()
+        original = json.loads(initial.body)
+        assert authority(original, 'rows', 'eligible')['eligible']
+        first_etag = initial.headers['ETag']
+
+        at = NOW + timedelta(seconds=1)
+        assert response(first_etag).status == 304
+        at = NOW + timedelta(seconds=2)
+        changed = response(first_etag)
+        assert changed.status == 200
+        assert changed.headers['ETag'] != first_etag
+        body = json.loads(changed.body)
+        assert body['snapshot_version'] == original['snapshot_version']
+        for key in ('rows', 'positive_offers'):
+            state = authority(body, key, 'eligible')
+            assert state['reason'] == 'reference_stale' and state['eligible'] is False
+
+        at = NOW + timedelta(seconds=4)
+        assert response(changed.headers['ETag']).status == 304
+        at = NOW + timedelta(seconds=6)
+        book_expired = response(changed.headers['ETag'])
+        assert authority(json.loads(book_expired.body), 'rows', 'eligible')['reason'] == 'native_book_confirmation_expired'
+
+        at = NOW + timedelta(seconds=8)
+        book_first = response(book_expired.headers['ETag'])
+        assert authority(json.loads(book_first.body), 'rows', 'book-first')['reason'] == 'native_book_confirmation_expired'
+        at = NOW + timedelta(seconds=10)
+        assert response(book_first.headers['ETag']).status == 304
+
+
 def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_path):
     elapsed = 0
 

@@ -1,6 +1,6 @@
 import {dateTime, number, odds, percent, selection, venue} from './workspace-format.js';
 import {byId, link, makeRowClickable, node, readJSON} from './workspace-ui.js';
-import {afterFeeOdds, calculationReason} from './dashboard-price-evidence.js';
+import {afterFeeOdds, calculationReason, quoteExecutionReason} from './dashboard-price-evidence.js';
 import {nativeHistoryPanel} from './data-market.js';
 import {nativePriceMath, priceMath} from './price-math.js';
 import {compareReadTimes} from './dashboard-committed.js';
@@ -130,11 +130,12 @@ function lineSummary(offer, family, compact = false) {
   const referenceLastKnown = offer.reference_status === 'last_known' ||
     referenceChecked && quoteWasInterrupted('sportsgameodds', referenceChecked);
   const ev = number(offer.ev);
+  const executionIssue = quoteExecutionReason(offer.quote_authority);
   if (compact) {
     const saved = priceLastKnown || referenceLastKnown;
     const meta = node('small', [venue(offer.book), source, priceLastKnown && 'Saved price'].filter(Boolean).join(' · '));
-    if (ev !== null) meta.append(' · ', node('span', (saved ? 'Saved EV ' : 'EV ') + percent(ev * 100),
-      !saved && ev > 0 ? 'data-positive-ev' : ''));
+    if (ev !== null) meta.append(' · ', node('span', (saved || executionIssue ? 'Recorded EV ' : 'EV ') + percent(ev * 100),
+      !saved && !executionIssue && ev > 0 ? 'data-positive-ev' : ''));
     else if (!offer.reference) meta.append(' · EV unavailable');
     item.append(meta);
     if (offer.fair_odds) item.append(node('small', [
@@ -148,7 +149,7 @@ function lineSummary(offer, family, compact = false) {
     offer.fair_odds && (priceLastKnown || referenceLastKnown ? 'Saved fair ' : 'Fair ') + odds(offer.fair_odds),
     offer.reference_book && venue(offer.reference_book)].filter(Boolean).join(' · '));
   if (ev !== null) {
-    if (priceLastKnown || referenceLastKnown) meta.append(' · Recorded EV ' + percent(ev * 100));
+    if (priceLastKnown || referenceLastKnown || executionIssue) meta.append(' · Recorded EV ' + percent(ev * 100));
     else meta.append(' · ', node('span', percent(ev * 100) + ' EV', ev > 0 ? 'data-positive-ev' : ''));
   }
   else if (offer.last_observed) {
@@ -199,20 +200,28 @@ function grid(games, query, navigate) {
   return root;
 }
 
-function offerList(offers, family) {
+function offerList(offers, family, {showMainEvidence = false} = {}) {
   const list = node('ul', undefined, 'data-game-offers');
   for (const offer of offers) {
     const line = node('li');
     line.append(lineSummary(offer, family));
     const effective = afterFeeOdds(offer.fee_quote);
     if (effective && !quoteWasInterrupted(offer.quote_lane, offer.confirmed_at))
-      line.append(node('small', `${effective} after fees · ${offer.fee_quote.intended_stake_usd} USD budget`));
+      line.append(node('small', `${effective} after fees · $${offer.fee_quote.intended_stake_usd} stake`));
     if (offer.price_at || offer.checked_at) {
-      line.append(node('small', offer.confirmed_at ? `Confirmed ${dateTime(offer.confirmed_at)}` : dateTime(offer.price_at || offer.checked_at)));
+      line.append(node('small', `Observed ${dateTime(offer.price_at || offer.checked_at)}`));
+      if (offer.confirmed_at && Date.parse(offer.confirmed_at) !== Date.parse(offer.price_at))
+        line.append(node('small', `Confirmed ${dateTime(offer.confirmed_at)}`));
     }
-    if (!offer.reference && offer.ev == null && !offer.last_observed && offer.basis?.reason) {
-      line.append(node('small', calculationReason(offer.basis.reason)));
+    if (showMainEvidence) {
+      const books = offer.main_line?.main_books;
+      const source = books?.length ? books.map(venue).join(', ') :
+        offer.main_line?.source === 'sportsgameodds' ? 'SportsGameOdds' : venue(offer.book);
+      line.append(node('small', 'Main line at ' + source));
     }
+    const issue = quoteExecutionReason(offer.quote_authority) ||
+      (!offer.reference && offer.ev == null && !offer.last_observed && calculationReason(offer.basis?.reason));
+    if (issue) line.append(node('small', issue));
     if (offer.attempt_id) {
       line.append(link('Source receipt', '/admin?' + new URLSearchParams({
         section:'data-flow', receipt:'sgo:' + offer.attempt_id,
@@ -349,6 +358,10 @@ function renderGame(game, query, navigate, disclosureState, focusHeading, resear
     const unclassified = (market.alternates || []).filter(offer => offer.role === 'unknown');
     if (market.main.length) section.append(offerList(market.main, family));
     else if (!references.length) section.append(node('p', 'No current main lines.', 'research-muted'));
+    if (market.other_main?.length) {
+      section.append(disclosure(family + ':other-main', 'Other main lines',
+        offerList(market.other_main, family, {showMainEvidence:true}), disclosureState));
+    }
     if (references.length) {
       const label = references.some(offer => isTradingVenue(offer.book)) ? 'SportsGameOdds main lines' : 'Sportsbook main lines';
       section.append(disclosure(family + ':references', label,
@@ -359,8 +372,8 @@ function renderGame(game, query, navigate, disclosureState, focusHeading, resear
         offerList(market.alternate_references, family), disclosureState));
     }
     if (unclassified.length) {
-      section.append(disclosure(family + ':unclassified', 'Unclassified lines (' + unclassified.length + ')',
-        offerList(unclassified, family), disclosureState));
+      section.append(disclosure(family + ':unclassified', 'Unverified lines (' + unclassified.length + ')',
+        offerList(unclassified, family), disclosureState, !market.main.length && !references.length));
     }
     if (alternates.length) {
       const best = number(alternates[0].ev);

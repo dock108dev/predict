@@ -6,7 +6,7 @@ from psycopg.types.json import Jsonb
 
 from app.comparison.cashflows import exact_wire
 from app.comparison.execution_contract import expected
-from app.comparison.experiment_depth_execution import evaluate_at_posted_profit
+from app.comparison.experiment_depth_execution import evaluate_at_posted_profit, evaluate_current_net_win
 from app.comparison.native_observation import revision as book_revision, terms_revision
 from app.comparison.sgo_reference import OPPOSITE, american_probability, no_vig_probability
 from app.storage.native_trading_dashboard import current_offers
@@ -17,7 +17,11 @@ from app.storage.store import stamp
 PAIRING_SECONDS = 30
 QUOTE_KEYS = ('event_id', 'market_id', 'outcome_id', 'opposite_outcome_id', 'payout_usd')
 REFERENCE_KEYS = ('side', 'line', 'price_american', 'source_at', 'received_at',
-                  'input_id', 'input_revision', 'odd_id', 'receipt_sha256')
+                  'input_id', 'input_revision', 'odd_id', 'receipt_sha256', 'state_revision',
+                  'price_source_at', 'checked_at', 'checked_receipt_sha256',
+                  'venue', 'opposing_odd_id', 'alternate', 'phase', 'partition', 'market',
+                  'period', 'starts_at', 'available')
+EXECUTION_AUDIT_VERSION = 'novig-price-audit-2'
 
 
 def _quote_identity(book):
@@ -40,6 +44,10 @@ def _book_observation(book):
                 phase=book['contract'].get('phase') or book['contract'].get('event_status'),
                 market_phase=book['contract'].get('market_status'),
                 quantity_unit='native_contracts')
+
+
+def reference_side(price):
+    return {name: price.get(name) for name in REFERENCE_KEYS}
 
 
 def _reference_url(reference, event_links):
@@ -79,8 +87,34 @@ def freeze_decision(db, row, ticket, offer, *, observed_at, decided_at):
                        selected_side=reference['selected_outcome'], fair_probability=reference['probability'],
                        selection_policy=reference.get('selection_policy'),
                        url=_reference_url(reference, source.get('links')),
-                       prices=[{name: price.get(name) for name in REFERENCE_KEYS} for price in reference['prices']]),
+                       prices=[reference_side(price) for price in reference['prices']]),
     )
+    if offer.get('requires_execution_authority'):
+        from . import execution_framework
+
+        authority = offer['quote_authority']
+        metrics = ticket['evidence']
+        settings = execution_framework._latest_configuration(db, row['campaign_id'])
+        adverse = settings['risk']['price_movement_limit'] if settings else None
+        decision.update(
+            version=EXECUTION_AUDIT_VERSION, sizing_basis='net_win',
+            approved_limit_price=metrics['approved_limit_price'], effective_price=metrics['effective_price'],
+            approved_adverse_price_movement=adverse,
+            odds_minimum=config['odds_minimum'], odds_maximum=config['odds_maximum'],
+            book_valid_until=metrics['book_valid_until'], reference_valid_until=metrics['reference_valid_until'],
+            quote_expires_at=ticket['quote_expires_at'], quote_environment=authority['environment'],
+            line_role=offer['line_role'],
+            market_rules=contract['market_identity']['rules'],
+            occurrence=offer['game_link'],
+            source_book={key: value for key, value in book.items() if key not in ('_record', 'native_orders')},
+        )
+        decision['reference'].update(
+            reference_checked_at=(authority['reference_checked_at'].isoformat()
+                                  if authority['reference_checked_at'] else None),
+            conditioning=reference.get('conditioning'), candidate_probabilities=reference.get('candidate_probabilities'),
+            qualifying_prices=[reference_side(price) for price in reference.get('required_input_prices', ())],
+            confirmations=offer['reference_confirmations'],
+        )
     if config['variant'] == 'post_only':
         decision['resting_intent'] = {name: ticket.get(name) for name in (
             'limit_price', 'fill_state', 'queue_state', 'book_bid', 'book_ask', 'quote_expires_at')}
@@ -128,13 +162,20 @@ def simulate_submission(decision, offer, *, at, reason=None):
         if not F(bid) < F(intent['limit_price']) < F(ask):
             return dict(result, reason='post_only_limit_outside_current_spread')
         return dict(result, status='resting_intent', reason='fill_evidence_unknown')
-    # Use the current lifecycle exactly as the live paper decision owner does,
-    # with the originally frozen fair probability.
-    deadline = min(stamp(decision['kickoff_at']), stamp(market['native_start_at']),
-                   stamp(offer['state']['ranked_until']))
-    depth = evaluate_at_posted_profit(dict(book, valid_until=deadline.isoformat(), reason=None), at=at,
-        target=decision['target_profit_usd'], expected=decision['expected'], fees_enabled=True,
-        probability=decision['reference']['fair_probability'])
+    sizing = dict(at=at, target=decision['target_profit_usd'], expected=decision['expected'],
+                  probability=decision['reference']['fair_probability'])
+    odds_min, odds_max = F(1, 4), F(3, 4)
+    if decision.get('version') == EXECUTION_AUDIT_VERSION:
+        authority = offer['quote_authority']
+        depth = evaluate_current_net_win(book, book_valid_until=authority['book_valid_until'], **sizing)
+        result.update(production_execution_reason=authority['reason'])
+        odds_min = american_probability(str(decision['odds_maximum']))
+        odds_max = american_probability(str(decision['odds_minimum']))
+    else:
+        deadline = min(stamp(decision['kickoff_at']), stamp(market['native_start_at']),
+                       stamp(offer['state']['ranked_until']))
+        depth = evaluate_at_posted_profit(dict(book, valid_until=deadline.isoformat(), reason=None),
+                                         fees_enabled=True, **sizing)
     ev, quantity = depth.get('modeled_net_ev'), depth.get('modeled_native_quantity')
     fee, win = depth.get('modeled_fee_usd'), depth.get('modeled_win_profit_usd')
     if observed['fee_terms_revision'] != original['fee_terms_revision'] or (
@@ -142,7 +183,7 @@ def simulate_submission(decision, offer, *, at, reason=None):
         changes.append('fee_difference')
     qualifying = (depth.get('eligible') and ev is not None and F(ev) > F(decision['minimum_ev'])
                   and win is not None and F(win) >= F(decision['target_profit_usd'])
-                  and F(1, 4) <= F(depth['limit_price']) <= F(3, 4))
+                  and odds_min <= F(depth['limit_price']) <= odds_max)
     reason = depth.get('reason') or ('ev_below_minimum' if ev is not None and F(ev) <= F(decision['minimum_ev'])
                                     else 'odds_outside_range')
     return dict(result, evidence_kind='simulated_fill' if qualifying else 'observed_quote',

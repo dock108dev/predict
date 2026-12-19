@@ -793,6 +793,16 @@ def evaluate_at_posted_profit(receipt, *, at, target, probability, expected, fee
         return dict(result, reason=str(exc) if isinstance(exc, ValueError) else 'depth_inputs_invalid')
 
 
+def evaluate_current_net_win(book, *, at, target, probability, expected, book_valid_until, fees_enabled=True):
+    """Size a net-win target under the exact book's verified execution deadline."""
+    if not book or not book_valid_until:
+        return posted_profit_unknown(target, 'execution_book_unverified')
+    return evaluate_at_posted_profit(
+        dict(book, valid_until=stamp(book_valid_until).isoformat()), at=at, target=target,
+        probability=probability, expected=expected, fees_enabled=fees_enabled,
+    )
+
+
 def _native_depth(result, receipt, quote_price, *, target, minimum, probability):
     venue = receipt["venue"]
     payout, step = F(receipt["payout_usd"]), F(receipt["quantity_increment"])

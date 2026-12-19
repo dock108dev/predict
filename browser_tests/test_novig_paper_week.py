@@ -362,8 +362,11 @@ class NovigPaperWeekBrowser(LatestBoardFixture):
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NovigPaperAutomationBrowser(WaveFixture):
     async def test_full_size_paper_order_preserves_original_and_exports_signed_fills(self):
+        import json
+        from fractions import Fraction
         from pathlib import Path
         from tempfile import TemporaryDirectory
+        from urllib.parse import urlencode
         from aiohttp import encode_basic_auth, web
         from app.research import novig_paper_automation as auto
         from tests.novig_paper_fixture import PaperVenue, fingerprint, seed, setup_campaign
@@ -378,7 +381,6 @@ class NovigPaperAutomationBrowser(WaveFixture):
         provider = InjectedTestProvider()
         provider.database_mode = True
         provider.status = lambda: {}
-        app = create_app(provider, owner())
         auth = encode_basic_auth(USERNAME, PASSWORD)
 
         @web.middleware
@@ -387,13 +389,15 @@ class NovigPaperAutomationBrowser(WaveFixture):
                 raise web.HTTPUnauthorized(headers={'WWW-Authenticate':'Basic realm="Predict fixture"'})
             return await handler(request)
 
-        app.middlewares.insert(0, private_owner)
         def role(name):
             import psycopg
             from app.storage.payload_codec import payload_row
             return psycopg.connect(host=SOCKET,port=55432,user=name,dbname=self.name,
                                    autocommit=True,row_factory=payload_row,connect_timeout=5)
 
+        with patch('app.dashboard.research_api.connect', lambda: role(database_roles.WEB)):
+            app = create_app(provider, owner())
+        app.middlewares.insert(0, private_owner)
         with (patch('app.dashboard.research_workspace_api.connect', lambda: role(database_roles.WEB)),
               patch.dict(os.environ, venue.env)):
             async with TestServer(app) as server, async_playwright() as runtime:
@@ -406,18 +410,71 @@ class NovigPaperAutomationBrowser(WaveFixture):
                 await tab.get_by_role('button',name='Activate Paper orders').click()
                 await expect(tab.get_by_role('button',name='Stop Paper orders')).to_be_visible()
                 with self.connect() as db:
-                    seed(self,db,venue)
+                    game = seed(self,db,venue,production_fee=True)
+                    head = db.execute('''SELECT o.id,o.snapshot_id,s.payload->'book' book,
+                            s.payload->'reference' reference
+                        FROM native_trading_offer o JOIN native_trading_snapshot s ON s.id=o.snapshot_id
+                        WHERE o.venue='novig' AND o.game_link->>'sgo_event_id'=%s''',
+                        (game['source_event_id'],)).fetchone()
                 with role(database_roles.COLLECTOR) as collector:
                     assert paper_board.publish(collector) >= 1
                 with self.connect() as db:
                     before = fingerprint(db)
-                    value, = [saved['value'] for saved in before['paper_first_decision']
-                              if saved['value']['campaign_id'] == auto.CAMPAIGN]
+                    decisions = [saved['value'] for saved in before['paper_first_decision']
+                                 if saved['value']['campaign_id'] == auto.CAMPAIGN]
+                    assert len(decisions) == 1, db.execute('''SELECT window_evidence
+                        FROM paper_t10_trail WHERE campaign_id=%s''', (auto.CAMPAIGN,)).fetchall()
+                    value, = decisions
                     ticket, = value['payload']['tickets']
+                    decision, = [saved['value']['payload'] for saved in before['paper_price_audit_decision']
+                                 if saved['value']['ticket_id'] == ticket['id']]
+                assert decision['offer_revision'] == head['snapshot_id']
+                assert decision['reference']['fair_probability'] == head['reference']['probability']
+                assert Fraction(decision['book']['ask_price']) == Fraction('.30')
                 auto.tick(partial(role,database_roles.WEB),adapter_factory=venue.adapter)
                 with self.connect() as db:
                     assert before == fingerprint(db)
                     assert len(venue.posts) == 1
+                games_query = urlencode(dict(event=game['source_event_id'], start=game['starts_at']))
+                market_response = await context.request.get(str(server.make_url(
+                    '/api/research/dashboard?view=upcoming&sport=NBA&venue=novig&family=spread')))
+                assert market_response.ok
+                market, = [row for row in (await market_response.json())['rows'] if row['id'] == head['id']]
+                game_response = await context.request.get(str(server.make_url('/api/research/data-upcoming?' + games_query)))
+                assert game_response.ok
+                game_detail, = (await game_response.json())['rows']
+                game_quote, = [row for sides in game_detail['markets'].values() for lines in sides.values()
+                               for row in lines if row.get('offer_id') == head['id']]
+                assert market['revision'] == game_quote['revision'] == decision['offer_revision']
+                assert int(market['display']['posted_odds']) == game_quote['american']
+                assert market['display']['fair_odds'] == game_quote['fair_odds']
+                assert market['calculation']['net_ev_ratio'] == game_quote['ev']
+                assert market['quote_authority'] == game_quote['quote_authority']
+                assert market['quote_authority']['environment'] == 'production'
+                identity = dict(market_id=market['market_id'], pull_id=market['pull_id'],
+                                offer_id=market['id'], revision=market['revision'])
+                amount_path = str(server.make_url('/api/research/dashboard-liquidity'))
+                origin = {'Origin': str(server.make_url('/')).rstrip('/')}
+                target_response = await context.request.post(
+                    amount_path, data=dict(identity, target_profit_usd='25'), headers=origin)
+                assert target_response.ok
+                target = (await target_response.json())['result']
+                stake_response = await context.request.post(
+                    amount_path, data=dict(identity, amount='25'), headers=origin)
+                assert stake_response.ok
+                stake = (await stake_response.json())['result']
+                net_win = target['liquidity']
+                assert target['preview_offer']['revision'] == decision['offer_revision']
+                assert Fraction(net_win['modeled_net_ev']) == Fraction(decision['modeled_net_ev'])
+                assert Fraction(net_win['modeled_native_quantity']) == Fraction(decision['intended_native_quantity'])
+                assert Fraction(net_win['modeled_stake_usd']) == Fraction(decision['cash_commitment_usd'])
+                assert Fraction(net_win['modeled_win_profit_usd']) >= 25
+                assert Fraction(net_win['modeled_native_quantity']) != Fraction(stake['liquidity']['modeled_native_quantity'])
+                fair = Fraction(decision['reference']['fair_probability'])
+                payout = Fraction(decision['intended_native_quantity']) * Fraction(decision['market']['payout_usd'])
+                debit = Fraction(decision['cash_commitment_usd'])
+                assert fair * payout / debit - 1 == Fraction(decision['modeled_net_ev'])
+                assert payout - debit == Fraction(net_win['modeled_win_profit_usd'])
                 for width in (390,1360):
                     await tab.set_viewport_size(dict(width=width,height=844))
                     await tab.goto(str(server.make_url('/experiments?campaign='+auto.CAMPAIGN+'&view=games')))
@@ -436,9 +493,11 @@ class NovigPaperAutomationBrowser(WaveFixture):
                     assert await tab.evaluate('document.documentElement.scrollWidth <= innerWidth')
                     if artifact := os.environ.get('PREDICT_CI_REPORT_ROOT'):
                         await tab.screenshot(path=Path(artifact)/f'novig-paper-{width}.png',full_page=True)
-                        import json
                         (Path(artifact)/'ticket-to-order.json').write_text(
-                            json.dumps({'modeled_ticket':ticket,'execution':saved},indent=2)+'\n')
+                            json.dumps(dict(working_quote=head, markets=market, games=game_quote,
+                                            stake=stake['liquidity'], net_win=net_win,
+                                            decision=decision, modeled_ticket=ticket, submitted=venue.posts[0],
+                                            execution=saved),indent=2,default=str)+'\n')
                 assert len(venue.posts)==1
                 await tab.goto(str(server.make_url('/settings')))
                 await tab.get_by_role('button',name='Stop Paper orders').click()

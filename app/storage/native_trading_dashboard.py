@@ -11,12 +11,13 @@ from psycopg.types.json import Jsonb
 from app.collection.native_trading_identity import expected
 from app.collection.runtime_status import HEARTBEAT_SECONDS, NOVIG_WATERMARK_SQL
 from app.comparison.cashflows import exact_wire as wire
-from app.comparison.experiment_depth_execution import posted_profit_unknown
+from app.comparison.experiment_depth_execution import evaluate_current_net_win, posted_profit_unknown
 from app.comparison.native_evidence import native_book
 from app.comparison.native_observation import IDENTITY, STREAM_BOOK_SOURCES, quote_lane
 from app.comparison.pregame_valuation import decimal_display
 from app.comparison.snapshot_fee_outcome import VENUES
 from .current_pregame_depth import unknown
+from .native_trading_quote import assess_quote, legacy_main_books_sql, line_role_sql
 from .native_trading_schedule import occurrence_groups, schedule_display, schedule_matches
 from .pregame_known_withdrawals import phase_closed, reference_known_unavailable
 from .store import hashed, stamp
@@ -151,21 +152,26 @@ def _reference_changed(reference):
     )"""
 
 
-def _reference_check(witnesses):
+def _reference_check(witnesses, *, at=None):
     # Confirmation-only pages leave the priced revision intact. The oldest
     # exact contributing side determines how far confirmation can advance.
     # The partial current-head index admits at most one row per witness ID.
     # Keep this lookup local to the witness instead of joining the current
     # quote book anew for every displayed offer.
-    return f"""(SELECT min(COALESCE(
-        confirmed.checked_at,
-        (COALESCE(witness->>'checked_at',witness->>'received_at'))::timestamptz))
+    if at:
+        checked = f"""CASE WHEN bool_and(COALESCE(confirmed.checked_at <= {at},false))
+                            THEN min(confirmed.checked_at) END"""
+    else:
+        checked = """min(COALESCE(confirmed.checked_at,
+            (COALESCE(witness->>'checked_at',witness->>'received_at'))::timestamptz))"""
+    return f"""(SELECT {checked}
         FROM jsonb_array_elements({witnesses}) witness
         LEFT JOIN LATERAL (
             SELECT to_timestamp(COALESCE(current_input.checked_order,current_input.received_order)) AS checked_at
             FROM public.sgo_quote_revision current_input
             WHERE current_input.id=witness->>'input_id' AND current_input.is_current
               AND ({_reference_state_matches()}) AND current_input.facts->'available'='true'::jsonb
+              {"AND current_input.facts->'provider_available'='true'::jsonb" if at else ""}
             LIMIT 1
         ) confirmed ON true)"""
 
@@ -243,7 +249,26 @@ def _annotate_quote_lane(row, receipt_source, has_http_book):
         row['times']['quote_lane'] = lane
 
 
+def _wire_quote_authority(authority):
+    return {
+        key: value.isoformat() if value is not None and key in (
+            "book_valid_until", "reference_valid_until", "reference_checked_at"
+        ) else value
+        for key, value in authority.items()
+    }
+
+
 def _dashboard_row(row, found):
+    if authority := found.get("quote_authority"):
+        row["quote_authority"] = _wire_quote_authority(authority)
+        role = found["line_role"]
+        row.update(line_role=role, main_line_verified=role == "main")
+        if "main_line" not in row:
+            row["main_line"] = dict(
+                role=role,
+                source="sportsgameodds" if role != found["head_line_role"] else "novig" if role != "unknown" else None,
+                main_books=found.get("legacy_main_books") or [],
+            )
     if 'quote_lane' not in row['times']:
         _annotate_quote_lane(row, found.get('receipt_source'), found.get('has_http_book'))
     if found.get("member_start"):
@@ -784,27 +809,31 @@ def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_r
     return {row["id"]: row for row in snapshots}
 
 
-def _worktable_reference_checks(db, rows):
+def _head_reference_checks(db, rows, *, at, worktable):
     # Offers across venues and alternate lines share exact reference inputs.
     # Batch distinct witnesses across the whole publication and keep their
     # checks on the same transaction snapshot as the offer heads.
     inputs = {}
     for row in rows:
+        strict = row["venue"] == "novig"
         witnesses = row.pop("reference_inputs")
         row["reference_checked_at"] = None
         if witnesses:
-            inputs.setdefault(hashed(witnesses), (Jsonb(witnesses), []))[1].append(row)
-        row["view"]["main_line_verified"] = verified_main_line(
-            row["view"].get("line_role"), {"main_line_evidence": row.pop("reference_main_line")})
-        row["view"]["sportsbook_line_role"] = row.pop("sportsbook_line_role")
+            inputs.setdefault((strict, hashed(witnesses)), (strict, Jsonb(witnesses), []))[2].append(row)
+        if worktable and row["view"] is not None:
+            row["view"]["main_line_verified"] = verified_main_line(
+                row["view"].get("line_role"), {"main_line_evidence": row.pop("reference_main_line")})
+            row["view"]["sportsbook_line_role"] = row.pop("sportsbook_line_role")
     groups = list(inputs.values())
     for start in range(0, len(groups), DASHBOARD_LIVE_MAX_HEADS):
         batch = groups[start:start + DASHBOARD_LIVE_MAX_HEADS]
-        checks = db.execute(f"""SELECT ordinal, {_reference_check('inputs')} checked
-            FROM unnest(%s::jsonb[]) WITH ORDINALITY witness_set(inputs,ordinal)""",
-            ([value for value, _ in batch],))
+        checks = db.execute(f"""SELECT ordinal,
+            CASE WHEN strict THEN {_reference_check('inputs', at='%s::timestamptz')}
+                 ELSE {_reference_check('inputs')} END checked
+            FROM unnest(%s::boolean[],%s::jsonb[]) WITH ORDINALITY witness_set(strict,inputs,ordinal)""",
+            (at, [strict for strict, _, _ in batch], [value for _, value, _ in batch]))
         for check in checks:
-            for row in batch[check["ordinal"] - 1][1]:
+            for row in batch[check["ordinal"] - 1][2]:
                 row["reference_checked_at"] = check["checked"]
 
 
@@ -849,6 +878,8 @@ def _dashboard_live_packet(tracked, positive, displayed, last_calculations, refe
             reference_book=saved['reference_book'],
             display=dict(offer["display"], net_ev=decimal_display(ev * 100) + "%"),
             calculation=row.get("published_calculation") or dashboard_calculation(row["dashboard_depth"]),
+            **(dict(quote_authority=_wire_quote_authority(row["quote_authority"]))
+               if row.get("quote_authority") else {}),
         ))
     return dict(tracked_offers=[current_offer(row, show_witnesses=True) for row in tracked.values()],
                 positive_offers=arrivals,
@@ -936,6 +967,10 @@ def _current_market_heads(
     reason_column = "checked_book.reason" if worktable else "o.book_reason"
     book_eligible = f"({reason_column} IS NULL AND COALESCE(o.lifecycle_until>%(at)s,true) AND NOT {schedule_changed})"
     execution_until = _execution_deadline_sql('o.book', 'o.receipt_source')
+    sportsbook_role = _sportsbook_line_role('snap.reference')
+    legacy_novig = """(o.venue='novig' AND NOT COALESCE(snap."row" ? 'main_line',false))"""
+    line_role = f"""CASE WHEN {legacy_novig} THEN {line_role_sql('o.line_role', 'snap.reference')}
+        ELSE o.line_role END"""
     if focused:
         # A scope notification only invalidates the previous read. It can
         # represent many offers. Check every exact pin and every in-scope
@@ -976,8 +1011,8 @@ def _current_market_heads(
         membership += (f" AND ({book_eligible}{saved})"
                        " AND NULLIF(rank.posted->>'native_price_probability','') IS NOT NULL")
     if main_only:
-        membership += f""" AND (o.line_role='main' OR (o.line_role='unknown'
-            AND COALESCE({_sportsbook_line_role('snap.reference')},
+        membership += f""" AND ({line_role}='main' OR (o.venue<>'novig' AND o.line_role='unknown'
+            AND COALESCE({sportsbook_role},
                 CASE WHEN snap.reference->'main_line_evidence'='true'::jsonb THEN 'main' END)='main'))"""
     if compact:
         parameters["first_page_heads"] = compact["selected"]
@@ -1015,9 +1050,8 @@ def _current_market_heads(
         worktable_fields = f""",snap."row" AS view, snap.game_link->>'sgo_event_id' source_event_id,
             snap.reference->'main_line_evidence' reference_main_line,
             snap.reference->>'book' reference_book,
-            {_sportsbook_line_role('snap.reference')} sportsbook_line_role,
-            o.receipt_source, snap.book @? '$.receipts[*] ? (@.status == 200)' has_http_book,
-            {_reference_witnesses('snap.reference')} reference_inputs,
+            CASE WHEN o.venue<>'novig' THEN {sportsbook_role} END sportsbook_line_role,
+            snap.book @? '$.receipts[*] ? (@.status == 200)' has_http_book,
             true show_witnesses
             {_dashboard_witness_columns('snap', 'snap."row"')}"""
     # Paper needs scalar selection inputs and the identity/clock of its ledger
@@ -1059,6 +1093,14 @@ def _current_market_heads(
           {priced_filter}
         )
         SELECT o.id,o.snapshot_id,o.reference_valid_until,o.active,o.published_at,
+        o.venue,o.family,snap."row"->>'period' period,o.receipt_source,
+        CASE WHEN o.venue='novig' THEN (snap."row"->>'reference_checked_at')::timestamptz END committed_reference_checked_at,
+        CASE WHEN o.venue='novig' AND jsonb_typeof(snap.reference->'required_input_prices')='array'
+             THEN LEAST(COALESCE((snap.reference->>'trusted_book_count')::integer,0),
+                        jsonb_array_length(snap.reference->'required_input_prices') / 2) ELSE 0 END reference_pair_count,
+        CASE WHEN {legacy_novig} AND o.line_role='unknown' AND o.reference_valid_until IS NOT NULL
+             THEN {legacy_main_books_sql('snap.reference')} END legacy_main_books,
+        CASE WHEN o.venue='novig' OR %(worktable)s THEN {_reference_witnesses('snap.reference')} END reference_inputs,
         {schedule_changed} schedule_changed,
         CASE WHEN {schedule_changed} THEN 'native_schedule_changed'
              ELSE {reason_column} END book_reason,
@@ -1071,7 +1113,8 @@ def _current_market_heads(
         {book_eligible} book_eligible,
         {execution_until} execution_valid_until,
         o.lifecycle_until,o.game_link->>'reference_publication_reason' reference_publication_reason,
-        o.game_link,o.line_role,rank.bet_id,rank.kickoff,rank.calculation->>'net_ev_ratio' net_ev_ratio,
+        o.game_link,o.line_role head_line_role,{line_role} line_role,rank.bet_id,rank.kickoff,
+        rank.calculation->>'net_ev_ratio' net_ev_ratio,
         COALESCE(rank.calculation->>'reason',rank.liquidity->>'reference_reason',
                  rank.liquidity->>'reason') valuation_reason,
         {calculation_fields},
@@ -1111,6 +1154,7 @@ def _current_market_heads(
         """
         + membership
     )
+    parameters["worktable"] = worktable
     if worktable:
         # Fix membership in the caller's repeatable-read snapshot, then
         # hydrate bounded sets regardless of how large any venue grows.
@@ -1132,6 +1176,8 @@ def _current_market_heads(
     current = []
     tracked = {}
     pinned_ids = set(pins)
+    _head_reference_checks(db, rows, at=at, worktable=worktable)
+    reference_interrupted = any(row["venue"] == "novig" for row in rows) and _reference_interrupted(db, at)
     for found in rows:
         if found["bet_id"] is None:
             continue
@@ -1155,6 +1201,9 @@ def _current_market_heads(
         )
         item = dict(found, fresh=fresh, valuation_gap=gap, net_ev=net_ev,
                     execution_expired=execution_expired, observed=observed)
+        if found["venue"] == "novig":
+            item["quote_authority"] = assess_quote(item, at=at, mode=mode,
+                                                   reference_interrupted=reference_interrupted)
         if qualified and filter_odds:
             probability = item['posted_probability']
             item['outside_odds_filter'] = not probability or not longest <= F(probability) <= shortest
@@ -1199,6 +1248,7 @@ def current_offers(
     for row in sorted(rows, key=lambda item: item["id"]):
         saved = displayed[row["snapshot_id"]]
         reason = _current_reference(row)
+        authority = row.get("quote_authority")
         if not row.get("dashboard_depth"):
             row["eligibility_reason"] = _dashboard_exclusion(row, stake=stake, shortest=shortest, longest=longest)
         quote = _dashboard_row(saved["view"], {
@@ -1212,9 +1262,12 @@ def current_offers(
             starts_at=row["occurrence_start"], member_start=row["member_start"],
             reference=None if reason else saved["reference"],
             reference_valid_until=None if reason else row["reference_valid_until"],
-            executable=bool(row["fresh"] and not row["execution_expired"] and row["posted_probability"]),
+            executable=authority["eligible"] if authority is not None else bool(
+                row["fresh"] and not row["execution_expired"] and row["posted_probability"]),
+            **({"quote_authority": authority} if authority is not None else {}),
             **({key: saved[key] for key in ("book", "record")} if paper else {}),
-            **(dict(payload=saved["payload"], state=dict(row, reference_checked_at=saved["reference_checked_at"]),
+            **(dict(payload=saved["payload"], state=dict(row, reference_checked_at=(
+                row["reference_checked_at"] if authority is not None else saved["reference_checked_at"])),
                     fee_mode=mode) if exact else {}),
         ))
     return offers
@@ -1424,7 +1477,6 @@ def dashboard(
     ids.update(row["snapshot_id"] for row in (*tracked.values(), *positive))
     if worktable:
         displayed = {row["snapshot_id"]: row for row in (*visible, *tracked.values())}
-        _worktable_reference_checks(db, displayed.values())
     else:
         displayed = _dashboard_displayed(db, ids, show_witnesses=upcoming or (live_projection and qualified))
     reference_interrupted = bool(displayed) and _reference_interrupted(db, at)
@@ -1543,6 +1595,28 @@ def _follow_published_quote(current, stake):
     return None
 
 
+def _novig_target_preview(output, current, value, target, at):
+    authority = current["quote_authority"]
+    book_until = authority["book_valid_until"]
+    if current["quote"]["book_status"] != "fresh" or not book_until or book_until <= at:
+        return dict(output, liquidity=posted_profit_unknown(target, authority["reason"]))
+    book, ref = value["book"], current["reference"]
+    depth = evaluate_current_net_win(
+        book, at=at, target=target, probability=ref["probability"] if ref else None,
+        expected=expected(value["record"]), book_valid_until=book_until,
+        fees_enabled=current["fee_mode"]["enabled"],
+    )
+    reference_until = authority["reference_valid_until"]
+    deadline = min(book_until, reference_until).isoformat() if authority["eligible"] else book_until.isoformat()
+    depth.update(fee_mode=current["fee_mode"],
+                 published_at=current["published_at"].isoformat(), valid_until=deadline,
+                 book_valid_until=book_until.isoformat(),
+                 reference_valid_until=reference_until.isoformat() if reference_until else None)
+    quote = dict(current["quote"], reference=ref, eligible_until=deadline,
+                 eligible_until_reason="market_lifecycle")
+    return dict(output, liquidity=depth, liquidity_evidence=book, preview_offer=quote)
+
+
 def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, follow=False):
     from app.dashboard.local_security import PublicRequestError
     from app.comparison.fee_mode import read as read_fee_mode
@@ -1619,6 +1693,8 @@ def detail(db, query, *, at, stake="100", frozen=False, follow_identity=None, fo
     else:
         value = row["payload"]
     book = value["book"]
+    if current and target_profit is not None and book["venue"] == "novig":
+        return _novig_target_preview(output, current, value, target_profit, at)
     game_link = value["game_link"]
     kickoff = min(
         stamp(start)

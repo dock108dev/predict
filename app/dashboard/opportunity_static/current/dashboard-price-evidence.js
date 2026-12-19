@@ -10,26 +10,42 @@ const reasons = {
   depth_grading_partition_unverified: 'Venue grading rules could not be verified',
   depth_reference_unavailable: 'No exact sportsbook reference',
   depth_settlement_unverified: 'Venue settlement terms could not be verified',
+  execution_book_unverified: 'No exact venue confirmation',
   fee_rounding_ambiguous: 'Venue fee rounding is ambiguous',
   fee_schedule_unverified: 'Venue fee schedule could not be verified',
   native_book_confirmation_expired: 'Saved venue confirmation window ended',
+  native_book_confirmation_unavailable: 'No exact venue confirmation',
   native_book_gap: 'Venue feed interrupted',
+  native_schedule_changed: 'Game start changed',
   native_reference_publication_busy: 'Sportsbook odds saved. EV update delayed by storage contention',
   native_snapshot_capacity: 'EV update needs snapshot space',
   native_storage_admission_busy: 'EV update is waiting for a storage write',
   native_storage_capacity: 'EV update deferred by storage limit',
   occurrence_identity_conflict: 'Venue and sportsbook game identities conflict',
   occurrence_unmatched: 'No exact sportsbook game match',
+  novig_production_book_unverified: 'Novig Production confirmation unavailable',
   reference_exact_pair_unavailable: 'No exact sportsbook reference',
   reference_revision_changed: 'Sportsbook reference updated',
   reference_stale: 'Sportsbook reference outside the eligible window',
   reference_unavailable: 'No exact sportsbook reference',
+  reference_confirmation_unavailable: 'Sportsbook confirmation unavailable',
+  reference_source_interrupted: 'Sportsbook feed interrupted',
   reference_withdrawn: 'Sportsbook reference withdrawn',
+  unverified_main_line: 'Main line unverified',
+  alternate_line: 'Alternate line',
   truncated: 'Insufficient proven depth',
 };
 
 export function calculationReason(reason) {
   return reason && (reasons[reason] || readable(reason));
+}
+
+export function quoteExecutionReason(authority, now) {
+  if (!authority) return null;
+  if (!authority.eligible) return calculationReason(authority.reason);
+  if (Date.parse(authority.book_valid_until) <= now) return calculationReason('native_book_confirmation_expired');
+  if (Date.parse(authority.reference_valid_until) <= now) return calculationReason('reference_stale');
+  return null;
 }
 
 // Effective odds represent the ordinary winning profit on the modeled cash

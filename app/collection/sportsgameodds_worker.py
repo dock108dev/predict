@@ -17,7 +17,7 @@ from time import monotonic
 from uuid import uuid4
 
 from .current_ingress import call, operation
-from .current_policy import DEFAULT, ROOT, PregameWindowClosed, aggregate_scope, live_enabled
+from .current_policy import DEFAULT, ROOT, PregameWindowClosed, aggregate_scope, live_enabled, source_paused
 from .sportsgameodds_adapter import Traversal, clock_sample, exact_event_retrieval
 from .sportsgameodds_collector import (
     AccountAdmissionDelayed, DailyObjectPacing, DiscoveryScopeMismatch, GuardedPageCollector,
@@ -585,14 +585,24 @@ class SportsGameOddsWorker:
                         received_at=received_at, receipt_sha256=page.receipt_sha256, event_scopes=event_scopes, collection_run=collection_run)
         return prepared, len(exclusions)
 
+    def checkpoint_working_generation(self):
+        ingress = getattr(self.service, 'ingress', None)
+        revocations = ingress.revocations if ingress is not None else {}
+        return tuple(revocations.get(source, 0) for source in (None, 'sportsgameodds', 'novig'))
+
     async def _publish(self, page, *, include_alternates=False, receipt_index=None, retrieval=None,
-                       checkpoint=False, recovery_entry=None):
+                       checkpoint=False, recovery_entry=None, checkpoint_generation=None):
         from .bulk_checkpoint import owned_thread
 
         tick = monotonic()
         # Large alternate pages used to prepare and serialize on the same
         # event loop that receives both dedicated book streams.
-        prepared, excluded = await owned_thread(self._prepare_page, page, self.service.config['ingress_bytes'], *([self.collection_run] if self.collection_run is not None else []))
+        collection_run = None if checkpoint else self.collection_run
+        prepared, excluded = await owned_thread(self._prepare_page, page, self.service.config['ingress_bytes'],
+                                                 *([collection_run] if collection_run is not None else []))
+        if checkpoint_generation is not None and (checkpoint_generation != self.checkpoint_working_generation()
+                or source_paused('novig', self.service.paused_sources)):
+            raise asyncio.CancelledError()
         timings = dict(page_prepare_seconds=monotonic()-tick)
         recovery = dict(recovery_entry=recovery_entry) if recovery_entry is not None else {}
         self.metrics['excluded'] += excluded

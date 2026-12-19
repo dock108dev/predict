@@ -1,5 +1,5 @@
-import {link,node,pairs} from './workspace-ui.js';
-import {dateTime} from './workspace-format.js';
+import {link,node,pairs,pct} from './workspace-ui.js';
+import {dateTime,number} from './workspace-format.js';
 
 const states={
   pending:'Waiting for Paper checks',
@@ -21,8 +21,15 @@ const reasons={
   paper_source_identity_unverified:'The frozen ticket lacks verified event identity or payout terms.',
   paper_source_market_changed:'The original market changed or closed.',
   paper_source_offer_unavailable:'The original offer is unavailable.',
+  paper_quote_authority_unpinned:'The saved decision predates exact quote approval.',
+  paper_source_book_stale:'The Production book confirmation expired.',
+  paper_source_price_changed:'The Production ask changed after the decision.',
+  paper_source_depth_unavailable:'The full size is no longer supported on Production.',
+  paper_source_economics_changed:'Production no longer supports the approved cost and return.',
+  paper_source_execution_unavailable:'The Production quote lost execution authority.',
   paper_reference_stale:'The frozen reference expired.',
   paper_reference_changed:'The exact sportsbook reference changed.',
+  paper_reference_unverified:'The reference could not be confirmed at send time.',
   paper_event_ambiguous:'More than one Paper event matched.',
   paper_event_unavailable:'The exact Paper event is unavailable.',
   paper_event_changed:'The Paper event changed or closed.',
@@ -39,6 +46,8 @@ const reasons={
   paper_odds_outside_range:'Paper odds were outside the experiment bounds.',
   paper_fee_terms_unverified:'Paper fees could not be verified.',
   paper_ev_at_or_below_minimum:'After-fee EV was at or below the required threshold.',
+  paper_price_movement_limit:'The Paper price exceeded the approved limit.',
+  paper_effective_price_worse:'The Paper price including the fee bound exceeded the approved effective price.',
   paper_cost_ceiling:'The full order exceeded the ticket or configured spending limit.',
   paper_reconciliation_hold:'An earlier Paper attempt still needs reconciliation.',
   paper_signed_confirmation_pending:'Waiting for the signed order and fills.',
@@ -58,6 +67,17 @@ export function paperExecution(result,campaignId) {
   section.dataset.novigPaperStatus=result.status;
   section.append(node('h3','Novig Paper · '+(states[result.status] || result.status)));
   if (result.reason) section.append(node('p',reasons[result.reason] || result.reason.replaceAll('_',' ')));
+  const preflight=result.preflight;
+  if (preflight?.paper_ev!=null && !result.filled_quantity) {
+    section.append(pairs({
+      'Sizing basis':'$25 net win',
+      'Production after-fee EV':pct(preflight.dashboard_ev),
+      'Paper after-fee EV at checked limit':pct(preflight.paper_ev),
+      'Checked Paper limit':(100*number(preflight.limit)).toFixed(3)+'¢',
+      ...(preflight.quantity == null ? {} : {'Contracts available / required':preflight.depth+' / '+preflight.quantity}),
+      ...(preflight.fee_bound == null ? {} : {'Paper fee bound':cash.format(number(preflight.fee_bound))}),
+    }));
+  }
   if (result.filled_quantity) {
     section.append(pairs({
       'Contracts filled':result.filled_quantity+' / '+result.native_quantity,

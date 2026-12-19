@@ -18,8 +18,11 @@ from app.collection.odds_http import BudgetStop
 from app.collection.runtime_status import AUTHORITY_LOCK, RUNTIME_LOCK
 from app.comparison.event_links import provider_key
 from app.comparison.execution_contract import expected, validate_receipt
-from app.comparison.experiment_depth_execution import NOVIG_PRICE_BANDS, evaluate_at_posted_profit, native_limit
+from app.comparison.experiment_depth_execution import (
+    NOVIG_PRICE_BANDS, evaluate_at_posted_profit, evaluate_current_net_win, native_limit,
+)
 from app.comparison.native_observation import revision as book_revision, stream_witness
+from app.comparison.sgo_reference import american_probability
 from app.diagnostics import failure
 from app.storage.native_trading import PUBLICATION_LOCK
 from app.storage.native_trading_paper import current_paper_revision, paper_offers
@@ -316,6 +319,11 @@ def _novig_variant(row):
     return config.get('variant') if config.get('experiment_policy') == paper_campaigns.NOVIG_WEEK else None
 
 
+def _odds_bounds(config):
+    return (american_probability(str(config.get('odds_maximum', 300))),
+            american_probability(str(config.get('odds_minimum', -300))))
+
+
 def _ticket(row, offer, at, *, rejections=None):
     revision = offer['snapshot_id']
     quote, book, reference = (offer[name] for name in ('quote', 'book', 'reference'))
@@ -323,14 +331,22 @@ def _ticket(row, offer, at, *, rejections=None):
     if _novig_variant(row) and (row['config']['venue_policy'] != paper_campaigns.NOVIG_VENUE_POLICY
                                or quote['venue'] not in row['config']['venue_policy']['allow']):
         return None
-    is_main = verified_main_line(quote['line_role'], reference)
+    strict_win = _novig_variant(row) == 'win_25'
+    authority = offer.get('quote_authority') if strict_win else None
+    if strict_win and (not authority or not authority['eligible']):
+        if rejections is not None:
+            rejections[(authority or {}).get('reason') or 'execution_quote_unverified'] += 1
+        return None
+    is_main = offer['line_role'] == 'main' if strict_win else verified_main_line(quote['line_role'], reference)
     if fees and (not is_main or quote['period'] != 'full_game'
                  or quote['family'] not in ('moneyline', 'spread', 'total')):
         if rejections is not None:
             rejections['unverified_main_line'] += 1
         return None
     limits = [row['starts_at'], stamp(quote['kickoff'])]
-    if fees:
+    if strict_win:
+        limits.extend((authority['book_valid_until'], authority['reference_valid_until']))
+    elif fees:
         if lifecycle := offer.get('lifecycle_until') or book.get('lifecycle_valid_until'):
             limits.append(stamp(lifecycle))
     else:
@@ -342,9 +358,13 @@ def _ticket(row, offer, at, *, rejections=None):
     until = min(limits)
     if _novig_variant(row) == 'post_only':
         return _post_only_intent(row, offer, at, until, rejections)
-    depth = evaluate_at_posted_profit(dict(book, valid_until=until.isoformat(), reason=None), at=at,
-        target=row['config']['target_profit_usd'], expected=expected(offer['record']),
-        probability=reference['probability'], fees_enabled=fees)
+    sizing = dict(at=at, target=row['config']['target_profit_usd'],
+                  expected=expected(offer['record']), probability=reference['probability'])
+    if strict_win:
+        depth = evaluate_current_net_win(book, book_valid_until=authority['book_valid_until'], **sizing)
+    else:
+        depth = evaluate_at_posted_profit(dict(book, valid_until=until.isoformat(), reason=None),
+                                         fees_enabled=fees, **sizing)
     if (not depth.get('eligible') or F(depth['modeled_net_ev']) < F(row['config']['minimum_ev'])
             or F(depth['modeled_win_profit_usd']) < F(row['config']['target_profit_usd'])):
         if rejections is not None:
@@ -353,8 +373,9 @@ def _ticket(row, offer, at, *, rejections=None):
                          else 'fees_or_terms_unverified' if reason else 'ev_below_minimum')
             rejections[rejection] += 1
         return None
+    odds_min, odds_max = _odds_bounds(row['config']) if strict_win else (F(1, 4), F(3, 4))
     if fees and (F(depth['modeled_net_ev']) == F(row['config']['minimum_ev'])
-                 or not F(1, 4) <= F(depth['limit_price']) <= F(3, 4)
+                 or not odds_min <= F(depth['limit_price']) <= odds_max
                  or F(depth['limit_price']) != F(quote['posted']['native_price_probability'])):
         if rejections is not None:
             rejections['ev_below_minimum' if F(depth['modeled_net_ev']) == F(row['config']['minimum_ev'])
@@ -384,8 +405,16 @@ def _ticket(row, offer, at, *, rejections=None):
                       fee_is_upper_bound=depth['fee_is_upper_bound'],
                       fee_model=book['fee'].get('model'))
         ticket['returns']['loss'] = str(F(depth['modeled_stake_usd']) + F(depth['modeled_loss_usd']))
-        ticket['evidence'].update(quote_deadline_basis='pregame_lifecycle',
+        ticket['evidence'].update(quote_deadline_basis='book_and_reference' if strict_win else 'pregame_lifecycle',
                                   receipt_valid_until=book.get('valid_until'), book_revision=book_revision(book))
+    if strict_win:
+        ticket['evidence'].update(
+            sizing_basis='net_win', target_net_win_usd=str(row['config']['target_profit_usd']),
+            approved_limit_price=depth['limit_price'],
+            effective_price=str(F(depth['modeled_stake_usd']) / F(depth['modeled_win_receipt_usd'])),
+            book_valid_until=authority['book_valid_until'].isoformat(),
+            reference_valid_until=authority['reference_valid_until'].isoformat(),
+        )
     return ticket
 
 
@@ -470,7 +499,7 @@ def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=
     if fees:
         payload['decision_policy'] = paper_depth.LIVE_NET_POLICY
         if tickets:
-            payload['quote_deadline_basis'] = 'pregame_lifecycle'
+            payload['quote_deadline_basis'] = tickets[0]['evidence']['quote_deadline_basis']
         evidence = (paper_t10_trail.window_evidence(db, row) or {}).get('window_evidence') or {}
         # The complete assessment freezes in its own row with this decision.
         # Keep the decision's separately bounded payload available for the ticket.
@@ -535,22 +564,26 @@ def _latest_observation(offers, at):
             execution_until = dashboard_execution_until(book)
             started, status = paper_t10_trail.receipt_facts(book)
             received_at = stamp(received)
+            authority = offer.get('quote_authority') if offer.get('requires_execution_authority') else None
+            expired = (execution_until and execution_until <= at and
+                       (authority is not None or not offer.get('observed')))
             observation = dict(offer_id=quote['id'], revision=offer['snapshot_id'],
                                venue=quote['venue'], family=quote['family'], selection_label=quote['selection_label'],
                                line=quote['line'], posted_odds=price, received_at=received,
                                market_id=book.get('market_id'), offer_published_at=offer['published_at'].isoformat(),
                                request_started_at=started, http_status=status, valid_until=valid,
                                confirmation_until=valid,
-                               confirmation_state=('expired' if not offer.get('observed') and execution_until
-                                                   and execution_until <= at else 'current'),
-                               reason=quote.get('eligibility_reason') or quote['liquidity'].get('reason'))
+                               confirmation_state='expired' if expired else 'current',
+                               reason=(authority or {}).get('reason') or quote.get('eligibility_reason')
+                               or quote['liquidity'].get('reason'))
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
         observed.append((received_at, observation))
     return max(observed, key=lambda item: item[0], default=(None, None))[1]
 
 
-def _read_occurrence(db, game, rows, at, *, observed=False, venue=None, post_only=False):
+def _read_occurrence(db, game, rows, at, *, observed=False, venue=None, post_only=False,
+                     require_execution_authority=False):
     minimum = min(F(row['config']['minimum_ev']) for row in rows)
     try:
         # A canceled statement invalidates its savepoint, leaving the
@@ -559,6 +592,9 @@ def _read_occurrence(db, game, rows, at, *, observed=False, venue=None, post_onl
             options = {'observed': True} if observed else {}
             if venue:
                 options.update(venue=venue, post_only=post_only)
+            if require_execution_authority:
+                lower, upper = _odds_bounds(rows[0]['config'])
+                options.update(require_execution_authority=True, odds_min=lower, odds_max=upper)
             offers = paper_offers(db, game=game, at=at, minimum_ev=minimum, **options)
             observation = (paper_t10_trail.committed_observations(db, [game], at=at).get(game)
                            if not observed and not offers.usable else None)
@@ -594,7 +630,12 @@ def _lock_current_quote(db, row, offer, *, lock_aliases=False):
         except LockNotAvailable as exc:
             raise QuoteAuthorityBusy('exact_offer_writer') from exc
         if stream or offer['book']['venue'] == 'novig':
-            db.execute('SELECT singleton FROM public.data_runtime WHERE singleton FOR SHARE')
+            runtime = db.execute('''SELECT dispatch,global_stopped,paused_sources
+                FROM public.data_runtime WHERE singleton FOR SHARE''').fetchone()
+            if offer.get('requires_execution_authority') and (
+                    not runtime or not runtime['dispatch'] or runtime['global_stopped']
+                    or 'novig' in runtime['paused_sources']):
+                return False
         if stream:
             db.execute('''SELECT id FROM public.data_runtime_command
                 WHERE action IN ('stop','pause') AND created_at>=%s FOR SHARE''', (offer['book']['received_at'],))
@@ -641,7 +682,7 @@ def _record_assessment(db, row, clocks, offers, qualified, rejections, examples,
 
 
 def _write_occurrence(db, rows, at, offers, observation, read_error, *,
-                      live_sample=None, novig_sample=None, guard=None, identity=None, clocks):
+                      live_sample=None, novig_sample=None, novig_win_sample=None, guard=None, identity=None, clocks):
     # Refresh the capacity check after evidence reads, immediately before the
     # occurrence can add schedule, decision, or trail records.
     experiment._storage_runway(db, len(rows) * 5120)
@@ -659,7 +700,9 @@ def _write_occurrence(db, rows, at, offers, observation, read_error, *,
         fees = row['config'].get('depth_policy') == paper_depth.LIVE_NET_POLICY
         variant = _novig_variant(row)
         blocked = set() if variant else legacy_blocked
-        if variant and novig_sample is not None:
+        if variant == 'win_25' and novig_win_sample is not None:
+            offers, observation, read_error = novig_win_sample
+        elif variant and novig_sample is not None:
             offers, observation, read_error = novig_sample
         else:
             offers, observation, read_error = live_sample if fees and live_sample is not None else legacy_sample
@@ -825,7 +868,8 @@ def _publish_occurrence(db, game, dispatch_clocks):
                     live = bool(live_rows)
                     ongoing = [row for row in live_rows if row['config']['depth_policy'] == paper_depth.LIVE_NET_POLICY
                                and not row['invalidated']]
-                    novig = [row for row in ongoing if _novig_variant(row)]
+                    novig = [row for row in ongoing if _novig_variant(row) in ('win_5', 'post_only')]
+                    novig_win = [row for row in ongoing if _novig_variant(row) == 'win_25']
                     ordinary = [row for row in ongoing if not _novig_variant(row)]
                     legacy = [row for row in live_rows if row['config']['depth_policy'] != paper_depth.LIVE_NET_POLICY]
                     sample = _read_occurrence(db, game, legacy, at) if legacy else (None, None, None)
@@ -836,6 +880,8 @@ def _publish_occurrence(db, game, dispatch_clocks):
                     live_sample = _read_occurrence(db, game, ordinary, at, observed=True) if ordinary else None
                     novig_sample = (_read_occurrence(db, game, novig, at, observed=True, venue='novig',
                         post_only=any(_novig_variant(row) == 'post_only' for row in novig)) if novig else None)
+                    novig_win_sample = (_read_occurrence(db, game, novig_win, at, observed=True, venue='novig',
+                        require_execution_authority=True) if novig_win else None)
                     clocks['input_read_finished_at'] = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
                 # Open a fresh READ COMMITTED transaction for current-authority
                 # validation after the sizing snapshot. Keep the per-game lock.
@@ -847,7 +893,8 @@ def _publish_occurrence(db, game, dispatch_clocks):
                 with ExitStack() as guard, db.transaction():
                     db.execute("SET LOCAL statement_timeout='4s'")
                     db.execute('SET LOCAL jit=off')
-                    return _write_occurrence(db, rows, at, *sample, live_sample=live_sample, novig_sample=novig_sample,
+                    return _write_occurrence(db, rows, at, *sample, live_sample=live_sample,
+                                             novig_sample=novig_sample, novig_win_sample=novig_win_sample,
                                              guard=guard, identity=identity, clocks=clocks)
             except SerializationFailure:
                 # A concurrent writer can change the trail or schedule.

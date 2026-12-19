@@ -184,7 +184,8 @@ def observed_official_commits(db):
 
 
 def seed_dashboard_wave(fixture, db, now, target, *, with_total=False, discover=True,
-                        variant=None, quotes=None, missing_reference=False, main_spread=None, selected_bid=None):
+                        variant=None, quotes=None, missing_reference=False, main_spread=None, selected_bid=None,
+                        production=False):
     start = target + timedelta(minutes=10)
     page_fixture = page()
     event, = page_fixture['data']
@@ -234,6 +235,11 @@ def seed_dashboard_wave(fixture, db, now, target, *, with_total=False, discover=
         total.update(market_id='total', outcome_id='over', opposite_outcome_id='under', _record=record,
                      contract=dict(total['contract'], **expected(record)))
         books['total'] = total
+    if production:
+        from tests.novig_paper_fixture import production_receipt, running_sources
+
+        running_sources(db, experiment.utc())
+        books = {market: production_receipt(book) for market, book in books.items()}
     assert native_trading.publish(db, books, at=now)['published'] == len(books)
     return game
 
@@ -252,7 +258,7 @@ def old_shortlist(offers, minimum_ev):
     for offer in offers:
         reference = offer['reference']
         price = offer['quote']['posted'].get('native_price_probability')
-        if not (offer['executable'] and reference and reference.get('probability') and price):
+        if not (legacy_executable(offer) and reference and reference.get('probability') and price):
             continue
         try:
             price = Fraction(price)
@@ -263,6 +269,11 @@ def old_shortlist(offers, minimum_ev):
         if Fraction(1, 4) <= price <= Fraction(3, 4) and probability / price - 1 >= minimum_ev:
             eligible.append(offer)
     return eligible, malformed
+
+
+def legacy_executable(offer):
+    state = offer['state']
+    return bool(state['fresh'] and not state['execution_expired'] and state['posted_probability'])
 
 
 def worker_tick(connector):
@@ -277,13 +288,17 @@ def worker_tick(connector):
     return result['decisions']
 
 
-def reprice_spread(db, source_event_id, at, *, sequence=11, main=False):
+def reprice_spread(db, source_event_id, at, *, sequence=11, main=False, production=False):
     _, book = native_book(db, at, source_event_id=source_event_id)
     market = 'best-at-ask'
     book.update(market_id=market, sequence=sequence, levels=[dict(price='.35', quantity='5000')])
     book['_record']['quote']['source']['native_market_id'] = market
     if main:
         book['_record']['comparison_source_metadata']['alternate'] = False
+    if production:
+        from tests.novig_paper_fixture import production_receipt
+
+        production_receipt(book)
     assert native_trading.publish(db, {market: book}, at=at)['published'] == 1
     return db.execute('''SELECT snapshot_id FROM public.native_trading_offer
         WHERE native_market_id=%s AND game_link->>'sgo_event_id'=%s''', (market, source_event_id)).fetchone()['snapshot_id']
@@ -361,7 +376,8 @@ class FirstDecisionWaveSQL(WaveFixture):
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
             existing = fixture_campaign(db, target)
             game = seed_dashboard_wave(self, db, now, target,
-                quotes=[('best-at-ask', '.30', '4100')], main_spread='best-at-ask', selected_bid='.28')
+                quotes=[('best-at-ask', '.30', '4100')], main_spread='best-at-ask', selected_bid='.28',
+                production=True)
             self.assertEqual(paper_board.publish(db), 1)
             self.assertEqual(committed_rows(db, existing)[0]['state'], 'trade')
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=clock_timestamp()')
@@ -465,14 +481,14 @@ class FirstDecisionWaveSQL(WaveFixture):
             by_variant = {row['key']: row['id'] for row in week['variants']}
             event = ('novig-depth-comparison', 'Milwaukee Bucks', 'Orlando Magic')
             seed_dashboard_wave(self, db, at, target, variant=event,
-                quotes=[('small', '.30', '1000')], main_spread='small')
+                quotes=[('small', '.30', '1000')], main_spread='small', production=True)
             self.assertEqual(paper_board.publish(db), 1)
             comparison, = committed_rows(db, by_variant['win_5'])
             self.assertEqual(comparison['state'], 'trade')
             self.assertEqual(committed_rows(db, by_variant['win_25']), [])
 
             seed_dashboard_wave(self, db, experiment.utc(), target, variant=event,
-                quotes=[('large', '.30', '5000')], main_spread='large')
+                quotes=[('large', '.30', '5000')], main_spread='large', production=True)
             self.assertEqual(paper_board.publish(db), 1)
             baseline, = committed_rows(db, by_variant['win_25'])
             self.assertEqual(baseline['state'], 'trade')
@@ -480,7 +496,7 @@ class FirstDecisionWaveSQL(WaveFixture):
 
             moved = target + timedelta(minutes=1)
             seed_dashboard_wave(self, db, experiment.utc(), moved, variant=event,
-                quotes=[('moved', '.30', '5000')], main_spread='moved')
+                quotes=[('moved', '.30', '5000')], main_spread='moved', production=True)
             self.assertEqual(paper_board.publish(db), 0)
             self.assertEqual(len(committed_rows(db, by_variant['win_25'])), 1)
             self.assertEqual(len(committed_rows(db, by_variant['win_5'])), 1)
@@ -494,7 +510,7 @@ class FirstDecisionWaveSQL(WaveFixture):
             target = at - timedelta(minutes=2)
             seed_dashboard_wave(self, db, at, target,
                 variant=('qualified-no-commit', 'Boston Celtics', 'Miami Heat'),
-                quotes=[('main', '.30', '5000')], main_spread='main')
+                quotes=[('main', '.30', '5000')], main_spread='main', production=True)
             with patch.object(paper_board, '_confirm_current_quote', return_value=('publication_busy', 'runtime')):
                 self.assertEqual(paper_board.publish(db), 0)
             expiry = stamp(week['expires_at'])
@@ -594,7 +610,7 @@ class FirstDecisionWaveSQL(WaveFixture):
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
             week = paper_campaigns.activate_novig_week(db)
             game = seed_dashboard_wave(self, db, at, target, variant=(source, 'Boston Celtics', 'Miami Heat'),
-                                main_spread='best-at-ask', quotes=[('best-at-ask', '.30', '5000')])
+                                main_spread='best-at-ask', quotes=[('best-at-ask', '.30', '5000')], production=True)
             _, outsider = native_book(db, at, source_event_id=source)
             event = dict(outsider['_record']['event'], provider='kalshi', id='kalshi-fixture-event')
             record = native_record('kalshi', event, 'kalshi-fixture-market', 'yes', 'yes',
@@ -630,7 +646,7 @@ class FirstDecisionWaveSQL(WaveFixture):
         with self.connect() as db:
             self.assertTrue(changed)
             self.assertEqual(committed_rows(db, week['id']), [])
-            replacement = reprice_spread(db, source, experiment.utc(), sequence=12, main=True)
+            replacement = reprice_spread(db, source, experiment.utc(), sequence=12, main=True, production=True)
             self.assertEqual(paper_board.publish(db), 2)
             row, = committed_rows(db, week['id'])
             ticket, = row['payload']['tickets']
@@ -708,7 +724,7 @@ class FirstDecisionWaveSQL(WaveFixture):
             final, = committed_rows(db, campaign)
             self.assertEqual((final['target_at'], final['decided_at']), (target, row['decided_at']))
 
-    async def test_after_fee_worker_uses_same_accepted_main_quote_beyond_http_receipt_deadline(self):
+    async def test_legacy_after_fee_worker_retains_observation_beyond_http_receipt_deadline(self):
         now = experiment.utc()
         receipt = now - timedelta(seconds=35)
         target = now - timedelta(minutes=4)
@@ -718,14 +734,16 @@ class FirstDecisionWaveSQL(WaveFixture):
             db.execute('UPDATE public.paper_first_decision_epoch SET board_active_at=%s', (target,))
             game = seed_dashboard_wave(self, db, receipt, target, main_spread='first-main',
                                        variant=('same-quote-after-timer', 'Los Angeles Lakers', 'Brooklyn Nets'),
-                                       quotes=[('first-main', '.30', '5000')])
+                                       quotes=[('first-main', '.30', '5000')], production=True)
             for age in (3, 25, 35):
                 with self.subTest(age=age):
                     at = receipt + timedelta(seconds=age)
                     board, = native_trading_dashboard.current_offers(db, at=at, observed=True)
                     quote = board['quote']
                     self.assertIsNotNone(quote['calculation']['net_ev_percent'])
-                    self.assertTrue(board['executable'])
+                    self.assertEqual(board['executable'], age < 20)
+                    if not board['executable']:
+                        self.assertEqual(board['quote_authority']['reason'], 'native_book_confirmation_expired')
                     upcoming = data_upcoming.read(self.connect, {'event': game['source_event_id']}, at=at)
                     data_quote, = upcoming['rows'][0]['markets']['spread']['main']
                     self.assertEqual(data_quote['revision'], board['snapshot_id'])
@@ -1116,7 +1134,9 @@ class FirstDecisionWaveSQL(WaveFixture):
 
             with db.transaction():
                 db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
-                old = native_trading_dashboard.current_offers(db, games=floors, at=now, paper=True)
+                fixture_ids = [row['id'] for row in db.execute('SELECT id FROM native_trading_offer')]
+                old = native_trading_dashboard.current_offers(
+                    db, games=floors, at=now, paper=True, ids=fixture_ids, exact=True)
                 due = {(row['campaign_id'], row['source_event_id']): row for row in paper_board._due(db, now)}
                 market_names = {row['snapshot_id']: row['native_market_id'] for row in db.execute('''
                     SELECT snapshot_id,native_market_id FROM public.native_trading_offer
@@ -1125,7 +1145,7 @@ class FirstDecisionWaveSQL(WaveFixture):
                 for key, floor in floors.items():
                     source, _ = key
                     offers = [offer for offer in old if offer['event_id'] == source and offer['starts_at'] == start]
-                    usable = [offer for offer in offers if offer['executable'] and offer['reference']]
+                    usable = [offer for offer in offers if legacy_executable(offer) and offer['reference']]
                     shortlist, malformed = old_shortlist(offers, floor)
                     new = native_trading_paper.paper_offers(db, game=key, at=now, minimum_ev=floor)
                     self.assertEqual((new.offers, new.usable, new.malformed), (len(offers), len(usable), malformed))
@@ -1188,7 +1208,7 @@ class FirstDecisionWaveSQL(WaveFixture):
         entered, release = Event(), Event()
         hydrate = native_trading_paper._paper_inputs
 
-        def timeout_one(connection, candidate_ids, witness_id):
+        def timeout_one(connection, candidate_ids, witness_id, **kwargs):
             if slow_revisions.intersection(candidate_ids) or witness_id in slow_revisions:
                 entered.set()
                 if not release.wait(8):
@@ -1196,7 +1216,7 @@ class FirstDecisionWaveSQL(WaveFixture):
                 connection.execute("SET LOCAL statement_timeout='75ms'")
                 connection.execute('SELECT pg_sleep(0.5)')
                 raise AssertionError('PostgreSQL did not cancel the slow statement')
-            return hydrate(connection, candidate_ids, witness_id)
+            return hydrate(connection, candidate_ids, witness_id, **kwargs)
 
         def durable_rows():
             with self.connect() as observer:
