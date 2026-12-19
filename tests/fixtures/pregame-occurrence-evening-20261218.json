@@ -367,5 +367,199 @@
         }
       }
     ]
+  },
+  "HNr7xn2XfBLE5GRNZdWN": {
+    "source": {
+      "id": "HNr7xn2XfBLE5GRNZdWN",
+      "title": "George Mason Patriots at Towson",
+      "competition": "NCAAB",
+      "scheduled_start": "2026-12-19T20:30:00+00:00",
+      "home": "NCAAB:M:D1:NCAA711",
+      "away": "NCAAB:M:D1:NCAA248",
+      "participants": {
+        "Towson": "NCAAB:M:D1:NCAA711",
+        "George Mason Patriots": "NCAAB:M:D1:NCAA248"
+      },
+      "participant_evidence": {
+        "away": {
+          "label": "George Mason Patriots",
+          "typed_id": "GEORGE_MASON_NCAAB",
+          "status": "resolved"
+        },
+        "home": {
+          "label": "Towson",
+          "typed_id": "TOWSON_NCAAB",
+          "status": "resolved"
+        }
+      }
+    },
+    "native": [
+      {
+        "id": "350425",
+        "title": "George Mason at Towson",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T20:30:00+00:00",
+        "home": "NCAAB:M:D1:NCAA711",
+        "away": "NCAAB:M:D1:NCAA248",
+        "participants": {
+          "Towson": "NCAAB:M:D1:NCAA711",
+          "George Mason": "NCAAB:M:D1:NCAA248"
+        },
+        "occurrence_id": "350425",
+        "provider": "polymarket_us",
+        "shared_provider_ids": {
+          "sportradar": "e9aeacf7-58e6-4495-81fa-6bf371f42e5c"
+        }
+      },
+      {
+        "id": "KXNCAAMBGAME-26DEC19TOWSGMU",
+        "title": "Towson at George Mason",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T20:30:00+00:00",
+        "home": "NCAAB:M:D1:NCAA248",
+        "away": "NCAAB:M:D1:NCAA711",
+        "participants": {
+          "Towson": "NCAAB:M:D1:NCAA711",
+          "George Mason": "NCAAB:M:D1:NCAA248"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC19TOWSGMU",
+        "provider": "kalshi",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA711",
+              "home": "NCAAB:M:D1:NCAA248"
+            },
+            "kickoff": "2026-12-19T20:30:00Z",
+            "milestone": "cac985ed-4200-5ba5-8865-c68cd982be83",
+            "source_sha256": "581039a8e1e2a89e58d489c3f0da1caa034c8337cb0555591c0ac99d34571f03"
+          }
+        }
+      }
+    ]
+  },
+  "3QuYwrBosGBDCnyu8Aqo": {
+    "source": {
+      "id": "3QuYwrBosGBDCnyu8Aqo",
+      "title": "Gonzaga Bulldogs at Michigan State Spartans",
+      "competition": "NCAAB",
+      "scheduled_start": "2026-12-19T22:00:00+00:00",
+      "home": "sportsgameodds:NCAAB:3QuYwrBosGBDCnyu8Aqo:home",
+      "away": "NCAAB:M:D1:NCAA260",
+      "participants": {
+        "Gonzaga Bulldogs": "NCAAB:M:D1:NCAA260",
+        "Michigan State Spartans": "sportsgameodds:NCAAB:3QuYwrBosGBDCnyu8Aqo:home"
+      },
+      "participant_evidence": {
+        "away": {
+          "label": "Gonzaga Bulldogs",
+          "typed_id": "GONZAGA_NCAAB",
+          "status": "resolved"
+        },
+        "home": {
+          "label": "Michigan State Spartans",
+          "typed_id": "MICHIGAN_STATE_NCAAB",
+          "status": "unresolved"
+        }
+      }
+    },
+    "native": [
+      {
+        "id": "350457",
+        "title": "Gonzaga at Michigan State",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T22:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA416",
+        "away": "NCAAB:M:D1:NCAA260",
+        "participants": {
+          "Gonzaga": "NCAAB:M:D1:NCAA260",
+          "Michigan State": "NCAAB:M:D1:NCAA416"
+        },
+        "occurrence_id": "350457",
+        "provider": "polymarket_us",
+        "shared_provider_ids": {
+          "sportradar": "1f96df5f-8e85-4c5e-a576-230af6e244e1"
+        }
+      },
+      {
+        "id": "KXNCAAMBGAME-26DEC19MSUGONZ",
+        "title": "Michigan St. at Gonzaga",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T22:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA260",
+        "away": "NCAAB:M:D1:NCAA416",
+        "participants": {
+          "Gonzaga": "NCAAB:M:D1:NCAA260",
+          "Michigan St.": "NCAAB:M:D1:NCAA416"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC19MSUGONZ",
+        "provider": "kalshi",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA416",
+              "home": "NCAAB:M:D1:NCAA260"
+            },
+            "kickoff": "2026-12-19T22:00:00Z",
+            "milestone": "2c94437f-46eb-5223-a7c8-f611c590ba50",
+            "source_sha256": "6abf412b636b54f29ed3c6db6190929494e093e32b479a1726e2c1f2ae1d4deb"
+          }
+        }
+      },
+      {
+        "id": "KXNCAAMBSPREAD-26DEC19MSUGONZ",
+        "title": "Michigan St. at Gonzaga",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T22:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA260",
+        "away": "NCAAB:M:D1:NCAA416",
+        "participants": {
+          "Gonzaga": "NCAAB:M:D1:NCAA260",
+          "Michigan St.": "NCAAB:M:D1:NCAA416"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC19MSUGONZ",
+        "provider": "kalshi",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA416",
+              "home": "NCAAB:M:D1:NCAA260"
+            },
+            "kickoff": "2026-12-19T22:00:00Z",
+            "milestone": "2c94437f-46eb-5223-a7c8-f611c590ba50",
+            "source_sha256": "2e615cc7c93ec124664462c3a704fd9ddcb49797f1bbce8876c73b62db96290a"
+          }
+        }
+      },
+      {
+        "id": "KXNCAAMBTOTAL-26DEC19MSUGONZ",
+        "title": "Michigan St. at Gonzaga",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T22:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA260",
+        "away": "NCAAB:M:D1:NCAA416",
+        "participants": {
+          "Gonzaga": "NCAAB:M:D1:NCAA260",
+          "Michigan St.": "NCAAB:M:D1:NCAA416"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC19MSUGONZ",
+        "provider": "kalshi",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA416",
+              "home": "NCAAB:M:D1:NCAA260"
+            },
+            "kickoff": "2026-12-19T22:00:00Z",
+            "milestone": "2c94437f-46eb-5223-a7c8-f611c590ba50",
+            "source_sha256": "e8449b3c049067e62faae191d37a04957365503f798014b024fb0e53e4bb365b"
+          }
+        }
+      }
+    ]
   }
 }

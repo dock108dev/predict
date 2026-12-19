@@ -362,7 +362,7 @@ async def check_view(tab, expected, *, withdrawn=False):
     follow = tab.locator("#dashboard-followed-current")
     ev = row.locator('td[data-label="Recorded EV"]')
     if withdrawn:
-        await expect(ev).to_contain_text("Last calculated EV")
+        await expect(ev).to_contain_text("Saved EV")
         await expect(follow).to_contain_text("No exact sportsbook reference")
         await expect(follow).not_to_contain_text("% EV")
         await tab.wait_for_function(
@@ -546,7 +546,7 @@ async def run_scenario(*, backend, report_dir, revision, profile="ordinary"):
                     dict(dashboard=ev, follow=f"{ev} EV")
                     if ev is not None
                     else dict(
-                        dashboard="Last calculated EV",
+                        dashboard="Saved EV",
                         follow="No exact sportsbook reference",
                     )
                 )

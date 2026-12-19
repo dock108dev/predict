@@ -6,7 +6,7 @@ import pytest
 
 from app.collection.native_trading_identity import link, native_event, team_evidence
 from app.comparison.sgo_native_binding import pregame_subject_roles
-from app.storage.native_trading_schedule import occurrence_groups, schedule_matches
+from app.storage.native_trading_schedule import NEUTRAL_SCHEDULE_REVIEWS, occurrence_groups, schedule_matches
 from app.storage.store import stamp
 from tests.pregame_occurrence_replay import NEW_HAVEN, SCREEN_CLOCK, SCREEN_FIXTURE
 
@@ -26,6 +26,7 @@ START = stamp("2026-12-18T21:30:00Z")
     ("NCAAB", "Nevada Wolf Pack", None, "NCAAB:M:D1:NCAA466"),
     ("NCAAB", "Montana Grizzlies", "MONTANA_NCAAB", "NCAAB:M:D1:NCAA441"),
     ("NCAAB", "Mercyhurst Lakers", "MERCYHURST_LAKERS_NCAAB", "NCAAB:M:D1:NCAA408"),
+    ("NCAAB", "Michigan State Spartans", "MICHIGAN_STATE_NCAAB", "NCAAB:M:D1:NCAA416"),
     ("NCAAB", "UNLV", None, "NCAAB:M:D1:NCAA465"),
     ("NCAAB", "Loyola", None, None),
     ("NCAAB", "Loyola (IL)", None, "NCAAB:M:D1:NCAA371"),
@@ -73,7 +74,7 @@ def test_occurrence_controls_keep_exact_start_roles_and_competing_anchors():
                      member("kalshi", "game2", league="MLB", roles=("MLB:BOS","MLB:NYY"),game_number=2))) == 2
 
 
-def test_evening_slate_groups_all_three_reported_splits_with_original_roles():
+def test_evening_slate_groups_reviewed_splits_with_original_roles():
     evidence = loads(Path(__file__).with_name("fixtures").joinpath(
         "pregame-occurrence-evening-20261218.json").read_text())
     for source_id, recorded in evidence.items():
@@ -89,16 +90,20 @@ def test_evening_slate_groups_all_three_reported_splits_with_original_roles():
         assert len(game["members"]) == len(sources)
         kalshi = [m for m in game["members"] if m["provider"] == "kalshi"]
         assert kalshi
-        if source_id == "3eGHSFiRaaQLcTh5Vt13":
+        if source_id in NEUTRAL_SCHEDULE_REVIEWS:
             assert " vs " in game["title"]
-            assert schedule_matches(game, "Missouri St. at Iowa St.")
-            assert schedule_matches(game, "Iowa State vs Missouri State")
+            assert schedule_matches(game, kalshi[0]["facts"]["title"])
+            assert schedule_matches(game, source["title"].replace(" at ", " vs ", 1))
             assert not schedule_matches(game, "Iowa State vs Iowa State")
             for venue_member in kalshi:
                 assert venue_member["membership"] == "reviewed_neutral_schedule"
                 assert venue_member["roles"]["home"] == source["away"]
                 assert link(venue_member["facts"], [dict(event=source, canonical_game_id=source_id)])["status"] == "unresolved"
             unrelated = dict(kalshi[0], facts=dict(kalshi[0]["facts"], occurrence_id="unreviewed"))
+            assert len(occurrence_groups(None, [members[0], unrelated], at=start - timedelta(minutes=10))) == 2
+            wrong_proof = dict(kalshi[0]["facts"]["native_role_evidence"])
+            wrong_proof["schedule"] = dict(wrong_proof["schedule"], milestone="unreviewed")
+            unrelated = dict(kalshi[0], facts=dict(kalshi[0]["facts"], native_role_evidence=wrong_proof))
             assert len(occurrence_groups(None, [members[0], unrelated], at=start - timedelta(minutes=10))) == 2
         else:
             assert all(m["membership"] == "unique_exact_schedule_and_both_roles" for m in kalshi)

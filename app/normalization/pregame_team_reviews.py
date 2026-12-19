@@ -2,7 +2,7 @@
 
 from .names import name_key
 
-VERSION = "pregame-team-review-20261218-evening"
+VERSION = "pregame-team-review-20261218-slate"
 SEASON = (2026, 2027)
 # The SGO IDs are from the structured home/away frame. Novig subject IDs
 # have both a native home-handicap witness and an exact linked SGO spread.
@@ -23,6 +23,8 @@ REVIEWS = (
      ("MONT", "Montana", "Montana Grizzlies"), "cbcWNJ9WQzRRi17NpOFV"),
     ("NCAAB", "NCAAB:M:D1:NCAA408", "MERCYHURST_LAKERS_NCAAB", "c60e7f23-af93-4fe3-a7b4-8305b0905e93",
      ("Mercyh", "Mercyhurst", "Mercyhurst Lakers"), "EZRQzzuUQc3Izr67W4zo"),
+    ("NCAAB", "NCAAB:M:D1:NCAA416", "MICHIGAN_STATE_NCAAB", "c0949909-8a30-4edc-88a6-3de58703ce34",
+     ("Michigan St.", "Michigan State", "Michigan State Spartans"), "3QuYwrBosGBDCnyu8Aqo"),
 )
 
 

@@ -14,13 +14,26 @@ from .store import stamp
 SIDES = ("away", "home")
 MATCHUP = re.compile(r"\s+(?:at|vs\.?|versus|v\.?)\s+|\s*@\s+", re.IGNORECASE)
 
-# The schools confirm one neutral-site game. The venues assign opposite
-# home/away labels. This review joins their schedule entries only.
+# School schedules verify the neutral site and exact matchup. Kalshi's
+# milestone establishes the source occurrence across its family event IDs.
 NEUTRAL_SCHEDULE_REVIEWS = {
     "3eGHSFiRaaQLcTh5Vt13": (
         "KXNCAAMBGAME-26DEC18MOSUISU", "2026-12-19T02:30:00Z",
+        "9dc84d78-24e2-55aa-9387-4ef69d321eab",
         {"away": "NCAAB:M:D1:NCAA311", "home": "NCAAB:M:D1:NCAA669"},
         "https://cyclones.com/news/2026/12/17/mens-basketball-primer-iowa-state-vs-missouri-state",
+    ),
+    "HNr7xn2XfBLE5GRNZdWN": (
+        "KXNCAAMBGAME-26DEC19TOWSGMU", "2026-12-19T20:30:00Z",
+        "cac985ed-4200-5ba5-8865-c68cd982be83",
+        {"away": "NCAAB:M:D1:NCAA248", "home": "NCAAB:M:D1:NCAA711"},
+        "https://gomason.com/news/2026/8/24/mens-basketball-patriots-to-take-on-towson-december-19-in-the-charm-city.aspx",
+    ),
+    "3QuYwrBosGBDCnyu8Aqo": (
+        "KXNCAAMBGAME-26DEC19MSUGONZ", "2026-12-19T22:00:00Z",
+        "2c94437f-46eb-5223-a7c8-f611c590ba50",
+        {"away": "NCAAB:M:D1:NCAA260", "home": "NCAAB:M:D1:NCAA416"},
+        "https://msuspartans.com/news/2026/12/18/mens-basketball-no-4-michigan-state-plays-gonzaga-on-saturday-in-the-acrisure-classic-in-palm-springs",
     ),
 }
 
@@ -34,15 +47,17 @@ def _reviewed_neutral_schedule(member, nearby):
         review = NEUTRAL_SCHEDULE_REVIEWS.get(source["id"])
         if not review:
             continue
-        occurrence, start, source_roles, school = review
+        occurrence, start, milestone, source_roles, school = review
         schedule = (facts.get("native_role_evidence") or {}).get("schedule") or {}
+        typed_id = (source.get("shared_provider_ids") or {}).get("kalshi_event")
         reversed_roles = {"home": source_roles["away"], "away": source_roles["home"]}
-        if (facts.get("occurrence_id") == occurrence and schedule.get("milestone") and schedule.get("kickoff")
+        if (facts.get("occurrence_id") == occurrence and schedule.get("milestone") == milestone
+                and schedule.get("kickoff") and typed_id in (None, occurrence, member["source_id"])
                 and stamp(schedule["kickoff"]) == stamp(start) == member["kickoff"]
                 and stamp(source["scheduled_start"]) == member["kickoff"]
                 and not any(source.get(key) for key in ("schedule_conflict", "occurrence_conflict",
                                                         "replacement_game_id", "conflicting_duplicate"))
-                and {side: source[side] for side in SIDES} == source_roles
+                and anchor["schedule_roles"] == source_roles
                 and member["roles"] == schedule.get("roles") == reversed_roles):
             return dict(status="matched", method="reviewed_neutral_schedule", sgo_event_id=source["id"],
                         sgo_start=start, evidence={"school_url": school})
@@ -158,7 +173,7 @@ def occurrence_groups(db, members, *, at):
     slate, starts = defaultdict(list), defaultdict(list)
     for member in sgo.values():
         facts = member["facts"]
-        anchor = dict(event=facts, canonical_game_id=member["source_id"])
+        anchor = dict(event=facts, canonical_game_id=member["source_id"], schedule_roles=member["roles"])
         proof = pregame_subject_roles(facts, catalog.get(member["source_id"]), at=at)
         if proof:
             anchor["novig_subject_roles"] = proof
