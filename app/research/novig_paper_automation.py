@@ -11,7 +11,7 @@ from psycopg.types.json import Jsonb
 
 from app.collection.native_trading_novig import roles
 from app.collection.novig_experiment_depth import (
-    BOOK_FRESH_SECONDS, BOOK_LEVELS, CATALOG_FRESH_SECONDS, EVENT_FRESH_SECONDS,
+    BOOK_FRESH_SECONDS, BOOK_LEVELS, CATALOG_FRESH_SECONDS, EVENT_FRESH_SECONDS, MARKETS_PATH,
     MARKET_TYPES, _outcomes, _price_quantity,
 )
 from app.comparison.experiment_depth_execution import evaluate_current_net_win
@@ -20,6 +20,7 @@ from app.comparison.sgo_reference import american_probability
 from app.diagnostics import failure
 from app.normalization.names import name_key
 from app.storage.native_trading_dashboard import current_offers
+from app.storage.native_trading_quote import NOVIG_PRODUCTION_SOURCE
 from app.storage.store import connect, hashed, now, stamp
 
 from . import execution_framework as execution
@@ -308,6 +309,18 @@ def _reference_basis(prices):
     return {tuple(price.get(key) for key in fields) for price in prices}
 
 
+def _exact_production_sequence(book):
+    sequence = book.get('sequence')
+    if book.get('catalog_only') or type(sequence) is not int or sequence < 0:
+        return None
+    path = f"{MARKETS_PATH}/{book['market_id']}/book"
+    if any(receipt.get('source') == NOVIG_PRODUCTION_SOURCE and receipt.get('status') == 200
+           and receipt.get('path') == path and receipt.get('sequence') == sequence
+           for receipt in book.get('receipts') or ()):
+        return sequence
+    return None
+
+
 def _production_confirmed(offer, decision, at, evidence):
     state, book = offer['state'], offer['book']
     frozen_book = decision['source_book']
@@ -342,6 +355,13 @@ def _production_confirmed(offer, decision, at, evidence):
         if reason and reason.startswith('reference_'):
             raise Skip('paper_reference_unverified')
         raise Skip('paper_source_execution_unavailable')
+
+    approved_sequence = _exact_production_sequence(frozen_book)
+    current_sequence = _exact_production_sequence(book)
+    if approved_sequence is not None and current_sequence is not None and current_sequence < approved_sequence:
+        if evidence is not None:
+            evidence['production_confirmed']['approved_book_sequence'] = approved_sequence
+        raise Skip('paper_source_book_sequence_regressed')
 
     book_until = authority['book_valid_until']
     # Same sequence may renew unchanged economics only with a newer admitted receipt.

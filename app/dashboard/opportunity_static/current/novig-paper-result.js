@@ -23,6 +23,7 @@ const reasons={
   paper_source_offer_unavailable:'The original offer is unavailable.',
   paper_quote_authority_unpinned:'The saved decision predates exact quote approval.',
   paper_source_book_stale:'The Production book confirmation expired.',
+  paper_source_book_sequence_regressed:'The Production book sequence is older than the approved quote.',
   paper_source_price_changed:'The Production ask changed after the decision.',
   paper_source_depth_unavailable:'The full size is no longer supported on Production.',
   paper_source_economics_changed:'Production no longer supports the approved cost and return.',

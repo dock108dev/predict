@@ -261,6 +261,52 @@ class AutomationSQL(WaveFixture):
             assert recheck['revision'] != ticket['frozen_quote_id']
             assert F(recheck['book']['ask_price']) == F('.31')
 
+    def test_exact_sequence_regression_after_catalog_fences_send(self):
+        for regressed in (True, False):
+            with self.subTest(regressed=regressed), TemporaryDirectory() as root:
+                venue = self.configure(root)
+                venue.sr = f'sr:match:{234561 + regressed}'
+                ticket, = self.write(venue, label=f'catalog-sequence-{regressed}',
+                                     quote_age=timedelta(seconds=4))['payload']['tickets']
+
+                def recheck():
+                    with self.connect() as db:
+                        payload = db.execute('SELECT payload FROM native_trading_snapshot WHERE id=%s',
+                                             (ticket['frozen_quote_id'],)).fetchone()['payload']
+                        book = payload['book']
+                        now = experiment.utc()
+                        checked = now - timedelta(seconds=2)
+                        catalog = production_receipt(dict(
+                            book, _record=payload['record'], sequence=None, catalog_only=True,
+                            source_at=None, received_at=checked.isoformat(),
+                            valid_until=(checked+timedelta(seconds=20)).isoformat(),
+                        ))
+                        catalog['receipts'][0]['path'] = catalog['receipts'][0]['path'].removesuffix('/book')
+                        assert native_trading.publish(db, {book['market_id']: catalog}, at=checked)['published'] == 1
+                        if regressed:
+                            lower = production_receipt(dict(
+                                book, _record=payload['record'], sequence=book['sequence']-1,
+                                source_at=None, received_at=now.isoformat(),
+                                valid_until=(now+timedelta(seconds=20)).isoformat(),
+                            ))
+                            assert native_trading.publish(db, {book['market_id']: lower}, at=now)['published'] == 1
+
+                venue.after_book = recheck
+                self.run_tick(venue)
+                with self.connect() as db:
+                    result = auto.read_result(db, auto.CAMPAIGN, ticket['id'])
+                if regressed:
+                    assert venue.posts == []
+                    assert result['status'] == 'skipped' and result['reason'] == (
+                        'paper_source_book_sequence_regressed'), result
+                    checked = result['paper_evidence']['send_recheck']['production_confirmed']
+                    assert checked['approved_book_sequence'] == 10
+                    assert checked['book']['sequence'] == 9
+                    assert F(checked['book']['ask_price']) == F('.30')
+                else:
+                    assert result['status'] == 'filled', result
+                    assert len(venue.posts) == 1
+
     def test_partial_fok_is_held_with_signed_actuals(self):
         with TemporaryDirectory() as root:
             venue = self.configure(root)
