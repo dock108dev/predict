@@ -8,6 +8,7 @@ from . import (
     activity_mode_api,
     admin_database,
     current_pregame_api,
+    novig_verify,
     paper_t10_api,
     raw_price_api,
     receipt_audit_api,
@@ -30,7 +31,7 @@ WORKSPACE_ASSETS = frozenset("""
     admin-database.css admin-database.js barlow-semi-condensed-600.ttf
     board-client.js board-contract.js board-elements.js board-read.js board-values.js
     comparison-board.js dashboard-committed.js dashboard-delivery.js dashboard-follow.js dashboard-pairs.js dashboard-position.js
-    dashboard-price-evidence.js dashboard-win-target.js
+    dashboard-price-evidence.js dashboard-verification.js dashboard-win-target.js
     dashboard.css dashboard.js data-browser.css data-captures.js
     data-evidence.js data-market.js data-sessions.js data-upcoming.js data-workbench.js data.js decision-workspace.css
     desk-preferences.js experiment-analysis.js experiment-depth.js experiment-populations.js experiment-workspace.css
@@ -65,6 +66,7 @@ def create_app(provider, owner=None, *, prepared=None, retained_output=None):
     if prepared is None and getattr(provider, 'remote_runtime', False):
         prepared = PreparedViews()
     research_api.mount(app, prepared=prepared)
+    novig_verify.mount(app)
     snapshot_api.mount(app, retained_only=True)
     replay_api.mount(app)
     raw_price_api.mount(app)

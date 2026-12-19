@@ -730,6 +730,7 @@
       "tests/test_paper_price_audit.py",
       "tests/test_execution_framework.py",
       "tests/test_novig_paper_automation.py",
+      "tests/test_novig_verify_api.py",
       "tests/test_native_trading_quote.py",
       "tests/test_paper_first_decisions.py",
       "tests/test_paper_campaigns.py",

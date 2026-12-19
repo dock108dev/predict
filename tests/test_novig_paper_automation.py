@@ -149,6 +149,44 @@ def test_read_only_check_preserves_thin_book_and_missing_reference(tmp_path):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class AutomationSQL(WaveFixture):
+    async def test_markets_check_retains_the_saved_quote_without_buying_more_evidence_after_stop_or_kickoff(self):
+        from unittest.mock import AsyncMock
+
+        from app.research import novig_quote_check
+
+        with TemporaryDirectory() as root:
+            venue = self.configure(root, active=False)
+            with self.connect() as db:
+                seed(self, db, venue, label='verify-control')
+                head = db.execute('''SELECT id,snapshot_id,starts_at FROM native_trading_offer
+                    WHERE venue='novig' AND native_market_id='production-market-verify-control' ''').fetchone()
+                identity = head['id'], head['snapshot_id']
+                db.execute('UPDATE data_runtime SET global_stopped=true WHERE singleton')
+
+            with (patch.object(novig_quote_check, 'check_production', AsyncMock()) as production,
+                  patch.object(novig_quote_check, 'check_paper_quote') as paper):
+                stopped = await novig_quote_check.verify_quote(None, identity, stake=F(25), connector=self.connect)
+                assert stopped['reason'] == 'novig_collection_stopped'
+                assert stopped['revision'] == identity[1]
+                assert stopped['dashboard']['posted_odds']
+
+                with self.connect() as db:
+                    db.execute('''UPDATE data_runtime SET global_stopped=false,
+                        paused_sources='["the_odds_api"]'::jsonb WHERE singleton''')
+                paused = await novig_quote_check.verify_quote(None, identity, stake=F(25), connector=self.connect)
+                assert paused['reason'] == 'novig_collection_stopped'
+
+                with self.connect() as db:
+                    db.execute("UPDATE data_runtime SET paused_sources='[]'::jsonb WHERE singleton")
+                with patch.object(novig_quote_check, 'datetime') as verify_clock:
+                    verify_clock.now.return_value = head['starts_at']
+                    closed = await novig_quote_check.verify_quote(None, identity, stake=F(25), connector=self.connect)
+                assert closed['reason'] == 'not_pregame'
+                assert closed['dashboard']['posted_odds'] == stopped['dashboard']['posted_odds']
+                production.assert_not_awaited()
+                paper.assert_not_called()
+            assert venue.posts == []
+
     async def test_markets_check_reads_positive_zero_and_negative_quotes_without_writing(self):
         from unittest.mock import AsyncMock
 

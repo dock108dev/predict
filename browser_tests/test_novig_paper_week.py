@@ -530,3 +530,220 @@ class NovigPaperAutomationBrowser(WaveFixture):
                 await tab.get_by_role('button',name='Stop Paper orders').click()
                 await expect(tab.locator('#paper-automation')).to_contain_text('Stopped')
                 await browser.close()
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class NovigMarketsVerifyBrowser(WaveFixture):
+    async def test_owner_verifies_saved_quotes_at_every_ev_sign(self):
+        import re
+        from decimal import Decimal
+        from email.utils import format_datetime
+        from fractions import Fraction as F
+        from tempfile import TemporaryDirectory
+        from urllib.parse import parse_qs, urlencode, urlparse
+        from uuid import uuid4
+
+        import httpx
+        from aiohttp import encode_basic_auth, web
+
+        from app.collection.novig_experiment_depth import EVENTS_PATH, MARKETS_PATH, NovigExperimentDepth
+        from app.comparison.sgo_native_binding import settlement_profile
+        from app.research.novig_quote_check_paper import check_paper_quote
+        from app.storage.store import hashed
+        from tests.novig_paper_fixture import PaperVenue, fingerprint
+        from tests.pregame_fixture import page
+        from tests.system_replay.fixture import PASSWORD, USERNAME
+        from tests.test_execution_framework import PHASE_TERMS
+        from tests.test_native_trading_sql import native_book
+
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        cases = {}
+        responses, public_reads, paper_reads = {}, [], []
+        at = experiment.utc()
+
+        def even_reference():
+            fixture = page()
+            for odd in fixture['data'][0]['odds'].values():
+                for book in odd['byBookmaker'].values():
+                    book['odds'] = '-110'
+            return fixture
+
+        with self.connect() as db:
+            for index, (sign, price, live_price, mode, home, away) in enumerate((
+                ('positive', '.45', '.46', 'fill', 'Boston Celtics', 'Los Angeles Lakers'),
+                ('zero', '.50', '.50', 'fill', 'New York Knicks', 'Brooklyn Nets'),
+                ('negative', '.55', '.54', 'wrong_line', 'Miami Heat', 'Orlando Magic'),
+            )):
+                venues_path = os.path.join(temporary.name, sign)
+                os.mkdir(venues_path)
+                venue = PaperVenue(venues_path)
+                venue.sr = f'sr:match:{123570 + index}'
+                venue.mode, venue.ask = mode, Decimal('.47')
+                start = at + timedelta(hours=2, minutes=index * 20)
+                venue.start = start.replace(microsecond=start.microsecond // 1000 * 1000)
+                venue.labels = dict(home=home, away=away)
+                event_id, market_id, yes_id, no_id = (str(uuid4()) for _ in range(4))
+                label = f'verify-{sign}'
+                settlement = settlement_profile('NBA', 'spread', F('-1.5'), 'FMV')
+
+                def source_book(*args, **kwargs):
+                    source, book = native_book(*args, **kwargs)
+                    record = book['_record']
+                    event = record['event']
+                    event.update(id=event_id, occurrence_id=event_id,
+                                 shared_provider_ids={'sportradar_match_urn': venue.sr})
+                    event['native_role_evidence']['subjects'] = venue.source_subjects
+                    record['market_identity']['rules'] = hashed(settlement)
+                    record['quote']['source'].update(native_event_id=event_id, native_outcome_id=yes_id)
+                    book.update(event_id=event_id, outcome_id=yes_id, opposite_outcome_id=no_id)
+                    return source, book
+
+                with (
+                    patch('tests.test_paper_first_decision_wave_sql.page', even_reference),
+                    patch('tests.test_paper_first_decision_wave_sql.native_book', source_book),
+                ):
+                    seed_dashboard_wave(
+                        self, db, at, venue.start - timedelta(minutes=10),
+                        variant=(label, home, away), quotes=[(market_id, price, '10000')],
+                        main_spread=market_id, production=True,
+                    )
+                row = db.execute('SELECT id,snapshot_id FROM native_trading_offer WHERE native_market_id=%s',
+                                 (market_id,)).fetchone()
+                cases[event_id] = dict(venue=venue, sign=sign, row=row)
+
+                def capture_paper(request, *, send=venue._respond, key=event_id):
+                    paper_reads.append((key, request.method))
+                    return send(request)
+
+                venue._respond = capture_paper
+                starts_ts = int(venue.start.timestamp() * 1000)
+                path = f'{MARKETS_PATH}/{market_id}'
+                bid = dict(price=str(1 - Decimal(live_price)), qty=10000)
+                responses[f'{EVENTS_PATH}/{event_id}'] = dict(
+                    eventId=event_id, league='NBA', startsTs=starts_ts, status='OPEN_PREGAME')
+                responses[path] = dict(
+                    eventId=event_id, marketId=market_id, marketType='SPREAD', status='OPEN',
+                    period='full_game', strike='-1.5', startsTs=starts_ts, voids='FMV', fee=PHASE_TERMS,
+                    outcomes=[
+                        dict(outcomeId=yes_id, subjectId=venue.source_subjects['home'], name=home+' -1.5',
+                             side='HOME', status='TBD'),
+                        dict(outcomeId=no_id, subjectId=venue.source_subjects['away'], name=away+' +1.5',
+                             side='AWAY', status='TBD', bid=bid),
+                    ],
+                )
+                responses[path+'/book'] = dict(marketId=market_id, seq=11,
+                                               orders={no_id: [dict(bid, orderId=str(uuid4()))]})
+            baseline = fingerprint(db)
+            self.assertEqual(db.execute('SELECT count(*) n FROM paper_campaign').fetchone()['n'], 0)
+
+        def invoke_paper(book, record, reference, *, approved):
+            venue = cases[book['event_id']]['venue']
+            return check_paper_quote(book, record, reference, approved=approved, adapter_factory=venue.adapter)
+
+        def public_response(request):
+            public_reads.append((request.url.path, request.method))
+            return httpx.Response(
+                200, json=responses[request.url.path],
+                headers={'date': format_datetime(experiment.utc(), usegmt=True),
+                         'cache-control': 'public, max-age=5'},
+            )
+
+        def production():
+            return NovigExperimentDepth(transport=httpx.MockTransport(public_response))
+
+        auth = encode_basic_auth(USERNAME, PASSWORD)
+
+        @web.middleware
+        async def private_owner(request, handler):
+            if request.headers.get('Authorization') != auth:
+                raise web.HTTPUnauthorized(headers={'WWW-Authenticate':'Basic realm="Predict fixture"'})
+            return await handler(request)
+
+        provider = InjectedTestProvider()
+        provider.database_mode = True
+        provider.status = lambda: {}
+        endpoint = '/api/markets/novig-verify'
+        with (
+            patch('app.dashboard.research_api.connect', self.connect),
+            patch('app.dashboard.workspace_collection.connect', self.connect),
+            patch('app.dashboard.novig_verify.connect', self.connect),
+            patch('app.dashboard.novig_verify.NovigExperimentDepth', production),
+            patch('app.dashboard.novig_verify.RETRY_AFTER', 0),
+            patch('app.research.novig_quote_check.check_paper_quote', invoke_paper),
+        ):
+            app = create_app(provider, owner())
+            app.middlewares.insert(0, private_owner)
+            async with TestServer(app) as server, async_playwright() as runtime:
+                browser = await runtime.chromium.launch(executable_path=os.getenv('PREDICT_CI_CHROMIUM'))
+                auth_required = await browser.new_context()
+                identity = next(iter(cases.values()))['row']
+                query = urlencode(dict(offer=identity['id'], revision=identity['snapshot_id'], stake='30'))
+                denied = await auth_required.request.get(str(server.make_url(endpoint+'?'+query)))
+                assert denied.status == 401 and public_reads == paper_reads == []
+                await auth_required.close()
+                for width in (1360, 390):
+                    context = await browser.new_context(http_credentials=dict(username=USERNAME,password=PASSWORD),
+                                                        viewport=dict(width=width,height=844))
+                    tab = await context.new_page()
+                    if width == 1360:
+                        missing = urlencode(dict(offer=identity['id'],revision='0'*64,stake='30'))
+                        unavailable = await context.request.get(str(server.make_url(endpoint+'?'+missing)))
+                        assert unavailable.status == 410
+                        assert (await unavailable.json())['reason'] == 'novig_snapshot_unavailable'
+                        assert public_reads == paper_reads == []
+                    for case in cases.values():
+                        identity = case['row']
+                        url = '/?board_sport=NBA&board_family=spread&board_venue=novig'
+                        await tab.goto(str(server.make_url(url)))
+                        row = tab.locator('#dashboard-rows tr').filter(
+                            has=tab.locator(f'[data-exact-quote*="{identity["id"]}"]'))
+                        await expect(row).to_be_visible()
+                        before_reads = len(public_reads), len(paper_reads)
+                        await row.get_by_role('button',name=re.compile('View details')).click()
+                        dialog = tab.get_by_role('dialog')
+                        await expect(dialog.get_by_role('button', name='Verify quote', exact=True)).to_be_visible()
+                        assert (len(public_reads), len(paper_reads)) == before_reads
+                        async with tab.expect_response(lambda response: urlparse(response.url).path == endpoint) as verified:
+                            await dialog.get_by_role('button', name='Verify quote', exact=True).click()
+                        result = await verified.value
+                        assert result.ok, await result.text()
+                        request = parse_qs(urlparse(result.url).query)
+                        assert request['offer'] == [identity['id']]
+                        assert request['revision'] == [identity['snapshot_id']]
+                        packet = await result.json()
+                        assert packet['offer_id'] == identity['id'] and packet['revision'] == identity['snapshot_id']
+                        assert packet['dashboard']['stake_calculation']['status'] == case['sign']
+                        assert F(packet['dashboard']['stake_usd']) == F(request['stake'][0]) == 25
+                        assert packet['production']['book']['sequence'] == 11
+                        assert len(public_reads) == before_reads[0] + 3
+                        assert len(paper_reads) > before_reads[1]
+                        if case['sign'] == 'negative':
+                            assert packet['paper']['reason'] == 'paper_exact_market_unavailable'
+                        else:
+                            assert packet['paper']['sizing']['full_size_supported']
+                        verified_cards = dialog.locator('#dashboard-verification')
+                        for heading in ('Recorded Markets quote', 'Fresh Novig Production', 'Signed Novig Paper'):
+                            await expect(verified_cards.get_by_role('heading',name=heading)).to_be_visible()
+                        await expect(verified_cards).to_contain_text(packet['dashboard']['stake_ev_as_displayed'])
+                        await expect(verified_cards.locator('code')).to_have_attribute('title',identity['snapshot_id'])
+                        if case['sign'] == 'negative':
+                            await expect(verified_cards).to_contain_text('No exact Paper market was found.')
+                            await expect(verified_cards.get_by_role('status')).to_have_text(
+                                'Check finished with unavailable evidence.')
+                        else:
+                            await expect(verified_cards.get_by_role('status')).to_have_text('Read-only check complete.')
+                        assert await tab.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                        await dialog.get_by_role('button', name='Close', exact=True).click()
+                        await expect(dialog).not_to_be_visible()
+                    custom = await context.request.get(str(server.make_url(endpoint+'?'+query)))
+                    assert custom.ok, await custom.text()
+                    assert F((await custom.json())['dashboard']['stake_usd']) == 30
+                    await context.close()
+                await browser.close()
+        assert all(read[1] == 'GET' for read in public_reads + paper_reads)
+        assert all(not case['venue'].posts for case in cases.values())
+        with self.connect() as db:
+            assert fingerprint(db) == baseline
+            for table in ('paper_campaign', 'novig_paper_work', 'execution_order_intent'):
+                assert db.execute('SELECT count(*) n FROM '+table).fetchone()['n'] == 0

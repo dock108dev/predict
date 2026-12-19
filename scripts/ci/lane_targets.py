@@ -29,6 +29,7 @@ NOVIG_PAPER_CASES = (
     f"{NOVIG_PAPER_BROWSER}::NovigWeekReportBrowser::test_week_report_reuses_one_capture_at_two_sizes_and_preserves_pending_grades",
     f"{NOVIG_PAPER_BROWSER}::NovigPaperWeekBrowser::test_trade_detail_reopens_frozen_price_audit",
     f"{NOVIG_PAPER_BROWSER}::NovigPaperAutomationBrowser::test_full_size_paper_order_preserves_original_and_exports_signed_fills",
+    f"{NOVIG_PAPER_BROWSER}::NovigMarketsVerifyBrowser::test_owner_verifies_saved_quotes_at_every_ev_sign",
 )
 SGO_DASHBOARD_DELIVERY_BROWSER = "browser_tests/test_sgo_dashboard_delivery.py"
 SGO_DASHBOARD_DELIVERY_SQL = "tests/test_sgo_delivery_sql.py"
@@ -99,6 +100,7 @@ ORDINARY_AUTHORITY_SQL = {
     )
 }
 PAPER_CONNECTION_SOURCES = {
+    "app/dashboard/novig_verify.py",
     "app/dashboard/paper_connection_settings.py",
     "app/research/execution_framework.py",
     "app/research/novig_paper_execution.py",
@@ -120,7 +122,7 @@ FOCUSED_BACKEND_TESTS = {
     **dict.fromkeys(
         PAPER_CONNECTION_SOURCES,
         (
-            {"tests/test_execution_framework.py", "tests/test_novig_paper_automation.py"},
+            {"tests/test_execution_framework.py", "tests/test_novig_paper_automation.py", "tests/test_novig_verify_api.py"},
             {"tests/test_execution_framework.py::ExecutionSQL", "tests/test_novig_paper_automation.py::AutomationSQL"},
         ),
     ),
@@ -285,6 +287,7 @@ def workspace_browser(path):
         "app/dashboard/research_workspace_api.py",
         "app/research/novig_week_report.py",
         "app/research/paper_price_audit.py",
+        CURRENT + "dashboard-verification.js",
         CURRENT + "execution-settings.js",
         CURRENT + "novig-experiment.js",
         CURRENT + "novig-price-audit.js",

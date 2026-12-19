@@ -12,10 +12,12 @@ from urllib.parse import parse_qs, urlsplit
 from app.collection.novig_experiment_depth import (
     NovigExperimentDepth, PublicEventDepth, book_depth, catalog_depth,
 )
+from app.collection.current_policy import source_paused
 from app.comparison.execution_contract import expected
 from app.comparison.experiment_depth_execution import evaluate_at_stake, evaluate_current_net_win
 from app.comparison.pregame_valuation import decimal_display
 from app.comparison.trade_preview import parse_amount
+from app.owned_work import joined_thread
 from app.storage.native_trading_dashboard import current_offers
 from app.storage.native_trading_quote import NOVIG_PRODUCTION_SOURCE
 from app.storage.native_trading_values import dashboard_calculation
@@ -23,6 +25,14 @@ from app.storage.store import connect, hashed, stamp
 
 from .novig_quote_check_paper import check_paper_quote
 from .paper_price_audit import _book_observation, _quote_identity
+
+
+class ObservationUnavailable(ValueError):
+    """The requested immutable revision no longer has working evidence."""
+
+
+class UnsupportedObservation(ValueError):
+    """The saved selection is outside the Novig verification scope."""
 
 
 def quote_identity(value):
@@ -52,7 +62,7 @@ def read_snapshot(connector, identity):
         saved = db.execute('''SELECT payload FROM public.native_trading_snapshot
                             WHERE id=%s AND offer_id=%s''', (revision, offer)).fetchone()
         if not saved:
-            raise ValueError('The exact Markets observation is outside working retention.')
+            raise ObservationUnavailable('The exact Markets observation is outside working retention.')
         payload = saved['payload']
         current, = current_offers(db, ids=[offer], at=at, exact=True, observed=True, paper=True) or (None,)
         controls = db.execute('SELECT global_stopped,paused_sources FROM public.data_runtime WHERE singleton').fetchone()
@@ -75,7 +85,7 @@ def _validate_observation(book):
     if (book['venue'] != 'novig' or book['contract']['period'] != 'full_game'
             or book['contract']['family'] not in ('moneyline', 'spread', 'total')
             or not any(r.get('source') == NOVIG_PRODUCTION_SOURCE for r in book.get('receipts', ()))):
-        raise ValueError('Choose a Novig Production full-game moneyline, spread or total.')
+        raise UnsupportedObservation('Choose a Novig Production full-game moneyline, spread or total.')
 
 
 def _stake_calculation(payload, stake):
@@ -149,7 +159,9 @@ async def check_production(client, book, record, fair, *, stake, fee_mode, curre
 
 async def verify_quote(client, identity, *, stake, connector=connect, exported=None):
     if exported is None:
-        payload, current, controls, at = read_snapshot(connector, identity)
+        payload, current, controls, at = await joined_thread(
+            __name__, 'novig_quote_snapshot_after_cancellation', read_snapshot, connector, identity,
+        )
     else:
         payload, current, controls, at = exported, None, None, datetime.now(timezone.utc)
     row, book, record = (payload[name] for name in ('row','book','record'))
@@ -174,14 +186,24 @@ async def verify_quote(client, identity, *, stake, connector=connect, exported=N
         current_revision=(current or {}).get('snapshot_id'),
         current_authority=(current or {}).get('quote_authority'),
     )
-    if controls and (controls['global_stopped'] or 'novig' in controls['paused_sources']):
+    if controls and (controls['global_stopped'] or source_paused('novig', controls['paused_sources'])):
         return dict(packet, reason='novig_collection_stopped')
+    state = (current or {}).get('state') or {}
+    if state.get('schedule_changed'):
+        return dict(packet, reason='native_schedule_changed')
+    if state.get('game_closed') or datetime.now(timezone.utc) >= stamp(book['contract']['starts_at']):
+        return dict(packet, reason='not_pregame')
     current_book = (current or {}).get('book') or {}
-    production, paper = await asyncio.gather(
-        check_production(client, book, record, fair, stake=stake, fee_mode=payload.get('fee_mode'),
-                         current_sequence=current_book.get('sequence')),
-        asyncio.to_thread(check_paper_quote, book, record, reference, approved=recorded_net),
-    )
+    async with asyncio.TaskGroup() as work:
+        production = work.create_task(check_production(
+            client, book, record, fair, stake=stake, fee_mode=payload.get('fee_mode'),
+            current_sequence=current_book.get('sequence'),
+        ))
+        paper = work.create_task(joined_thread(
+            __name__, 'novig_quote_paper_after_cancellation', check_paper_quote,
+            book, record, reference, approved=recorded_net,
+        ))
+    production, paper = production.result(), paper.result()
     clocks = [(result.get('book_receipt') or {}).get('received_at') for result in (production, paper)]
     skew = abs((stamp(clocks[0])-stamp(clocks[1])).total_seconds()) if all(clocks) else None
     return dict(packet, production=production, paper=paper, receipt_skew_seconds=skew)

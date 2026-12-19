@@ -1,9 +1,12 @@
 """Read and size the exact Paper counterpart to a committed Production quote."""
 
+import asyncio
 from fractions import Fraction as F
+from time import monotonic
 
 import httpx
 
+from app.collection.novig_v3_public import MAX_BODY
 from app.comparison.execution_contract import expected
 from app.diagnostics import failure
 from app.storage.native_trading_quote import NOVIG_PRODUCTION_SOURCE
@@ -14,6 +17,48 @@ from .novig_paper_automation import (
 )
 from .novig_paper_execution import NovigPaper, PAPER_ENVIRONMENT
 from .paper_price_audit import _quote_identity
+
+
+class _PaperQuoteReader(NovigPaper):
+    """Limit a verification turn to signed Paper catalog reads."""
+
+    def __init__(self, kickoff):
+        super().__init__()
+        self.kickoff = kickoff
+        self.deadline = monotonic() + 10
+        # Exact event and book reads also need room for paginated listings.
+        self.remaining_requests = 10
+
+    def _request(self, method, path, *, query=None, body=None, timeout=8):
+        if method != 'GET' or body is not None or not path.startswith('/v3/catalog/'):
+            raise Skip('paper_quote_read_only')
+        if not self.remaining_requests:
+            raise Skip('paper_quote_request_budget')
+        remaining = min(self.deadline - monotonic(), (self.kickoff - _clock()).total_seconds())
+        if remaining <= 0:
+            raise Skip('paper_quote_read_timeout')
+        self.remaining_requests -= 1
+        try:
+            return asyncio.run(self._catalog_read(path, query, min(timeout, remaining)))
+        except (TimeoutError, httpx.TimeoutException) as error:
+            raise Skip('paper_quote_read_timeout') from error
+
+    async def _catalog_read(self, path, query, timeout):
+        url, headers, _ = self._signed_request('GET', path, query=query)
+        headers['Accept-Encoding'] = 'identity'
+        async with asyncio.timeout(timeout):
+            async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=timeout) as client:
+                async with client.stream('GET', url, headers=headers) as response:
+                    response.raise_for_status()
+                    if response.headers.get('content-encoding', 'identity').lower() != 'identity':
+                        raise Skip('paper_publication_encoding_unsupported')
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(body) + len(chunk) > MAX_BODY:
+                            raise Skip('paper_publication_too_large')
+                        body.extend(chunk)
+                    return httpx.Response(response.status_code, headers=response.headers,
+                                          content=bytes(body), request=response.request)
 
 
 def _approval(approved, full_size):
@@ -55,16 +100,19 @@ def _check_inputs(book, record):
     return dict(market=market, expected=selection, league=selection['league'])
 
 
-def check_paper_quote(book, record, reference, *, approved=None, adapter_factory=NovigPaper):
+def check_paper_quote(book, record, reference, *, approved=None, adapter_factory=None):
     """Read the Paper catalog and book and model $25 net win at the verified limits."""
     started = _clock()
     result = dict(environment=PAPER_ENVIRONMENT, evidence_kind='paper_book_read',
                   started_at=started.isoformat(), status='coverage_gap', reason=None)
     try:
         identity = _check_inputs(book, record)
+        kickoff = stamp(identity['expected']['starts_at'])
+        if started >= kickoff:
+            raise Skip('not_pregame')
         source = paper_source(record)
         try:
-            adapter = adapter_factory()
+            adapter = _PaperQuoteReader(kickoff) if adapter_factory is None else adapter_factory()
         except (OSError, ValueError) as error:
             raise Skip('paper_connection_unavailable') from error
         levels, expires = resolve_paper(adapter, identity, source, result)

@@ -4,6 +4,7 @@ import {inViewport, markDelivery, noteDeliveryResponse} from './dashboard-delive
 import {adoptFollow, followPreview, followVenueZero, previewDeadline} from './dashboard-follow.js';
 import {opposingLegs} from './dashboard-pairs.js';
 import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, quoteExecutionReason, referenceComparisons} from './dashboard-price-evidence.js';
+import {verificationCards, verificationReason} from './dashboard-verification.js';
 import {targetProfitSummary} from './dashboard-win-target.js';
 import {nativeHistoryPanel} from './data-market.js';
 import {clock} from './desk-preferences.js';
@@ -51,6 +52,12 @@ const inspectorVenueList = inspectorVenues.querySelector('ul');
 const inspectorMeta = byId('dashboard-inspector-meta');
 const inspectorOdds = byId('dashboard-odds-comparison');
 const inspectorActions = byId('dashboard-inspector-actions');
+const inspectorVerify = node('button', 'Verify quote', 'research-button');
+inspectorVerify.id = 'dashboard-inspector-verify';
+inspectorVerify.type = 'button';
+const verification = byId('dashboard-verification');
+const verificationStatus = byId('dashboard-verification-status');
+const verificationResults = byId('dashboard-verification-results');
 const inspectorReferences = byId('dashboard-reference-comparison');
 const inspectorPricing = byId('dashboard-pricing-evidence');
 const inspectorHistory = byId('dashboard-inspector-history');
@@ -147,6 +154,7 @@ let updatesDelay = initialUpdatesDelay;
 let refreshAfterRead = false;
 let closed = false;
 let selectedQuote;
+let verificationRead;
 let returnQuotePosition;
 let showFilteredResults = false;
 let evidenceRead;
@@ -856,6 +864,31 @@ function followButton(row) {
   return button;
 }
 
+function verificationSelection(row, {current = false} = {}) {
+  if (isMarketCoverage || row.venue !== 'novig' || row.period !== 'full_game' ||
+      !['moneyline', 'spread', 'total'].includes(row.family)) return null;
+  const saved = !current && !row.savedSnapshot && !liveEV(row) &&
+    (row.observed_board || interruptedPrice(row) || interruptedReference(row)) ? row.last_calculation : null;
+  const revision = saved?.revision || row.revision;
+  const offer = saved?.id || row.id;
+  if (![offer, revision].every(id => /^[0-9a-f]{64}$/.test(id))) return null;
+  const stake = saved?.basis_usd || (ev(row) !== 'EV unavailable' && row.calculation.basis_usd) ||
+    snapshot?.filters?.min_depth_usd || liveDefaults.min_depth_usd;
+  return {offer, revision, stake:String(stake), older:revision !== row.revision,
+    displayedPrice:venuePrice(row), displayedEV:ev(row)};
+}
+
+function verifyButton(row) {
+  const button = node('button', 'Verify', 'dashboard-verify-row');
+  button.type = 'button';
+  button.dataset.verifyKey = focusKey(row);
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.setAttribute('aria-label', `Verify ${bet(row)} · ${bookName(row.venue)}`);
+  activationOffers.set(button, row);
+  button.onclick = event => inspect(activationOffer(event.currentTarget), undefined, event.currentTarget, true);
+  return button;
+}
+
 function activationOffer(element) {
   return activation?.element === element ? activation.offer : activationOffers.get(element);
 }
@@ -999,7 +1032,8 @@ function offerRow(row, expanded, sharedBasis) {
   const market = node('small');
   market.append(node('span', `${bookName(row.venue)} · `, 'dashboard-inline-venue'), readable(row.family) + period + line);
   cell(tr, 'Bet', evidenceButton(row, bet(row)), market,
-    ...(row.native_source && !row.savedSnapshot ? [followButton(row)] : []));
+    ...(row.native_source && !row.savedSnapshot ? [followButton(row)] : []),
+    ...(verificationSelection(row) ? [verifyButton(row)] : []));
   cell(tr, row.savedSnapshot || row.upcoming ? 'Venue' : 'Best venue', node('strong', bookName(row.venue)), otherVenues(row, expanded));
   const saved = savedLiveRow(row);
   const interrupted = interruptedPrice(row);
@@ -1064,14 +1098,16 @@ function updateOfferRow(element, replacement) {
       button.onclick = updated.onclick;
       activationOffers.set(button, activationOffers.get(updated));
       cell.querySelector('small').replaceChildren(...next.querySelector('small').childNodes);
-      const currentFollow = cell.querySelector('[data-follow-key]');
-      const replacementFollow = next.querySelector('[data-follow-key]');
-      if (currentFollow && replacementFollow) {
-        currentFollow.dataset.followKey = replacementFollow.dataset.followKey;
-        currentFollow.setAttribute('aria-label', replacementFollow.getAttribute('aria-label'));
-        activationOffers.set(currentFollow, activationOffers.get(replacementFollow));
-      } else if (replacementFollow) cell.append(replacementFollow);
-      else currentFollow?.remove();
+      for (const control of ['[data-follow-key]', '[data-verify-key]']) {
+        const existing = cell.querySelector(control);
+        const latest = next.querySelector(control);
+        if (existing && latest) {
+          Object.assign(existing.dataset, latest.dataset);
+          existing.setAttribute('aria-label', latest.getAttribute('aria-label'));
+          activationOffers.set(existing, activationOffers.get(latest));
+        } else if (latest) cell.append(latest);
+        else existing?.remove();
+      }
     } else if (cell.innerHTML !== next.innerHTML && !cell.contains(activation?.element)) {
       // Chromium can lose a pointer click when its starting text element is
       // removed before release. Keep the visible EV element for the pinned row.
@@ -1347,19 +1383,82 @@ function drawSelectedEvidence(selected) {
   }
 }
 
-async function inspect(row, lastStatus, origin) {
+function resetVerification() {
+  verificationRead?.abort();
+  verificationRead = undefined;
+  inspectorVerify.disabled = false;
+  verification.hidden = true;
+  verificationStatus.textContent = '';
+  verificationResults.replaceChildren();
+}
+
+async function verifySelectedQuote(selected = selectedQuote?.verification) {
+  if (!selected || verificationRead || !inspector.open) return;
+  const {offer, revision, stake} = selected;
+  const controller = new AbortController();
+  verificationRead = controller;
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
+  inspectorVerify.disabled = true;
+  verification.hidden = false;
+  verificationStatus.textContent = 'Reading the exact quote and checking both Novig books…';
+  verificationResults.replaceChildren();
+  try {
+    const query = new URLSearchParams({offer, revision, stake});
+    const response = await fetch('/api/markets/novig-verify?' + query, {cache:'no-store', signal});
+    const packet = await response.json();
+    if (verificationRead !== controller) return;
+    if (!response.ok) {
+      verificationStatus.textContent = verificationReason(packet.reason) || 'Could not verify this quote. Try again.';
+      if (packet.reason === 'novig_snapshot_unavailable' && selected.older) {
+        const current = verificationSelection(selectedQuote.row, {current:true});
+        if (current && current.revision !== revision) {
+          const action = node('button', 'Verify current quote', 'research-button');
+          action.type = 'button';
+          action.onclick = () => verifySelectedQuote(current);
+          const recovery = node('div', undefined, 'dashboard-verification-caption');
+          recovery.append(node('p', `Current ask ${current.displayedPrice} · ${cash.format(number(current.stake))} stake · ${current.displayedEV}`),
+            action);
+          verificationResults.replaceChildren(recovery);
+        }
+      }
+      return;
+    }
+    if (packet.kind !== 'novig-read-only-comparison' || packet.offer_id !== offer ||
+        packet.revision !== revision || !packet.dashboard) throw Error('Invalid verification response');
+    verificationResults.replaceChildren(...verificationCards(packet, selected));
+    verificationStatus.textContent = packet.reason ? verificationReason(packet.reason) :
+      packet.production?.reason || packet.paper?.reason || !packet.production || !packet.paper ?
+        'Check finished with unavailable evidence.' : 'Read-only check complete.';
+  } catch (error) {
+    if (verificationRead !== controller) return;
+    verificationStatus.textContent = error.name === 'TimeoutError' ? 'Verification timed out. Try again.' :
+      'Could not verify this quote. Try again.';
+  } finally {
+    if (verificationRead === controller) {
+      verificationRead = undefined;
+      inspectorVerify.disabled = false;
+    }
+  }
+}
+
+inspectorVerify.onclick = () => verifySelectedQuote();
+
+async function inspect(row, lastStatus, origin, startVerification = false) {
   const savedUpcoming = row.upcoming_unranked && row.book_status !== 'fresh' && !row.pinned_display;
   lastStatus ||= (row.last_seen || savedUpcoming) && (quoteStatus(row) || 'Current price unavailable');
   selectedQuote?.presentation?.abort();
+  resetVerification();
   const follow = row.native_source && !row.savedSnapshot && !savedUpcoming ? new EventTarget() : undefined;
   const prior = selectedQuote;
   const sameGroup = prior && betKey(prior.row) === betKey(row);
   const position = !origin && sameGroup ? prior.position : captureQuotePosition({
-    origin, focus: focusKey(row), exact: exactKey(row), bet: betKey(row), saved: row.savedSnapshot, table,
+    origin, focus: focusKey(row), exact: exactKey(row),
+    bet: betKey(row), saved: row.savedSnapshot, table,
   });
+  if (origin?.dataset.verifyKey) position.verify = origin.dataset.verifyKey;
   const selected = {row, lastStatus, follow, position,
     alternates: sameGroup ? prior.alternates : row.other_quotes ? [row, ...row.other_quotes] : [row],
-    archived: !follow && Boolean(lastStatus)};
+    archived: !follow && Boolean(lastStatus), verification: verificationSelection(row)};
   selectedQuote = selected;
   if (!sameGroup) {
     inspectorDetails.open = false;
@@ -1383,7 +1482,7 @@ async function inspect(row, lastStatus, origin) {
   const gameId = nativeEvent && row.member_start ? `${row.venue}:${nativeEvent}` : row.source_event_id;
   const game = gameId ? link('View game', '/games?' + new URLSearchParams({upcoming_game:gameId,
     upcoming_start:row.member_start || row.kickoff, sport:row.league})) : null;
-  inspectorActions.replaceChildren(...[game, row.native_source && watchButton({kind:'market', identity: instrumentKey(row),
+  inspectorActions.replaceChildren(...[selected.verification && inspectorVerify, game, row.native_source && watchButton({kind:'market', identity: instrumentKey(row),
     title: bet(row) + ' · ' + bookName(row.venue), subtitle: row.game, sport: row.league,
     observedAt: row.times?.source_at || row.times?.received_at,
     observation:{market:row.market_id, pull:row.pull_id, offer:row.id, revision:row.revision,
@@ -1395,6 +1494,7 @@ async function inspect(row, lastStatus, origin) {
     if (!rows.getClientRects().length) inspector.scrollIntoView({block: 'start', behavior: 'instant'});
   }
   inspector.scrollTop = 0;
+  if (startVerification) void verifySelectedQuote();
   evidenceRead?.abort();
   const controller = new AbortController();
   evidenceRead = controller;
@@ -1447,8 +1547,11 @@ function restoreQuotePosition(position) {
   if (!position) return;
   const saved = !recent.hidden && recentButton(position.exact);
   const matching = rowButton(position.focus, position.saved ? position.exact : null);
-  const sameBet = dashboardRow(position.bet)?.querySelector('button[data-focus-key]');
-  const target = (position.recent && saved) || matching || sameBet || saved;
+  const betRow = dashboardRow(position.bet);
+  const sameBet = betRow?.querySelector('button[data-focus-key]');
+  const verify = position.verify && betRow?.querySelector('button[data-verify-key]');
+  const target = (verify && verify.dataset.verifyKey === position.verify && verify.getClientRects().length && verify) ||
+    (position.recent && saved) || matching || sameBet || saved;
   const details = target?.closest('details');
   if (details) details.open = true;
   (target || reload).focus({preventScroll: true});
@@ -1459,6 +1562,7 @@ function restoreQuotePosition(position) {
 function closeInspector() {
   if (!inspector.open) return;
   inspector.close();
+  resetVerification();
   evidenceRead?.abort();
   evidenceRead = undefined;
   selectedQuote?.presentation?.abort();
@@ -2944,6 +3048,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', resumeVisibleReads);
 window.addEventListener('pagehide', event => {
   saveDashboardWindow();
+  resetVerification();
   connectionEpoch++;
   stopUpdates();
   if (event.persisted) return;

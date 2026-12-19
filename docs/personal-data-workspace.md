@@ -28,6 +28,12 @@ Open a fresh ranked native offer to model a $25, $50 or $100 net win at its
 posted ask. The inspector shows the required stake and displayed liquidity at
 that price, including a shortage when the target exceeds supported size.
 
+Open a Novig quote and choose **Verify** to compare the exact Markets quote
+with fresh Novig Production and Paper prices. Verify works at any displayed
+EV. The recorded EV uses the Markets stake and the fresh books show a
+separate $25 net-win model using the saved fair odds. This on-demand read
+creates no experiment decision or order.
+
 ## Data
 
 - **Upcoming games** groups current main lines by game. Search by team or

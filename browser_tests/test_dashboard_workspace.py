@@ -46,6 +46,203 @@ def reply_to_initial_win_target(route, *, read_at=None):
     return True
 
 
+@pytest.mark.parametrize("width", [390, 1360])
+def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc)
+    kickoff = (at + timedelta(hours=1)).isoformat()
+    previous_revision = "f" * 64
+
+    def quote(identity, revision, label, *, saved=False):
+        value = dict(
+            offer(),
+            id=identity * 64,
+            revision=revision * 64,
+            market_id="test-" + identity,
+            pull_id="native:" + revision * 64,
+            bet_id=identity,
+            venue="novig",
+            line="-1.5",
+            side="home",
+            selection_label=label,
+            kickoff=kickoff,
+            eligible_until=kickoff,
+            line_role="main",
+            book_status="fresh",
+            native_source={"provider": "novig"},
+            upcoming=True,
+            upcoming_unranked=saved,
+            display=dict(
+                posted_odds="-122", fair_odds="+100", net_ev=None if saved else "0.00%"
+            ),
+            posted=dict(native_price_probability="0.55"),
+            calculation=dict(
+                status="unavailable" if saved else "zero",
+                net_ev_percent=None if saved else "0",
+                basis_usd="25",
+            ),
+            times=dict(source_at=at.isoformat()),
+            liquidity={},
+        )
+        if saved:
+            value["last_calculation"] = dict(
+                id=value["id"],
+                market_id=value["market_id"],
+                venue="novig",
+                pull_id="native:" + previous_revision,
+                revision=previous_revision,
+                net_ev_percent="-8",
+                basis_usd="40",
+                calculated_at=at.isoformat(),
+                posted_odds="-150",
+            )
+        return value
+
+    saved = quote("a", "b", "Earlier EV", saved=True)
+    zero = quote("c", "d", "Zero EV")
+    checks = []
+    held = []
+    failed = []
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            route.fulfill(
+                json=dict(
+                    rows=[saved, zero],
+                    total=2,
+                    offset=0,
+                    read_at=at.isoformat(),
+                    source_authority="official_venue_apis",
+                    filters=dict(min_depth_usd="25"),
+                )
+            )
+        elif url.path == "/api/markets/novig-verify":
+            query = {key: value[0] for key, value in parse_qs(url.query).items()}
+            checks.append(query)
+            if query["offer"] == saved["id"] and len(checks) == 1:
+                held.append(route)
+            elif query["revision"] == previous_revision:
+                route.fulfill(
+                    status=410, json=dict(reason="novig_snapshot_unavailable")
+                )
+            else:
+                route.fulfill(
+                    json=dict(
+                        kind="novig-read-only-comparison",
+                        offer_id=query["offer"],
+                        revision=query["revision"],
+                        dashboard=dict(
+                            stake_usd="25",
+                            stake_ev_as_displayed="0.00%",
+                            fair_odds="+100",
+                            book=dict(ask_price="0.5"),
+                            recorded_net_win=dict(modeled_net_ev="0"),
+                        ),
+                        production=dict(
+                            book=dict(
+                                ask_price=".56", available_best_ask_quantity="4000"
+                            ),
+                            net_win=dict(modeled_net_ev="-.11"),
+                        ),
+                        paper=dict(
+                            levels=[dict(price=".57", quantity="600")],
+                            sizing=dict(reason="paper_insufficient_depth"),
+                        ),
+                    )
+                )
+        elif (
+            url.path == "/api/research/dashboard-liquidity"
+            and reply_to_initial_win_target(route)
+        ):
+            return
+        elif url.path == "/api/research/market-export":
+            selected = (
+                zero if parse_qs(url.query).get("offer_id") == [zero["id"]] else saved
+            )
+            route.fulfill(
+                json=dict(
+                    native_offer=dict(row=selected, book={}), read_at=at.isoformat()
+                )
+            )
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 820})
+        page.on("requestfailed", lambda request: failed.append(request.url))
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/")
+        first = page.get_by_role("row").filter(has_text="Earlier EV")
+        second = page.get_by_role("row").filter(has_text="Zero EV")
+        expect(first).to_be_visible()
+        assert checks == []
+        dialog = page.get_by_role("dialog")
+        inspect_verify = dialog.get_by_role("button", name="Verify quote", exact=True)
+
+        def select_first():
+            if width == 1360:
+                first.get_by_role(
+                    "button", name=re.compile(r"^Verify Earlier EV")
+                ).click()
+            else:
+                first.get_by_role(
+                    "button", name=re.compile(r"Earlier EV.*View details")
+                ).click()
+                inspect_verify.click()
+
+        select_first()
+        expect(inspect_verify).to_be_disabled()
+        assert checks == [
+            dict(offer=saved["id"], revision=previous_revision, stake="40")
+        ]
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        second.get_by_role("button", name=re.compile(r"Zero EV.*View details")).click()
+        expect(page.locator("#dashboard-verification")).to_be_hidden()
+        inspect_verify.click()
+        result = page.get_by_role("region", name="Quote verification")
+        expect(
+            result.get_by_role("heading", name="Fresh Novig Production")
+        ).to_be_visible()
+        expect(result.locator("code")).to_have_attribute("title", zero["revision"])
+        expect(result).to_contain_text(
+            "Fresh-book EVs use the saved sportsbook fair odds."
+        )
+        expect(result.get_by_text("0.00%", exact=True)).to_have_count(2)
+        expect(result).to_contain_text("-11.00%")
+        expect(result).to_contain_text("Paper could not support the full size")
+        assert checks[-1] == dict(
+            offer=zero["id"], revision=zero["revision"], stake="25"
+        )
+        assert any(previous_revision in url for url in failed)
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        select_first()
+        expect(page.locator("#dashboard-verification-status")).to_contain_text(
+            "This exact revision is outside retention. Return to Markets, refresh, and open the latest quote."
+        )
+        expect(inspect_verify).to_be_enabled()
+        assert checks[-1] == dict(
+            offer=saved["id"], revision=previous_revision, stake="40"
+        )
+        expect(result).to_contain_text(
+            "Current ask 1.82x (-122) · $25.00 stake · EV unavailable"
+        )
+        result.get_by_role("button", name="Verify current quote").click()
+        expect(result.locator("code")).to_have_attribute("title", saved["revision"])
+        assert checks[-1] == dict(
+            offer=saved["id"], revision=saved["revision"], stake="25"
+        )
+        browser.close()
+
+
 def test_focused_venue_cards_adopt_current_counts_on_phone():
     from playwright.sync_api import expect, sync_playwright
 
