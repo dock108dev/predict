@@ -1032,7 +1032,7 @@ function offerRow(row, expanded, sharedBasis) {
   const history = (row.observed_board || historical) && unavailable ? lastCalculatedEV(row, true) : null;
   const quoted = node('span', unavailable ? 'EV unavailable' : value, 'dashboard-quoted-ev');
   const executionIssue = !row.savedSnapshot && quoteExecutionReason(row.quote_authority, dashboardClock.now());
-  quoted.dataset.sign = unavailable || value === 'EV unavailable' || executionIssue ? 'unavailable' : row.calculation.status;
+  quoted.dataset.sign = unavailable || value === 'EV unavailable' ? 'unavailable' : row.calculation.status;
   const fee = row.savedSnapshot && row.savedLiquidity?.fee_mode && value !== 'EV unavailable'
     ? [node('small', row.savedLiquidity.fee_mode.enabled ? 'Fees included' : 'Fees excluded')] : [];
   const reason = unavailable && !saved && (executionIssue ||
@@ -1160,6 +1160,8 @@ function nativeDecision(section, native, row, modeled, archived, follow) {
   const referenceInterrupted = !archived && interruptedReference(preview || row);
   const usable = !archived && !priceInterrupted && (!follow || Boolean(preview)) && !modeled.liquidity_book_inactive &&
     Date.parse(until) > now && offered !== 'Unavailable';
+  const observed = !usable && !archived && !priceInterrupted && !modeled.amount_read_failed && offered !== 'Unavailable' &&
+    Date.parse(preview?.observed_until) > now;
   const interrupted = depth.reason === 'native_book_gap';
   const reference = preview ? preview.reference : native.reference;
   const fairUsable = !archived && !referenceInterrupted && reference?.prices?.length > 1 &&
@@ -1170,16 +1172,17 @@ function nativeDecision(section, native, row, modeled, archived, follow) {
     : comparisonQuote === preview ? preview.reference : native.reference;
   const priceDepth = usable ? depth : row.savedLiquidity || native.dashboard_depth || native.row?.liquidity;
   const net = number(priceDepth?.modeled_net_ev);
-  const recorded = priceInterrupted || referenceInterrupted;
+  const recorded = observed || priceInterrupted || referenceInterrupted;
   showOddsComparison(comparisonQuote, {reference: recorded ? reference : comparisonReference, depth: priceDepth,
     value: recorded ? ev(comparisonQuote) : usable && !fairUsable || net === null ? 'Unavailable' : percent(net * 100),
     fair: usable && !fairUsable && !recorded ? null : comparisonQuote.display?.fair_odds,
-    saved: !usable, fairSaved: recorded || !usable, recorded});
+    saved: !usable && !observed, fairSaved: recorded || !usable, recorded});
   if (follow) return;
   const fee = depthFeeAssumption(modeled.liquidity_book_inactive ? native.row?.liquidity || {fee_mode: native.fee_mode} : depth);
   section.replaceChildren(facts([
     ...(!usable ? [['Price status', modeled.amount_read_failed ? 'Could not refresh'
-      : priceInterrupted ? 'Last known price' : interrupted ? 'Venue feed interrupted' : 'Current price unavailable']] : []),
+      : priceInterrupted ? 'Last known price' : interrupted ? 'Venue feed interrupted'
+        : observed ? 'Observed price' : 'Current price unavailable']] : []),
     ['Fees', fee], ['Size at requested budget', usable ? modeledSizeSummary(depth,row.venue) : 'Current size unavailable'],
   ]));
 }

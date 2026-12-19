@@ -1598,8 +1598,15 @@ def _follow_published_quote(current, stake):
 def _novig_target_preview(output, current, value, target, at):
     authority = current["quote_authority"]
     book_until = authority["book_valid_until"]
-    if current["quote"]["book_status"] != "fresh" or not book_until or book_until <= at:
+    quote = dict(current["quote"], reference=current["reference"])
+    if quote["book_status"] != "fresh":
         return dict(output, liquidity=posted_profit_unknown(target, authority["reason"]))
+    quote["observed_until"] = quote["eligible_until"]
+    if not book_until or book_until <= at:
+        deadline = (book_until or at).isoformat()
+        depth = dict(posted_profit_unknown(target, authority["reason"]), valid_until=deadline)
+        quote.update(eligible_until=deadline, eligible_until_reason="market_lifecycle")
+        return dict(output, liquidity=depth, preview_offer=quote)
     book, ref = value["book"], current["reference"]
     depth = evaluate_current_net_win(
         book, at=at, target=target, probability=ref["probability"] if ref else None,
@@ -1612,8 +1619,7 @@ def _novig_target_preview(output, current, value, target, at):
                  published_at=current["published_at"].isoformat(), valid_until=deadline,
                  book_valid_until=book_until.isoformat(),
                  reference_valid_until=reference_until.isoformat() if reference_until else None)
-    quote = dict(current["quote"], reference=ref, eligible_until=deadline,
-                 eligible_until_reason="market_lifecycle")
+    quote.update(eligible_until=deadline, eligible_until_reason="market_lifecycle")
     return dict(output, liquidity=depth, liquidity_evidence=book, preview_offer=quote)
 
 

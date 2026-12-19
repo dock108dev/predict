@@ -363,6 +363,7 @@ class NovigPaperWeekBrowser(LatestBoardFixture):
 class NovigPaperAutomationBrowser(WaveFixture):
     async def test_full_size_paper_order_preserves_original_and_exports_signed_fills(self):
         import json
+        from decimal import Decimal
         from fractions import Fraction
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -499,6 +500,28 @@ class NovigPaperAutomationBrowser(WaveFixture):
                                             decision=decision, modeled_ticket=ticket, submitted=venue.posts[0],
                                             execution=saved),indent=2,default=str)+'\n')
                 assert len(venue.posts)==1
+                venue.sr = 'sr:match:123457'
+                venue.ask = Decimal('.74')
+                with self.connect() as db:
+                    seed(self,db,venue,label='fixture-paper-skip',production_fee=True)
+                with role(database_roles.COLLECTOR) as collector:
+                    assert paper_board.publish(collector) >= 1
+                auto.tick(partial(role,database_roles.WEB),adapter_factory=venue.adapter)
+                assert len(venue.posts) == 1
+                await tab.set_viewport_size(dict(width=390,height=844))
+                await tab.reload()
+                skipped = tab.locator('[data-novig-paper-status="skipped"]')
+                await expect(skipped).to_contain_text('After-fee EV was at or below the required threshold.')
+                await expect(skipped).to_contain_text('Production after-fee EV')
+                await expect(skipped).to_contain_text('Paper after-fee EV at checked limit')
+                path = await skipped.get_by_role('link',name='Export Paper evidence').get_attribute('href')
+                skipped_result = await (await context.request.get(str(server.make_url(path)))).json()
+                assert skipped_result['reason'] == 'paper_ev_at_or_below_minimum'
+                assert skipped_result['dispatched_at'] is None
+                assert Fraction(skipped_result['preflight']['paper_ev']) < 0
+                if artifact:
+                    await skipped.screenshot(path=Path(artifact)/'novig-paper-skip-390.png')
+                    (Path(artifact)/'skip.json').write_text(json.dumps(skipped_result,indent=2)+'\n')
                 await tab.goto(str(server.make_url('/settings')))
                 await tab.get_by_role('button',name='Stop Paper orders').click()
                 await expect(tab.locator('#paper-automation')).to_contain_text('Stopped')

@@ -66,11 +66,13 @@ function dashboardResult(result, now) {
   const deadline = Date.parse(validUntil);
   const closed = deadline <= now;
   const confirmationExpired = Date.parse(result.preview_offer?.execution_valid_until) <= now;
+  const observationDeadline = Date.parse(result.preview_offer?.observed_until);
+  const observed = observationDeadline > now;
   const inactive = closed || inactiveBooks.has(depth?.reason);
   if (inactive) {
-    return {deadline: Infinity, inactive, model: {
+    return {deadline: observed ? observationDeadline : Infinity, inactive, observed, model: {
       ...result,
-      preview_offer: depth?.reason === 'native_book_gap' || confirmationExpired ? result.preview_offer : null,
+      preview_offer: observed || depth?.reason === 'native_book_gap' || confirmationExpired ? result.preview_offer : null,
       liquidity_book_inactive: true,
       liquidity: {
         status: 'unknown', size_status: 'unknown',
@@ -281,10 +283,10 @@ export function amountResearch(kind,snapshot,renderResult,
     clearTimeout(expiryTimer);
     if (signal?.aborted) return;
     const now = clock?.now() ?? Date.now();
-    const {deadline, inactive, model} = dashboardResult(result, now);
+    const {deadline, inactive, observed, model} = dashboardResult(result, now);
     const archivedState = model.liquidity?.reason === 'native_observation_superseded' ? 'superseded' : '';
     const archivedLabel = 'Earlier size estimate'+(archivedState ? ` (${archivedState})` : '');
-    const state = inactive ? 'inactive:'+archivedState : 'current';
+    const state = inactive ? (observed ? 'observed:' : 'inactive:')+archivedState : 'current';
     if (force || state !== displayed) {
       let presentation = model;
       if (readFailure) presentation = {
