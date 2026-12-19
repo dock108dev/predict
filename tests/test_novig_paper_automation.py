@@ -10,8 +10,11 @@ from unittest.mock import patch
 
 import pytest
 
+from app.collection.native_trading_identity import native_event, record
 from app.comparison.native_observation import revision
+from app.comparison.sgo_native_binding import settlement_profile
 from app.research import execution_framework as execution, experiment, novig_paper_automation as auto, paper_board
+from app.research.novig_quote_check_paper import check_paper_quote
 from app.storage import native_trading
 from app.storage.store import stamp
 from tests.latest_board_fixture import SOCKET
@@ -84,8 +87,97 @@ def test_catalog_roles_use_exact_ordered_labels_for_environment_local_subjects()
                                    {'away':'ALST','home':'AFA'},subjects) is None
 
 
+def paper_read_fixture(tmp_path):
+    venue = PaperVenue(tmp_path)
+    start = experiment.utc() + timedelta(hours=2)
+    venue.start = start.replace(microsecond=start.microsecond // 1000 * 1000)
+    venue.labels = dict(home='Boston Celtics', away='Los Angeles Lakers')
+    event = native_event(
+        'novig', 'production-event', 'NBA', venue.start,
+        {side: f'novig:team:{subject}' for side, subject in venue.source_subjects.items()},
+        venue.labels, proof={'subjects': venue.source_subjects}, shared={'sportradar_match_urn': venue.sr},
+    )
+    settlement = settlement_profile('NBA', 'spread', F('-1.5'), 'FMV')
+    offer = record('novig', event, 'production-market', 'production-outcome', 'buy', 'spread', 'home', '-1.5',
+                   settlement=settlement, main=True)
+    book = dict(venue='novig', event_id=event['id'], market_id='production-market',
+                outcome_id='production-outcome', opposite_outcome_id='production-opposite', payout_usd='1/100',
+                contract=dict(family='spread', period='full_game', selected_side='home',
+                              signed_line='-1.5', starts_at=event['scheduled_start']),
+                receipts=[{'source': 'novig_public_v3'}])
+    return venue, book, offer
+
+
+@pytest.mark.parametrize('probability', ('.25', '.292', '.4'))
+def test_read_only_check_retains_any_ev_sign_at_full_size(tmp_path, probability):
+    venue, book, offer = paper_read_fixture(tmp_path)
+    methods = []
+    respond = venue._respond
+
+    def observed(request):
+        methods.append(request.method)
+        return respond(request)
+
+    venue._respond = observed
+    comparison = dict(limit_price='.28', modeled_stake_usd='11', modeled_win_receipt_usd='36',
+                      modeled_net_ev='.05')
+    report = check_paper_quote(book, offer, {'probability': probability}, approved=comparison,
+                               adapter_factory=venue.adapter)
+    assert report['status'] == 'observed', report
+    assert methods == ['GET'] * 5 and venue.posts == []
+    assert report['market_id'] == venue.market
+    assert report['sizing']['full_size_supported']
+    result = report['sizing']['full_size']
+    assert result['quantity'] == 3532
+    assert F(result['ev']) == F(probability) / F('.292') - 1
+    assert report['sizing']['best_ask_ev'] == result['ev']
+    assert report['sizing']['approval']['reason'] == 'paper_price_movement_limit'
+
+
+def test_read_only_check_preserves_thin_book_and_missing_reference(tmp_path):
+    venue, book, offer = paper_read_fixture(tmp_path)
+    venue.mode = 'thin'
+    report = check_paper_quote(book, offer, None, adapter_factory=venue.adapter)
+    assert report['status'] == 'observed', report
+    assert report['levels'] == [{'price': str(F('.285')), 'quantity': 50}]
+    assert report['reference_status'] == 'unavailable'
+    assert report['sizing']['full_size_supported'] is False
+    assert report['sizing']['full_size'] is None
+    assert report['sizing']['best_ask_ev'] is None
+    assert venue.posts == []
+
+
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class AutomationSQL(WaveFixture):
+    async def test_markets_check_reads_positive_zero_and_negative_quotes_without_writing(self):
+        from unittest.mock import AsyncMock
+
+        from app.research import novig_quote_check
+
+        with TemporaryDirectory() as root:
+            venue = self.configure(root, active=False)
+            checks = [('.45', 'positive'), ('.50', 'zero'), ('.55', 'negative')]
+            with self.connect() as db:
+                for index, (price, _) in enumerate(checks):
+                    venue.sr = f'sr:match:{399000 + index}'
+                    seed(self, db, venue, label=f'check-markets-{index}', price=price)
+                originals = fingerprint(db)
+                heads = db.execute('''SELECT id,snapshot_id FROM native_trading_offer
+                    WHERE venue='novig' AND native_market_id LIKE 'production-market-check-markets-%'
+                    ORDER BY native_market_id''').fetchall()
+            with (patch.object(novig_quote_check, 'check_production', AsyncMock(return_value={})) as production,
+                  patch.object(novig_quote_check, 'check_paper_quote', return_value={}) as paper):
+                for head, (_, sign) in zip(heads, checks, strict=True):
+                    identity = head['id'], head['snapshot_id']
+                    report = await novig_quote_check.verify_quote(None, identity, stake=F(25), connector=self.connect)
+                    assert report['revision'] == head['snapshot_id']
+                    assert report['dashboard']['stake_calculation']['status'] == sign, report
+                assert production.await_count == paper.call_count == 3
+            with self.connect() as db:
+                assert fingerprint(db) == originals
+                assert db.execute('SELECT count(*) n FROM novig_paper_work').fetchone()['n'] == 0
+            assert venue.posts == []
+
     def configure(self, root, *, active=True):
         venue = PaperVenue(root)
         with self.connect() as db:

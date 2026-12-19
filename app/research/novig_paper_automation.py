@@ -102,21 +102,27 @@ def change_control(db, action):
         return control(db)
 
 
+def paper_source(record):
+    event = record['event']
+    labels = {identity: name for name, identity in event.get('participants', {}).items()}
+    return dict(sportradar_id=event.get('shared_provider_ids', {}).get('sportradar_match_urn'),
+                roles={side: event[side] for side in ('home', 'away')},
+                labels={side: labels.get(event[side]) for side in ('home', 'away')},
+                subjects=event.get('native_role_evidence', {}).get('subjects'),
+                market_rules=record['market_identity']['rules'])
+
+
 def enqueue(db, row, ticket, offer, *, decided_at):
     """Write the handoff in the immutable decision's transaction."""
-    event = offer['record']['event']
-    sr = event.get('shared_provider_ids', {}).get('sportradar_match_urn')
-    labels = {identity: name for name, identity in event.get('participants', {}).items()}
-    evidence = dict(sportradar_id=sr, roles={side: event[side] for side in ('home', 'away')},
-                    labels={side: labels.get(event[side]) for side in ('home', 'away')},
-                    subjects=event.get('native_role_evidence', {}).get('subjects'),
-                    market_rules=offer['record']['market_identity']['rules'],
-                    reference_valid_until=ticket['evidence']['reference_valid_until'])
+    record = offer['record']
+    evidence = paper_source(record)
+    evidence['reference_valid_until'] = ticket['evidence']['reference_valid_until']
+    identity = evidence['sportradar_id'] or record['event']['id']
     db.execute('''INSERT INTO public.novig_paper_work(campaign_id,ticket_id,game_id,match_key,source_evidence)
         SELECT campaign_id,%s,%s,%s,%s FROM public.novig_paper_activation
         WHERE campaign_id=%s AND activated_at<%s AND stopped_at IS NULL
         ON CONFLICT DO NOTHING''', (ticket['id'], row['game_id'],
-                                  f"{row['league']}:{sr or event['id']}", Jsonb(evidence),
+                                  f"{row['league']}:{identity}", Jsonb(evidence),
                                   CAMPAIGN, decided_at))
 
 
@@ -243,6 +249,34 @@ def resolve_paper(adapter, decision, source, evidence):
     return levels, expires
 
 
+def paper_limit_plans(levels, terms, *, target, probability=None):
+    """Price the full target at each worst limit, independent of authorization."""
+    if not isinstance(terms, dict) or 'preGame' not in terms:
+        raise Skip('paper_fee_terms_unverified')
+    depth = 0
+    for price in sorted(levels):
+        depth += levels[price]
+        limit = execution._limit_price(Decimal(price.numerator) / Decimal(price.denominator))
+        try:
+            fee = F(execution.modeled_fee(terms, 'OPEN_PREGAME', execution.max_fee_price(limit), 1))
+        except (KeyError, TypeError, ValueError) as error:
+            raise Skip('paper_fee_terms_unverified') from error
+        unit = price * F(execution.NATIVE_PAYOUT) + fee
+        gain = F(execution.NATIVE_PAYOUT) - unit
+        effective_price = unit / F(execution.NATIVE_PAYOUT)
+        quantity = -(-target // gain) if gain > 0 else None
+        yield dict(limit=limit, quantity=quantity, depth=depth,
+                   ev=None if probability is None else probability / effective_price - 1,
+                   effective_price=effective_price, unit_fee_bound=fee,
+                   fee_bound=quantity * fee if quantity is not None else None,
+                   maximum_cash=quantity * unit if quantity is not None else None,
+                   minimum_net_win=quantity * gain if quantity is not None else None)
+
+
+def paper_plan_evidence(plan):
+    return {key: str(value) if isinstance(value, (F, Decimal)) else value for key, value in plan.items()}
+
+
 def full_size(levels, terms, decision, risk, *, evidence=None):
     """Use a conservative worst-price debit including one fee rounding per unit."""
     target = F(decision['target_profit_usd'])
@@ -264,41 +298,25 @@ def full_size(levels, terms, decision, risk, *, evidence=None):
                                   adverse_price_movement=str(adverse), approved_effective_price=(
                                       None if effective is None else str(effective)),
                                   maximum_cash=str(ceiling), paper_ev=None, limits_checked=checked)
-    if not isinstance(terms, dict) or 'preGame' not in terms:
-        raise Skip('paper_fee_terms_unverified')
-    depth = 0
-    for price in sorted(levels):
-        depth += levels[price]
-        limit = execution._limit_price(Decimal(price.numerator) / Decimal(price.denominator))
-        try:
-            fee = F(execution.modeled_fee(terms, 'OPEN_PREGAME', execution.max_fee_price(limit), 1))
-        except (KeyError, TypeError, ValueError) as error:
-            raise Skip('paper_fee_terms_unverified') from error
-        unit = price / 100 + fee
-        win = F(1, 100) - unit
-        ev = probability / (100 * unit) - 1
-        quantity = -(-target // win) if win > 0 else None
-        plan = dict(limit=str(limit), quantity=quantity, depth=depth, ev=str(ev), effective_price=str(100 * unit),
-                    unit_fee_bound=str(fee), fee_bound=str(quantity * fee) if quantity is not None else None,
-                    maximum_cash=str(quantity * unit) if quantity is not None else None,
-                    minimum_net_win=str(quantity * win) if quantity is not None else None)
-        checked.append(plan)
+    for plan in paper_limit_plans(levels, terms, target=target, probability=probability):
+        saved = paper_plan_evidence(plan)
+        checked.append(saved)
         if evidence is not None:
-            evidence['sizing']['paper_ev'] = str(ev)
-        if not odds_min <= price <= odds_max:
+            evidence['sizing']['paper_ev'] = saved['ev']
+        if not odds_min <= plan['limit'] <= odds_max:
             raise Skip('paper_odds_outside_range')
-        if ev <= minimum:
+        if plan['ev'] <= minimum:
             raise Skip('paper_ev_at_or_below_minimum')
-        if win <= 0:
+        if plan['quantity'] is None:
             raise Skip('paper_net_win_unavailable')
-        if price > original_limit + adverse:
+        if plan['limit'] > original_limit + adverse:
             raise Skip('paper_price_movement_limit')
-        if not adverse and effective is not None and 100 * unit > effective:
+        if not adverse and effective is not None and plan['effective_price'] > effective:
             raise Skip('paper_effective_price_worse')
-        if quantity * unit > ceiling:
+        if plan['maximum_cash'] > ceiling:
             raise Skip('paper_cost_ceiling')
-        if depth >= quantity:
-            return dict(plan, limit=limit)
+        if plan['depth'] >= plan['quantity']:
+            return dict(saved, limit=plan['limit'])
     raise Skip('paper_insufficient_depth')
 
 

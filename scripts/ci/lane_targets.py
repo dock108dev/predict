@@ -103,6 +103,8 @@ PAPER_CONNECTION_SOURCES = {
     "app/research/execution_framework.py",
     "app/research/novig_paper_execution.py",
     "app/research/novig_paper_automation.py",
+    "app/research/novig_quote_check.py",
+    "app/research/novig_quote_check_paper.py",
 }
 RAW_FAILURE_SOURCES = {
     "app/dashboard/raw_price_api.py",
