@@ -55,8 +55,10 @@ def test_audit_route_reuses_workspace_security_and_bookmarks():
                 assert audit.status == 200 and '<h1>Data-flow audit</h1>' in await audit.text()
                 t10 = await client.get('/admin?section=t-10&event_id=old-bookmark')
                 assert t10.status == 200 and '<h1>T−10 trail</h1>' in await t10.text()
-                settings = await client.get('/admin?section=sources', allow_redirects=False)
-                assert settings.status == 302 and settings.headers['Location'] == '/settings#sources'
+                sources = await client.get('/admin?section=sources', allow_redirects=False)
+                assert sources.status == 200 and '<h2>Sources and publication</h2>' in await sources.text()
+                settings = await client.get('/settings', allow_redirects=False)
+                assert settings.status == 302 and settings.headers['Location'] == '/admin?section=operations'
                 shortcut = await client.get('/admin/?section=data-flow&receipt=sgo:fixture&raw=ignored',
                                             allow_redirects=False)
                 assert shortcut.status == 302

@@ -263,7 +263,7 @@ class FeeViewAssets(unittest.IsolatedAsyncioTestCase):
         async with TestClient(TestServer(app)) as client:
             for path, destination, module in (
                 ('/current/coverage', '/data?evidence=mens-d1', 'data-workbench.js'),
-                ('/admin?section=fees', '/settings#collection', 'settings.js'),
+                ('/admin?section=fees', '/admin?section=operations#collection', 'settings.js'),
             ):
                 response = await client.get(path, allow_redirects=False)
                 assert response.status == 302 and response.headers['Location'] == destination

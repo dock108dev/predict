@@ -114,7 +114,7 @@ def test_data_keeps_failed_pull_separate_from_previous_captured_evidence(tmp_pat
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(f"{base}/data?evidence=pulls&date={day}")
         expect(page.locator("[data-workspace-nav] a")).to_have_text(
-            ["Markets", "Games", "Experiments", "Watchlist", "Settings"]
+            ["Markets", "Games", "Experiments", "Admin"]
         )
         page.get_by_role("row").filter(has_text="failed").get_by_role(
             "cell"

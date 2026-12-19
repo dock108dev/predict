@@ -15,6 +15,7 @@ def resolve(url):
 @pytest.mark.parametrize(('old', 'current'), [
     ('/watchlist', '/'),
     ('/watchlist/', '/'),
+    ('/watchlist?id=old-watch&view=history', '/'),
     ('/view/current/watchlist.html', '/'),
     ('/settings#execution', '/admin?section=operations'),
     ('/view/current/settings.html#collection', '/admin?section=operations'),

@@ -218,14 +218,15 @@ class ReceiptAuditBrowser(LatestBoardFixture):
                     tab.on("pageerror", lambda error: errors.append(str(error)))
                     await tab.goto(base + "/")
                     main_nav = tab.get_by_role("navigation", name="Main")
-                    await main_nav.get_by_role("link", name="Settings").click()
-                    await tab.get_by_role("link", name="Administration").click()
-                    await tab.get_by_role("link", name="Data-flow audit").click()
+                    await main_nav.get_by_role("link", name="Admin", exact=True).click()
+                    await tab.get_by_role(
+                        "link", name="Source event, canonical mapping and quote publication"
+                    ).click()
                     await expect(
                         tab.get_by_role("heading", name="Incoming data")
                     ).to_be_visible()
                     await expect(
-                        main_nav.get_by_role("link", name="Settings")
+                        main_nav.get_by_role("link", name="Admin", exact=True)
                     ).to_have_attribute("aria-current", "page")
                     await expect(
                         tab.get_by_text("Receipts on this page")

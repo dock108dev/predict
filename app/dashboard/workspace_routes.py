@@ -42,7 +42,7 @@ def destination(request):
     path = request.path.rstrip('/') or '/'
     exact = any(request.query.get(key) for key in EXACT_EVIDENCE_KEYS)
     if path == '/watchlist':
-        target = '/'
+        return '/'
     elif path == '/settings':
         target = '/admin?section=operations'
     elif path in ('/games', '/data') and not exact and request.query.get('evidence') == 'populations':

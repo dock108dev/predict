@@ -22,6 +22,7 @@ def database():
         pytest.skip('Run through scripts/ci/postgres.py with a disposable database')
     assert (store.ROOT / '.local/pgsocket').resolve() == Path(socket).resolve()
     with store.connect() as db:
+        store.Store(db).migrate()
         db.execute('CREATE SCHEMA "Admin Fixture"')
         db.execute('''CREATE TABLE "Admin Fixture"."Stored Values" (
             id bigint PRIMARY KEY, "odd column" text, price numeric(32, 10),
