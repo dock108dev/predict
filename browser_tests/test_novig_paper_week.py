@@ -494,6 +494,8 @@ class NovigPaperAutomationBrowser(WaveFixture):
                     await tab.goto(str(server.make_url('/experiments?campaign='+auto.CAMPAIGN+'&view=games')))
                     filled = tab.locator('[data-novig-paper-status="filled"]')
                     await expect(filled).to_be_visible()
+                    await expect(filled).to_contain_text('Production after-fee EV')
+                    await expect(filled).to_contain_text('Paper after-fee EV at checked limit')
                     await expect(filled).to_contain_text('Amount spent including fees')
                     await expect(filled).to_contain_text('Net win if selection wins')
                     path = await filled.get_by_role('link',name='Export Paper evidence').get_attribute('href')
@@ -558,8 +560,9 @@ class NovigMarketsVerifyBrowser(WaveFixture):
         from app.collection.novig_experiment_depth import EVENTS_PATH, MARKETS_PATH, NovigExperimentDepth
         from app.comparison.sgo_native_binding import settlement_profile
         from app.research.novig_quote_check_paper import check_paper_quote
+        from app.storage import native_trading
         from app.storage.store import hashed
-        from tests.novig_paper_fixture import PaperVenue, fingerprint
+        from tests.novig_paper_fixture import PaperVenue, fingerprint, production_receipt
         from tests.pregame_fixture import page
         from tests.system_replay.fixture import PASSWORD, USERNAME
         from tests.test_execution_framework import PHASE_TERMS
@@ -583,6 +586,7 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                 ('positive', '.45', '.46', 'fill', 'Boston Celtics', 'Los Angeles Lakers'),
                 ('zero', '.50', '.50', 'fill', 'New York Knicks', 'Brooklyn Nets'),
                 ('negative', '.55', '.54', 'wrong_line', 'Miami Heat', 'Orlando Magic'),
+                ('unavailable', '.50', '.50', 'fill', 'Chicago Bulls', 'Detroit Pistons'),
             )):
                 venues_path = os.path.join(temporary.name, sign)
                 os.mkdir(venues_path)
@@ -615,11 +619,11 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                     seed_dashboard_wave(
                         self, db, at, venue.start - timedelta(minutes=10),
                         variant=(label, home, away), quotes=[(market_id, price, '10000')],
-                        main_spread=market_id, production=True,
+                        main_spread=market_id, production=True, missing_reference=sign == 'unavailable',
                     )
                 row = db.execute('SELECT id,snapshot_id FROM native_trading_offer WHERE native_market_id=%s',
                                  (market_id,)).fetchone()
-                cases[event_id] = dict(venue=venue, sign=sign, row=row)
+                cases[event_id] = dict(venue=venue, sign=sign, row=row, market=market_id)
 
                 def capture_paper(request, *, send=venue._respond, key=event_id):
                     paper_reads.append((key, request.method))
@@ -729,12 +733,12 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                         assert len(paper_reads) > before_reads[1]
                         if case['sign'] == 'negative':
                             assert packet['paper']['reason'] == 'paper_exact_market_unavailable'
-                        else:
+                        elif case['sign'] != 'unavailable':
                             assert packet['paper']['sizing']['full_size_supported']
                         verified_cards = dialog.locator('#dashboard-verification')
                         for heading in ('Recorded Markets quote', 'Fresh Novig Production', 'Signed Novig Paper'):
                             await expect(verified_cards.get_by_role('heading',name=heading)).to_be_visible()
-                        await expect(verified_cards).to_contain_text(packet['dashboard']['stake_ev_as_displayed'])
+                        await expect(verified_cards).to_contain_text(packet['dashboard']['stake_ev_as_displayed'] or 'Unavailable')
                         await expect(verified_cards.locator('code')).to_have_attribute('title',identity['snapshot_id'])
                         if case['sign'] == 'negative':
                             await expect(verified_cards).to_contain_text('No exact Paper market was found.')
@@ -748,6 +752,160 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                     custom = await context.request.get(str(server.make_url(endpoint+'?'+query)))
                     assert custom.ok, await custom.text()
                     assert F((await custom.json())['dashboard']['stake_usd']) == 30
+                    await context.close()
+                for width, sign, pressure in (
+                    (1360, "unavailable", True),
+                    (390, "zero", False),
+                ):
+                    case = next(case for case in cases.values() if case["sign"] == sign)
+                    identity = case["row"]
+                    quote_a = identity["snapshot_id"]
+                    context = await browser.new_context(
+                        http_credentials=dict(username=USERNAME, password=PASSWORD),
+                        viewport=dict(width=width, height=844),
+                    )
+                    tab = await context.new_page()
+                    await tab.goto(
+                        str(
+                            server.make_url(
+                                "/?board_sport=NBA&board_family=spread&board_venue=novig"
+                            )
+                        )
+                    )
+                    row = tab.locator("#dashboard-rows tr").filter(
+                        has=tab.locator(f'[data-exact-quote*="{quote_a}"]')
+                    )
+                    await expect(row).to_be_visible()
+                    # Keep the previously painted frame while SQL commits and prunes.
+                    await tab.route(
+                        "**/api/research/dashboard?*",
+                        lambda route: route.fulfill(status=304),
+                    )
+                    await row.get_by_role(
+                        "button", name=re.compile("View details")
+                    ).click()
+                    dialog = tab.get_by_role("dialog")
+                    verify = dialog.get_by_role(
+                        "button", name="Verify quote", exact=True
+                    )
+                    await expect(verify).to_be_visible()
+
+                    with self.connect() as db:
+                        saved = db.execute(
+                            "SELECT created_at,payload FROM native_trading_snapshot WHERE id=%s",
+                            (quote_a,),
+                        ).fetchone()
+                        now = experiment.utc()
+                        clock = now.isoformat()
+                        update = production_receipt(
+                            dict(
+                                saved["payload"]["book"],
+                                _record=saved["payload"]["record"],
+                                sequence=12,
+                                levels=[dict(price=".48", quantity="10000")],
+                                received_at=clock,
+                                source_at=clock,
+                                valid_until=(now + timedelta(seconds=20)).isoformat(),
+                            )
+                        )
+                        assert (
+                            native_trading.publish(
+                                db, {case["market"]: update}, at=now
+                            )["published"]
+                            == 1
+                        )
+                        quote_b = db.execute(
+                            "SELECT snapshot_id FROM native_trading_offer WHERE id=%s",
+                            (identity["id"],),
+                        ).fetchone()["snapshot_id"]
+                        assert quote_b != quote_a
+
+                    responses[f"{MARKETS_PATH}/{case['market']}/book"]["seq"] = 13
+                    async with tab.expect_response(
+                        lambda response: urlparse(response.url).path == endpoint
+                    ) as opened:
+                        await verify.click()
+                    original = await opened.value
+                    assert original.ok, await original.text()
+                    assert (await original.json())["revision"] == quote_a
+
+                    with self.connect() as db:
+                        if pressure:
+                            retained = db.execute(
+                                "SELECT sum(payload_bytes) n FROM native_trading_snapshot"
+                            ).fetchone()["n"]
+                            near_limit = (
+                                retained + native_trading.MAX_SNAPSHOT_BYTES - 1
+                            )
+                            prune_at = (
+                                saved["created_at"]
+                                + native_trading.SUPERSEDED_PRESSURE_AGE
+                                + timedelta(seconds=1)
+                            )
+                            with patch.object(
+                                native_trading, "SNAPSHOT_BUDGET", near_limit
+                            ):
+                                native_trading.publish(
+                                    db, {case["market"]: update}, at=prune_at
+                                )
+                        else:
+                            prune_at = (
+                                saved["created_at"]
+                                + native_trading.DASHBOARD_EVIDENCE_AGE
+                                + timedelta(seconds=1)
+                            )
+                            native_trading.publish(db, {}, at=prune_at, prune=True)
+                        assert (
+                            db.execute(
+                                "SELECT 1 FROM native_trading_snapshot WHERE id=%s",
+                                (quote_a,),
+                            ).fetchone()
+                            is None
+                        )
+                        assert db.execute(
+                            "SELECT 1 FROM native_trading_snapshot WHERE id=%s",
+                            (quote_b,),
+                        ).fetchone()
+
+                    reads = len(public_reads), len(paper_reads)
+                    async with tab.expect_response(
+                        lambda response: urlparse(response.url).path == endpoint
+                    ) as expired:
+                        await verify.click()
+                    missing = await expired.value
+                    assert missing.status == 410
+                    assert parse_qs(urlparse(missing.url).query)["revision"] == [
+                        quote_a
+                    ]
+                    assert (len(public_reads), len(paper_reads)) == reads
+                    cards = dialog.locator("#dashboard-verification")
+                    await expect(cards).to_contain_text(
+                        "Exact quote evidence is unavailable."
+                    )
+                    async with tab.expect_response(
+                        lambda response: (
+                            urlparse(response.url).path == endpoint + "-latest"
+                        )
+                    ) as latest:
+                        await cards.get_by_role(
+                            "button", name="Verify latest quote", exact=True
+                        ).click()
+                    recovered = await latest.value
+                    assert recovered.ok, await recovered.text()
+                    assert "revision" not in parse_qs(urlparse(recovered.url).query)
+                    packet = await recovered.json()
+                    assert (
+                        packet["revision"] == quote_b
+                        and packet["offer_id"] == identity["id"]
+                    )
+                    await expect(
+                        cards.get_by_role(
+                            "heading", name="Latest committed Markets quote"
+                        )
+                    ).to_be_visible()
+                    await expect(cards.locator("code")).to_have_attribute(
+                        "title", quote_b
+                    )
                     await context.close()
                 await browser.close()
         assert all(read[1] == 'GET' for read in public_reads + paper_reads)

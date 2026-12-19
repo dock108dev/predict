@@ -344,6 +344,47 @@ class WaveFixture(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class FirstDecisionWaveSQL(WaveFixture):
+    async def test_win25_trail_retains_late_book_and_current_unqualified_production(self):
+        with self.connect() as db:
+            week = paper_campaigns.activate_novig_week(db)
+            win25 = next(variant['id'] for variant in week['variants'] if variant['key'] == 'win_25')
+            now = experiment.utc()
+            # The window was already open when the campaign activated, as
+            # allowed by the live decision worker. The attempt is past T−10 +10s.
+            target = now - timedelta(minutes=7)
+            game = seed_dashboard_wave(self, db, now, target, production=True,
+                quotes=[('below-floor', '.65', '10000')], main_spread='below-floor')
+            event, start = game['source_event_id'], stamp(game['starts_at'])
+            paper_t10_trail.record_sportsbook(db, [(event, start)], received_at=now, at=now)
+            head = db.execute("""SELECT id,snapshot_id,book,published_at FROM public.native_trading_offer
+                WHERE native_market_id='below-floor'""").fetchone()
+            paper_t10_trail.record_attempts(db, [dict(source_event_id=event, starts_at=start,
+                native_event_id=head['book']['event_id'], market_id='below-floor', selected_at=now,
+                started_at=now, response_at=now, http_status=200, valid_until=head['book']['valid_until'])])
+            self.assertEqual(paper_board.publish(db), 0)
+            observed, = paper_t10_api.read(db, {'campaign_id':win25, 'event_id':event})['rows']
+            self.assertEqual(observed['working_disposition'], 'working_admitted')
+            self.assertEqual(observed['offer_revision'], head['snapshot_id'])
+            self.assertEqual(observed['book_attempts'][0][0], 'below-floor')
+            self.assertEqual(observed['production_disposition'], 'current_production_seen')
+            first = observed['first_current_production']
+            self.assertEqual((first['offer_id'], first['revision'], first['count']),
+                             (head['id'], head['snapshot_id'], 1))
+            self.assertLessEqual(head['published_at'], stamp(first['visible_at']))
+            self.assertLess(stamp(first['visible_at']), min(start, stamp(first['book_until']),
+                                                          stamp(first['reference_until'])))
+            self.assertEqual(observed['latest_assessment']['assessment']['qualified'], 0)
+
+            expired = stamp(first['book_until'])
+            row = next(row for row in paper_board._due(db, expired) if row['campaign_id'] == win25)
+            offers = native_trading_paper.paper_offers(db, game=(event, start), at=expired, observed=True,
+                venue='novig', minimum_ev=Fraction('0.03'), require_execution_authority=True)
+            paper_board._record_assessment(db, row, {'assessed_at':expired}, offers, 0,
+                                           offers.rejections, offers.examples)
+            retained, = paper_t10_api.read(db, {'campaign_id':win25, 'event_id':event})['rows']
+            self.assertEqual(retained['first_current_production'], first)
+            self.assertEqual(retained['latest_assessment']['assessment']['current_production_count'], 0)
+
     async def test_novig_week_activation_acknowledgement_through_the_normal_worker(self):
         with self.connect() as db:
             self.assertEqual(paper_campaigns.novig_week_status(db)['state'], 'unconfigured')

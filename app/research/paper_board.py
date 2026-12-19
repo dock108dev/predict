@@ -672,6 +672,8 @@ def _record_assessment(db, row, clocks, offers, qualified, rejections, examples,
     if offers is not None:
         assessment.update(matched=offers.offers, with_reference=offers.usable, main=offers.verified_main,
                           qualified=qualified, example={'revision': offers.example['revision']} if offers.example else None)
+        if offers.current_production is not None:
+            assessment['current_production_count'] = offers.current_production['count']
     if selected:
         book, reference = selected['book'], selected['reference']
         assessment['selected'] = dict(offer_id=selected['offer_id'], revision=selected['snapshot_id'],
@@ -682,7 +684,8 @@ def _record_assessment(db, row, clocks, offers, qualified, rejections, examples,
     if 'assessed_at' not in clocks:
         clocks = dict(clocks, assessed_at=db.execute('SELECT clock_timestamp() AS at').fetchone()['at'])
     reasons = {reason: dict(count=count, revision=examples.get(reason)) for reason, count in rejections.items()}
-    paper_t10_trail.record_window_evidence(db, row, assessment, reasons, clocks=clocks)
+    paper_t10_trail.record_window_evidence(db, row, assessment, reasons, clocks=clocks,
+                                         current_production=offers.current_production if offers else None)
 
 
 def _write_occurrence(db, rows, at, offers, observation, read_error, *,

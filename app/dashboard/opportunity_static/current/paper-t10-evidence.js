@@ -34,6 +34,7 @@ function assessmentBlock(title, sample, clock, describe, game) {
     'Matched offers screened': assessment.matched,
     'With usable reference': assessment.with_reference,
     'Verified main lines': assessment.main,
+    'Current Production quotes': assessment.current_production_count,
     'Qualifying offers': assessment.qualified,
     'Book revision': selected?.book_revision,
     'Venue book received': selected?.book_received_at && clock(selected.book_received_at),
@@ -73,6 +74,19 @@ export function assessmentEvidence(row, clock, describe) {
   }
   const disposition = row.latest_window_disposition;
   if (disposition) blocks.push(block('Window disposition', disposition));
+  if (row.production_disposition) {
+    const production = node('section');
+    const current = row.first_current_production;
+    production.append(node('h3', 'Novig Production'), pairs({
+      'Disposition': describe(row.production_disposition),
+      'Published': current && clock(current.published_at),
+      'Visible to decision read': current && clock(current.visible_at),
+      'Book valid until': current && clock(current.book_until),
+      'Sportsbook evidence valid until': current && clock(current.reference_until),
+    }));
+    if (current) production.append(revisionLink(current.revision, row.game_id));
+    blocks.push(production);
+  }
   return blocks;
 }
 

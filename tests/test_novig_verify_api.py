@@ -158,3 +158,29 @@ def test_duplicate_requests_share_a_probe_without_queueing_other_quotes():
                 verify.assert_awaited_once()
 
     asyncio.run(scenario())
+
+
+def test_missing_exact_revision_can_check_latest_without_resubmitting_a_revision():
+    async def scenario():
+        current = 'c' * 64
+
+        async def verify(_client, identity, **_):
+            if identity == (OFFER, REVISION):
+                raise ObservationUnavailable
+            assert identity == (OFFER, None)
+            return dict(packet(), revision=current, observation_source='latest_database_quote')
+
+        async with TestClient(TestServer(app_for_verify())) as client:
+            with patch.object(novig_verify, 'verify_quote', AsyncMock(side_effect=verify)) as probe:
+                exact = await client.get(novig_verify.ROUTE, params=dict(offer=OFFER, revision=REVISION))
+                assert exact.status == 410
+                ambiguous = await client.get(novig_verify.LATEST_ROUTE, params=dict(offer=OFFER, revision=REVISION))
+                assert ambiguous.status == 400
+                latest = await client.get(novig_verify.LATEST_ROUTE, params=dict(offer=OFFER))
+                assert latest.status == 200
+                assert (await latest.json())['revision'] == current
+                double = await client.get(novig_verify.LATEST_ROUTE, params=dict(offer=OFFER))
+                assert double.status == 503
+                assert probe.await_count == 2
+
+    asyncio.run(scenario())

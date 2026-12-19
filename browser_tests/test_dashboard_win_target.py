@@ -5,8 +5,9 @@ from fractions import Fraction
 import json
 from unittest import skipUnless
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
+from aiohttp import encode_basic_auth, web
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright, expect
 
@@ -15,12 +16,20 @@ from app.collection.native_trading_identity import expected
 from app.collection.novig_experiment_depth import _fee as novig_fee
 from app.comparison import fee_mode
 from app.dashboard.workspace_app import create_app
+from app.research import experiment, paper_board, paper_campaigns
 from app.storage import native_trading
+from app.storage.store import stamp
 from tests.current_fixture import InjectedTestProvider
 from tests.latest_board_fixture import SOCKET
 from tests.pregame_fixture import PregameFixture, page as sgo_page
+from tests.system_replay.fixture import PASSWORD, USERNAME
 from tests.test_current_state import owner
 from tests.test_native_trading_sql import native_book
+from tests.test_paper_first_decision_wave_sql import (
+    WaveFixture,
+    committed_rows,
+    seed_dashboard_wave,
+)
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
@@ -314,3 +323,110 @@ class DashboardWinTarget(PregameFixture):
                 }
             finally:
                 await browser.close()
+
+
+@skipUnless(SOCKET, "Disposable PostgreSQL required")
+class NovigProductionQuoteJourney(WaveFixture):
+    async def test_markets_games_and_win_25_share_the_committed_revision(self):
+        auth = encode_basic_auth(USERNAME, PASSWORD)
+
+        @web.middleware
+        async def require_owner(request, handler):
+            if request.headers.get("Authorization") != auth:
+                raise web.HTTPUnauthorized(
+                    headers={"WWW-Authenticate": 'Basic realm="Predict fixture"'}
+                )
+            return await handler(request)
+
+        provider = InjectedTestProvider()
+        provider.database_mode = True
+        provider.status = lambda: {}
+        with (
+            patch("app.dashboard.research_api.connect", self.connect),
+            patch("app.dashboard.workspace_collection.connect", self.connect),
+        ):
+            app = create_app(provider, owner())
+            app.middlewares.insert(0, require_owner)
+            async with TestServer(app) as server, async_playwright() as runtime:
+                async with await runtime.chromium.launch() as browser:
+                    tab = await browser.new_page(
+                        http_credentials={"username": USERNAME, "password": PASSWORD},
+                        viewport={"width": 390, "height": 844},
+                    )
+                    with self.connect() as db:
+                        campaign = paper_campaigns.activate_novig_week(db)["id"]
+                        at = experiment.utc()
+                        target = at - timedelta(seconds=1)
+                        seed_dashboard_wave(
+                            self,
+                            db,
+                            at,
+                            target,
+                            variant=(
+                                "novig-journey",
+                                "Boston Celtics",
+                                "Los Angeles Lakers",
+                            ),
+                            quotes=[("journey-main", ".30", "10000")],
+                            main_spread="journey-main",
+                            selected_bid=".26",
+                            production=True,
+                        )
+                        published = db.execute("""
+                            SELECT id,snapshot_id,book,published_at,reference_valid_until
+                            FROM public.native_trading_offer WHERE native_market_id='journey-main'
+                        """).fetchone()
+                    identity, revision = published["id"], published["snapshot_id"]
+                    markets = "/?board_sport=NBA&board_venue=novig&board_view=ranked"
+                    response = await tab.goto(str(server.make_url(markets)))
+                    assert response.ok
+                    row = tab.locator(
+                        f'#dashboard-rows tr[data-offer-revision="{revision}"]'
+                    )
+                    await expect(row).to_be_visible()
+                    await expect(row).to_contain_text("Main line")
+                    await row.get_by_role("button", name="View details").click()
+                    view_game = tab.get_by_role("link", name="View game", exact=True)
+                    await expect(view_game).to_be_visible()
+                    async with tab.expect_response(
+                        lambda response: (
+                            urlsplit(response.url).path == "/api/research/data-upcoming"
+                            and "event" in parse_qs(urlsplit(response.url).query)
+                        )
+                    ) as games:
+                        await view_game.click()
+                    game_response = await games.value
+                    assert game_response.ok
+                    packet = await game_response.json()
+                    (game,) = packet["rows"]
+                    (line,) = [
+                        line
+                        for lines in game["markets"]["spread"].values()
+                        for line in lines
+                        if line.get("offer_id") == identity
+                    ]
+                    assert line["revision"] == revision
+                    assert Fraction(line["posted_probability"]) == Fraction("0.30")
+                    await expect(tab.locator("#data-upcoming-results h2")).to_have_text(
+                        game["title"]
+                    )
+                    await expect(
+                        tab.locator(f'button[data-upcoming-control="offer:{identity}"]')
+                    ).to_be_visible()
+                    with self.connect() as db:
+                        assert paper_board.publish(db) == 3
+                        (decision,) = committed_rows(db, campaign)
+                        (ticket,) = decision["payload"]["tickets"]
+                        assert decision["state"] == "trade"
+                        assert ticket["frozen_quote_id"] == revision
+                        assert Fraction(ticket["win_profit_usd"]) >= 25
+                        deadline = min(
+                            stamp(published["book"]["valid_until"]),
+                            published["reference_valid_until"],
+                            decision["deadline_at"],
+                        )
+                        assert (
+                            published["published_at"]
+                            <= decision["board_read_at"]
+                            < deadline
+                        )

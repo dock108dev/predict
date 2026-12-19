@@ -67,6 +67,7 @@ FILTERS = {
 def project_trace(row):
     evidence = row.pop('window_evidence') or {}
     row['first_assessment'] = evidence.get('first_assessment')
+    row['first_current_production'] = evidence.get('first_current_production')
     latest = None
     read_failure = evidence.get('latest_read_failure')
     if assessment := evidence.get('assessment'):
@@ -78,6 +79,24 @@ def project_trace(row):
             latest = witness
     row.update(latest_assessment=latest, latest_read_failure=read_failure,
                latest_window_disposition=evidence.get('latest_disposition'))
+    if latest and 'current_production_count' in latest['assessment']:
+        attempts = row['book_attempts']
+        offer_commit, deadline = row['offer_committed_at'], row['valid_until']
+        if row['first_current_production']:
+            production = 'current_production_seen'
+        elif row['venue'] == 'novig' and offer_commit and deadline and offer_commit >= deadline:
+            production = 'book_expired_before_offer_commit'
+        elif row['venue'] == 'novig' and offer_commit:
+            production = 'offer_committed_without_current_book_and_reference'
+        elif any(attempt[5] for attempt in attempts):
+            production = 'book_validated_offer_commit_unobserved'
+        elif any(attempt[2] for attempt in attempts):
+            production = 'book_requested_no_accepted_book'
+        elif attempts:
+            production = 'selected_book_request_not_started'
+        else:
+            production = 'book_attempt_unobserved'
+        row['production_disposition'] = production
     for sample in (row['first_assessment'], read_failure):
         if sample and 'clocks' in sample:
             sample['clocks'] = assessment_clocks(sample['clocks'])

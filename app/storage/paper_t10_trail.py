@@ -16,7 +16,7 @@ ASSESSMENT_CLOCKS = ('woke_at', 'due_selected_at', 'snapshot_at', 'input_read_st
 LOOKAHEAD = timedelta(hours=24)
 OCCURRENCES = """
     SELECT c.id AS campaign_id,g.id AS game_id,g.schedule_id,occurrence.target_at,
-        g.source_event_id,occurrence.source_starts_at
+        g.source_event_id,occurrence.source_starts_at,campaign.win25
     FROM public.ev_experiment_game g
     LEFT JOIN public.pregame_clock clock ON (clock.source_event_id,clock.source_starts_at)=
         (g.source_event_id,(g.event->>'starts_at')::timestamptz)
@@ -26,24 +26,41 @@ OCCURRENCES = """
     ) occurrence
     JOIN public.paper_campaign c ON (occurrence.source_starts_at AT TIME ZONE 'America/New_York')::date
         BETWEEN (c.payload->>'start_date')::date AND (c.payload->>'end_date')::date
+        OR (c.payload->>'experiment_policy'=%(novig_policy)s AND c.payload->>'variant'='win_25')
+    CROSS JOIN LATERAL (
+        SELECT COALESCE(c.payload->>'experiment_policy'=%(novig_policy)s
+                        AND c.payload->>'variant'='win_25',false) AS win25
+    ) campaign
     CROSS JOIN public.paper_first_decision_epoch epoch
     LEFT JOIN public.paper_campaign_retirement retired ON retired.campaign_id=c.id
     WHERE g.provider='sportsgameodds' AND g.source_event_id=ANY(%(events)s)
-        AND g.state<>'cancelled' AND epoch.singleton AND occurrence.target_at>=epoch.board_active_at
-        AND occurrence.target_at BETWEEN %(at)s - interval '10 seconds' AND %(at)s + %(lookahead)s
-        AND occurrence.target_at>=(c.payload->>'prospective_start_at')::timestamptz
-        AND c.created_at<=occurrence.target_at AND c.payload->>'depth_policy'=%(policy)s
+        AND g.state<>'cancelled' AND epoch.singleton
+        AND CASE WHEN campaign.win25 THEN
+            c.payload->>'depth_policy'=%(live_policy)s
+            AND occurrence.target_at<=%(at)s+%(book_lead)s AND %(at)s<occurrence.target_at+%(lead)s
+            AND %(at)s>=(c.payload->>'activation_at')::timestamptz
+            AND %(at)s<(c.payload->>'expires_at')::timestamptz
+            AND (retired.cutoff_at IS NULL OR %(at)s<retired.cutoff_at)
+        ELSE
+            occurrence.target_at>=epoch.board_active_at
+            AND occurrence.target_at BETWEEN %(at)s - interval '10 seconds' AND %(at)s + %(lookahead)s
+            AND occurrence.target_at>=(c.payload->>'prospective_start_at')::timestamptz
+            AND c.created_at<=occurrence.target_at AND c.payload->>'depth_policy'=%(policy)s
+            AND (retired.cutoff_at IS NULL OR occurrence.target_at<retired.cutoff_at)
+        END
         AND c.payload->'leagues' ? (g.event->>'league')
-        AND (retired.cutoff_at IS NULL OR occurrence.target_at<retired.cutoff_at)
         AND NOT EXISTS (SELECT 1 FROM public.paper_campaign revision WHERE revision.payload->>'supersedes'=c.id)
 """
 
 
 def _scope(events, at):
-    from app.research.paper_depth import NATIVE_CAMPAIGN_POLICY
+    from app.collection.novig_experiment_depth import BOOK_FRESH_SECONDS
+    from app.research.paper_campaigns import NOVIG_WEEK
+    from app.research.paper_depth import LIVE_NET_POLICY, NATIVE_CAMPAIGN_POLICY
 
     return dict(events=sorted(events), at=stamp(at), lead=LEAD, lookahead=LOOKAHEAD,
-                policy=NATIVE_CAMPAIGN_POLICY)
+                policy=NATIVE_CAMPAIGN_POLICY, live_policy=LIVE_NET_POLICY, novig_policy=NOVIG_WEEK,
+                book_lead=timedelta(seconds=BOOK_FRESH_SECONDS))
 
 
 def record_sportsbook(db, occurrences, *, received_at, at):
@@ -78,14 +95,21 @@ def record_offer(db, offers, *, at):
         WITH images AS (
             SELECT * FROM jsonb_to_recordset(%(offers)s) AS image(event_id text,starts_at timestamptz,
                 venue text,market_id text,started_at timestamptz,response_at timestamptz,http_status smallint,
-                valid_until timestamptz,match_status text,revision text,posted_odds text)
+                valid_until timestamptz,match_status text,revision text,posted_odds text,reference_present boolean)
         )
         INSERT INTO public.paper_t10_trail AS trail ({KEY},venue,market_id,request_started_at,response_at,
             http_status,valid_until,match_status,offer_revision,offer_committed_at,posted_odds)
         SELECT {KEY},image.venue,image.market_id,image.started_at,image.response_at,image.http_status,
                image.valid_until,image.match_status,image.revision,clock_timestamp(),image.posted_odds
         FROM ({OCCURRENCES}) scope
-        JOIN images image ON (scope.source_event_id,scope.source_starts_at)=(image.event_id,image.starts_at)
+        JOIN LATERAL (
+            SELECT * FROM images candidate
+            WHERE (scope.source_event_id,scope.source_starts_at)=(candidate.event_id,candidate.starts_at)
+              AND (NOT scope.win25 OR candidate.venue='novig')
+            ORDER BY (candidate.posted_odds IS NOT NULL) DESC,
+                     candidate.reference_present DESC NULLS LAST,candidate.response_at DESC,candidate.revision DESC
+            LIMIT 1
+        ) image ON true
         ON CONFLICT ({KEY}) DO UPDATE SET venue=excluded.venue,market_id=excluded.market_id,
             response_at=excluded.response_at,valid_until=excluded.valid_until,match_status=excluded.match_status,
             offer_revision=excluded.offer_revision,offer_committed_at=excluded.offer_committed_at,
@@ -234,7 +258,7 @@ def _record_attempt(db, event_id, starts_at, selected, attempt):
               not_started=reason if not started else None, fact=Jsonb([fact])))
 
 
-def record_window_evidence(db, row, assessment, reasons, *, clocks):
+def record_window_evidence(db, row, assessment, reasons, *, clocks, current_production=None):
     """Keep the first and latest material assessments in one occurrence row."""
     timings = [clocks[name].isoformat() if name in clocks else None for name in ASSESSMENT_CLOCKS]
     evidence = dict(checked_at=clocks['assessed_at'].isoformat(), clocks=timings,
@@ -258,6 +282,10 @@ def record_window_evidence(db, row, assessment, reasons, *, clocks):
     # The first slot keeps exact representative offer/selection witnesses and
     # exclusion counts. The latest slot also keeps one revision per reason.
     first = dict(assessment)
+    # The latest check can be expired after a usable committed quote passed
+    # through the window. Retain one independent first-current witness.
+    if current_production and current_production['count']:
+        evidence['first_current_production'] = current_production
     if selected := first.get('selected'):
         first['selected'] = {key: selected[key] for key in ('revision', 'authority')}
     evidence['first_assessment'] = dict(evidence, assessment=first,
@@ -266,7 +294,11 @@ def record_window_evidence(db, row, assessment, reasons, *, clocks):
         INSERT INTO public.paper_t10_trail AS trail ({KEY},window_evidence)
         VALUES (%(campaign_id)s,%(game_id)s,%(schedule_id)s,%(target_at)s,%(evidence)s)
         ON CONFLICT ({KEY}) DO UPDATE SET window_evidence=COALESCE(trail.window_evidence,'{{}}'::jsonb)
-            || (excluded.window_evidence - 'first_assessment')
+            || (excluded.window_evidence - 'first_assessment' - 'first_current_production')
+            || CASE WHEN trail.window_evidence->'first_current_production' IS NULL
+                AND excluded.window_evidence ? 'first_current_production'
+                THEN jsonb_build_object('first_current_production',excluded.window_evidence->'first_current_production')
+                ELSE '{{}}'::jsonb END
             || CASE WHEN NOT COALESCE(trail.window_evidence ? 'assessment',false)
                 THEN jsonb_build_object('first_assessment',excluded.window_evidence->'first_assessment')
                 ELSE '{{}}'::jsonb END

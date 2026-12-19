@@ -59,8 +59,13 @@ def read_snapshot(connector, identity):
         db.execute("SET LOCAL statement_timeout='5s'")
         db.execute("SET LOCAL jit='off'")
         at = db.execute('SELECT transaction_timestamp() at').fetchone()['at']
-        saved = db.execute('''SELECT payload FROM public.native_trading_snapshot
-                            WHERE id=%s AND offer_id=%s''', (revision, offer)).fetchone()
+        if revision is None:
+            saved = db.execute('''SELECT s.payload FROM public.native_trading_offer o
+                                JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id AND s.offer_id=o.id
+                                WHERE o.id=%s''', (offer,)).fetchone()
+        else:
+            saved = db.execute('''SELECT payload FROM public.native_trading_snapshot
+                                WHERE id=%s AND offer_id=%s''', (revision, offer)).fetchone()
         if not saved:
             raise ObservationUnavailable('The exact Markets observation is outside working retention.')
         payload = saved['payload']
@@ -176,8 +181,9 @@ async def verify_quote(client, identity, *, stake, connector=connect, exported=N
     ev = calculation.get('net_ev_ratio')
     shown_ev = None if ev is None else decimal_display(F(ev) * 100, signed=F(ev) > 0) + '%'
     packet = dict(
-        kind='novig-read-only-comparison', as_of=at, offer_id=identity[0], revision=identity[1],
-        observation_source='database' if exported is None else 'market_evidence_export',
+        kind='novig-read-only-comparison', as_of=at, offer_id=identity[0], revision=row['revision'],
+        observation_source=('market_evidence_export' if exported is not None else
+                            'latest_database_quote' if identity[1] is None else 'database'),
         dashboard=dict(game=row['game'], selection=row['selection_label'], native_market=_quote_identity(book),
                        book=_book_observation(book), reference=reference, posted_odds=row['display']['posted_odds'],
                        fair_odds=row['display']['fair_odds'], fee_mode=payload.get('fee_mode'),

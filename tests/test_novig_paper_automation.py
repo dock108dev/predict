@@ -147,6 +147,70 @@ def test_read_only_check_preserves_thin_book_and_missing_reference(tmp_path):
     assert venue.posts == []
 
 
+@pytest.mark.parametrize(('occurrence', 'mode', 'reason', 'basis'), [
+    ('sacramento', 'fill', None, 'same_ordered_paper_catalog_aliases'),
+    ('sacramento', 'reversed_participants', 'paper_participant_roles_conflict', None),
+    ('sacramento', 'missing_participant_name', 'paper_participant_roles_conflict', None),
+    ('sacramento', 'wrong_side', 'paper_exact_market_unavailable', None),
+    ('niagara', 'fill', None, 'same_ordered_catalog_team_ids'),
+    ('niagara', 'missing_schedule', 'paper_participant_roles_conflict', None),
+    ('niagara', 'reversed_schedule', 'paper_participant_roles_conflict', None),
+])
+def test_ncaab_paper_catalog_binds_observed_aliases_and_rejects_reversals(tmp_path, occurrence, mode, reason, basis):
+    venue = PaperVenue(tmp_path)
+    start = experiment.utc() + timedelta(hours=2)
+    venue.start = start.replace(microsecond=start.microsecond // 1000 * 1000)
+    venue.league, venue.buy_side = 'NCAAB', 'away'
+    venue.mode = mode
+    proof = {'subjects': venue.source_subjects}
+    if occurrence == 'sacramento':
+        venue.strike, venue.sr = '1.5', 'sr:match:74952158'
+        venue.labels = dict(home='FRES', away='SAC')
+        venue.participant_names = dict(home='Fresno State', away='Sacramento State')
+        if mode == 'missing_participant_name':
+            venue.participant_names['away'] = None
+        source_labels = dict(home='FRES', away='Sacramento State')
+    else:
+        venue.strike, venue.sr = '-19.5', 'sr:match:74939712'
+        venue.labels = dict(home='DUQ', away='NIA')
+        venue.participant_names = dict(home='Duquesne', away='Niagara')
+        source_labels = dict(home='DUQ', away='NIAG')
+        if mode != 'missing_schedule':
+            home, away = 'NCAAB:M:D1:NCAA194', 'NCAAB:M:D1:NCAA482'
+            if mode == 'reversed_schedule':
+                home, away = away, home
+            proof['schedule_matchup'] = dict(home=home, away=away, title='Niagara at Duquesne')
+    line = str(-F(venue.strike))
+    event = native_event(
+        'novig', 'production-event', venue.league, venue.start,
+        {side: f'novig:team:{subject}' for side, subject in venue.source_subjects.items()},
+        source_labels, proof=proof,
+        shared={'sportradar_match_urn': venue.sr},
+    )
+    settlement = settlement_profile(venue.league, 'spread', F(line), 'FMV')
+    offer = record('novig', event, 'production-market', 'production-outcome', 'buy', 'spread', 'away', line,
+                   settlement=settlement, main=True)
+    book = dict(venue='novig', event_id=event['id'], market_id='production-market',
+                outcome_id='production-outcome', opposite_outcome_id='production-opposite', payout_usd='1/100',
+                contract=dict(family='spread', period='full_game', selected_side='away',
+                              signed_line=line, starts_at=event['scheduled_start']),
+                receipts=[{'source': 'novig_public_v3'}])
+    report = check_paper_quote(book, offer, {'probability': '.4'}, adapter_factory=venue.adapter)
+    assert report['reason'] == reason, report
+    assert 'participant_receipt' in report
+    if reason is None:
+        assert report['status'] == 'observed'
+        assert report['participant_basis'] == basis
+        assert report['outcome_id'] == venue.away and report['opposite_outcome_id'] == venue.home
+        assert report['line'] == line
+        assert F(report['sizing']['full_size']['minimum_net_win']) >= 25
+        assert F(report['sizing']['full_size']['ev']) == F('.4') / F('.292') - 1
+    else:
+        assert report['status'] == 'coverage_gap'
+        assert 'sizing' not in report
+    assert venue.posts == []
+
+
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class AutomationSQL(WaveFixture):
     async def test_markets_check_retains_the_saved_quote_without_buying_more_evidence_after_stop_or_kickoff(self):

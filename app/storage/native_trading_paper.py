@@ -29,6 +29,7 @@ class PaperOffers:
     verified_main: int = 0
     rejections: dict = field(default_factory=dict)
     examples: dict = field(default_factory=dict)
+    current_production: dict | None = None
 
 
 def _paper_inputs(db, candidate_ids, witness_id, *, confirmations=False):
@@ -200,10 +201,22 @@ def paper_offers(db, *, game, at, minimum_ev, timings=None, observed=False, venu
             malformed += int(key in candidates)
     timings.update(heads_screened=head_count, snapshots_hydrated=len(inputs), candidates=len(candidates),
                    hydration=(monotonic() - start) * 1000)
+    current_production = None
+    if require_execution_authority:
+        current_production = dict(count=len(usable))
+        if usable:
+            latest = max(usable, key=lambda row: (row['published_at'], row['id']))
+            authority = latest['quote_authority']
+            current_production.update(
+                offer_id=latest['id'], revision=latest['snapshot_id'], family=latest['family'],
+                visible_at=at.isoformat(), published_at=latest['published_at'].isoformat(),
+                book_until=authority['book_valid_until'].isoformat(),
+                reference_until=authority['reference_valid_until'].isoformat())
     return PaperOffers(offers=len(rows), usable=len(usable), malformed=malformed, verified_main=verified_main,
                        rejections=dict(rejections),
                        examples=examples,
                        example=dict(offer_id=example['paper_offer_id'], revision=example['snapshot_id'])
                        if example else None,
                        witnesses=(hydrated[witness_id],) if witness_id in hydrated else (),
-                       candidates=tuple(hydrated[key] for key in candidates if key in hydrated))
+                       candidates=tuple(hydrated[key] for key in candidates if key in hydrated),
+                       current_production=current_production)

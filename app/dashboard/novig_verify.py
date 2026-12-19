@@ -20,6 +20,7 @@ from .local_security import HEADERS
 
 
 ROUTE = '/api/markets/novig-verify'
+LATEST_ROUTE = '/api/markets/novig-verify-latest'
 RETRY_AFTER = 2
 REQUEST_SECONDS = 16
 MAX_WAITERS = 4
@@ -30,11 +31,12 @@ BOOK = ('ask_price', 'available_best_ask_quantity', 'received_at', 'source_at', 
 CLOCKS = ('requested_at', 'received_at', 'valid_until')
 
 
-def _request_key(query):
-    if set(query) - {'offer', 'revision', 'stake'} or any(len(query.getall(key)) != 1 for key in query):
+def _request_key(query, *, latest):
+    allowed = {'offer', 'stake'} if latest else {'offer', 'revision', 'stake'}
+    if set(query) - allowed or any(len(query.getall(key)) != 1 for key in query):
         raise ValueError('query')
-    identity = query.get('offer', ''), query.get('revision', '')
-    if not all(IDENTITY.fullmatch(value) for value in identity):
+    offer, revision = query.get('offer', ''), query.get('revision')
+    if not IDENTITY.fullmatch(offer) or (not latest and not IDENTITY.fullmatch(revision or '')):
         raise ValueError('identity')
     amount = query.get('stake', '25')
     if re.fullmatch(r'[0-9]{1,9}/[1-9][0-9]{0,2}', amount):
@@ -43,7 +45,7 @@ def _request_key(query):
             raise ValueError('stake')
     else:
         stake = parse_amount(amount)
-    return identity, stake
+    return (offer, revision), stake
 
 
 def _pick(source, *keys):
@@ -83,7 +85,7 @@ def _response(packet):
                                'cash_commitment_usd', 'modeled_ev'),
             )
         result['paper'] = dict(
-            _pick(paper, 'status', 'reason', 'reference_status', 'evidence_kind', 'sequence'),
+            _pick(paper, 'status', 'reason', 'reference_status', 'evidence_kind', 'sequence', 'participant_basis'),
             book_receipt=_pick(paper.get('book_receipt'), *CLOCKS),
             levels=[_pick(level, 'price', 'quantity') for level in paper.get('levels', ())[:1]],
             sizing=summary,
@@ -113,6 +115,7 @@ class _Verification:
     def __init__(self):
         self.active = None
         self.next_start = 0
+        self.missing_exact = None
 
     @staticmethod
     async def _read(key):
@@ -123,18 +126,23 @@ class _Verification:
     def _completed(self, task):
         if not task.cancelled():
             # A disconnected browser may leave nobody awaiting this task.
-            task.exception()
+            error = task.exception()
+            offer, revision = self.active.key[0]
+            if revision is not None and isinstance(error, ObservationUnavailable):
+                self.missing_exact = offer
         self.active = None
 
     async def request(self, request):
+        latest = request.path == LATEST_ROUTE
         try:
-            key = _request_key(request.query)
+            key = _request_key(request.query, latest=latest)
         except ValueError:
             return _json({'reason': 'invalid_novig_verification_request'}, status=400)
 
         turn = self.active
         now = monotonic()
-        if turn is None and now >= self.next_start:
+        if turn is None and (now >= self.next_start or latest and key[0][0] == self.missing_exact):
+            self.missing_exact = None
             turn = self.active = _Turn(key, asyncio.create_task(self._read(key)))
             self.next_start = now + RETRY_AFTER
             turn.task.add_done_callback(self._completed)
@@ -146,7 +154,8 @@ class _Verification:
             async with asyncio.timeout(REQUEST_SECONDS):
                 return _json(await asyncio.shield(turn.task))
         except ObservationUnavailable:
-            return _json({'reason': 'novig_snapshot_unavailable'}, status=410)
+            return _json({'reason': 'novig_latest_quote_unavailable' if latest else 'novig_snapshot_unavailable'},
+                         status=410)
         except UnsupportedObservation:
             return _json({'reason': 'novig_quote_outside_scope'}, status=422)
         except TimeoutError:
@@ -165,4 +174,5 @@ class _Verification:
 def mount(app):
     verifier = _Verification()
     app.router.add_get(ROUTE, verifier.request, allow_head=False)
+    app.router.add_get(LATEST_ROUTE, verifier.request, allow_head=False)
     app.on_shutdown.append(verifier.close)

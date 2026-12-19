@@ -281,6 +281,42 @@ def test_native_dashboard_retries_same_observation_after_monitor_admission(monke
     asyncio.run(exercise())
 
 
+def test_due_main_novig_write_passes_queued_catalog_without_interrupting_active_writer(monkeypatch):
+    from threading import Event
+
+    from app.collection.native_trading import NativeTrading
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), Event()
+        worker = NativeTrading(None, now=lambda: AT)
+        worker.enabled = lambda _venue=None: True
+        writes = []
+
+        def write(batch, *, timing=None):
+            name, = batch
+            writes.append(name)
+            if name == 'active':
+                loop.call_soon_threadsafe(started.set)
+                assert release.wait(1)
+            return dict(state='ready', published=1)
+
+        monkeypatch.setattr(worker, 'write', write)
+        active = asyncio.create_task(worker.save({'active':{'venue':'kalshi'}}))
+        await asyncio.wait_for(started.wait(), 1)
+        waiting = asyncio.create_task(worker.save({'catalog':{'venue':'prophetx'}}))
+        await asyncio.sleep(0)
+        timing = dict(pregame_main=True, book_valid_until=(AT+timedelta(seconds=4)).isoformat())
+        due = asyncio.create_task(worker.save({'exact':{'venue':'novig'}}, timing=timing))
+        await asyncio.sleep(0)
+        release.set()
+        assert all(await asyncio.gather(active, waiting, due))
+        assert writes == ['active', 'exact', 'catalog']
+        assert timing['local_publication_queue_ms'] >= 0
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("stream_committed", [True, False])
 def test_ready_stream_publishes_while_unrelated_rest_book_is_pending(monkeypatch, stream_committed):
     from app.collection.native_trading import NativeTrading
@@ -1322,6 +1358,46 @@ def test_novig_detail_publishes_before_later_reads_and_catalog_backlog(
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize('settled', [False, True])
+def test_due_novig_waits_for_monitor_before_spending_book_lifetime(monkeypatch, settled):
+    from threading import Event
+
+    from app.collection.native_trading import NativeTrading, SGO_MONITOR_ADMISSION_PENDING
+    from app.collection.novig_experiment_depth import PublicBookDepth
+
+    async def exercise():
+        idle = Event()
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set(),
+                                  sink=SimpleNamespace(sgo_monitor_admission_idle=idle))
+        worker = NativeTrading(SimpleNamespace(service=service), now=lambda: CUTOFF)
+        spec = binding(105)
+        proof = dict(novig_receipt(), status=200, sha256='1' * 64)
+        market = dict(novig_market(spec), receipt=proof)
+        eid, mid = spec['event_id'], spec['market_id']
+        event = dict(eventId=eid, league='NCAAB', status='OPEN_PREGAME', startsTs=market['startsTs'])
+        worker.bindings = novig_bindings(event, {mid: market}, proof, at=CUTOFF, dashboard=True)
+        worker.reference_main_lines = dict.fromkeys(worker.bindings, True)
+        plan, _ = worker._book_plan('novig')
+        attempts, starts = [], []
+        monkeypatch.setattr(worker, '_record_novig_attempts', attempts.extend)
+
+        async def read_book(market_id, _cutoff, *, on_dispatch):
+            assert idle.is_set() and on_dispatch(CUTOFF) is not False
+            starts.append(market_id)
+            return PublicBookDepth(None, None, 'unavailable')
+
+        if settled:
+            asyncio.get_running_loop().call_later(.01, idle.set)
+        novig = SimpleNamespace(read_book=read_book)
+        batches = [b async for b in worker._novig_batches(novig, plan, CUTOFF+timedelta(milliseconds=50))]
+        assert batches == []
+        assert starts == ([mid] if settled else [])
+        assert attempts[-1]['started_at'] == (CUTOFF if settled else None)
+        assert attempts[-1]['reason'] == ('unavailable' if settled else SGO_MONITOR_ADMISSION_PENDING)
+
+    asyncio.run(exercise())
+
+
 def test_novig_three_market_cutoff_retains_unsent_books_for_the_next_turn(monkeypatch):
     from app.collection.native_trading import BOOKS_PER_TURN, NativeTrading, TURN_PAUSE_SECONDS
     from app.collection.novig_experiment_depth import PublicBookDepth, PublicEventDepth
@@ -1424,13 +1500,11 @@ def test_novig_renews_main_books_during_the_full_pregame_window(monkeypatch, ela
         novig = SimpleNamespace(read_book=read_book)
         result = [batch async for batch in worker._novig_batches(novig, plan, now + timedelta(seconds=6))]
         assert len(result) == 1 and result[0][0]
-        if elapsed_seconds <= 10:
-            assert recorded[-1]['http_status'] == 200
-            assert recorded[-1]['started_at'] == now
-            assert recorded[-1]['response_at'] == now.isoformat()
-            assert recorded[-1]['valid_until'] == now + timedelta(seconds=5)
-        else:
-            assert not recorded
+        assert recorded[-1]['http_status'] == 200
+        assert recorded[-1]['started_at'] == now
+        assert recorded[-1]['response_at'] == now.isoformat()
+        assert recorded[-1]['valid_until'] == now + timedelta(seconds=5)
+        if elapsed_seconds > 10:
             assert result[0][2]['pregame_main'] is True
         assert not worker._book_plan('novig')[0]
         now = CUTOFF + timedelta(minutes=10)

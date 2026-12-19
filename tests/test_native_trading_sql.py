@@ -81,6 +81,34 @@ def native_book(db, at, *, source_event_id=None):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_stream_gap_scan_uses_publication_fence_without_holding_it(self):
+        from contextlib import contextmanager
+
+        scanned = []
+
+        @contextmanager
+        def observed_connection():
+            with self.connect() as db:
+                execute = db.execute
+
+                def inspect(query, args):
+                    if 'NULL::timestamptz lost_at' in query:
+                        with self.connect() as writer, writer.transaction():
+                            scanned.append(writer.execute("SELECT pg_try_advisory_xact_lock(%s) AS acquired",
+                                (native_trading.PUBLICATION_LOCK,)).fetchone()["acquired"])
+                    return execute(query, args)
+
+                with patch.object(db, 'execute', side_effect=inspect):
+                    yield db
+
+        worker = NativeTrading(None, connector=observed_connection, now=lambda: stamp(AT))
+        with self.connect() as predecessor, predecessor.transaction():
+            predecessor.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+            self.assertIsNone(worker._stream_gap_rows({}, startup=True, runtime_id='fixture'))
+        self.assertEqual(scanned, [])
+        self.assertEqual(worker._stream_gap_rows({}, startup=True, runtime_id='fixture'), {})
+        self.assertEqual(scanned, [True])
+
     async def test_exact_line_role_uses_book_flags_even_at_standard_juice(self):
         def pair(book, alternate):
             return [dict(venue=book, event_id="event", side=side, alternate=alternate, price_american=odds)

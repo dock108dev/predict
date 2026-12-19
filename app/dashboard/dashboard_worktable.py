@@ -12,7 +12,7 @@ from aiohttp import web
 
 from app.diagnostics import failure
 from app.storage.store import hashed, stamp
-from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot, apply_quote_deadlines, apply_saved_availability, page_etag
+from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot, apply_saved_availability, apply_saved_deadlines, page_etag
 from .local_security import HEADERS
 from .prepared_views import MAX_FRAME_BYTES, VIEW_TTL, _encoded, utc
 
@@ -128,10 +128,10 @@ class DashboardWorktable:
         if state == 'ready' and known_version == headers['ETag']:
             return web.Response(status=304, headers=headers)
         if snapshot is not None:
-            packet = snapshot.select(**selection, **options, novig=self.novig)
+            packet = snapshot.select(**selection, **options, novig=self.novig, at=at)
         else:
-            packet = apply_saved_availability(packet, self.novig)
-        return web.json_response(dict(apply_quote_deadlines(packet, at), operation_id=uuid4().hex,
+            packet = apply_saved_deadlines(apply_saved_availability(packet, self.novig), at)
+        return web.json_response(dict(packet, operation_id=uuid4().hex,
                                       snapshot_etag=etag, snapshot_state=state,
                                       availability_revision=availability_revision,
                                       publication_revision=packet['read_at'], delivery_due_at=deadline.isoformat(),
@@ -165,10 +165,13 @@ class DashboardWorktable:
                 if page.deferred:
                     continue
                 packet = snapshot.packet
-                packet.update(worktable=True, snapshot_built_at=utc().isoformat(), snapshot_version=uuid4().hex,
+                built_at = utc()
+                packet.update(worktable=True, snapshot_built_at=built_at.isoformat(), snapshot_version=uuid4().hex,
                               board_build_ms=round((monotonic() - page.started) * 1000, 3))
                 if page is self.default:
-                    landing = snapshot.select(None, None, None, **DEFAULT_VIEW)
+                    landing = snapshot.select(None, None, None, **DEFAULT_VIEW, at=built_at)
+                    deadlines = snapshot.quote_expiries[snapshot.quote_expiry_revision(built_at):]
+                    landing['quote_recheck_at'] = deadlines[0].isoformat() if deadlines else None
                     try:
                         with self.prepared.producer_lock('dashboard'):
                             if len(_encoded(landing)) <= MAX_FRAME_BYTES:

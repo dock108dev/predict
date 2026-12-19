@@ -69,11 +69,14 @@ export function paperExecution(result,campaignId) {
   section.append(node('h3','Novig Paper · '+(states[result.status] || result.status)));
   if (result.reason) section.append(node('p',reasons[result.reason] || result.reason.replaceAll('_',' ')));
   const preflight=result.preflight;
-  if (preflight?.paper_ev!=null && !result.filled_quantity) {
-    section.append(pairs({
-      'Sizing basis':'$25 net win',
+  if (preflight?.paper_ev!=null) {
+    const ev={
       'Production after-fee EV':pct(preflight.dashboard_ev),
       'Paper after-fee EV at checked limit':pct(preflight.paper_ev),
+    };
+    section.append(pairs(result.filled_quantity ? ev : {
+      'Sizing basis':'$25 net win',
+      ...ev,
       'Checked Paper limit':(100*number(preflight.limit)).toFixed(3)+'¢',
       ...(preflight.quantity == null ? {} : {'Contracts available / required':preflight.depth+' / '+preflight.quantity}),
       ...(preflight.fee_bound == null ? {} : {'Paper fee bound':cash.format(number(preflight.fee_bound))}),

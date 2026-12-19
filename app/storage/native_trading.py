@@ -753,14 +753,14 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 received = receipt["received_at"]
                 price = value["display"].get("posted_odds")
                 priority = bool(price), bool(ref), received, cid
-                key = eid, start
+                key = eid, start, receipt["venue"] == "novig"
                 if key not in trail_offers or priority > trail_offers[key][0]:
                     started, status = paper_t10_trail.receipt_facts(receipt)
                     trail_offers[key] = priority, dict(
                         event_id=eid, starts_at=start, venue=receipt["venue"],
                         market_id=source["native_market_id"], started_at=started,
                         response_at=received, http_status=status, valid_until=receipt["valid_until"],
-                        match_status="matched", revision=snapshot, posted_odds=price)
+                        match_status="matched", revision=snapshot, posted_odds=price, reference_present=bool(ref))
             if (not reference_only and evidence["eligible"] and
                     (not prior or stamp(receipt["received_at"]) > stamp(prior["book"]["received_at"]))):
                 venue = receipt["venue"]
@@ -779,7 +779,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         receipt_audit.record_publication(db, audit_uses, list(audit_outcomes.values()))
         pregame_clock.record(db, pregame_clocks)
         paper_t10_trail.record_offer(db, [image for _, image in trail_offers.values()], at=at)
-        if (any(at < stamp(start) <= at + paper_t10_trail.LEAD for _, start in trail_offers)
+        if (any(at < stamp(start) <= at + paper_t10_trail.LEAD for _, start, _ in trail_offers)
                 or any(at < native <= at + paper_t10_trail.LEAD for native, _, _ in pregame_clocks.values())):
             db.execute("SELECT pg_notify(%s, '')", (paper_t10_trail.UPDATES_CHANNEL,))
         if notices:

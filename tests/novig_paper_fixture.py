@@ -36,6 +36,10 @@ class PaperVenue:
         self.subjects = {side:str(uuid4()) for side in ('home','away')}
         self.source_subjects = {side:str(uuid4()) for side in self.subjects}
         self.labels = {}
+        self.participant_names = {}
+        self.league = 'NBA'
+        self.strike = '-1.5'
+        self.buy_side = 'home'
         self.start = None
         self.sr = 'sr:match:123456'
         self.posts = []
@@ -61,14 +65,14 @@ class PaperVenue:
         now = experiment.utc()
         date = format_datetime(now - timedelta(seconds=15) if self.mode == 'stale' and path.endswith('/book')
                                else now, usegmt=True)
-        event = dict(eventId=self.event, league='NBA', startsTs=int(self.start.timestamp()*1000),
+        event = dict(eventId=self.event, league=self.league, startsTs=int(self.start.timestamp()*1000),
                      ids={'sr':self.sr}, status='OPEN_PREGAME')
         market = dict(eventId=self.event, marketId=self.market, marketType='SPREAD', status='OPEN',
                       period='first_half' if self.mode == 'wrong_period' else 'full_game',
-                      startsTs=event['startsTs'], strike='-2.5' if self.mode == 'wrong_line' else '-1.5',
+                      startsTs=event['startsTs'], strike='-2.5' if self.mode == 'wrong_line' else self.strike,
                       voids='FMV', fee=PHASE_TERMS)
-        home_line = market['strike']
-        away_line = home_line.replace('-', '+')
+        home_line = f"{Decimal(market['strike']):+}"
+        away_line = f"{-Decimal(market['strike']):+}"
         market['outcomes'] = [dict(outcomeId=self.home, subjectId=self.subjects['home'], name=self.labels['home']+' '+home_line,
                                    side='AWAY' if self.mode == 'wrong_side' else 'HOME', status='TBD'),
                               dict(outcomeId=self.away, subjectId=self.subjects['away'], name=self.labels['away']+' '+away_line,
@@ -79,6 +83,16 @@ class PaperVenue:
                 value['items'].append(dict(event, eventId=str(uuid4())))
         elif path == '/v3/catalog/events/'+self.event:
             value = event
+        elif path == '/v3/catalog/participants':
+            assert request.url.params.get('event') == self.event
+            roles = list(self.subjects)
+            if self.mode == 'reversed_participants':
+                roles.reverse()
+            home, away = (self.subjects[side] for side in roles)
+            value = {'items': [dict(eventId=self.event, homeCompetitorId=home, awayCompetitorId=away,
+                competitors=[dict(competitorId=subject, name=self.participant_names[side],
+                                  shortName=self.labels[side], symbol=self.labels[side])
+                             for side, subject in self.subjects.items()])]}
         elif path == '/v3/catalog/markets':
             value = {'items':[market]}
         elif path == '/v3/catalog/markets/'+self.market:
@@ -87,7 +101,8 @@ class PaperVenue:
             if self.after_book:
                 self.after_book()
             # Price is the opposite resting bid. The new buy crosses at 0.285.
-            value = dict(marketId=self.market,seq=11,orders={self.away:[
+            opposite = self.away if self.buy_side == 'home' else self.home
+            value = dict(marketId=self.market,seq=11,orders={opposite:[
                 dict(orderId=self.bid,price=str(1-self.ask),qty=50 if self.mode=='thin' else 5000)]})
         elif path == '/v3/orders' and request.method == 'POST':
             body = json.loads(request.content)

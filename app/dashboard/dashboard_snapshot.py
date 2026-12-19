@@ -13,6 +13,10 @@ from app.storage.native_trading_schedule import schedule_display, schedule_match
 from app.storage.store import hashed, stamp
 
 
+BOOK_EXPIRED = 'native_book_confirmation_expired'
+REFERENCE_EXPIRED = 'reference_stale'
+
+
 def _search(value, title, *identities):
     if not value or any(value in (text or '').casefold() for text in (title, *identities)):
         return True
@@ -33,16 +37,12 @@ class DashboardSnapshot:
         deadlines = set()
         for group in self.groups:
             for row, *_ in group:
-                authority = row.get('quote_authority')
-                if not authority or not authority['eligible']:
-                    continue
-                book = stamp(authority['book_valid_until'])
-                reference = stamp(authority['reference_valid_until'])
-                deadlines.add(book)
-                if reference < book:
-                    # The reference expires first. The book can supersede
-                    # that explanation once its own confirmation ends.
-                    deadlines.add(reference)
+                authority = row.get('quote_authority') or {}
+                book, reference = (authority.get(name) for name in ('book_valid_until', 'reference_valid_until'))
+                if book:
+                    deadlines.add(stamp(book))
+                if reference and (not book or stamp(reference) < stamp(book)):
+                    deadlines.add(stamp(reference))
         self.quote_expiries = sorted(deadlines)
         self.schedule = [(stamp(game['kickoff']), game) for game in packet.pop('scheduled_games', ())]
         for key in ('positive_offers', 'schedule_only', 'tracked_offers', 'ranked_offers'):
@@ -62,10 +62,11 @@ class DashboardSnapshot:
         return bisect_right(self.quote_expiries, at)
 
     def select(self, sport, family, venue, *, view, offset, limit, horizon, search, sort,
-               odds_min, odds_max, filter_odds, novig=None):
+               odds_min, odds_max, filter_odds, novig=None, at=None):
         view = 'ranked' if view in (None, '') else view
         upcoming = view == 'upcoming'
         ranked = view in ('upcoming', 'ranked')
+        at = self.at if at is None else at
         earliest, latest = dashboard_price(odds_max), dashboard_price(odds_min)
         until = self.at + horizon
         term = (search or '').casefold()
@@ -95,11 +96,15 @@ class DashboardSnapshot:
                     continue
                 if novig and _unconfirmed_novig(row, novig):
                     row, ev = _unconfirm_novig(row), None
+                updated = _apply_deadlines(row, at)
+                if updated is not row:
+                    row, ev = updated, None
                 fresh = row.get('book_status') == 'fresh'
                 if market := native.get('native_market_id'):
                     market_key = native.get('native_event_id'), market
                     known_markets[row['venue']].add(market_key)
-                    if fresh and price and (deadline := row.get('eligible_until')):
+                    deadline = (row.get('quote_authority') or {}).get('book_valid_until') or row.get('eligible_until')
+                    if fresh and price and deadline:
                         books = book_markets[row['venue']]
                         books[market_key] = max(books.get(market_key, ''), deadline)
                     saved = row.get('saved_price') or {}
@@ -116,15 +121,15 @@ class DashboardSnapshot:
                 priced += bool(fresh and price)
                 in_range += bool(fresh and in_band)
                 available = ev is not None and not row.get('upcoming_unranked') and not row.get('eligibility_reason')
-                rechecks += row.get('eligibility_reason') == 'native_book_confirmation_expired'
+                rechecks += row.get('eligibility_reason') == BOOK_EXPIRED
                 supported = row.get('liquidity', {}).get('best_level_purchase_usd')
                 enough = bool(fresh and in_band and supported and Fraction(supported) >= self.stake)
                 at_size += enough
-                referenced += bool(enough and row.get('display', {}).get('fair_odds'))
+                referenced += bool(enough and row.get('display', {}).get('fair_odds') and not row.get('fair_is_saved'))
                 if ((ranked and filter_odds and not in_band) or
                         (view == 'ranked' and not (available and in_band)) or
                         (view == 'fresh' and not (fresh and price)) or
-                        (view == 'unavailable' and not (price and row.get('_valuation_unavailable')))):
+                        (view == 'unavailable' and not (fresh and price and row.get('_valuation_unavailable')))):
                     continue
                 ordered = available and in_band and ranked
                 modeled += bool(ordered)
@@ -255,19 +260,67 @@ def apply_saved_availability(packet, novig):
     return dict(packet, rows=rows, positive_offers=positives, venue_books=venues, confirmed_venue_books=summary)
 
 
-def apply_quote_deadlines(packet, at):
-    def apply(row):
-        authority = row.get('quote_authority')
-        if authority and authority['eligible']:
-            reason = expiry_reason(at=at, book_valid_until=authority['book_valid_until'],
-                                   reference_valid_until=authority['reference_valid_until'])
-            if reason:
-                return dict(row, quote_authority=dict(authority, eligible=False, reason=reason))
+def _apply_deadlines(row, at):
+    authority = row.get('quote_authority')
+    if not authority:
+        return row
+    book, reference = authority.get('book_valid_until'), authority.get('reference_valid_until')
+    if not (reason := expiry_reason(at=at, book_valid_until=book, reference_valid_until=reference)):
+        return row
+    if row.get('book_status') in ('withdrawn', 'needs_recheck') or row.get('last_seen'):
         return row
 
-    rows = [dict(apply(row), other_quotes=[apply(quote) for quote in row.get('other_quotes', ())])
-            for row in packet['rows']]
-    return dict(packet, rows=rows, positive_offers=[apply(row) for row in packet.get('positive_offers', ())])
+    # A quote can carry an observed ask without a current book or fair odds.
+    # Keep the exact price/calculation evidence and remove its authority to rank.
+    display, calculation = row.get('display', {}), row['calculation']
+    value = dict(row, eligibility_reason=reason, upcoming_unranked=True, _valuation_unavailable=True,
+                 quote_authority=dict(authority, eligible=False, reason=reason),
+                 display=dict(display, net_ev=None),
+                 calculation=dict(calculation, status='unavailable', reason=reason, net_ev_ratio=None,
+                                  net_ev_percent=None))
+    value.pop('ranked_until', None)
+    value.pop('dashboard_depth', None)
+    net = calculation.get('net_ev_ratio')
+    if net is not None and not row.get('last_calculation'):
+        value['last_calculation'] = dict(
+            {key: row[key] for key in ('id', 'market_id', 'pull_id', 'revision', 'venue') if key in row},
+            net_ev_percent=str(Fraction(net) * 100), calculated_at=calculation.get('as_of'),
+            basis_usd=calculation.get('basis_usd'), posted_odds=display.get('posted_odds'), evidence_available=True,
+        )
+    if reason == BOOK_EXPIRED:
+        value.update(book_status='expired', liquidity=unknown(BOOK_EXPIRED))
+    else:
+        value['liquidity'] = dict(row.get('liquidity') or {}, modeled_net_ev=None, eligible=False,
+                                  supported_eligible=False, reason=reason)
+    if reference and stamp(reference) <= at and display.get('fair_odds'):
+        value.update(fair_is_saved=True, reference_status='last_known')
+        if saved := value.get('saved_reference'):
+            value['saved_reference'] = dict(saved, valid_until=None)
+    return value
+
+
+def apply_saved_deadlines(packet, at):
+    """Expire the prepared landing page while an in-memory worktable builds."""
+    rows = []
+    for row in packet['rows']:
+        quotes = [_apply_deadlines(item, at) for item in (row, *row.get('other_quotes', ()))]
+        quotes.sort(key=lambda item: bool(item.get('upcoming_unranked')))
+        rows.append(dict(_display(quotes[0], 'upcoming', None if quotes[0].get('upcoming_unranked') else True, False),
+                         other_quotes=[_display(item, 'upcoming', None if item.get('upcoming_unranked') else True, False)
+                                       for item in quotes[1:]]))
+    rows.sort(key=lambda row: bool(row.get('upcoming_unranked')))
+    positives = [row for row in packet.get('positive_offers', ()) if _apply_deadlines(row, at) is row]
+    earliest = packet.get('quote_recheck_at')
+    legacy_frame = 'quote_recheck_at' not in packet
+    if legacy_frame or (earliest and stamp(earliest) <= at):
+        # Only the selected page is stored here. The full-scope coverage
+        # counters are recomputed by the worktable after startup.
+        packet = dict(packet, valuation_coverage=None, confirmed_venue_books={})
+    if legacy_frame:
+        # Older venue buckets used kickoff instead of the book deadline.
+        packet = dict(packet, venue_books=[])
+    return dict(packet, rows=rows, positive_offers=positives,
+                live_total=sum(not row.get('upcoming_unranked') for row in rows))
 
 
 def page_etag(version, selection):

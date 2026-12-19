@@ -529,6 +529,21 @@ def test_novig_late_window_prioritizes_verified_main_over_older_alternates():
     assert list(plan) == ["main", "alternate-0", "alternate-1"]
 
 
+def test_novig_due_occurrence_gets_a_slot_among_current_main_renewals():
+    at = stamp('2026-12-19T21:20:02Z')
+    trader = NativeTrading(None, now=lambda: at)
+    for market in ('renewal-a', 'renewal-b', 'renewal-c', 'unattempted'):
+        trader.bindings[market] = dict(venue='novig', event_id=market, market_id=market,
+            _record=dict(event=dict(scheduled_start='2026-12-19T21:30:00Z'),
+                         comparison_source_metadata=dict(alternate=False)))
+        if market != 'unattempted':
+            trader.attempted['novig', market, market] = at - timedelta(seconds=3)
+            trader.priced_expiries[market] = at + timedelta(seconds=1)
+            trader.references[market] = at + timedelta(minutes=5)
+    planned, _ = trader._book_plan('novig')
+    assert list(planned) == ['unattempted', 'renewal-a', 'renewal-b']
+
+
 @pytest.mark.parametrize('oldest', ['near', 'distant'])
 def test_novig_two_urgent_books_leave_one_slot_for_existing_rotation(oldest):
     at = stamp('2026-12-09T15:50:00Z')

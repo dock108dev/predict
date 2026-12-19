@@ -184,6 +184,8 @@ def test_dashboard_cache_validator_tracks_executable_quote_deadlines(tmp_path):
         initial = response()
         original = json.loads(initial.body)
         assert authority(original, 'rows', 'eligible')['eligible']
+        assert original['live_total'] == 3
+        assert [row['id'] for row in original['positive_offers']] == ['eligible', 'alternate', 'book-first']
         first_etag = initial.headers['ETag']
 
         at = NOW + timedelta(seconds=1)
@@ -194,15 +196,23 @@ def test_dashboard_cache_validator_tracks_executable_quote_deadlines(tmp_path):
         assert changed.headers['ETag'] != first_etag
         body = json.loads(changed.body)
         assert body['snapshot_version'] == original['snapshot_version']
-        for key in ('rows', 'positive_offers'):
-            state = authority(body, key, 'eligible')
-            assert state['reason'] == 'reference_stale' and state['eligible'] is False
+        state = authority(body, 'rows', 'eligible')
+        assert state['reason'] == 'reference_stale' and state['eligible'] is False
+        assert body['live_total'] == body['valuation_coverage']['modeled'] == 2
+        assert body['valuation_coverage']['priced'] == 3
+        assert {row['id'] for row in body['positive_offers']} == {'alternate', 'book-first'}
+        ranked = worktable.response(None, None, None, selection, dict(DEFAULT_VIEW, view='ranked'))
+        assert {row['id'] for row in json.loads(ranked.body)['rows']} == {'alternate', 'book-first'}
 
         at = NOW + timedelta(seconds=4)
-        assert response(changed.headers['ETag']).status == 304
+        alternate_expired = response(changed.headers['ETag'])
+        assert alternate_expired.status == 200
+        assert json.loads(alternate_expired.body)['live_total'] == 1
         at = NOW + timedelta(seconds=6)
-        book_expired = response(changed.headers['ETag'])
-        assert authority(json.loads(book_expired.body), 'rows', 'eligible')['reason'] == 'native_book_confirmation_expired'
+        book_expired = response(alternate_expired.headers['ETag'])
+        body = json.loads(book_expired.body)
+        assert authority(body, 'rows', 'eligible')['reason'] == 'native_book_confirmation_expired'
+        assert body['valuation_coverage']['priced'] == 1
 
         at = NOW + timedelta(seconds=8)
         book_first = response(book_expired.headers['ETag'])
@@ -240,6 +250,35 @@ def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_pa
     with (patch('app.dashboard.dashboard_worktable.monotonic', side_effect=lambda: elapsed),
           patch('app.dashboard.dashboard_worktable.utc', side_effect=lambda: NOW + timedelta(seconds=elapsed))):
         asyncio.run(exercise())
+
+
+def test_old_prepared_dashboard_drops_unverifiable_coverage_while_rebuilding(tmp_path):
+    built_at = NOW - timedelta(seconds=6)
+    quote = dict(
+        id='old-quote', league='NBA', family='spread', venue='novig', game='Away at Home',
+        kickoff=(NOW + timedelta(minutes=20)).isoformat(), book_status='fresh',
+        posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='0'),
+        quote_authority=dict(eligible=True, reason=None, book_valid_until=(NOW - timedelta(seconds=1)).isoformat(),
+                             reference_valid_until=(NOW + timedelta(seconds=10)).isoformat()),
+    )
+    prepared = PreparedViews(tmp_path)
+    worktable = DashboardWorktable(prepared, None)
+    packet = dict(
+        rows=[quote], positive_offers=[], read_at=built_at.isoformat(), snapshot_built_at=built_at.isoformat(),
+        worktable=True, snapshot_version='a' * 32, valuation_coverage=dict(priced=255),
+        confirmed_venue_books=dict(venues=[dict(venue='novig', confirmed_priced_markets=255)]),
+        venue_books=[dict(venue='novig', expiries=[dict(at=quote['kickoff'], count=255)])],
+    )
+    with prepared.producer_lock('dashboard'):
+        prepared.publish('dashboard', packet, at=built_at)
+    with patch('app.dashboard.dashboard_worktable.utc', return_value=NOW):
+        response = worktable.response(None, None, None, dict(sport=None, family=None, venue=None), DEFAULT_VIEW)
+    body = json.loads(response.body)
+    assert body['snapshot_state'] == 'refreshing'
+    assert body['valuation_coverage'] is None and body['confirmed_venue_books'] == {} and not body['venue_books']
+    assert body['live_total'] == 0
+    assert body['rows'][0]['book_status'] == 'expired'
+    assert body['rows'][0]['last_calculation']['net_ev_percent'] == '0'
 
 
 def test_prepared_reader_keeps_last_good_through_failure_and_restart(tmp_path):

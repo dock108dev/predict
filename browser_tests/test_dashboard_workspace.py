@@ -120,12 +120,16 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
                     filters=dict(min_depth_usd="25"),
                 )
             )
-        elif url.path == "/api/markets/novig-verify":
+        elif url.path in (
+            "/api/markets/novig-verify",
+            "/api/markets/novig-verify-latest",
+        ):
             query = {key: value[0] for key, value in parse_qs(url.query).items()}
+            latest = url.path.endswith("-latest")
             checks.append(query)
             if query["offer"] == saved["id"] and len(checks) == 1:
                 held.append(route)
-            elif query["revision"] == previous_revision:
+            elif query.get("revision") == previous_revision:
                 route.fulfill(
                     status=410, json=dict(reason="novig_snapshot_unavailable")
                 )
@@ -134,7 +138,10 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
                     json=dict(
                         kind="novig-read-only-comparison",
                         offer_id=query["offer"],
-                        revision=query["revision"],
+                        revision="e" * 64 if latest else query["revision"],
+                        observation_source="latest_database_quote"
+                        if latest
+                        else "database",
                         dashboard=dict(
                             stake_usd="25",
                             stake_ev_as_displayed="0.00%",
@@ -226,20 +233,160 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
         dialog.get_by_role("button", name="Close", exact=True).click()
         select_first()
         expect(page.locator("#dashboard-verification-status")).to_contain_text(
-            "This exact revision is outside retention. Return to Markets, refresh, and open the latest quote."
+            "Exact quote evidence is unavailable. The displayed revision is outside retention."
         )
         expect(inspect_verify).to_be_enabled()
         assert checks[-1] == dict(
             offer=saved["id"], revision=previous_revision, stake="40"
         )
-        expect(result).to_contain_text(
-            "Current ask 1.82x (-122) · $25.00 stake · EV unavailable"
+        result.get_by_role("button", name="Verify latest quote").click()
+        expect(
+            result.get_by_role("heading", name="Latest committed Markets quote")
+        ).to_be_visible()
+        expect(result.locator("code")).to_have_attribute("title", "e" * 64)
+        assert checks[-1] == dict(offer=saved["id"], stake="40")
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [390, 1360])
+def test_worktable_expires_novig_during_304_and_delayed_reads(width):
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def clock(seconds):
+        return (at + timedelta(seconds=seconds)).isoformat()
+
+    def quote(identity, label, book, reference, *, alternate=False):
+        return dict(
+            offer(),
+            id=identity * 64,
+            revision=identity * 64,
+            market_id="test-" + identity,
+            pull_id="native:" + identity * 64,
+            bet_id=identity,
+            venue="novig",
+            selection_label=label,
+            kickoff=clock(3600),
+            eligible_until=clock(3600),
+            book_status="fresh",
+            line_role="alternate" if alternate else "main",
+            native_source={"provider": "novig"},
+            upcoming=True,
+            display=dict(posted_odds="+125", fair_odds="+100", net_ev="+12.50%"),
+            posted=dict(native_price_probability="4/9"),
+            calculation=dict(
+                status="positive",
+                net_ev_ratio="1/8",
+                net_ev_percent="12.5",
+                basis_usd="25",
+            ),
+            times=dict(source_at=clock(0)),
+            liquidity={},
+            quote_authority=dict(
+                environment="production",
+                book_valid_until=clock(book),
+                reference_valid_until=clock(reference),
+                eligible=not alternate,
+                reason="alternate_line" if alternate else None,
+            ),
         )
-        result.get_by_role("button", name="Verify current quote").click()
-        expect(result.locator("code")).to_have_attribute("title", saved["revision"])
-        assert checks[-1] == dict(
-            offer=saved["id"], revision=saved["revision"], stake="25"
-        )
+
+    main = quote("a", "Expiring book", 12, 30)
+    alternate = quote("b", "Alternate comparison", 30, 17, alternate=True)
+    state = "initial"
+    seen = []
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            seen.append((state, route.request.headers.get("if-none-match")))
+            if state == "304":
+                route.fulfill(status=304)
+                return
+            is_initial = state == "initial"
+            delayed = state == "delayed"
+            is_ranked = parse_qs(url.query).get("view") == ["ranked"]
+            packet_rows = [alternate] if is_initial else [main, alternate]
+            route.fulfill(
+                json=dict(
+                    rows=packet_rows,
+                    total=len(packet_rows),
+                    offset=0,
+                    read_at=clock(0),
+                    positive_offers=packet_rows,
+                    source_authority="official_venue_apis",
+                    filters=dict(min_depth_usd="25"),
+                    worktable=True,
+                    snapshot_version="initial" if is_initial else "live",
+                    snapshot_etag="initial"
+                    if is_initial
+                    else "live-" + ("ranked" if is_ranked else "upcoming"),
+                    snapshot_built_at=clock(0),
+                    served_at=clock(13 if delayed else 0),
+                    snapshot_state="delayed" if delayed else "ready",
+                    snapshot_valid_until=clock(60),
+                    snapshot_expires_at=clock(150),
+                )
+            )
+        elif (
+            url.path == "/api/research/dashboard-liquidity"
+            and reply_to_initial_win_target(route)
+        ):
+            return
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        tab = browser.new_page(viewport={"width": width, "height": 844})
+        tab.clock.install(time=at)
+        tab.add_init_script("window.EventSource = class {close(){}};")
+        tab.route("**/*", serve)
+        tab.goto("http://predict.fixture/")
+        expect(
+            tab.get_by_role("row").filter(has_text="Alternate comparison")
+        ).to_be_visible()
+        refresh = tab.get_by_role("button", name="Refresh Dashboard")
+        state = "live"
+        refresh.click()
+        main_row = tab.get_by_role("row").filter(has_text="Expiring book")
+        alternate_row = tab.get_by_role("row").filter(has_text="Alternate comparison")
+        expect(main_row.locator(".dashboard-quoted-ev")).to_have_text("+12.50%")
+        arrivals = tab.get_by_role("region", name="New +EV")
+        expect(
+            arrivals.get_by_role("button", name=re.compile("Expiring book"))
+        ).to_be_visible()
+
+        state = "304"
+        with tab.expect_response(
+            lambda response: (
+                response.status == 304 and "/api/research/dashboard?" in response.url
+            )
+        ):
+            tab.clock.run_for(12_100)
+        assert any(mode == "304" and etag for mode, etag in seen)
+        expect(main_row).to_contain_text("Saved price")
+        expect(main_row).to_contain_text("Saved EV")
+        expect(
+            arrivals.get_by_role("button", name=re.compile("Expiring book"))
+        ).to_have_count(0)
+        expect(alternate_row.locator(".dashboard-quoted-ev")).to_have_text("+12.50%")
+
+        state = "delayed"
+        with tab.expect_response("**/api/research/dashboard?*"):
+            refresh.click()
+        expect(main_row).to_contain_text("Saved EV")
+        expect(alternate_row.locator(".dashboard-quoted-ev")).to_have_text("+12.50%")
+        state = "304"
+        tab.clock.run_for(6_000)
+        expect(alternate_row).to_contain_text("Saved fair")
+        expect(alternate_row).to_contain_text("Saved EV")
+        assert tab.evaluate("document.documentElement.scrollWidth === innerWidth")
         browser.close()
 
 
@@ -591,10 +738,18 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         )
 
     first, second = quote("a", "NCAAB", "2"), quote("b", "NHL", "8")
-    first.update(family="spread", line_role="unknown", sportsbook_line_role="alternate",
-                 times=dict(source_at=at.isoformat()))
-    second.update(family="total", line_role="unknown", sportsbook_line_role="main",
-                  times=dict(source_at=at.isoformat()))
+    first.update(
+        family="spread",
+        line_role="unknown",
+        sportsbook_line_role="alternate",
+        times=dict(source_at=at.isoformat()),
+    )
+    second.update(
+        family="total",
+        line_role="unknown",
+        sportsbook_line_role="main",
+        times=dict(source_at=at.isoformat()),
+    )
     first["other_quotes"] = [dict(quote("d", "NCAAB", "1"), bet_id="a", venue="novig")]
     replacement = quote("c", "NBA", "6")
 
@@ -652,7 +807,9 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
                     served_at=(at + timedelta(seconds=served_after)).isoformat(),
                     snapshot_built_at=built.isoformat(),
                     snapshot_valid_until=(built + timedelta(seconds=30)).isoformat(),
-                    snapshot_expires_at=(built + timedelta(seconds=150 if revision else 600)).isoformat(),
+                    snapshot_expires_at=(
+                        built + timedelta(seconds=150 if revision else 600)
+                    ).isoformat(),
                     focused_updates=True,
                     focused_scopes=True,
                     ranked_offers=[second],
@@ -740,8 +897,12 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         expect(rows.first.locator(".market-age")).to_be_hidden()
         expect(rows.first.locator(".market-bet")).to_contain_text("Alternate")
         expect(rows.nth(1).locator(".market-bet")).to_contain_text("Main line")
-        expect(page.locator("#dashboard-rows")).not_to_contain_text("Main line unverified")
-        expect(page.locator("#dashboard-status")).to_have_text("Predict collection delayed for Novig.")
+        expect(page.locator("#dashboard-rows")).not_to_contain_text(
+            "Main line unverified"
+        )
+        expect(page.locator("#dashboard-status")).to_have_text(
+            "Predict collection delayed for Novig."
+        )
         served_after = 301
         refresh.click()
         updating = page.get_by_text(
@@ -3889,7 +4050,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         with page.expect_request("**/api/research/dashboard?*"):
             page.clock.run_for(30_000)
         expect(snapshot_clock).to_be_hidden()
-        expect(status).not_to_contain_text('Board refresh delayed.')
+        expect(status).not_to_contain_text("Board refresh delayed.")
         expect(table.get_by_text("+120", exact=True)).to_be_visible()
         expect(positive).to_have_count(0 if legacy_frame else 21)
         assert page.evaluate("window.scrollY") == 420

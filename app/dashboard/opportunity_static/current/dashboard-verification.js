@@ -6,13 +6,16 @@ import {node, usd} from './workspace-ui.js';
 
 const reasons = {
   invalid_novig_verification_request: 'This quote identity could not be verified.',
-  novig_snapshot_unavailable: 'This exact revision is outside retention. Return to Markets, refresh, and open the latest quote.',
+  novig_snapshot_unavailable: 'Exact quote evidence is unavailable. The displayed revision is outside retention.',
+  novig_latest_quote_unavailable: 'No latest Markets quote is available for this selection.',
   novig_quote_outside_scope: 'Verification requires a Novig Production full-game moneyline, spread, or total.',
   novig_verification_busy: 'Verification is busy. Try again shortly.',
   novig_verification_timeout: 'Verification timed out. Try again.',
   novig_collection_stopped: 'Novig collection is stopped.',
   not_pregame: 'The fixture is no longer pregame.',
   paper_connection_unavailable: 'Signed Paper access is unavailable.',
+  paper_participant_roles_conflict: 'Paper team roles could not be matched to the recorded selection.',
+  paper_participant_roles_unverified: 'Paper did not confirm the home and away teams.',
   paper_exact_market_unavailable: 'No exact Paper market was found.',
   paper_insufficient_depth: 'Paper could not support the full size.',
   paper_price_movement_limit: 'Paper’s limit exceeds the recorded price.',
@@ -65,7 +68,7 @@ function modeledFields(label, result) {
   return shown;
 }
 
-export function verificationCards(packet, selected) {
+export function verificationCards(packet, selected, latest = false) {
   const {dashboard, production, paper} = packet;
   const paperAt = paper?.book_receipt?.received_at;
   const productionAt = production?.book?.received_at || production?.book_receipt?.received_at;
@@ -90,13 +93,13 @@ export function verificationCards(packet, selected) {
     referenceChecked && 'Saved reference checked ' + referenceChecked + '.',
     skew !== null && `Book receipts ${skew.toFixed(3)} seconds apart.`,
   ].filter(Boolean).join(' '), 'dashboard-verification-caption research-muted');
-  const saved = card('Recorded Markets quote', [
+  const saved = card(latest ? 'Latest committed Markets quote' : 'Recorded Markets quote', [
     ['Revision checked', revision], ['Ask', quotePrice(dashboard.book, dashboard.posted_odds)],
     [stakeEVLabel, dashboard.stake_ev_as_displayed || unavailable],
     ['Fair odds', dashboard.fair_odds || unavailable],
     ...modeledFields('$25 net win', dashboard.recorded_net_win),
   ], [
-    selected.older ? 'The Saved EV uses this earlier revision. The ask shown when you selected the row was ' + selected.displayedPrice + '.' : null,
+    !latest && selected.older ? 'The Saved EV uses this earlier revision. The ask shown when you selected the row was ' + selected.displayedPrice + '.' : null,
     savedAt && 'Observed ' + evidenceClock(savedAt), revisionNote,
     verificationReason(dashboard.stake_calculation?.reason),
   ]);
@@ -118,6 +121,7 @@ export function verificationCards(packet, selected) {
       number(paper?.sizing?.best_ask_ev) !== null ? [['Best ask EV', ev(paper.sizing.best_ask_ev)]] : []),
   ], [
     paperAt && 'Observed ' + evidenceClock(paperAt),
+    paper?.status === 'observed' && paper?.participant_basis && 'Paper confirmed the recorded selection.',
     verificationReason(paper?.reason || paper?.sizing?.reason),
     paper?.reference_status === 'unavailable' && 'No recorded sportsbook reference is available to calculate EV.',
     approvalNote,

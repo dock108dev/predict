@@ -6,6 +6,9 @@ DASHBOARD_WIN_TARGET_BROWSER = "browser_tests/test_dashboard_win_target.py"
 DASHBOARD_WIN_TARGET_CASES = tuple(
     f"{DASHBOARD_WIN_TARGET_BROWSER}::DashboardWinTarget::{name}"
     for name in ("test_win_target_on_phone", "test_win_target_in_split_view")
+) + (
+    f"{DASHBOARD_WIN_TARGET_BROWSER}::NovigProductionQuoteJourney::"
+    "test_markets_games_and_win_25_share_the_committed_revision",
 )
 DASHBOARD_WORKSPACE_BROWSER = "browser_tests/test_dashboard_workspace.py"
 DASHBOARD_WORKSPACE_SQL_BROWSER = "browser_tests/test_dashboard_workspace_sql.py"

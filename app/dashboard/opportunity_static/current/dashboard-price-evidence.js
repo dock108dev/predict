@@ -43,8 +43,12 @@ export function calculationReason(reason) {
 export function quoteExecutionReason(authority, now) {
   if (!authority) return null;
   if (!authority.eligible) return calculationReason(authority.reason);
-  if (Date.parse(authority.book_valid_until) <= now) return calculationReason('native_book_confirmation_expired');
-  if (Date.parse(authority.reference_valid_until) <= now) return calculationReason('reference_stale');
+  return calculationReason(quoteDeadlineReason(authority, now));
+}
+
+export function quoteDeadlineReason(authority, now) {
+  if (Date.parse(authority?.book_valid_until) <= now) return 'native_book_confirmation_expired';
+  if (Date.parse(authority?.reference_valid_until) <= now) return 'reference_stale';
   return null;
 }
 

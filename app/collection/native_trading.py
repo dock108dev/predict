@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import Counter, defaultdict
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from datetime import timedelta
 from itertools import count, islice
 from time import monotonic
@@ -91,7 +91,9 @@ class NativeTrading:
         self.priced_expiries = {}
         self.novig_priority_turn = False
         self.last_pruned = None
-        self.publication_turn = asyncio.Lock()
+        self.publication_turn = asyncio.Condition()
+        self.publication_active = False
+        self.due_publications = 0
         self.pending_publications = {}
         self.prophetx = None
         self.stream = None
@@ -232,7 +234,8 @@ class NativeTrading:
             return read_all(db)
 
     def monitor_admission_idle(self):
-        return getattr(getattr(self.owner.service, 'sink', None), 'sgo_monitor_admission_idle', None)
+        service = getattr(self.owner, 'service', None)
+        return getattr(getattr(service, 'sink', None), 'sgo_monitor_admission_idle', None)
 
     def write(self, observations, *, timing=None):
         from psycopg.errors import LockNotAvailable
@@ -390,6 +393,24 @@ class NativeTrading:
                 if self.pending_publications.get(key) is ticket:
                     del self.pending_publications[key]
 
+    @asynccontextmanager
+    async def _publication_slot(self, *, due):
+        turn = self.publication_turn
+        async with turn:
+            self.due_publications += int(due)
+            try:
+                await turn.wait_for(lambda: not self.publication_active and (due or not self.due_publications))
+                self.publication_active = True
+            finally:
+                self.due_publications -= int(due)
+                turn.notify_all()
+        try:
+            yield
+        finally:
+            async with turn:
+                self.publication_active = False
+                turn.notify_all()
+
     async def _save_pending(self, tickets, *, timing, wait_for_sgo_turn):
         from psycopg.errors import LockNotAvailable, QueryCanceled
 
@@ -401,7 +422,7 @@ class NativeTrading:
             entries = values[start : start + WRITE_BATCH]
             submitted = self.now().isoformat()
             batch_started = monotonic()
-            monitor_wait = 0.0
+            monitor_wait = publication_turn_wait = 0.0
             retried = False
             sample = {} if timing is not None or any(book.get("_record") for _, book in entries) else None
             while True:
@@ -414,7 +435,13 @@ class NativeTrading:
                     await owned_thread(monitor_idle.wait, .25)
                     monitor_wait += monotonic() - waiting
                     continue
-                async with self.publication_turn:
+                waiting_for_turn = monotonic()
+                # A due exact book can pass queued catalog writes at a
+                # transaction boundary. A settled SGO page keeps its turn.
+                due = bool(timing and timing.get('pregame_main') and
+                           timing.get('book_valid_until') and stamp(timing['book_valid_until']) > self.now())
+                async with self._publication_slot(due=due):
+                    publication_turn_wait += monotonic() - waiting_for_turn
                     # Once selected, the batch stays fixed through commit.
                     # A newer receipt can only replace a waiting ticket.
                     batch = {key: ticket for key, ticket in entries
@@ -450,6 +477,7 @@ class NativeTrading:
                 self.progress["pending_publications_replaced"] = self.progress.get("pending_publications_replaced", 0) + skipped
             if sample is not None:
                 sample.update(submitted_at=submitted, monitor_wait_ms=round(monitor_wait * 1000, 3),
+                              local_publication_queue_ms=round(publication_turn_wait * 1000, 3),
                               save_batch_ms=round((monotonic() - batch_started) * 1000, 3))
                 for witness in sample.get("notice_witnesses", ()):
                     plan = self.planned_books.get(witness["venue"], {}).get(
@@ -559,8 +587,13 @@ class NativeTrading:
         with self.connector() as db:
             # A frame already entering the writer commits ahead of this read.
             # Later submissions from a lost subscription are fenced in write().
-            if not db.execute("SELECT pg_try_advisory_lock_shared(%s) acquired", (PUBLICATION_LOCK,)).fetchone()["acquired"]:
-                return None
+            # Release the barrier before scanning the heads. A gap image that
+            # races a replacement is compared with the exact current stream
+            # witness again under the writer lock.
+            with db.transaction():
+                if not db.execute("SELECT pg_try_advisory_xact_lock_shared(%s) acquired",
+                                  (PUBLICATION_LOCK,)).fetchone()["acquired"]:
+                    return None
             at = self.now()
             rows = db.execute(
                 """SELECT id,book,record,NULL::timestamptz lost_at FROM public.native_trading_offer
@@ -874,13 +907,14 @@ class NativeTrading:
                     and self.attempted.get(key, oldest) <= last_attempt
                 )
                 audit_window = venue == 'novig' and _novig_audit_window(starts, at)
-                main_pregame = (venue == 'novig' and (hot or audit_window)
-                                and _novig_confirmation_window(starts, at) and self._novig_main_line(sides))
+                main_pregame = (venue == 'novig' and _novig_confirmation_window(starts, at)
+                                and self._novig_main_line(sides))
                 if main_pregame or (hot and audit_window):
-                    self.novig_priority_turn = True
+                    self.novig_priority_turn |= hot or audit_window
                     if can_renew or (due_at <= at and (expiry is None or expiry <= deadline)):
-                        live = expiry is not None and at < expiry
-                        pregame.append((not main_pregame, not live, expiry if live else at, due_at, row))
+                        # A market with no recent turn must get a slot even
+                        # when all three current books are near expiry.
+                        pregame.append((not main_pregame, not audit_window, due_at, not hot, row))
                 elif can_renew:
                     renewal.append((expiry <= at, not near, expiry, row))
             urgent = [row for *_, row in sorted(pregame)[:limit]]
@@ -1121,6 +1155,9 @@ class NativeTrading:
                     timing["ordered_queue_ms"] = round((started - enqueued) * 1000, 3)
                     accepted = await self.save(chunk, timing=timing)
                     timing.update(accepted=accepted, writer_total_ms=round((monotonic() - started) * 1000, 3))
+                    if (committed := timing.get("commit_observed_by")) and (deadline := timing.get("book_valid_until")):
+                        timing["book_remaining_ms_at_commit"] = round(
+                            (stamp(deadline) - stamp(committed)).total_seconds() * 1000, 3)
                     self.progress["novig_detail_publications"] = [
                         *self.progress.get("novig_detail_publications", ())[-11:], timing
                     ]
@@ -1134,10 +1171,11 @@ class NativeTrading:
             tasks.create_task(publish_batches())
             async with aclosing(self._novig_batches(novig, plan, cutoff)) as received:
                 async for urgent, batch, timing in received:
-                    await batches.put((0 if urgent else 1, next(orders), iter(batch.items()),
+                    priority = 0 if timing and timing.get('pregame_main') else 1 if urgent else 2
+                    await batches.put((priority, next(orders), iter(batch.items()),
                                        len(batch), timing, monotonic()))
                     queued = True
-            await batches.put((2, next(orders), None, 0, None, None))
+            await batches.put((3, next(orders), None, 0, None, None))
         return queued
 
     def _record_novig_attempts(self, attempts):
@@ -1147,6 +1185,8 @@ class NativeTrading:
             record_attempts(db, attempts)
 
     async def _novig_batches(self, novig, plan, cutoff):
+        from .bulk_checkpoint import owned_thread
+
         def revoke(proof, reason, bindings):
             received = proof["received_at"]
             return {
@@ -1182,14 +1222,13 @@ class NativeTrading:
                       for key in outcomes}
         trail_writes = []
         turn_ended = False
+        monitor_idle = self.monitor_admission_idle()
 
         def in_trail(outcome):
-            return outcome['starts_at'] is not None and _novig_audit_window(outcome['starts_at'], selected_at)
+            return outcome['starts_at'] is not None and _novig_confirmation_window(outcome['starts_at'], selected_at)
 
         async def record_attempts(rows):
             if rows:
-                from .bulk_checkpoint import owned_thread
-
                 try:
                     await owned_thread(self._record_novig_attempts, rows)
                 except Exception as exc:
@@ -1198,11 +1237,24 @@ class NativeTrading:
                 else:
                     self.progress.pop('novig_t10_trail_error', None)
 
-        async def read_detail(eid, mid, sides):
+        async def read_detail(eid, mid, sides, *, due_main=False):
             outcome = outcomes[eid, mid]
+            admission_wait_ms = 0.0
+            if due_main and monitor_idle is not None and not monitor_idle.is_set():
+                # The paid page owns this turn. Wait before spending the
+                # book's lifetime, within the original collection cutoff.
+                waiting = monotonic()
+                remaining = max(0, (cutoff - self.now()).total_seconds())
+                if not await owned_thread(monitor_idle.wait, remaining):
+                    outcome['reason'] = SGO_MONITOR_ADMISSION_PENDING
+                    return None
+                admission_wait_ms = round((monotonic() - waiting) * 1000, 3)
 
             def dispatched(at):
                 if turn_ended or not self.enabled('novig'):
+                    return False
+                if due_main and monitor_idle is not None and not monitor_idle.is_set():
+                    outcome['reason'] = SGO_MONITOR_ADMISSION_PENDING
                     return False
                 self.attempted['novig', eid, mid] = at
                 attempts['dispatched'] += 1
@@ -1239,17 +1291,24 @@ class NativeTrading:
                 outcome['valid_until'] = max(stamp(book['valid_until']) for book in ready.values())
                 outcome['reason'] = None
                 operations[eid, mid]['validated_offers'] = sorted(ready)
+                operations[eid, mid]['book_sequence'] = detail.receipt.get('sequence')
             if outcome['started_at'] is None:
                 # A shared request can return a usable receipt without this
                 # turn initiating another HTTP request for the same market.
                 requested = (detail.receipt or {}).get('requested_at')
-                outcome['reason'] = 'coalesced_request' if requested else detail.reason or 'no_request_started'
+                outcome['reason'] = ('coalesced_request' if requested else
+                                     outcome['reason'] or detail.reason or 'no_request_started')
                 if requested:
                     key = 'novig', eid, mid
                     requested = stamp(requested)
                     self.attempted[key] = max(requested, self.attempted.get(key, requested))
             if ready:
                 return True, ready, dict(event_id=eid, market_id=mid, offer_ids=sorted(ready),
+                    pregame_main=due_main, admission_wait_before_http_ms=admission_wait_ms,
+                    kickoff=outcome['starts_at'].isoformat() if outcome['starts_at'] else None,
+                    book_sequence=operations[eid, mid]['book_sequence'],
+                    book_valid_until=outcome['valid_until'].isoformat(),
+                    requested_at=detail.receipt.get('requested_at'),
                     operation_id=operations[eid, mid]['operation_id'],
                     attempt_id=operations[eid, mid].get('attempt_id'),
                     receipt_sha256=detail.receipt['sha256'], receipt_at=detail.receipt['received_at'],
@@ -1270,8 +1329,8 @@ class NativeTrading:
                 outcome = outcomes[eid, mid]
                 starts = outcome['starts_at']
                 pregame_main = starts and _novig_confirmation_window(starts, at) and self._novig_main_line(sides)
-                audit_book = in_trail(outcome) and any((until := self.references.get(cid)) and until > at
-                                                       for cid in sides)
+                audit_book = starts and _novig_audit_window(starts, selected_at) and any(
+                    (until := self.references.get(cid)) and until > at for cid in sides)
                 # These clocks belong to the previously accepted market and
                 # phase metadata. Refresh them normally as they approach expiry.
                 usable_through = at + timedelta(seconds=REQUEST_SPACING_SECONDS)
@@ -1282,10 +1341,8 @@ class NativeTrading:
                 if not (pregame_main or audit_book):
                     cached.append((eid, mid, sides))
                     continue
-                result = await read_detail(eid, mid, sides)
+                result = await read_detail(eid, mid, sides, due_main=pregame_main)
                 if result is not None:
-                    if pregame_main:
-                        result[2]["pregame_main"] = True
                     yield result
 
             # Only use the existing identity/phase evidence. The same turn
@@ -1345,7 +1402,10 @@ class NativeTrading:
                                 outcomes[eid, mid]['reason'] = 'market_withdrawn'
                                 yield True, revoke(witness, unavailable, sides), None
                                 continue
-                    result = await read_detail(eid, mid, sides)
+                    at = self.now()
+                    starts = outcomes[eid, mid]['starts_at']
+                    due_main = starts and _novig_confirmation_window(starts, at) and self._novig_main_line(sides)
+                    result = await read_detail(eid, mid, sides, due_main=bool(due_main))
                     if result is not None:
                         for cid in result[1]:
                             pending.pop(cid, None)

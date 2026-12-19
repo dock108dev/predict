@@ -17,7 +17,10 @@ from app.comparison.native_observation import IDENTITY, STREAM_BOOK_SOURCES, quo
 from app.comparison.pregame_valuation import decimal_display
 from app.comparison.snapshot_fee_outcome import VENUES
 from .current_pregame_depth import unknown
-from .native_trading_quote import assess_quote, legacy_main_books_sql, line_role_sql
+from .native_trading_quote import (
+    NOVIG_PRODUCTION_SOURCE, REFERENCE_CONFIRMATION_AGE, assess_quote, expiry_reason, legacy_main_books_sql,
+    line_role_sql,
+)
 from .native_trading_schedule import occurrence_groups, schedule_display, schedule_matches
 from .pregame_known_withdrawals import phase_closed, reference_known_unavailable
 from .store import hashed, stamp
@@ -300,7 +303,7 @@ def _dashboard_row(row, found):
             )
         if found.get("dashboard_depth"):
             values.pop("last_calculation", None)
-        elif row['venue'] == 'novig' and found['book_reason'] == BOOK_GAP:
+        elif row['venue'] == 'novig' and (found['book_reason'] == BOOK_GAP or found.get('dashboard_evidence_expired')):
             if recorded := _stored_calculation(row, found.get('committed_depth'), found.get('committed_calculation')):
                 values['last_calculation'] = recorded
         row.update(values)
@@ -347,6 +350,8 @@ def _dashboard_row(row, found):
         row["book_status"] = "fresh"
     elif gap:
         row["book_status"] = "needs_recheck"
+    elif found.get('dashboard_evidence_expired') == BOOK_CONFIRMATION_EXPIRED:
+        row["book_status"] = "expired"
     else:
         row["book_status"] = "unobserved"
     if not fresh and not gap:
@@ -419,6 +424,8 @@ def _rank_dashboard_depth(db, rows, *, at, mode, stake, shortest, longest):
         old_deadline = row.get("execution_valid_until")
         legacy = (row.get("observed") and not row["committed_depth"] and old_deadline
                   and old_deadline <= row["published_at"])
+        if row.get('dashboard_evidence_expired') == BOOK_CONFIRMATION_EXPIRED and price:
+            coverage["execution_recheck"] = coverage.get("execution_recheck", 0) + 1
         if not row["fresh"] or not price:
             continue
         coverage["priced"] += 1
@@ -989,6 +996,15 @@ def _current_market_heads(
             _wire_ratio_bound(price, "<=", "shortest"),
             _wire_ratio_bound(price, ">=", "longest"),
         ))
+        # Expired observations must not crowd fresh candidates out of the
+        # focused read cap. The joined confirmation check below can still
+        # remove a reference that expired or changed inside these bounds.
+        reference_age = int(REFERENCE_CONFIRMATION_AGE.total_seconds())
+        qualifies += f""" AND CASE WHEN o.venue='novig' AND o.receipt_source='{NOVIG_PRODUCTION_SOURCE}'
+            THEN ({execution_until})>%(at)s AND o.reference_valid_until>%(at)s
+                AND (snap."row"->>'reference_checked_at')::timestamptz
+                    + interval '{reference_age} seconds'>%(at)s
+            ELSE true END"""
         membership = (
             f"WHERE ((({horizon_filter}) AND o.active AND {book_eligible}"
             f" AND o.reference_valid_until IS NOT NULL AND ({scope_filter}{update_filter}) AND {qualifies})"
@@ -1334,6 +1350,20 @@ def dashboard(
         qualified=qualified, stake=stake, shortest=shortest, longest=longest, filter_odds=filter_odds,
         observed=True, worktable=worktable,
     )
+    if not worktable:
+        # The direct and focused endpoints also serve ranked Markets data.
+        # Games and Verify still need the observed quote after its deadlines.
+        for row in {row['id']: row for row in (*current, *tracked.values())}.values():
+            authority = row.get('quote_authority') or {}
+            if authority.get('environment') != 'production' or not row['fresh']:
+                continue
+            reason = expiry_reason(at=at, book_valid_until=authority['book_valid_until'],
+                                   reference_valid_until=authority['reference_valid_until'])
+            if reason == BOOK_CONFIRMATION_EXPIRED:
+                row.update(fresh=False, execution_expired=True, book_reason=reason,
+                           dashboard_evidence_expired=reason, net_ev=None)
+            elif reason:
+                row.update(reference_expired=True, valuation_gap=reason, dashboard_evidence_expired=reason, net_ev=None)
     start = monotonic()
     price_available = any(
         row["fresh"] and row["posted_odds"] is not None for row in current
@@ -1369,6 +1399,7 @@ def dashboard(
             row
             for row in current
             if row["posted_odds"] is not None and row["net_ev"] is None
+            and row.get('dashboard_evidence_expired') != BOOK_CONFIRMATION_EXPIRED
         ]
     timings["current_valuation"] = (monotonic() - start) * 1000
     if focused:

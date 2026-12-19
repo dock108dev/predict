@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 import httpx
 from psycopg.types.json import Jsonb
 
+from app.collection.native_trading_identity import team_evidence
 from app.collection.native_trading_novig import roles
 from app.collection.novig_experiment_depth import (
     BOOK_FRESH_SECONDS, BOOK_LEVELS, CATALOG_FRESH_SECONDS, EVENT_FRESH_SECONDS, MARKETS_PATH,
@@ -105,10 +106,14 @@ def change_control(db, action):
 def paper_source(record):
     event = record['event']
     labels = {identity: name for name, identity in event.get('participants', {}).items()}
+    proof = event.get('native_role_evidence') or {}
+    schedule = proof.get('schedule_matchup') or {}
+    schedule_roles = {side: schedule.get(side) for side in ('home', 'away')}
     return dict(sportradar_id=event.get('shared_provider_ids', {}).get('sportradar_match_urn'),
                 roles={side: event[side] for side in ('home', 'away')},
                 labels={side: labels.get(event[side]) for side in ('home', 'away')},
-                subjects=event.get('native_role_evidence', {}).get('subjects'),
+                subjects=proof.get('subjects'),
+                **({'schedule_roles': schedule_roles} if all(schedule_roles.values()) else {}),
                 market_rules=record['market_identity']['rules'])
 
 
@@ -126,14 +131,20 @@ def enqueue(db, row, ticket, offer, *, decided_at):
                                   CAMPAIGN, decided_at))
 
 
+def _compatible_participant_roles(source_roles, paper_roles):
+    return all(
+        source_roles[side] == paper_roles[side]
+        or source_roles[side].startswith('novig:team:')
+        or paper_roles[side].startswith('novig:team:')
+        for side in ('home', 'away')
+    )
+
+
 def _participant_basis(source, canonical, labels, subjects):
-    source_roles = source['roles']
-    if canonical == source_roles:
+    if canonical == source['roles']:
         return 'same_role_id'
-    for side in ('home', 'away'):
-        left, right = source_roles[side], canonical[side]
-        if left != right and not (left.startswith('novig:team:') or right.startswith('novig:team:')):
-            return None
+    if not _compatible_participant_roles(source['roles'], canonical):
+        return None
     if source.get('subjects') == subjects:
         return 'same_subject_ids'
     # The event already shares one typed Sportradar identity, league and
@@ -143,6 +154,57 @@ def _participant_basis(source, canonical, labels, subjects):
     pair = [name_key(source_labels.get(side) or '') for side in ('home', 'away')]
     if all(pair) and pair[0] != pair[1] and pair == [name_key(labels[side]) for side in ('home', 'away')]:
         return 'same_ordered_team_labels'
+    return None
+
+
+def _participant_catalog_aliases(people, event_id, subjects):
+    items = people.get('items') if isinstance(people, dict) else None
+    if (not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict)
+            or people.get('next') is not None):
+        return None
+    entry = items[0]
+    if (entry.get('eventId') != event_id
+            or entry.get('homeCompetitorId') != subjects['home']
+            or entry.get('awayCompetitorId') != subjects['away']):
+        return None
+    competitors = entry.get('competitors')
+    if not isinstance(competitors, list) or len(competitors) != 2:
+        return None
+    aliases = {}
+    for competitor in competitors:
+        if not isinstance(competitor, dict):
+            return None
+        identity, name = competitor.get('competitorId'), competitor.get('name')
+        if identity not in subjects.values() or not isinstance(name, str) or not name_key(name):
+            return None
+        names = (name, competitor.get('shortName'), competitor.get('symbol'))
+        aliases[identity] = dict(name=name, labels=sorted({name_key(label) for label in names
+                                                         if isinstance(label, str) and label.strip()}))
+    if aliases.keys() != set(subjects.values()):
+        return None
+    home, away = aliases[subjects['home']], aliases[subjects['away']]
+    if set(home['labels']).intersection(away['labels']):
+        return None
+    return dict(home=home, away=away)
+
+
+def _participant_catalog_basis(source, canonical, labels, aliases, start):
+    if not aliases or any(name_key(labels[side]) not in aliases[side]['labels'] for side in ('home', 'away')):
+        return None
+    source_labels = source.get('labels') or {}
+    if all(name_key(source_labels.get(side) or '') in aliases[side]['labels'] for side in ('home', 'away')):
+        return 'same_ordered_paper_catalog_aliases'
+    # Production may have an independently validated full-name schedule
+    # binding even when market labels abbreviate both environments differently.
+    schedule = source.get('schedule_roles')
+    if (not schedule or schedule['home'] == schedule['away']
+            or not _compatible_participant_roles(source['roles'], schedule)
+            or not _compatible_participant_roles(schedule, canonical)):
+        return None
+    paper_roles = {side: team_evidence(aliases[side]['name'], None, 'NCAAB', 'novig', start)['canonical']
+                   for side in ('home', 'away')}
+    if paper_roles == schedule:
+        return 'same_ordered_catalog_team_ids'
     return None
 
 
@@ -208,9 +270,23 @@ def resolve_paper(adapter, decision, source, evidence):
             raise Skip('paper_exact_market_unavailable') from error
         raise Skip('paper_participant_roles_unverified') from error
     basis = _participant_basis(source, canonical, labels, subjects)
+    participant_receipt = None
+    if (not basis and event['league'] == 'NCAAB'
+            and _compatible_participant_roles(source['roles'], canonical)):
+        # The exact occurrence already shares league, kickoff and Sportradar ID.
+        # The signed Paper catalog supplies aliases bound to its ordered market
+        # subjects, including when the two environments give a team different IDs.
+        people, participant_receipt = adapter.fresh_publication(
+            '/v3/catalog/participants', seconds=EVENT_FRESH_SECONDS,
+            query={'event': event_id, 'limit': 2},
+        )
+        aliases = _participant_catalog_aliases(people, event_id, subjects)
+        evidence.update(participant_receipt=participant_receipt, participant_aliases=aliases,
+                        participant_subjects=subjects, participant_labels=labels)
+        basis = _participant_catalog_basis(source, canonical, labels, aliases, start)
     if not basis:
         raise Skip('paper_participant_roles_conflict')
-    evidence.update(participant_basis=basis, participant_labels=labels)
+    evidence.update(participant_basis=basis, participant_labels=labels, participant_subjects=subjects)
     matches = [(mid, binding) for mid, market in markets.items()
                if (binding := _match(event, market, decision, source, subjects, _clock()))]
     if len(matches) != 1:
@@ -243,7 +319,8 @@ def resolve_paper(adapter, decision, source, evidence):
         seen.add(order_id)
         price, quantity = _price_quantity(order)
         levels[price] = levels.get(price, 0) + quantity
-    expires = min(stamp(r['valid_until']) for r in (event_receipt, market_receipt, book_receipt))
+    receipts = (event_receipt, participant_receipt, market_receipt, book_receipt)
+    expires = min(stamp(r['valid_until']) for r in receipts if r is not None)
     evidence.update(book_receipt=book_receipt, sequence=orderbook['seq'], book_valid_until=expires.isoformat(),
                     levels=[{'price': str(p), 'quantity': qty} for p, qty in sorted(levels.items())])
     return levels, expires
