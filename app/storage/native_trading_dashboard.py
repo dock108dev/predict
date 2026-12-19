@@ -719,6 +719,20 @@ def _dashboard_witness_columns(saved, view, witness_scope='true'):
             """
 
 
+def _sportsbook_line_role(reference):
+    """Classify the exact line from complete pairs, independently of EV selection."""
+    return f"""(SELECT CASE WHEN bool_or(pair.role='main') THEN 'main'
+                            WHEN bool_or(pair.role='alternate') THEN 'alternate' END
+        FROM (SELECT CASE WHEN bool_and(input->'alternate'='false'::jsonb) THEN 'main'
+                          WHEN bool_and(input->'alternate'='true'::jsonb) THEN 'alternate' END AS role
+              FROM jsonb_array_elements(
+                  COALESCE(NULLIF({reference}->'required_input_prices','null'::jsonb),
+                           NULLIF({reference}->'prices','null'::jsonb),'[]'::jsonb)) input
+              WHERE input->>'venue' IS NOT NULL AND input->>'alternate' IS NOT NULL
+              GROUP BY input->>'venue',input->>'event_id'
+              HAVING count(*)=2 AND count(DISTINCT input->>'side')=2) pair)"""
+
+
 def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_reference=False,
                          include_inputs=False, exact=False):
     if not ids:
@@ -748,6 +762,7 @@ def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_r
             s.book @? '$.receipts[*] ? (@.status == 200)' has_http_book,
             s.reference->'main_line_evidence' AS reference_main_line,
             s.reference->>'book' AS reference_book,
+            {_sportsbook_line_role('s.reference')} AS sportsbook_line_role,
             checked.reference_checked_at {witnesses}
             {",s.reference" if include_reference else ""}
             {",s.book,s.record" if include_inputs else ""}
@@ -759,6 +774,7 @@ def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_r
         _annotate_quote_lane(row['view'], row['receipt_source'], row['has_http_book'])
         row["view"]["main_line_verified"] = verified_main_line(
             row["view"].get("line_role"), {"main_line_evidence": row["reference_main_line"]})
+        row["view"]["sportsbook_line_role"] = row["sportsbook_line_role"]
     return {row["id"]: row for row in snapshots}
 
 
@@ -774,6 +790,7 @@ def _worktable_reference_checks(db, rows):
             inputs.setdefault(hashed(witnesses), (Jsonb(witnesses), []))[1].append(row)
         row["view"]["main_line_verified"] = verified_main_line(
             row["view"].get("line_role"), {"main_line_evidence": row.pop("reference_main_line")})
+        row["view"]["sportsbook_line_role"] = row.pop("sportsbook_line_role")
     groups = list(inputs.values())
     for start in range(0, len(groups), DASHBOARD_LIVE_MAX_HEADS):
         batch = groups[start:start + DASHBOARD_LIVE_MAX_HEADS]
@@ -953,7 +970,9 @@ def _current_market_heads(
         membership += (f" AND ({book_eligible}{saved})"
                        " AND NULLIF(rank.posted->>'native_price_probability','') IS NOT NULL")
     if main_only:
-        membership += " AND (o.line_role='main' OR snap.reference->'main_line_evidence'='true'::jsonb)"
+        membership += f""" AND (o.line_role='main' OR (o.line_role='unknown'
+            AND COALESCE({_sportsbook_line_role('snap.reference')},
+                CASE WHEN snap.reference->'main_line_evidence'='true'::jsonb THEN 'main' END)='main'))"""
     if compact:
         parameters["first_page_heads"] = compact["selected"]
         candidate_heads = f"({candidate_heads}) AND (o.id=ANY(%(first_page_heads)s) OR o.id=ANY(%(pins)s))"
@@ -990,6 +1009,7 @@ def _current_market_heads(
         worktable_fields = f""",snap."row" AS view, snap.game_link->>'sgo_event_id' source_event_id,
             snap.reference->'main_line_evidence' reference_main_line,
             snap.reference->>'book' reference_book,
+            {_sportsbook_line_role('snap.reference')} sportsbook_line_role,
             o.receipt_source, snap.book @? '$.receipts[*] ? (@.status == 200)' has_http_book,
             {_reference_witnesses('snap.reference')} reference_inputs,
             true show_witnesses

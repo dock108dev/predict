@@ -23,6 +23,16 @@ from tests.pregame_fixture import AT, PregameFixture, page
 from tests import test_research_catalog_sql as fixtures
 
 
+def test_game_preview_compares_both_sides_on_one_exact_number():
+    native = dict(side="home", line="-11", american=-104, book="novig")
+    other_number = dict(side="away", line="11.5", american=100, book="fanduel")
+    matching = dict(side="away", line="11", american=-110, book="caesars")
+    assert data_upcoming._preview_prices([native], [other_number, matching], "spread") == [matching, native]
+    assert data_upcoming._preview_prices([native], [other_number], "spread") == [native]
+    reversed_native = dict(native, side="away", schedule_side="home")
+    assert data_upcoming._preview_prices([reversed_native], [matching], "spread") == [matching, reversed_native]
+
+
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class DataWorkspaceSQL(PregameFixture):
     ingest_linked = fixtures.ResearchCatalogSQL.ingest_linked

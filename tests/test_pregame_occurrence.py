@@ -1,4 +1,6 @@
 from datetime import timedelta
+from json import loads
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +24,8 @@ START = stamp("2026-12-18T21:30:00Z")
     ("NCAAB", "CSU", None, None),
     ("NCAAB", "Charleston Southern Buccaneers", None, "NCAAB:M:D1:NCAA48"),
     ("NCAAB", "Nevada Wolf Pack", None, "NCAAB:M:D1:NCAA466"),
+    ("NCAAB", "Montana Grizzlies", "MONTANA_NCAAB", "NCAAB:M:D1:NCAA441"),
+    ("NCAAB", "Mercyhurst Lakers", "MERCYHURST_LAKERS_NCAAB", "NCAAB:M:D1:NCAA408"),
     ("NCAAB", "UNLV", None, "NCAAB:M:D1:NCAA465"),
     ("NCAAB", "Loyola", None, None),
     ("NCAAB", "Loyola (IL)", None, "NCAAB:M:D1:NCAA371"),
@@ -67,6 +71,37 @@ def test_occurrence_controls_keep_exact_start_roles_and_competing_anchors():
     assert len(group(base, member("kalshi", "earlier", minute=-16))) == 2
     assert len(group(member("sportsgameodds", "baseball", league="MLB", roles=("MLB:BOS","MLB:NYY"),game_number=1),
                      member("kalshi", "game2", league="MLB", roles=("MLB:BOS","MLB:NYY"),game_number=2))) == 2
+
+
+def test_evening_slate_groups_all_three_reported_splits_with_original_roles():
+    evidence = loads(Path(__file__).with_name("fixtures").joinpath(
+        "pregame-occurrence-evening-20261218.json").read_text())
+    for source_id, recorded in evidence.items():
+        source = recorded["source"]
+        start = stamp(source["scheduled_start"])
+        sources = [("sportsgameodds", source), *((row["provider"], row) for row in recorded["native"])]
+        members = [dict(provider=provider, source_id=row["id"], kickoff=stamp(row["scheduled_start"]),
+                        event_id=row["id"] if provider == "sportsgameodds" else f"{provider}:{row['id']}",
+                        league=row["competition"], facts=row, has_offers=provider != "sportsgameodds")
+                   for provider, row in sources]
+        game, = occurrence_groups(None, members, at=start - timedelta(minutes=10))
+        assert game["event_id"] == source_id
+        assert len(game["members"]) == len(sources)
+        kalshi = [m for m in game["members"] if m["provider"] == "kalshi"]
+        assert kalshi
+        if source_id == "3eGHSFiRaaQLcTh5Vt13":
+            assert " vs " in game["title"]
+            assert schedule_matches(game, "Missouri St. at Iowa St.")
+            assert schedule_matches(game, "Iowa State vs Missouri State")
+            assert not schedule_matches(game, "Iowa State vs Iowa State")
+            for venue_member in kalshi:
+                assert venue_member["membership"] == "reviewed_neutral_schedule"
+                assert venue_member["roles"]["home"] == source["away"]
+                assert link(venue_member["facts"], [dict(event=source, canonical_game_id=source_id)])["status"] == "unresolved"
+            unrelated = dict(kalshi[0], facts=dict(kalshi[0]["facts"], occurrence_id="unreviewed"))
+            assert len(occurrence_groups(None, [members[0], unrelated], at=start - timedelta(minutes=10))) == 2
+        else:
+            assert all(m["membership"] == "unique_exact_schedule_and_both_roles" for m in kalshi)
 
 
 def test_verified_abbreviation_search_preserves_exact_member():

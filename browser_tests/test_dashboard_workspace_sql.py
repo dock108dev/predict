@@ -188,7 +188,7 @@ class DashboardUpcoming(PregameFixture):
                 )
                 await expect(banner).to_contain_text("Last confirmed")
                 await expect(row).to_contain_text("Last known price")
-                await expect(row).to_contain_text("Last calculated EV")
+                await expect(row).to_contain_text("Saved EV")
                 await expect(row.locator(".relative-age")).to_have_attribute(
                     "data-age-at", initial["times"]["confirmed_at"]
                 )

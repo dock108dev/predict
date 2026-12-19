@@ -1,0 +1,371 @@
+{
+  "cbcWNJ9WQzRRi17NpOFV": {
+    "source": {
+      "id": "cbcWNJ9WQzRRi17NpOFV",
+      "title": "Pepperdine Waves at Montana Grizzlies",
+      "competition": "NCAAB",
+      "scheduled_start": "2026-12-19T02:00:00.000Z",
+      "home": "sportsgameodds:NCAAB:cbcWNJ9WQzRRi17NpOFV:home",
+      "away": "NCAAB:M:D1:NCAA541",
+      "participants": {
+        "Pepperdine Waves": "NCAAB:M:D1:NCAA541",
+        "Montana Grizzlies": "sportsgameodds:NCAAB:cbcWNJ9WQzRRi17NpOFV:home"
+      },
+      "participant_evidence": {
+        "away": {
+          "label": "Pepperdine Waves",
+          "typed_id": "PEPPERDINE_NCAAB",
+          "status": "resolved"
+        },
+        "home": {
+          "label": "Montana Grizzlies",
+          "typed_id": "MONTANA_NCAAB",
+          "status": "unresolved"
+        }
+      }
+    },
+    "native": [
+      {
+        "id": "346323",
+        "title": "Pepperdine at Montana",
+        "provider": "polymarket_us",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T02:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA441",
+        "away": "NCAAB:M:D1:NCAA541",
+        "participants": {
+          "Montana": "NCAAB:M:D1:NCAA441",
+          "Pepperdine": "NCAAB:M:D1:NCAA541"
+        },
+        "occurrence_id": "346323",
+        "shared_provider_ids": {
+          "sportradar": "7fa1f319-ca88-44b8-911f-a06796e4e006"
+        }
+      },
+      {
+        "id": "KXNCAAMBSPREAD-26DEC18PEPPMONT",
+        "title": "Pepperdine at Montana",
+        "provider": "kalshi",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T02:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA441",
+        "away": "NCAAB:M:D1:NCAA541",
+        "participants": {
+          "Montana": "NCAAB:M:D1:NCAA441",
+          "Pepperdine": "NCAAB:M:D1:NCAA541"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC18PEPPMONT",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA541",
+              "home": "NCAAB:M:D1:NCAA441"
+            },
+            "kickoff": "2026-12-19T02:00:00Z",
+            "milestone": "4bc49ddb-ca6a-58b3-9135-5e97355a8839",
+            "source_sha256": "2bd6804296415c35f49b5b7fda347a71d3b0dc7280860d8a828c6ab91c8f0e5e"
+          }
+        }
+      },
+      {
+        "id": "KXNCAAMBTOTAL-26DEC18PEPPMONT",
+        "title": "Pepperdine at Montana",
+        "provider": "kalshi",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T02:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA441",
+        "away": "NCAAB:M:D1:NCAA541",
+        "participants": {
+          "Montana": "NCAAB:M:D1:NCAA441",
+          "Pepperdine": "NCAAB:M:D1:NCAA541"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC18PEPPMONT",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA541",
+              "home": "NCAAB:M:D1:NCAA441"
+            },
+            "kickoff": "2026-12-19T02:00:00Z",
+            "milestone": "4bc49ddb-ca6a-58b3-9135-5e97355a8839",
+            "source_sha256": "fc327f39371b3d5d010d8c283af25bc0f8d914cbf7d435c4193b83beaa21d4a4"
+          }
+        }
+      },
+      {
+        "id": "KXNCAAMBGAME-26DEC18PEPPMONT",
+        "title": "Pepperdine at Montana",
+        "provider": "kalshi",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T02:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA441",
+        "away": "NCAAB:M:D1:NCAA541",
+        "participants": {
+          "Montana": "NCAAB:M:D1:NCAA441",
+          "Pepperdine": "NCAAB:M:D1:NCAA541"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC18PEPPMONT",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA541",
+              "home": "NCAAB:M:D1:NCAA441"
+            },
+            "kickoff": "2026-12-19T02:00:00Z",
+            "milestone": "4bc49ddb-ca6a-58b3-9135-5e97355a8839",
+            "source_sha256": "5b26ed9851a1ac4d1f2a38636015a4e5f0b982b67d03a02419629bae98560d4e"
+          }
+        }
+      }
+    ]
+  },
+  "3eGHSFiRaaQLcTh5Vt13": {
+    "source": {
+      "id": "3eGHSFiRaaQLcTh5Vt13",
+      "title": "Iowa State Cyclones at Missouri State",
+      "competition": "NCAAB",
+      "scheduled_start": "2026-12-19T02:30:00.000Z",
+      "home": "NCAAB:M:D1:NCAA669",
+      "away": "NCAAB:M:D1:NCAA311",
+      "participants": {
+        "Missouri State": "NCAAB:M:D1:NCAA669",
+        "Iowa State Cyclones": "NCAAB:M:D1:NCAA311"
+      },
+      "participant_evidence": {
+        "away": {
+          "label": "Iowa State Cyclones",
+          "typed_id": "IOWA_STATE_NCAAB",
+          "status": "resolved"
+        },
+        "home": {
+          "label": "Missouri State",
+          "typed_id": "MISSOURI_STATE_NCAAB",
+          "status": "resolved"
+        }
+      }
+    },
+    "native": [
+      {
+        "id": "346324",
+        "title": "Iowa State at Missouri State",
+        "provider": "polymarket_us",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T02:30:00+00:00",
+        "home": "NCAAB:M:D1:NCAA669",
+        "away": "NCAAB:M:D1:NCAA311",
+        "participants": {
+          "Iowa State": "NCAAB:M:D1:NCAA311",
+          "Missouri State": "NCAAB:M:D1:NCAA669"
+        },
+        "occurrence_id": "346324",
+        "shared_provider_ids": {
+          "sportradar": "59e26666-a71a-47ab-80a9-fff2f91ece08"
+        }
+      },
+      {
+        "id": "KXNCAAMBTOTAL-26DEC18MOSUISU",
+        "title": "Missouri St. at Iowa St.",
+        "provider": "kalshi",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T02:30:00+00:00",
+        "home": "NCAAB:M:D1:NCAA311",
+        "away": "NCAAB:M:D1:NCAA669",
+        "participants": {
+          "Iowa St.": "NCAAB:M:D1:NCAA311",
+          "Missouri St.": "NCAAB:M:D1:NCAA669"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC18MOSUISU",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA669",
+              "home": "NCAAB:M:D1:NCAA311"
+            },
+            "kickoff": "2026-12-19T02:30:00Z",
+            "milestone": "9dc84d78-24e2-55aa-9387-4ef69d321eab",
+            "source_sha256": "56d67a63df6e50f71d0e3accd6e18e33bdc91fa0eac109419309ca63799907d9"
+          }
+        }
+      },
+      {
+        "id": "KXNCAAMBSPREAD-26DEC18MOSUISU",
+        "title": "Missouri St. at Iowa St.",
+        "provider": "kalshi",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T02:30:00+00:00",
+        "home": "NCAAB:M:D1:NCAA311",
+        "away": "NCAAB:M:D1:NCAA669",
+        "participants": {
+          "Iowa St.": "NCAAB:M:D1:NCAA311",
+          "Missouri St.": "NCAAB:M:D1:NCAA669"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC18MOSUISU",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA669",
+              "home": "NCAAB:M:D1:NCAA311"
+            },
+            "kickoff": "2026-12-19T02:30:00Z",
+            "milestone": "9dc84d78-24e2-55aa-9387-4ef69d321eab",
+            "source_sha256": "163c7b114bc3db873c066cf94e7aa2c5bf33f1f8754026ef44d3a659ca51575f"
+          }
+        }
+      },
+      {
+        "id": "KXNCAAMBGAME-26DEC18MOSUISU",
+        "title": "Missouri St. at Iowa St.",
+        "provider": "kalshi",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T02:30:00+00:00",
+        "home": "NCAAB:M:D1:NCAA311",
+        "away": "NCAAB:M:D1:NCAA669",
+        "participants": {
+          "Iowa St.": "NCAAB:M:D1:NCAA311",
+          "Missouri St.": "NCAAB:M:D1:NCAA669"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC18MOSUISU",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA669",
+              "home": "NCAAB:M:D1:NCAA311"
+            },
+            "kickoff": "2026-12-19T02:30:00Z",
+            "milestone": "9dc84d78-24e2-55aa-9387-4ef69d321eab",
+            "source_sha256": "a8b97551c5fd587683085f6a95139a4e0ea8c23a7c3382cd64ead39c48a9676d"
+          }
+        }
+      }
+    ]
+  },
+  "EZRQzzuUQc3Izr67W4zo": {
+    "source": {
+      "id": "EZRQzzuUQc3Izr67W4zo",
+      "title": "Mercyhurst Lakers at St. Bonaventure Bonnies",
+      "competition": "NCAAB",
+      "scheduled_start": "2026-12-19T17:00:00.000Z",
+      "home": "NCAAB:M:D1:NCAA596",
+      "away": "sportsgameodds:NCAAB:EZRQzzuUQc3Izr67W4zo:away",
+      "participants": {
+        "Mercyhurst Lakers": "sportsgameodds:NCAAB:EZRQzzuUQc3Izr67W4zo:away",
+        "St. Bonaventure Bonnies": "NCAAB:M:D1:NCAA596"
+      },
+      "participant_evidence": {
+        "away": {
+          "label": "Mercyhurst Lakers",
+          "typed_id": "MERCYHURST_LAKERS_NCAAB",
+          "status": "unresolved"
+        },
+        "home": {
+          "label": "St. Bonaventure Bonnies",
+          "typed_id": "ST_BONAVENTURE_NCAAB",
+          "status": "resolved"
+        }
+      }
+    },
+    "native": [
+      {
+        "id": "350350",
+        "title": "Mercyhurst at St. Bonaventure",
+        "provider": "polymarket_us",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T17:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA596",
+        "away": "NCAAB:M:D1:NCAA408",
+        "participants": {
+          "Mercyhurst": "NCAAB:M:D1:NCAA408",
+          "St. Bonaventure": "NCAAB:M:D1:NCAA596"
+        },
+        "occurrence_id": "350350",
+        "shared_provider_ids": {
+          "sportradar": "4cd37743-0ecf-42bb-bcff-af3e9696d066"
+        }
+      },
+      {
+        "id": "KXNCAAMBTOTAL-26DEC19MHUSBON",
+        "title": "Mercyhurst at St. Bonaventure",
+        "provider": "kalshi",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T17:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA596",
+        "away": "NCAAB:M:D1:NCAA408",
+        "participants": {
+          "Mercyhurst": "NCAAB:M:D1:NCAA408",
+          "St. Bonaventure": "NCAAB:M:D1:NCAA596"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC19MHUSBON",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA408",
+              "home": "NCAAB:M:D1:NCAA596"
+            },
+            "kickoff": "2026-12-19T17:00:00Z",
+            "milestone": "b5b93bce-dd5f-5db4-9058-7b0c00660d56",
+            "source_sha256": "91935b02a5596b7504c63d9a0926c36e0c40f479bd83957fc5e5c6f1805730c1"
+          }
+        }
+      },
+      {
+        "id": "KXNCAAMBSPREAD-26DEC19MHUSBON",
+        "title": "Mercyhurst at St. Bonaventure",
+        "provider": "kalshi",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T17:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA596",
+        "away": "NCAAB:M:D1:NCAA408",
+        "participants": {
+          "Mercyhurst": "NCAAB:M:D1:NCAA408",
+          "St. Bonaventure": "NCAAB:M:D1:NCAA596"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC19MHUSBON",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA408",
+              "home": "NCAAB:M:D1:NCAA596"
+            },
+            "kickoff": "2026-12-19T17:00:00Z",
+            "milestone": "b5b93bce-dd5f-5db4-9058-7b0c00660d56",
+            "source_sha256": "d4cd527893314336722f25161146184c4c94209134f82cde4d4e6495c5160cfb"
+          }
+        }
+      },
+      {
+        "id": "KXNCAAMBGAME-26DEC19MHUSBON",
+        "title": "Mercyhurst at St. Bonaventure",
+        "provider": "kalshi",
+        "competition": "NCAAB",
+        "scheduled_start": "2026-12-19T17:00:00+00:00",
+        "home": "NCAAB:M:D1:NCAA596",
+        "away": "NCAAB:M:D1:NCAA408",
+        "participants": {
+          "Mercyhurst": "NCAAB:M:D1:NCAA408",
+          "St. Bonaventure": "NCAAB:M:D1:NCAA596"
+        },
+        "occurrence_id": "KXNCAAMBGAME-26DEC19MHUSBON",
+        "shared_provider_ids": {},
+        "native_role_evidence": {
+          "schedule": {
+            "roles": {
+              "away": "NCAAB:M:D1:NCAA408",
+              "home": "NCAAB:M:D1:NCAA596"
+            },
+            "kickoff": "2026-12-19T17:00:00Z",
+            "milestone": "b5b93bce-dd5f-5db4-9058-7b0c00660d56",
+            "source_sha256": "c2d3250f971d882c77538092acbbb49c7dccf5c6d3783d81dade3b6ebabc6b43"
+          }
+        }
+      }
+    ]
+  }
+}

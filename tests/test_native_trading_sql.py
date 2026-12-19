@@ -81,6 +81,30 @@ def native_book(db, at, *, source_event_id=None):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_exact_line_role_uses_book_flags_even_at_standard_juice(self):
+        def pair(book, alternate):
+            return [dict(venue=book, event_id="event", side=side, alternate=alternate, price_american=odds)
+                    for side, odds in (("home", -105), ("away", -115))]
+
+        alternate = pair("caesars", True)
+        main = pair("draftkings", False)
+        cases = [
+            (dict(required_input_prices=alternate, prices=alternate), "alternate"),
+            (dict(required_input_prices=alternate + main, prices=alternate), "main"),
+            (dict(prices=main), "main"),
+            (dict(prices=[alternate[0], main[1]]), None),
+            (dict(prices=[alternate[0], alternate[0]]), None),
+            (dict(prices=pair("fanduel", None)), None),
+        ]
+        projection = native_trading_dashboard._sportsbook_line_role("saved.reference")
+        with self.connect() as db:
+            for reference, role in cases:
+                with self.subTest(reference=reference):
+                    self.assertEqual(db.execute(
+                        f"SELECT {projection} AS role FROM (SELECT %s::jsonb AS reference) saved",
+                        (Jsonb(reference),),
+                    ).fetchone()["role"], role)
+
     async def test_ordinary_rest_turn_recovers_exact_kalshi_offer_through_markets(self):
         from email.utils import format_datetime
 

@@ -67,19 +67,33 @@ def validate(query):
     return offset, minimum, maximum
 
 
-def _best_prices(offers):
-    by_side = defaultdict(list)
-    for offer in offers:
-        by_side[offer['side'] or offer.get('label')].append(offer)
-    result = []
-    for side_offers in by_side.values():
-        # Compare prices only on the same exact line. Use the most represented
-        # main line for this side, with a deterministic tie-break.
-        counts = Counter(item['line'] for item in side_offers)
-        line = min(counts, key=lambda key: (-counts[key], str(key)))
-        result.append(min((item for item in side_offers if item['line'] == line),
-                          key=lambda item: (-item['american'], item['book'])))
-    return result
+def _preview_prices(main, books, family):
+    """Use one main number per family, with up to one price for each side."""
+    if not (main or books):
+        return []
+    sides = ('over', 'under') if family == 'total' else ('away', 'home')
+
+    def side(offer):
+        return offer.get('schedule_side', offer['side'])
+
+    def number(offer):
+        if family == 'moneyline':
+            return None
+        line = Fraction(offer['line'])
+        return -line if family == 'spread' and side(offer) == 'away' else line
+
+    if main:
+        selected = number(main[0])
+    else:
+        counts = Counter(map(number, books))
+        selected = min(counts, key=lambda line: (-counts[line], str(line)))
+    # Native prices lead in their existing rank order. A reference can fill
+    # the other side only on the same number, without being treated as EV.
+    picks = {}
+    for offer in (*main, *sorted(books, key=lambda item: (-item['american'], item['book']))):
+        if number(offer) == selected:
+            picks.setdefault(side(offer), offer)
+    return [picks[role] for role in sides if role in picks]
 
 
 def _reference_lines(db, games, families, *, at, in_range, detail=False):
@@ -137,8 +151,9 @@ def _venue_line(mark):
     if not price or not (mark['executable'] or saved):
         return None
     role = quote['line_role']
-    if verified_main_line(role, mark['reference']):
-        role = 'main'
+    if role == 'unknown':
+        role = quote.get('sportsbook_line_role') or (
+            'main' if verified_main_line(role, mark['reference']) else role)
     value = dict(
         label=quote['selection_label'], side=quote['side'], line=quote['line'],
         american=int(price), book=quote['venue'], role=role, period=quote['period'],
@@ -208,13 +223,17 @@ def read(connector, query, *, at=None):
             by_occurrence = dict(list(by_occurrence.items())[offset:offset + PAGE_SIZE])
         slots = defaultdict(list)
         native_members, reference_members = {}, {}
+        neutral_members = set()
         for key, game in by_occurrence.items():
             for member in game['members']:
                 provider, source_id, start = (member[field] for field in ('provider', 'source_id', 'kickoff'))
                 if provider == 'sportsgameodds':
                     reference_members[source_id, start] = game
                 else:
-                    native_members[provider, source_id, start, member["league"]] = key
+                    native_key = provider, source_id, start, member["league"]
+                    native_members[native_key] = key
+                    if member['membership'] == 'reviewed_neutral_schedule':
+                        neutral_members.add(native_key)
         if by_occurrence:
             try:
                 with db.transaction():
@@ -231,6 +250,8 @@ def read(connector, query, *, at=None):
                     quote = mark['quote']
                     member = (quote['venue'], quote['native_source']['native_event_id'],
                               mark['member_start'], quote['league'])
+                    if member in neutral_members and line['side'] in ('home', 'away'):
+                        line['schedule_side'] = 'home' if line['side'] == 'away' else 'away'
                     slots[*native_members[member], quote['family']].append(line)
         try:
             with db.transaction():
@@ -260,7 +281,7 @@ def read(connector, query, *, at=None):
                               alternates=[line for line in lines if line['role'] != 'main'],
                               last_observed=[line for line in slots[key, kickoff, family] if line.get('last_observed')])
             else:
-                market = dict(main=main[:1] or _best_prices(books))
+                market = dict(main=_preview_prices(main, books, family))
             game['markets'][family] = market
         if event or minimum is None and maximum is None or any(market['main'] for market in game['markets'].values()):
             values.append(game)

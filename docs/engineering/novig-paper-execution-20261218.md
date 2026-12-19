@@ -43,3 +43,79 @@ The installed verification ends at the first naturally qualifying ticket's
 Paper disposition or the campaign's original cutoff if no qualifying attempt
 arrives. A skip or unfilled rejection qualifies as a disposition. The signed
 fill witness remains a separate observation.
+
+### Local integration
+
+Candidate `20fe74be168306850a1f219b5721c98a7fb0b070` was built as a wheel
+with the web worker, migration 154 and browser assets. The existing local
+web process restarted on port 8786 at 4:51 p.m. Eastern and serves the candidate
+on the retained PostgreSQL 14 owner database. Schema 154 is applied. The local
+collector stays inactive under the saved hosted ownership marker, whose
+digest and acquisition controls matched the baseline.
+
+Disposable PostgreSQL 16 checks passed the affected T−10, execution,
+Settings and Experiments flows. The candidate-specific follow-up passed 20
+checks and seven subtests, including a signed-in 390 px and desktop export
+with the dedicated web and collector identities. The existing source-to-screen
+system replay also passed through separate processes and the private proxy.
+Portable, selector and asset checks passed. The evidence retains the earlier
+failed migration, fixture and UI assertions and the passing reruns.
+
+The controlled ticket
+`dfc8fc3573d7ed5f6a3cd0bbe0f415a57659d6371dbc4ada36213b96d57834fd`
+created intent `840a3c1c-5b77-5621-ac9f-612a76915c43` and one signed FOK
+order `1986047d-7265-4c25-bc64-e8441dfb0d72`. The fixture verified 3,532
+contracts at 28.5¢, $10.06620 cost, $0.21592 fee and $25.03788 net win if the
+selection wins. The modeled ticket and the signed Paper export reopen
+independently. [Controlled trace](../../test-results/novig-paper-automation/release-targets/ticket-to-order.json) ·
+[390 px screen](../../test-results/novig-paper-automation/release-targets/novig-paper-390.png) ·
+[Desktop screen](../../test-results/novig-paper-automation/release-targets/novig-paper-1360.png) ·
+[Local role evidence](../../.local/novig-paper-automation-20261218/local-installed.json) ·
+[Guarded schema release](https://github.com/dock108dev/predict/actions/runs/50395746630)
+
+### Hosted deployment and activation
+
+The guarded release installed the same revision on web, collector and archive
+with schema 154. The candidate checks passed 437 portable, 90 PostgreSQL and
+98 browser cases. The hosted source-to-screen replay took 31.717 seconds.
+The guarded backup and migration completed and all three roles reported
+healthy. [Release](https://github.com/dock108dev/predict/actions/runs/50395746630) ·
+[Exact hosted roles and digests](../../.local/novig-paper-automation-20261218/hosted-roles.txt)
+
+Activation was saved from signed-in Settings on December 18 at
+5:01:01.407780 p.m. Eastern. The saved cutoff is December 22 at
+6:27:10.592577 p.m. Eastern. Before-and-after fingerprints matched for all 150
+retained decisions, 10 grades, 11 Originals, the campaign and the disarmed
+Live configuration. Collection dispatch, Stop and source pauses matched the
+baseline. [Installed integrity](../../.local/novig-paper-automation-20261218/hosted-integrity.json)
+
+### Prospective hosted dispositions
+
+Across 38 earlier closed windows the worker saw no qualifying ticket. The
+first was Alabama State +9.5 at 8:20:07.461431 p.m. Eastern, ticket
+`d710e5ba4fd57a16e6c09262ee999922a490e1c7f16d0c3a4ba6699e189d3d68`.
+The worker recorded `paper_exact_market_unavailable` with no order. The
+signed catalog recheck found the exact Paper selection at
+`01a286e9-d7a2-76a3-b4ef-144f299f568f`. Both teams had different Novig
+subject IDs across environments. The signed recheck book at 8:22:02.803688
+p.m. Eastern had zero executable asks. The frozen ticket and recorded skip
+remain the historical result.
+
+Revision `b2699ef0a28505047ea540efbe409314ddeda552` added ordered team-label
+comparison after the exact typed Sportradar event, league and kickoff are
+verified. It still requires independent Paper home and away outcome anchors.
+The read-only replay resolved the exact Alabama State outcome and reported
+`paper_insufficient_depth` on the retained empty book. The guarded release
+installed the correction. [Release](https://github.com/dock108dev/predict/actions/runs/50425246872) ·
+[Retained Paper book](../../.local/novig-paper-automation-20261218/alabama-state-paper-depth.json) ·
+[Corrected replay](../../.local/novig-paper-automation-20261218/alabama-state-corrected-readonly.json)
+
+The next qualifying ticket, Weber State–UC Santa Barbara Under 149.5 at
+8:55:43.484416 p.m. Eastern, resolved the exact Paper outcome through the
+corrected role proof. The worker recorded `paper_ev_at_or_below_minimum`
+against the signed Paper book. At 9:11:31 p.m. Eastern there were two
+qualifying tickets, one exact Paper match by the running worker, zero
+eligible full-size limits, two terminal skips, zero dispatches and zero
+unresolved attempts. A naturally filled order remains unwitnessed. The
+fixture above provides the complete ticket-to-signed-fill trace.
+[Hosted disposition and counts](../../.local/novig-paper-automation-20261218/hosted-disposition-latest.json)

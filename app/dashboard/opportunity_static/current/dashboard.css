@@ -209,6 +209,12 @@ html:has(#dashboard-main) { overflow-anchor: none; }
   border-radius: 0;
   background: var(--paper);
 }
+@container dashboard-board (width >= 875px) {
+  [data-show-quote-age="false"] .dashboard-table tr {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.2fr) minmax(0, .8fr) repeat(4, minmax(4.4rem, .68fr)) minmax(6rem, .85fr);
+  }
+}
+[data-show-quote-age="false"] .dashboard-table .market-age { display: none; }
 .dashboard-table thead tr {
   border-block-start: 1px solid var(--line);
   border-start-start-radius: .55rem;
@@ -218,6 +224,7 @@ html:has(#dashboard-main) { overflow-anchor: none; }
   font-size: .8rem;
 }
 .dashboard-table :is(th,td) { display: block; border: 0; padding: 0; min-width: 0; }
+.dashboard-table td.market-age:empty { visibility: hidden; }
 .dashboard-table td::before { content: none; }
 .dashboard-table :is(.market-price,.market-size,.market-age) { font-variant-numeric: tabular-nums; text-align: end; }
 .dashboard-table :is(td small,.market-age,.dashboard-book-cue) { font-size: .8rem; color: var(--muted); }
@@ -293,6 +300,9 @@ html:has(#dashboard-main) { overflow-anchor: none; }
   .dashboard-table .market-ev { grid-area: ev; }
   .dashboard-table .market-venue { grid-area: venues; }
   .dashboard-table .market-size { grid-area: size; text-align: start; }
+  [data-show-quote-age="false"] .dashboard-table tr {
+    grid-template-areas: 'bet bet bet bet' 'game game game game' 'posted effective fair ev' 'size size size size' 'venues venues venues venues';
+  }
   .dashboard-table .market-age { grid-area: age; }
   .dashboard-table .market-price { text-align: start; }
   .dashboard-table .market-price::before {
@@ -318,6 +328,9 @@ html:has(#dashboard-main) { overflow-anchor: none; }
   .dashboard-table tr {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-areas: 'bet bet' 'game game' 'posted effective' 'fair ev' 'size age' 'venues venues';
+  }
+  [data-show-quote-age="false"] .dashboard-table tr {
+    grid-template-areas: 'bet bet' 'game game' 'posted effective' 'fair ev' 'size size' 'venues venues';
   }
   .dashboard-odds-range:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dashboard-odds-range button { justify-self: start; }

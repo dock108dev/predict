@@ -522,6 +522,16 @@ function expiredWorktable(packet = snapshot, now = dashboardClock.now()) {
   return packet?.worktable && (packet.snapshot_state === 'expired' || Date.parse(packet.snapshot_expires_at) <= now);
 }
 
+const freshnessNoticeMs = 5 * 60_000;
+
+function pastFreshnessNotice(at, now = dashboardClock.now()) {
+  return now - Date.parse(at) > freshnessNoticeMs;
+}
+
+function boardPublishedAt(packet) {
+  return packet?.snapshot_built_at || packet?.read_at;
+}
+
 const expiredBoardMessage = 'Board refresh delayed. Waiting for an updated board.';
 
 function verificationRank(row) {
@@ -727,6 +737,16 @@ function recentButton(key) {
   return [...recentList.querySelectorAll('button')].find(button => button.dataset.recentQuote === key);
 }
 
+function quoteAgeClock(row) {
+  if (row.price_is_saved && row.saved_price_at) return row.saved_price_at;
+  return row.times?.confirmed_at || row.times?.source_at ||
+    (row.native_source ? row.times?.received_at : undefined);
+}
+
+function showQuoteAge(row, now = dashboardClock.now()) {
+  return row.savedSnapshot || pastFreshnessNotice(quoteAgeClock(row), now);
+}
+
 function quoteAge(row) {
   if (row.price_is_saved && row.saved_price_at) return ageNode(row.saved_price_at, 'Last seen ', dashboardClock.now());
   if (row.times?.confirmed_at) {
@@ -875,7 +895,7 @@ function otherVenues(row, expanded) {
       : !quote.native_source ? `${price} · ${ev(quote)} quote EV` : price;
     item.append(evidenceButton(quote, bookName(quote.venue)), node('span', label),
       node('small', `${quote.savedSnapshot || quote.fair_is_saved || saved ? 'Saved fair' : 'Fair'} ${quote.display.fair_odds || 'odds unavailable'} · `));
-    item.lastChild.append(quoteAge(quote));
+    if (showQuoteAge(quote)) item.lastChild.append(quoteAge(quote));
     if (quote.price_is_saved) item.append(historicalClock('Saved price', quote.saved_price_at, quote, quote.saved_price));
     if (quote.fair_is_saved) item.append(historicalClock('Saved fair odds', quote.saved_reference?.as_of, quote, quote.saved_reference));
     if (quote.referenceIssue) item.append(node('small', quote.referenceIssue));
@@ -898,20 +918,22 @@ function otherVenues(row, expanded) {
   return details;
 }
 
-function lastCalculatedEV(row) {
+function lastCalculatedEV(row, compact = false) {
   const calculation = row.last_calculation;
   if (!calculation) return null;
   const history = node('span', undefined, 'dashboard-last-calculated');
-  history.append(node('strong', percent(calculation.net_ev_percent)), node('small', 'Last calculated EV'));
-  if (calculation.posted_odds && calculation.posted_odds !== row.display.posted_odds) {
+  history.append(node('strong', percent(calculation.net_ev_percent)));
+  if (!compact) history.append(node('small', 'Last calculated EV'));
+  if (!compact && calculation.posted_odds && calculation.posted_odds !== row.display.posted_odds) {
     const posted = row.venue === 'novig' ? priceWithAmerican(calculation.posted_odds,'american_odds',null,row.venue) : calculation.posted_odds;
     history.append(node('small', `at ${posted}`));
   }
   const at = evidenceClock(calculation.calculated_at);
   const timing = node('small', undefined, 'dashboard-calculation-time');
-  const time = at ? node('time', clock(calculation.calculated_at, 'America/New_York')) : document.createTextNode('Time not recorded');
+  const time = compact ? node('span', 'Saved EV') :
+    at ? node('time', clock(calculation.calculated_at, 'America/New_York')) : document.createTextNode('Time not recorded');
   if (at) {
-    time.dateTime = calculation.calculated_at;
+    if (!compact) time.dateTime = calculation.calculated_at;
     time.title = at;
   }
   if (row.native_source && calculation.evidence_available !== false) {
@@ -965,8 +987,10 @@ function offerRow(row, expanded, sharedBasis) {
   };
   cell(tr, 'Game', node('strong', row.game), node('small', `${row.league} · ${dateTime(row.kickoff)}`));
   const period = row.period && row.period !== 'full_game' ? ` · ${readable(row.period)}` : '';
-  const line = row.line_role === 'alternate' ? ' · Alternate' :
-    row.line_role === 'unknown' && !row.main_line_verified ? ' · Main line unverified' : '';
+  const role = row.line_role === 'main' || row.line_role === 'alternate' ? row.line_role
+    : row.sportsbook_line_role || (row.main_line_verified ? 'main' : null);
+  const line = ['spread', 'total'].includes(row.family) && role
+    ? role === 'main' ? ' · Main line' : ' · Alternate' : '';
   const market = node('small');
   market.append(node('span', `${bookName(row.venue)} · `, 'dashboard-inline-venue'), readable(row.family) + period + line);
   cell(tr, 'Bet', evidenceButton(row, bet(row)), market,
@@ -978,13 +1002,14 @@ function offerRow(row, expanded, sharedBasis) {
   cell(tr, row.savedSnapshot ? 'Saved odds' : 'Posted odds', postedPriceNode(row),
     ...(interrupted && row.display.posted_odds ? [node('small', 'Last known price', 'dashboard-read-saved')] : []),
     ...(saved && !row.price_is_saved ? [node('small', 'Saved quote', 'dashboard-read-saved')] : []),
-    ...(row.price_is_saved ? [historicalClock('Saved price', row.saved_price_at, row, row.saved_price)] : []));
+    ...(row.price_is_saved ? [row.savedSnapshot || pastFreshnessNotice(row.saved_price_at)
+      ? historicalClock('Saved price', row.saved_price_at, row, row.saved_price) : node('small', 'Saved price')] : []));
   const depth = row.savedLiquidity || row.liquidity;
   const effective = row.price_is_saved || row.last_seen || interrupted ? null : afterFeeOdds(depth);
   const effectiveNote = effective ? priceBasis(depth) : depth?.fee_mode?.enabled === false ? 'Fees excluded' : 'Unavailable';
   cell(tr, 'After fees', node('span', effective || '—', 'dashboard-effective-value'),
     ...(effectiveNote && effectiveNote !== sharedBasis ? [node('small', effectiveNote)] : []));
-  const fairSaved = row.display.fair_odds && (row.fair_is_saved || saved || row.last_seen);
+  const fairSaved = row.display.fair_odds && (row.fair_is_saved || saved || row.last_seen || interruptedReference(row));
   const book = row.fair_is_saved ? row.saved_reference?.book : row.reference_book || row.reference?.book;
   const fair = node('span', row.display.fair_odds, 'dashboard-fair-value');
   if (fairSaved) fair.append(savedFairBadge(row));
@@ -999,7 +1024,7 @@ function offerRow(row, expanded, sharedBasis) {
       ? [node('small', row.referenceIssue)] : []));
   const value = ev(row);
   const unavailable = !row.savedSnapshot && !liveEV(row);
-  const history = (row.observed_board || historical) && unavailable ? lastCalculatedEV(row) : null;
+  const history = (row.observed_board || historical) && unavailable ? lastCalculatedEV(row, true) : null;
   const quoted = node('span', unavailable ? 'EV unavailable' : value, 'dashboard-quoted-ev');
   quoted.dataset.sign = unavailable || value === 'EV unavailable' ? 'unavailable' : row.calculation.status;
   const fee = row.savedSnapshot && row.savedLiquidity?.fee_mode && value !== 'EV unavailable'
@@ -1007,10 +1032,9 @@ function offerRow(row, expanded, sharedBasis) {
   const reason = unavailable && !saved && calculationReason(row.calculation?.reason || row.eligibility_reason);
   if (row.referenceIssue || reason) quoted.title = row.referenceIssue || reason;
   cell(tr, row.savedSnapshot ? 'Saved EV' : row.observed_board ? 'Recorded EV' : 'EV', history || quoted,
-    ...(interruptedReference(row) ? [node('small', 'Last known sportsbook reference')] : []),
     ...(!unavailable && !row.savedSnapshot && row.reference_status === 'last_known' ? [node('small', lastKnownSportsbookEV)] : []), ...fee);
   cell(tr, row.savedSnapshot ? 'Book status' : row.observed_board ? 'Observed size' : 'Executable size', bookCue(row));
-  cell(tr, 'Quote age', quoteAge(row));
+  cell(tr, 'Quote age', ...(showQuoteAge(row) ? [quoteAge(row)] : []));
   return tr;
 }
 
@@ -1854,7 +1878,8 @@ function reconcileRows(groups, protectedBets) {
   let nextRow = null;
   for (const row of [...groups].reverse()) {
     const key = betKey(row);
-    const signature = JSON.stringify([row, sharedBasis, ...[row, ...row.other_quotes].map(quote => quoteStatus(quote))]);
+    const signature = JSON.stringify([row, sharedBasis,
+      ...[row, ...row.other_quotes].map(quote => [quoteStatus(quote), showQuoteAge(quote)])]);
     const previousRow = existing.get(key);
     let element = previousRow;
     if (!previousRow || renderedQuotes.get(previousRow) !== signature) {
@@ -1982,8 +2007,8 @@ function priceUpdatesDelayed(access) {
 }
 
 function renderSnapshotClock(packet) {
-  const at = packet?.snapshot_built_at || packet?.read_at;
-  savedAsOf.hidden = !Number.isFinite(Date.parse(at));
+  const at = boardPublishedAt(packet);
+  savedAsOf.hidden = !Number.isFinite(Date.parse(at)) || !savedView() && !pastFreshnessNotice(at);
   if (savedAsOf.hidden) return;
   savedAsOf.dataset.state = savedBoard() ? 'saved' : 'checked';
   snapshotLabel.textContent = savedView() ? 'Snapshot read' : savedBoard() ? 'Last published board'
@@ -2024,6 +2049,11 @@ function showBoardStatus(message, state = 'checked') {
   if (status.textContent !== message) status.textContent = message;
 }
 
+function showPublishedBoardStatus(message, feed = '', packet = snapshot) {
+  const notice = pastFreshnessNotice(boardPublishedAt(packet)) ? message : '';
+  showBoardStatus([feed, notice].filter(Boolean).join(' '), feed || notice ? 'saved' : 'checked');
+}
+
 function render(packet) {
   const scrollY = window.scrollY;
   const now = dashboardClock.now();
@@ -2054,6 +2084,7 @@ function render(packet) {
   const {page: currentRows, protectedBets} = packet.worktable ? {page, protectedBets: new Set()}
     : stablePage(page, packet, now);
   displayedRows = currentRows;
+  table.dataset.showQuoteAge = String(currentRows.some(row => showQuoteAge(row, now)));
   const rankedHere = currentRows.filter(liveEV);
   rankedCount.hidden = !ranked || !rankedHere.length;
   if (!rankedCount.hidden) {
@@ -2100,11 +2131,11 @@ function render(packet) {
   } else if (!boardReadFailed) {
     const due = deliveryDue(packet, now);
     if (delayedSnapshot(packet) || (!packet.worktable && due)) {
-      showBoardStatus([feedMessage, 'Board refresh delayed. Showing last published offers.'].filter(Boolean).join(' '), 'saved');
+      showPublishedBoardStatus('Board refresh delayed. Showing last published offers.', feedMessage, packet);
     } else if (packet.worktable && packet.snapshot_state === 'deferred') {
-      showBoardStatus([feedMessage, 'Board updates paused for scheduled capture. Showing last published offers.'].filter(Boolean).join(' '), 'saved');
+      showPublishedBoardStatus('Board updates paused for scheduled capture. Showing last published offers.', feedMessage, packet);
     } else if (packet.worktable && (packet.snapshot_state === 'refreshing' || due)) {
-      showBoardStatus([feedMessage, 'Updating board. Showing last published offers.'].filter(Boolean).join(' '), 'saved');
+      showPublishedBoardStatus('Updating board. Showing last published offers.', feedMessage, packet);
     } else if (failedSports.size) showBoardStatus(`Live updates delayed for ${[...failedSports.keys()].join(', ')}.`, 'saved');
     else showBoardStatus([feedMessage, message].filter(Boolean).join(' '), feedMessage ? 'saved' : 'checked');
   }
@@ -2141,9 +2172,11 @@ function scheduleDisplay() {
   const now = dashboardClock.now();
   const quotes = [...snapshot.rows.flatMap(row => [row, ...(row.other_quotes || [])]),
     ...(snapshot.tracked_offers || []), ...(snapshot.positive_offers || []), ...(snapshot.ranked_offers || [])];
-  // A recorded quote changes on publication. Only actual market lifecycle
-  // boundaries need a local redraw without a new receipt.
-  const lifecycle = [...quotes.map(marketDeadline),
+  // Quote content changes on publication. A visible freshness or market
+  // lifecycle boundary can also require a redraw without a new receipt.
+  const notices = [boardPublishedAt(snapshot), ...quotes.map(quoteAgeClock)]
+    .map(at => Date.parse(at) + freshnessNoticeMs + 1);
+  const lifecycle = [...quotes.map(marketDeadline), ...notices,
     ...(snapshot.scheduled_games || []).map(game => Date.parse(game.kickoff)),
     Date.parse(snapshot.snapshot_expires_at)];
   const deadline = Math.min(...lifecycle.filter(at => at > now));
@@ -2761,7 +2794,7 @@ function refreshSelection(resubscribe = true) {
   failedSports.clear();
   recovery.hidden = true;
   if (snapshot?.worktable) {
-    showBoardStatus('Updating board. Showing last published offers.', 'saved');
+    showPublishedBoardStatus('Updating board. Showing last published offers.');
     updateHeading();
     refresh(true);
     if (resubscribe && coverageVisible()) refreshCoverage();

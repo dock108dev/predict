@@ -162,14 +162,21 @@
 .data-game-grid[data-family=spread] .data-game-row > :is(:nth-child(2), :nth-child(4)),
 .data-game-grid[data-family=total] .data-game-row > :is(:nth-child(2), :nth-child(3)) { display: none; }
 .data-main-line { display: flex; flex-wrap: wrap; gap: 0 .5rem; align-items: baseline; font-size: .875rem; overflow-wrap: anywhere; }
-.data-main-line + .data-main-line { margin-top: .375rem; }
+.data-game-row > section > :is(.data-main-line, .data-math-tile) {
+  display: block;
+  padding: .35rem .25rem;
+}
+.data-game-row > section > :is(.data-main-line, .data-math-tile) + :is(.data-main-line, .data-math-tile) {
+  border-top: 1px solid var(--line);
+}
+.data-game-row > section > .data-main-line { display: flex; }
 .data-main-line small { width: 100%; color: var(--muted); }
 .decision-workspace button.data-math-tile {
   display: block;
   width: 100%;
   min-height: 44px;
   border: 0;
-  padding: .45rem .55rem;
+  padding: .35rem .25rem;
   background: transparent;
   text-align: start;
 }

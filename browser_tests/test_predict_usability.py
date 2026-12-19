@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -252,9 +252,13 @@ def test_market_price_provenance_and_watchlist_across_widths():
             )
         elif url.path == "/api/research/data-upcoming":
             detail = "event" in parse_qs(url.query)
+            listed_game = game
+            if detail:
+                listed_game = dict(game, members=[dict(id=game["id"], event_id=game["id"],
+                                                       provider="sportsgameodds", start=starts)])
             route.fulfill(
                 json=dict(
-                    rows=[game],
+                    rows=[listed_game],
                     total=1 if detail else 26,
                     read_at=witnessed,
                     offset=0,
@@ -323,7 +327,7 @@ def test_market_price_provenance_and_watchlist_across_widths():
                 ("ev", "+17.35%"),
             ]:
                 expect(quote.locator(".market-" + field)).to_contain_text(value)
-            expect(quote.locator(".market-age")).to_contain_text("old")
+            expect(quote.locator(".market-age")).to_be_hidden()
             assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
             if width == 320:
                 page.evaluate("document.documentElement.style.fontSize = '32px'")
@@ -368,7 +372,7 @@ def test_market_price_provenance_and_watchlist_across_widths():
             expect(page.get_by_role("link", name="Browse markets")).to_be_visible()
             page.get_by_role("link", name="Browse games").click()
             if width == 320:
-                expect(page.locator(".data-positive-ev")).to_have_text("+17.35% EV")
+                expect(page.locator(".data-positive-ev")).to_have_text("EV +17.35%")
                 expect(page.get_by_role("button", name="Next games")).to_be_visible()
                 page.evaluate("document.documentElement.style.fontSize = '32px'")
                 assert page.evaluate(
@@ -400,7 +404,7 @@ def test_market_price_provenance_and_watchlist_across_widths():
             page.get_by_role("button", name="Save game").click()
             page.get_by_role("link", name="Watchlist", exact=True).click()
             expect(page.get_by_role("link", name=row["game"])).to_have_attribute(
-                "href", "/games?upcoming_game=fixture-game&sport=NBA"
+                "href", "/games?" + urlencode(dict(upcoming_game="fixture-game", upcoming_start=starts, sport="NBA"))
             )
             page.close()
         browser.close()

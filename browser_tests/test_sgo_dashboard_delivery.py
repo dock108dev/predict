@@ -706,7 +706,7 @@ class SGODashboardDelivery(PregameFixture):
             await expect(evidence).to_have_attribute(
                 "data-exact-quote", exact(withdrawn)
             )
-            await expect(ev).to_contain_text("Last calculated EV")
+            await expect(ev).to_contain_text("Saved EV")
             await expect(ev).not_to_contain_text(last_known)
             await expect(fair).to_contain_text("Saved fair odds")
             await expect(fair).to_contain_text(

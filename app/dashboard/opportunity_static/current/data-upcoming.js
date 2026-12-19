@@ -113,11 +113,11 @@ function mathButton(offer, family, compact = false) {
   button.setAttribute('aria-label', `View math for ${offerLabel(offer, family)} · ${venue(offer.book)}`);
   button.dataset.upcomingControl = 'offer:' + offer.offer_id;
   button.onclick = () => openMath(offer, family);
-  if (compact) button.append(lineSummary(offer, family));
+  if (compact) button.append(lineSummary(offer, family, true));
   return button;
 }
 
-function lineSummary(offer, family) {
+function lineSummary(offer, family, compact = false) {
   const item = node('span', undefined, 'data-main-line');
   if (offer.revision) item.dataset.offerRevision = offer.revision;
   const posted = offer.book === 'novig' && offer.posted_probability != null
@@ -127,12 +127,26 @@ function lineSummary(offer, family) {
   const source = offer.reference ? (isTradingVenue(offer.book) ? 'SportsGameOdds quote' : 'Sportsbook reference') : null;
   const priceLastKnown = offer.last_observed || quoteWasInterrupted(offer.quote_lane, offer.confirmed_at);
   const referenceChecked = offer.reference ? offer.checked_at : offer.reference_checked_at;
-  const referenceLastKnown = referenceChecked && quoteWasInterrupted('sportsgameodds', referenceChecked);
+  const referenceLastKnown = offer.reference_status === 'last_known' ||
+    referenceChecked && quoteWasInterrupted('sportsgameodds', referenceChecked);
+  const ev = number(offer.ev);
+  if (compact) {
+    const saved = priceLastKnown || referenceLastKnown;
+    const meta = node('small', [venue(offer.book), source, priceLastKnown && 'Saved price'].filter(Boolean).join(' · '));
+    if (ev !== null) meta.append(' · ', node('span', (saved ? 'Saved EV ' : 'EV ') + percent(ev * 100),
+      !saved && ev > 0 ? 'data-positive-ev' : ''));
+    else if (!offer.reference) meta.append(' · EV unavailable');
+    item.append(meta);
+    if (offer.fair_odds) item.append(node('small', [
+      (saved ? 'Saved fair' : 'Fair') + ' ' + odds(offer.fair_odds),
+      offer.reference_book && venue(offer.reference_book),
+    ].filter(Boolean).join(' · ')));
+    return item;
+  }
   const meta = node('small', [venue(offer.book), source,
     priceLastKnown && 'Last known price', referenceLastKnown && 'Last known sportsbook reference',
     offer.fair_odds && (priceLastKnown || referenceLastKnown ? 'Saved fair ' : 'Fair ') + odds(offer.fair_odds),
     offer.reference_book && venue(offer.reference_book)].filter(Boolean).join(' · '));
-  const ev = number(offer.ev);
   if (ev !== null) {
     if (priceLastKnown || referenceLastKnown) meta.append(' · Recorded EV ' + percent(ev * 100));
     else meta.append(' · ', node('span', percent(ev * 100) + ' EV', ev > 0 ? 'data-positive-ev' : ''));
@@ -172,7 +186,7 @@ function grid(games, query, navigate) {
       cell.append(node('h4', label, 'data-game-family'));
       if (market?.main.length) {
         for (const offer of market.main) {
-          cell.append(offer.offer_id && offer.pull_id ? mathButton(offer, family, true) : lineSummary(offer, family));
+          cell.append(offer.offer_id && offer.pull_id ? mathButton(offer, family, true) : lineSummary(offer, family, true));
         }
       } else {
         cell.append(node('span', '—', 'research-muted'));

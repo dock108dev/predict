@@ -394,6 +394,10 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         )
 
     first, second = quote("a", "NCAAB", "2"), quote("b", "NHL", "8")
+    first.update(family="spread", line_role="unknown", sportsbook_line_role="alternate",
+                 times=dict(source_at=at.isoformat()))
+    second.update(family="total", line_role="unknown", sportsbook_line_role="main",
+                  times=dict(source_at=at.isoformat()))
     first["other_quotes"] = [dict(quote("d", "NCAAB", "1"), bet_id="a", venue="novig")]
     replacement = quote("c", "NBA", "6")
 
@@ -451,7 +455,7 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
                     served_at=(at + timedelta(seconds=served_after)).isoformat(),
                     snapshot_built_at=built.isoformat(),
                     snapshot_valid_until=(built + timedelta(seconds=30)).isoformat(),
-                    snapshot_expires_at=(built + timedelta(seconds=150)).isoformat(),
+                    snapshot_expires_at=(built + timedelta(seconds=150 if revision else 600)).isoformat(),
                     focused_updates=True,
                     focused_scopes=True,
                     ranked_offers=[second],
@@ -531,8 +535,17 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         refresh.click()
         expect(feed_warning).to_be_hidden()
         feed_state = "failed"
-        served_after = 31
+        served_after = 299
         state = "refreshing"
+        with page.expect_response("**/api/research/dashboard?*"):
+            refresh.click()
+        expect(page.locator("#dashboard-saved-as-of")).to_be_hidden()
+        expect(rows.first.locator(".market-age")).to_be_hidden()
+        expect(rows.first.locator(".market-bet")).to_contain_text("Alternate")
+        expect(rows.nth(1).locator(".market-bet")).to_contain_text("Main line")
+        expect(page.locator("#dashboard-rows")).not_to_contain_text("Main line unverified")
+        expect(page.locator("#dashboard-status")).to_have_text("Predict collection delayed for Novig.")
+        served_after = 301
         refresh.click()
         updating = page.get_by_text(
             "Predict collection delayed for Novig. Updating board. Showing last published offers.",
@@ -540,6 +553,8 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         )
         expect(updating).to_be_visible()
         expect(page.get_by_text("Last published board", exact=True)).to_be_visible()
+        expect(rows.first.locator(".market-age")).to_contain_text("5m")
+        expect(rows.first.locator(".market-age")).to_be_visible()
         expect(rows).to_have_count(2)
         expect(rows.locator(".dashboard-quoted-ev")).to_have_text(["+2.00%", "+8.00%"])
         expect(rows.locator(".dashboard-book-cue").first).to_contain_text("$99")
@@ -563,7 +578,7 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
             "stream.onmessage({data:JSON.stringify({sports:['NCAAB','NHL','MLB']})})"
         )
         state = "ready"
-        served_after = revision = 32
+        served_after = revision = 302
         feed_state = "receiving"
         page.clock.run_for(5_100)
         expect(rows).to_have_count(1)
@@ -601,7 +616,7 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         expect(rows).to_have_count(0)
         failed = False
         state = "expired"
-        served_after = 182
+        served_after = 484
         refresh.click()
         expect(expired).to_be_visible()
         expect(rows).to_have_count(0)
@@ -611,7 +626,7 @@ def test_published_worktable_replaces_the_whole_page_without_sport_reads(width):
         expect(cold.get_by_text(expired.inner_text(), exact=True)).to_be_visible()
         expect(cold.locator("#dashboard-rows tr")).to_have_count(0)
         cold.close()
-        revision = served_after = 183
+        revision = served_after = 485
         state = "ready"
         refresh.click()
         expect(rows.first).to_have_attribute("data-bet", "c")
@@ -763,9 +778,7 @@ def test_focused_failure_keeps_other_sports_current_until_failed_sport_recovers(
         else:
             notice("NBA", "NHL")
         expect(status).to_have_text("Live updates delayed for NBA.")
-        expect(page.locator("#dashboard-saved-as-of")).to_contain_text(
-            "Board read" if full_failure else "Board updated"
-        )
+        expect(page.locator("#dashboard-saved-as-of")).to_be_hidden()
         expect(basketball.get_by_text("+8.00%", exact=True)).to_be_visible()
         expect(basketball.get_by_text("$125.00 supported", exact=True)).to_be_visible()
         expect(hockey.get_by_text("+11.00%", exact=True)).to_be_visible()
@@ -3657,12 +3670,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
 
         page.clock.run_for(15_000)
         expect(loading).to_be_hidden()
-        expect(snapshot_clock).to_contain_text(
-            "Last published board" if legacy_frame else "Board updated"
-        )
-        expect(snapshot_clock.locator("time")).to_have_attribute(
-            "datetime", built.isoformat()
-        )
+        expect(snapshot_clock).to_be_hidden()
         expect(table.get_by_text("+120", exact=True)).to_be_visible()
         expect(board_coverage).to_be_hidden()
         expect(board_coverage).to_have_text(
@@ -3683,10 +3691,8 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         page.evaluate("document.activeElement.blur(); window.scrollTo(0, 420)")
         with page.expect_request("**/api/research/dashboard?*"):
             page.clock.run_for(30_000)
-        expect(snapshot_clock).to_contain_text("Last published board")
-        expect(status).to_have_text(
-            "Board refresh delayed. Showing last published offers."
-        )
+        expect(snapshot_clock).to_be_hidden()
+        expect(status).not_to_contain_text('Board refresh delayed.')
         expect(table.get_by_text("+120", exact=True)).to_be_visible()
         expect(positive).to_have_count(0 if legacy_frame else 21)
         assert page.evaluate("window.scrollY") == 420
@@ -3694,7 +3700,7 @@ def test_dashboard_preloaded_board_retries_cold_and_ages_without_losing_prices(
         expect(table.get_by_text("+115", exact=True)).to_be_visible()
         expect(table.get_by_text("+7.50%", exact=True)).to_be_visible()
         expect(positive.first).to_have_text("+8.00%")
-        expect(snapshot_clock).to_contain_text("Board updated")
+        expect(snapshot_clock).to_be_hidden()
         assert page.evaluate("window.scrollY") == 420
         assert all(
             "pins" not in parse_qs(urlparse(route.request.url).query) for route in reads

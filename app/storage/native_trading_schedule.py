@@ -14,6 +14,40 @@ from .store import stamp
 SIDES = ("away", "home")
 MATCHUP = re.compile(r"\s+(?:at|vs\.?|versus|v\.?)\s+|\s*@\s+", re.IGNORECASE)
 
+# The schools confirm one neutral-site game. The venues assign opposite
+# home/away labels. This review joins their schedule entries only.
+NEUTRAL_SCHEDULE_REVIEWS = {
+    "3eGHSFiRaaQLcTh5Vt13": (
+        "KXNCAAMBGAME-26DEC18MOSUISU", "2026-12-19T02:30:00Z",
+        {"away": "NCAAB:M:D1:NCAA311", "home": "NCAAB:M:D1:NCAA669"},
+        "https://cyclones.com/news/2026/12/17/mens-basketball-primer-iowa-state-vs-missouri-state",
+    ),
+}
+
+
+def _reviewed_neutral_schedule(member, nearby):
+    facts = member["facts"]
+    if member["provider"] != "kalshi" or not _known_roles(member):
+        return None
+    for anchor in nearby:
+        source = anchor["event"]
+        review = NEUTRAL_SCHEDULE_REVIEWS.get(source["id"])
+        if not review:
+            continue
+        occurrence, start, source_roles, school = review
+        schedule = (facts.get("native_role_evidence") or {}).get("schedule") or {}
+        reversed_roles = {"home": source_roles["away"], "away": source_roles["home"]}
+        if (facts.get("occurrence_id") == occurrence and schedule.get("milestone") and schedule.get("kickoff")
+                and stamp(schedule["kickoff"]) == stamp(start) == member["kickoff"]
+                and stamp(source["scheduled_start"]) == member["kickoff"]
+                and not any(source.get(key) for key in ("schedule_conflict", "occurrence_conflict",
+                                                        "replacement_game_id", "conflicting_duplicate"))
+                and {side: source[side] for side in SIDES} == source_roles
+                and member["roles"] == schedule.get("roles") == reversed_roles):
+            return dict(status="matched", method="reviewed_neutral_schedule", sgo_event_id=source["id"],
+                        sgo_start=start, evidence={"school_url": school})
+    return None
+
 
 def _known_roles(member):
     roles = member["roles"]
@@ -61,19 +95,24 @@ def _labels(member):
 
 def _group(anchor, members):
     members = sorted(members, key=lambda m: (m["kickoff"], m["event_id"]))
+    neutral = any(m["membership"] == "reviewed_neutral_schedule" for m in members)
     aliases = {side: set() for side in SIDES}
     for member in members:
         for side, labels in _labels(member).items():
-            aliases[side].update(map(name_key, labels))
+            role = ({"away": "home", "home": "away"}[side]
+                    if member["membership"] == "reviewed_neutral_schedule" else side)
+            aliases[role].update(map(name_key, labels))
     facts = anchor["facts"]
     match = (facts.get("native_role_evidence") or {}).get("schedule_matchup") or {}
     schedule_title = next((value["title"] for member in members
                            if (value := (member["facts"].get("native_role_evidence") or {}).get("schedule_matchup"))
                            and value.get("title")), None)
     title = match.get("title") or facts.get("title") or anchor["event_id"]
+    if neutral:
+        title = title.replace(" at ", " vs ", 1)
     source = next((m for m in members if m["provider"] == "sportsgameodds"), None)
     return dict(event_id=anchor["event_id"], league=anchor["league"], kickoff=anchor["kickoff"],
-                title=title, schedule_title=schedule_title, members=members,
+                title=title, schedule_title=schedule_title, members=members, neutral=neutral,
                 aliases={side: sorted(labels) for side, labels in aliases.items()},
                 trail_event_id=source["source_id"] if source else None,
                 trail_start=source["kickoff"] if source else None,
@@ -139,6 +178,8 @@ def occurrence_groups(db, members, *, at):
             evidence = link(member["facts"], nearby)
             if evidence.get("reason") == "occurrence_unmatched":
                 evidence = link(member["facts"], nearby, for_timing=True)
+            if evidence.get("reason") == "occurrence_identity_conflict":
+                evidence = _reviewed_neutral_schedule(member, nearby) or evidence
             member["membership"] = evidence.get("method") or evidence["reason"]
             links.append(evidence)
         accepted = {(e["sgo_event_id"], stamp(e["sgo_start"])) for e in links if e["status"] == "matched"}
@@ -223,9 +264,10 @@ def schedule_matches(game, search):
     aliases = game.get("aliases", {})
     sides = MATCHUP.split(search.strip())
     if len(sides) == 2 and all(sides) and aliases:
-        return all(any(label == name_key(term) or label.startswith(name_key(term) + " ")
-                       for label in aliases.get(role, ()))
-                   for role, term in zip(SIDES, sides, strict=True))
+        terms = list(map(name_key, sides))
+        orders = (SIDES, SIDES[::-1]) if game.get("neutral") else (SIDES,)
+        return any(all(any(label == term or label.startswith(term + " ") for label in aliases.get(role, ()))
+                       for role, term in zip(order, terms, strict=True)) for order in orders)
     term = name_key(search)
     labels = [game["title"], game["event_id"], *(m["event_id"] for m in game.get("members", ()))]
     return (any(term in name_key(label) for label in labels)
