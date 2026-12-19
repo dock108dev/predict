@@ -97,12 +97,13 @@ class AutomationSQL(WaveFixture):
 
     def write(self, venue, **kwargs):
         with self.connect() as db:
-            seed(self, db, venue, **kwargs)
+            game = seed(self, db, venue, **kwargs)
             self.assertGreater(paper_board.publish(db), 0)
-            rows = committed_rows(db, auto.CAMPAIGN)
+            rows = [row for row in committed_rows(db, auto.CAMPAIGN) if row['source_event_id'] == game['source_event_id']]
             assert rows, db.execute('SELECT window_evidence FROM paper_t10_trail WHERE campaign_id=%s',
                                     (auto.CAMPAIGN,)).fetchall()
-            return rows[-1]
+            decision, = rows
+            return decision
 
     def run_tick(self, venue):
         auto.tick(self.connect, adapter_factory=venue.adapter)
@@ -275,7 +276,7 @@ class AutomationSQL(WaveFixture):
                                              (ticket['frozen_quote_id'],)).fetchone()['payload']
                         book = payload['book']
                         now = experiment.utc()
-                        checked = now - timedelta(seconds=2)
+                        checked = now - timedelta(seconds=2) if regressed else now
                         catalog = production_receipt(dict(
                             book, _record=payload['record'], sequence=None, catalog_only=True,
                             source_at=None, received_at=checked.isoformat(),
