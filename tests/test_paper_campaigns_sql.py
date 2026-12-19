@@ -982,16 +982,45 @@ class CampaignSQL(ResearchWorkspaceFixture):
                 bad_mode = await client.get(route, params=dict(mode='fixed_profit'))
                 assert bad_mode.status == 422
 
-    def test_last_game_date_has_next_day_finals_and_correction_jobs(self):
-        from app.collection import mens_d1_jobs
+    async def test_last_game_date_has_next_day_finals_and_correction_jobs(self):
+        from app.collection import mens_d1_cbbd as cbbd, mens_d1_jobs
+        from app.research import experiment
         from app.storage.mens_d1_coverage import EASTERN
+        from tests.result_scope_fixture import durable_trade
+        from tests.test_mens_d1_daily_jobs import api_game
 
+        await super().asyncSetUp()
+        sunday = stamp('2026-11-29T04:15:00-05:00')
         monday = stamp('2026-11-30T04:00:00-05:00')
-        with self.connect() as db:
-            mens_d1_jobs.plan(db, monday, None, None, source_id=mens_d1_jobs.CBBD, configured=True)
-            rows = db.execute('''SELECT purpose,due_at,state FROM public.mens_d1_job
-                WHERE game_date='2026-11-29' AND source=%s AND kind='results' ORDER BY due_at''',
-                (mens_d1_jobs.CBBD,)).fetchall()
+        game_start = '2026-11-30T01:00:00Z'
+        day = sunday.astimezone(EASTERN).date()
+        account = cbbd.Account(sunday-timedelta(days=1), monday+timedelta(days=2), 100, 10, 'Free', 'fixture')
+        with self.connect() as db, db.transaction():
+            self.advance(db, sunday)
+            db.execute('''ALTER TABLE public.mens_d1_revision ALTER COLUMN recorded_at
+                SET DEFAULT public.workspace_fixture_now()''')
+            mens_d1_jobs.plan(db, sunday, account, None, source_id=mens_d1_jobs.CBBD)
+            job, attempt = mens_d1_jobs.claim(db, sunday, account, source_id=mens_d1_jobs.CBBD)
+            assert job['purpose'] == 'schedule_morning'
+            receipt = cbbd.SourceReceipt(attempt['request_url'], sunday, sunday, credits_used=1,
+                                         raw_body=encoded([api_game(startDate=game_start)]))
+            [source_game] = cbbd.parse_games(receipt, day=day, kind='schedule')
+            mens_d1_jobs.finish(db, job, attempt, sunday, receipt=receipt, rows=[source_game],
+                                membership_version=source_game['membership_version'])
+            roles = {team['display_role']: team['canonical_id'] for team in source_game['teams']}
+            tracked = dict(self.game('last-game-fixture', game_start), **roles)
+            assert experiment.discover(db, [tracked], at=sunday)['discovered'] == 1
+
+            self.advance(db, monday)
+            select_jobs = '''SELECT purpose,due_at,state FROM public.mens_d1_job
+                WHERE game_date=%s AND source=%s AND kind='results' ORDER BY due_at'''
+            mens_d1_jobs.plan(db, monday, account, None, source_id=mens_d1_jobs.CBBD)
+            assert db.execute(select_jobs, (day, mens_d1_jobs.CBBD)).fetchall() == []
+
+            durable_trade(db, experiment._game_identity(experiment._event(tracked)))
+            mens_d1_jobs.plan(db, monday, account, None, source_id=mens_d1_jobs.CBBD)
+            rows = db.execute(select_jobs, (day, mens_d1_jobs.CBBD)).fetchall()
+            db.execute('ALTER TABLE public.mens_d1_revision ALTER COLUMN recorded_at SET DEFAULT clock_timestamp()')
         assert [(r['purpose'], r['due_at'].astimezone(EASTERN).isoformat(), r['state']) for r in rows] == [
             ('results_morning', '2026-11-30T05:30:00-05:00', 'pending'),
             ('results_corrections', '2026-11-30T12:30:00-05:00', 'pending'),

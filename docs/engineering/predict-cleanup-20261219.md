@@ -36,6 +36,15 @@ worktree run passed 696 cases and 43 subtests. The package smoke installed
 the wheel in a disposable environment and opened the HTTP routes. The normal
 local app restarted at port 8786 and returned read-ready health.
 
+The `ea25fa02` guarded preflight also stopped before deployment. It reached two
+older fixtures that expected unsolicited score jobs and the former Settings
+navigation label. The follow-up establishes an actual ticket in the result
+fixtures and verifies the new Paper controls link and the legacy Settings
+bookmark. Campaign and result queue checks passed all 20 cases, the Novig and
+Admin browser selection passed seven cases, and 14 remaining browser journeys
+passed including the source-to-screen replay.
+[Guarded preflight evidence](https://github.com/dock108dev/predict/actions/runs/50522493220)
+
 Fresh hosted readback before rollout found healthy web, collector and archive
 on `b8db3438` and schema 154. The comparable outcome inventory at 18:13 UTC
 found 157 pending or claimed tasks, of which seven joined to a modeled trade on

@@ -13,6 +13,7 @@ from app.storage import mens_d1_coverage
 from offline.paper import result_queue as queue
 from app.storage.store import encoded, hashed, stamp
 from tests.latest_board_fixture import SOCKET
+from tests.result_scope_fixture import durable_trade
 from tests.test_mens_d1_coverage_sql import DAY, MORNING, game, persist
 from tests.test_paper_experiments_sql import ResearchWorkspaceFixture
 
@@ -129,6 +130,7 @@ class PaperResultQueueSQL(ResearchWorkspaceFixture):
     def test_both_orderings_and_duplicate_deliveries_through_normal_retention(self):
         with self.connect() as db:
             event = self.discover(db)
+            durable_trade(db, experiment._game_identity(dict(event, provider="sportsgameodds")))
             first = self.save(db)
             original = self.hash_run(db, first)
             self.assertEqual(queue.read(db, first, status_only=True)["state"], "update_pending")
@@ -158,6 +160,7 @@ class PaperResultQueueSQL(ResearchWorkspaceFixture):
     def test_rollback_retry_and_restart_preserve_last_publication(self):
         with self.connect() as db:
             event = self.discover(db)
+            durable_trade(db, experiment._game_identity(dict(event, provider="sportsgameodds")))
             run_id = self.save(db)
             # Rolled-back source writes must not leak work.
             with self.assertRaisesRegex(ValueError, "rollback fixture"):

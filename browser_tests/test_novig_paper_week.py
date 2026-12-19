@@ -344,21 +344,30 @@ class NovigPaperWeekBrowser(LatestBoardFixture):
                         route, data={"action": "activate_live"}, headers=owner_origin
                     )
                     self.assertEqual(refused.status, 422)
-                    await page.get_by_role(
-                        "link", name="View execution settings"
-                    ).click()
+                    paper_controls = page.get_by_role("link", name="View Paper controls")
+                    admin_url = "/admin?section=operations#execution"
+                    await expect(paper_controls).to_have_attribute("href", admin_url)
+                    await paper_controls.click()
+                    await expect(page).to_have_url(str(server.make_url(admin_url)))
                     settings = page.locator("#execution")
                     await expect(
                         settings.get_by_text("Disarmed", exact=True)
                     ).to_be_visible()
-                    await expect(
-                        settings.get_by_role("link", name="Disarmed", exact=False)
-                    ).to_be_visible()
+                    saved = settings.get_by_role("link", name="Disarmed", exact=False)
+                    saved_url = f"/experiments?campaign={campaign}&view=convert-to-live"
+                    await expect(saved).to_have_attribute("href", saved_url)
                     self.assertTrue(
                         await page.evaluate(
                             "document.documentElement.scrollWidth <= innerWidth"
                         )
                     )
+                    await saved.click()
+                    await expect(page).to_have_url(str(server.make_url(saved_url)))
+                    await expect(page.get_by_text("Disarmed · version 1")).to_be_visible()
+
+                    await page.goto(str(server.make_url("/settings#execution")))
+                    await expect(page).to_have_url(str(server.make_url(admin_url)))
+                    await expect(settings.get_by_text("Disarmed", exact=True)).to_be_visible()
                     await page.close()
             await browser.close()
 
