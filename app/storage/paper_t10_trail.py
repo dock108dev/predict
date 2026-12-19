@@ -2,9 +2,11 @@
 
 from datetime import timedelta
 
+from psycopg.errors import SerializationFailure
 from psycopg.types.json import Jsonb
 
 from .native_trading_values import dashboard_execution_until
+from .receipt_audit import optional_write
 from .store import stamp
 
 
@@ -88,7 +90,11 @@ def receipt_facts(book):
     return book.get('request_started_at'), book.get('http_status')
 
 
+@optional_write('paper_t10_offer', concurrent_errors=(SerializationFailure,))
 def record_offer(db, offers, *, at):
+    # A request or decision may update this diagnostic row after native
+    # publication takes its repeatable-read snapshot. The savepoint keeps
+    # that conflict from rolling back the exact quote and its notification.
     if not offers:
         return
     db.execute(f"""

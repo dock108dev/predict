@@ -39,18 +39,21 @@ def _has_room(db, estimated):
     return physical + estimated < CAP and sql_usage(db) + estimated + CAP < SQL_BYTE_CAP
 
 
-def optional_write(boundary):
+def optional_write(boundary, *, concurrent_errors=()):
+    deferred = (errors.DiskFull, errors.QueryCanceled, errors.LockNotAvailable, *concurrent_errors)
+
     def decorate(write):
         @wraps(write)
         def run(db, *args, **kwargs):
             try:
                 with db.transaction():
                     return write(db, *args, **kwargs)
-            except (errors.DiskFull, errors.QueryCanceled, errors.LockNotAvailable):
+            except deferred as error:
+                reason = 'concurrent_write' if isinstance(error, concurrent_errors) else 'write_unavailable'
                 try:
                     with db.transaction():
-                        gap(db, 'all', boundary, 'write_unavailable', 1)
-                except (errors.DiskFull, errors.QueryCanceled, errors.LockNotAvailable):
+                        gap(db, 'all', boundary, reason, 1)
+                except deferred:
                     # No diagnostic may overturn the surrounding admission.
                     pass
                 return False

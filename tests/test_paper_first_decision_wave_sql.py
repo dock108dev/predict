@@ -344,6 +344,59 @@ class WaveFixture(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class FirstDecisionWaveSQL(WaveFixture):
+    async def test_concurrent_t10_attempt_does_not_rollback_repeatable_read_offer(self):
+        from tests.novig_paper_fixture import production_receipt
+
+        with self.connect() as db:
+            week = paper_campaigns.activate_novig_week(db)
+            win25 = next(variant['id'] for variant in week['variants'] if variant['key'] == 'win_25')
+            now = experiment.utc()
+            market = 'same-window-offer'
+            game = seed_dashboard_wave(self, db, now, now-timedelta(seconds=1), production=True,
+                quotes=[(market, '.65', '10000')], main_spread=market)
+            event, start = game['source_event_id'], stamp(game['starts_at'])
+
+            def head():
+                return db.execute("""SELECT id,snapshot_id,book,record FROM public.native_trading_offer
+                    WHERE native_market_id=%s""", (market,)).fetchone()
+
+            initial = head()
+
+            def publish(seconds, price):
+                received = now + timedelta(seconds=seconds)
+                book = production_receipt(dict(initial['book'], _record=initial['record'],
+                    source_at=received.isoformat(), received_at=received.isoformat(),
+                    sequence=initial['book']['sequence']+seconds,
+                    valid_until=(received+timedelta(seconds=5)).isoformat(),
+                    levels=[dict(price=price, quantity='10000')]))
+                return native_trading.publish(db, {initial['id']:book}, at=received)
+
+            with db.transaction():
+                db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+                self.assertEqual(head()['snapshot_id'], initial['snapshot_id'])
+                # This real independent request writer changes the trail
+                # after the native writer takes its publication snapshot.
+                with self.connect() as attempts:
+                    paper_t10_trail.record_attempts(attempts, [dict(source_event_id=event, starts_at=start,
+                        native_event_id=initial['book']['event_id'], market_id=market, selected_at=now,
+                        started_at=now, response_at=now, http_status=200, valid_until=initial['book']['valid_until'])])
+                self.assertEqual(publish(2, '.6')['published'], 1)
+
+            committed = head()
+            self.assertNotEqual(committed['snapshot_id'], initial['snapshot_id'])
+            self.assertEqual(committed['book']['levels'][0]['price'], '.6')
+            retained, = paper_t10_api.read(db, {'campaign_id':win25, 'event_id':event})['rows']
+            self.assertEqual(retained['offer_revision'], initial['snapshot_id'])
+            self.assertEqual(retained['book_attempts'][0][0], market)
+            self.assertEqual(db.execute("""SELECT occurrences FROM public.receipt_audit_gap
+                WHERE source='all' AND boundary='paper_t10_offer' AND reason='concurrent_write'""").fetchone(),
+                {'occurrences':1})
+
+            self.assertEqual(publish(3, '.55')['published'], 1)
+            restored, = paper_t10_api.read(db, {'campaign_id':win25, 'event_id':event})['rows']
+            self.assertEqual(restored['offer_revision'], head()['snapshot_id'])
+            self.assertEqual(restored['book_attempts'], retained['book_attempts'])
+
     async def test_win25_trail_retains_late_book_and_current_unqualified_production(self):
         with self.connect() as db:
             week = paper_campaigns.activate_novig_week(db)

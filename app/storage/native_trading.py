@@ -778,7 +778,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                         last_committed_confirmation_at=evidence["confirmed_at"], latest_revision=snapshot, offer_id=cid)
         receipt_audit.record_publication(db, audit_uses, list(audit_outcomes.values()))
         pregame_clock.record(db, pregame_clocks)
-        paper_t10_trail.record_offer(db, [image for _, image in trail_offers.values()], at=at)
+        if trail_offers:
+            paper_t10_trail.record_offer(db, [image for _, image in trail_offers.values()], at=at)
         if (any(at < stamp(start) <= at + paper_t10_trail.LEAD for _, start, _ in trail_offers)
                 or any(at < native <= at + paper_t10_trail.LEAD for native, _, _ in pregame_clocks.values())):
             db.execute("SELECT pg_notify(%s, '')", (paper_t10_trail.UPDATES_CHANNEL,))
