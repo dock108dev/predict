@@ -608,33 +608,39 @@ def current_games(db, *, at, until, sport=None, family=None, venue=None, search=
     from app.normalization.college_registry import sgo_registry
 
     leagues = [sport] if sport else list(SPORTS)
+    # Resolve the source schedule once per event. Exclude covered fallback
+    # frames before extracting their much larger retained JSON documents.
     members = db.execute(
-        f"""WITH schedule AS (
-            SELECT e.native_event_id source_id, e.competition league,
-                e.scheduled_start::timestamptz kickoff, e.facts, NULL::jsonb frame
-            FROM public.current_event e
-            WHERE e.provider='sportsgameodds' AND e.competition=ANY(%(leagues)s)
-              AND e.scheduled_start::timestamptz>%(at)s AND e.scheduled_start::timestamptz<=%(until)s
-              AND NOT COALESCE({phase_closed("e")},false)
+        f"""WITH source_schedule AS MATERIALIZED (
+            SELECT e.native_event_id source_id,e.competition league,e.scheduled_start::timestamptz kickoff,
+                e.facts,COALESCE({phase_closed("e")},false) closed
+            FROM public.current_event e WHERE e.provider='sportsgameodds'
+        ), frame_only AS MATERIALIZED (
+            SELECT f.event_id,f.facts FROM public.current_sgo_event_frame f
+            WHERE NOT EXISTS (SELECT 1 FROM source_schedule e WHERE e.source_id=f.event_id)
+        ), schedule AS (
+            SELECT e.source_id,e.league,e.kickoff,e.facts,NULL::jsonb frame
+            FROM source_schedule e WHERE e.league=ANY(%(leagues)s)
+              AND e.kickoff>%(at)s AND e.kickoff<=%(until)s AND NOT e.closed
             UNION ALL
             SELECT f.event_id, context.facts->>'league',
                 (f.facts->>'starts_at')::timestamptz, NULL, f.facts
-            FROM public.current_sgo_event_frame f
+            FROM frame_only f
             CROSS JOIN LATERAL (SELECT f.facts->'event_context' AS facts) context
             WHERE context.facts->>'phase'='pregame' AND context.facts->>'league'=ANY(%(leagues)s)
               AND (f.facts->>'starts_at')::timestamptz>%(at)s AND (f.facts->>'starts_at')::timestamptz<=%(until)s
               AND NOT COALESCE({phase_closed("context")},false)
-              AND NOT EXISTS (SELECT 1 FROM public.current_event e
-                  WHERE e.provider='sportsgameodds' AND e.native_event_id=f.event_id)
         ), offered AS (
             SELECT DISTINCT ON (o.venue,o.native_event_id,o.starts_at)
                 o.venue,o.native_event_id,o.league,o.starts_at,o.offer_id,
                 bool_or((%(family)s::text IS NULL OR o.family=%(family)s)
                         AND (%(venue)s::text IS NULL OR o.venue=%(venue)s))
                     OVER (PARTITION BY o.venue,o.native_event_id,o.starts_at) has_offers
-            FROM public.native_trading_book_summary o {_source_event()}
+            FROM public.native_trading_book_summary o
+            LEFT JOIN source_schedule e ON e.source_id=o.sgo_event_id
             WHERE o.starts_at>%(at)s AND o.starts_at<=%(until)s AND o.published_at<=%(at)s
-              AND o.league=ANY(%(leagues)s) AND NOT {_game_closed(clock_parameter="%(at)s")}
+              AND o.league=ANY(%(leagues)s)
+              AND NOT COALESCE(e.closed OR COALESCE(e.kickoff,o.sgo_start)<=%(at)s,false)
             ORDER BY o.venue,o.native_event_id,o.starts_at,o.published_at DESC,o.offer_id
         )
         SELECT source_id event_id, source_id, 'sportsgameodds' provider, league, kickoff,
