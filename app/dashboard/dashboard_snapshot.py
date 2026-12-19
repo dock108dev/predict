@@ -38,6 +38,8 @@ class DashboardSnapshot:
         for group in self.groups:
             for row, *_ in group:
                 authority = row.get('quote_authority') or {}
+                if authority.get('environment') != 'production':
+                    continue
                 book, reference = (authority.get(name) for name in ('book_valid_until', 'reference_valid_until'))
                 if book:
                     deadlines.add(stamp(book))
@@ -103,7 +105,9 @@ class DashboardSnapshot:
                 if market := native.get('native_market_id'):
                     market_key = native.get('native_event_id'), market
                     known_markets[row['venue']].add(market_key)
-                    deadline = (row.get('quote_authority') or {}).get('book_valid_until') or row.get('eligible_until')
+                    authority = row.get('quote_authority') or {}
+                    deadline = (authority.get('book_valid_until') if authority.get('environment') == 'production'
+                                else None) or row.get('eligible_until')
                     if fresh and price and deadline:
                         books = book_markets[row['venue']]
                         books[market_key] = max(books.get(market_key, ''), deadline)
@@ -261,8 +265,8 @@ def apply_saved_availability(packet, novig):
 
 
 def _apply_deadlines(row, at):
-    authority = row.get('quote_authority')
-    if not authority:
+    authority = row.get('quote_authority') or {}
+    if authority.get('environment') != 'production':
         return row
     book, reference = authority.get('book_valid_until'), authority.get('reference_valid_until')
     if not (reason := expiry_reason(at=at, book_valid_until=book, reference_valid_until=reference)):

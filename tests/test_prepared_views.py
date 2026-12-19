@@ -160,7 +160,7 @@ def test_dashboard_cache_validator_tracks_executable_quote_deadlines(tmp_path):
             kickoff=(NOW + timedelta(minutes=8)).isoformat(), book_status='fresh',
             posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='1/10'),
             quote_authority=dict(
-                eligible=reason is None, reason=reason,
+                environment='production', eligible=reason is None, reason=reason,
                 book_valid_until=(NOW + timedelta(seconds=book_seconds)).isoformat(),
                 reference_valid_until=(NOW + timedelta(seconds=reference_seconds)).isoformat(),
             ),
@@ -258,7 +258,8 @@ def test_old_prepared_dashboard_drops_unverifiable_coverage_while_rebuilding(tmp
         id='old-quote', league='NBA', family='spread', venue='novig', game='Away at Home',
         kickoff=(NOW + timedelta(minutes=20)).isoformat(), book_status='fresh',
         posted=dict(native_price_probability='1/2'), calculation=dict(net_ev_ratio='0'),
-        quote_authority=dict(eligible=True, reason=None, book_valid_until=(NOW - timedelta(seconds=1)).isoformat(),
+        quote_authority=dict(environment='production', eligible=True, reason=None,
+                             book_valid_until=(NOW - timedelta(seconds=1)).isoformat(),
                              reference_valid_until=(NOW + timedelta(seconds=10)).isoformat()),
     )
     prepared = PreparedViews(tmp_path)

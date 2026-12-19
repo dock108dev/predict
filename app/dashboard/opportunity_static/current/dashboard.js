@@ -434,6 +434,7 @@ const exactKey = row => JSON.stringify([row.market_id, row.pull_id, row.id, row.
 const instrumentKey = row => JSON.stringify([row.market_id, row.venue, row.id]);
 const marketDeadline = row => row.eligible_until_reason === 'market_lifecycle'
   ? Date.parse(row.eligible_until) : Date.parse(row.kickoff);
+const productionAuthority = row => row.quote_authority?.environment === 'production' ? row.quote_authority : undefined;
 const current = row => marketDeadline(row) > dashboardClock.now() &&
   !['withdrawn', 'unobserved'].includes(row.book_status);
 const ev = row => percent(row.calculation.net_ev_percent) || row.display.net_ev || 'EV unavailable';
@@ -463,7 +464,7 @@ function retainedCalculation(row, prior) {
 
 function rankedQuote(row, now) {
   if (row.last_seen) return Date.parse(row.last_seen.expires_at) > now ? row : null;
-  return marketDeadline(row) > now && !quoteDeadlineReason(row.quote_authority, now) ? row : null;
+  return marketDeadline(row) > now && !quoteDeadlineReason(productionAuthority(row), now) ? row : null;
 }
 
 function readableUpcoming(row, now, prior) {
@@ -490,7 +491,7 @@ function readableUpcoming(row, now, prior) {
 
 function expireQuote(row, now) {
   if (row.last_seen || ['withdrawn', 'needs_recheck'].includes(row.book_status)) return row;
-  const reason = quoteDeadlineReason(row.quote_authority, now);
+  const reason = quoteDeadlineReason(productionAuthority(row), now);
   if (!reason) return row;
   const bookExpired = reason === 'native_book_confirmation_expired';
   const fairExpired = Date.parse(row.quote_authority.reference_valid_until) <= now;
@@ -524,7 +525,7 @@ function visibleQuote(row, now) {
 }
 
 function quoteStatus(row) {
-  const deadline = !row.savedSnapshot && quoteDeadlineReason(row.quote_authority, dashboardClock.now());
+  const deadline = !row.savedSnapshot && quoteDeadlineReason(productionAuthority(row), dashboardClock.now());
   if (deadline) return eligibilityLabel(deadline);
   if (row.eligibility_reason) return eligibilityLabel(row.eligibility_reason);
   if (row.last_seen) return ({closed: 'Market closed', withdrawn: 'Quote withdrawn',
@@ -578,7 +579,7 @@ function savedLiveRow(row) {
 
 function liveEV(row) {
   return !row.savedSnapshot && !row.last_seen && !row.upcoming_unranked && !row.eligibility_reason &&
-    !quoteDeadlineReason(row.quote_authority, dashboardClock.now()) &&
+    !quoteDeadlineReason(productionAuthority(row), dashboardClock.now()) &&
     !interruptedPrice(row) && !interruptedReference(row) &&
     !savedLiveRow(row) && ['positive', 'negative', 'zero'].includes(row.calculation.status) &&
     (!row.book_status || row.book_status === 'fresh') && ev(row) !== 'EV unavailable';
@@ -1777,7 +1778,7 @@ function renderArrivals(packet, now) {
     return;
   }
   const fresh = new Map((packet.positive_offers || []).filter(row => marketDeadline(row) > now &&
-    !quoteDeadlineReason(row.quote_authority, now) &&
+    !quoteDeadlineReason(productionAuthority(row), now) &&
     !interruptedPrice(row) && !interruptedReference(row))
     .map(row => [venueOfferKey(row), row]));
   for (const key of arrivals.keys()) if (!fresh.has(key)) arrivals.delete(key);
@@ -2314,8 +2315,8 @@ function scheduleDisplay() {
   // lifecycle boundary can also require a redraw without a new receipt.
   const notices = [boardPublishedAt(snapshot), ...quotes.map(quoteAgeClock)]
     .map(at => Date.parse(at) + freshnessNoticeMs + 1);
-  const quoteDeadlines = quotes.flatMap(row => [Date.parse(row.quote_authority?.book_valid_until),
-    Date.parse(row.quote_authority?.reference_valid_until)]);
+  const quoteDeadlines = quotes.map(productionAuthority).filter(Boolean)
+    .flatMap(authority => [Date.parse(authority.book_valid_until), Date.parse(authority.reference_valid_until)]);
   const lifecycle = [...quotes.map(marketDeadline), ...notices, ...quoteDeadlines,
     ...(snapshot.scheduled_games || []).map(game => Date.parse(game.kickoff)),
     Date.parse(snapshot.snapshot_expires_at)];
