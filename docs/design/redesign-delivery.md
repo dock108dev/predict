@@ -4,17 +4,26 @@ The assignment covers the operating product, its research methods, and the evide
 
 ## December 19 · Workspace cleanup assignment
 
-Planned from `b8db3438739a46275ce33d8a1ef2ad2e07b5041f`. Keep Markets,
-Upcoming games, and Experiments in the product. Retire Game scores and the
-general Market history browser from Games and retire Watchlist and its save
-actions. Keep exact quote and ticket evidence reachable in context.
+Installed on web, collector, and archive at `1b3509e0`. Markets, Upcoming
+games, and Experiments retain their product flows. Games no longer has broad
+Game scores or Market history browsing, and Watchlist and its save actions
+are retired. Exact quote and ticket evidence remains reachable in context.
 
-Scope future automatic sporting results to exact occurrences backed by
-durable experiment tickets. Preserve pregame acquisition, existing grades,
-source receipts, and venue settlement evidence. Make Admin the main entry for
-controls, operating records, data flow, mapping diagnostics, and the existing
-read-only database viewer. Group display preferences within Admin.
+Automatic sporting results use exact occurrences backed by durable experiment
+tickets. Admin groups controls, operating records, data flow, mapping, the
+read-only database browser, and display preferences. The first collector
+reconciliation reduced pending outcome work from 157 tasks to the seven tied
+to modeled trades. [Guarded release](https://github.com/dock108dev/predict/actions/runs/50523209815)
 See the workspace cleanup entry in `docs/engineering/phase2-20261122/queue.md`.
+
+### Admin overview follow-up
+
+Admin shows Collection and Novig Paper status, with distinct control links and
+up to three operating issues. Repeated issue codes from the same source share a
+row. Investigation tools open quote tracing, the read-only database browser,
+and on-demand collection diagnostics. Active usage omits retired The Odds API
+balances. The operations log retains individual request links and historical
+accounting.
 
 ## December 19 · Verify from Markets
 

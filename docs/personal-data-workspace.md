@@ -74,7 +74,7 @@ updated board. Follow checks the selected quote when updates arrive.
 
 ## Data-flow audit
 
-In **Admin → Trace and mapping**, open **Data-flow audit**. Filter
+In **Admin → Investigation tools**, open **Quote trace**. Filter
 incoming receipts by time, source, and disposition. Open a receipt to see which
 working rows it changed and what was rejected, missing, or still pending.
 **Trace this offer revision** in the Dashboard quote inspector opens the audit
@@ -109,17 +109,17 @@ and date range and displays the campaign rules before starting.
 Open the collection status in the top bar to see the last odds receipt, next
 scheduled pull, a current problem if one exists, and the link to controls.
 Stop, Resume and source Pause use committed authority and accounting guards.
-**Admin → Operations** keeps the acknowledged control state until a fresh operating
-status read replaces it. If that read fails, Admin dates the displayed
-collection status and disables its controls. Schedule and storage readings can
-finish independently.
-Collection Stop and Paper Stop are distinct controls in **Operations**. Decision
-and grading worker health, recent failures and operating records are there too.
-**Sources and storage** holds attempts, receipts, publication times, usage, credits,
-holds, jobs, coverage and archive capacity. **Database** opens the owner-authenticated,
-bounded read-only table browser. **Preferences** keeps theme and time zone compact.
-The collection schedule continues with the
-browser closed. Dates use Eastern game-day boundaries.
+**Admin** shows Collection, Novig Paper, and up to three distinct recent issues.
+**Collection controls** and **Paper controls** open their respective Stop actions.
+Operations keeps the acknowledged collection state until a fresh read replaces it.
+If that read fails, Operations dates the last known state and disables its controls.
+Open **View issue log** to review recorded failures and trace links.
+
+Under **Investigation tools**, **Collection diagnostics** opens source jobs,
+usage, holds, and storage readings as needed. **Database** opens the bounded,
+owner-authenticated read-only table browser. Theme and time zone are under
+**Preferences**. Collection continues with the browser closed and uses Eastern
+game-day boundaries.
 
 ### Fee assumption
 

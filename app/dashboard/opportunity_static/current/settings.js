@@ -1,5 +1,6 @@
 import {accountingFacts,accountingEvidence} from './settings-accounting.js';
 import {applyTheme, readPreference, savePreference, timezone} from './desk-preferences.js';
+import {groupOperatingIssues, operatingIssueTitle} from './operating-issues.js';
 const $=id=>document.getElementById(id);
 const node=(tag,text)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;return item;};
 const known=value=>value===null||value===undefined?'Unavailable':String(value);
@@ -31,6 +32,7 @@ const clock=value=>{if(!value)return 'Not reported';const date=new Date(value);r
 const bytes=value=>value===null||value===undefined?'Unavailable':(Number(value)/1048576).toFixed(1)+' MiB';
 let current=null,busy=false,refreshing=false,feeMode=null,feePending=false,feeRequested=false,feeNotice=null;
 let adminRead=null, adminCheckedAt=null;
+let issueSignature=null;
 async function request(path,options={}) {const response=await fetch(path,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(10000),...options});let value;try{value=await response.json();}catch{throw Error('Operating status is unavailable.');}if(!response.ok)throw Error(value.reason||value.error||'Operating control failed.');return value;}
 function facts(root,values){const grid=node('dl');grid.className='research-detail-grid';for(const [label,value]of values){grid.append(node('dt',label),node('dd',known(value)));}root.replaceChildren(grid);}
 function renderFeeMode(value){
@@ -57,17 +59,51 @@ function renderPaper(paper) {
  ]);
 }
 function evidenceLink(label,query){const link=node('a',label);link.href='/admin?'+new URLSearchParams(query);return link;}
-function renderOperatingEvidence(s){
- const issues=(s.issues||[]).slice(-16).reverse();
- $('failure-list').replaceChildren(...(issues.length?issues.map(issue=>{
+function renderRecentIssues(s){
+ const issues=groupOperatingIssues(s.issues,{ignoreProviders:s.config?.aggregate_provider==='the_odds_api'?[]:['the_odds_api']});
+ const cutoff=Date.now()-24*60*60*1000;
+ const recent=issues.filter(issue=>Date.parse(issue.last_at)>=cutoff).slice(0,3);
+ const earlier=issues.filter(issue=>!recent.includes(issue));
+ const signature=JSON.stringify([recent,earlier]);
+ if(issueSignature===signature)return;
+ issueSignature=signature;
+
+ const recentList=$('failure-list'),earlierList=$('earlier-failure-list'),active=document.activeElement;
+ const interactions=new Map();
+ for(const card of [...recentList.children,...earlierList.children]){
+  if(card.dataset.issueKey)interactions.set(card.dataset.issueKey,{open:card.querySelector('details')?.open,focused:card.contains(active)});
+ }
+ let focusTarget=null;
+ const issueCard=issue=>{
   const item=node('article');item.className='admin-operating-issue';
-  item.append(node('h3',[names[issue.provider]||issue.provider,reasonText(issue.code||issue.kind)].filter(Boolean).join(' · ')));
+  item.dataset.issueKey=JSON.stringify([issue.provider,issue.code||issue.kind]);
+  const prior=interactions.get(item.dataset.issueKey);
+  item.append(node('h3',operatingIssueTitle(issue)));
   if(issue.impact)item.append(node('p',issue.impact));
   if(issue.next_action)item.append(node('p',issue.next_action));
-  item.append(node('p','Last observed '+clock(issue.last_at)+(issue.occurrences?' · '+issue.occurrences+' occurrences':'')));
-  if(issue.attempt_id&&issue.attempt_id!==issue.runtime_id)item.append(evidenceLink('Trace request evidence',{section:'data-flow',identity:issue.attempt_id}));
+  const timing=node('p',[clock(issue.last_at),issue.occurrences>1?`${issue.occurrences} occurrences`:null].filter(Boolean).join(' · '));
+  timing.className='research-muted';item.append(timing);
+  if(issue.attempt_ids.length===1)item.append(evidenceLink('Trace request evidence',{section:'data-flow',identity:issue.attempt_ids[0]}));
+  if(issue.attempt_ids.length>1){
+   const requests=node('details');requests.append(node('summary',`Request evidence (${issue.attempt_ids.length})`));
+   requests.open=prior?.open===true;
+   issue.attempt_ids.forEach((identity,index)=>requests.append(evidenceLink(`Trace request ${index+1}`,{section:'data-flow',identity})));
+   item.append(requests);
+  }
+  if(prior?.focused)focusTarget=active.matches('summary')?item.querySelector('summary'):[...item.querySelectorAll('a')].find(link=>link.href===active.href);
   return item;
- }):[node('p','No issues recorded in this runtime. This does not establish source coverage.')]));
+ };
+ recentList.replaceChildren(...(recent.length?recent.map(issueCard):[node('p','No failures recorded in the last 24 hours.')]));
+ $('earlier-failures').hidden=!earlier.length;
+ $('earlier-failures-summary').textContent=`Earlier failures (${earlier.length})`;
+ earlierList.replaceChildren(...earlier.map(issueCard));
+ if(focusTarget){
+  if(earlierList.contains(focusTarget))$('earlier-failures').open=true;
+  focusTarget.focus({preventScroll:true});
+ }
+}
+function renderOperatingEvidence(s){
+ renderRecentIssues(s);
  const exclusions=(s.exclusions||[]).slice(0,100);
  $('mapping-exclusions').replaceChildren(node('p',exclusions.length?exclusions.length+' current admission exclusions':'No current admission exclusions reported. Retained receipt and reconciliation views show historical mapping evidence.'),...exclusions.map(item=>{
   const row=node('article');row.className='admin-operating-issue';
@@ -86,8 +122,10 @@ function render() {
  const storagePressure=s.background_work?.storage_maintenance;
  $('collection-problem').textContent=retryStop?'Retry Stop to confirm cleanup.'
   : healthy&&!running&&s.recovery?.reason?`Resume unavailable · ${reasonText(s.recovery.reason)}`
-  : running&&storagePressure?.reason?reasonText(storagePressure.reason):'';
- const evidence=accountingEvidence(s);facts($('credits-state'),accountingFacts(s,clock));
+  : running&&storagePressure?.reason?operatingIssueTitle({code:storagePressure.reason}):'';
+ const evidence=accountingEvidence(s);
+ const retiredOddsApi=s.config?.aggregate_provider!=='the_odds_api';
+ facts($('credits-state'),accountingFacts(s,clock));
  const hasHold=evidence.sportsgameodds.object_holds.length||evidence.sportsgameodds.interrupted_scans.length||evidence.the_odds_api.recovery_incident||evidence.the_odds_api.reserved_exposure||evidence.the_odds_api.uncertain_held_credits;
  $('hold-details').hidden=$('hold-link').hidden=!hasHold;
  $('hold-evidence').textContent=JSON.stringify(evidence,null,2);
@@ -106,7 +144,7 @@ function render() {
    last_accepted_at:p.last_valid_receipt_at||p.received_at||p.last_book_receipt_at};
  });
  const controls=new Set();
- $('source-rows').replaceChildren(...rows.map(p=>{
+ $('source-rows').replaceChildren(...rows.filter(p=>!retiredOddsApi||p.provider!=='the_odds_api').map(p=>{
   const row=node('tr'),isPaused=p.state==='paused'||paused.includes(p.provider);
   const owner=ownerNames[p.owner];
   const state=p.availability||workerStates[p.state]||words(p.state);
@@ -143,7 +181,7 @@ function renderMode({settings, next_monitor_at}) {
  facts($('collection-schedule'), [['Next discovery', clock(next_monitor_at)], ['Discovery interval', interval + ' minutes']]);
 }
 function renderWorkspace(value){
- const {storage,reference_scope:referenceScope,readiness}=value;
+ const {storage={},reference_scope:referenceScope,readiness}=value;
  renderFeeMode(value.fee_mode);
  $('reference-books').textContent=referenceScope?.books
   ? referenceScope.books.map(book=>book.label).join(', ')+'. SportsGameOdds supplies these sportsbook references. Polymarket US prices come from the Polymarket US API.'
@@ -167,7 +205,7 @@ function renderWorkspace(value){
   : readiness?.state==='limited'
     ? 'Unreserved capacity is below the measured mean for a retained checkpoint pair.'
     : '';
- if(!retention)return;
+ if(!retention){$('retention-gaps').replaceChildren();return;}
  const gaps=[
   ['Historical checkpoint and outcome refusals',retention.checkpoint_refusals],
   ['Last checkpoint or outcome refusal',clock(retention.last_checkpoint_refused_at)],
@@ -304,27 +342,39 @@ function renderRunway(value){
   ['Market captures awaiting verification / reclaim',market.awaiting_verification+' / '+market.awaiting_reclaim],
  ]);
 }
+const diagnosticReads=new Set();
+function refreshDiagnostic(id,read){
+ if(!$(id).open||diagnosticReads.has(id))return;
+ diagnosticReads.add(id);
+ void read().finally(()=>diagnosticReads.delete(id));
+}
+function refreshDiagnostics(){
+ if($('settings-operations').hidden||!$('diagnostics').open)return;
+ refreshDiagnostic('sources',()=>request('/api/workspace/collection').then(renderSportsbook,()=>{$('sportsbook-clocks').textContent='Sportsbook reference status unavailable.';}));
+ refreshDiagnostic('storage',()=>request('/api/admin/storage').then(renderRunway,()=>{$('collection-runway').textContent='Collection capacity unavailable.';}));
+ refreshDiagnostic('collection-plan',()=>request('/api/admin/activity-mode').then(renderMode,()=>{$('collection-schedule').textContent='Collection schedule unavailable.';}));
+ const daily=$('mens-d1-jobs').open?'mens-d1-jobs':'credits';
+ if(!diagnosticReads.has('mens-d1-jobs')&&!diagnosticReads.has('credits'))refreshDiagnostic(daily,refreshDailyCoverage);
+}
+document.addEventListener('toggle',event=>{
+ if(event.target.open&&['diagnostics','sources','storage','collection-plan','mens-d1-jobs','credits'].includes(event.target.id))refreshDiagnostics();
+},true);
 async function refresh(reload=false){
  if(busy)return;
  const operations=!$('settings-operations').hidden;
  if(operations)void refreshAdminStatus();
+ if(operations)refreshDiagnostics();
  if(refreshing)return;
  refreshing=true;renderFeeMode(feeMode);
- if(operations)void refreshDailyCoverage();
- void request('/api/workspace/collection').then(renderSportsbook,()=>{$('sportsbook-clocks').textContent='Sportsbook reference status unavailable.';});
- if(operations)void request('/api/admin/storage').then(renderRunway,()=>{$('collection-runway').textContent='Collection capacity unavailable.';});
- await Promise.allSettled([
-  ...(operations?[request('/api/admin/activity-mode').then(renderMode,()=>{$('collection-schedule').textContent='Collection schedule unavailable.';})]:[]),
-  request('/api/workspace/status').then(value=>{
+ try{
+  const value=await request('/api/workspace/status');
   if(reload)feeNotice=null;
   renderWorkspace(value);
-  },()=>{
+ }catch{
   if(!operations && reload)feeNotice='Fee setting could not be refreshed. Refresh status to retry.';
   $('storage-state').textContent='Storage status is unavailable. Collection still enforces existing storage limits.';
   $('retention-readiness').textContent='Capture readiness unavailable.';$('retention-gaps').replaceChildren();
-  }),
- ]);
- refreshing=false;renderFeeMode(feeMode);
+ }finally{refreshing=false;renderFeeMode(feeMode);}
 }
 $('settings-refresh').onclick=()=>refresh(true);
 $('include-fees').onchange=async()=>{
@@ -352,22 +402,21 @@ document.addEventListener('click',async event=>{
 function revealDiagnostic(){
  const requested=new URLSearchParams(location.search).get('section');
  const fallback={sources:'sources',storage:'storage',preferences:'preferences',calculations:'calculations',execution:'execution'}[requested];
- const section=$(location.hash.slice(1)||fallback), diagnostics=$('diagnostics');
+ const section=$(location.hash.slice(1)||fallback);
  const operational=$('settings-operations');
- const operations=location.pathname==='/admin'||Boolean(section&&operational.contains(section));
+ const focusedSetting=['preferences','calculations'].includes(requested);
+ const operations=(location.pathname==='/admin'&&!focusedSetting)||Boolean(section&&operational.contains(section));
  const changed=operational.hidden===operations;
  operational.hidden=!operations;
- $('settings-preferences').hidden=false;
- $('settings-admin-link').hidden=operations;
+ $('preferences').hidden=requested==='calculations';
+ $('calculations').hidden=requested==='preferences';
  $('settings-refresh').textContent=operations?'Refresh status':'Reload settings';
- $('settings-heading').textContent=operations?'Admin · Operations':'Preferences';
+ $('settings-heading').textContent=operations?'Operations':requested==='calculations'?'Calculation controls':'Preferences';
  document.title=$('settings-heading').textContent;
- if(section?.tagName==='DETAILS')section.open=true;
- if(section&&diagnostics.contains(section)){
-  diagnostics.open=true;
-  if(section.tagName==='DETAILS')section.open=true;
+ for(let element=section;element&&element!==$('settings-main');element=element.parentElement){
+  if(element.tagName==='DETAILS')element.open=true;
  }
- if(section)requestAnimationFrame(()=>section.scrollIntoView({block:'start'}));
+ if(section&&operations)requestAnimationFrame(()=>section.scrollIntoView({block:'start'}));
  if(changed)void refresh();
 }
 window.addEventListener('hashchange',revealDiagnostic);

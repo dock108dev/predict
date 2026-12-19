@@ -245,7 +245,7 @@ function mountCollectionStatus(nav) {
 export function renderWorkspaceNavigation() {
   for (const nav of document.querySelectorAll('[data-workspace-nav]')) {
     renderNavigation(nav);
-    if (!nav.nextElementSibling?.classList.contains('workspace-collection')) {
+    if (nav.dataset.collectionStatus !== 'off' && !nav.nextElementSibling?.classList.contains('workspace-collection')) {
       mountCollectionStatus(nav);
     }
   }

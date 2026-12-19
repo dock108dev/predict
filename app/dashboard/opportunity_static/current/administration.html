@@ -9,54 +9,58 @@
   <link rel="stylesheet" href="/view/current/research.css">
   <link rel="stylesheet" href="/view/current/workbench-shell.css">
   <link rel="stylesheet" href="/view/current/decision-workspace.css">
-  <link rel="stylesheet" href="/view/current/settings.css">
+  <link rel="stylesheet" href="/view/current/administration.css">
   <script type="module" src="/view/current/workspace-nav.js"></script>
+  <script type="module" src="/view/current/administration.js"></script>
 </head>
-<body class="research-page workbench-page decision-workspace settings-page">
+<body class="research-page workbench-page decision-workspace">
   <a class="skip" href="#administration">Skip to Admin</a>
   <header class="masthead">
     <a class="decision-brand" href="/">Predict</a>
-    <nav aria-label="Main" data-workspace-nav></nav>
+    <nav aria-label="Main" data-workspace-nav data-collection-status="off"></nav>
   </header>
   <main class="board-wrap administration" id="administration">
-    <header class="board-heading"><h1>Admin</h1><a href="/admin?section=operations#preferences">Preferences</a></header>
-    <section id="operations">
-      <h2>Operations</h2>
-      <ul>
-        <li><a href="/admin?section=operations#collection">Runtime health and collection controls</a></li>
-        <li><a href="/admin?section=operations#execution">Novig Paper status and order controls</a></li>
-        <li><a href="/admin?section=operations#paper-workers">T−10 decision and grading workers</a></li>
-        <li><a href="/admin?section=operations#recent-failures">Recent failures, jobs and operating records</a></li>
-        <li><a href="/admin?section=operations#calculations">Calculation and fee controls</a></li>
-      </ul>
+    <header class="admin-title">
+      <h1>Admin</h1>
+      <a class="admin-text-action" href="/admin?section=preferences">Preferences</a>
+    </header>
+
+    <section class="admin-monitor" aria-label="Operating status">
+      <article class="admin-system" aria-labelledby="admin-collection">
+        <div class="admin-system-heading">
+          <h2 id="admin-collection">Collection</h2>
+          <span class="admin-state" id="admin-collection-state" role="status">Checking…</span>
+        </div>
+        <p id="admin-collection-note">Price updates for Markets and Games.</p>
+        <a class="admin-text-action" href="/admin?section=operations#collection">Collection controls <span aria-hidden="true">→</span></a>
+      </article>
+      <article class="admin-system" aria-labelledby="admin-paper">
+        <div class="admin-system-heading">
+          <h2 id="admin-paper">Novig Paper</h2>
+          <span class="admin-state" id="admin-paper-state" role="status">Checking…</span>
+        </div>
+        <p id="admin-paper-note">Win $25 order automation.</p>
+        <a class="admin-text-action" href="/admin?section=operations#execution">Paper controls <span aria-hidden="true">→</span></a>
+      </article>
     </section>
-    <section id="sources-storage">
-      <h2>Sources and storage</h2>
-      <ul>
-        <li><a href="/admin?section=operations#sources">Source attempts, receipts and publication times</a></li>
-        <li><a href="/admin?section=operations#credits">API usage, credits and holds</a></li>
-        <li><a href="/admin?section=operations#mens-d1-jobs">Scheduled source jobs</a></li>
-        <li><a href="/admin?section=operations#storage">Archive capacity, storage and retention</a></li>
-        <li><a href="/admin?section=market-coverage">Market and liquidity coverage</a></li>
-        <li><a href="/data?evidence=mens-d1&amp;scope=mens-d1">Men’s D1 reconciliation</a></li>
-        <li><a href="/data?evidence=checkpoints">Capture coverage and attempts</a></li>
-      </ul>
+
+    <section class="admin-activity" aria-labelledby="admin-issues-heading">
+      <header class="admin-activity-heading">
+        <h2 id="admin-issues-heading">Recent issues</h2>
+        <button id="admin-refresh" class="control-quiet" type="button">Refresh status</button>
+      </header>
+      <div id="admin-issues" role="status">Checking operating records…</div>
+      <a class="admin-text-action" href="/admin?section=operations#recent-failures">View issue log <span aria-hidden="true">→</span></a>
     </section>
-    <section id="trace-mapping">
-      <h2>Trace and mapping</h2>
-      <ul>
-        <li><a href="/admin?section=data-flow">Source event, canonical mapping and quote publication</a></li>
-        <li><a href="/admin?section=operations#mapping">Current admission exclusions and reasons</a></li>
-        <li><a href="/data?evidence=mens-d1&amp;scope=mens-d1&amp;coverage_filter=source_only">Unmatched Men’s D1 occurrences</a></li>
-        <li><a href="/admin?section=t-10">T−10 decision evidence</a></li>
-        <li><a href="/data?evidence=pulls">Original receipts and odds pulls</a></li>
-      </ul>
-    </section>
-    <section id="database">
-      <h2>Database</h2>
-      <ul><li><a href="/admin?section=database">Open read-only database browser</a></li></ul>
-      <p class="research-muted">Owner access · bounded table, row and source-record reads.</p>
-    </section>
+
+    <details class="admin-investigation" id="investigation">
+      <summary class="control-disclosure">Investigation tools</summary>
+      <div class="admin-investigation-links">
+        <a href="/admin?section=data-flow"><strong>Quote trace</strong><span>Follow a receipt through mapping and publication.</span></a>
+        <a href="/admin?section=database"><strong>Database</strong><span>Inspect tables and individual records.</span></a>
+        <a href="/admin?section=operations#diagnostics"><strong>Collection diagnostics</strong><span>Source jobs, usage, and storage.</span></a>
+      </div>
+    </details>
   </main>
 </body>
 </html>

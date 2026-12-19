@@ -7,23 +7,37 @@ original checkout. Use the linked release or workflow for hosted records.
 
 ## December 19 — Workspace cleanup assignment
 
-Planned on `b8db3438739a46275ce33d8a1ef2ad2e07b5041f`, verified healthy on
-hosted web, collector, and archive. Retire the Games score and broad Market
-history views and the Watchlist feature. Upcoming games, market comparisons,
-Markets Verify, Follow, and exact evidence links remain product flows. Replace
-top-level Settings with Admin. Reuse the existing operations, data-flow,
-reconciliation, and read-only database tools under one navigation surface.
+Released on `1b3509e0a9d6d68ae3b0491c8d483c713f62dd67`, verified healthy on
+hosted web, collector, and archive at schema 154. Games lost its score and
+broad history views, and Watchlist was retired. Upcoming games, market
+comparisons, Markets Verify, Follow, and exact evidence links remain available.
+Admin is the entry for operations, data flow, reconciliation, and read-only
+database tools.
 
-Use the exact experiment ticket and occurrence as the automatic score target.
-The 17:17 UTC hosted inventory had 1,721 outcome tasks, of which 16 joined to
-a trade in the first-decision ledger. Of 150 pending or claimed outcome tasks,
-six joined to a trade in that ledger. The implementation inventories other
-retained ticket paths before changing scheduling, recovery, or admission.
-Include separately scheduled Men’s D1 result jobs in the scope review.
-Record an explicit excluded disposition for existing unneeded work, preserve
-in-flight accounting, and retain historical evidence. Verify a won, lost,
-pending, and corrected ticket remains reviewable from Experiments.
+The automatic score target is an exact occurrence supported by a durable
+experiment ticket. During release, pending or claimed work dropped from 157
+tasks to the seven tied to modeled trades at the same kickoff. Historical
+finals and sampled campaign controls and counts were preserved. Signed-in
+verification covered exact saved game prices, a frozen trade’s grade, Admin,
+and bounded job reads from the hosted database. Disposable SQL and browser
+fixtures covered reschedules, result corrections, and the exact failed-job link.
+[Guarded release](https://github.com/dock108dev/predict/actions/runs/50523209815) ·
+[Closeout and evidence](../predict-cleanup-20261219.md#hosted-acceptance) ·
 [Product scope](../../design/redesign-delivery.md#december-19--workspace-cleanup-assignment)
+
+### Admin overview follow-up
+
+The signed-in source audit found retired The Odds API accounting displayed
+beside active SportsGameOdds usage and repeated storage advisory rows in the
+default failure view. During the audit, scheduled sportsbook collection and due
+captures had runway, while optional saves were limited and 67 market captures
+awaited export. CollegeBasketballData completed a Men’s D1 job at 18:31 UTC.
+
+The overview shows Collection, Novig Paper, and up to three distinct issues.
+The log groups repeated issue types and preserves exact request links. Source
+jobs, storage, mapping, and retired balance evidence are available on demand.
+Archive, result collection, accounting limits, and owner controls retain their
+existing runtime behavior.
 
 ## December 19 — On-demand Markets Verify
 

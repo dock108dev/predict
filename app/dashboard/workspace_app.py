@@ -29,6 +29,7 @@ ASSETS = ROOT / 'opportunity_static/current'
 # Legacy fixture renderers remain available to their offline harnesses.
 WORKSPACE_ASSETS = frozenset("""
     admin-database.css admin-database.js admin-database-page.js barlow-semi-condensed-600.ttf
+    administration.css administration.js
     board-client.js board-contract.js board-elements.js board-read.js board-values.js
     comparison-board.js dashboard-committed.js dashboard-delivery.js dashboard-follow.js dashboard-pairs.js dashboard-position.js
     dashboard-price-evidence.js dashboard-verification.js dashboard-win-target.js
@@ -37,7 +38,7 @@ WORKSPACE_ASSETS = frozenset("""
     desk-preferences.js experiment-analysis.js experiment-depth.js experiment-populations.js experiment-workspace.css
     experiment-workspace.js experiment.js ibm-plex-sans.woff2 manrope.ttf market-evidence.css
     mens-d1-coverage.js paper-t10-admin.js paper-t10-evidence.js paper-t10-link.js predict-icon.png pregame-evidence.js
-    novig-experiment.js novig-week-report.js novig-price-audit.js novig-paper-result.js execution-settings.js
+    novig-experiment.js novig-week-report.js novig-price-audit.js novig-paper-result.js execution-settings.js operating-issues.js
     pregame-labels.js pregame-liquidity.js pregame-prices.js pregame.css price-math.js
     receipt-audit.css receipt-audit.js
     research-campaigns.js research-issues.js research-quality.js research-tools.js

@@ -1,108 +1,101 @@
-.workbench-page main > section { padding-block: 1.15rem; border-top: 1px solid var(--line); }
-.workbench-page main > section h2 { margin-top: 0; }
-.workbench-page main > details { border-top: 1px solid var(--line); padding-block: 1rem; }
-#credits-state,#storage-state { max-width:60rem; }
-#collection-state { font-weight:600; }
-#collection-state:empty { display:none; }
-#source-rows td,#mens-d1-job-rows td { min-width:0; }
-#source-rows td small { margin-top:.3rem; }
-#control-result:empty,#settings-status:empty,#collection-problem:empty,#retention-readiness:empty,#mens-d1-problem:empty,#settings-checked:empty { display:none; }
-#collection-problem,#retention-readiness,#mens-d1-problem { color:var(--workbench-warning); }
-.workbench-page.settings-page .board-wrap { max-width:1180px; }
-.workbench-page.settings-page main > :is(section,details) {
-  margin-block:.7rem;
-  padding:.9rem 1rem;
-  border:1px solid var(--line);
-  border-radius:.55rem;
-  background:var(--paper);
+.workbench-page.settings-page .board-wrap { max-width: 1180px; }
+
+.workbench-page .settings-workspace .board-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-block: 4px 24px;
+  gap: 12px;
 }
-.settings-page main > section h2 { margin-bottom:.65rem; }
-.settings-tools {
-  display:grid;
-  grid-template-columns:repeat(auto-fit,minmax(min(100%, 15rem),1fr));
-  gap:.65rem;
-  margin:.25rem 0 1.2rem;
-  max-width:50rem;
+.settings-back, .settings-inline-link, .admin-operating-issue a, #source-rows td:first-child a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--p-accent);
 }
-.settings-tools a {
-  display:grid;
-  gap:.15rem;
-  padding:.75rem .9rem;
-  border:1px solid var(--line);
-  border-radius:.55rem;
-  background:var(--paper);
-  color:var(--p-accent);
+.settings-back { margin-block-start: 12px; }
+.settings-workspace :target { scroll-margin-top: 24px; }
+
+.operations-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
-.settings-tools a:hover { border-color:var(--p-accent); }
-.settings-tools span { color:var(--muted); font-size:.875rem; }
-#diagnostics summary { cursor:pointer; }
-#diagnostics > summary { font-size:1.25rem; font-weight:600; }
-#diagnostics > details { padding-block:.65rem; border-block-start:1px solid var(--line); }
-#diagnostics pre { max-height:28rem; overflow:auto; overflow-wrap:anywhere; white-space:pre-wrap; }
-#diagnostics :target { scroll-margin-top:3.5rem; }
+@media (min-width: 760px) {
+  .operations-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+}
+.operations-panel {
+  min-inline-size: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--p-surface);
+}
+@media (min-width: 760px) {
+  .operations-panel { padding-inline: 24px; }
+}
+.operations-panel h2 { margin: 0 0 12px; font-size: 1.2rem; }
+.operations-panel h3 { margin: 12px 0 8px; font-size: 1rem; }
+.operations-panel :is(p,dl) { margin-block: 8px; }
+.operations-panel .research-detail-grid { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.6fr); }
+.operations-panel .research-detail-grid dd { margin-block: 0; }
+.operations-panel dt { color: var(--p-muted); }
+#collection-state { font-size: 1.2rem; font-weight: 650; }
+#collection-problem, #retention-readiness, #mens-d1-problem { color: var(--workbench-warning); }
+#settings-status, #control-result, #paper-recheck-status { margin-block: 8px; }
+#settings-status:empty, #control-result:empty, #paper-recheck-status:empty,
+#collection-state:empty, #collection-problem:empty, #retention-readiness:empty,
+#mens-d1-problem:empty, #settings-checked:empty, #maintenance-state:empty { display: none; }
+.operations-actions { margin-block: 12px; }
+#paper-automation:not(:empty) { margin-block-start: 12px; border-block-start: 1px solid var(--line); }
+
+.operations-failures, #diagnostics { margin-block-start: 24px; }
+.admin-operating-issue { border-block-start: 1px solid var(--line); padding-block: 12px; overflow-wrap: anywhere; }
+.admin-operating-issue :is(h3,p) { margin-block: 0 4px; }
+.admin-operating-issue a { margin-inline-end: 12px; }
+.operations-panel details > summary, details.operations-panel > summary {
+  min-height: 44px;
+  align-content: center;
+  cursor: pointer;
+  font-weight: 600;
+}
+.operations-panel details > summary:focus-visible, details.operations-panel > summary:focus-visible {
+  outline: 2px solid var(--p-focus);
+  outline-offset: 2px;
+}
+#diagnostics, #settings-preferences details { padding-block: 0; }
+#diagnostics > details, #earlier-failures { border-block-start: 1px solid var(--line); }
+#diagnostics > details[open], #settings-preferences details[open] { padding-block-end: 12px; }
+#diagnostics summary h2 { display: inline; font: inherit; }
+#diagnostics pre { max-height: 28rem; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+#settings-preferences { display: grid; gap: 12px; margin-block-start: 12px; }
+#preferences form { margin-block-end: 0; }
+
+#sources .catalog-scroll { margin-block: 8px 12px; }
+#source-rows td, #mens-d1-job-rows td { min-width: 0; }
+#source-rows td small { margin-block-start: 4px; }
+#source-rows td:first-child a { display: flex; width: fit-content; font-size: .875rem; font-weight: 400; }
 @media (max-width: 760px) {
-  #credits .research-detail-grid { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
-  #credits dd { margin-bottom: 0; }
-  #sources .catalog-table, #source-rows { display:block; }
-  #sources .catalog-table thead { position:absolute; clip-path:inset(50%); }
+  #sources .catalog-table, #source-rows { display: block; }
+  #sources .catalog-table thead { position: absolute; clip-path: inset(50%); }
   #source-rows tr {
-    display:grid;
-    grid-template-columns:minmax(0,1fr) minmax(0,1fr);
-    gap:.5rem .8rem;
-    padding:.7rem;
-    margin-bottom:.55rem;
-    border:1px solid var(--line);
-    border-radius:.45rem;
-    background:var(--p-alternate);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px 12px;
+    padding: 12px;
+    margin-block: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--control-radius);
+    background: var(--p-alternate);
   }
-  #source-rows td { display:block; padding:0; border:0; background:none; overflow-wrap:anywhere; }
-  #source-rows td:first-child { font-weight:700; }
+  #source-rows td { display: block; padding: 0; border: 0; background: none; overflow-wrap: anywhere; }
+  #source-rows td:first-child { font-weight: 650; }
   #source-rows td:nth-child(n+3):not(:last-child)::before {
-    display:block;
-    content:attr(data-label);
-    color:var(--muted);
-    font-size:.78rem;
-    font-weight:500;
+    display: block;
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: .78rem;
+    font-weight: 500;
   }
-  #source-rows td:last-child { align-self:end; justify-self:end; }
+  #source-rows td:last-child { align-self: end; justify-self: end; }
 }
-
-#settings-preferences > section, #settings-operations > :is(section,details),
-.administration > section {
-  border-block-start:1px solid var(--line);
-  padding-block:.8rem;
-}
-#settings-preferences h2, #settings-operations h2, .administration h2 {
-  margin-block:0 .45rem;
-  font-size:1.15rem;
-}
-.workbench-page.settings-page .administration > section {
-  border:0;
-  border-block-start:1px solid var(--line);
-  border-radius:0;
-  padding-inline:0;
-  background:transparent;
-}
-.administration ul { list-style:none; margin:0; padding:0; }
-.administration li + li { border-block-start:1px solid var(--line); }
-.administration li a {
-  display:flex;
-  align-items:center;
-  min-height:44px;
-  color:var(--p-accent);
-}
-
-.admin-section-nav { display:flex; flex-wrap:wrap; gap:4px 24px; margin-block:0 24px; border-block-end:1px solid var(--line); }
-.admin-section-nav a { display:inline-flex; align-items:center; min-height:44px; }
-.settings-page :target { scroll-margin-top:24px; }
-#preferences { border-block-start:1px solid var(--line); padding-block:12px; }
-#preferences summary { cursor:pointer; min-height:44px; display:flex; align-items:center; font-weight:600; }
-#preferences form { margin-top:12px; }
-#execution, #sportsbook-freshness, #settings-operations > :is(section, details), #calculations { padding-block:24px; }
-.administration p { margin-block:8px 0; }
-
-.admin-operating-issue { border-block-start:1px solid var(--line); padding-block:12px; overflow-wrap:anywhere; }
-.admin-operating-issue :is(h3,p) { margin-block:0 8px; }
-.admin-operating-issue a { display:inline-flex; min-height:44px; align-items:center; }
-
-#source-rows td:first-child a { display:flex; min-height:44px; align-items:center; font-size:.875rem; font-weight:400; }

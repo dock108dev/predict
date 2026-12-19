@@ -41,8 +41,9 @@ Open Markets at `/`, Games at `/games`, Experiments at `/experiments` and
 Admin at `/admin`. Existing exact `/data` links continue to resolve. General
 score bookmarks open Experiments; Watchlist bookmarks open Markets. Legacy
 Settings links open Admin operations, retaining their section fragments. Admin
-groups operations, sources and storage, trace and mapping, and the bounded
-read-only database browser. A successful Stop confirms collector cleanup.
+starts with Collection, Novig Paper, and recent issues. Investigation tools open
+quote tracing, collection diagnostics, and the bounded read-only database browser.
+A successful Stop confirms collector cleanup.
 Restarting either role preserves explicit pauses and accounting holds.
 [Operation](configuration.md#start-and-stop) ·
 [Runtime contract](data-app-runtime-contract.md)

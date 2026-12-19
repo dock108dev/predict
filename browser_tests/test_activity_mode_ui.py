@@ -371,8 +371,10 @@ def test_settings_reports_dashboard_owners_and_independent_paper_health(width):
             await page.goto("https://predict.fixture/settings#collection")
             await expect(page.locator("#collection-state")).to_have_text("Running")
             await expect(page.locator("#collection-problem")).to_have_text(
-                "Physical maintenance requires the migration role"
+                "Database maintenance needed"
             )
+            await expect(page.locator("#source-rows")).to_be_hidden()
+            await page.get_by_role("link", name="Inspect source feeds").click()
             kalshi_row = page.get_by_role("row").filter(
                 has_text="Kalshi · Dashboard collector"
             )
@@ -386,6 +388,7 @@ def test_settings_reports_dashboard_owners_and_independent_paper_health(width):
                 )
             ).to_contain_text("Scheduled idle")
             paper = page.locator("#paper-workers")
+            await page.get_by_text("Decision and grading workers", exact=True).click()
             await expect(paper).to_contain_text("T−10 decision window missed")
             await expect(paper).to_contain_text("3 / 2")
             await expect(paper).to_contain_text("Latest retained final available")
@@ -495,6 +498,9 @@ def test_settings_keeps_acknowledged_controls_after_an_older_read(action, stale_
             resume = page.locator('[data-control="recover"]')
             pause = page.locator('[data-control="pause"]')
             refresh = page.locator("#settings-refresh")
+            await page.locator("#diagnostics > summary").click()
+            for detail in ("sources", "collection-plan", "storage"):
+                await page.locator(f"#{detail} > summary").click()
             await expect(page.locator("#collection-schedule")).to_contain_text(
                 "30 minutes"
             )

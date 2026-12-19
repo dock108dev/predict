@@ -3,18 +3,18 @@ const reported=value=>value===null||value===undefined?'Not reported':String(valu
 export function accountingFacts(status,clock){
  const q=status.quota||{},source=(status.sources||[]).find(p=>p.provider==='sportsgameodds');
  const objects=source?.metrics?.objects,healthy=status.data_runtime?.healthy!==false;
- const activeSGO=status.config?.aggregate_provider==='sportsgameodds';
- const rows=activeSGO||objects?[
+ if(status.config?.aggregate_provider!=='the_odds_api')return [
   [healthy?'SportsGameOdds available objects':'SportsGameOdds last reported available objects',objects?.available==null?'Not reported':reported(objects.available)+' above reserve'],
   ['Collector report',clock(status.data_runtime?.heartbeat_at)],
   ['SportsGameOdds held objects',reported(objects?.held)],
   ['SportsGameOdds interrupted objects budgeted',reported(objects?.interrupted)],
- ]:[['The Odds API last reported available credits',reported(q.available??q.remaining)],['The Odds API balance observed at',clock(q.observation?.at)]];
- if(status.quota){
-  rows.push(['The Odds API reserved exposure (includes uncertain)',reported(q.reserved)],
-            ['The Odds API uncertain held credits',reported(q.held_uncertain_credits)]);
- }
- return rows;
+ ];
+ return [
+  ['The Odds API last reported available credits',reported(q.available??q.remaining)],
+  ['The Odds API balance observed at',clock(q.observation?.at)],
+  ['The Odds API reserved exposure (includes uncertain)',reported(q.reserved)],
+  ['The Odds API uncertain held credits',reported(q.held_uncertain_credits)],
+ ];
 }
 export function accountingEvidence(status){
  const q=status.quota||{},metrics=(status.sources||[]).find(p=>p.provider==='sportsgameodds')?.metrics||{};

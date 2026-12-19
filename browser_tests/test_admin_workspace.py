@@ -1,6 +1,7 @@
 """Admin groups preserve independent controls and connect issues to retained evidence."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -16,6 +17,10 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
     async def journey():
         writes = []
         errors = []
+        unavailable = set()
+        reads = []
+        now = datetime.now(timezone.utc)
+        recent = (now - timedelta(hours=1)).isoformat()
         status = dict(
             dispatch_enabled=True,
             runtime_id="fixture-runtime",
@@ -38,7 +43,14 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                     impact="A source publication failed.",
                     next_action="Inspect the original request.",
                     attempt_id="fixture-attempt",
-                    last_at="2026-12-19T15:00:00Z",
+                    last_at=recent,
+                ),
+                dict(
+                    provider="sportsgameodds",
+                    code="source_commit_failed",
+                    impact="An earlier publication failure.",
+                    attempt_id="fixture-earlier-attempt",
+                    last_at=(now - timedelta(hours=2)).isoformat(),
                 ),
                 dict(
                     provider="service",
@@ -46,9 +58,24 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                     impact="A runtime-only failure without a request receipt.",
                     runtime_id="fixture-runtime",
                     attempt_id="fixture-runtime",
-                    last_at="2026-12-19T15:00:00Z",
+                    last_at=recent,
+                ),
+                dict(
+                    provider="the_odds_api",
+                    code="aggregate_authentication",
+                    impact="Retired provider record",
+                    last_at=recent,
+                ),
+                dict(
+                    provider="service",
+                    code="dashboard_worker_retrying",
+                    impact="Older retry record",
+                    last_at=(now - timedelta(days=2)).isoformat(),
                 ),
             ],
+            background_work=dict(
+                storage_maintenance=dict(reason="vacuum_requires_migration_role")
+            ),
             worker_health=dict(
                 paper=dict(
                     decisions=dict(state="running", due=1, committed=1),
@@ -64,6 +91,11 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
             query = parse_qs(url.query)
             if request.method != "GET":
                 writes.append((url.path, request.post_data_json))
+            elif url.path.startswith("/api/"):
+                reads.append(url.path)
+            if url.path in unavailable:
+                await route.fulfill(status=503, json={"error": "Fixture unavailable"})
+                return
             if url.path == "/admin":
                 section = query.get("section", [""])[0]
                 name = (
@@ -209,17 +241,73 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
             await expect(
                 page.get_by_role("heading", name="Admin", exact=True)
             ).to_be_visible()
-            for group in (
-                "Operations",
-                "Sources and storage",
-                "Trace and mapping",
-                "Database",
-            ):
+            for group in ("Collection", "Novig Paper", "Recent issues"):
                 await expect(
                     page.get_by_role("heading", name=group, exact=True)
                 ).to_be_visible()
+            await expect(page.locator("#admin-collection-state")).to_have_text(
+                "Running"
+            )
+            await expect(page.locator("#admin-paper-state")).to_have_text("Active")
+            await expect(page.locator("#admin-issues li")).to_have_count(3)
+            await expect(page.locator("#admin-issues")).to_contain_text(
+                "Database maintenance needed"
+            )
+            await expect(page.locator("#admin-issues")).to_contain_text(
+                "A source publication failed."
+            )
+            for collapsed in (
+                "An earlier publication failure.",
+                "Retired provider record",
+                "Older retry record",
+            ):
+                await expect(page.get_by_text(collapsed, exact=True)).to_have_count(0)
+            for name in ("Quote trace", "Database", "Collection diagnostics"):
+                await expect(page.get_by_role("link", name=name)).to_have_count(0)
+            assert set(reads) == {
+                "/api/admin/status",
+                "/api/research/workspace/execution",
+            }
+            assert await page.evaluate(
+                "document.documentElement.scrollWidth <= window.innerWidth"
+            )
+            artifact = os.environ.get("PREDICT_CI_REPORT_ROOT")
+            if artifact:
+                await page.screenshot(
+                    path=Path(artifact) / f"admin-overview-{width}.png"
+                )
+            tools = page.get_by_text("Investigation tools", exact=True)
+            await tools.focus()
+            await tools.press("Enter")
+            for name in ("Quote trace", "Database", "Collection diagnostics"):
+                await expect(page.get_by_role("link", name=name)).to_be_visible()
+
+            refresh = page.get_by_role("button", name="Refresh status", exact=True)
+            unavailable.add("/api/admin/status")
+            await refresh.click()
+            await expect(page.locator("#admin-collection-state")).to_have_text(
+                "Unavailable"
+            )
+            await expect(page.locator("#admin-paper-state")).to_have_text("Active")
+            unavailable.clear()
+            unavailable.add("/api/research/workspace/execution")
+            existing_issues = status.pop("issues")
+            maintenance = status.pop("background_work")
+            status["issues"] = []
+            await refresh.click()
+            await expect(page.locator("#admin-collection-state")).to_have_text(
+                "Running"
+            )
+            await expect(page.locator("#admin-paper-state")).to_have_text("Unavailable")
+            await expect(page.locator("#admin-issues")).to_contain_text(
+                "No issues recorded in the past 24 hours."
+            )
+            unavailable.clear()
+            status["issues"] = existing_issues
+            status["background_work"] = maintenance
+
             await page.get_by_role(
-                "link", name="Runtime health and collection controls"
+                "link", name="Collection controls", exact=True
             ).click()
             await expect(
                 page.get_by_role("button", name="Stop collection", exact=True)
@@ -236,15 +324,31 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
             await expect(page.locator("#failure-list")).to_contain_text(
                 "A runtime-only failure without a request receipt."
             )
+            await page.get_by_text("Request evidence (2)", exact=True).click()
             await expect(
-                page.get_by_role("link", name="Trace request evidence")
+                page.get_by_role("link", name="Trace request 1", exact=True)
             ).to_have_attribute(
                 "href", "/admin?section=data-flow&identity=fixture-attempt"
             )
+            await expect(
+                page.get_by_role("link", name="Trace request 2", exact=True)
+            ).to_have_attribute(
+                "href", "/admin?section=data-flow&identity=fixture-earlier-attempt"
+            )
+            recent_trace = page.get_by_role("link", name="Trace request 1", exact=True)
+            await recent_trace.focus()
+            status["issues"][0]["occurrences"] = 3
+            await page.locator("#settings-refresh").evaluate("button => button.click()")
+            await expect(page.locator("#failure-list")).to_contain_text("4 occurrences")
+            await expect(recent_trace).to_be_focused()
             assert await page.evaluate(
                 "document.documentElement.scrollWidth <= window.innerWidth"
             )
-            if artifact := os.environ.get("PREDICT_CI_REPORT_ROOT"):
+            await expect(page.locator("#diagnostics")).to_have_js_property(
+                "open", False
+            )
+            await expect(page.locator("#source-rows")).to_be_hidden()
+            if artifact:
                 await page.screenshot(
                     path=Path(artifact) / f"admin-operations-{width}.png",
                     full_page=True,
@@ -287,13 +391,24 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
             assert await page.evaluate(
                 "document.documentElement.scrollWidth <= window.innerWidth"
             )
-            await page.goto("https://predict.fixture/admin?section=preferences")
+            await page.goto("https://predict.fixture/admin")
+            await page.get_by_role("link", name="Preferences", exact=True).click()
             await expect(page.get_by_label("Appearance")).to_be_visible()
+            await expect(page.locator("#settings-operations")).to_be_hidden()
             await page.get_by_label("Appearance").select_option("dark")
             assert (
                 await page.evaluate("localStorage.getItem('predict-desk-theme')")
                 == "dark"
             )
+            await page.goto("https://predict.fixture/admin")
+            await expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+            await expect(page.locator("#admin-collection-state")).to_have_text(
+                "Running"
+            )
+            if artifact:
+                await page.screenshot(
+                    path=Path(artifact) / f"admin-overview-dark-{width}.png"
+                )
             await page.goto("https://predict.fixture/admin?section=calculations")
             await expect(
                 page.get_by_role("checkbox", name="Include fees")

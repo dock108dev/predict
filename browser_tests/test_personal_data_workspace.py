@@ -117,9 +117,12 @@ def test_native_data_keeps_exact_odds_when_saved_sizing_and_ev_are_unavailable()
 def test_missing_score_scope_and_settings_diagnostics_on_mobile():
     tracked_game = "a" * 64
     score_reads = []
+    diagnostic_reads = []
 
     def serve(route):
         url = urlparse(route.request.url)
+        if url.path in ("/api/admin/storage", "/api/workspace/mens-d1/status"):
+            diagnostic_reads.append(url.path)
         if url.path in ("/data", "/games", "/settings", "/admin"):
             asset = {"/games": "data.html", "/admin": "settings.html"}.get(
                 url.path, url.path[1:] + ".html"
@@ -226,16 +229,19 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
         expect(page.locator("#retention-readiness")).to_have_text(
             "Capture storage is full."
         )
+        assert not diagnostic_reads
+        assert not page.locator("#diagnostics").evaluate("element => element.open")
+        page.get_by_role("link", name="Inspect source feeds").click()
         expect(page.locator("#source-rows")).to_contain_text("Credit hold")
         expect(
             page.locator("#source-rows tr").filter(has_text="Kalshi")
         ).to_contain_text("Paused")
-        expect(page.locator("#mens-d1-problem")).to_contain_text("1 past-due job")
+        page.get_by_text("API usage and holds", exact=True).click()
         expect(page.locator("#credits")).to_contain_text(
             "CollegeBasketballData API unconfirmed calls1"
         )
-        assert not page.locator("#diagnostics").evaluate("element => element.open")
-        page.get_by_text("Diagnostics", exact=True).click()
+        expect(page.locator("#credits")).not_to_contain_text("The Odds API")
+        assert diagnostic_reads == ["/api/workspace/mens-d1/status"]
         page.get_by_text("Storage and archive", exact=True).click()
         storage = page.locator("#storage-state")
         expect(
@@ -249,11 +255,14 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
         expect(
             page.get_by_role("link", name="Open Men’s D1 reconciliation")
         ).to_be_visible()
+        expect(page.locator("#mens-d1-problem")).to_contain_text("1 past-due job")
         assert page.evaluate(
             "document.documentElement.scrollWidth === window.innerWidth"
         )
-        page.goto(base + "/admin?section=preferences")
+        page.goto(base + "/admin?section=calculations")
         expect(page.get_by_role("checkbox", name="Include fees")).not_to_be_checked()
+        page.goto(base + "/admin?section=preferences")
+        expect(page.get_by_role("checkbox", name="Include fees")).to_have_count(0)
         appearance = page.get_by_label("Appearance")
         expect(appearance).to_be_visible()
         appearance.select_option("dark")

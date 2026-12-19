@@ -1,8 +1,45 @@
 # Predict workspace cleanup — December 19, 2026
 
-The original implementation was integrated locally. The handoff below preserves
-the first executor’s blocked results. Release acceptance resumed from the same
-checkout on a Mac with PostgreSQL 16, Chromium, GitHub and hosted access.
+The workspace cleanup is installed on hosted web, collector, and archive at
+`1b3509e0a9d6d68ae3b0491c8d483c713f62dd67`. The guarded release, signed-in
+product checks, and first collector reconciliation passed. The owner can open
+[Admin](https://predict.dock108.dev/admin) from the main navigation.
+
+## Hosted acceptance
+
+The [guarded release](https://github.com/dock108dev/predict/actions/runs/50523209815)
+passed 713 portable, 219 PostgreSQL, and 111 Chromium tests, plus 69 subtests.
+The exact-revision source-to-screen replay passed in 27.394 seconds. At 18:32 UTC,
+all three roles were healthy on the released revision and reported the existing
+schema `154_novig_paper_automation.sql`.
+
+- Signed-in Markets showed Markets, Games, Experiments, and Admin. Games opened
+  the upcoming slate, then Abilene Christian at Stetson, then saved prices for
+  that occurrence, with a link back to that game.
+- The signed-in Experiments ledger showed the retained Dallas at Philadelphia
+  final of 108–111 for the frozen Under 224.5 Novig trade, graded Won. The
+  campaign showed 15 recorded trades and 10 settled trades.
+- Signed-in Admin showed Operations, Sources and storage, Trace and mapping,
+  and Database. Its Database browser returned job rows from `mens_d1_job` in
+  bounded primary-key order. The live failure list showed storage maintenance
+  advisories. A disposable authenticated Chromium fixture covered the exact
+  failed source job link and selected database row at phone and desktop widths.
+- At 18:29:56 UTC, the outcome inventory held 157 pending or claimed tasks,
+  with seven joining the modeled first-decision ledger at the same kickoff.
+  At 18:35:50 UTC, only those seven were pending. The collector recorded 171
+  explicit unbet exclusions, comprising 150 formerly pending and 21 formerly
+  refused tasks. Historical final tasks stayed at 1,542. Five of the seven
+  ticket-backed tasks retained prior attempt failures and remained pending.
+- The pre- and post-release snapshots matched on the campaign policy
+  fingerprint, dispatch permission, collection Stop state, source pauses, and
+  sampled ledger counts. They contained 214 decisions, 15 frozen nominations,
+  10 grades, four work records, and zero signed intents, dispatches, or fills.
+
+The natural next result for the pending tickets was outside this check. Bounded
+correction, reschedule, and one-request deduplication are covered by the
+disposable SQL verification. The hosted reads did not exercise action controls.
+Role, workflow, preflight, and pre/post queue and controls evidence is retained
+under `.local/predict-cleanup-20261219/`.
 
 ## Acceptance continuation
 
@@ -32,7 +69,7 @@ subtests. The final correction and recovery delta passed 13 focused SQL cases.
 The Admin SQL role checks passed 22 cases, including exact failed-job access.
 The nine scoped Games browser cases, Markets Follow and signed Verify, and
 the six Admin-related Chromium cases passed. The release-selected portable
-worktree run passed 696 cases and 43 subtests. The package smoke installed
+checkout run passed 696 cases and 43 subtests. The package smoke installed
 the wheel in a disposable environment and opened the HTTP routes. The normal
 local app restarted at port 8786 and returned read-ready health.
 
@@ -55,8 +92,8 @@ acceptance evidence is under `.local/predict-cleanup-20261219/`.
 
 - Checkout HEAD: `b8db3438739a46275ce33d8a1ef2ad2e07b5041f`, branch `main`.
   Existing documentation changes and untracked engineering notes were preserved.
-- The retained hosted deployment receipt identifies that same revision for web,
-  collector and archive. A fresh image-revision inspection was blocked by SSH.
+- The retained hosted deployment receipt identified that same revision for web,
+  collector and archive. The first executor could not refresh it over SSH.
 - An authenticated hosted browser read confirmed the running Win $25 campaign:
   Novig only, minimum EV 3%, one trade per game, fees included, December 22 at
   6:27 PM Eastern cutoff; Paper orders Active and Live Disarmed. The saved
@@ -65,8 +102,8 @@ acceptance evidence is under `.local/predict-cleanup-20261219/`.
   the changed interface.
 - No campaign, T−10 rule, quote authority, Paper activation, collection Stop,
   source pause, credit limit, account window, reservation, hold or historical
-  export was changed during this work. Local/hosted services were not restarted
-  because the environment cannot complete their startup/delivery checks.
+  export was changed during this work. The first executor stopped before the
+  startup and delivery checks. The continuation completed them above.
 
 ## Integrated behavior
 
@@ -108,13 +145,11 @@ read-only permissions, bounded responses and query limits.
 | Existing unbet jobs | Could claim/dispatch/recover | Explicit exclusion at reconciliation and adjacent dispatch guards; existing accounting/holds retained |
 | Corrections | Paid work stopped at first final | Remaining existing bounded slots retained; ordinary matching corrections remain admissible; frozen tickets unchanged |
 
-No hosted before/after queue counts were measured because there was no release.
-The disposable SQL fixture asserts two campaigns for one bet occurrence produce
+The passing disposable SQL fixture asserts two campaigns for one bet occurrence produce
 one job and one paid exact-event request, with zero paid requests and zero new
 outcome records for the unbet occurrence, followed by a corrected grade with the
 original ticket payload unchanged. It also covers an unbet ID sharing the same
 participants/kickoff, rescheduling, cancellation and legacy job recovery.
-These SQL assertions are written but have **not executed** here.
 
 For a rescheduled ticket, SGO's event-ID request cannot constrain the provider to
 its superseded kickoff. That ticket's automatic request is excluded with
@@ -141,7 +176,8 @@ contents and `git diff --check`. The package contains the new Admin/result modul
 and omits Watchlist. Independent review covered Admin permissions/record lookup
 and frozen-occurrence grading, disputes, corrections and actual/expected population.
 
-The following acceptance remains unverified:
+The original environment blocked the following checks at its handoff. The
+continuation completed the release acceptance above:
 
 - Disposable PostgreSQL 16: `initdb` fails at `shmget` with Operation not permitted,
   before any SQL test executes. Ordinary SQL fixtures were not used or modified.
@@ -159,4 +195,4 @@ The following acceptance remains unverified:
 
 At that checkpoint, the exact last verified installed revision was the supplied
 baseline `b8db3438739a46275ce33d8a1ef2ad2e07b5041f`. See the acceptance continuation
-above for the later verification and release attempt.
+above for the later verification and release.

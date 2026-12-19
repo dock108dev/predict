@@ -1,0 +1,134 @@
+.workbench-page .administration {
+  max-width: 1080px;
+  padding-block: clamp(1.25rem, 4vw, 3rem) 3rem;
+}
+
+.admin-title,.admin-system-heading,.admin-activity-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+}
+
+.admin-title { margin-block-end: 1.25rem; }
+.administration :is(h1,h2,p) { margin: 0; }
+.administration h2 { font-size: 1.15rem; font-weight: 650; line-height: 1.25; }
+.administration p { color: var(--p-muted); font-size: .95rem; }
+.administration a:hover { color: var(--p-accent); }
+
+.admin-monitor {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--p-line);
+  border-radius: var(--control-radius);
+  background: var(--p-surface);
+}
+
+.admin-system { padding: clamp(1rem, 3vw, 1.5rem); }
+.admin-system + .admin-system { border-inline-start: 1px solid var(--p-line); }
+.admin-system-heading { margin-block-end: .55rem; }
+.admin-system p { margin-block-end: .35rem; }
+
+.admin-state {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  border-radius: 1rem;
+  padding: .3rem .65rem;
+  color: var(--p-muted);
+  background: var(--p-alternate);
+  font-size: .82rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.admin-state::before {
+  content: '';
+  inline-size: .42rem;
+  block-size: .42rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.admin-state[data-tone=positive] {
+  color: var(--decision-positive);
+  background: color-mix(in srgb, var(--decision-positive) 10%, var(--p-surface));
+}
+
+.admin-state[data-tone=warning] {
+  color: var(--decision-warning);
+  background: color-mix(in srgb, var(--decision-warning) 11%, var(--p-surface));
+}
+
+.admin-text-action {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  min-block-size: var(--control-height);
+  color: var(--p-accent);
+  font-size: .925rem;
+  font-weight: 600;
+  text-underline-offset: .2em;
+}
+
+.admin-activity { margin-block-start: clamp(1.35rem, 4vw, 2.5rem); }
+.admin-activity-heading { margin-block-end: .45rem; }
+.admin-activity-heading button { padding-inline: .65rem; }
+#admin-issues { color: var(--p-muted); }
+#admin-issues > p { padding-block: .5rem; }
+
+.admin-issues-list { list-style: none; padding: 0; margin: 0; }
+.admin-issues-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .25rem 1rem;
+  padding-block: .75rem;
+  border-block-start: 1px solid var(--p-line);
+}
+
+.admin-issues-list li:last-child { border-block-end: 1px solid var(--p-line); }
+.admin-issues-list strong { color: var(--p-ink); font-weight: 600; }
+.admin-issues-list span,.admin-issues-list time { color: var(--p-muted); font-size: .86rem; }
+.admin-issue-context { display: block; margin-block-start: .1rem; }
+.admin-issues-list [data-current] { color: var(--decision-warning); font-weight: 600; }
+
+.admin-investigation {
+  margin-block-start: 1.25rem;
+  padding-inline: 1rem;
+  border: 1px solid var(--p-line);
+  border-radius: var(--control-radius);
+  background: var(--p-surface);
+}
+
+.admin-investigation summary {
+  min-block-size: 52px;
+  align-content: center;
+  color: var(--p-ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.admin-investigation summary:hover { color: var(--p-accent); }
+.admin-investigation-links { padding-block-end: .4rem; }
+.admin-investigation-links a {
+  display: grid;
+  grid-template-columns: minmax(10rem, .55fr) minmax(0, 1fr);
+  align-items: center;
+  gap: .2rem 1rem;
+  min-block-size: var(--control-height);
+  padding: .5rem 0;
+  border-block-start: 1px solid var(--p-line);
+  text-decoration: none;
+}
+
+.admin-investigation-links a:hover strong { text-decoration: underline; }
+.admin-investigation-links a span { color: var(--p-muted); font-size: .9rem; }
+.administration a:focus-visible { outline: 2px solid var(--p-focus); outline-offset: 2px; }
+
+@media (max-width: 600px) {
+  .admin-monitor,.admin-investigation-links a { grid-template-columns: minmax(0, 1fr); }
+  .admin-system + .admin-system { border-inline-start: 0; border-block-start: 1px solid var(--p-line); }
+}

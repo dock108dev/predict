@@ -219,9 +219,10 @@ class ReceiptAuditBrowser(LatestBoardFixture):
                     await tab.goto(base + "/")
                     main_nav = tab.get_by_role("navigation", name="Main")
                     await main_nav.get_by_role("link", name="Admin", exact=True).click()
+                    await tab.get_by_text("Investigation tools", exact=True).click()
                     await tab.get_by_role(
                         "link",
-                        name="Source event, canonical mapping and quote publication",
+                        name="Quote trace",
                     ).click()
                     await expect(
                         tab.get_by_role("heading", name="Incoming data")

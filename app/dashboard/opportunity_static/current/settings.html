@@ -1,37 +1,157 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Predict · Admin · Operations</title><link rel="icon" href="/view/current/predict-icon.png">
-<link rel="stylesheet" href="/view/current/pregame.css"><link rel="stylesheet" href="/view/current/research.css"><link rel="stylesheet" href="/view/current/workbench-shell.css"><link rel="stylesheet" href="/view/current/decision-workspace.css"><link rel="stylesheet" href="/view/current/settings.css">
-<script type="module" src="/view/current/workspace-nav.js"></script><script type="module" src="/view/current/settings.js"></script>
-<script type="module" src="/view/current/execution-settings.js"></script></head>
-<body class="research-page workbench-page decision-workspace settings-page"><a class="skip" href="#settings-main">Skip to Admin · Operations</a>
-<header class="masthead"><span class="decision-brand">Predict</span><nav aria-label="Main" data-workspace-nav><a href="/">Markets</a><a href="/games">Games</a><a href="/experiments">Experiments</a><a href="/admin">Admin</a></nav></header>
-<main class="board-wrap" id="settings-main"><header class="board-heading"><h1 id="settings-heading">Admin · Operations</h1><button id="settings-refresh" type="button">Refresh status</button></header>
-<nav class="admin-section-nav" aria-label="Admin sections"><a href="/admin">Admin</a><a href="#collection">Operations</a><a href="#sources">Sources and storage</a><a href="/admin?section=data-flow">Trace and mapping</a><a href="/admin?section=database">Database</a><a href="#calculations">Calculations</a><a href="#preferences">Preferences</a></nav>
-<nav id="settings-admin-link" hidden aria-label="Administration"><a href="/admin">Admin</a></nav>
-<section id="sportsbook-freshness"><h2>Sportsbook reference</h2><div id="sportsbook-clocks" role="status">Reading reference freshness…</div></section>
-<section id="execution"><h2>Paper status and controls</h2><p>Paper order controls apply to signed Novig Paper orders. Collection has its own Stop below.</p><div id="execution-state" role="status">Reading connection and configuration…</div>
-<button id="paper-recheck" type="button" disabled>Recheck Novig Paper</button><p id="paper-recheck-status" role="status"></p><div id="paper-automation"></div></section>
-<div id="settings-operations" hidden>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Predict · Operations</title>
+  <link rel="icon" href="/view/current/predict-icon.png">
+  <link rel="stylesheet" href="/view/current/pregame.css">
+  <link rel="stylesheet" href="/view/current/research.css">
+  <link rel="stylesheet" href="/view/current/workbench-shell.css">
+  <link rel="stylesheet" href="/view/current/decision-workspace.css">
+  <link rel="stylesheet" href="/view/current/settings.css">
+  <script type="module" src="/view/current/workspace-nav.js"></script>
+  <script type="module" src="/view/current/settings.js"></script>
+  <script type="module" src="/view/current/execution-settings.js"></script>
+</head>
+<body class="research-page workbench-page decision-workspace settings-page">
+  <a class="skip" href="#settings-main">Skip to Operations</a>
+  <header class="masthead">
+    <span class="decision-brand">Predict</span>
+    <nav aria-label="Main" data-workspace-nav data-collection-status="off">
+      <a href="/">Markets</a><a href="/games">Games</a><a href="/experiments">Experiments</a><a href="/admin">Admin</a>
+    </nav>
+  </header>
+  <main class="board-wrap settings-workspace" id="settings-main">
+    <a class="settings-back" href="/admin">‹ Admin overview</a>
+    <header class="board-heading">
+      <h1 id="settings-heading">Operations</h1>
+      <button id="settings-refresh" type="button">Refresh status</button>
+    </header>
 
-<p id="settings-status" role="status">Checking collection status…</p>
-<section id="collection"><h2>Collection health and controls</h2><p id="collection-state"></p><p><button data-control="stop" disabled hidden>Stop collection</button> <button data-control="recover" disabled hidden>Resume collection</button></p><p id="control-result" role="status"></p>
-<p id="collection-problem" role="status"></p><p id="retention-readiness" role="status"></p><p id="mens-d1-problem" role="status"></p></section>
-<section id="credits"><h2>API usage, credits and holds</h2><div id="credits-state"></div><div id="mens-d1-credits"></div><p id="hold-link" hidden><a href="#hold-details">Inspect unresolved request evidence</a></p></section>
-<section id="sources"><h2>Sources and publication</h2><div class="catalog-scroll"><table class="catalog-table"><thead><tr><th>Source</th><th>Availability</th><th>Last attempt</th><th>Last accepted receipt</th><th>Last publication</th><th>Control</th></tr></thead><tbody id="source-rows"></tbody></table></div></section>
-<section id="paper-workers" hidden><h2>Paper experiment workers</h2><div id="paper-state"></div></section>
-<section id="recent-failures"><h2>Recent failures</h2><div id="failure-list" role="status">Reading operating issues…</div><p><a href="#mens-d1-jobs">Source jobs and retry reasons</a> · <a href="/admin?section=database&amp;schema=public&amp;object=paper_result_job">Result jobs in Database</a></p></section>
-<section id="mapping"><h2>Trace and mapping</h2><div id="mapping-exclusions" role="status">Reading current mapping exclusions…</div><p><a href="/admin?section=data-flow">Trace source receipt to published quote</a> · <a href="/data?evidence=mens-d1&amp;scope=mens-d1&amp;coverage_filter=source_only">Unmatched Men’s D1 occurrences and reasons</a> · <a href="/admin?section=t-10">T−10 decision evidence</a></p></section>
-<details id="diagnostics"><summary>Diagnostics</summary>
-<p id="settings-checked" class="research-muted"></p>
-<details id="collection-plan"><summary>Collection schedule and scope</summary><div id="collection-schedule"></div><p id="collection-scope"></p></details>
-<details id="mens-d1-jobs"><summary>Men’s D1 schedule and results jobs</summary><p><a href="/data?evidence=mens-d1&amp;scope=mens-d1">Open Men’s D1 reconciliation</a> · <a href="/admin?section=database&amp;schema=public&amp;object=mens_d1_job">Open source jobs in Database</a></p><div id="mens-d1-source" role="status">Reading daily job status…</div>
-<div class="catalog-scroll" id="mens-d1-job-table" hidden><table class="catalog-table"><thead><tr><th>Eastern game date</th><th>Job</th><th>State</th><th>Due / retry</th><th>Last attempt</th><th>Last success</th><th>Attempts / reason</th><th>Database</th></tr></thead><tbody id="mens-d1-job-rows"></tbody></table></div></details>
-<details id="storage"><summary>Storage and archive</summary><div id="collection-runway">Reading collection capacity…</div><div id="storage-state">Reading retained research capacity…</div><p id="maintenance-state"></p><div id="retention-gaps"></div></details>
-<details id="references"><summary>Sportsbook references</summary><p id="reference-books">Reading the selected reference books…</p><p>Retained captures keep their original reference books. The selected scope applies to newly declared games.</p></details>
-<details id="hold-details" hidden><summary>Unresolved request evidence</summary><pre id="hold-evidence"></pre></details>
-<details id="operating-records"><summary>Runtime, failures and recovery records</summary><pre id="operating-evidence"></pre></details>
-</details></div>
-<section id="calculations"><h2>Calculation controls</h2><label><input id="include-fees" type="checkbox" disabled> Include fees</label><p id="fee-mode-status" role="status">Reading fee setting…</p></section>
-<div id="settings-preferences"><details id="preferences"><summary>Preferences</summary><form id="display-form" class="catalog-filters"><label>Appearance<select id="theme"><option value="">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><label>Time zone<select id="timezone"><option value="">Eastern (default)</option></select></label></form></details></div>
-</main></body></html>
+    <div id="settings-operations" hidden>
+      <p id="settings-status" role="status">Checking collection status…</p>
+      <div class="operations-controls">
+        <section class="operations-panel" id="collection" aria-labelledby="collection-heading">
+          <h2 id="collection-heading">Collection</h2>
+          <p id="collection-state"></p>
+          <div class="operations-actions">
+            <button data-control="stop" disabled hidden>Stop collection</button>
+            <button data-control="recover" disabled hidden>Resume collection</button>
+          </div>
+          <p id="control-result" role="status"></p>
+          <p id="collection-problem" role="status"></p>
+          <p id="retention-readiness" role="status"></p>
+          <a class="settings-inline-link" href="#sources">Inspect source feeds</a>
+        </section>
+        <section class="operations-panel" id="execution" aria-labelledby="execution-heading">
+          <h2 id="execution-heading">Novig Paper</h2>
+          <div id="execution-state" role="status">Reading Paper status…</div>
+          <button id="paper-recheck" type="button" disabled>Recheck Novig Paper</button>
+          <p id="paper-recheck-status" role="status"></p>
+          <div id="paper-automation"></div>
+        </section>
+      </div>
+
+      <section class="operations-panel operations-failures" id="recent-failures" aria-labelledby="failure-heading">
+        <h2 id="failure-heading">Recent failures</h2>
+        <div id="failure-list" role="status">Reading operating issues…</div>
+        <details id="earlier-failures" hidden>
+          <summary id="earlier-failures-summary">Earlier failures</summary>
+          <div id="earlier-failure-list"></div>
+        </details>
+      </section>
+
+      <details class="operations-panel" id="diagnostics">
+        <summary>Diagnostics</summary>
+        <p id="settings-checked" class="research-muted"></p>
+        <details id="sources">
+          <summary><h2>Sources and publication</h2></summary>
+          <div class="catalog-scroll">
+            <table class="catalog-table">
+              <thead><tr><th>Source</th><th>Availability</th><th>Last attempt</th><th>Last accepted receipt</th><th>Last publication</th><th>Control</th></tr></thead>
+              <tbody id="source-rows"></tbody>
+            </table>
+          </div>
+          <section id="sportsbook-freshness">
+            <h3>Sportsbook reference freshness</h3>
+            <div id="sportsbook-clocks" role="status">Reading reference freshness…</div>
+          </section>
+          <a class="settings-inline-link" href="/admin?section=market-coverage">Market coverage</a>
+          <details id="references">
+            <summary>Selected reference books</summary>
+            <p id="reference-books">Reading the selected reference books…</p>
+            <p>Retained captures keep their original reference books. The selected scope applies to newly declared games.</p>
+          </details>
+        </details>
+        <details id="paper-workers" hidden>
+          <summary>Decision and grading workers</summary>
+          <div id="paper-state"></div>
+          <p><a href="/admin?section=t-10">T−10 decision evidence</a> · <a href="/admin?section=database&amp;schema=public&amp;object=paper_result_job">Result jobs in Database</a></p>
+        </details>
+        <details id="mapping">
+          <summary>Mapping exclusions</summary>
+          <div id="mapping-exclusions" role="status">Reading current mapping exclusions…</div>
+          <p><a href="/admin?section=data-flow">Trace source receipt to published quote</a> · <a href="/data?evidence=mens-d1&amp;scope=mens-d1&amp;coverage_filter=source_only">Unmatched Men’s D1 occurrences and reasons</a></p>
+        </details>
+        <details id="collection-plan">
+          <summary>Collection schedule and scope</summary>
+          <div id="collection-schedule"></div>
+          <p id="collection-scope"></p>
+        </details>
+        <details id="mens-d1-jobs">
+          <summary>Men’s D1 schedule and results jobs</summary>
+          <p id="mens-d1-problem" role="status"></p>
+          <p><a href="/data?evidence=mens-d1&amp;scope=mens-d1">Open Men’s D1 reconciliation</a> · <a href="/admin?section=database&amp;schema=public&amp;object=mens_d1_job">Open source jobs in Database</a></p>
+          <div id="mens-d1-source" role="status">Reading daily job status…</div>
+          <div class="catalog-scroll" id="mens-d1-job-table" hidden>
+            <table class="catalog-table">
+              <thead><tr><th>Eastern game date</th><th>Job</th><th>State</th><th>Due / retry</th><th>Last attempt</th><th>Last success</th><th>Attempts / reason</th><th>Database</th></tr></thead>
+              <tbody id="mens-d1-job-rows"></tbody>
+            </table>
+          </div>
+        </details>
+        <details id="storage">
+          <summary>Storage and archive</summary>
+          <div id="collection-runway">Reading collection capacity…</div>
+          <div id="storage-state">Reading retained research capacity…</div>
+          <p id="maintenance-state"></p>
+          <details id="retention-history">
+            <summary>Historical capture and result gaps</summary>
+            <div id="retention-gaps"></div>
+          </details>
+        </details>
+        <details id="credits">
+          <summary>API usage and holds</summary>
+          <div id="credits-state"></div>
+          <div id="mens-d1-credits"></div>
+          <p id="hold-link" hidden><a href="#hold-details">Inspect unresolved request evidence</a></p>
+        </details>
+        <details id="hold-details" hidden>
+          <summary>Unresolved request evidence</summary>
+          <pre id="hold-evidence"></pre>
+        </details>
+        <details id="operating-records">
+          <summary>Raw operating records</summary>
+          <pre id="operating-evidence"></pre>
+        </details>
+      </details>
+    </div>
+
+    <div id="settings-preferences">
+      <details class="operations-panel" id="preferences">
+        <summary>Preferences</summary>
+        <form id="display-form" class="catalog-filters">
+          <label>Appearance<select id="theme"><option value="">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+          <label>Time zone<select id="timezone"><option value="">Eastern (default)</option></select></label>
+        </form>
+      </details>
+      <details class="operations-panel" id="calculations">
+        <summary>Calculation controls</summary>
+        <label><input id="include-fees" type="checkbox" disabled> Include fees</label>
+        <p id="fee-mode-status" role="status">Reading fee setting…</p>
+      </details>
+    </div>
+  </main>
+</body>
+</html>

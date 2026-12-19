@@ -302,6 +302,7 @@ def workspace_browser(path):
         in {
             "app/dashboard/workspace_app.py",
             "app/dashboard/workspace_routes.py",
+            CURRENT + "administration.html",
             CURRENT + "settings.html",
         }
     ):
