@@ -1519,7 +1519,8 @@ class FirstDecisionWaveSQL(WaveFixture):
                              ('trade', a, '+300'))
             progress = paper_board.dispatch_progress(db, experiment.utc())
             self.assertEqual((progress['due'], progress['committed'], progress['selected']), (1, 1, 1))
-            self.assertEqual(db.execute('SELECT count(*) AS n FROM public.ev_experiment_task').fetchone()['n'], 0)
+            self.assertEqual(db.execute('SELECT checkpoint FROM public.ev_experiment_task').fetchall(),
+                             [dict(checkpoint='outcome')])
             self.assertEqual(experiment.catalog(db, include_context=True)['total_games'], 0)
             self.assertEqual(experiment.detail(db, decision['game_id'])['early']['status'], 'not_registered')
 

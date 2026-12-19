@@ -6,8 +6,7 @@ export const workspaceNavigation = Object.freeze([
   {href:'/', label:'Markets'},
   {href:'/games', label:'Games'},
   {href:'/experiments', label:'Experiments'},
-  {href:'/watchlist', label:'Watchlist'},
-  {href:'/settings', label:'Settings'},
+  {href:'/admin', label:'Admin'},
 ]);
 
 const dashboardScanKey = 'predict-dashboard-scan';
@@ -33,7 +32,7 @@ function renderNavigation(nav) {
     link.textContent = label;
     const active = location.pathname === href ||
       (href === '/games' && location.pathname === '/data' && !new URLSearchParams(location.search).has('evidence')) ||
-      (href === '/settings' && (location.pathname === '/admin' ||
+      (href === '/admin' && (location.pathname === '/settings' ||
         location.pathname === '/data' && new URLSearchParams(location.search).has('evidence')));
     if (active) {
       link.setAttribute('aria-current', 'page');

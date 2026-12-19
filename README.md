@@ -2,9 +2,9 @@
 
 The [personal server](https://predict.dock108.dev/) requires the existing owner
 login. Open **Markets** for current prices, **Follow** for a selected quote,
-**Games** for saved prices and scores, or **Experiments** for paper decisions
-and results. **Settings** opens **Administration** for collection controls,
-account usage and exact receipts. [Workspace guide](docs/personal-data-workspace.md)
+**Games** for upcoming games and market comparisons, or **Experiments** for
+paper tickets, sporting results and grades. **Admin** opens operations, sources
+and storage, event mapping and the read-only database browser. [Workspace guide](docs/personal-data-workspace.md)
 
 ## Requirements and quickstart
 

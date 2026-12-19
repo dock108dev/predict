@@ -44,7 +44,7 @@ function harness(query=initial,{mobile=false}={}){
  for(const match of dataPage.matchAll(/id="([^"]+)"/g)){const el=new Element('div');el.id=match[1];document.body.append(el);}
  const $=id=>document.getElementById(id),listeners={},calls=[],historyEntries=['/data'+query];let historyIndex=0;
  mountCatalog($);
- const location={pathname:'/data',search:query};
+ const location={pathname:'/data',search:query,assign:url=>locate(url)};
  function locate(url){const parsed=new URL(url,'http://fixture');location.pathname=parsed.pathname;location.search=parsed.search;}
  const history={replaceState(_,__,url){historyEntries[historyIndex]=url;locate(url);},pushState(_,__,url){historyEntries.splice(++historyIndex);historyEntries.push(url);locate(url);},back(){assert(historyIndex>0,'history must have a prior owner selection');locate(historyEntries[--historyIndex]);listeners.popstate?.();}};
  document.querySelectorAll=selector=>selector==='#catalog th'?$('catalog').querySelectorAll('th'):document.body.querySelectorAll(selector);
@@ -123,8 +123,27 @@ const scenarios={
   h.$('previous').onclick();
   assert.equal((await request(listing())).get('offset'),'0');
   h.$('clear').onclick();
-  assert.equal((await request(listing())).get('limit'),'50');
+  assert.equal(h.location.pathname,'/games');
   assert.equal(h.query().get('data_rows'),null);
+  assert.equal(h.pending().length,0,'Leaving retained evidence must not start broad history work');
+ },
+ async contextual_scope_survives_filter_changes(){
+  const h=harness('?view=history&event_id=received-game&game_start=2026-11-24T00%3A00%3A00Z&upcoming_game=fixture-game&upcoming_start=2026-11-24T00%3A00%3A00Z&game_filters=sport%3DNBA');
+  await h.reply('/api/research/games',listing());
+  h.$('search').value='Changed search';
+  h.$('catalog-filters').onsubmit({preventDefault(){}});
+  const changed=await h.reply('/api/research/games',listing());
+  assert.equal(new URL(changed.url,'http://fixture').searchParams.get('event_id'),'received-game');
+  assert.equal(h.query().get('game_start'),'2026-11-24T00:00:00Z');
+  assert.equal(h.query().get('upcoming_game'),'fixture-game');
+  assert.equal(h.query().get('game_filters'),'sport=NBA');
+  h.$('clear').onclick();
+  await h.reply('/api/research/games',listing());
+  assert.equal(h.query().get('event_id'),'received-game','Clear only resets filters within this game');
+  h.$('close-game').onclick();
+  assert.equal(h.query().get('upcoming_game'),'fixture-game');
+  assert.equal(h.query().get('sport'),'NBA');
+  assert.equal(h.query().get('view'),null,'Back returns to the upcoming game rather than general history');
  },
  async historical_market_identity(){
   const canonical={...market,id:'canonical:fixture-game|spread|full_game'},early={market_id:market.id,pull_id:'early-source-pull',state:'complete',received_at:'2026-11-23T20:00:00Z'},current={...marketDetail(),row:{...canonical,previous_capture:early},history:[early],selected_offer:null};

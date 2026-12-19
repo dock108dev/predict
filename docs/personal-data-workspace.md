@@ -1,9 +1,9 @@
 # Personal data workspace
 
-The remembered owner login covers Dashboard, Data, Experiments, collection
+The remembered owner login covers Markets, Games, Experiments, Admin, collection
 controls, evidence downloads and APIs. [Open Predict](https://predict.dock108.dev/)
 
-## Dashboard
+## Markets
 
 Dashboard opens **Upcoming markets** for the next 24 hours. Exact bets that meet
 the applied size, price and evidence requirements lead in EV order, including
@@ -34,18 +34,21 @@ EV. The recorded EV uses the Markets stake and the fresh books show a
 separate $25 net-win model using the saved fair odds. This on-demand read
 creates no experiment decision or order.
 
-## Data
+## Games
 
-- **Upcoming games** groups current main lines by game. Search by team or
-  narrow by sport and start time. **More filters** contains the game date,
-  market, and American odds range. Open a game for alternate lines and exact
-  evidence.
-- **Market history** shows saved game and market rows. Filter by date, sport,
-  game, source, venue or market. Open a quote for its normalized record and
-  follow **Odds pulls** or **Captures** for the supporting collection evidence.
-- **Game scores** shows sporting results and their retained source evidence.
-- **Diagnostics** contains the PostgreSQL table browser and Men’s D1
-  reconciliation, including recorded evidence decisions.
+**Games** opens upcoming main lines grouped by game. Search by team or narrow
+by sport and start time. **More filters** contains the game date, market and
+American odds range. Open a game for comparisons, alternate lines and exact
+price evidence. **Saved prices for this game** opens retained observations for
+that source occurrence. Quote inspectors retain contextual price history,
+**Saved EV**, **Saved fair**, original receipts and exact quote exports.
+
+Broad **Game scores** and **Market history** browsing are retired. Sporting
+results, grades and their source evidence remain reachable from an experiment
+ticket. Old exact links keep the saved offer, pull, revision and game context.
+**Watchlist** and its Save actions are retired; `/watchlist` opens Markets and
+existing entries in browser storage remain intact. **Follow offer** remains
+available in Markets.
 
 These pages and their exports read stored evidence. If the SQL quote archive
 fails verification, the exact market and odds pull still show the available
@@ -54,7 +57,7 @@ calculations and exports that depend on that snapshot are unavailable. When
 original provider bytes fail verification, available normalized and Experiment
 records remain visible. An original download requires the verified exact bytes.
 
-## Dashboard refresh
+## Markets refresh
 
 Dashboard reads one published board for the current modeled stake. Sport,
 bet type, venue, odds, time and pagination select rows from that same version.
@@ -65,7 +68,7 @@ updated board. Follow checks the selected quote when updates arrive.
 
 ## Data-flow audit
 
-In **Settings**, expand **Diagnostics** and open **Data-flow audit**. Filter
+In **Admin → Trace and mapping**, open **Data-flow audit**. Filter
 incoming receipts by time, source, and disposition. Open a receipt to see which
 working rows it changed and what was rejected, missing, or still pending.
 **Trace this offer revision** in the Dashboard quote inspector opens the audit
@@ -100,32 +103,39 @@ and date range and displays the campaign rules before starting.
 Open the collection status in the top bar to see the last odds receipt, next
 scheduled pull, a current problem if one exists, and the link to controls.
 Stop, Resume and source Pause use committed authority and accounting guards.
-The Settings view keeps the acknowledged control state until a fresh operating
-status read replaces it. If that read fails, Settings dates the displayed
+**Admin → Operations** keeps the acknowledged control state until a fresh operating
+status read replaces it. If that read fails, Admin dates the displayed
 collection status and disables its controls. Schedule and storage readings can
 finish independently.
-Current collection problems, actionable credits and holds, and fee treatment
-are on the controls page. Diagnostics holds job history, storage, reference
-inventory and operating records. The collection schedule continues with the
+Collection Stop and Paper Stop are distinct controls in **Operations**. Decision
+and grading worker health, recent failures and operating records are there too.
+**Sources and storage** holds attempts, receipts, publication times, usage, credits,
+holds, jobs, coverage and archive capacity. **Database** opens the owner-authenticated,
+bounded read-only table browser. **Preferences** keeps theme and time zone compact.
+The collection schedule continues with the
 browser closed. Dates use Eastern game-day boundaries.
 
 ### Fee assumption
 
 Current calculations include modeled fees by default. The Include fees switch
-in Settings lets you compare with a zero-fee scenario. Dashboard uses the exact
+under Admin calculation controls lets you compare with a zero-fee scenario. Markets uses the exact
 Novig market's pregame taker rate for supported straight trades. Changes revalue
 stored prices under the new fee revision. Saved evidence retains its recorded
 assumption.
 
 ## Bookmarks and preserved capabilities
 
-EV and Opportunities open Dashboard. Browse Odds, Odds, Raw Inputs and saved
-game or replay links open Data. Legacy `/research` links carrying both `id`
-and `revision` open **Data → Checkpoints** with that identity. Other research
-links carrying campaign, run, result or trade context open **Experiments**.
-Old Admin links for usage and sources open **Settings**, and the database link
-opens **Data → Diagnostics → Tables**. The T−10 trail still has its own
-bookmark at `/admin?section=t-10`. [Architecture](architecture.md#http-surfaces)
+EV and Opportunities open Markets. Old general history bookmarks open Games;
+old general score bookmarks open Experiments. Saved game, quote and replay links
+retain their exact evidence selection. Legacy `/research` links carrying both
+`id` and `revision` open retained checkpoint evidence. Other research links
+carrying campaign, run, result or trade context open Experiments.
+
+`/admin` is the canonical operations entry. Old Settings URLs and fragments map
+to the relevant Admin section, including collection and execution controls. The
+T−10 trail remains at `/admin?section=t-10`, the data-flow audit at
+`/admin?section=data-flow`, and the table browser at `/admin?section=database`.
+[Architecture](architecture.md#http-surfaces)
 
 ## Active provider and ten sportsbook references
 
@@ -134,7 +144,7 @@ are FanDuel, DraftKings, BetMGM, Caesars, BetRivers, Hard Rock Bet,
 Bookmaker.eu, BetOnline, Bovada and William Hill. Kalshi, Polymarket US, Novig
 and Prophet Exchange are the four prediction-market venues. Coverage varies
 by game and market. The captured probability policy identifies which eligible
-reference prices were used. Data keeps historical books and source identities.
+reference prices were used. Retained quote evidence keeps historical books and source identities.
 
 ## Authorized fresh start, November 22
 

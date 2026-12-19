@@ -382,6 +382,10 @@ def dispatch(connect, intent_id, adapter, *, at=None, validate=None, send_by=Non
         db.execute('''UPDATE public.execution_order_intent SET state='needs_reconciliation',dispatched_at=%s
                       WHERE id=%s''', (at, intent_id))
         _record(db, intent_id, 'dispatch_started', 'dispatch_started', {'at': at.isoformat()})
+        if adapter.environment == PAPER_ENVIRONMENT:
+            from . import result_scope
+
+            result_scope.schedule_execution(db, intent_id)
     try:
         if send_by is not None:
             # A Stop or shorter cutoff can commit after the durable claim.

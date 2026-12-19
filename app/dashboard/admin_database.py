@@ -2,6 +2,8 @@
 
 import asyncio
 from contextlib import contextmanager
+from datetime import date
+import json
 
 from aiohttp import web
 from psycopg import errors, sql
@@ -14,6 +16,10 @@ KINDS = ('r', 'p', 'v', 'm', 'S', 'f')
 PAGE_SIZE = 25
 CELL_CHUNK = 16_000
 MAX_OFFSET = 9_007_199_254_740_991
+RECORD_KEYS = {
+    ('public', 'mens_d1_job'): ('source', 'game_date', 'purpose'),
+    ('public', 'paper_result_job'): ('run_id',),
+}
 SCHEMAS = """n.nspname <> 'information_schema' AND left(n.nspname, 3) <> 'pg_'
              AND has_schema_privilege(n.oid, 'USAGE')"""
 RELATIONS = """
@@ -129,30 +135,77 @@ def require_rows(relation):
         raise web.HTTPForbidden(reason='PostgreSQL does not allow reading these rows.')
 
 
-def page(db, relation, offset):
+def row_shape(db, relation):
     require_rows(relation)
-    oid = relation['oid']
-    names = [c['name'] for c in columns_for(db, oid)]
-    key = primary_key(db, oid)
-    # Cap result size before libpq or the browser sees it. Cast individual
-    # values to text to preserve precision and distinguish NULL from "NULL".
+    names = [c['name'] for c in columns_for(db, relation['oid'])]
+    key = primary_key(db, relation['oid'])
+    # Preserve exact stored text while bounding every preview and response.
     preview = max(16, min(512, 12_000 // max(1, len(names))))
-    limit = min(PAGE_SIZE, max(1, 500 // max(1, len(names))))
     projection = sql.SQL(', ').join(
         sql.SQL('left({}::text, {})').format(sql.Identifier(name), sql.Literal(preview + 1))
         for name in names
     ) or sql.SQL('1')
+    return names, key, preview, projection
+
+
+def row_values(names, rows, preview):
+    return [[None if value is None else dict(text=value[:preview], more=len(value) > preview)
+             for value in row] if names else [] for row in rows]
+
+
+def page(db, relation, offset):
+    names, key, preview, projection = row_shape(db, relation)
+    limit = min(PAGE_SIZE, max(1, 500 // max(1, len(names))))
     with db.cursor(row_factory=tuple_row) as cur:
         rows = cur.execute(row_query(relation, projection, key), (limit + 1, offset)).fetchall()
-    return dict(columns=names, rows=[[
-        None if value is None else dict(text=value[:preview], more=len(value) > preview)
-        for value in row
-    ] if names else [] for row in rows[:limit]], primary_key=key, offset=offset,
+    return dict(columns=names, rows=row_values(names, rows[:limit], preview),
+        primary_key=key, offset=offset,
         next_offset=offset + limit if len(rows) > limit and offset + limit <= MAX_OFFSET else None,
         previous_offset=max(0, offset - limit) if offset else None)
 
 
-def cell(db, relation, offset, column, start):
+def record_key(schema, name, value):
+    """Only exact indexed job identities; no arbitrary predicates or SQL."""
+    fields = RECORD_KEYS.get((schema, name))
+    if fields is None or not isinstance(value, str) or not 0 < len(value.encode()) <= 1024:
+        raise PublicRequestError('Select an exact supported job record.')
+    try:
+        key = json.loads(value)
+    except (ValueError, TypeError):
+        raise PublicRequestError('Invalid job record key.') from None
+    if (not isinstance(key, dict) or set(key) != set(fields)
+            or any(not isinstance(item, str) or not 0 < len(item.encode()) <= 256
+                   or '\x00' in item for item in key.values())):
+        raise PublicRequestError('Provide the complete job primary key.')
+    if 'game_date' in key:
+        try:
+            if date.fromisoformat(key['game_date']).isoformat() != key['game_date']:
+                raise ValueError
+        except ValueError:
+            raise PublicRequestError('Invalid job game date.') from None
+    return {field: key[field] for field in fields}
+
+
+def record_query(db, relation, projection, key):
+    require_rows(relation)
+    fields = RECORD_KEYS.get((relation['schema'], relation['name']))
+    if (relation['kind'] not in ('r', 'p') or tuple(key) != fields
+            or tuple(primary_key(db, relation['oid'])) != fields):
+        raise PublicRequestError('The supported job primary key changed. Refresh the catalog.')
+    return sql.SQL('SELECT {} FROM {} WHERE {} LIMIT 1').format(
+        projection, sql.Identifier(relation['schema'], relation['name']),
+        sql.SQL(' AND ').join(sql.SQL('{} = %s').format(sql.Identifier(field)) for field in key))
+
+
+def record(db, relation, key):
+    names, primary, preview, projection = row_shape(db, relation)
+    with db.cursor(row_factory=tuple_row) as cur:
+        rows = cur.execute(record_query(db, relation, projection, key), tuple(key.values())).fetchall()
+    return dict(columns=names, rows=row_values(names, rows, preview), primary_key=primary,
+                record_key=key, offset=0, next_offset=None, previous_offset=None)
+
+
+def cell(db, relation, offset, column, start, *, key=None):
     require_rows(relation)
     if column not in {c['name'] for c in columns_for(db, relation['oid'])}:
         raise web.HTTPNotFound(reason='Database column was not found.')
@@ -160,10 +213,16 @@ def cell(db, relation, offset, column, start):
     # inspectable in bounded chunks. The row position is read live each time.
     projection = sql.SQL('substring({0}::text FROM %s FOR %s) AS value, md5({0}::text) AS fingerprint').format(
         sql.Identifier(column))
-    query = row_query(relation, projection, primary_key(db, relation['oid']))
-    row = db.execute(query, (start + 1, CELL_CHUNK + 1, 1, offset)).fetchone()
+    if key is None:
+        query = row_query(relation, projection, primary_key(db, relation['oid']))
+        params = (start + 1, CELL_CHUNK + 1, 1, offset)
+    else:
+        query = record_query(db, relation, projection, key)
+        params = (start + 1, CELL_CHUNK + 1, *key.values())
+    row = db.execute(query, params).fetchone()
     if row is None:
-        raise web.HTTPNotFound(reason='Row no longer exists at that position.')
+        raise web.HTTPNotFound(reason='Selected record no longer exists.' if key is not None
+                               else 'Row no longer exists at that position.')
     value = row['value']
     return dict(text=None if value is None else value[:CELL_CHUNK], start=start,
                 fingerprint=row['fingerprint'], previous_start=max(0, start - CELL_CHUNK) if start else None,
@@ -186,11 +245,14 @@ def mount(app, connector=None):
             'catalog': set(), 'structure': {'schema', 'name'},
             'rows': {'schema', 'name', 'offset'},
             'cell': {'schema', 'name', 'offset', 'column', 'start'},
+            'record': {'schema', 'name', 'key'},
+            'record-cell': {'schema', 'name', 'key', 'column', 'start'},
         }[view]
         if query.keys() - fields or any(not 0 < len(query.get(field, '').encode()) <= 63
                                        or '\x00' in query[field]
                                        for field in fields & {'schema', 'name', 'column'}):
             raise PublicRequestError('Invalid database selection.')
+        key = record_key(query.get('schema'), query.get('name'), query.get('key')) if view in ('record', 'record-cell') else None
         offset = number(query, 'offset')
         start = number(query, 'start', 1_073_741_824)
         with inspection(connector) as db:
@@ -201,7 +263,9 @@ def mount(app, connector=None):
                 return structure(db, relation)
             if view == 'rows':
                 return page(db, relation, offset)
-            return cell(db, relation, offset, query['column'], start)
+            if view == 'record':
+                return record(db, relation, key)
+            return cell(db, relation, offset, query['column'], start, key=key)
 
     async def handle(request):
         nonlocal active
@@ -220,4 +284,4 @@ def mount(app, connector=None):
             raise web.HTTPNotFound(reason='Database structure changed. Refresh the catalog.') from None
         return web.json_response(result)
 
-    app.router.add_get('/api/admin/database/{view:catalog|structure|rows|cell}', handle, allow_head=False)
+    app.router.add_get('/api/admin/database/{view:catalog|structure|rows|cell|record|record-cell}', handle, allow_head=False)

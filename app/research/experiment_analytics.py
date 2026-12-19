@@ -125,7 +125,7 @@ def _load(db, identity):
         FROM public.paper_first_decision d
         JOIN public.ev_experiment_game g ON g.id=d.game_id
         LEFT JOIN public.paper_first_decision_grade grade ON
-          (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,grade.outcome_id)
+          (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,COALESCE(grade.payload->>'result_head_id',grade.outcome_id))
           =(d.campaign_id,d.game_id,d.schedule_id,d.target_at,g.outcome_id)
         LEFT JOIN public.ev_experiment_record outcome ON outcome.id=grade.outcome_id
         WHERE d.campaign_id=%s

@@ -171,7 +171,8 @@
     "tests/test_native_trading_sql.py": "Required in disposable PostgreSQL 16: committed native offers, source-local occurrence identity, exact saved book evidence, passive reads and reference refresh.",
     "tests/test_dashboard_pmus_stream_sql.py": "Required in disposable PostgreSQL 16: an off-hours Polymarket US main verifies, publishes and expires at its original clock without inventing a fair reference.",
     "tests/test_dashboard_pair_sql.py": "Required in disposable PostgreSQL 16: two pinned native books, simultaneous validity, settlement conflicts, exact gross and fee cashflows, and passive read validation.",
-    "tests/test_dashboard_focus_sql.py": "Required in disposable PostgreSQL 16: exact committed offer reads, venue-book scope and focused valuation without writes."
+    "tests/test_dashboard_focus_sql.py": "Required in disposable PostgreSQL 16: exact committed offer reads, venue-book scope and focused valuation without writes.",
+    "tests/test_result_scope_sql.py": "Required disposable PostgreSQL lane: exact durable ticket outcome scope, mixed receipt admission, deduplicated requests, correction grading and frozen reschedule evidence."
   },
   "archival_nodes": {
     "tests/test_moneyline.py::CapturedMoneylineTests": "Historical production listing/rule hashes require removed capture corpus; synthetic matcher and settlement classes remain required.",

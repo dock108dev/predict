@@ -4,7 +4,6 @@ import {byId, count, details, label, link, makeRowClickable, node, pairs, readJS
 import {odds, percent, selection, venue} from './workspace-format.js';
 import {coverageURL, renderCoverage} from './mens-d1-coverage.js';
 import {gameResearch, isUpcomingData} from './data-upcoming.js';
-import {watchButton} from './watchlist.js';
 
 const views = ['observations', 'pulls', 'checkpoints', 'populations', 'mens-d1', 'tables'];
 const filters = ['date', 'sport', 'search', 'event_id', 'provider', 'original_bookmaker_id', 'family'];
@@ -60,9 +59,8 @@ function collectionLinks(receipt, query, exact, eventId) {
     row.append(optionLink('Inspect original response', query, {receipt}, ['offset']),
       link('Download original response', '/api/research/data/original?' + new URLSearchParams({id:receipt, download:'1'}), 'research-button'));
   }
-  if (eventId) row.append(link('Game scores', dataHref(new URLSearchParams({evidence:'populations', event_id:eventId})), 'research-button'),
-    link('Captures', dataHref(new URLSearchParams({evidence:'checkpoints', event_id:eventId})), 'research-button'));
-  if (exact) row.append(link('Find game observations', dataHref(new URLSearchParams({view:'history', event_id:eventId})), 'research-button'));
+  if (eventId) row.append(link('Captures', dataHref(new URLSearchParams({evidence:'checkpoints', event_id:eventId})), 'research-button'));
+  if (exact && eventId) row.append(link('Saved prices for this game', dataHref(new URLSearchParams({view:'history', event_id:eventId})), 'research-button'));
   return row;
 }
 
@@ -226,13 +224,10 @@ async function loadResults(query, version) {
         '/api/research/data/original?' + new URLSearchParams({id:game.original, download:'1'}), 'research-button'));
       if (game.receipt_id) actions.append(link('Download source receipt', '/api/workspace/mens-d1/receipts/' + game.receipt_id, 'research-button'));
       if (game.outcome_id) actions.append(
-        link('Market history', dataHref(new URLSearchParams({view:'history', event_id:game.source_event_id})), 'research-button'),
+        link('Saved prices for this game', dataHref(new URLSearchParams({view:'history', event_id:game.source_event_id})), 'research-button'),
         link('Odds pulls', dataHref(new URLSearchParams({evidence:'pulls', tracked_game:game.id})), 'research-button'),
         link('Captures', dataHref(new URLSearchParams({evidence:'checkpoints', tracked_game:game.id})), 'research-button'),
       );
-      if (game.source_event_id && result.source && game.starts_at) actions.append(watchButton({kind:'game',
-        identity:result.source+':'+game.source_event_id, title:game.title, sport:game.league,
-        startsAt:game.starts_at, historyId:game.source_event_id, source:result.source}));
       if (actions.childElementCount) box.append(actions);
       if (game.outcome_id && game.source_event_id && game.starts_at) box.append(gameResearch(game.source_event_id, game.starts_at));
       box.append(details('Source record', {game:game.event, result:game.outcome}));

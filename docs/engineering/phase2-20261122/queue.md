@@ -5,6 +5,79 @@ The [Predict redesign delivery tracker](../../design/redesign-delivery.md) recor
 Paths under `.local/` and `test-results/` refer to evidence retained in the
 original checkout. Use the linked release or workflow for hosted records.
 
+## December 19 — Workspace cleanup assignment
+
+Planned on `b8db3438739a46275ce33d8a1ef2ad2e07b5041f`, verified healthy on
+hosted web, collector, and archive. Retire the Games score and broad Market
+history views and the Watchlist feature. Upcoming games, market comparisons,
+Markets Verify, Follow, and exact evidence links remain product flows. Replace
+top-level Settings with Admin. Reuse the existing operations, data-flow,
+reconciliation, and read-only database tools under one navigation surface.
+
+Use the exact experiment ticket and occurrence as the automatic score target.
+The 17:17 UTC hosted inventory had 1,721 outcome tasks, of which 16 joined to
+a trade in the first-decision ledger. Of 150 pending or claimed outcome tasks,
+six joined to a trade in that ledger. The implementation inventories other
+retained ticket paths before changing scheduling, recovery, or admission.
+Include separately scheduled Men’s D1 result jobs in the scope review.
+Record an explicit excluded disposition for existing unneeded work, preserve
+in-flight accounting, and retain historical evidence. Verify a won, lost,
+pending, and corrected ticket remains reviewable from Experiments.
+[Product scope](../../design/redesign-delivery.md#december-19--workspace-cleanup-assignment)
+
+## December 19 — On-demand Markets Verify
+
+The Markets Verify UI opens exact Novig comparisons for any displayed EV.
+Hosted web, collector and archive were healthy on `b8db3438`. The live
+Utah–Edmonton Under 6.5 result showed both books and the higher Paper
+full-size limit. Normal-flow browser coverage passed positive, true zero
+and negative inputs on desktop and phone with zero order sends.
+[Guarded release](https://github.com/dock108dev/predict/actions/runs/50512679490) ·
+[Hosted check and evidence](../novig-one-quote-20261219.md#verify-from-markets)
+
+## December 19 — Shared Novig Production quote and Paper execution fence
+
+The operating flow separates the observed Novig quote from its finite
+execution authority. A qualifying Win $25 decision retains the exact book,
+selected reference and other qualifying SGO pairs, approved effective
+price, fees and quantity. Paper compares its own full-size economics
+against the frozen limit and records signed execution or a reasoned skip.
+Zero adverse price movement applies under the existing unset allowance.
+The guarded workflow first installed the quote-to-order flow at `46fd49da`.
+The read-only verifier update `fdda4cb0b3f85bc6093dc893eb4fe1b61a808d0c`
+is on hosted web, collector and archive at schema 154. Pre-release
+campaign, decision, grade and risk fingerprints matched after deployment.
+The same exact quote can now be checked on demand from Markets at any EV.
+The live read-only sample retained positive, negative, rounded-zero and
+unavailable evidence without creating a campaign record.
+[Guarded quote delivery](https://github.com/dock108dev/predict/actions/runs/50506576434) ·
+[Guarded verifier delivery](https://github.com/dock108dev/predict/actions/runs/50510666931)
+[Trace, evidence and role state](../novig-one-quote-20261219.md)
+
+## December 19 — Quote-to-order parity review
+
+The full Win $25 cohort reused the original venue-book observation in all
+15 follow-up replays. Fourteen decisions were past the original receipt
+deadline, and two direct sportsbook comparisons yielded one threshold
+reversal. Current exact Novig samples separate shared-app revision
+agreement, Production size changes, an independent Paper price difference
+and an unresolved cross-environment team alias. The dashboard's verified
+EV nominates a Win $25 trade. Paper preflight checks the same selection
+at a $25 net-win size using the campaign's EV floor and a bounded
+adverse price change from the dashboard. Record the dashboard and Paper
+EV for every disposition. Existing Paper automation remains active at
+the owner's direction.
+
+A same-morning cohort found that all three exact historical Paper
+preflights flipped negative before fees. Fresh paired reads found higher
+Paper asks in 22 of 22 usable comparisons. The price-band follow-up found
+wider Paper spreads in all 14 two-sided pairs. The working ask also
+differed from fresh Production on 6 of the first 24 checks. Capture all
+future nominations prospectively to measure the rate in the final ten
+minutes and distinguish Production freshness, reference and Paper
+execution effects.
+[Audit and proposed permanent design](../novig-quote-to-order-parity-20261219.md)
+
 ## December 18 — Automatic Novig Paper orders for Win $25
 
 The collector commits a Paper work item with each new qualifying Win $25
@@ -14,7 +87,69 @@ and publishes signed execution evidence alongside the modeled trade in
 Experiments. Settings provides campaign activation and Stop. Existing
 December 22 cutoff, frozen evidence, and Novig Live controls govern as before.
 
+Revision `20fe74be168306850a1f219b5721c98a7fb0b070` is running on
+local web at port 8786 and on hosted web, collector and archive under schema
+154. Hosted activation was December 18 at 5:01:01.407780 p.m. Eastern. The
+original December 22 cutoff is 6:27:10.592577 p.m. Eastern. The first
+qualifying hosted ticket was Alabama State +9.5 and recorded a terminal
+Paper skip. Corrected revision `b2699ef0a28505047ea540efbe409314ddeda552`
+resolved that exact Paper outcome on the retained catalog and book, where
+the order had zero eligible depth. The running correction then resolved
+Weber State–UC Santa Barbara Under 149.5 and skipped at the Paper EV gate.
+The running worker also verified Iowa State–Missouri State Under 134.5 and
+skipped at the Paper EV gate. At 9:37 p.m. Eastern all three qualifying
+tickets had terminal skips, with zero sends, fills, and unresolved attempts.
+
 [Assignment, implementation, and verification](../novig-paper-execution-20261218.md)
+
+## December 18 — Pregame game matching assignment
+
+The baseline `d37445a4f1dfca6a08bdcfb2ad1e99e42e178c45` reproduced
+six Cincinnati–Alabama rows and two Colorado State–Nevada rows. Integrated
+local candidate `723d98963e95d37ec2d2aced9f80ebcd875f12ff` reduced both
+to one and preserved the original offer IDs. Schema 153 adds durable
+event-scoped identity work. Catalog subject-role evidence, new alias policy
+and a corrected schedule can re-evaluate stored active offers without a new
+quote. Exact book clocks and immutable paper evidence survive the update.
+
+The pregame census examined 53 retained SportsGameOdds frames and 264
+later-retained native source event/start records. Two false splits were
+confirmed among the four reviewed games. The original-clock sportsbook
+replay resolved 332 of 356 Cincinnati offer references. Missing original
+native book revisions limit the count of fully eligible historical valuations.
+The later, separately timed, retained-book replay modeled 291 of 356 at
+the $25 budget with venue fees enabled.
+
+Local web at `127.0.0.1:8786` serves the revised checkout on the existing
+owner database. The collector remains inactive under the hosted acquisition
+owner marker and disposable PostgreSQL 16 qualified the collection and
+publication flow. Exact-candidate preflight passed 721 portable, 197
+PostgreSQL and 73 Chromium cases, including signed-in source-to-screen. Hosted web, collector and archive remained healthy on
+`71e1a2f61fa4d1e57b0a1a56b24a174ef6dcc30c`.
+[Plan, independent valuation check, evidence and reproduction](../pregame-occurrence-matching-20261218.md)
+
+The owner’s 6:30 p.m. NCAAB screenshot reproduced two Binghamton–Niagara
+and five New Haven–Stony Brook entries on the hosted revision. The prior
+local candidate replay produced one and three. Local follow-up
+`0bc966716fa9e6868a4c4f68ebed4024ee245d93` produces one entry per matchup
+in Games and Markets and is running on port 8786. The New Haven replay
+preserves the exact 6:30 and 6:31 Novig source observations and the 6:31
+SportsGameOdds anchor. Correction without a reprice recovered the exact
+Novig reference in the controlled SQL replay. The 498-head retained
+reference census, old-link browser checks, and before/after runtime evidence
+are in the plan. Hosted release authorization is separate.
+[Screenshot follow-up](../pregame-occurrence-matching-20261218.md#follow-up-on-the-630-pm-ncaab-slate)
+
+Owner-authorized hosted deployment completed at 3:50 p.m. Eastern on
+December 18 at `0bc966716fa9e6868a4c4f68ebed4024ee245d93`. Web, collector
+and archive are healthy on the checked images. Migrations 152 and 153
+applied after a retained backup. Hosted Games and Markets each showed one
+Colorado State–Nevada, one Binghamton–Niagara and one New Haven–Stony
+Brook. The active paper configurations, 444 frozen decisions and 20
+grades matched their pre-release fingerprints. The archived replay remains
+the pregame witness for Cincinnati–Alabama.
+[Hosted closeout](../pregame-occurrence-matching-20261218.md#authorized-hosted-release) · [Deploy workflow](https://github.com/dock108dev/predict/actions/runs/50382434991/attempts/3)
+
 
 ## December 16 — NFL EV and recurring Polymarket REST notice
 

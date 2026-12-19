@@ -14,8 +14,8 @@ from tests.test_current_state import owner
 
 
 PUBLIC_DESK_PAGES = {"/": "Markets · Predict", "/data": "Games · Predict", "/games": "Games · Predict",
-                     "/watchlist": "Watchlist · Predict", "/experiments": "Experiments",
-                     "/settings": "Settings", "/admin": "Administration"}
+                     "/experiments": "Experiments",
+                     "/admin": "Predict · Admin"}
 
 
 class Assets(unittest.IsolatedAsyncioTestCase):
@@ -166,7 +166,11 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 ('/research?id=experiment-one&revision=revision-one', '/data', {'id':['experiment-one'],'revision':['revision-one'],'evidence':['checkpoints']}),
                 ('/game?game_key=combined%3Aevent%3Aone&game_capture=captured-one&line=exact-winner', '/data', {'game_key':['combined:event:one'],'game_capture':['captured-one'],'line':['exact-winner']}),
                 ('/admin?section=inspection&bet=exact-bet', '/data', {'bet':['exact-bet']}),
-                ('/admin?section=sources', '/settings', {}),
+                ('/settings', '/admin', {'section':['operations']}),
+                ('/watchlist', '/', {}),
+                ('/games?view=history', '/games', {}),
+                ('/games?view=captures', '/admin', {'section':['sources']}),
+                ('/games?evidence=populations', '/experiments', {}),
                 ('/raw-odds?original_bookmaker_id=pinnacle', '/data', {'original_bookmaker_id':['pinnacle'],'reference_scope':['all']}),
                 ('/view/current/research.html?book=pinnacle', '/data', {'book':['pinnacle'],'original_bookmaker_id':['pinnacle'],'reference_scope':['all']}),
                 ('/browse-odds?venue=draftkings&reference_scope=all', '/data', {'venue':['draftkings'],'original_bookmaker_id':['draftkings'],'reference_scope':['all']}),
@@ -185,7 +189,7 @@ class Assets(unittest.IsolatedAsyncioTestCase):
             for path, target in (
                 ('/view/current/research.html?id=game-one&revision=frozen', '/data'),
                 ('/view/current/pregame.html?game=canonical&bet=exact&capture=early', '/data'),
-                ('/view/current/admin.html?section=usage', '/settings'),
+                ('/view/current/admin.html?section=usage', '/admin'),
                 ('/view/dashboard.html?capture=retained-one', '/data'),
                 ('/current/coverage', '/data'),
                 ('/admin/retained?capture=retained-one', '/data'),
@@ -227,9 +231,11 @@ class Assets(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(f"<title>{title}</title>", html)
                 self.assertIn('data-workspace-nav', html)
             navigation = await (await client.get('/view/current/workspace-nav.js')).text()
-            for title in ('Markets', 'Games', 'Experiments', 'Watchlist', 'Settings'):
+            for title in ('Markets', 'Games', 'Experiments', 'Admin'):
                 self.assertIn(f"label:'{title}'", navigation)
             self.assertNotIn("label:'Audit'", navigation)
+            self.assertNotIn("label:'Watchlist'", navigation)
+            self.assertNotIn("label:'Settings'", navigation)
             response = await client.get('/view/current/predict-icon.png')
             self.assertTrue((await response.read()).startswith(b"\x89PNG\r\n\x1a\n"))
 

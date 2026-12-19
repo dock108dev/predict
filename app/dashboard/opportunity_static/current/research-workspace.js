@@ -88,7 +88,7 @@ function readinessCard() {
     panel.append(badge(({ready:'Ready to capture', blocked:'Capture blocked', unknown:'Readiness unknown', limited:'Capture limited'})[value.state] || label(value.state), value.state));
     if (warnings.length) panel.append(list(warnings, warning => {
       const item = node('li', warning.message);
-      if (safeLocal(warning.settings_url)) item.append(document.createTextNode(' '), link('Open Settings', warning.settings_url));
+      if (safeLocal(warning.settings_url)) item.append(document.createTextNode(' '), link('Open Admin', warning.settings_url));
       return item;
     }));
     const storage = value.retention || {};
@@ -98,7 +98,7 @@ function readinessCard() {
     if (readiness.next_capture?.target_at) panel.append(node('p', `Next scheduled ${readiness.next_capture.checkpoint === 'late' ? 'T−10' : 'early'} checkpoint: ${time(readiness.next_capture.target_at)}.`));
   }
   const actions = node('div', undefined, 'workspace-links');
-  actions.append(link('Collection settings', '/settings#collection'), link('Storage settings', '/settings#storage'), link('Latest odds pull', '/data?evidence=pulls'));
+  actions.append(link('Collection controls', '/admin?section=operations#collection'), link('Storage evidence', '/admin?section=operations#storage'), link('Latest odds pull', '/data?evidence=pulls'));
   panel.append(actions);
   return panel;
 }

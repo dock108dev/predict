@@ -122,7 +122,7 @@ def test_upcoming_game_retry_leaves_the_error_visible_until_prices_recover():
         browser.close()
 
 
-def test_market_price_provenance_and_watchlist_across_widths():
+def test_market_price_provenance_and_retired_watchlist_across_widths():
     from datetime import datetime, timedelta, timezone
 
     from browser_tests.test_pregame_current import offer
@@ -254,8 +254,17 @@ def test_market_price_provenance_and_watchlist_across_widths():
             detail = "event" in parse_qs(url.query)
             listed_game = game
             if detail:
-                listed_game = dict(game, members=[dict(id=game["id"], event_id=game["id"],
-                                                       provider="sportsgameodds", start=starts)])
+                listed_game = dict(
+                    game,
+                    members=[
+                        dict(
+                            id=game["id"],
+                            event_id=game["id"],
+                            provider="sportsgameodds",
+                            start=starts,
+                        )
+                    ],
+                )
             route.fulfill(
                 json=dict(
                     rows=[listed_game],
@@ -318,6 +327,9 @@ def test_market_price_provenance_and_watchlist_across_widths():
                 viewport={"width": width, "height": 900}, has_touch=width == 320
             )
             page.route("**/*", serve)
+            page.add_init_script(
+                """localStorage.setItem('predict-watchlist-v1', '[{"identity":"retained-entry"}]')"""
+            )
             page.goto("http://predict.fixture/")
             quote = page.locator("#dashboard-rows tr")
             for field, value in [
@@ -349,28 +361,24 @@ def test_market_price_provenance_and_watchlist_across_widths():
             expect(detail.get_by_role("img")).to_have_attribute(
                 "aria-label", "1 recorded venue price at 25%."
             )
-            detail.get_by_role("button", name="Save market", exact=True).click()
+            expect(
+                detail.get_by_role("button", name="Save market", exact=True)
+            ).to_have_count(0)
+            expect(
+                detail.get_by_role("button", name="Follow offer", exact=True)
+            ).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
             detail.get_by_role("button", name="Close").click()
             expect(opener).to_be_focused()
-            seen = len(reads)
-            page.get_by_role("link", name="Watchlist", exact=True).click()
             expect(
-                page.get_by_role("link", name="Orlando Magic -1.5 · Novig")
-            ).to_have_attribute(
-                "href",
-                "/games?market=fixture%7Cspread%7Cfull_game&pull=native%3A"
-                + latest
-                + "&offer="
-                + "a" * 64
-                + "&revision="
-                + latest
-                + "&sport=NBA&family=spread",
+                page.get_by_role("link", name="Watchlist", exact=True)
+            ).to_have_count(0)
+            page.get_by_role("navigation", name="Main").get_by_role(
+                "link", name="Games", exact=True
+            ).click()
+            expect(page.get_by_role("navigation", name="Game sections")).to_have_count(
+                0
             )
-            assert "/api/research/dashboard" not in reads[seen:]
-            page.get_by_role("button", name="Remove Orlando Magic -1.5 · Novig").click()
-            expect(page.get_by_role("link", name="Browse markets")).to_be_visible()
-            page.get_by_role("link", name="Browse games").click()
             if width == 320:
                 expect(page.locator(".data-positive-ev")).to_have_text("EV +17.35%")
                 expect(page.get_by_role("button", name="Next games")).to_be_visible()
@@ -401,10 +409,15 @@ def test_market_price_provenance_and_watchlist_across_widths():
                 + "f" * 64
                 + "&view=ledger&trade=ticket-example",
             )
-            page.get_by_role("button", name="Save game").click()
-            page.get_by_role("link", name="Watchlist", exact=True).click()
-            expect(page.get_by_role("link", name=row["game"])).to_have_attribute(
-                "href", "/games?" + urlencode(dict(upcoming_game="fixture-game", upcoming_start=starts, sport="NBA"))
+            expect(
+                page.get_by_role("button", name="Save game", exact=True)
+            ).to_have_count(0)
+            expect(
+                page.get_by_role("link", name="Saved prices for this game", exact=True)
+            ).to_be_visible()
+            assert (
+                page.evaluate("localStorage.getItem('predict-watchlist-v1')")
+                == '[{"identity":"retained-entry"}]'
             )
             page.close()
         browser.close()
@@ -553,10 +566,7 @@ def test_reference_block_stays_separate_from_native_books_and_retains_last_statu
             popover_bounds = page.locator(".workspace-collection > div").bounding_box()
             assert collection_bounds["y"] <= nav_bounds["y"]
             assert nav_bounds["x"] < collection_bounds["x"]
-            for name, href in (
-                ("Watchlist", "/watchlist"),
-                ("Settings", "/settings"),
-            ):
+            for name, href in (("Admin", "/admin"),):
                 item = nav.get_by_role("link", name=name, exact=True)
                 expect(item).to_be_in_viewport()
                 expect(item).to_have_attribute("href", href)

@@ -261,6 +261,7 @@ def main(argv=None):
                     "tests/test_execution_framework.py::ExecutionSQL",
                     "tests/test_novig_paper_automation.py::AutomationSQL",
                     "tests/test_paper_result_queue_sql.py",
+                    "tests/test_result_scope_sql.py",
                     "tests/test_market_census.py",
                     "tests/test_sc09_bulk_sql.py",
                     "tests/test_raw_prices_sql.py",

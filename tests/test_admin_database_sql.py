@@ -1,6 +1,7 @@
 """Exercise the Admin read boundary with an isolated PostgreSQL database."""
 
 import asyncio
+import json
 import os
 from pathlib import Path
 
@@ -36,8 +37,14 @@ def database():
         db.execute('CREATE TABLE "Admin Fixture".p(id int PRIMARY KEY) PARTITION BY RANGE (id)')
         db.execute('CREATE TABLE "Admin Fixture".p_first PARTITION OF "Admin Fixture".p FOR VALUES FROM (1) TO (10)')
         db.execute('CREATE TABLE "Admin Fixture".child(id int REFERENCES "Admin Fixture".p(id))')
+        db.execute("""INSERT INTO public.mens_d1_job
+            (source,game_date,purpose,kind,due_at,expires_at,next_attempt_at,state,last_reason,input) VALUES
+            ('admin_fixture_source','2099-01-01','earlier','results',now(),now()+interval '1 day',now(),'succeeded',NULL,'{}'),
+            ('admin_fixture_source','2099-01-01','failed_exact','results',now(),now()+interval '1 day',now(),'failed',
+             'fixture_failure',jsonb_build_object('failure',repeat('雪',16001)))""")
     yield store.connect
     with store.connect() as db:
+        db.execute("DELETE FROM public.mens_d1_job WHERE source='admin_fixture_source'")
         db.execute('DROP SCHEMA "Admin Fixture" CASCADE')
 
 
@@ -97,7 +104,27 @@ async def check_http(database):
         assert tail['text'] == '雪' and tail['next_start'] is None
         assert tail['fingerprint'] == cell['fingerprint']
 
+        exact_key = dict(source='admin_fixture_source', game_date='2099-01-01', purpose='failed_exact')
+        job = dict(schema='public', name='mens_d1_job', key=json.dumps(exact_key))
+        selected = await get('record', **job)
+        assert selected['record_key'] == exact_key and len(selected['rows']) == 1
+        record = dict(zip(selected['columns'], selected['rows'][0]))
+        assert record['purpose']['text'] == 'failed_exact'
+        assert record['state']['text'] == 'failed' and record['last_reason']['text'] == 'fixture_failure'
+        assert selected['next_offset'] is None and selected['previous_offset'] is None
+        assert record['input']['more']
+        exact_cell = await get('record-cell', **job, column='input')
+        assert len(exact_cell['text']) == browser.CELL_CHUNK
+        tail = await get('record-cell', **job, column='input', start=exact_cell['next_start'])
+        assert tail['next_start'] is None and tail['fingerprint'] == exact_cell['fingerprint']
+        missing = dict(job, key=json.dumps(dict(exact_key, purpose='not_retained')))
+        assert (await get('record', **missing))['rows'] == []
+
         for view, params, status in [
+            ('record', dict(selection, key='{}'), 422),
+            ('record', dict(job, key=json.dumps(dict(exact_key, extra='not allowed'))), 422),
+            ('record', dict(job, offset='0'), 422),
+            ('record-cell', dict(job, column='missing'), 404),
             ('rows', dict(schema='pg_catalog', name='pg_class'), 404),
             ('rows', dict(schema=selection['schema'], name='missing'), 404),
             ('rows', dict(selection, offset='-1'), 422),
@@ -112,3 +139,37 @@ async def check_http(database):
             assert response.status == 403
         async with client.post(root + 'rows', json={}, headers={'Origin': str(client.make_url('/')).rstrip('/')}) as response:
             assert response.status == 405
+
+
+@pytest.mark.parametrize('schema,name,value', [
+    ('public', 'mens_d1_job', '{}'),
+    ('public', 'mens_d1_job', 'not-json'),
+    ('public', 'mens_d1_job', '[]'),
+    ('public', 'mens_d1_job', json.dumps(dict(source='x', game_date='2026-02-30', purpose='results'))),
+    ('public', 'mens_d1_job', json.dumps(dict(source='x', game_date='20261219', purpose='results'))),
+    ('public', 'mens_d1_job', json.dumps(dict(source='x', game_date='2026-12-19', purpose='results', sql='x'))),
+    ('public', 'paper_result_job', json.dumps(dict(run_id=3))),
+    ('public', 'paper_result_job', json.dumps(dict(run_id='x'*257))),
+    ('public', 'paper_result_job', json.dumps(dict(run_id='x\0y'))),
+    ('public', 'data_runtime', json.dumps(dict(singleton='true'))),
+    ('private', 'mens_d1_job', '{}'),
+])
+def test_exact_job_record_key_rejects_unbounded_or_unsupported_selection(schema, name, value):
+    with pytest.raises(browser.PublicRequestError):
+        browser.record_key(schema, name, value)
+
+
+def test_exact_job_query_keeps_keys_parameterized_and_checks_permissions():
+    from unittest.mock import Mock, patch
+
+    key = browser.record_key('public', 'paper_result_job', json.dumps(dict(run_id="x'; DELETE FROM jobs;--")))
+    relation = dict(schema='public', name='paper_result_job', oid=1, kind='r', readable=True)
+    with patch.object(browser, 'primary_key', return_value=['run_id']):
+        query = browser.record_query(Mock(), relation, browser.sql.SQL('*'), key).as_string()
+        assert query == 'SELECT * FROM "public"."paper_result_job" WHERE "run_id" = %s LIMIT 1'
+        assert key['run_id'] not in query
+        with pytest.raises(browser.web.HTTPForbidden):
+            browser.record_query(Mock(), dict(relation, readable=False), browser.sql.SQL('*'), key)
+    with patch.object(browser, 'primary_key', return_value=['changed']):
+        with pytest.raises(browser.PublicRequestError):
+            browser.record_query(Mock(), relation, browser.sql.SQL('*'), key)

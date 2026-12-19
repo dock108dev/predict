@@ -5,7 +5,6 @@ import {nativeHistoryPanel} from './data-market.js';
 import {nativePriceMath, priceMath} from './price-math.js';
 import {compareReadTimes} from './dashboard-committed.js';
 import {adjustViewport, visibleDashboardRow} from './dashboard-position.js';
-import {watchButton} from './watchlist.js';
 import {isTradingVenue} from './workspace-scope.js';
 import {quoteFreshnessChanges, quoteWasInterrupted, watchQuoteLanes} from './workspace-quote-lanes.js';
 
@@ -310,11 +309,11 @@ function renderGame(game, query, navigate, disclosureState, focusHeading, resear
   if (!game) {
     results.append(node('p', ambiguous
       ? 'This link matches more than one start. Choose the game and start from the Games list.'
-      : 'This game may have started or its schedule may have changed. Search Market history for saved captures.'));
+      : 'This game may have started or its schedule may have changed. Retained experiment tickets and saved quote links keep their original evidence.'));
     return;
   }
   results.append(node('p', game.sport + ' · ' + dateTime(game.starts_at), 'research-muted'));
-  const history = node('a', 'View game history', 'research-button');
+  const history = node('a', 'Saved prices for this game', 'research-button');
   const primary = game.members?.find(member => member.id === game.id);
   const saved = new URLSearchParams({view:gamesPath === '/games' ? 'history' : 'captures',
     event_id:game.source_event_id || game.history_event_id || primary?.event_id || game.id,
@@ -330,10 +329,7 @@ function renderGame(game, query, navigate, disclosureState, focusHeading, resear
   };
   history.dataset.upcomingControl = 'history';
   const actions = node('div', undefined, 'data-browser-links');
-  const watch = watchButton({kind:'game', identity:game.id, gameId:game.id,
-    title:game.title, sport:game.sport, startsAt:game.starts_at, historyId:game.history_event_id || game.id});
-  watch.querySelector('button').dataset.upcomingControl = 'watch';
-  actions.append(history, watch);
+  actions.append(history);
   results.append(actions);
   if (research) results.append(research);
   if (game.members?.length) {

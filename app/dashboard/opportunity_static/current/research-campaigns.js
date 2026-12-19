@@ -624,7 +624,7 @@ export function renderCampaign(root,data,{edit=false,daily,weekly,dayHref,portfo
   heading.append(policy);
   const actions=node('div',undefined,'workspace-links');
   actions.append(link('Export daily, weekly and EV analysis',`${API}/${id}?`+new URLSearchParams({variant,mode,export:'1'})),
-    config.scope==='all-sports' ? link('Collection controls','/settings') : link('Collection and results jobs','/settings#mens-d1-jobs'));
+    config.scope==='all-sports' ? link('Collection controls','/admin?section=operations') : link('Collection and results jobs','/admin?section=operations#mens-d1-jobs'));
   if(config.supersedes)actions.append(link('Open previous experiment version',href(config.supersedes,variant)));
   const revise=node('button','Edit as a new version');
   revise.onclick=()=>{location.href=editHref;};

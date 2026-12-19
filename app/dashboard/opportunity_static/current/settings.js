@@ -36,12 +36,12 @@ function facts(root,values){const grid=node('dl');grid.className='research-detai
 function renderFeeMode(value){
  if(value&&typeof value.enabled==='boolean')feeMode=value;
  const checkbox=$('include-fees');checkbox.checked=feePending?feeRequested:feeMode?.enabled===true;checkbox.disabled=!feeMode||busy||refreshing||feePending;
- $('fee-mode-status').textContent=feeNotice||(feeMode?(feeMode.enabled?'On · calculations use the existing fee models.':'Off · calculations assume zero fees.'):'Fee setting unavailable. Reload settings to retry.');
+ $('fee-mode-status').textContent=feeNotice||(feeMode?(feeMode.enabled?'On · calculations use the existing fee models.':'Off · calculations assume zero fees.'):'Fee setting unavailable. Refresh status to retry.');
 }
 function renderPaper(paper) {
  const decisions=paper?.decisions,grading=paper?.grading;
- $('paper-workers').hidden=!decisions||!grading;
- if(!decisions||!grading)return;
+ $('paper-workers').hidden=false;
+ if(!decisions||!grading){$('paper-state').textContent='Decision and grading worker health unavailable.';return;}
  const worker=row=>[workerStates[row.state],reasonText(row.reason),
   row.retry_at?`Next attempt ${clock(row.retry_at)}`:null].filter(Boolean).join(' · ');
  const audit=row=>row.audit_error?reasonText(row.audit_error):clock(row.audit_checked_at);
@@ -55,6 +55,27 @@ function renderPaper(paper) {
   ['Grading audit',audit(grading)],['Latest retained final available',clock(grading.last_final_available_at)],
   ['Last grading check / commit',clock(grading.last_checked_at)+' / '+clock(grading.last_committed_at)],
  ]);
+}
+function evidenceLink(label,query){const link=node('a',label);link.href='/admin?'+new URLSearchParams(query);return link;}
+function renderOperatingEvidence(s){
+ const issues=(s.issues||[]).slice(-16).reverse();
+ $('failure-list').replaceChildren(...(issues.length?issues.map(issue=>{
+  const item=node('article');item.className='admin-operating-issue';
+  item.append(node('h3',[names[issue.provider]||issue.provider,reasonText(issue.code||issue.kind)].filter(Boolean).join(' · ')));
+  if(issue.impact)item.append(node('p',issue.impact));
+  if(issue.next_action)item.append(node('p',issue.next_action));
+  item.append(node('p','Last observed '+clock(issue.last_at)+(issue.occurrences?' · '+issue.occurrences+' occurrences':'')));
+  if(issue.attempt_id)item.append(evidenceLink('Trace request evidence',{section:'data-flow',identity:issue.attempt_id}));
+  return item;
+ }):[node('p','No issues recorded in this runtime. This does not establish source coverage.')]));
+ const exclusions=(s.exclusions||[]).slice(0,100);
+ $('mapping-exclusions').replaceChildren(node('p',exclusions.length?exclusions.length+' current admission exclusions':'No current admission exclusions reported. Retained receipt and reconciliation views show historical mapping evidence.'),...exclusions.map(item=>{
+  const row=node('article');row.className='admin-operating-issue';
+  row.append(node('p',[names[item.source]||item.source,item.market_id,reasonText(item.reason)].filter(Boolean).join(' · ')));
+  const game=item.game_id||item.event_id||item.native_event_id;
+  if(game)row.append(evidenceLink('Trace source event',{section:'data-flow',game}));
+  return row;
+ }));
 }
 function render() {
  renderFeeMode(feeMode);const s=current;if(!s)return;const healthy=s.data_runtime?.healthy!==false,running=healthy&&s.dispatch_enabled;
@@ -93,6 +114,7 @@ function render() {
    ['Availability',state],['Last attempt',clock(p.last_attempt_at)],['Last accepted receipt',clock(p.last_accepted_at)],
    ['Last publication',clock(p.last_publication_at)]]){
    const cell=node('td',value);cell.dataset.label=label;
+   if(label==='Source'&&['sportsgameodds','novig','kalshi','polymarket_us'].includes(p.provider))cell.append(evidenceLink('Receipt evidence',{section:'data-flow',source:p.provider}));
    if(label==='Availability'&&p.reason)cell.append(node('small',reasonText(p.reason)));
    if(label==='Availability'&&(p.retry_at||p.next_due_at))cell.append(node('small','Next check '+clock(p.retry_at||p.next_due_at)));
    if(label==='Last accepted receipt'&&p.last_unchanged_price_at)cell.append(node('small','Same ask confirmed '+clock(p.last_unchanged_price_at)));
@@ -108,6 +130,7 @@ function render() {
   row.append(control);return row;
  }));
  renderPaper(s.worker_health?.paper);
+ renderOperatingEvidence(s);
  const maintenance=[s.database?.maintenance,s.background_work?.startup_storage_maintenance];
  const maintenanceReasons=[...new Set(maintenance.flatMap(report=>report?.deferred||[]).map(row=>reasonText(row.reason)).filter(Boolean))];
  $('maintenance-state').textContent=maintenanceReasons.length?'Storage maintenance · '+maintenanceReasons.join(' · '):'';
@@ -219,6 +242,9 @@ async function refreshDailyCoverage(){
     dateLink.href='/data?'+new URLSearchParams({evidence:'mens-d1',scope:'mens-d1',date:job.game_date});
     row.firstElementChild.replaceChildren(dateLink);
    }
+   const record=node('td');record.dataset.label='Database';
+   record.append(evidenceLink('Open job record',{section:'database',schema:'public',object:'mens_d1_job',key:JSON.stringify({source:job.source||value.source,game_date:job.game_date,purpose:job.purpose})}));
+   row.append(record);
    return row;
   }));
  }catch(error){
@@ -250,6 +276,7 @@ async function refreshAdminStatus(){
    ? `Showing collection status from ${clock(adminCheckedAt)}.`
    : 'Collection status unavailable.';
   $('settings-status').textContent=lastStatus+' Refresh status to use collection controls.';
+  if(!adminCheckedAt){$('failure-list').textContent='Operating issues unavailable. Refresh status to retry.';$('mapping-exclusions').textContent='Current admission exclusions unavailable. Retained receipt and reconciliation views remain available.';}
  }finally{if(adminRead===read)adminRead=null;}
 }
 function renderSportsbook(value){
@@ -292,7 +319,7 @@ async function refresh(reload=false){
   if(reload)feeNotice=null;
   renderWorkspace(value);
   },()=>{
-  if(!operations && reload)feeNotice='Fee setting could not be refreshed. Reload settings to retry.';
+  if(!operations && reload)feeNotice='Fee setting could not be refreshed. Refresh status to retry.';
   $('storage-state').textContent='Storage status is unavailable. Collection still enforces existing storage limits.';
   $('retention-readiness').textContent='Capture readiness unavailable.';$('retention-gaps').replaceChildren();
   }),
@@ -323,21 +350,24 @@ document.addEventListener('click',async event=>{
  finally{busy=false;render();}
 });
 function revealDiagnostic(){
- const section=$(location.hash.slice(1)), diagnostics=$('diagnostics');
+ const requested=new URLSearchParams(location.search).get('section');
+ const fallback={sources:'sources',storage:'storage',preferences:'preferences',calculations:'calculations',execution:'execution'}[requested];
+ const section=$(location.hash.slice(1)||fallback), diagnostics=$('diagnostics');
  const operational=$('settings-operations');
  const operations=location.pathname==='/admin'||Boolean(section&&operational.contains(section));
  const changed=operational.hidden===operations;
  operational.hidden=!operations;
- $('settings-preferences').hidden=operations;
+ $('settings-preferences').hidden=false;
  $('settings-admin-link').hidden=operations;
  $('settings-refresh').textContent=operations?'Refresh status':'Reload settings';
- $('settings-heading').textContent=operations?'Collection operations':'Settings';
+ $('settings-heading').textContent=operations?'Admin · Operations':'Preferences';
  document.title=$('settings-heading').textContent;
+ if(section?.tagName==='DETAILS')section.open=true;
  if(section&&diagnostics.contains(section)){
   diagnostics.open=true;
   if(section.tagName==='DETAILS')section.open=true;
  }
- if(section&&operations)requestAnimationFrame(()=>section.scrollIntoView({block:'start'}));
+ if(section)requestAnimationFrame(()=>section.scrollIntoView({block:'start'}));
  if(changed)void refresh();
 }
 window.addEventListener('hashchange',revealDiagnostic);

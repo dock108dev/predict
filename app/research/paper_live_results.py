@@ -8,12 +8,13 @@ from app.comparison.experiment_depth_execution import NATIVE_FIXED_PROFIT_VERSIO
 from app.diagnostics import failure
 from app.storage.store import encoded
 
-from . import experiment, paper, paper_board, paper_scoring, records
+from . import experiment, paper, paper_board, paper_scoring, records, result_scope
 
 
 def grading_progress(db):
     """Find the newest retained final awaiting grading, including board-only games."""
-    row = db.execute('''SELECT count(*) FILTER (WHERE grade.outcome_id IS DISTINCT FROM g.outcome_id)
+    row = db.execute('''SELECT count(*) FILTER (WHERE
+            COALESCE(grade.payload->>'result_head_id',grade.outcome_id) IS DISTINCT FROM g.outcome_id)
             AS pending_finals,max(outcome.recorded_at) AS final_at
         FROM public.paper_first_decision d
         JOIN public.ev_experiment_game g ON g.id=d.game_id
@@ -82,19 +83,25 @@ def publish(db, *, limit=8):
         LEFT JOIN public.paper_first_decision_grade grade ON
           (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at)
           =(d.campaign_id,d.game_id,d.schedule_id,d.target_at)
-        WHERE d.state='trade' AND g.outcome_id IS NOT NULL AND grade.outcome_id IS DISTINCT FROM g.outcome_id
+        WHERE d.state='trade' AND g.outcome_id IS NOT NULL
+          AND COALESCE(grade.payload->>'result_head_id',grade.outcome_id) IS DISTINCT FROM g.outcome_id
         ORDER BY d.target_at DESC,d.game_id,d.campaign_id LIMIT %s''', (limit,)).fetchall()
     if not rows:
         return 0
     changed = 0
     for row in rows:
+        head_id = row['outcome_id']
         try:
+            frozen = experiment._closure(db, [row['schedule_id']])
+            event = experiment._value(frozen[row['schedule_id']], frozen)['event']
+            row['outcome_id'] = result_scope.retained_outcome(db, event, head_id) or head_id
             evidence = experiment._closure(db, [row['schedule_id'], row['outcome_id']])
             payload = _result(row, evidence)
         except (ArithmeticError, KeyError, TypeError, ValueError) as error:
             failure(__name__, 'live_paper_result_evidence', error)
             payload = dict(tickets={ticket['id']: dict(state='unresolved', reason='saved_result_evidence_invalid')
                                     for ticket in row['tickets']})
+        payload['result_head_id'] = head_id
         with db.transaction():
             if not db.execute('SELECT pg_try_advisory_xact_lock(%s) AS held', (records.LOCK,)).fetchone()['held']:
                 break
@@ -102,10 +109,11 @@ def publish(db, *, limit=8):
             admission(db, len(encoded(payload)))
             changed += db.execute('''INSERT INTO public.paper_first_decision_grade AS grade
                 (campaign_id,game_id,schedule_id,target_at,outcome_id,payload)
-                SELECT %(campaign_id)s,id,%(schedule_id)s,%(target_at)s,outcome_id,%(payload)s
-                FROM public.ev_experiment_game WHERE id=%(game_id)s AND outcome_id=%(outcome_id)s
+                SELECT %(campaign_id)s,id,%(schedule_id)s,%(target_at)s,%(outcome_id)s,%(payload)s
+                FROM public.ev_experiment_game WHERE id=%(game_id)s AND outcome_id=%(head_id)s
                 ON CONFLICT (campaign_id,game_id,schedule_id,target_at) DO UPDATE
                     SET outcome_id=excluded.outcome_id,payload=excluded.payload
-                WHERE grade.outcome_id IS DISTINCT FROM excluded.outcome_id''',
-                dict(row, payload=Jsonb(payload))).rowcount
+                WHERE COALESCE(grade.payload->>'result_head_id',grade.outcome_id)
+                    IS DISTINCT FROM excluded.payload->>'result_head_id' ''',
+                dict(row, head_id=head_id, payload=Jsonb(payload))).rowcount
     return changed

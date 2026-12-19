@@ -21,7 +21,6 @@ import {dateTime, number, percent, priceWithAmerican, readable, selection} from 
 import {rememberDashboardScan} from './workspace-nav.js';
 import {quoteFreshnessChanges, quoteLaneAlert, quoteLaneChanges, quoteLaneNames, quoteLaneReason, quoteLaneStage, quoteLaneState,
   quoteLanes, quoteWasInterrupted} from './workspace-quote-lanes.js';
-import {watchButton} from './watchlist.js';
 
 const byId = id => document.getElementById(id);
 const rows = byId('dashboard-rows');
@@ -1482,12 +1481,7 @@ async function inspect(row, lastStatus, origin, startVerification = false) {
   const gameId = nativeEvent && row.member_start ? `${row.venue}:${nativeEvent}` : row.source_event_id;
   const game = gameId ? link('View game', '/games?' + new URLSearchParams({upcoming_game:gameId,
     upcoming_start:row.member_start || row.kickoff, sport:row.league})) : null;
-  inspectorActions.replaceChildren(...[selected.verification && inspectorVerify, game, row.native_source && watchButton({kind:'market', identity: instrumentKey(row),
-    title: bet(row) + ' · ' + bookName(row.venue), subtitle: row.game, sport: row.league,
-    observedAt: row.times?.source_at || row.times?.received_at,
-    observation:{market:row.market_id, pull:row.pull_id, offer:row.id, revision:row.revision,
-      sport:row.league, family:row.family},
-  })].filter(Boolean));
+  inspectorActions.replaceChildren(...[selected.verification && inspectorVerify, game].filter(Boolean));
   if (!inspector.open) {
     inspector.show();
     inspectorBack.focus({preventScroll: true});

@@ -2,14 +2,118 @@
 
 The assignment covers the operating product, its research methods, and the evidence needed to review both. Engineering status and owner acceptance are recorded separately. Owner acceptance is pending for every workstream.
 
+## December 19 · Workspace cleanup assignment
+
+Planned from `b8db3438739a46275ce33d8a1ef2ad2e07b5041f`. Keep Markets,
+Upcoming games, and Experiments in the product. Retire Game scores and the
+general Market history browser from Games and retire Watchlist and its save
+actions. Keep exact quote and ticket evidence reachable in context.
+
+Scope future automatic sporting results to exact occurrences backed by
+durable experiment tickets. Preserve pregame acquisition, existing grades,
+source receipts, and venue settlement evidence. Make Admin the main entry for
+controls, operating records, data flow, mapping diagnostics, and the existing
+read-only database viewer. Group display preferences within Admin.
+[Engineering queue](../engineering/phase2-20261122/queue.md#december-19--workspace-cleanup-assignment)
+
+## December 19 · Verify from Markets
+
+Novig rows now offer Verify in the desktop table and the quote panel on
+phones. The read-only comparison reopens the exact quote, reads Production
+and signed Paper, and shows separate stake and net-win bases. No export or
+experiment decision is required. The guarded `b8db3438` installation passed
+the signed-in Markets check and desktop and phone regression coverage.
+[Hosted verification](../engineering/novig-one-quote-20261219.md#verify-from-markets)
+
+## December 19 · One Novig quote through Win $25 and Paper
+
+Markets and Games share the committed Production quote, exact line role,
+source clocks and execution status. Win $25 freezes that revision with
+the complete exact SGO evidence and its $25 net-win calculation. Paper
+rechecks the approved economics and full-size limit before dispatch.
+The existing saved campaign and its December 22 cutoff govern the run.
+Local web and guarded hosted web, collector and archive run
+`fdda4cb0b3f85bc6093dc893eb4fe1b61a808d0c` at schema 154.
+The workflow and signed-in screens passed. A live
+read-only check traced displayed positive, negative and rounded-zero EV
+outside campaign selection. The verifier accepts exact Markets evidence
+links and exports at any displayed EV.
+[Implementation, trace and verification](../engineering/novig-one-quote-20261219.md)
+
+## Current review · Novig and SportsGameOdds
+
+The [hosted flow audit](../engineering/novig-sgo-flow-audit-20261219.md)
+traces Novig prices and the configured SGO EV inputs through Markets,
+Games and Win $25. It records the shared working store, reader-specific
+expiry and main-line rules, and the proposed quote authority and
+environment decision. The study used read-only runtime evidence.
+
+The lead-engineer handoff scopes implementation to Novig and the existing
+SGO EV policy. Reuse the current working tables, unify exact quote validity
+and main-line classification, and trace the Production-backed signal
+through Win $25 and its existing Paper execution guard. Keep Production
+execution read-only. Preserve the active Paper control and campaign history.
+
+## Current review · Quote-to-order parity
+
+The verified dashboard EV must nominate the experiment's trade. Win $25
+attempts the same selection on Novig Paper at a $25 net-win size and
+records the displayed EV, Paper preflight EV and fill or skip. The review
+covers Markets, Games, experiment decisions and execution. The December
+19 audit found 15 of 15 replays using the original revision and 14 of 15
+decisions beyond their original venue-receipt deadline. A current sample
+found Markets and Games aligned on three exact quotes, while fresh
+Production checks found two size changes and one paired Paper price
+difference. The permanent design, evidence boundaries and rollout are in
+`docs/engineering/novig-quote-to-order-parity-20261219.md`. The owner
+confirmed that the existing Paper automation should keep running.
+
+## December 18 · Automatic Novig Paper orders
+
+Wire new qualifying decisions from the running Novig Win $25 baseline to
+the play-money exchange. The owner chose a full-size fill-or-kill order or
+a recorded skip. Experiments will link the original modeled decision to
+the exact Paper order and its reconciled fills. The current assignment is
+in `docs/engineering/novig-paper-execution-20261218.md`.
+
+## December 18 · Pregame game matching
+
+Local candidate `723d98963e95d37ec2d2aced9f80ebcd875f12ff` groups
+Cincinnati–Alabama from six entries to one and Colorado State–Nevada from
+two to one. Games and Markets use shared occurrence membership. Exact
+provider event, kickoff, league, offer and revision evidence stays with each
+price. The signed-in replay exercises the full and shorthand names at 390 px
+and 1280 px. The normal local web role serves the candidate on port 8786.
+
+The retained sportsbook replay found 332 exact references across the 356
+Cincinnati offer identities at the original pregame clock. Native book
+revisions from that clock rotated out. A separately dated retained-book
+replay modeled 291 of 356 offers at the $25 posted-price budget with retained
+venue fees. The source-only Piedmont–Charleston Southern game remains
+visible. Paper decisions and grades remain tied to their frozen evidence.
+The hosted Novig paper week continues on its existing revision and owner.
+[Engineering plan, evidence and scope](../engineering/pregame-occurrence-matching-20261218.md)
+
+The screenshot follow-up adds Binghamton–Niagara and New Haven–Stony
+Brook to the signed-in Games and Markets replay at both widths. Local
+revision `0bc966716fa9e6868a4c4f68ebed4024ee245d93` shows each once. New
+Haven detail retains the Novig source records at both exact start times.
+[Screenshot follow-up and evidence](../engineering/pregame-occurrence-matching-20261218.md#follow-up-on-the-630-pm-ncaab-slate)
+
+The authorized hosted release of `0bc966716fa9e6868a4c4f68ebed4024ee245d93`
+passed signed-in Games and Markets verification at phone and desktop
+widths. Colorado State–Nevada, Binghamton–Niagara and New Haven–Stony
+Brook each appeared once in both places. New Haven detail kept both exact
+Novig starts under one game.
+[Hosted verification](../engineering/pregame-occurrence-matching-20261218.md#authorized-hosted-release)
+
 ## Novig final ten minutes
 
 Engineering started December 15, 2026 on the sole `main` checkout at
 `9a3bedd9b52ab1b033186c16c69d89b7bc71c896`. The 168-hour paper-only campaign
 was deployed and activated that evening. The hosted Experiments page and
-collector have both acknowledged it. Tonight's engineering priority is
-the running Novig experiment. Other product work is deferred. The cash
-configuration is disarmed.
+collector have both acknowledged it. Engineering prioritized the Novig
+experiment during activation. The cash configuration is disarmed.
 
 | Workstream | Interface owner | Status |
 | --- | --- | --- |

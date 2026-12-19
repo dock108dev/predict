@@ -1,6 +1,6 @@
 import {paperExecution} from './novig-paper-result.js';
 import {byId,link,makeRowClickable,node,pairs,pct,readJSON,time,usd} from './workspace-ui.js';
-import {firstDecisions} from './experiment-depth.js';
+import {firstDecisions,resultCollection} from './experiment-depth.js';
 import {fairOdds,number,odds,selection,venue} from './workspace-format.js';
 import {t10TrailHref} from './paper-t10-link.js';
 import {priceMath} from './price-math.js';
@@ -127,6 +127,8 @@ function paperTradeRow(row,campaign,openRows) {
   const score=row.result?.score;
   if (score?.away!=null && score?.home!=null) meta.push(`Final ${score.away}–${score.home} (away–home)`);
   game.append(node('h3',row.title || 'Tracked game'),node('p',meta.filter(Boolean).join(' · ')));
+  const resultStatus=resultCollection(row.result_collection);
+  if (resultStatus) game.append(resultStatus);
   const tickets=node('ul',undefined,'experiment-paper-tickets');
   for (const ticket of row.tickets || []) {
     const entry=node('li');
@@ -161,6 +163,9 @@ function paperTradeRow(row,campaign,openRows) {
   const sources=node('details');
   const links=node('div',undefined,'workspace-links');
   if (row.game_id) links.append(link('Capture log',t10TrailHref({...row,campaign_id:campaignId})));
+  if (row.game_id) links.append(link('Result and grade evidence','/data?'+new URLSearchParams({
+    evidence:'populations',tracked_game:row.game_id,
+  })));
   if (row.pull_id) links.append(link('Original odds pull','/data?'+new URLSearchParams({
     evidence:'pulls',pull:row.pull_id,tracked_game:row.game_id,
   })));

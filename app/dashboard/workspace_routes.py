@@ -10,6 +10,7 @@ from .local_security import HEADERS, PublicRequestError, read_json
 # Keep local selection context, never an arbitrary redirect target.
 SELECTION_KEYS = frozenset('search sport date date_from date_to family provider original_bookmaker_id calculation_status max_age_minutes view game bet token revision offset record_offset capture id bet_id quote_key line game_key phase game_capture result_id receipt receipt_offset source_event event_id case context include_context mode data_type market venue league dataset selection saved_bet selected_metric pair pair_revision session hash cutoff quantity scenario candidate contract reference research probability basis rule_version competition season period reference_scope book run campaign variant ticket evidence pull scope coverage_game coverage_filter coverage_job result trade filter trade_filter sort include_alternates from sizing_quote sizing_bet trade_ev trade_sort trade_page ledger_view snapshot schema object rows storage views'.split())
 SELECTION_KEYS |= frozenset('game_sport trade_sport trade_family trade_venue trade_rows trade_capture board_sport board_family board_venue board_offset board_rows data_rows tracked_game'.split())
+SELECTION_KEYS |= frozenset('game_start upcoming_game upcoming_start game_filters offer market_id pull_id offer_id hours odds_min odds_max key'.split())
 T10_SELECTION_KEYS = frozenset(('event_id', 'campaign_id', 'game_id', 'schedule_id', 'target_at', 'source_start'))
 AUDIT_SELECTION_KEYS = frozenset(('start', 'end', 'source', 'disposition', 'game',
                                   'identity', 'receipt', 'revision', 'page', 'limit'))
@@ -20,20 +21,42 @@ HTML_DESTINATIONS = {
     'dashboard.html': '/', 'experiment-workspace.html': '/experiments',
     'experiments.html': '/experiments', 'research-workspace.html': '/research',
     'research.html': '/research', 'data.html': '/data',
-    'settings.html': '/settings', 'admin.html': '/admin',
+    'settings.html': '/settings', 'admin.html': '/admin', 'watchlist.html': '/watchlist',
     'coverage.html': '/data?evidence=mens-d1', 'ev.html': '/',
     'index.html': '/', 'pregame.html': '/data', 'desk.html': '/data',
     'stored.html': '/data', 'raw-odds.html': '/data',
 }
 PAGES = {'/': 'dashboard.html', '/data': 'data.html', '/games': 'data.html',
-         '/watchlist': 'watchlist.html', '/experiments': 'experiment-workspace.html',
-         '/settings': 'settings.html'}
+         '/experiments': 'experiment-workspace.html'}
+EXACT_EVIDENCE_KEYS = frozenset(('id', 'game', 'game_key', 'tracked_game', 'event_id',
+    'source_event', 'market', 'bet', 'bet_id', 'quote_key', 'pull', 'capture',
+    'revision', 'result_id', 'receipt', 'ticket', 'trade', 'upcoming_game', 'offer',
+    'offer_id', 'market_id', 'pull_id'))
+UPCOMING_KEYS = frozenset(('search', 'sport', 'hours', 'date', 'family', 'odds_min', 'odds_max', 'offset'))
+HISTORY_KEYS = frozenset(('provider', 'original_bookmaker_id', 'sort', 'calculation_status',
+                          'include_alternates', 'max_age_minutes'))
 
 
 def destination(request):
     """Keep exact evidence bookmarks usable after retiring the old pages."""
     path = request.path.rstrip('/') or '/'
-    if path == '/':
+    exact = any(request.query.get(key) for key in EXACT_EVIDENCE_KEYS)
+    if path == '/watchlist':
+        target = '/'
+    elif path == '/settings':
+        target = '/admin?section=operations'
+    elif path in ('/games', '/data') and not exact and request.query.get('evidence') == 'populations':
+        target = '/experiments'
+    elif path in ('/games', '/data') and not exact and request.query.get('view') == 'captures':
+        target = '/admin?section=sources#sources'
+    elif path in ('/games', '/data') and not exact and (
+            request.query.get('view') == 'history' or HISTORY_KEYS & request.query.keys()
+            or request.query.get('reference_scope') == 'all'):
+        # General history filters cannot reopen the retired browser after redirect.
+        query = {key: value for key, value in request.query.items()
+                 if key in UPCOMING_KEYS and len(value) <= 1024}
+        return '/games' + ('?' + urlencode(query) if query else '')
+    elif path == '/':
         if 'id' in request.query or set(request.query) & CATALOG_CONTEXT:
             target = '/data'
         else:
@@ -67,8 +90,13 @@ def destination(request):
         section = request.query.get('section')
         if section is None:
             return None if request.path == path else path
-        if section in ('operations', 'market-coverage'):
-            return None if request.path == path else '/admin?' + urlencode({'section': section})
+        if section in ('operations', 'market-coverage', 'database', 'sources', 'storage',
+                       'preferences', 'calculations', 'execution'):
+            if request.path == path:
+                return None
+            query = {key: value for key, value in request.query.items()
+                     if key in SELECTION_KEYS and len(value) <= 1024}
+            return '/admin?' + urlencode(dict(query, section=section))
         if section in ('t-10', 'data-flow'):
             if request.path == path:
                 return None
@@ -76,20 +104,18 @@ def destination(request):
             query = {key: value for key, value in request.query.items()
                      if key in keys and 0 < len(value) <= 256}
             return '/admin?' + urlencode(dict(section=section, **query))
-        if section == 'database':
-            target = '/data?evidence=tables'
-        elif section in ('calculations', 'inspection', 'timing', 'quality', 'retained'):
+        if section in ('inspection', 'timing', 'quality', 'retained'):
             target = '/data'
         else:
             anchor = {'coverage':'storage', 'usage':'credits', 'sources':'sources',
                       'settings':'preferences'}.get(section, 'collection')
-            target = '/settings#' + anchor
+            target = '/admin?section=operations#' + anchor
     elif path in ('/view', '/view/current'):
         target = '/'
     elif path.startswith('/view/') and (path.endswith('.html') or request.path.endswith('/')):
         name = Path(path).name
         target = '/data' if name == 'dashboard.html' and request.query.get('capture') else HTML_DESTINATIONS.get(name)
-        if target in ('/admin', '/research'):
+        if target in ('/admin', '/research', '/settings', '/watchlist'):
             return destination(SimpleNamespace(path=target, query=request.query)) or target
         if target is None:
             return 'retired'
@@ -101,6 +127,11 @@ def destination(request):
     query = {key: value for key, value in request.query.items()
              if key in SELECTION_KEYS and len(value) <= 1024}
     query.update(dict(parse_qsl(parts.query)))
+    if not exact and path in ('/games', '/data'):
+        if request.query.get('view') in ('history', 'captures'):
+            query.pop('view', None)
+        if request.query.get('evidence') == 'populations':
+            query.pop('evidence', None)
     if parts.path == '/experiments' and query.get('view') == 'schedule':
         query['view'] = 'create'
     if parts.path == '/data' and any(request.query.get(key) for key in ('original_bookmaker_id', 'book', 'venue')):
@@ -112,7 +143,7 @@ def destination(request):
             query['original_bookmaker_id'] = book
     back = urlsplit(request.query.get('back', ''))
     if not back.scheme and not back.netloc and back.path in (
-            DATA_PATHS | set(PAGES) | {'/research', '/ev', '/opportunities'}):
+            DATA_PATHS | set(PAGES) | {'/research', '/ev', '/opportunities', '/settings', '/watchlist'}):
         back_query = {key: value for key, value in parse_qsl(back.query)
                       if key in SELECTION_KEYS and len(value) <= 1024}
         adapted = destination(SimpleNamespace(path=back.path, query=back_query))
@@ -154,7 +185,10 @@ def mount(app, static_root):
 
     async def admin_page(request):
         page_name = {'data-flow': 'receipt-audit.html', 't-10': 'paper-t10-admin.html',
-                     'operations': 'settings.html', 'market-coverage': 'dashboard.html'}.get(
+                     'database': 'admin-database.html', 'operations': 'settings.html',
+                     'sources': 'settings.html', 'storage': 'settings.html',
+                     'preferences': 'settings.html', 'calculations': 'settings.html',
+                     'execution': 'settings.html', 'market-coverage': 'dashboard.html'}.get(
             request.query.get('section'), 'administration.html',
         )
         return web.FileResponse(

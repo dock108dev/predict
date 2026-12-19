@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Administration</title>
+  <title>Predict · Admin</title>
   <link rel="icon" href="/view/current/predict-icon.png">
   <link rel="stylesheet" href="/view/current/pregame.css">
   <link rel="stylesheet" href="/view/current/research.css">
@@ -13,41 +13,49 @@
   <script type="module" src="/view/current/workspace-nav.js"></script>
 </head>
 <body class="research-page workbench-page decision-workspace settings-page">
-  <a class="skip" href="#administration">Skip to administration</a>
+  <a class="skip" href="#administration">Skip to Admin</a>
   <header class="masthead">
     <a class="decision-brand" href="/">Predict</a>
     <nav aria-label="Main" data-workspace-nav></nav>
   </header>
   <main class="board-wrap administration" id="administration">
-    <header class="board-heading"><h1>Administration</h1><a href="/settings">Settings</a></header>
-    <section>
-      <h2>Collection</h2>
+    <header class="board-heading"><h1>Admin</h1><a href="/admin?section=operations#preferences">Preferences</a></header>
+    <section id="operations">
+      <h2>Operations</h2>
       <ul>
-        <li><a href="/admin?section=operations#collection">Collection health and controls</a></li>
-        <li><a href="/admin?section=operations#sources">Source health and pauses</a></li>
+        <li><a href="/admin?section=operations#collection">Runtime health and collection controls</a></li>
+        <li><a href="/admin?section=operations#execution">Novig Paper status and order controls</a></li>
+        <li><a href="/admin?section=operations#paper-workers">T−10 decision and grading workers</a></li>
+        <li><a href="/admin?section=operations#recent-failures">Recent failures, jobs and operating records</a></li>
+        <li><a href="/admin?section=operations#calculations">Calculation and fee controls</a></li>
+      </ul>
+    </section>
+    <section id="sources-storage">
+      <h2>Sources and storage</h2>
+      <ul>
+        <li><a href="/admin?section=operations#sources">Source attempts, receipts and publication times</a></li>
         <li><a href="/admin?section=operations#credits">API usage, credits and holds</a></li>
-        <li><a href="/admin?section=operations#storage">Storage and retention</a></li>
-        <li><a href="/admin?section=operations#diagnostics">Jobs and operating records</a></li>
-      </ul>
-    </section>
-    <section>
-      <h2>Coverage</h2>
-      <ul>
-        <li><a href="/data?evidence=mens-d1&amp;scope=mens-d1">Men’s D1 reconciliation</a></li>
+        <li><a href="/admin?section=operations#mens-d1-jobs">Scheduled source jobs</a></li>
+        <li><a href="/admin?section=operations#storage">Archive capacity, storage and retention</a></li>
         <li><a href="/admin?section=market-coverage">Market and liquidity coverage</a></li>
-        <li><a href="/data?evidence=populations">Experiment game coverage</a></li>
-        <li><a href="/data?evidence=checkpoints">Capture coverage</a></li>
-        <li><a href="/data?view=captures">Capture history and attempts</a></li>
+        <li><a href="/data?evidence=mens-d1&amp;scope=mens-d1">Men’s D1 reconciliation</a></li>
+        <li><a href="/data?evidence=checkpoints">Capture coverage and attempts</a></li>
       </ul>
     </section>
-    <section>
-      <h2>Audit and source records</h2>
+    <section id="trace-mapping">
+      <h2>Trace and mapping</h2>
       <ul>
-        <li><a href="/admin?section=data-flow">Data-flow audit</a></li>
-        <li><a href="/admin?section=t-10">T−10 decision trails</a></li>
-        <li><a href="/data?evidence=pulls">Original odds pulls</a></li>
-        <li><a href="/data?evidence=tables">Database tables</a></li>
+        <li><a href="/admin?section=data-flow">Source event, canonical mapping and quote publication</a></li>
+        <li><a href="/admin?section=operations#mapping">Current admission exclusions and reasons</a></li>
+        <li><a href="/data?evidence=mens-d1&amp;scope=mens-d1&amp;coverage_filter=source_only">Unmatched Men’s D1 occurrences</a></li>
+        <li><a href="/admin?section=t-10">T−10 decision evidence</a></li>
+        <li><a href="/data?evidence=pulls">Original receipts and odds pulls</a></li>
       </ul>
+    </section>
+    <section id="database">
+      <h2>Database</h2>
+      <ul><li><a href="/admin?section=database">Open read-only database browser</a></li></ul>
+      <p class="research-muted">Owner access · bounded table, row and source-record reads.</p>
     </section>
   </main>
 </body>

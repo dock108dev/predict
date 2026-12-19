@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 import httpx
 from psycopg.errors import RaiseException
@@ -57,6 +58,23 @@ def game(identity, names, *, starts_at=TIP, neutral=None, gender='men', state='s
 def persist(db, at, rows, *, kind='schedule', purpose='schedule_morning', error=None):
     if kind != 'schedule' or purpose != 'schedule_morning':
         jobs._job(db, DAY, purpose, kind, at, at + timedelta(hours=2))
+    if kind != 'schedule':
+        # Historical immutable source-reconciliation corpus. These explicit
+        # fixture imports do not represent automatic ticket-scoped collection.
+        job = db.execute('SELECT * FROM public.mens_d1_job WHERE source=%s AND game_date=%s AND purpose=%s',
+                         (jobs.SOURCE, DAY, purpose)).fetchone()
+        attempt = dict(id=uuid4().hex, admitted_at=at, request_url=source_url(DAY, 'results'),
+                       request_reason='historical_source_fixture')
+        db.execute('''INSERT INTO public.mens_d1_attempt
+            (id,source,game_date,purpose,request_url,request_reason,account_window,admitted_at,
+             reserved_credits,reserved_storage_bytes,settled_at,disposition,charged_credits)
+            VALUES(%s,%s,%s,%s,%s,%s,'fixture-window',%s,1,0,%s,'dispatched',1)''',
+            (attempt['id'], jobs.SOURCE, DAY, purpose, attempt['request_url'], attempt['request_reason'], at, at))
+        coverage.retain(db, job, attempt, evidence(attempt['request_url'], at), rows=rows,
+                        parser_version='historical-source-fixture', membership_version=load_membership(DAY).version)
+        db.execute("UPDATE public.mens_d1_job SET state='succeeded' WHERE source=%s AND game_date=%s AND purpose=%s",
+                   (jobs.SOURCE, DAY, purpose))
+        return attempt
     job, attempt = jobs.claim(db, at, authority())
     assert job['purpose'] == purpose
     receipt = evidence(attempt['request_url'], at)
@@ -72,7 +90,7 @@ class MensD1CoverageSQL(LatestBoardFixture):
             db.execute('TRUNCATE public.mens_d1_source_state,public.mens_d1_job CASCADE')
             db.execute('TRUNCATE public.ev_experiment_record CASCADE')
 
-    async def test_configured_cbbd_scheduler_retains_revisions_finals_and_raw_receipts(self):
+    async def test_cbbd_scheduler_retains_schedule_and_raw_receipts_without_unbet_results(self):
         at = MORNING
         credential = None
         rows = [api_game(), api_game(121, homeTeamId=100, homeTeam='Duke', awayTeamId=617,
@@ -145,6 +163,7 @@ class MensD1CoverageSQL(LatestBoardFixture):
             self.assertEqual(state['source'], jobs.CBBD)
             self.assertEqual(state['credits']['requests'], 3)
             self.assertEqual(state['credits']['confirmed'], 3)
+            self.assertEqual(db.execute("SELECT count(*) n FROM public.mens_d1_attempt a JOIN public.mens_d1_job j USING(source,game_date,purpose) WHERE j.kind IN ('results','detail')").fetchone()['n'], 0)
             value = coverage.read_coverage(db, DAY, at=as_of)
             games = {row['source_game_id']: row for row in value['games']}
             self.assertEqual(value['counts']['expected'], None)
@@ -152,7 +171,7 @@ class MensD1CoverageSQL(LatestBoardFixture):
             self.assertEqual(len(value['source_revisions']), 2)
             self.assertEqual(games['cbbd:120']['schedule']['starts_at'], '2026-11-25T01:30:00+00:00')
             self.assertIn('rescheduled', {entry['change'] for entry in games['cbbd:120']['schedule_changes']})
-            self.assertEqual(games['cbbd:120']['result_state'], 'final')
+            self.assertEqual(games['cbbd:120']['result_state'], 'unresolved')
             self.assertEqual(games['cbbd:120']['match_state'], 'source_only')
             self.assertEqual(games['cbbd:121']['schedule']['status'], 'cancelled')
             self.assertIn('cbbd:122', games)
@@ -195,7 +214,7 @@ class MensD1CoverageSQL(LatestBoardFixture):
             status_with_overdue = coverage.read_status(db, at=after_result_due)
             self.assertGreater(stamp(status_with_overdue['next_run_at']), after_result_due)
             self.assertGreater(status_with_overdue['overdue_jobs'], 0)
-            self.assertIn('results_unresolved_followup', {row['purpose'] for row in state['jobs']
+            self.assertNotIn('results_unresolved_followup', {row['purpose'] for row in state['jobs']
                 if row['game_date'] == str(DAY)})
             self.assertIsNone(jobs.claim(db, restart + timedelta(minutes=20), approved))
             self.assertEqual(db.execute('SELECT count(*) n FROM public.mens_d1_attempt').fetchone()['n'], 1)
@@ -412,12 +431,7 @@ class MensD1CoverageSQL(LatestBoardFixture):
             detail_at = result_at + timedelta(minutes=2)
             detail = [dict(game('neutral', ('North Carolina', 'Duke'), neutral=True,
                                 state='final', scores=[84, 80]), detail_reason='index_detail_score_conflict')]
-            jobs._job(db, DAY, 'fixture_detail', 'detail', detail_at, detail_at + timedelta(hours=1),
-                      data=dict(url=source_url(DAY, 'results'), reason='index_confirmation'))
-            job, attempt = jobs.claim(db, detail_at, authority())
-            receipt = evidence(attempt['request_url'], detail_at)
-            jobs.finish(db, job, attempt, receipt.received_at, receipt=receipt, rows=detail,
-                        membership_version=load_membership(DAY).version)
+            persist(db, detail_at, detail, kind='detail', purpose='fixture_detail')
             latest = coverage.read_coverage(db, DAY, at=max(coverage.utc(), detail_at) + timedelta(seconds=5))
             revised = next(row for row in latest['games'] if row['source_game_id'] == 'neutral')
             self.assertEqual(revised['result_state'], 'conflicting')

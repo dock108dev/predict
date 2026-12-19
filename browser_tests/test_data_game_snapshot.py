@@ -320,7 +320,9 @@ class DataGameSnapshot(PregameFixture):
                     page.locator("details[open] .data-game-offers")
                 ).to_contain_text("-8")
                 if width == 1180:
-                    await page.get_by_role("link", name="View game history").click()
+                    await page.get_by_role(
+                        "link", name="Saved prices for this game"
+                    ).click()
                     await page.get_by_role(
                         "link", name="Back to game", exact=True
                     ).click()
@@ -398,12 +400,16 @@ class DataGameSnapshot(PregameFixture):
             assert abs(await page.evaluate("scrollY") - scroll) <= 1
 
             refresh = page.get_by_role("button", name="Reload prices")
+
             def match(url):
                 parsed = urlsplit(url)
                 query = parse_qs(parsed.query)
-                return (parsed.path == "/api/research/data-upcoming"
-                        and query.get("event") == ["event"]
-                        and stamp(query["start"][0]) == stamp(kickoff))
+                return (
+                    parsed.path == "/api/research/data-upcoming"
+                    and query.get("event") == ["event"]
+                    and stamp(query["start"][0]) == stamp(kickoff)
+                )
+
             await page.route(match, lambda route: route.fulfill(json=a), times=1)
             await refresh.click()
             await expect(page.locator("#data-upcoming-results")).to_have_attribute(
@@ -1050,7 +1056,7 @@ class DataGameSnapshot(PregameFixture):
             reads = []
             page.on("request", lambda request: reads.append(request))
             await page.goto(str(server.make_url("/data?view=captures")))
-            await page.get_by_role("link", name="Market history").click()
+            await page.goto(str(server.make_url("/data?view=history")))
             market = page.locator("#catalog-rows tr").filter(has_text=title).first
             await market.get_by_role("link", name="Offers & history").click()
             detail = page.locator("#game-content")
@@ -1276,7 +1282,7 @@ class DataGameSnapshot(PregameFixture):
             page.on("response", observe)
             await page.goto(str(server.make_url("/data?view=captures")))
             await expect(page.locator("#catalog-status")).to_have_text("0 markets")
-            await page.get_by_role("link", name="Market history").click()
+            await page.goto(str(server.make_url("/data?view=history")))
             apply = filters.get_by_role("button", name="Apply filters")
             await expect(page.locator("#catalog")).to_have_attribute(
                 "aria-busy", "false"
@@ -1430,7 +1436,7 @@ class DataGameSnapshot(PregameFixture):
                 viewport={"width": 390, "height": 650}, is_mobile=True, has_touch=True
             )
             await page.goto(str(server.make_url("/data?view=captures")))
-            await page.get_by_role("link", name="Market history").click()
+            await page.goto(str(server.make_url("/data?view=history")))
             filters = page.locator("#catalog-filters")
             apply = filters.get_by_role("button", name="Apply filters")
             await expect(page.locator("#catalog")).to_have_attribute(

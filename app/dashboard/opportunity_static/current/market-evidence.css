@@ -1,7 +1,5 @@
-.watchlist-section { border-block-start: 1px solid var(--line); margin-block-start: 1.25rem; padding-block-start: .7rem; }
-.watchlist-section h2 { margin-block: 0 .6rem; }
-.watchlist-list, .market-history-values, .data-game-research ul { list-style: none; margin-block: .5rem; padding: 0; }
-.watchlist-list li, .market-history-values li {
+.market-history-values, .data-game-research ul { list-style: none; margin-block: .5rem; padding: 0; }
+.market-history-values li {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
@@ -9,11 +7,6 @@
   padding-block: .55rem;
   border-block-end: 1px solid var(--line);
 }
-.watchlist-list a { color: var(--p-accent); font-weight: 650; }
-.watchlist-list small { display: block; margin-block-start: .25rem; font-size: .8rem; color: var(--muted); }
-.watchlist-control { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .55rem; }
-.watchlist-change { font-size: .85rem; color: var(--muted); }
-.watchlist-change:empty, #watchlist-status:empty { display: none; }
 .market-history-panel, .dashboard-references, .data-game-research {
   margin-block: .75rem;
   padding-block-start: .45rem;
@@ -74,6 +67,5 @@
   .market-history-plot { grid-template-columns: 2.5rem minmax(0, 1fr); }
 }
 @media (pointer: coarse) {
-  .watchlist-control button, .watchlist-list button,
   :is(.market-history-panel,.dashboard-references,.data-game-research) > summary { min-height: 44px; }
 }

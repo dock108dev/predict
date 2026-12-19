@@ -541,6 +541,10 @@ def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=
         row, observed=at, state=state, reason=reason, expires=expires, fees=fees, deadline_at=deadline,
         payload=Jsonb(payload), finish=DECISION_GRACE, week_expires=row['config'].get('expires_at'))).fetchone()
     if saved:
+        if state == 'trade' and tickets:
+            from . import result_scope
+
+            result_scope.schedule(db, row['game_id'], at=saved['decided_at'])
         paper_t10_trail.record_decision(db, row, decided_at=saved['decided_at'], at=at,
                                        state=state, reason=reason, observation=observation)
         if _novig_variant(row) and winning_offer and (tickets or post_only):

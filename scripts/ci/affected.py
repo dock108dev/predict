@@ -60,6 +60,7 @@ WORKSPACE_SQL = [
     "tests/test_mens_d1_coverage_sql.py",
     "tests/test_paper_campaigns_sql.py",
     "tests/test_paper_experiments_sql.py",
+    "tests/test_result_scope_sql.py",
     "tests/test_paper_price_audit_sql.py",
 ]
 SELECTABLE_SQL = (
@@ -202,8 +203,10 @@ def plan(root, paths, *, full=False):
             unit.add(path)
             if path == "tests/test_mens_d1_coverage_api.py":
                 sql.add(path + "::MensD1CoverageSQL")
-            for mixed, case in (("tests/test_execution_framework.py", "ExecutionSQL"),
-                                ("tests/test_novig_paper_automation.py", "AutomationSQL")):
+            for mixed, case in (
+                ("tests/test_execution_framework.py", "ExecutionSQL"),
+                ("tests/test_novig_paper_automation.py", "AutomationSQL"),
+            ):
                 if path == mixed:
                     sql.add(path + "::" + case)
             reasons.append(f"Changed portable test {path}")

@@ -1,0 +1,331 @@
+"""Prospective sporting-result admission from durable experiment tickets.
+
+A modeled trade remains a target independently of a Paper send or fill. Passes,
+working candidates, Follow and browser saves never enter this population.
+"""
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+
+from app.storage.store import stamp
+
+VERSION = 'durable-experiment-ticket-results-1'
+EXCLUDED = 'no_durable_experiment_bet_for_provider_occurrence'
+CHANGED = 'ticket_frozen_provider_occurrence_does_not_match_current_schedule'
+
+
+def _field(db, identity, key):
+    """Read checkpoint metadata without decoding its potentially large snapshot."""
+    row = db.execute('SELECT payload FROM public.ev_experiment_record WHERE id=%s', (identity,)).fetchone()
+    if not row:
+        return None
+    value = row['payload'].get('value')
+    if isinstance(value, dict) and '$ev_checkpoint_envelope' in value:
+        value = value['$ev_checkpoint_envelope']['metadata']
+    for _ in range(96):
+        if not isinstance(value, dict):
+            return None
+        if set(value) != {'$ev_checkpoint_ref'}:
+            return value.get(key)
+        row = db.execute('SELECT payload FROM public.ev_experiment_record WHERE id=%s',
+                         (value['$ev_checkpoint_ref'],)).fetchone()
+        if not row:
+            return None
+        value = row['payload'].get('value')
+    return None
+
+
+def schedules(db, *, game_id=None, game_ids=None, day=None):
+    """Unique frozen schedules with recorded modeled or signed execution tickets."""
+    params = dict(game=game_id, games=game_ids, day=day)
+    rows = db.execute('''SELECT DISTINCT d.game_id,d.schedule_id,NULL::text checkpoint_id
+        FROM public.paper_first_decision d JOIN public.ev_experiment_game g ON g.id=d.game_id
+        WHERE d.state='trade' AND jsonb_array_length(COALESCE(d.payload->'tickets','[]'::jsonb))>0
+          AND (%(game)s::text IS NULL OR d.game_id=%(game)s)
+          AND (%(games)s::text[] IS NULL OR d.game_id=ANY(%(games)s))
+        UNION
+        SELECT DISTINCT a.game_id,a.schedule_id,NULL::text
+        FROM public.execution_order_intent i
+        JOIN public.execution_configuration c ON c.id=i.configuration_id
+        JOIN public.paper_price_audit_decision a ON a.campaign_id=c.campaign_id
+          AND a.ticket_id=i.evidence_reference->>'reference'
+        JOIN public.ev_experiment_game g ON g.id=a.game_id
+        WHERE i.environment='novig_paper'
+          AND i.dispatched_at IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM public.execution_order_event sent
+              WHERE sent.intent_id=i.id AND sent.event_key='venue_submission_response'
+                AND sent.evidence->'unsent'='true'::jsonb)
+          AND (%(game)s::text IS NULL OR a.game_id=%(game)s)
+          AND (%(games)s::text[] IS NULL OR a.game_id=ANY(%(games)s))
+        UNION
+        SELECT DISTINCT g.id,NULL::text,ticket->>'checkpoint_id'
+        FROM public.research_workspace_run r
+        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(
+            r.payload#>'{report,portfolios,all_venues,tickets}','[]'::jsonb)) ticket
+        JOIN public.ev_experiment_game g ON g.id=ticket->>'game_id'
+        WHERE public.paper_result_is_run(r.payload)
+          AND (%(game)s::text IS NULL OR g.id=%(game)s)
+          AND (%(games)s::text[] IS NULL OR g.id=ANY(%(games)s))
+        ''', params).fetchall()
+    found = set()
+    for row in rows:
+        schedule_id = row['schedule_id'] or _field(db, row['checkpoint_id'], 'schedule_id')
+        if schedule_id:
+            found.add((row['game_id'], schedule_id))
+    return found
+
+
+def events(db, *, game_id=None, game_ids=None, day=None):
+    from . import experiment
+
+    frozen = schedules(db, game_id=game_id, game_ids=game_ids, day=day)
+    if not frozen:
+        return []
+    index = experiment._closure(db, [identity for _, identity in frozen])
+    return [dict(game_id=game, schedule_id=identity,
+                 event=experiment._value(index[identity], index)['event'])
+            for game, identity in sorted(frozen)
+            if index[identity]['kind'] == 'schedule' and index[identity]['game_id'] == game
+            and (day is None or str(stamp(experiment._value(index[identity], index)['event']['starts_at'])
+                 .astimezone(ZoneInfo('America/New_York')).date()) == str(day))]
+
+
+def occurrence(event):
+    return (event['provider'], event['source_event_id'], stamp(event['starts_at']),
+            event['league'], event['home'], event['away'])
+
+
+def reason(db, game):
+    targets = events(db, game_id=game.get('id') or game['game_id'])
+    if any(occurrence(target['event']) == occurrence(game['event']) for target in targets):
+        return None
+    return CHANGED if targets else EXCLUDED
+
+
+def schedule(db, game_id, *, at=None):
+    """Commit one shared bounded job with the durable ticket transaction."""
+    game = db.execute('SELECT * FROM public.ev_experiment_game WHERE id=%s', (game_id,)).fetchone()
+    if not game or reason(db, game):
+        return False
+    _schedule_known(db, game)
+    return True
+
+
+def schedule_execution(db, intent_id):
+    """Dispatch commitment includes uncertain sends; known no-send never does."""
+    # Signed Paper dispatch belongs to the web actor. Its immutable dispatch
+    # evidence is the durable handoff; only the collector may write outcome
+    # tasks. Reconciliation picks this commitment up on its next turn.
+    allowed = db.execute("""SELECT has_table_privilege('public.ev_experiment_task','INSERT')
+        AND has_table_privilege('public.ev_experiment_task','UPDATE') AS allowed""").fetchone()['allowed']
+    if not allowed:
+        return False
+    target = db.execute('''SELECT a.game_id FROM public.execution_order_intent i
+        JOIN public.execution_configuration c ON c.id=i.configuration_id
+        JOIN public.paper_price_audit_decision a ON a.campaign_id=c.campaign_id
+          AND a.ticket_id=i.evidence_reference->>'reference'
+        WHERE i.id=%s AND i.environment='novig_paper' AND i.dispatched_at IS NOT NULL''',
+        (intent_id,)).fetchone()
+    if target:
+        return schedule(db, target['game_id'])
+    return False
+
+
+def signed_decisions(db, campaign_id):
+    """Signed-only tickets can have a separate modeled pass disposition."""
+    return {(row['game_id'], row['schedule_id'], row['target_at'].isoformat()) for row in db.execute('''
+        SELECT DISTINCT a.game_id,a.schedule_id,a.target_at FROM public.execution_order_intent i
+        JOIN public.execution_configuration c ON c.id=i.configuration_id
+        JOIN public.paper_price_audit_decision a ON a.campaign_id=c.campaign_id
+          AND a.ticket_id=i.evidence_reference->>'reference'
+        WHERE c.campaign_id=%s AND i.environment='novig_paper' AND i.dispatched_at IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM public.execution_order_event sent
+              WHERE sent.intent_id=i.id AND sent.event_key='venue_submission_response'
+                AND sent.evidence->'unsent'='true'::jsonb)''', (campaign_id,))}
+
+
+def _schedule_known(db, game):
+    from . import experiment
+
+    start = stamp(game['event']['starts_at'])
+    target = start + timedelta(seconds=experiment.OUTCOME_OFFSETS[0])
+    deadline = target + timedelta(seconds=experiment.OUTCOME_WINDOW_SECONDS)
+    # One row per provider occurrence, shared by all tickets/campaigns. Never
+    # reset a dispatched task, its attempt limit, or retained result pointer.
+    db.execute('''INSERT INTO public.ev_experiment_task
+        (game_id,checkpoint,schedule_id,state,target_at,deadline_at)
+        VALUES(%s,'outcome',%s,'pending',%s,%s)
+        ON CONFLICT(game_id,checkpoint) DO UPDATE SET schedule_id=excluded.schedule_id,
+          state='pending',
+          target_at=CASE WHEN ev_experiment_task.attempts=0 THEN excluded.target_at ELSE ev_experiment_task.target_at END,
+          deadline_at=CASE WHEN ev_experiment_task.attempts=0 THEN excluded.deadline_at ELSE ev_experiment_task.deadline_at END,
+          last_reason=NULL,updated_at=clock_timestamp()
+        WHERE ev_experiment_task.state='excluded' AND ev_experiment_task.attempts<%s''',
+        (game['id'], game['schedule_id'], target, deadline, len(experiment.OUTCOME_OFFSETS)))
+
+
+def reconcile(db, *, at):
+    """Retire old unbet jobs and recover bounded ticket work in one lookup."""
+    with db.transaction():
+        return _reconcile_locked(db, at=at)
+
+
+def _reconcile_locked(db, *, at):
+    from . import experiment
+
+    floor = at-timedelta(seconds=experiment.OUTCOME_OFFSETS[-1] + experiment.OUTCOME_WINDOW_SECONDS)
+    rows = db.execute('''SELECT t.*,g.event,g.id FROM public.ev_experiment_task t
+        JOIN public.ev_experiment_game g ON g.id=t.game_id
+        WHERE checkpoint='outcome' AND (t.state IN ('pending','claimed','refused')
+          OR (t.state IN ('final','excluded') AND t.attempts<%s
+            AND (g.event->>'starts_at')::timestamptz>=%s))
+        FOR UPDATE OF t SKIP LOCKED''',
+        (len(experiment.OUTCOME_OFFSETS), floor)).fetchall()
+    missing = db.execute('''SELECT * FROM public.ev_experiment_game
+        WHERE (event->>'starts_at')::timestamptz BETWEEN %s AND %s
+          AND NOT EXISTS (SELECT 1 FROM public.ev_experiment_task t
+              WHERE t.game_id=ev_experiment_game.id AND t.checkpoint='outcome')''',
+        (floor, at+timedelta(days=1))).fetchall()
+    ids = sorted({row['id'] for row in rows + missing})
+    if not ids:
+        return 0
+    # One ticket lookup regardless of unbet roster size. Decode only the
+    # small frozen schedules of actual durable tickets, never snapshots.
+    eligible = {}
+    for target in events(db, game_ids=ids):
+        eligible.setdefault(target['game_id'], set()).add(occurrence(target['event']))
+    changed = 0
+    for row in rows:
+        targets = eligible.get(row['id'], set())
+        if occurrence(row['event']) not in targets:
+            if row['state'] in ('final', 'excluded'):
+                continue
+            why = CHANGED if targets else EXCLUDED
+            changed += db.execute('''UPDATE public.ev_experiment_task SET state='excluded',last_reason=%s,
+                token=NULL,claimed_at=NULL,updated_at=clock_timestamp()
+                WHERE game_id=%s AND checkpoint='outcome' AND state IN ('pending','claimed','refused')''',
+                (why, row['game_id'])).rowcount
+        elif row['state'] in ('final', 'excluded'):
+            # Legacy final jobs stopped immediately. Resume only remaining
+            # bounded slots; spent attempts, result pointers and holds survive.
+            start = stamp(row['event']['starts_at'])
+            slot = row['slot_index'] + int(row['state'] == 'final' and row['attempts'] > 0)
+            skipped = row['skipped_windows']
+            while (slot < len(experiment.OUTCOME_OFFSETS)
+                   and start+timedelta(seconds=experiment.OUTCOME_OFFSETS[slot]
+                                       + experiment.OUTCOME_WINDOW_SECONDS) < at):
+                slot += 1
+                skipped += 1
+            if slot < len(experiment.OUTCOME_OFFSETS):
+                target = start+timedelta(seconds=experiment.OUTCOME_OFFSETS[slot])
+                changed += db.execute('''UPDATE public.ev_experiment_task SET state='pending',
+                    target_at=%s,deadline_at=%s,slot_index=%s,skipped_windows=%s,
+                    last_reason='sporting_result_correction_window',updated_at=clock_timestamp()
+                    WHERE game_id=%s AND checkpoint='outcome' AND state IN ('final','excluded') ''',
+                    (target, target+timedelta(seconds=experiment.OUTCOME_WINDOW_SECONDS), slot, skipped,
+                     row['game_id'])).rowcount
+    for game in missing:
+        if occurrence(game['event']) in eligible.get(game['id'], set()):
+            _schedule_known(db, game)
+    return changed
+
+
+def admits(db, source):
+    """Exact source ID/start with frozen participant roles; keep explicit disputes."""
+    return matching_target(db, source) is not None
+
+
+def matching_target(db, source):
+    game = db.execute("SELECT * FROM public.ev_experiment_game WHERE provider='sportsgameodds' AND source_event_id=%s",
+                      (source['event_id'],)).fetchone()
+    if not game:
+        return None
+    return match(events(db, game_id=game['id']), source)
+
+
+def match(targets, source):
+    for target in targets:
+        event = target['event']
+        if (source.get('event_id') == event['source_event_id']
+                and event['provider'] == 'sportsgameodds' and source.get('league') == event['league']
+                and stamp(source['starts_at']) == stamp(event['starts_at'])
+                and ((source.get('home'), source.get('away')) == (event['home'], event['away'])
+                     or source.get('reason') == 'sporting_result_canonical_role_mapping_changed')):
+            return target
+    return None
+
+
+def receipt_targets(db, sources):
+    ids = sorted({source['event_id'] for source in sources})
+    if not ids:
+        return []
+    games = db.execute("""SELECT id FROM public.ev_experiment_game
+        WHERE provider='sportsgameodds' AND source_event_id=ANY(%s)""", (ids,)).fetchall()
+    return events(db, game_ids=[game['id'] for game in games]) if games else []
+
+
+def frame_scores(db, frames):
+    """Keep lifecycle/odds witnesses, omit unbet normalized score fields."""
+    from copy import deepcopy
+    from app.collection.sportsgameodds_current_rows import event_record
+    from app.normalization.college_registry import sgo_registry
+
+    admitted = []
+    registry = None
+    scored = [dict(event_id=frame['event_id']) for frame in frames
+              if (frame['facts'].get('event_context') or {}).get('scores')
+              or (frame['facts'].get('event_context') or {}).get('game_results')]
+    targets = receipt_targets(db, scored)
+    for frame in frames:
+        facts = frame['facts']
+        context = facts.get('event_context') or {}
+        if context.get('scores') or context.get('game_results'):
+            registry = registry or sgo_registry()
+            source = dict(context, event_id=facts['event_id'], starts_at=facts['starts_at'])
+            canonical = event_record(source, facts['receipt_sha256'], facts['received_at'], registry)
+            if not match(targets, dict(event_id=facts['event_id'], league=context['league'],
+                                      starts_at=canonical['scheduled_start'], home=canonical['home'],
+                                      away=canonical['away'])):
+                frame = deepcopy(frame)
+                frame['facts']['event_context'].update(scores={}, game_results={})
+        admitted.append(frame)
+    return admitted
+
+
+def describe(db, row):
+    """Read-only queue/evidence status beside the unchanged frozen ticket."""
+    from . import experiment
+
+    game = db.execute('SELECT * FROM public.ev_experiment_game WHERE id=%s', (row['game_id'],)).fetchone()
+    task = db.execute("SELECT state,last_reason FROM public.ev_experiment_task WHERE game_id=%s AND checkpoint='outcome'",
+                      (row['game_id'],)).fetchone()
+    index = experiment._closure(db, [row['schedule_id']])
+    event = experiment._value(index[row['schedule_id']], index)['event']
+    why = (CHANGED if occurrence(game['event']) != occurrence(event) else
+           task['last_reason'] if task else 'sporting_result_not_yet_retained')
+    result_id = retained_outcome(db, event, game['outcome_id'])
+    if result_id:
+        retained = experiment._closure(db, [result_id])
+        source = experiment._value(retained[result_id], retained)['data'].get('source_result') or {}
+        if source.get('reason'):
+            why = source['reason']
+    return dict(policy=VERSION, state='excluded' if why == CHANGED else task['state'] if task else 'pending',
+                reason=why, schedule_id=row['schedule_id'], provider=event['provider'],
+                source_event_id=event['source_event_id'], starts_at=event['starts_at'], result_id=result_id,
+                evidence_url='/api/research/workspace/result-evidence/' + result_id if result_id else None)
+
+
+def retained_outcome(db, event, head):
+    """Newest immutable observation of this exact frozen occurrence."""
+    from . import experiment
+
+    while head:
+        retained = experiment._closure(db, [head])
+        value = experiment._value(retained[head], retained)
+        source = value['data'].get('source_result') or {}
+        if (source.get('event_id') == event['source_event_id'] and source.get('league') == event['league']
+                and source.get('starts_at') and stamp(source['starts_at']) == stamp(event['starts_at'])
+                and ((source.get('home'), source.get('away')) == (event['home'], event['away'])
+                     or source.get('reason') == 'sporting_result_canonical_role_mapping_changed')):
+            return head
+        head = value.get('supersedes_id')
+    return None

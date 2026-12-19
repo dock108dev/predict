@@ -12,6 +12,7 @@ from app.research import experiment as owner, records
 from app.storage.store import encoded, hashed
 from tests.latest_board_fixture import SOCKET, LatestBoardFixture
 from tests.test_ev_movement import offer
+from tests.result_scope_fixture import durable_trade
 
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
@@ -499,6 +500,7 @@ class ExperimentSQL(LatestBoardFixture):
             now=self.now;event=self.event(starts=now-timedelta(hours=4))
             owner.discover(db,[event],at=now-timedelta(hours=8))
             game_id=db.execute("SELECT id FROM ev_experiment_game").fetchone()["id"]
+            durable_trade(db, game_id)
             db.execute("UPDATE ev_experiment_task SET attempts=5 WHERE game_id=%s AND checkpoint='outcome'",(game_id,))
             self.assertEqual(owner.due(db),[])
             state=db.execute("SELECT state,last_reason FROM ev_experiment_task WHERE game_id=%s AND checkpoint='outcome'",(game_id,)).fetchone()
@@ -671,6 +673,7 @@ class ExperimentSQL(LatestBoardFixture):
         with self.connect() as db:
             now=owner.utc();event=self.event(starts=now-timedelta(hours=4))
             owner.discover(db,[event],at=now-timedelta(hours=8))
+            durable_trade(db, db.execute('SELECT id FROM ev_experiment_game').fetchone()['id'])
             task=next(task for task in owner.due(db,at=now) if task["checkpoint"]=="outcome")
             self.assertEqual(task["outcome_slot_index"],1)
             result=dict(source="sportsgameodds",event_id=event["source_event_id"],league="NBA",home="home",away="away",
@@ -684,13 +687,14 @@ class ExperimentSQL(LatestBoardFixture):
             result["received_at"]=owner.clock(self.now);result["knowledge_at"]=result["received_at"]
             self.assertEqual(owner.observe_outcomes(db,[result],at=self.now)["unchanged"],1)
             state=db.execute("SELECT state FROM ev_experiment_task WHERE game_id=%s AND checkpoint='outcome'",(task["game_id"],)).fetchone()["state"]
-            self.assertEqual(state,"final")
+            self.assertEqual(state,"pending")
 
     async def test_outcome_recovery_preserves_refusal_and_does_not_reopen_a_paid_attempt(self):
         with self.connect() as db:
             now = self.now
             game = self.event(starts=now-timedelta(hours=4))
             owner.discover(db, [game], at=now-timedelta(hours=8))
+            durable_trade(db, db.execute('SELECT id FROM ev_experiment_game').fetchone()['id'])
             retained = records.retention_usage(db)
             with patch.object(records, 'TOTAL_BYTE_CAP', retained['total']+retained['reserved']):
                 self.assertEqual(owner.due(db, at=now), [])
@@ -731,6 +735,7 @@ class ExperimentSQL(LatestBoardFixture):
             tracked = dict(self.event(starts=start, key=raw['eventID']), league='NHL',
                            home=proof['home'], away=proof['away'])
             owner.discover(db, [tracked], at=start - timedelta(hours=1))
+            durable_trade(db, db.execute('SELECT id FROM ev_experiment_game').fetchone()['id'])
 
             def record(source, disposition):
                 assert owner.observe_outcomes(db, [source], at=self.now)[disposition] == 1
@@ -767,6 +772,7 @@ class ExperimentSQL(LatestBoardFixture):
             now = owner.utc()
             event = self.event(starts=now-timedelta(hours=3))
             owner.discover(db, [event], at=now-timedelta(hours=4))
+            durable_trade(db, db.execute('SELECT id FROM ev_experiment_game').fetchone()['id'])
             grade = dict(source="sportsgameodds", event_id=event["source_event_id"], league="NBA",
                          home="home", away="away", starts_at=event["starts_at"], final=True,
                          home_score="100", away_score="90", receipt_sha256="a" * 64,

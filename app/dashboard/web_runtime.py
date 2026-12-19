@@ -15,7 +15,6 @@ def main():
         args.remove('--local')
     commands = [
         [sys.executable, "-m", "app.dashboard.opportunity_board", *args],
-        [sys.executable, "-m", "app.dashboard.prepared_worker"],
         [sys.executable, "-m", "app.research.novig_paper_automation"],
     ]
     children = []

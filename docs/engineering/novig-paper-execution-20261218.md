@@ -119,3 +119,10 @@ eligible full-size limits, two terminal skips, zero dispatches and zero
 unresolved attempts. A naturally filled order remains unwitnessed. The
 fixture above provides the complete ticket-to-signed-fill trace.
 [Hosted disposition and counts](../../.local/novig-paper-automation-20261218/hosted-disposition-latest.json)
+
+The 9:37:50 p.m. Eastern closeout includes Iowa State–Missouri State
+Under 134.5 as the third qualifying ticket. The worker verified its Paper
+market and again recorded `paper_ev_at_or_below_minimum`. The deployed
+service showed three terminal skips and zero dispatches, fills or unresolved
+attempts. Paper activation remains active through the saved cutoff.
+[Closeout read](../../.local/novig-paper-automation-20261218/hosted-disposition-closeout.json)

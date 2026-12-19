@@ -369,6 +369,11 @@ def _publish(db, day, parent, definition, report, *, details=True):
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
             (run_id, definition["version"], day, revision, report["as_of"], prior["id"] if prior else None,
              Jsonb(summary), document_bytes, Jsonb(document)))
+        from app.research import result_scope
+
+        for game_id in {ticket['game_id'] for ticket in
+                        document['report']['portfolios']['all_venues']['tickets']}:
+            result_scope.schedule(db, game_id)
         with db.cursor() as cursor:
             cursor.executemany("""INSERT INTO public.research_workspace_finding
                 (version,id,run_id,payload_bytes,payload) VALUES (%s,%s,%s,%s,%s)""",

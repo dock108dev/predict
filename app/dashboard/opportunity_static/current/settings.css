@@ -91,3 +91,18 @@
   min-height:44px;
   color:var(--p-accent);
 }
+
+.admin-section-nav { display:flex; flex-wrap:wrap; gap:4px 24px; margin-block:0 24px; border-block-end:1px solid var(--line); }
+.admin-section-nav a { display:inline-flex; align-items:center; min-height:44px; }
+.settings-page :target { scroll-margin-top:24px; }
+#preferences { border-block-start:1px solid var(--line); padding-block:12px; }
+#preferences summary { cursor:pointer; min-height:44px; display:flex; align-items:center; font-weight:600; }
+#preferences form { margin-top:12px; }
+#execution, #sportsbook-freshness, #settings-operations > :is(section, details), #calculations { padding-block:24px; }
+.administration p { margin-block:8px 0; }
+
+.admin-operating-issue { border-block-start:1px solid var(--line); padding-block:12px; overflow-wrap:anywhere; }
+.admin-operating-issue :is(h3,p) { margin-block:0 8px; }
+.admin-operating-issue a { display:inline-flex; min-height:44px; align-items:center; }
+
+#source-rows td:first-child a { display:flex; min-height:44px; align-items:center; font-size:.875rem; font-weight:400; }

@@ -462,6 +462,18 @@ def plan(root, paths, *, broad=False):
             pure.add("tests/test_paper_campaigns.py")
             sql.add("tests/test_paper_campaigns_sql.py")
         if path in (
+            "app/research/result_scope.py",
+            "app/research/experiment.py",
+            "app/research/paper_ledger.py",
+            "app/collection/sgo_game_results.py",
+            "app/collection/mens_d1_jobs.py",
+            "app/storage/sportsgameodds_reference.py",
+            "tests/test_result_scope.py",
+            "tests/test_result_scope_sql.py",
+        ):
+            pure.add("tests/test_result_scope.py")
+            sql.add("tests/test_result_scope_sql.py")
+        if path in (
             "app/collection/sgo_game_results.py",
             "app/collection/sportsgameodds_worker.py",
             "app/research/experiment.py",

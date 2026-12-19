@@ -37,10 +37,12 @@ Follow the [README quickstart](../README.md#requirements-and-quickstart) to
 start the web app without starting a collector. Use `--role app` or
 `--role data` with the launcher to manage each process independently.
 Stopping the web app leaves collection and shared calculations running.
-Open Markets at `/`, Games at `/games`, Experiments at `/experiments`,
-Watchlist at `/watchlist` and Settings at `/settings`. Existing `/data` links
-continue to resolve. Administration at `/admin` links collection controls,
-coverage and source evidence. A successful Stop confirms collector cleanup.
+Open Markets at `/`, Games at `/games`, Experiments at `/experiments` and
+Admin at `/admin`. Existing exact `/data` links continue to resolve. General
+score bookmarks open Experiments; Watchlist bookmarks open Markets. Legacy
+Settings links open Admin operations, retaining their section fragments. Admin
+groups operations, sources and storage, trace and mapping, and the bounded
+read-only database browser. A successful Stop confirms collector cleanup.
 Restarting either role preserves explicit pauses and accounting holds.
 [Operation](configuration.md#start-and-stop) ·
 [Runtime contract](data-app-runtime-contract.md)
@@ -94,10 +96,10 @@ to decisions the owner makes in the app.
    (`docs/engineering/phase2-20261122/queue.md`), Git diff, served revision,
    and available data before drawing conclusions.
 2. Use the app at phone and desktop widths. On Dashboard, scan for a price
-   and open its evidence and Follow. In Data, find a game, change filters,
-   and reopen market history or a score. In Experiments, open a paper trade
-   and its audit or T−10 trail. In Settings, inspect collection status,
-   controls, and display preferences. Fill gaps in local data with the repo's
+   and open its evidence and Follow. In Games, find an upcoming game, change filters,
+   and reopen exact quote evidence and contextual price history. In Experiments, open a paper trade
+   and its audit or T−10 trail. In Admin, inspect collection status,
+   the distinct collection and Paper controls, and Preferences. Fill gaps in local data with the repo's
    disposable fixtures and identify fixture observations in the handoff.
 3. For each issue, record the screen, state, observed behavior, and what it
    costs the user. Check whether labels, containers, color, animation, and

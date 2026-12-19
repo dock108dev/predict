@@ -31,6 +31,75 @@ MAX_STORAGE_RESERVATION = 3 * (source.MAX_FIRECRAWL_RESPONSE_BYTES + coverage.MA
 BLOCKED_REASON = 'sports_reference_private_hosted_use_and_firecrawl_account_unverified'
 
 
+def _ticket_occurrences(db, day, source_id, *, at, facts=None):
+    """Only verified source slate occurrences with a frozen experiment bet."""
+    from app.research import result_scope
+
+    targets = [target['event'] for target in result_scope.events(db, day=day)
+               if target['event']['league'] == 'NCAAB']
+    if not targets:
+        return {}
+    revisions = coverage.schedule_revisions(db, day, at=at, source=source_id)
+    if facts is None:
+        facts = revisions[0]['facts'] if revisions else []
+    matches = {}
+    proofs = {}
+    for row in facts:
+        roles = {team.get('display_role'): coverage._team(team, source_id).get('canonical_id')
+                 for team in row['teams']}
+        if not row.get('scheduled_start') or set(roles) != {'home', 'away'}:
+            continue
+        for target in targets:
+            if (stamp(row['scheduled_start']) == stamp(target['starts_at'])
+                    and (roles['home'], roles['away']) == (target['home'], target['away'])):
+                key = result_scope.occurrence(target)
+                matches.setdefault(key, set()).add(row['source_game_id'])
+                proofs[row['source_game_id']] = dict(event=target, schedule=row)
+    # Do not spend on ambiguous aliases or repeated source occurrences.
+    return {next(iter(ids)): proofs[next(iter(ids))] for ids in matches.values() if len(ids) == 1}
+
+
+def _ticket_rows(db, day, source_id, *, at):
+    return set(_ticket_occurrences(db, day, source_id, at=at))
+
+
+def _admitted_rows(db, job, rows, at):
+    """Validate the returned occurrence too; a reused source ID is insufficient."""
+    proofs = _ticket_occurrences(db, job['game_date'], job['source'], at=at,
+                                facts=rows if job['kind'] == 'schedule' else None)
+    admitted = []
+    for row in rows:
+        proof = proofs.get(row['source_game_id'])
+        valid = False
+        if proof:
+            event, schedule = proof['event'], proof['schedule']
+            teams = {team.get('display_role'): coverage._team(team, job['source']) for team in row['teams']}
+            native = {team.get('display_role'): team.get('source_team_id') for team in schedule['teams']}
+            # Index result pages sometimes omit tip time. Then the source's
+            # stable game ID, exact participant IDs/roles and retained frozen
+            # schedule provide the occurrence proof; never infer by pair/day.
+            valid = (set(teams) == {'home', 'away'}
+                and all(teams[role].get('canonical_id') == event[role]
+                        and teams[role].get('source_team_id') == native.get(role) for role in teams)
+                and (not row.get('scheduled_start')
+                     or stamp(row['scheduled_start']) == stamp(event['starts_at'])))
+        if job['kind'] == 'schedule':
+            if not valid:
+                row = dict(row, teams=[dict(team, score=None, period_scores=None) for team in row['teams']])
+            admitted.append(row)
+        elif valid:
+            admitted.append(row)
+    return admitted
+
+
+def _result_authorized(db, job, at):
+    if job['kind'] not in ('results', 'detail'):
+        return True
+    matches = _ticket_rows(db, job['game_date'], job['source'], at=at)
+    return bool(matches and (job['kind'] != 'detail'
+                            or job['input']['game']['source_game_id'] in matches))
+
+
 @dataclass(frozen=True)
 class Authority:
     window_id: str
@@ -87,9 +156,12 @@ def _job(db, day, purpose, kind, due, expires, *, data=None, source_id=SOURCE):
         (source,game_date,purpose,kind,due_at,expires_at,next_attempt_at,input)
         VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
         ON CONFLICT (source,game_date,purpose) DO UPDATE SET
-          due_at=EXCLUDED.due_at,expires_at=EXCLUDED.expires_at,next_attempt_at=EXCLUDED.next_attempt_at
-        WHERE mens_d1_job.state='pending' AND mens_d1_job.attempts=0
-          AND (mens_d1_job.due_at,mens_d1_job.expires_at) IS DISTINCT FROM (EXCLUDED.due_at,EXCLUDED.expires_at)""",
+          due_at=EXCLUDED.due_at,expires_at=EXCLUDED.expires_at,next_attempt_at=EXCLUDED.next_attempt_at,
+          state='pending',last_reason=NULL
+        WHERE (mens_d1_job.state='pending' AND mens_d1_job.attempts=0
+          AND (mens_d1_job.due_at,mens_d1_job.expires_at) IS DISTINCT FROM (EXCLUDED.due_at,EXCLUDED.expires_at))
+          OR (mens_d1_job.state='coalesced'
+              AND mens_d1_job.last_reason='no_durable_experiment_bet_for_provider_occurrence')""",
         (source_id, day, purpose, kind, due, expires, due, Jsonb(data or {})))
 
 
@@ -125,12 +197,13 @@ def _result_jobs(db, day, source_id):
 def _unresolved_result(db, day, at, source_id):
     slates = coverage.schedule_revisions(db, day, at=at, source=source_id)
     rows = coverage._result_rows(db, day, at, source=source_id)
+    targets = _ticket_rows(db, day, source_id, at=at)
     if not slates:
-        return not rows or any(row['status'] not in ('final', 'cancelled', 'postponed') for _, row in rows)
+        return bool(targets)
     decided = {coverage._pair(row['teams'], 'source_team_id') for _, row in rows
                if row['status'] in ('final', 'cancelled', 'postponed') and not row.get('detail_reason')}
     return any(coverage._pair(row['teams'], 'source_team_id') not in decided
-               for row in slates[0]['facts'] if row['membership_status'] == 'eligible')
+               for row in slates[0]['facts'] if row['source_game_id'] in targets)
 
 
 def _source_state(db, source_id, at, state, blocked_reason, budget=None, *, initialize=False):
@@ -151,7 +224,9 @@ def plan(db, at, approved, blocked_reason, *, source_id=SOURCE, configured=False
     for day in (local_day, local_day + timedelta(days=1)):
         _schedule_jobs(db, day, at, source_id)
     for offset in (-2, -1, 0, 1):
-        _result_jobs(db, local_day + timedelta(days=offset), source_id)
+        day = local_day + timedelta(days=offset)
+        if _ticket_rows(db, day, source_id, at=at):
+            _result_jobs(db, day, source_id)
     db.execute("""UPDATE public.mens_d1_attempt SET settled_at=%s,reserved_storage_bytes=0,disposition='unknown',
         error='attempt_interrupted_credit_charge_unknown' WHERE source=%s
         AND settled_at IS NULL AND admitted_at<%s""", (at, source_id, at - ATTEMPT_LEASE))
@@ -163,6 +238,14 @@ def plan(db, at, approved, blocked_reason, *, source_id=SOURCE, configured=False
     db.execute("""UPDATE public.mens_d1_job SET state='expired',
         last_reason=COALESCE(last_reason,'job_window_elapsed')
         WHERE source=%s AND state='pending' AND expires_at<=%s""", (source_id, at))
+    from app.research.result_scope import EXCLUDED
+
+    for job in db.execute("""SELECT * FROM public.mens_d1_job
+        WHERE source=%s AND state='pending' AND kind IN ('results','detail')""", (source_id,)):
+        if not _result_authorized(db, job, at):
+            db.execute("""UPDATE public.mens_d1_job SET state='coalesced',last_reason=%s
+                WHERE (source,game_date,purpose)=(%s,%s,%s)""",
+                (EXCLUDED, source_id, job['game_date'], job['purpose']))
 
 
 def _late_capture_due(db, at):
@@ -229,6 +312,12 @@ def claim(db, at, approved, *, source_id=SOURCE):
         if not job:
             return None
         key = (source_id, job['game_date'], job['purpose'])
+        if not _result_authorized(db, job, at):
+            from app.research.result_scope import EXCLUDED
+
+            db.execute("""UPDATE public.mens_d1_job SET state='coalesced',last_reason=%s
+                WHERE (source,game_date,purpose)=(%s,%s,%s)""", (EXCLUDED, *key))
+            return None
         if job['purpose'] == 'results_unresolved_followup' and not _unresolved_result(db, job['game_date'], at, source_id):
             db.execute("""UPDATE public.mens_d1_job SET state='coalesced',last_reason='recent_results_resolved'
                 WHERE (source,game_date,purpose)=(%s,%s,%s)""", key)
@@ -295,12 +384,18 @@ def finish(db, job, attempt, at, *, receipt=None, rows=None, membership_version=
                               or len(encoded(rows)) > coverage.MAX_PARSED_BYTES):
                 error = 'parsed_source_page_exceeds_retention_reservation'
             parser = cbbd.PARSER_VERSION if source_id == CBBD else source.PARSER_VERSION
+            if rows is not None:
+                rows = _admitted_rows(db, job, rows, at)
             coverage.retain(db, job, attempt, receipt, rows=rows, parser_version=parser,
                             membership_version=membership_version, error=error)
         succeeded = not error and receipt is not None and not receipt.error
         delay = timedelta(minutes=1) if no_dispatch else RETRY_DELAY
         result = 'succeeded' if succeeded else (
             'pending' if (no_dispatch or job['attempts'] < ATTEMPT_LIMIT) and at + delay < job['expires_at'] else 'failed')
+        from app.research.result_scope import EXCLUDED
+
+        if no_dispatch and error == EXCLUDED:
+            result = 'coalesced'
         db.execute("""UPDATE public.mens_d1_attempt SET settled_at=%s,reserved_storage_bytes=0,
             disposition=%s,charged_credits=%s,error=%s WHERE id=%s""",
             (at, 'not_dispatched' if no_dispatch else 'dispatched', charge, error, attempt['id']))
@@ -391,6 +486,12 @@ class DailyCoverageJobs:
                   ('cbbd_api_account_window_elapsed' if is_cbbd else 'firecrawl_account_window_elapsed')
                   if at >= approved.ends_at else
                   'protected_tminus10_capture_due' if self.pressure() else None)
+        if not reason:
+            with self.connector() as db:
+                if not _result_authorized(db, job, at):
+                    from app.research.result_scope import EXCLUDED
+
+                    reason = EXCLUDED
         if reason:
             with self.connector() as db:
                 finish(db, job, attempt, at, error=reason, no_dispatch=True)

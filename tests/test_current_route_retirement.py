@@ -43,6 +43,7 @@ class CurrentRouteRetirement(unittest.IsolatedAsyncioTestCase):
             self.assertIn('id="data-mens-d1"', await data.text())
             page = await client.get('/settings')
             self.assertEqual(page.status, 200)
+            self.assertEqual(page.url.path, '/admin')
             self.assertIn('id="storage"', await page.text())
             for module in ('dashboard.js', 'data-workbench.js', 'mens-d1-coverage.js', 'settings.js'):
                 self.assertEqual((await client.get('/view/current/' + module)).status, 200, module)

@@ -264,7 +264,7 @@ function coverageCell(game, summary) {
 function gameEvidenceLinks(game) {
   if (!game.game_id || !(game.schedule_id || game.checkpoint_id)) return null;
   const links = node('div', undefined, 'workspace-links');
-  for (const [evidence, title] of [['populations', 'Game scores'], ['pulls', 'Odds pulls'], ['checkpoints', 'Captures']]) {
+  for (const [evidence, title] of [['populations', 'Result evidence'], ['pulls', 'Odds pulls'], ['checkpoints', 'Captures']]) {
     links.append(link(title, '/data?' + new URLSearchParams({evidence, tracked_game:game.game_id})));
   }
   return links;

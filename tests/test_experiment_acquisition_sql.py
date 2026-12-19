@@ -17,6 +17,7 @@ from app.research import experiment
 from app.storage.sportsgameodds_reference import prepare_page, prepare_frames, upsert_rows, upsert_frames
 from tests.latest_board_fixture import SOCKET
 from tests.pregame_fixture import PregameFixture, page
+from tests.result_scope_fixture import durable_trade
 
 
 def source_data(start, *, final=False, scores=False):
@@ -1239,7 +1240,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
         self.assertCountEqual(late_request['eventIDs'].split(','), checkpoints)
         self.assertEqual((len(requests),ledger['charged'],ledger['held'],ledger['interrupted']), (2,3,0,0))
 
-    async def test_postgame_followup_runs_without_browser_and_final_stops_future_requests(self):
+    async def test_ticket_followup_runs_without_browser_and_final_keeps_bounded_corrections(self):
         now=datetime.now(timezone.utc)
         start=now-timedelta(hours=4)+timedelta(seconds=1)
         data=source_data(start,final=True)
@@ -1247,6 +1248,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
         event=acquisition.event_metadata(parsed.events[0],parsed.receipt_sha256)
         with self.connect() as db:
             experiment.discover(db,[event],at=start-timedelta(minutes=20))
+            durable_trade(db, db.execute('SELECT id FROM ev_experiment_game').fetchone()['id'])
         # The fixture's fourth-hour window starts one second from now. Moving
         # just the declared target back is unnecessary: wait for its real clock.
         import asyncio
@@ -1259,7 +1261,7 @@ class ExperimentAcquisitionSQL(PregameFixture):
             await scheduler.tick()
         with self.connect() as db:
             task=db.execute("SELECT state,attempts FROM ev_experiment_task WHERE checkpoint='outcome'").fetchone()
-            self.assertEqual(task['state'],'final')
+            self.assertEqual(task['state'],'pending')
             self.assertEqual(task['attempts'],1)
         self.assertEqual(len(requests),1)
         self.assertNotIn('includeAltLines',requests[0])

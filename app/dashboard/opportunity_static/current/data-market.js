@@ -325,7 +325,7 @@ export function renderMarket(root,value,{positive=false,includeAlternates=false,
  if(row.reason)root.append(node('p',readable(row.reason),'experiment-notice'));
  const related=node('div',undefined,'data-browser-links');
  for(const [title,params] of [['Open original odds pull',{evidence:'pulls',pull:row.pull_id}],
-   ['Captures',{evidence:'checkpoints',event_id:row.event_id}],['Game scores',{evidence:'populations',event_id:row.event_id}]]){
+   ['Captures',{evidence:'checkpoints',event_id:row.event_id}]]){
   if(Object.values(params).some(value=>!value))continue;
   const anchor=node('a',title,'research-button');anchor.href='/data?'+new URLSearchParams(params);related.append(anchor);
  }

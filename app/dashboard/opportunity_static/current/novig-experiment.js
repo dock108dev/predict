@@ -210,7 +210,7 @@ export function convertToLive(content,campaign,initial) {
       'Filled native quantity':mock.filled_quantity,
       'Reconciled fee':usd(mock.actual_fee),
     }));
-    body.append(link('View execution settings','/settings#execution'));
+    body.append(link('View Paper controls','/admin?section=operations#execution'));
 
     async function update(request, pending, success) {
       const controls=[...form.elements].filter(control=>!control.disabled);

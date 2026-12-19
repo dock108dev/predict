@@ -980,6 +980,9 @@ def upsert_frames(db, frames, *, accepted=None):
         expiry = sgo_working_expiry(facts['starts_at'], facts['received_at'])
         if stamp(frame['expires_at']) != expiry:
             raise ValueError('sgo frame retention')
+    from app.research.result_scope import frame_scores
+
+    frames = frame_scores(db, frames)
     db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
     existing = db.execute('SELECT count(*) AS n,COALESCE(sum(payload_bytes),0) AS bytes FROM current_sgo_event_frame WHERE event_id=ANY(%s)', (list(ids),)).fetchone()
     total = db.execute('SELECT count(*) AS n,COALESCE(sum(payload_bytes),0) AS bytes FROM current_sgo_event_frame').fetchone()

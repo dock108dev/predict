@@ -28,7 +28,7 @@ ASSETS = ROOT / 'opportunity_static/current'
 # Only these modules and styles are part of the installed pages' import graph.
 # Legacy fixture renderers remain available to their offline harnesses.
 WORKSPACE_ASSETS = frozenset("""
-    admin-database.css admin-database.js barlow-semi-condensed-600.ttf
+    admin-database.css admin-database.js admin-database-page.js barlow-semi-condensed-600.ttf
     board-client.js board-contract.js board-elements.js board-read.js board-values.js
     comparison-board.js dashboard-committed.js dashboard-delivery.js dashboard-follow.js dashboard-pairs.js dashboard-position.js
     dashboard-price-evidence.js dashboard-verification.js dashboard-win-target.js
@@ -43,7 +43,7 @@ WORKSPACE_ASSETS = frozenset("""
     research-campaigns.js research-issues.js research-quality.js research-tools.js
     research-run.js research-workspace.css research.css
     settings-accounting.js settings.css settings.js workbench-shell.css
-    watchlist.js workspace-format.js workspace-nav.js workspace-quote-lanes.js workspace-scope.js workspace-ui.js
+    workspace-format.js workspace-nav.js workspace-quote-lanes.js workspace-scope.js workspace-ui.js
 """.split())
 _WORKSPACE_ASSET_PATHS = {name: ASSETS / name for name in WORKSPACE_ASSETS}
 

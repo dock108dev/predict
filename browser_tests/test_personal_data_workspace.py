@@ -205,9 +205,7 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
             viewport=dict(width=390, height=844), is_mobile=True, has_touch=True
         )
         page.goto(base + "/data?evidence=populations&tracked_game=" + tracked_game)
-        expect(page.get_by_role("link", name="Game scores")).to_have_attribute(
-            "aria-current", "page"
-        )
+        expect(page.get_by_role("link", name="Game scores")).to_have_count(0)
         expect(page.locator("#data-sporting-results")).to_contain_text(
             "No retained odds-provider score for this game."
         )
@@ -229,7 +227,9 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
             "Capture storage is full."
         )
         expect(page.locator("#source-rows")).to_contain_text("Credit hold")
-        expect(page.locator("#source-rows")).to_contain_text("KalshiPaused")
+        expect(
+            page.locator("#source-rows tr").filter(has_text="Kalshi")
+        ).to_contain_text("Paused")
         expect(page.locator("#mens-d1-problem")).to_contain_text("1 past-due job")
         expect(page.locator("#credits")).to_contain_text(
             "CollegeBasketballData API unconfirmed calls1"
@@ -254,6 +254,7 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
         )
         page.goto(base + "/settings")
         expect(page.get_by_role("checkbox", name="Include fees")).not_to_be_checked()
+        page.get_by_text("Preferences", exact=True).click()
         appearance = page.get_by_label("Appearance")
         appearance.select_option("dark")
         expect(page.locator("body")).to_have_css("color-scheme", "dark")
@@ -395,10 +396,8 @@ def test_data_game_exact_export_checkpoint_and_back():
         expect(page.locator("#catalog-status")).to_contain_text("1 game")
         expect(
             page.get_by_role("navigation", name="Main").get_by_role("link")
-        ).to_have_text(["Markets", "Games", "Experiments", "Watchlist", "Settings"])
-        expect(
-            page.get_by_role("navigation", name="Game sections").get_by_role("link")
-        ).to_have_text(["Upcoming games", "Game scores", "Market history"])
+        ).to_have_text(["Markets", "Games", "Experiments", "Admin"])
+        expect(page.get_by_role("navigation", name="Game sections")).to_have_count(0)
         expect(page.get_by_role("link", name="Men’s D1 reconciliation")).to_have_count(
             0
         )

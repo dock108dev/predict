@@ -30,6 +30,43 @@ const rate=value=>value == null ? '—' : pct(value);
 const money=value=>value == null ? '—' : usd(value);
 const bounds={'below_-250':'Below −250','above_+250':'Above +250','-250_to_+250':'−250 to +250'};
 
+const resultReasons={
+  ticket_frozen_provider_occurrence_does_not_match_current_schedule:'Result lookup paused: the provider kickoff changed from this ticket’s recorded kickoff.',
+  no_durable_experiment_bet_for_provider_occurrence:'No matching ticket occurrence is eligible for automatic result lookup.',
+  sporting_result_not_yet_retained:'No matching result evidence has been retained.',
+  sporting_result_not_final:'Awaiting a verified final result.',
+  sporting_result_correction_window:'Final recorded; scheduled correction checks remain.',
+  research_retention_capacity_before_dispatch:'The storage limit prevented the scheduled result check.',
+  cancelled:'The game was cancelled. Recorded cancellation evidence remains available.',
+  sporting_result_cancelled:'The game was cancelled. Recorded cancellation evidence remains available.',
+  sporting_result_canonical_role_mapping_changed:'Participant roles changed. The result needs verification.',
+  sporting_result_score_unavailable:'The provider did not supply a usable final score.',
+  sporting_result_score_conflict:'The provider supplied conflicting scores.',
+};
+
+export function resultCollection(collection) {
+  if (!collection) return null;
+  const section=node('section',undefined,'experiment-result-status');
+  const exhausted=collection.state==='exhausted' &&
+    ['sporting_result_correction_window','outcome_request_budget_exhausted','postgame_followup_exhausted'].includes(collection.reason);
+  section.append(node('p',exhausted ? (collection.result_id ?
+    'Scheduled result checks finished. Retained evidence remains available.' :
+    'Scheduled result checks finished without matching final evidence.') : resultReasons[collection.reason] ||
+    (collection.reason ? 'Result collection · '+label(collection.reason) :
+      collection.result_id ? 'Matching result evidence retained.' : 'Awaiting matching result evidence.')));
+  const evidence=node('details');
+  evidence.append(node('summary','Result source and recorded occurrence'),pairs({
+    'Provider':collection.provider,'Provider event':collection.source_event_id,
+    'Recorded kickoff':time(collection.starts_at),'Result checks':label(collection.state),
+  }));
+  if (typeof collection.evidence_url==='string' &&
+      /^\/api\/research\/workspace\/result-evidence\/[a-f0-9]{64}$/.test(collection.evidence_url)) {
+    evidence.append(link('Download original result receipt',collection.evidence_url));
+  }
+  section.append(evidence);
+  return section;
+}
+
 const venueCoverageStates={
   qualified:'Qualified',
   below_ev:'Below EV floor',
@@ -227,6 +264,8 @@ function firstDecisionRows(rows, campaign) {
     const detail=node('div');
     const reason=firstReasons[row.reason] || captureReason(row.reason);
     detail.append(node('strong',row.title),node('p',`${firstStates[row.evaluation] || firstStates[row.state]} · ${reason}`));
+    const resultStatus=resultCollection(row.result_collection);
+    if (resultStatus) detail.append(resultStatus);
     const evidence=row.payload?.window_evidence;
     if (evidence?.state==='unobserved' || row.reason==='pregame_window_closed_without_trade' && !evidence) {
       detail.append(node('p','Pregame checks unobserved.'));
@@ -358,7 +397,7 @@ export function firstDecisions(endpoint,campaign,date) {
       if (status.textContent!==message) status.textContent=message;
       source.hidden=false;
       const identities=rows.map(({game_id,schedule_id,target_at,decided_at})=>JSON.stringify([game_id,schedule_id,target_at,decided_at]));
-      const revision=JSON.stringify(identities);
+      const revision=JSON.stringify([identities,rows.map(row=>row.result_collection || null)]);
       if (rendered===revision) return;
       const latest=Date.parse(rows[0]?.target_at), current=[], previous=[];
       for (const [index,row] of rows.entries()) {

@@ -83,6 +83,11 @@ export function mountDatabase() {
   storage.checked = locationState.get('storage') === 'true';
   views.checked = locationState.get('views') === 'true';
   let mode = locationState.get('view') === 'structure' ? 'structure' : 'rows';
+  let recordKey = locationState.get('key');
+  const allRows = element('button', 'Browse all rows');
+  allRows.type = 'button';
+  allRows.hidden = !recordKey;
+  $('rows').parentNode.append(allRows);
   let currentPage, cellSelection, cellPart;
 
   function controls() {
@@ -96,6 +101,8 @@ export function mountDatabase() {
     $('structure').disabled = busy;
     $('previous').disabled = busy || currentPage?.previous_offset == null;
     $('next').disabled = busy || currentPage?.next_offset == null;
+    allRows.disabled = busy;
+    allRows.hidden = !recordKey;
   }
 
   function fillObjects(selected) {
@@ -126,7 +133,7 @@ export function mountDatabase() {
     const url = new URL(location.href);
     for (const [key, value] of [
       ['schema', schema.value], ['object', relation?.name], ['view', relation && mode],
-      ['storage', storage.checked && 'true'], ['views', views.checked && 'true']
+      ['storage', storage.checked && 'true'], ['views', views.checked && 'true'], ['key', recordKey]
     ]) {
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
@@ -146,16 +153,16 @@ export function mountDatabase() {
     $('cell-status').textContent = 'Reading value…';
     try {
       const {preview, ...query} = selected;
-      const part = await read('cell', {...query, start});
+      const part = await read(selected.key ? 'record-cell' : 'cell', {...query, start});
       if (!dialog.open || cellSelection !== selected) return;
       if (cellPart ? cellPart.fingerprint !== part.fingerprint : !part.text?.startsWith(preview)) {
-        throw Error('The value at this row position changed. Close this dialog and reload the rows.');
+        throw Error(selected.key ? 'The selected record value changed. Close this dialog and reload the record.' : 'The value at this row position changed. Close this dialog and reload the rows.');
       }
       cellPart = part;
       $('cell-value').textContent = part.text;
       $('cell-status').textContent = 'Characters ' + (part.start + 1).toLocaleString() + '–' + (part.start + [...part.text].length).toLocaleString() +
         (part.next_start === null ? ' · End of value' : ' · More available') +
-        '. Reads use the current row position.';
+        (selected.key ? '. Exact primary-key record.' : '. Reads use the current row position.');
     } catch (error) {
       if (dialog.open && cellSelection === selected) $('cell-status').textContent = error.message;
     } finally {
@@ -166,7 +173,7 @@ export function mountDatabase() {
 
   function openCell(rowOffset, column, preview) {
     if (busy || cellBusy) return;
-    cellSelection = {schema:relation.schema, name:relation.name, offset:rowOffset, column, preview};
+    cellSelection = {schema:relation.schema, name:relation.name, ...(recordKey ? {key:recordKey} : {offset:rowOffset}), column, preview};
     cellPart = null;
     $('cell-title').textContent = column + ' · row ' + (rowOffset + 1).toLocaleString();
     $('cell-value').textContent = '';
@@ -198,11 +205,11 @@ export function mountDatabase() {
       }
     }
     if (data.rows.length) content.append(scroll);
-    else content.append(element('p', data.offset ? 'No rows at this position. Go back to an earlier page.' : 'This object has no rows.'));
-    const order = data.primary_key.length ? 'Ordered by primary key: ' + data.primary_key.join(', ') : 'No primary key; row order may vary.';
+    else content.append(element('p', data.record_key ? 'The selected job record is no longer retained.' : data.offset ? 'No rows at this position. Go back to an earlier page.' : 'This object has no rows.'));
+    const order = data.record_key ? 'Exact primary key: ' + Object.entries(data.record_key).map(([name,value]) => name + ' = ' + value).join(' · ') : data.primary_key.length ? 'Ordered by primary key: ' + data.primary_key.join(', ') : 'No primary key; row order may vary.';
     $('read-status').textContent = (data.rows.length ?
       'Rows ' + (data.offset + 1).toLocaleString() + '–' + (data.offset + data.rows.length).toLocaleString() + ' · ' : '') +
-      order + ' Live reads can shift between pages.';
+      order + (data.record_key ? '. Read only.' : ' Live reads can shift between pages.');
     $('paging').hidden = data.previous_offset === null && data.next_offset === null;
   }
 
@@ -231,7 +238,7 @@ export function mountDatabase() {
     try {
       const query = {schema:relation.schema, name:relation.name};
       if (mode === 'rows') {
-        currentPage = await read('rows', {...query, offset});
+        currentPage = await read(recordKey ? 'record' : 'rows', {...query, ...(recordKey ? {key:recordKey} : {offset})});
         showRows(currentPage);
       } else {
         const data = await read('structure', query);
@@ -271,6 +278,7 @@ export function mountDatabase() {
       if (restoreType && selected && isView(selected)) views.checked = true;
       fillObjects(selected?.name);
       relation = selected || null;
+      if(recordKey && !selected)$('status').textContent = 'The exact job table is unavailable. Choose an available table to continue.';
     } catch (error) {
       $('status').textContent = error.message;
       busy = false;
@@ -282,7 +290,7 @@ export function mountDatabase() {
   }
 
   $('refresh').onclick = () => load(schema.value, relation?.name);
-  schema.onchange = () => { fillObjects(); relation = null; void inspect(); };
+  schema.onchange = () => { recordKey = null; fillObjects(); relation = null; void inspect(); };
   function filterObjects() {
     fillObjects(relation?.name);
     saveSelection();
@@ -291,8 +299,9 @@ export function mountDatabase() {
   search.oninput = filterObjects;
   storage.onchange = filterObjects;
   views.onchange = filterObjects;
-  object.onchange = () => { relation = visible.find(item => item.name === object.value) || null; void inspect(); };
+  object.onchange = () => { recordKey = null; relation = visible.find(item => item.name === object.value) || null; void inspect(); };
   $('rows').onclick = () => { mode = 'rows'; void inspect(); };
+  allRows.onclick = () => { recordKey = null; mode = 'rows'; void inspect(); };
   $('structure').onclick = () => { mode = 'structure'; void inspect(); };
   $('previous').onclick = () => inspect(currentPage.previous_offset);
   $('next').onclick = () => inspect(currentPage.next_offset);

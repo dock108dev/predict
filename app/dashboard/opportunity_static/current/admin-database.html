@@ -1,0 +1,47 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Predict · Database</title><link rel="icon" href="/view/current/predict-icon.png"><link rel="stylesheet" href="/view/current/pregame.css"><link rel="stylesheet" href="/view/current/research.css"><link rel="stylesheet" href="/view/current/workbench-shell.css"><link rel="stylesheet" href="/view/current/decision-workspace.css"><link rel="stylesheet" href="/view/current/admin-database.css"><link rel="stylesheet" href="/view/current/settings.css"><script type="module" src="/view/current/workspace-nav.js"></script><script type="module" src="/view/current/admin-database-page.js"></script></head><body class="research-page workbench-page decision-workspace settings-page"><a class="skip" href="#database">Skip to database</a><header class="masthead"><a class="decision-brand" href="/">Predict</a><nav aria-label="Main" data-workspace-nav></nav></header><main class="board-wrap"><header class="board-heading"><h1>Database</h1><a href="/admin">Admin</a></header><p>Owner access · bounded read-only inspection. Select a table to inspect retained records.</p>    <div class="desk-admin-section db-browser" id="database">
+      <div class="db-heading">
+        <div><h2>Database browser</h2><p id="db-catalog-summary" class="desk-note">Local PostgreSQL</p></div>
+        <button id="db-refresh" type="button">Refresh catalog</button>
+      </div>
+      <div class="db-controls">
+        <div><label for="db-schema">Schema</label><select id="db-schema" disabled></select></div>
+        <div><label for="db-search">Search</label><input type="search" id="db-search" placeholder="Name or type" maxlength="128" disabled></div>
+        <div><label for="db-object">Database object</label><select id="db-object" disabled></select></div>
+      </div>
+      <div class="db-options">
+        <label class="db-storage"><input type="checkbox" id="db-views" disabled> Include views</label>
+        <label class="db-storage"><input type="checkbox" id="db-storage" disabled> Include partitions and sequences</label>
+        <p id="db-catalog-count" class="desk-note"></p>
+      </div>
+      <p id="db-status" class="desk-note" role="status"></p>
+      <section id="db-selection" aria-labelledby="db-object-title" hidden>
+        <div class="db-heading">
+          <div><h3 id="db-object-title"></h3><p id="db-object-kind" class="desk-note"></p></div>
+          <div class="db-actions" role="group" aria-label="Object view">
+            <button id="db-rows" type="button" aria-pressed="true">Rows</button>
+            <button id="db-structure" type="button" aria-pressed="false">Structure</button>
+          </div>
+        </div>
+        <div class="db-row-tools">
+          <p id="db-read-status" class="desk-note" role="status"></p>
+          <div id="db-paging" class="db-actions" role="group" aria-label="Row pages" hidden>
+            <button id="db-previous" type="button">Previous page</button>
+            <button id="db-next" type="button">Next page</button>
+          </div>
+        </div>
+        <div id="db-content"></div>
+      </section>
+      <dialog id="db-cell-dialog" aria-labelledby="db-cell-title">
+        <div class="db-heading">
+          <h3 id="db-cell-title"></h3>
+          <form method="dialog"><button type="submit" autofocus>Close</button></form>
+        </div>
+        <p id="db-cell-status" class="desk-note" role="status"></p>
+        <pre id="db-cell-value" tabindex="0"></pre>
+        <div class="db-actions" aria-label="Value pages">
+          <button id="db-cell-previous" type="button">Previous part</button>
+          <button id="db-cell-next" type="button">Next part</button>
+        </div>
+      </dialog>
+    </div>
+</main></body></html>

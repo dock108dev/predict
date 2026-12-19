@@ -92,7 +92,12 @@ def read_first_decisions(db, identity, *, day=None):
     from .novig_paper_automation import results
     paper_executions = results(db, identity, [ticket['id'] for row in decisions
                                             for ticket in row['payload'].get('tickets', ())])
+    from . import result_scope
+
+    signed = result_scope.signed_decisions(db, identity) if decisions else set()
     for row in decisions:
+        if row['state'] == 'trade' or (row['game_id'], row['schedule_id'], row['target_at']) in signed:
+            row['result_collection'] = result_scope.describe(db, row)
         linked = {ticket['id']: paper_executions[ticket['id']] for ticket in row['payload'].get('tickets', ())
                   if ticket['id'] in paper_executions}
         if linked:
@@ -147,10 +152,10 @@ def read_paper_trades(db, identity=None, *, page=1, filters=None, oldest=False):
             w.pull_id,w.received_at,grade.payload AS result,outcome.recorded_at AS result_recorded_at
         FROM public.paper_first_decision d
         JOIN public.ev_experiment_game g ON g.id=d.game_id
-        LEFT JOIN public.ev_experiment_record outcome ON outcome.id=g.outcome_id
         LEFT JOIN public.paper_first_decision_grade grade ON
-          (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,grade.outcome_id)
+          (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,COALESCE(grade.payload->>'result_head_id',grade.outcome_id))
           =(d.campaign_id,d.game_id,d.schedule_id,d.target_at,g.outcome_id)
+        LEFT JOIN public.ev_experiment_record outcome ON outcome.id=grade.outcome_id
         LEFT JOIN public.ev_experiment_checkpoint_commit w ON w.checkpoint_id=d.checkpoint_id
           AND (w.game_id,w.schedule_id,w.target_at,w.commit_observed_at)
             =(d.game_id,d.schedule_id,d.target_at,d.source_commit_at)
@@ -178,7 +183,7 @@ def read_paper_trades(db, identity=None, *, page=1, filters=None, oldest=False):
           sum((result->>'expected_usd')::numeric)::text AS expected_usd
         FROM public.paper_first_decision d JOIN public.ev_experiment_game g ON g.id=d.game_id
         LEFT JOIN public.paper_first_decision_grade grade ON
-          (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,grade.outcome_id)
+          (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,COALESCE(grade.payload->>'result_head_id',grade.outcome_id))
           =(d.campaign_id,d.game_id,d.schedule_id,d.target_at,g.outcome_id)
         CROSS JOIN LATERAL jsonb_array_elements(d.payload->'tickets') AS ticket(value)
         CROSS JOIN LATERAL (SELECT grade.payload->'tickets'->(ticket.value->>'id') AS result) AS graded
@@ -187,6 +192,9 @@ def read_paper_trades(db, identity=None, *, page=1, filters=None, oldest=False):
     from .novig_paper_automation import results
     paper_executions = results(db, campaign['id'], [ticket['id'] for row in rows[:size] for ticket in row['tickets']])
     for row in rows[:size]:
+        from . import result_scope
+
+        row['result_collection'] = result_scope.describe(db, row)
         linked = {ticket['id']: paper_executions[ticket['id']] for ticket in row['tickets']
                   if ticket['id'] in paper_executions}
         if linked:
