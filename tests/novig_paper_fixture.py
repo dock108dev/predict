@@ -31,6 +31,8 @@ class PaperVenue:
         self.env = {PAPER_KEY_FILE:str(key), PAPER_KEY_ID:str(uuid4())}
         self.event, self.market, self.home, self.away, self.order, self.fill, self.bid = (str(uuid4()) for _ in range(7))
         self.subjects = {side:str(uuid4()) for side in ('home','away')}
+        self.source_subjects = {side:str(uuid4()) for side in self.subjects}
+        self.labels = {}
         self.start = None
         self.sr = 'sr:match:123456'
         self.posts = []
@@ -63,9 +65,9 @@ class PaperVenue:
                       voids='FMV', fee=PHASE_TERMS)
         home_line = market['strike']
         away_line = home_line.replace('-', '+')
-        market['outcomes'] = [dict(outcomeId=self.home, subjectId=self.subjects['home'], name='Home '+home_line,
+        market['outcomes'] = [dict(outcomeId=self.home, subjectId=self.subjects['home'], name=self.labels['home']+' '+home_line,
                                    side='AWAY' if self.mode == 'wrong_side' else 'HOME', status='TBD'),
-                              dict(outcomeId=self.away, subjectId=self.subjects['away'], name='Away '+away_line,
+                              dict(outcomeId=self.away, subjectId=self.subjects['away'], name=self.labels['away']+' '+away_line,
                                    side='HOME' if self.mode == 'wrong_side' else 'AWAY', status='TBD')]
         if path == '/v3/catalog/events':
             value = {'items':[] if self.mode=='unavailable' else [event]}
@@ -147,7 +149,10 @@ def seed(fixture, db, venue, *, label='fixture-win-25', price='.30'):
         source, book = native_book(*args, **kwargs)
         record = book['_record']
         record['event']['shared_provider_ids'] = {'sportradar_match_urn':venue.sr}
-        record['event']['native_role_evidence']['subjects'] = venue.subjects
+        event = record['event']
+        event['native_role_evidence']['subjects'] = venue.source_subjects
+        names = {identity:name for name,identity in event['participants'].items()}
+        venue.labels = {side:names[event[side]] for side in venue.subjects}
         record['market_identity']['rules'] = hashed(settlement_profile('NBA','spread',F('-1.5'),'FMV'))
         return source, book
 

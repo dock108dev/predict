@@ -27,6 +27,7 @@ const reasons={
   paper_event_unavailable:'The exact Paper event is unavailable.',
   paper_event_changed:'The Paper event changed or closed.',
   paper_participant_roles_unverified:'Paper did not confirm home and away.',
+  paper_participant_roles_conflict:'Paper team roles could not be matched to the frozen ticket.',
   paper_market_ambiguous:'More than one Paper market matched the ticket.',
   paper_exact_market_unavailable:'Paper did not confirm the same side, line, period and settlement terms.',
   paper_market_changed:'The exact Paper market changed or closed.',

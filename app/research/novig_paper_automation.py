@@ -16,6 +16,7 @@ from app.collection.novig_experiment_depth import (
 )
 from app.comparison.sgo_native_binding import settlement_profile
 from app.diagnostics import failure
+from app.normalization.names import name_key
 from app.storage.native_trading_dashboard import current_offers
 from app.storage.store import connect, hashed, now, stamp
 
@@ -102,7 +103,9 @@ def enqueue(db, row, ticket, offer, *, decided_at):
     """Write the handoff in the immutable decision's transaction."""
     event = offer['record']['event']
     sr = event.get('shared_provider_ids', {}).get('sportradar_match_urn')
+    labels = {identity: name for name, identity in event.get('participants', {}).items()}
     evidence = dict(sportradar_id=sr, roles={side: event[side] for side in ('home', 'away')},
+                    labels={side: labels.get(event[side]) for side in ('home', 'away')},
                     subjects=event.get('native_role_evidence', {}).get('subjects'),
                     market_rules=offer['record']['market_identity']['rules'],
                     reference_valid_until=(stamp(offer['reference_valid_until']).isoformat()
@@ -115,15 +118,32 @@ def enqueue(db, row, ticket, offer, *, decided_at):
                                   CAMPAIGN, decided_at))
 
 
-def _match(event, market, decision, source, canonical, subjects, at):
+def _participant_basis(source, canonical, labels, subjects):
+    source_roles = source['roles']
+    if canonical == source_roles:
+        return 'same_role_id'
+    for side in ('home', 'away'):
+        left, right = source_roles[side], canonical[side]
+        if left != right and not (left.startswith('novig:team:') or right.startswith('novig:team:')):
+            return None
+    if source.get('subjects') == subjects:
+        return 'same_subject_ids'
+    # The event already shares one typed Sportradar identity, league and
+    # kickoff. The catalog independently binds each label to its ordered
+    # role. Subject IDs can differ across Novig environments.
+    source_labels = source.get('labels') or {}
+    pair = [name_key(source_labels.get(side) or '') for side in ('home', 'away')]
+    if all(pair) and pair[0] != pair[1] and pair == [name_key(labels[side]) for side in ('home', 'away')]:
+        return 'same_ordered_team_labels'
+    return None
+
+
+def _match(event, market, decision, source, subjects, at):
     expected = decision['expected']
     family, side = expected['family'], expected['selected_side']
     line = F(expected['signed_line']) if expected['signed_line'] is not None else None
     if (market['marketType'] != MARKET_TYPES[family] or market['eventId'] != event['eventId']
-            or market.get('period', 'full_game') != 'full_game'
-            or any(canonical[key] != source['roles'][key]
-                   and (not (source['roles'][key].startswith('novig:team:') or canonical[key].startswith('novig:team:'))
-                        or (source.get('subjects') or {}).get(key) != subjects[key]) for key in subjects)):
+            or market.get('period', 'full_game') != 'full_game'):
         return None
     members = market['outcomes']
     want = {'home': 'HOME', 'away': 'AWAY', 'over': 'OVER', 'under': 'UNDER'}[side]
@@ -174,20 +194,24 @@ def resolve_paper(adapter, decision, source, evidence):
                if m['eventId'] == event_id and m['startsTs'] == start_ms and m['status'] == 'OPEN'
                and m.get('period', 'full_game') == 'full_game'}
     try:
-        canonical, _, subjects = roles(markets, event['league'], start)
+        canonical, labels, subjects = roles(markets, event['league'], start)
     except ValueError as error:
         if not markets:
             raise Skip('paper_exact_market_unavailable') from error
         raise Skip('paper_participant_roles_unverified') from error
+    basis = _participant_basis(source, canonical, labels, subjects)
+    if not basis:
+        raise Skip('paper_participant_roles_conflict')
+    evidence.update(participant_basis=basis, participant_labels=labels)
     matches = [(mid, binding) for mid, market in markets.items()
-               if (binding := _match(event, market, decision, source, canonical, subjects, _clock()))]
+               if (binding := _match(event, market, decision, source, subjects, _clock()))]
     if len(matches) != 1:
         raise Skip('paper_market_ambiguous' if matches else 'paper_exact_market_unavailable')
     market_id, binding = matches[0]
     path = '/v3/catalog/markets/' + str(UUID(market_id))
     market, market_receipt = adapter.fresh_publication(path, seconds=CATALOG_FRESH_SECONDS)
     if market.get('marketId') != market_id or _match(
-            event, market, decision, source, canonical, subjects, _clock()) != binding:
+            event, market, decision, source, subjects, _clock()) != binding:
         raise Skip('paper_market_changed')
     evidence.update(market_id=market_id, outcome_id=binding['outcome_id'],
                     opposite_outcome_id=binding['opposite_outcome_id'],

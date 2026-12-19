@@ -38,6 +38,21 @@ def test_full_size_checks_fragmented_fee_rounding_and_strict_ev():
                            dict(decision,reference={'fair_probability':p}), risk)
 
 
+def test_catalog_roles_use_exact_ordered_labels_for_environment_local_subjects():
+    source = dict(roles={'away':'novig:team:alst-prod','home':'novig:team:afa-prod'},
+                  subjects={'away':'alst-prod','home':'afa-prod'}, labels={'away':'ALST','home':'AFA'})
+    paper = {'away':'novig:team:alst-paper','home':'novig:team:afa-paper'}
+    subjects = {'away':'alst-paper','home':'afa-paper'}
+    assert auto._participant_basis(source,paper,{'away':'ALST','home':'AFA'},subjects) == (
+        'same_ordered_team_labels')
+    assert auto._participant_basis(source,paper,{'away':'AFA','home':'ALST'},subjects) is None
+    assert auto._participant_basis(source,paper,{'away':'ALSU','home':'AFA'},subjects) is None
+    assert auto._participant_basis(source,paper,{'away':'ALST','home':'ALST'},subjects) is None
+    conflicting = dict(source, roles={'away':'NCAA-A','home':'NCAA-B'})
+    assert auto._participant_basis(conflicting,{'away':'NCAA-B','home':'NCAA-A'},
+                                   {'away':'ALST','home':'AFA'},subjects) is None
+
+
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class AutomationSQL(WaveFixture):
     def configure(self, root, *, active=True):
