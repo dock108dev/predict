@@ -45,6 +45,7 @@ class NovigWeekReportBrowser(WaveFixture):
                 quotes=[("report-ask", ".30", "4200")],
                 main_spread="report-ask",
                 selected_bid=".28",
+                production=True,
             )
             self.assertEqual(paper_board.publish(db), 3)
             (row,) = paper_price_audit.pending(db, "sportsbook", baseline=True)
@@ -177,6 +178,7 @@ class NovigPaperWeekBrowser(LatestBoardFixture):
                 quotes=[("main", ".30", "4200")],
                 main_spread="main",
                 selected_bid=".28",
+                production=True,
             )
             campaign = paper_campaigns.activate_novig_week(db)["id"]
             self.assertEqual(paper_board.publish(db), 3)
@@ -237,7 +239,9 @@ class NovigPaperWeekBrowser(LatestBoardFixture):
                     ).to_be_visible()
                     await expect(
                         audit.get_by_text("3.33x (30¢)", exact=True)
-                    ).to_have_count(2)
+                    ).to_have_count(4)
+                    await expect(audit.get_by_text("Approved limit", exact=True)).to_be_visible()
+                    await expect(audit.get_by_text("Effective price with fees", exact=True)).to_be_visible()
                     await expect(
                         audit.get_by_text("Simulated fill", exact=True)
                     ).to_be_visible()

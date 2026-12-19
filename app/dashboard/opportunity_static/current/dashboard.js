@@ -1035,12 +1035,13 @@ function offerRow(row, expanded, sharedBasis) {
   quoted.dataset.sign = unavailable || value === 'EV unavailable' ? 'unavailable' : row.calculation.status;
   const fee = row.savedSnapshot && row.savedLiquidity?.fee_mode && value !== 'EV unavailable'
     ? [node('small', row.savedLiquidity.fee_mode.enabled ? 'Fees included' : 'Fees excluded')] : [];
+  const valuationNote = !unavailable && !row.savedSnapshot &&
+    (row.reference_status === 'last_known' ? lastKnownSportsbookEV : executionIssue);
   const reason = unavailable && !saved && (executionIssue ||
     calculationReason(row.calculation?.reason || row.eligibility_reason));
-  if (row.referenceIssue || reason) quoted.title = row.referenceIssue || reason;
+  if (row.referenceIssue || reason || executionIssue) quoted.title = row.referenceIssue || reason || executionIssue;
   cell(tr, row.savedSnapshot ? 'Saved EV' : row.observed_board ? 'Recorded EV' : 'EV', history || quoted,
-    ...(!unavailable && executionIssue ? [node('small', executionIssue)] :
-      !unavailable && !row.savedSnapshot && row.reference_status === 'last_known' ? [node('small', lastKnownSportsbookEV)] : []), ...fee);
+    ...(valuationNote ? [node('small', valuationNote)] : []), ...fee);
   cell(tr, row.savedSnapshot ? 'Book status' : row.observed_board ? 'Observed size' : 'Executable size', bookCue(row));
   cell(tr, 'Quote age', ...(showQuoteAge(row) ? [quoteAge(row)] : []));
   return tr;
