@@ -166,11 +166,17 @@ def page(db, relation, offset):
 
 def record_key(schema, name, value):
     """Only exact indexed job identities; no arbitrary predicates or SQL."""
+    def unique_fields(pairs):
+        key = dict(pairs)
+        if len(key) != len(pairs):
+            raise ValueError('Duplicate key field.')
+        return key
+
     fields = RECORD_KEYS.get((schema, name))
     if fields is None or not isinstance(value, str) or not 0 < len(value.encode()) <= 1024:
         raise PublicRequestError('Select an exact supported job record.')
     try:
-        key = json.loads(value)
+        key = json.loads(value, object_pairs_hook=unique_fields)
     except (ValueError, TypeError):
         raise PublicRequestError('Invalid job record key.') from None
     if (not isinstance(key, dict) or set(key) != set(fields)

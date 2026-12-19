@@ -252,10 +252,10 @@ def test_missing_score_scope_and_settings_diagnostics_on_mobile():
         assert page.evaluate(
             "document.documentElement.scrollWidth === window.innerWidth"
         )
-        page.goto(base + "/settings")
+        page.goto(base + "/admin?section=preferences")
         expect(page.get_by_role("checkbox", name="Include fees")).not_to_be_checked()
-        page.get_by_text("Preferences", exact=True).click()
         appearance = page.get_by_label("Appearance")
+        expect(appearance).to_be_visible()
         appearance.select_option("dark")
         expect(page.locator("body")).to_have_css("color-scheme", "dark")
         dark_background = page.locator("body").evaluate(
@@ -684,7 +684,9 @@ def test_market_filter_transition_withholds_previous_rows_and_keeps_mobile_retur
         page = browser.new_page(
             viewport={"width": 390, "height": 620}, is_mobile=True, has_touch=True
         )
-        page.goto(f"{base}/data?view=captures&search=Lakers&family=spread")
+        page.goto(
+            f"{base}/data?view=captures&event_id=lakers-fixture&search=Lakers&family=spread"
+        )
         filters = page.locator("#catalog-filters")
         spread_row = page.locator('[data-market="lakers-spread"]')
         open_history = spread_row.get_by_role("link", name="Offers & history")

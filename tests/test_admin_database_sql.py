@@ -1,16 +1,22 @@
 """Exercise the Admin read boundary with an isolated PostgreSQL database."""
 
 import asyncio
+from base64 import b64encode
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from aiohttp import web
+from aiohttp import ClientSession, UnixConnector, web
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
 from psycopg import errors
 
 from app.dashboard import admin_database as browser
+from app.dashboard.opportunity_board import create_app
+from app.dashboard.owner_session import OwnerSessions
 from app.dashboard.request_guard import dashboard_guard
 from app.storage import store
 
@@ -57,6 +63,71 @@ def test_postgres_enforces_read_only(database):
 
 def test_catalog_structure_and_paged_rows(database):
     asyncio.run(check_http(database))
+
+
+def test_owner_session_and_grants_protect_exact_job_reads(database, tmp_path):
+    async def check():
+        with database() as db:
+            db.execute('CREATE ROLE predict_admin_fixture_reader NOLOGIN')
+            db.execute('GRANT SET ON PARAMETER temp_file_limit TO predict_admin_fixture_reader')
+        try:
+            credentials = tmp_path / 'owner-auth'
+            credentials.write_text('test-owner $2b$04$' + 'x' * 53 + '\n')
+            owner = OwnerSessions(credentials, tmp_path / 'owner.sqlite3',
+                                  check=lambda password, _: password == b'fixture-pass')
+
+            def reader():
+                db = database()
+                try:
+                    db.execute('SET ROLE predict_admin_fixture_reader')
+                except Exception:
+                    db.close()
+                    raise
+                return db
+
+            with patch.object(browser, 'connect', reader):
+                app = create_app(current_provider=SimpleNamespace(database_mode=True))
+            app.middlewares.insert(0, owner.protect)
+            runner = web.AppRunner(app)
+            try:
+                await runner.setup()
+                with TemporaryDirectory(prefix='pdb-owner-', dir='/tmp') as directory:
+                    socket = str(Path(directory) / 'app.sock')
+                    await web.UnixSite(runner, socket).start()
+                    await verify_access(socket)
+            finally:
+                await runner.cleanup()
+        finally:
+            with database() as db:
+                db.execute('REVOKE SELECT ON public.mens_d1_job FROM predict_admin_fixture_reader')
+                db.execute('REVOKE SET ON PARAMETER temp_file_limit FROM predict_admin_fixture_reader')
+                db.execute('DROP ROLE predict_admin_fixture_reader')
+
+    async def verify_access(socket):
+        async with ClientSession(connector=UnixConnector(path=socket)) as client:
+            base = 'http://127.0.0.1:8784'
+            view = base + '/admin?section=database'
+            path = base + '/api/admin/database/record'
+            params = dict(schema='public', name='mens_d1_job', key=json.dumps(dict(
+                source='admin_fixture_source', game_date='2099-01-01', purpose='failed_exact')))
+            auth = {'Authorization': 'Basic ' + b64encode(b'test-owner:fixture-pass').decode('ascii')}
+            assert (await client.get(view)).status == 401
+            assert (await client.get(path, params=params)).status == 401
+            assert (await client.get(path, params=params,
+                                     headers={**auth, 'Sec-Fetch-Site': 'cross-site'})).status == 403
+            assert (await client.head(path, params=params, headers=auth)).status == 405
+            assert (await client.get(path, params=params, headers=auth)).status == 403
+            with database() as db:
+                db.execute('GRANT SELECT ON public.mens_d1_job TO predict_admin_fixture_reader')
+            assert (await client.get(view, headers=auth)).status == 200
+            async with client.get(path, params=params, headers=auth) as response:
+                assert response.status == 200
+                assert response.headers['Cache-Control'] == 'no-store'
+                packet = await response.json()
+                assert len(packet['rows']) == 1
+                assert packet['rows'][0][packet['columns'].index('last_reason')]['text'] == 'fixture_failure'
+
+    asyncio.run(check())
 
 
 async def check_http(database):
@@ -146,6 +217,7 @@ async def check_http(database):
     ('public', 'mens_d1_job', '{}'),
     ('public', 'mens_d1_job', 'not-json'),
     ('public', 'mens_d1_job', '[]'),
+    ('public', 'mens_d1_job', '{"source":"first","source":"second","game_date":"2026-12-19","purpose":"results"}'),
     ('public', 'mens_d1_job', json.dumps(dict(source='x', game_date='2026-02-30', purpose='results'))),
     ('public', 'mens_d1_job', json.dumps(dict(source='x', game_date='20261219', purpose='results'))),
     ('public', 'mens_d1_job', json.dumps(dict(source='x', game_date='2026-12-19', purpose='results', sql='x'))),

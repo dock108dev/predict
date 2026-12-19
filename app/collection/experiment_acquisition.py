@@ -519,7 +519,7 @@ class ExperimentAcquisition:
                               or at - self.last_outcome_recovery >= OUTCOME_RECOVERY_INTERVAL):
                 self.last_outcome_recovery = at
                 if recovered := experiment.recover_refused_outcome(
-                        db, at=at, leagues=aggregate_scope(self.service.config)):
+                        db, at=at, leagues=aggregate_scope(self.service.config), scope_reconciled=True):
                     tasks = experiment.due(db, at=recovered, limit=1, recheck_clock=True)
             return tasks[0] if tasks else None
 

@@ -14,7 +14,7 @@ durable experiment tickets. Preserve pregame acquisition, existing grades,
 source receipts, and venue settlement evidence. Make Admin the main entry for
 controls, operating records, data flow, mapping diagnostics, and the existing
 read-only database viewer. Group display preferences within Admin.
-[Engineering queue](../engineering/phase2-20261122/queue.md#december-19--workspace-cleanup-assignment)
+See the workspace cleanup entry in `docs/engineering/phase2-20261122/queue.md`.
 
 ## December 19 · Verify from Markets
 
@@ -23,7 +23,7 @@ phones. The read-only comparison reopens the exact quote, reads Production
 and signed Paper, and shows separate stake and net-win bases. No export or
 experiment decision is required. The guarded `b8db3438` installation passed
 the signed-in Markets check and desktop and phone regression coverage.
-[Hosted verification](../engineering/novig-one-quote-20261219.md#verify-from-markets)
+See the hosted verification in `docs/engineering/novig-one-quote-20261219.md`.
 
 ## December 19 · One Novig quote through Win $25 and Paper
 
@@ -38,11 +38,11 @@ The workflow and signed-in screens passed. A live
 read-only check traced displayed positive, negative and rounded-zero EV
 outside campaign selection. The verifier accepts exact Markets evidence
 links and exports at any displayed EV.
-[Implementation, trace and verification](../engineering/novig-one-quote-20261219.md)
+See the implementation and trace in `docs/engineering/novig-one-quote-20261219.md`.
 
 ## Current review · Novig and SportsGameOdds
 
-The [hosted flow audit](../engineering/novig-sgo-flow-audit-20261219.md)
+The hosted flow audit in `docs/engineering/novig-sgo-flow-audit-20261219.md`
 traces Novig prices and the configured SGO EV inputs through Markets,
 Games and Win $25. It records the shared working store, reader-specific
 expiry and main-line rules, and the proposed quote authority and
@@ -92,20 +92,20 @@ replay modeled 291 of 356 offers at the $25 posted-price budget with retained
 venue fees. The source-only Piedmont–Charleston Southern game remains
 visible. Paper decisions and grades remain tied to their frozen evidence.
 The hosted Novig paper week continues on its existing revision and owner.
-[Engineering plan, evidence and scope](../engineering/pregame-occurrence-matching-20261218.md)
+See the engineering plan in `docs/engineering/pregame-occurrence-matching-20261218.md`.
 
 The screenshot follow-up adds Binghamton–Niagara and New Haven–Stony
 Brook to the signed-in Games and Markets replay at both widths. Local
 revision `0bc966716fa9e6868a4c4f68ebed4024ee245d93` shows each once. New
 Haven detail retains the Novig source records at both exact start times.
-[Screenshot follow-up and evidence](../engineering/pregame-occurrence-matching-20261218.md#follow-up-on-the-630-pm-ncaab-slate)
+See the screenshot evidence in the same engineering plan.
 
 The authorized hosted release of `0bc966716fa9e6868a4c4f68ebed4024ee245d93`
 passed signed-in Games and Markets verification at phone and desktop
 widths. Colorado State–Nevada, Binghamton–Niagara and New Haven–Stony
 Brook each appeared once in both places. New Haven detail kept both exact
 Novig starts under one game.
-[Hosted verification](../engineering/pregame-occurrence-matching-20261218.md#authorized-hosted-release)
+The same engineering plan records the hosted verification.
 
 ## Novig final ten minutes
 

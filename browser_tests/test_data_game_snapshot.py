@@ -21,6 +21,7 @@ from app.dashboard import data_browser, market_history, research_api
 from app.dashboard.prepared_views import PreparedViews
 from app.dashboard.request_guard import dashboard_guard
 from app.dashboard.workspace_app import WORKSPACE_ASSETS
+from app.dashboard.workspace_routes import compatibility_middleware
 from app.research import experiment
 from app.storage import acquisition_snapshot, native_trading
 from app.storage.store import stamp
@@ -1043,6 +1044,7 @@ class DataGameSnapshot(PregameFixture):
 
     async def test_damaged_quote_snapshot_keeps_market_and_odds_pull_evidence(self):
         title = "Away at Home"
+        history = "/data?view=captures&event_id=source-game"
         with self.connect() as db:
             pull = self.start(db, game=title)
             self.publish(
@@ -1055,8 +1057,7 @@ class DataGameSnapshot(PregameFixture):
             page = await browser.new_page(viewport={"width": 390, "height": 650})
             reads = []
             page.on("request", lambda request: reads.append(request))
-            await page.goto(str(server.make_url("/data?view=captures")))
-            await page.goto(str(server.make_url("/data?view=history")))
+            await page.goto(str(server.make_url(history)))
             market = page.locator("#catalog-rows tr").filter(has_text=title).first
             await market.get_by_role("link", name="Offers & history").click()
             detail = page.locator("#game-content")
@@ -1098,7 +1099,7 @@ class DataGameSnapshot(PregameFixture):
                     "ALTER TABLE public.market_pull_evidence ENABLE TRIGGER market_pull_evidence_immutable"
                 )
 
-            await page.goto(str(server.make_url("/data?view=captures")))
+            await page.goto(str(server.make_url(history)))
             market = page.locator("#catalog-rows tr").filter(has_text=title).first
             async with page.expect_response("**/api/research/market?*") as opened:
                 await market.get_by_role("link", name="Offers & history").click()
@@ -1202,14 +1203,20 @@ class DataGameSnapshot(PregameFixture):
             offer=saved["id"],
             revision=saved["revision"],
         )
-        url = "/data?" + urlencode(exact)
+        url = "/game?" + urlencode(exact)
         app, _ = self.workspace()
+        app.middlewares.append(compatibility_middleware())
         async with TestServer(app) as server, async_playwright() as pw:
             browser = await pw.chromium.launch()
             page = await browser.new_page(viewport={"width": 390, "height": 660})
             reads = []
             page.on("request", lambda request: reads.append(urlsplit(request.url).path))
             await page.goto(str(server.make_url(url)))
+            assert urlsplit(page.url).path == "/data"
+            current = parse_qs(urlsplit(page.url).query)
+            assert {key: current.get(key) for key in exact} == {
+                key: [value] for key, value in exact.items()
+            }
             evidence = page.locator("#game-detail")
             await expect(
                 evidence.get_by_role("heading", name="Orlando Magic -1.5")
@@ -1280,9 +1287,13 @@ class DataGameSnapshot(PregameFixture):
                     game_reads.append((response.status, parse_qs(target.query)))
 
             page.on("response", observe)
-            await page.goto(str(server.make_url("/data?view=captures")))
+            await page.goto(
+                str(server.make_url("/data?view=captures&event_id=oregon-state"))
+            )
             await expect(page.locator("#catalog-status")).to_have_text("0 markets")
-            await page.goto(str(server.make_url("/data?view=history")))
+            await page.goto(
+                str(server.make_url("/data?view=history&event_id=oregon-state"))
+            )
             apply = filters.get_by_role("button", name="Apply filters")
             await expect(page.locator("#catalog")).to_have_attribute(
                 "aria-busy", "false"
@@ -1292,6 +1303,7 @@ class DataGameSnapshot(PregameFixture):
             await filters.get_by_label("Game", exact=True).fill("Oregon State")
             path, applied = await _applied_catalog_filters(page, apply)
             assert path == "/api/research/games"
+            assert applied["event_id"] == ["oregon-state"]
             assert applied["original_bookmaker_id"] == ["novig"]
             assert applied["search"] == ["Oregon State"]
             assert parse_qs(urlsplit(page.url).query).get("search") == ["Oregon State"]
@@ -1310,6 +1322,7 @@ class DataGameSnapshot(PregameFixture):
                     "game_id": game_id,
                     "reference_scope": query["reference_scope"][0],
                     "original_bookmaker_id": "novig",
+                    "event_id": "oregon-state",
                     "search": "Oregon State",
                     "sort": "ev_desc",
                 },
@@ -1435,21 +1448,23 @@ class DataGameSnapshot(PregameFixture):
             page = await browser.new_page(
                 viewport={"width": 390, "height": 650}, is_mobile=True, has_touch=True
             )
-            await page.goto(str(server.make_url("/data?view=captures")))
-            await page.goto(str(server.make_url("/data?view=history")))
             filters = page.locator("#catalog-filters")
             apply = filters.get_by_role("button", name="Apply filters")
-            await expect(page.locator("#catalog")).to_have_attribute(
-                "aria-busy", "false"
-            )
-            await filters.locator("#sport").select_option("NBA")
-            await filters.locator("#family").select_option("moneyline")
             for city in ("Sacramento", "Chicago"):
+                await page.goto(
+                    str(server.make_url("/data?view=captures&event_id=" + city.lower()))
+                )
+                await expect(page.locator("#catalog")).to_have_attribute(
+                    "aria-busy", "false"
+                )
+                await filters.locator("#sport").select_option("NBA")
+                await filters.locator("#family").select_option("moneyline")
                 await filters.get_by_label("Game", exact=True).fill(
                     f"Minnesota at {city}"
                 )
                 path, applied = await _applied_catalog_filters(page, apply)
                 assert path == "/api/research/markets"
+                assert applied["event_id"] == [city.lower()]
                 assert applied["sport"] == ["NBA"] and applied["family"] == [
                     "moneyline"
                 ]
@@ -1462,6 +1477,9 @@ class DataGameSnapshot(PregameFixture):
             await apply.click()
             await expect(page.locator("#catalog-status")).to_have_text("0 markets")
 
+            await page.goto(
+                str(server.make_url("/data?view=captures&event_id=cleveland"))
+            )
             await filters.get_by_label("Game", exact=True).fill("Miami")
             await filters.locator("#family").select_option("total")
             await apply.click()

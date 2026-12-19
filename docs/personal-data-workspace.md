@@ -3,6 +3,8 @@
 The remembered owner login covers Markets, Games, Experiments, Admin, collection
 controls, evidence downloads and APIs. [Open Predict](https://predict.dock108.dev/)
 
+<a id="dashboard"></a>
+
 ## Markets
 
 Dashboard opens **Upcoming markets** for the next 24 hours. Exact bets that meet
@@ -34,6 +36,8 @@ EV. The recorded EV uses the Markets stake and the fresh books show a
 separate $25 net-win model using the saved fair odds. This on-demand read
 creates no experiment decision or order.
 
+<a id="data"></a>
+
 ## Games
 
 **Games** opens upcoming main lines grouped by game. Search by team or narrow
@@ -56,6 +60,8 @@ scope, pull and receipt details with an archive-integrity status. Offers,
 calculations and exports that depend on that snapshot are unavailable. When
 original provider bytes fail verification, available normalized and Experiment
 records remain visible. An original download requires the verified exact bytes.
+
+<a id="dashboard-refresh"></a>
 
 ## Markets refresh
 

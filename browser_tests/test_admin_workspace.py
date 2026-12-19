@@ -1,6 +1,7 @@
 """Admin groups preserve independent controls and connect issues to retained evidence."""
 
 import asyncio
+import os
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -18,6 +19,7 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
         status = dict(
             dispatch_enabled=True,
             runtime_id="fixture-runtime",
+            candidate_digest="fixture-digest",
             config=dict(aggregate_provider="sportsgameodds"),
             data_runtime=dict(healthy=True, paused_sources=[]),
             sources=[],
@@ -37,7 +39,15 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                     next_action="Inspect the original request.",
                     attempt_id="fixture-attempt",
                     last_at="2026-12-19T15:00:00Z",
-                )
+                ),
+                dict(
+                    provider="service",
+                    code="database_unavailable",
+                    impact="A runtime-only failure without a request receipt.",
+                    runtime_id="fixture-runtime",
+                    attempt_id="fixture-runtime",
+                    last_at="2026-12-19T15:00:00Z",
+                ),
             ],
             worker_health=dict(
                 paper=dict(
@@ -46,6 +56,7 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                 )
             ),
         )
+        paper = dict(state="active", cutoff_at="2026-12-22T23:27:00Z")
 
         async def serve(route):
             request = route.request
@@ -68,6 +79,11 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
             elif url.path.startswith("/view/current/"):
                 await route.fulfill(path=ASSETS / Path(url.path).name)
             elif url.path == "/api/admin/status":
+                await route.fulfill(json=status)
+            elif url.path == "/api/admin/current" and request.method == "POST":
+                status["dispatch_enabled"] = (
+                    request.post_data_json["action"] == "recover"
+                )
                 await route.fulfill(json=status)
             elif url.path == "/api/workspace/status":
                 await route.fulfill(
@@ -106,11 +122,16 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                     json=dict(
                         live_configurations=[],
                         paper_connection=dict(state="verified"),
-                        paper_automation=dict(
-                            state="active", cutoff_at="2026-12-22T23:27:00Z"
-                        ),
+                        paper_automation=paper,
                     )
                 )
+            elif (
+                url.path == "/api/research/workspace/execution/paper/control"
+                and request.method == "POST"
+            ):
+                assert request.post_data_json == {"action": "stop"}
+                paper["state"] = "stopped"
+                await route.fulfill(json=dict(paper_automation=paper))
             elif url.path == "/api/admin/database/catalog":
                 await route.fulfill(
                     json=dict(
@@ -177,7 +198,11 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
 
         async with async_playwright() as runtime:
             browser = await runtime.chromium.launch()
-            page = await browser.new_page(viewport=dict(width=width, height=900))
+            page = await browser.new_page(
+                viewport=dict(width=width, height=900),
+                is_mobile=width == 390,
+                has_touch=width == 390,
+            )
             page.on("pageerror", lambda error: errors.append(str(error)))
             await page.route("**/*", serve)
             await page.goto("https://predict.fixture/admin")
@@ -208,11 +233,22 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
             await expect(page.locator("#failure-list")).to_contain_text(
                 "A source publication failed."
             )
+            await expect(page.locator("#failure-list")).to_contain_text(
+                "A runtime-only failure without a request receipt."
+            )
             await expect(
                 page.get_by_role("link", name="Trace request evidence")
             ).to_have_attribute(
                 "href", "/admin?section=data-flow&identity=fixture-attempt"
             )
+            assert await page.evaluate(
+                "document.documentElement.scrollWidth <= window.innerWidth"
+            )
+            if artifact := os.environ.get("PREDICT_CI_REPORT_ROOT"):
+                await page.screenshot(
+                    path=Path(artifact) / f"admin-operations-{width}.png",
+                    full_page=True,
+                )
             # The current mapping reason stays visible without conflating it with parser rejection.
             await page.goto("https://predict.fixture/admin?section=operations#mapping")
             await expect(page.locator("#mapping-exclusions")).to_contain_text(
@@ -244,6 +280,10 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
             await expect(page.locator("#db-catalog-summary")).to_contain_text(
                 "Read only"
             )
+            if artifact:
+                await page.screenshot(
+                    path=Path(artifact) / f"admin-exact-job-{width}.png"
+                )
             assert await page.evaluate(
                 "document.documentElement.scrollWidth <= window.innerWidth"
             )
@@ -262,6 +302,37 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                 "document.documentElement.scrollWidth <= window.innerWidth"
             )
             assert not writes
+
+            await page.goto(
+                "https://predict.fixture/admin?section=operations#collection"
+            )
+            await page.get_by_role(
+                "button", name="Stop Paper orders", exact=True
+            ).click()
+            await expect(page.locator("#paper-recheck-status")).to_have_text(
+                "New Paper orders are stopped."
+            )
+            await page.get_by_role("button", name="Stop collection", exact=True).click()
+            await expect(page.locator("#control-result")).to_contain_text(
+                "Collection stopped"
+            )
+            await page.get_by_role(
+                "button", name="Resume collection", exact=True
+            ).click()
+            await expect(page.locator("#collection-state")).to_have_text("Running")
+            await expect(page.locator("#paper-automation")).to_contain_text("Stopped")
+            assert writes == [
+                ("/api/research/workspace/execution/paper/control", {"action": "stop"}),
+                ("/api/admin/current", {"action": "stop"}),
+                (
+                    "/api/admin/current",
+                    dict(
+                        action="recover",
+                        runtime_id="fixture-runtime",
+                        candidate_digest="fixture-digest",
+                    ),
+                ),
+            ]
             assert not errors
             await browser.close()
 

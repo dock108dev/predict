@@ -327,10 +327,10 @@ def test_market_price_provenance_and_retired_watchlist_across_widths():
                 viewport={"width": width, "height": 900}, has_touch=width == 320
             )
             page.route("**/*", serve)
-            page.add_init_script(
+            page.goto("http://predict.fixture/")
+            page.evaluate(
                 """localStorage.setItem('predict-watchlist-v1', '[{"identity":"retained-entry"}]')"""
             )
-            page.goto("http://predict.fixture/")
             quote = page.locator("#dashboard-rows tr")
             for field, value in [
                 ("posted", "+300"),
@@ -364,6 +364,7 @@ def test_market_price_provenance_and_retired_watchlist_across_widths():
             expect(
                 detail.get_by_role("button", name="Save market", exact=True)
             ).to_have_count(0)
+            detail.locator("#dashboard-inspector-details > summary").click()
             expect(
                 detail.get_by_role("button", name="Follow offer", exact=True)
             ).to_be_visible()

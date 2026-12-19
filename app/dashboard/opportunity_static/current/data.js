@@ -265,6 +265,10 @@ async function showNativeObservation(query,version){
 }
 // One navigation read at a time. Back keeps only the newest pending selection.
 function workbenchView(){return ['pulls','checkpoints','populations','mens-d1','tables'].includes(state().get('evidence'));}
+function scopedHistoryDetail(query){
+ return Boolean(query.get('event_id'))&&!query.get('pull')?.startsWith('native:')&&
+  ['market','game','game_key'].some(key=>query.has(key));
+}
 function load(){
  const version=++sequence, dashboard=document.querySelector?.('[data-workspace-nav] a');
  if(dashboard)dashboard.href=dashboardReturnHref(state(),dashboardHref());
@@ -296,7 +300,7 @@ async function runLoad(version){
  $('data-filter-panel').hidden=native;
  const catalogStatus=$('catalog-status').parentElement;
  if(catalogStatus)catalogStatus.hidden=native;
- $('close-game').textContent='Back to games';
+ $('close-game').textContent=scopedHistoryDetail(query)&&query.has('market')?'Back to markets':'Back to games';
  $('catalog').hidden=native||Boolean(query.get('game')||query.get('game_key'));$('game-pagination').hidden=$('catalog').hidden;
  const historical=Boolean(query.get('view')==='history'||query.get('game')||query.get('game_key')||query.get('bet'));
  $('refresh-recent').hidden=true;
@@ -437,7 +441,14 @@ $('clear').onclick=()=>{const previous=state();if(previous.has('event_id')){cons
 $('refresh-recent').onclick=()=>{const q=state();for(const key of ['token','offset'])q.delete(key);navigate(q,true);};
 $('search-older-captures').onclick=()=>{$('data-filter-panel').open=true;$('date').focus();};
 for(const [id,direction]of [['previous',-1],['next',1]])$(id).onclick=()=>{const q=state(),offset=Number(q.get('offset')||0);q.set('offset',String(direction>0?frame.next_offset:Math.max(0,offset-Number(rowsPerPage(q)))));if(frame.token)q.set('token',frame.token);for(const key of ['market','market_tab','pull','offer','game','bet','revision','capture','record_offset'])q.delete(key);navigate(q);};
-$('close-game').onclick=()=>{const q=state();if(q.has('upcoming_game'))location.assign(upcomingGameHref(q));else location.assign('/games');};
+$('close-game').onclick=()=>{
+ const q=state();
+ if(scopedHistoryDetail(q)){
+  for(const key of ['market','market_tab','pull','offer','game','game_key','bet','revision','capture','record_offset'])q.delete(key);
+  navigate(q);
+ }else if(q.has('upcoming_game'))location.assign(upcomingGameHref(q));
+ else location.assign('/games');
+};
 $('close-detail').onclick=()=>$('input-detail').close();
 $('input-detail').addEventListener('close',()=>{inputCleanup?.();inputCleanup=null;if(suppressInputClose){suppressInputClose=false;return;}const q=state();for(const key of ['offer','bet','revision','saved_bet','selection','line','id','bet_id','quote_key','contract'])q.delete(key);if(!hasSavedSession(q))q.delete('capture');history.pushState(null,'',gamesPath+'?'+q);restoreMarketPosition(q);});
 $('experiment-detail').addEventListener('close',()=>{if(suppressExperimentClose){suppressExperimentClose=false;return;}const q=state();if(q.get('capture')==='checkpoints'){q.delete('capture');q.delete('case');history.pushState(null,'',gamesPath+'?'+q);}});

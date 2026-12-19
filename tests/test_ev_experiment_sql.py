@@ -335,9 +335,12 @@ class ExperimentSQL(LatestBoardFixture):
 
         with self.connect() as db, patch.object(owner, 'MAX_ACTIVE_GAMES', 2):
             first_id, first = self.setup_game(db)
+            durable_trade(db, first_id)
             kickoff = owner.stamp(first['starts_at'])
             other = self.event(key='still-active', starts=kickoff + timedelta(hours=12))
             self.assertEqual(owner.discover(db, [other])['discovered'], 1)
+            other_id = owner._game_identity(other)
+            durable_trade(db, other_id)
             saved = owner.export_game(db, first_id)
 
             # The initial result window is over. A later bounded window still
@@ -363,6 +366,8 @@ class ExperimentSQL(LatestBoardFixture):
                 self.assertEqual(owner.discover(db, [next_game])['refused'], 1)
                 self.assertEqual(owner.status(db)['last_refusal'], 'research_retention_capacity')
             self.assertEqual(owner.discover(db, [next_game])['discovered'], 1)
+            jobs = db.execute("SELECT game_id FROM ev_experiment_task WHERE checkpoint='outcome'").fetchall()
+            self.assertEqual({job['game_id'] for job in jobs}, {first_id, other_id})
 
             status = owner.status(db)
             self.assertEqual((status['games'], status['active_games'], status['complete_checkpoint_games']), (3, 2, 1))
@@ -713,6 +718,37 @@ class ExperimentSQL(LatestBoardFixture):
             after = db.execute("SELECT * FROM ev_experiment_task WHERE checkpoint='outcome'").fetchone()
             self.assertEqual((after['state'], after['attempts'], after['refusals']), ('exhausted', 1, 1))
             self.assertEqual(after['first_refused_at'], refused['first_refused_at'])
+
+    async def test_paid_correction_windows_keep_newer_authoritative_final(self):
+        with self.connect() as db:
+            first_at = self.now
+            start = first_at-timedelta(hours=3)
+            game = self.event(starts=start)
+            owner.discover(db, [game], at=start-timedelta(hours=1))
+            game_id = owner._game_identity(game)
+            durable_trade(db, game_id)
+            [claim] = owner.due(db, at=first_at)
+            stale = dict(source='sportsgameodds', event_id=game['source_event_id'], league='NBA',
+                         home='home', away='away', starts_at=game['starts_at'], final=True,
+                         home_score='85', away_score='100', received_at=owner.clock(first_at),
+                         knowledge_at=owner.clock(first_at))
+            self.advance(first_at+timedelta(minutes=1))
+            authoritative = dict(stale, home_score='105', received_at=owner.clock(self.now),
+                                 knowledge_at=owner.clock(self.now))
+            self.assertEqual(owner.observe_outcomes(db, [authoritative], at=self.now)['matched'], 1)
+            before = db.execute('SELECT outcome_id FROM ev_experiment_game').fetchone()['outcome_id']
+            self.assertEqual(owner.capture_outcome(db, game_id, stale, token=claim['token'])['state'], 'unchanged')
+
+            self.advance(start+timedelta(hours=4))
+            [claim] = owner.due(db, at=self.now)
+            no_result = dict(stale, final=False, home_score=None, away_score=None,
+                             reason='sporting_result_score_missing', received_at=owner.clock(self.now),
+                             knowledge_at=owner.clock(self.now))
+            self.assertEqual(owner.capture_outcome(db, game_id, no_result, token=claim['token'])['state'], 'unchanged')
+            self.assertEqual(db.execute('SELECT outcome_id FROM ev_experiment_game').fetchone()['outcome_id'], before)
+            after = db.execute("""SELECT result_id,attempts,slot_index FROM ev_experiment_task
+                WHERE checkpoint='outcome'""").fetchone()
+            self.assertEqual(after, dict(result_id=before, attempts=2, slot_index=2))
 
     async def test_same_score_nhl_outcomes_retain_new_period_proof_without_losing_it_on_repeats(self):
         from app.collection.sgo_game_results import observations

@@ -339,6 +339,8 @@ def _active_game_count(db, at):
 
 
 def discover(db, events, *, at=None):
+    from . import result_scope
+
     at = at or utc()
     policy = activate(db, at=at)
     result = dict(discovered=0, rescheduled=0, cancelled=0, outside_window=0, refused=0)
@@ -391,8 +393,6 @@ def discover(db, events, *, at=None):
                             VALUES(%s,%s,%s,%s,%s,%s,%s)""", (game_id, checkpoint, schedule_id,
                             state, target, deadline, "late_discovery_no_pre_target_baseline" if state == "missed" else "cancelled" if state == "cancelled" else None))
                     _admit(db, 0)
-                    from . import result_scope
-
                     result_scope.schedule(db, game_id, at=at)
                     result["discovered"] += 1
                 else:
@@ -424,20 +424,17 @@ def discover(db, events, *, at=None):
                             last_reason=CASE WHEN %s THEN 'rescheduled_outside_24h; early_not_yet_frozen' ELSE last_reason END
                             WHERE game_id=%s AND checkpoint='early'""",
                             (schedule_id,early_target,starts,early_state,early_deferred or cancelled,early_deferred,row["id"]))
-                    for checkpoint, target, deadline in (
-                        ("late", stamp(schedule["target_at"]), stamp(schedule["deadline_at"])),
-                        ("outcome", starts+timedelta(seconds=OUTCOME_OFFSETS[0]), starts+timedelta(seconds=OUTCOME_OFFSETS[0]+OUTCOME_WINDOW_SECONDS)),
-                    ):
-                        state = "cancelled" if cancelled else "missed" if at > deadline else "pending"
-                        db.execute("""UPDATE public.ev_experiment_task SET schedule_id=%s,state=%s,target_at=%s,
-                            deadline_at=%s,token=NULL,claimed_at=NULL,slot_index=0,result_id=NULL,
-                            last_reason=%s,updated_at=clock_timestamp() WHERE game_id=%s AND checkpoint=%s""",
-                            (schedule_id, state, target, deadline, "cancelled" if cancelled else
-                             "rescheduled_after_checkpoint" if checkpoint == "late" and row["late_id"] else None,
-                             row["id"], checkpoint))
+                    target, deadline = stamp(schedule["target_at"]), stamp(schedule["deadline_at"])
+                    state = "cancelled" if cancelled else "missed" if at > deadline else "pending"
+                    db.execute("""UPDATE public.ev_experiment_task SET schedule_id=%s,state=%s,target_at=%s,
+                        deadline_at=%s,token=NULL,claimed_at=NULL,slot_index=0,result_id=NULL,
+                        last_reason=%s,updated_at=clock_timestamp() WHERE game_id=%s AND checkpoint='late'""",
+                        (schedule_id, state, target, deadline, "cancelled" if cancelled else
+                         "rescheduled_after_checkpoint" if row["late_id"] else None, row["id"]))
                     if cancelled:
                         db.execute("UPDATE public.ev_experiment_task SET state='cancelled',last_reason='cancelled' WHERE game_id=%s AND checkpoint='early' AND state<>'captured'", (row["id"],))
                     current_game = db.execute("SELECT * FROM public.ev_experiment_game WHERE id=%s", (row["id"],)).fetchone()
+                    result_scope.schedule_changed(db, current_game, at=at)
                     _comparison(db, current_game, committed=True)
                     _admit(db, 0)
                     result["cancelled"] += int(cancelled)
@@ -585,12 +582,13 @@ def _advance_outcome(db, task, event, at, *, reason=None):
                    (index, skipped, target, target+timedelta(seconds=OUTCOME_WINDOW_SECONDS), reason, task["game_id"]))
 
 
-def recover_refused_outcome(db, *, at, leagues):
+def recover_refused_outcome(db, *, at, leagues, scope_reconciled=False):
     """Reopen one recent, never-dispatched outcome after storage recovers."""
     from . import result_scope
 
-    result_scope.reconcile(db, at=at)
-    selection = """SELECT t.game_id,t.schedule_id FROM public.ev_experiment_task t
+    if not scope_reconciled:
+        result_scope.reconcile(db, at=at)
+    selection = """SELECT t.game_id,t.schedule_id,g.event FROM public.ev_experiment_task t
         JOIN public.ev_experiment_game g ON (g.id,g.schedule_id)=(t.game_id,t.schedule_id)
         WHERE t.checkpoint='outcome' AND t.state='refused' AND t.last_reason=%s
           AND t.attempts=0 AND t.refusals=1 AND t.result_id IS NULL AND g.outcome_id IS NULL
@@ -605,7 +603,7 @@ def recover_refused_outcome(db, *, at, leagues):
     with db.transaction():
         _lock(db)
         row = db.execute(selection + ' FOR UPDATE OF t SKIP LOCKED', params).fetchone()
-        if not row:
+        if not row or result_scope.reason(db, row):
             return None
         try:
             _admit(db, MIN_CHECKPOINT_RUNWAY)
@@ -1068,6 +1066,24 @@ def capture(db, game_id, checkpoint, snapshot, *, token=None, requested_at=None,
                          failure_checked_at=clock(checked_at) if checked_at else None))
 
 
+def _result_updates(source, received, prior_value, league):
+    from app.collection.sgo_game_results import TERMINAL_DISPUTES
+
+    if prior_value is None:
+        return True
+    prior = prior_value['data']
+    prior_source = prior.get('source_result') or {}
+    if received < stamp(prior['observed_at']):
+        return False
+    if (not source['final'] and source.get('reason') not in TERMINAL_DISPUTES
+            and (prior['final'] or prior_source.get('reason') in TERMINAL_DISPUTES)):
+        return False
+    signature = (bool(source['final']), source.get('reason'), source.get('home_score'), source.get('away_score'))
+    prior_signature = (bool(prior['final']), prior_source.get('reason'), prior.get('home_score'), prior.get('away_score'))
+    proof = source.get('nhl_scoring') if league == 'NHL' and source['final'] else None
+    return signature != prior_signature or (proof is not None and proof != prior_source.get('nhl_scoring'))
+
+
 def capture_outcome(db, game_id, observation, *, token=None, requested_at=None,
                     received_at=None, known_at=None, scope=None):
     try:
@@ -1092,6 +1108,11 @@ def capture_outcome(db, game_id, observation, *, token=None, requested_at=None,
             known = stamp(known_at or source["knowledge_at"])
             if not received <= known <= now or received < stamp(game["event"]["starts_at"]):
                 raise ValueError("experiment_outcome_clock_order")
+            prior_id, prior = result_scope.retained_outcome_value(db, game['event'], game['outcome_id'])
+            if not _result_updates(source, received, prior, game['event']['league']):
+                reason = 'sporting_result_no_authoritative_change'
+                _advance_outcome(db, task, game['event'], now, reason=reason)
+                return dict(state='unchanged', reason=reason, id=prior_id, game_id=game_id)
             data = dict(source=source["source"], published_at=source.get("published_at"),
                 observed_at=clock(received), final=source["final"],
                 result=source.get("result") or ("completed" if source["final"] else "unresolved"),
@@ -1157,21 +1178,10 @@ def observe_outcomes(db, observations, *, at=None):
                 if (source.get("home"), source.get("away")) != (event["home"], event["away"]):
                     source = dict(source, final=False, reason="sporting_result_canonical_role_mapping_changed")
                     source.pop("nhl_scoring", None)
-                signature = (bool(source["final"]), source.get("reason"),
-                             source.get("home_score"), source.get("away_score"))
-                if game["outcome_id"]:
-                    index = _closure(db, [game["outcome_id"]])
-                    prior_value = _value(index[game["outcome_id"]], index)
-                    prior = prior_value["data"]
-                    prior_source = prior.get("source_result") or {}
-                    prior_signature = (bool(prior["final"]), prior_source.get("reason"),
-                                       prior.get("home_score"), prior.get("away_score"))
-                    proof = source.get("nhl_scoring") if event["league"] == "NHL" and source["final"] else None
-                    enriched = proof is not None and proof != prior_source.get("nhl_scoring")
-                    if (received < stamp(prior["observed_at"]) or (signature == prior_signature
-                            and prior_value.get("schedule_id") == target['schedule_id'] and not enriched)):
-                        counts["unchanged"] += 1
-                        continue
+                _, prior_value = result_scope.retained_outcome_value(db, event, game["outcome_id"])
+                if not _result_updates(source, received, prior_value, event['league']):
+                    counts['unchanged'] += 1
+                    continue
                 value = dict(data=dict(source=source["source"], published_at=source.get("published_at"),
                     observed_at=source["received_at"], final=bool(source["final"]),
                     result="completed" if source["final"] else "unresolved",
@@ -1183,7 +1193,10 @@ def observe_outcomes(db, observations, *, at=None):
                 identity, size = _write(db, "outcome", value, game_id=game["id"], checkpoint="outcome")
                 db.execute("UPDATE public.ev_experiment_game SET outcome_id=%s,unique_payload_bytes=unique_payload_bytes+%s,updated_at=clock_timestamp() WHERE id=%s", (identity,size,game["id"]))
                 if source["final"]:
-                    db.execute("UPDATE public.ev_experiment_task SET result_id=%s,updated_at=clock_timestamp() WHERE game_id=%s AND checkpoint='outcome'", (identity,game["id"]))
+                    db.execute("""UPDATE public.ev_experiment_task SET result_id=%s,updated_at=clock_timestamp()
+                        WHERE game_id=%s AND checkpoint='outcome' AND schedule_id IN (%s,%s)""",
+                        (identity, game["id"], target['schedule_id'], game['schedule_id']
+                         if result_scope.occurrence(game['event']) == result_scope.occurrence(event) else None))
                 counts["matched"] += 1
         except Exception as exc:
             if not records._retention_failure(exc):

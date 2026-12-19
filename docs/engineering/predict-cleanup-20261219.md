@@ -1,8 +1,46 @@
 # Predict workspace cleanup — December 19, 2026
 
-Status: integrated in the existing `main` working copy; **not committed or deployed**.
-The release acceptance is blocked by this execution environment. No new installed
-revision or rendered phone/desktop result is claimed.
+The original implementation was integrated locally. The handoff below preserves
+the first executor’s blocked results. Release acceptance resumed from the same
+checkout on a Mac with PostgreSQL 16, Chromium, GitHub and hosted access.
+
+## Acceptance continuation
+
+The implementation reached `main` in `8cce8b38` and `ebd45603` while local
+verification was in progress. The first hosted candidate failed preflight before
+deployment. Its disposable SQL fixture inserted a failed job before loading the
+schema, and its browser fixture tried to reopen evidence through the retired
+broad history route. A follow-up run also exposed a capacity fixture that still
+expected unbet outcome work. Both workflows stopped before deployment.
+[Original check](https://github.com/dock108dev/predict/actions/runs/50521733486) ·
+[Follow-up check](https://github.com/dock108dev/predict/actions/runs/50521830266)
+
+The working checkout reproduced a product defect in the result queue.
+Schedule discovery reset outcome work to a new kickoff before evaluating the
+ticket’s frozen occurrence. The repair keeps outcome transitions in the ticket
+scope, retains the original result and accounting, and checks the exact
+occurrence before dispatch and write. A stale receipt or a transient no-score
+response can no longer replace a newer final during a bounded correction slot.
+The Games recheck also restored the
+contextual return to the selected event’s saved markets and verified exact
+quote bookmarks as their original snapshots rotated. Admin was rendered at
+390 and 1360 px. Published guide links and the old documentation anchors
+validate alongside the new Admin and Games names.
+
+The local disposable PostgreSQL lifecycle matrix passed 154 cases and 14
+subtests. The final correction and recovery delta passed 13 focused SQL cases.
+The Admin SQL role checks passed 22 cases, including exact failed-job access.
+The nine scoped Games browser cases, Markets Follow and signed Verify, and
+the six Admin-related Chromium cases passed. The release-selected portable
+worktree run passed 696 cases and 43 subtests. The package smoke installed
+the wheel in a disposable environment and opened the HTTP routes. The normal
+local app restarted at port 8786 and returned read-ready health.
+
+Fresh hosted readback before rollout found healthy web, collector and archive
+on `b8db3438` and schema 154. The comparable outcome inventory at 18:13 UTC
+found 157 pending or claimed tasks, of which seven joined to a modeled trade on
+the same schedule. The comparison covers the first-decision ledger. The
+acceptance evidence is under `.local/predict-cleanup-20261219/`.
 
 ## Entry and preserved authority
 
@@ -81,7 +119,7 @@ dispatch commits its durable dispatch evidence as the collector handoff; under
 the existing role boundary, the collector creates the task on its next turn.
 Unsigned local intents and known no-send responses do not qualify on their own.
 
-## Verification and release blockers
+## Original executor verification and blockers
 
 The detailed command outputs are retained under `.local/cleanup-20261219/`.
 The integrated focused run passed 100 tests with 7 SQL-dependent cases skipped.
@@ -110,8 +148,6 @@ The following acceptance remains unverified:
   Existing user edits were not removed to make that check pass. The broad format
   check also finds four untouched baseline files; changed formatted files pass.
 
-The exact last verified installed revision remains the supplied baseline
-`b8db3438739a46275ce33d8a1ef2ad2e07b5041f`; its current hosted image identities
-were not freshly reverified. Completion requires the existing PostgreSQL/browser
-checks and established guarded CI delivery in an environment with those
-capabilities, followed by installed-revision and saved-control comparison.
+At that checkpoint, the exact last verified installed revision was the supplied
+baseline `b8db3438739a46275ce33d8a1ef2ad2e07b5041f`. See the acceptance continuation
+above for the later verification and release attempt.

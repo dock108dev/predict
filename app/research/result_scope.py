@@ -104,7 +104,7 @@ def reason(db, game):
 def schedule(db, game_id, *, at=None):
     """Commit one shared bounded job with the durable ticket transaction."""
     game = db.execute('SELECT * FROM public.ev_experiment_game WHERE id=%s', (game_id,)).fetchone()
-    if not game or reason(db, game):
+    if not game or _cancelled(game) or reason(db, game):
         return False
     _schedule_known(db, game)
     return True
@@ -154,13 +154,67 @@ def _schedule_known(db, game):
     db.execute('''INSERT INTO public.ev_experiment_task
         (game_id,checkpoint,schedule_id,state,target_at,deadline_at)
         VALUES(%s,'outcome',%s,'pending',%s,%s)
-        ON CONFLICT(game_id,checkpoint) DO UPDATE SET schedule_id=excluded.schedule_id,
-          state='pending',
-          target_at=CASE WHEN ev_experiment_task.attempts=0 THEN excluded.target_at ELSE ev_experiment_task.target_at END,
-          deadline_at=CASE WHEN ev_experiment_task.attempts=0 THEN excluded.deadline_at ELSE ev_experiment_task.deadline_at END,
-          last_reason=NULL,updated_at=clock_timestamp()
-        WHERE ev_experiment_task.state='excluded' AND ev_experiment_task.attempts<%s''',
-        (game['id'], game['schedule_id'], target, deadline, len(experiment.OUTCOME_OFFSETS)))
+        ON CONFLICT(game_id,checkpoint) DO NOTHING''',
+        (game['id'], game['schedule_id'], target, deadline))
+
+
+def _cancelled(game):
+    return game['event'].get('status', {}).get('cancelled') is True
+
+
+def _pause(db, game_id, *, state, reason):
+    # A claimed slot may already have dispatched. Do not make it available
+    # again if the provider later restores this occurrence.
+    return db.execute('''UPDATE public.ev_experiment_task SET state=%s,last_reason=%s,
+        slot_index=slot_index+CASE WHEN state IN ('claimed','final') AND attempts>0 THEN 1 ELSE 0 END,
+        token=NULL,claimed_at=NULL,updated_at=clock_timestamp()
+        WHERE game_id=%s AND checkpoint='outcome'
+          AND (state,last_reason) IS DISTINCT FROM (%s,%s)''',
+        (state, reason, game_id, state, reason)).rowcount
+
+
+def _resume(db, task, game, *, at):
+    from . import experiment
+
+    index = experiment._closure(db, [task['schedule_id']])
+    prior = experiment._value(index[task['schedule_id']], index)['event']
+    same_occurrence = occurrence(prior) == occurrence(game['event'])
+    slot = task['slot_index'] if same_occurrence else 0
+    if same_occurrence and task['state'] in ('final', 'claimed') and task['attempts']:
+        slot += 1
+    start = stamp(game['event']['starts_at'])
+    skipped = task['skipped_windows']
+    if task['attempts'] >= len(experiment.OUTCOME_OFFSETS):
+        slot = len(experiment.OUTCOME_OFFSETS)
+    while (slot < len(experiment.OUTCOME_OFFSETS)
+           and start+timedelta(seconds=experiment.OUTCOME_OFFSETS[slot]
+                               + experiment.OUTCOME_WINDOW_SECONDS) < at):
+        slot += 1
+        skipped += 1
+    active = slot < len(experiment.OUTCOME_OFFSETS)
+    target = start+timedelta(seconds=experiment.OUTCOME_OFFSETS[min(slot, len(experiment.OUTCOME_OFFSETS)-1)])
+    return db.execute('''UPDATE public.ev_experiment_task SET state=%s,schedule_id=%s,
+        target_at=%s,deadline_at=%s,slot_index=%s,skipped_windows=%s,last_reason=%s,
+        token=NULL,claimed_at=NULL,updated_at=clock_timestamp()
+        WHERE game_id=%s AND checkpoint='outcome' ''',
+        ('pending' if active else 'exhausted', game['schedule_id'], target,
+         target+timedelta(seconds=experiment.OUTCOME_WINDOW_SECONDS), slot, skipped,
+         'sporting_result_correction_window' if active else 'postgame_followup_exhausted', game['id'])).rowcount
+
+
+def schedule_changed(db, game, *, at):
+    """Revoke an obsolete provider-ID claim without disturbing retained evidence."""
+    if why := reason(db, game):
+        _pause(db, game['id'], state='excluded', reason=why)
+    elif _cancelled(game):
+        _pause(db, game['id'], state='cancelled', reason='cancelled')
+    else:
+        task = db.execute("""SELECT * FROM public.ev_experiment_task
+            WHERE game_id=%s AND checkpoint='outcome' FOR UPDATE""", (game['id'],)).fetchone()
+        if task:
+            _resume(db, task, game, at=at)
+        else:
+            _schedule_known(db, game)
 
 
 def reconcile(db, *, at):
@@ -173,10 +227,11 @@ def _reconcile_locked(db, *, at):
     from . import experiment
 
     floor = at-timedelta(seconds=experiment.OUTCOME_OFFSETS[-1] + experiment.OUTCOME_WINDOW_SECONDS)
-    rows = db.execute('''SELECT t.*,g.event,g.id FROM public.ev_experiment_task t
+    rows = db.execute('''SELECT t.*,g.event,g.id,g.schedule_id AS current_schedule_id
+        FROM public.ev_experiment_task t
         JOIN public.ev_experiment_game g ON g.id=t.game_id
         WHERE checkpoint='outcome' AND (t.state IN ('pending','claimed','refused')
-          OR (t.state IN ('final','excluded') AND t.attempts<%s
+          OR (t.state IN ('final','excluded','cancelled') AND t.attempts<%s
             AND (g.event->>'starts_at')::timestamptz>=%s))
         FOR UPDATE OF t SKIP LOCKED''',
         (len(experiment.OUTCOME_OFFSETS), floor)).fetchall()
@@ -197,34 +252,15 @@ def _reconcile_locked(db, *, at):
     for row in rows:
         targets = eligible.get(row['id'], set())
         if occurrence(row['event']) not in targets:
-            if row['state'] in ('final', 'excluded'):
-                continue
             why = CHANGED if targets else EXCLUDED
-            changed += db.execute('''UPDATE public.ev_experiment_task SET state='excluded',last_reason=%s,
-                token=NULL,claimed_at=NULL,updated_at=clock_timestamp()
-                WHERE game_id=%s AND checkpoint='outcome' AND state IN ('pending','claimed','refused')''',
-                (why, row['game_id'])).rowcount
-        elif row['state'] in ('final', 'excluded'):
-            # Legacy final jobs stopped immediately. Resume only remaining
-            # bounded slots; spent attempts, result pointers and holds survive.
-            start = stamp(row['event']['starts_at'])
-            slot = row['slot_index'] + int(row['state'] == 'final' and row['attempts'] > 0)
-            skipped = row['skipped_windows']
-            while (slot < len(experiment.OUTCOME_OFFSETS)
-                   and start+timedelta(seconds=experiment.OUTCOME_OFFSETS[slot]
-                                       + experiment.OUTCOME_WINDOW_SECONDS) < at):
-                slot += 1
-                skipped += 1
-            if slot < len(experiment.OUTCOME_OFFSETS):
-                target = start+timedelta(seconds=experiment.OUTCOME_OFFSETS[slot])
-                changed += db.execute('''UPDATE public.ev_experiment_task SET state='pending',
-                    target_at=%s,deadline_at=%s,slot_index=%s,skipped_windows=%s,
-                    last_reason='sporting_result_correction_window',updated_at=clock_timestamp()
-                    WHERE game_id=%s AND checkpoint='outcome' AND state IN ('final','excluded') ''',
-                    (target, target+timedelta(seconds=experiment.OUTCOME_WINDOW_SECONDS), slot, skipped,
-                     row['game_id'])).rowcount
+            changed += _pause(db, row['game_id'], state='excluded', reason=why)
+        elif _cancelled(row):
+            changed += _pause(db, row['game_id'], state='cancelled', reason='cancelled')
+        elif row['state'] in ('final', 'excluded', 'cancelled') or row['schedule_id'] != row['current_schedule_id']:
+            game = dict(row, schedule_id=row['current_schedule_id'])
+            changed += _resume(db, row, game, at=at)
     for game in missing:
-        if occurrence(game['event']) in eligible.get(game['id'], set()):
+        if not _cancelled(game) and occurrence(game['event']) in eligible.get(game['id'], set()):
             _schedule_known(db, game)
     return changed
 
@@ -244,14 +280,17 @@ def matching_target(db, source):
 
 def match(targets, source):
     for target in targets:
-        event = target['event']
-        if (source.get('event_id') == event['source_event_id']
-                and event['provider'] == 'sportsgameodds' and source.get('league') == event['league']
-                and stamp(source['starts_at']) == stamp(event['starts_at'])
-                and ((source.get('home'), source.get('away')) == (event['home'], event['away'])
-                     or source.get('reason') == 'sporting_result_canonical_role_mapping_changed')):
+        if _source_matches(target['event'], source):
             return target
     return None
+
+
+def _source_matches(event, source):
+    return (source.get('event_id') == event['source_event_id']
+            and event['provider'] == 'sportsgameodds' and source.get('league') == event['league']
+            and source.get('starts_at') and stamp(source['starts_at']) == stamp(event['starts_at'])
+            and ((source.get('home'), source.get('away')) == (event['home'], event['away'])
+                 or source.get('reason') == 'sporting_result_canonical_role_mapping_changed'))
 
 
 def receipt_targets(db, sources):
@@ -314,7 +353,7 @@ def describe(db, row):
                 evidence_url='/api/research/workspace/result-evidence/' + result_id if result_id else None)
 
 
-def retained_outcome(db, event, head):
+def retained_outcome_value(db, event, head):
     """Newest immutable observation of this exact frozen occurrence."""
     from . import experiment
 
@@ -322,10 +361,12 @@ def retained_outcome(db, event, head):
         retained = experiment._closure(db, [head])
         value = experiment._value(retained[head], retained)
         source = value['data'].get('source_result') or {}
-        if (source.get('event_id') == event['source_event_id'] and source.get('league') == event['league']
-                and source.get('starts_at') and stamp(source['starts_at']) == stamp(event['starts_at'])
-                and ((source.get('home'), source.get('away')) == (event['home'], event['away'])
-                     or source.get('reason') == 'sporting_result_canonical_role_mapping_changed')):
-            return head
+        if _source_matches(event, source):
+            return head, value
         head = value.get('supersedes_id')
-    return None
+    return None, None
+
+
+def retained_outcome(db, event, head):
+    identity, _ = retained_outcome_value(db, event, head)
+    return identity

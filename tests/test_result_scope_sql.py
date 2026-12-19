@@ -156,7 +156,7 @@ class TicketResultScopeSQL(PregameFixture):
             self.assertEqual(db.execute('SELECT payload FROM paper_first_decision_grade').fetchone()['payload']['tickets'][ticket['ticket']['id']]['state'], 'win')
             old_outcome = result_scope.describe(db, ticket)['result_id']
             newer_ticket = durable_trade(db, game_id, campaign='replacement-occurrence-fixture')
-            replacement_at = datetime.now(timezone.utc)
+            replacement_at = now+timedelta(seconds=3)
             replacement = dict(source, starts_at=moved['starts_at'],
                                received_at=replacement_at.isoformat(), knowledge_at=replacement_at.isoformat())
             self.assertEqual(experiment.observe_outcomes(db, [replacement], at=replacement_at)['matched'], 1)
@@ -167,10 +167,12 @@ class TicketResultScopeSQL(PregameFixture):
             self.assertEqual(result_scope.describe(db, ticket)['result_id'], old_outcome)
             self.assertNotEqual(result_scope.describe(db, newer_ticket)['result_id'], old_outcome)
             self.assertEqual(paper_live_results.publish(db), 0)
-            later = datetime.now(timezone.utc)
+            # The delayed original-occurrence correction can be older than the
+            # replacement's receipt while still superseding the original result.
+            later = now+timedelta(seconds=1)
             cancelled = dict(source, final=False, reason='sporting_result_cancelled',
                              received_at=later.isoformat(), knowledge_at=later.isoformat())
-            self.assertEqual(experiment.observe_outcomes(db, [cancelled], at=later)['matched'], 1)
+            self.assertEqual(experiment.observe_outcomes(db, [cancelled], at=replacement_at)['matched'], 1)
             self.assertEqual(paper_live_results.publish(db), 2)
             self.assertEqual(result_scope.describe(db, ticket)['reason'], 'sporting_result_cancelled')
             self.assertEqual(db.execute('SELECT payload FROM paper_first_decision WHERE campaign_id=%s', (ticket['campaign_id'],)).fetchone()['payload'], original)
@@ -191,6 +193,32 @@ class TicketResultScopeSQL(PregameFixture):
             result_scope.reconcile(db, at=now)
             task = db.execute("SELECT state,attempts,slot_index FROM ev_experiment_task WHERE checkpoint='outcome'").fetchone()
             self.assertEqual(task, dict(state='pending', attempts=1, slot_index=1))
+
+    async def test_reschedule_revokes_claim_and_restoring_original_does_not_reuse_slot(self):
+        now = datetime.now(timezone.utc)
+        start = now-timedelta(hours=3, minutes=1)
+        parsed = parse_page(encoded(source_data(start, final=True)), now.isoformat())
+        with self.connect() as db:
+            [game_id] = self.declare(db, parsed).values()
+            durable_trade(db, game_id)
+            [claimed] = experiment.due(db, at=now)
+            self.assertEqual(claimed['checkpoint'], 'outcome')
+            self.assertTrue(experiment.task_authorized(db, claimed['token'], at=now))
+
+            old = claimed['event']
+            moved = dict(old, starts_at=(start+timedelta(days=1)).isoformat())
+            experiment.discover(db, [moved], at=now)
+            self.assertFalse(experiment.task_authorized(db, claimed['token'], at=now))
+            task = db.execute("""SELECT state,last_reason,attempts,slot_index,token,schedule_id
+                FROM ev_experiment_task WHERE checkpoint='outcome'""").fetchone()
+            self.assertEqual(task, dict(state='excluded', last_reason=result_scope.CHANGED, attempts=1,
+                                        slot_index=1, token=None, schedule_id=claimed['schedule_id']))
+
+            experiment.discover(db, [old], at=now)
+            self.assertEqual([t for t in experiment.due(db, at=now, limit=8) if t['checkpoint'] == 'outcome'], [])
+            [next_claim] = [t for t in experiment.due(db, at=start+timedelta(hours=4), limit=8)
+                            if t['checkpoint'] == 'outcome']
+            self.assertEqual((next_claim['attempt'], next_claim['outcome_slot_index']), (2, 1))
 
     async def test_signed_execution_ticket_is_a_target_without_a_modeled_trade(self):
         now = datetime.now(timezone.utc)

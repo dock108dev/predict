@@ -65,7 +65,7 @@ function renderOperatingEvidence(s){
   if(issue.impact)item.append(node('p',issue.impact));
   if(issue.next_action)item.append(node('p',issue.next_action));
   item.append(node('p','Last observed '+clock(issue.last_at)+(issue.occurrences?' · '+issue.occurrences+' occurrences':'')));
-  if(issue.attempt_id)item.append(evidenceLink('Trace request evidence',{section:'data-flow',identity:issue.attempt_id}));
+  if(issue.attempt_id&&issue.attempt_id!==issue.runtime_id)item.append(evidenceLink('Trace request evidence',{section:'data-flow',identity:issue.attempt_id}));
   return item;
  }):[node('p','No issues recorded in this runtime. This does not establish source coverage.')]));
  const exclusions=(s.exclusions||[]).slice(0,100);
