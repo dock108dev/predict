@@ -15,7 +15,7 @@ from psycopg import sql
 from app.dashboard.workspace_app import create_app
 from app.research import experiment, paper_board, paper_campaigns, paper_depth
 from app.storage import database_roles
-from app.storage.store import connect
+from app.storage.store import connect, stamp
 from tests.current_fixture import InjectedTestProvider
 from tests.latest_board_fixture import LatestBoardFixture, SOCKET
 from tests.test_current_state import owner
@@ -223,16 +223,40 @@ class LiveExperimentIntegration(LatestBoardFixture):
                         if item.get("supersedes") == original
                     ]
                 await page.get_by_role("link", name="Configuration").click()
+                header = page.locator(".experiment-header")
+                await expect(
+                    header.get_by_role("heading", name=name + " revised", exact=True)
+                ).to_be_visible()
+                await expect(header.locator("p")).to_contain_text("Paper experiment")
                 await page.get_by_text("End experiment", exact=True).click()
-                await page.get_by_role("button", name="End experiment now").click()
-                await expect(page.locator(".experiment-header")).to_contain_text(
-                    "Ended"
+                retire_url = str(
+                    server.make_url(
+                        f"/api/research/workspace/campaigns/{revised['id']}/retire"
+                    )
                 )
+                async with page.expect_response(
+                    lambda response: (
+                        response.request.method == "POST" and response.url == retire_url
+                    )
+                ) as retired:
+                    await page.get_by_role("button", name="End experiment now").click()
+                response = await retired.value
+                assert response.ok, await response.text()
+                receipt = await response.json()
+                self.assertEqual(receipt["id"], revised["id"])
+                await expect(header.locator("p")).to_contain_text("Ended")
                 with self.connect() as db:
-                    assert db.execute(
-                        "SELECT 1 FROM public.paper_campaign_retirement WHERE campaign_id=%s",
+                    saved = db.execute(
+                        "SELECT cutoff_at,recorded_at FROM public.paper_campaign_retirement WHERE campaign_id=%s",
                         (revised["id"],),
                     ).fetchone()
+                    self.assertEqual(
+                        saved,
+                        {
+                            field: stamp(receipt[field])
+                            for field in ("cutoff_at", "recorded_at")
+                        },
+                    )
                     assert not db.execute(
                         "SELECT 1 FROM public.research_workspace_run LIMIT 1"
                     ).fetchone()
