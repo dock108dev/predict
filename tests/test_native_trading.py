@@ -317,6 +317,39 @@ def test_due_main_novig_write_passes_queued_catalog_without_interrupting_active_
     asyncio.run(exercise())
 
 
+def test_publication_maintenance_drains_its_work_and_rechecks_when_quiet(monkeypatch):
+    from app.collection import native_trading as collector
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        periodic = asyncio.Event()
+        worker = collector.NativeTrading(None, now=lambda: AT)
+        worker._maintenance_window_open = lambda: True
+        outcomes = iter((dict(published=0), dict(published=1), None, None))
+        turns = []
+
+        def write():
+            turn = next(outcomes, None)
+            turns.append(turn)
+            if len(turns) == 4:
+                loop.call_soon_threadsafe(periodic.set)
+            return turn
+
+        monkeypatch.setattr(collector, 'TURN_PAUSE_SECONDS', 0)
+        monkeypatch.setattr(collector, 'PUBLICATION_MAINTENANCE_INTERVAL', timedelta(milliseconds=20))
+        monkeypatch.setattr(worker, '_write_maintenance', write)
+        task = asyncio.create_task(worker.maintain_publication())
+        try:
+            await asyncio.wait_for(periodic.wait(), 2)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert turns == [dict(published=0), dict(published=1), None, None]
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("stream_committed", [True, False])
 def test_ready_stream_publishes_while_unrelated_rest_book_is_pending(monkeypatch, stream_committed):
     from app.collection.native_trading import NativeTrading

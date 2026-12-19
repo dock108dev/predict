@@ -40,6 +40,7 @@ IDENTITY_PRIORITY_WINDOW = timedelta(hours=2)
 DASHBOARD_DISCOVERY_WINDOW = timedelta(hours=24)
 COLD_BOOK_INTERVAL = timedelta(seconds=30)
 TURN_PAUSE_SECONDS = 2
+PUBLICATION_MAINTENANCE_INTERVAL = timedelta(minutes=1)
 SGO_MONITOR_ADMISSION_PENDING = 'sgo_monitor_admission_pending'
 REST_STALL_TURNS = 2
 
@@ -91,6 +92,9 @@ class NativeTrading:
         self.priced_expiries = {}
         self.novig_priority_turn = False
         self.last_pruned = None
+        self.last_identity_policy_check = None
+        self.maintenance_work = asyncio.Event()
+        self.maintenance_work.set()
         self.publication_turn = asyncio.Condition()
         self.publication_active = False
         self.due_publications = 0
@@ -237,6 +241,17 @@ class NativeTrading:
         service = getattr(self.owner, 'service', None)
         return getattr(getattr(service, 'sink', None), 'sgo_monitor_admission_idle', None)
 
+    def _publication_pauses(self, db):
+        runtime = db.execute(
+            "SELECT runtime_id,dispatch,global_stopped,paused_sources FROM public.data_runtime WHERE singleton"
+        ).fetchone()
+        if not self.enabled() or runtime and (
+            runtime["global_stopped"] or not runtime["dispatch"]
+            or str(runtime["runtime_id"]) != self.owner.service.runtime_id
+        ):
+            return None
+        return set(runtime["paused_sources"]) if runtime else set()
+
     def write(self, observations, *, timing=None):
         from psycopg.errors import LockNotAvailable
 
@@ -273,18 +288,9 @@ class NativeTrading:
                 return deferred(SGO_MONITOR_ADMISSION_PENDING)
             with db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                runtime = db.execute(
-                    "SELECT runtime_id,dispatch,global_stopped,paused_sources FROM public.data_runtime WHERE singleton"
-                ).fetchone()
-                if runtime and (
-                    runtime["global_stopped"]
-                    or not runtime["dispatch"]
-                    or str(runtime["runtime_id"]) != self.owner.service.runtime_id
-                ):
+                paused = self._publication_pauses(db)
+                if paused is None:
                     return deferred("native_runtime_authority_changed")
-                if not self.enabled():
-                    return deferred("native_runtime_authority_changed")
-                paused = set(runtime["paused_sources"]) if runtime else set()
                 accepted = {
                     key: value
                     for key, value in observations.items()
@@ -309,13 +315,8 @@ class NativeTrading:
                                 if key not in shared or shared[key] in current}
                 at = self.now()
                 write_started = monotonic()
-                prune = self.last_pruned is None or at - self.last_pruned >= timedelta(minutes=1)
-                result = (publish(db, accepted, at=at, prune=prune, timing=timing)
-                          if timing is not None else publish(db, accepted, at=at, prune=prune))
-                if not self.protected():
-                    from app.storage.native_trading_sgo_publication import drain_identity
-
-                    drain_identity(db, at=at, paused=paused, check_policy=prune)
+                result = (publish(db, accepted, at=at, timing=timing)
+                          if timing is not None else publish(db, accepted, at=at))
                 commit_started = monotonic()
                 if timing is not None:
                     timing["commit_started_at"] = self.now().isoformat()
@@ -328,9 +329,77 @@ class NativeTrading:
                     commit_ms=round((monotonic() - commit_started) * 1000, 3),
                     published_rows=result.get("published", 0),
                 )
+            return result
+
+    def _maintenance_window_open(self):
+        monitor_idle = self.monitor_admission_idle()
+        return (self.enabled() and not self.protected()
+                and (monitor_idle is None or monitor_idle.is_set()))
+
+    def _write_maintenance(self):
+        from app.storage.native_trading import PUBLICATION_LOCK, publish
+        from app.storage.native_trading_sgo_publication import drain_identity
+        from .runtime_status import AUTHORITY_LOCK
+
+        with self.connector() as db:
+            # The exact quote owns a separate commit and notification. One
+            # ordinary maintenance turn tries the same lock order without
+            # joining the PostgreSQL queue ahead of settled source admission.
+            if (not self._maintenance_window_open()
+                    or not db.execute("SELECT pg_try_advisory_lock(%s) held",
+                                      (PUBLICATION_LOCK,)).fetchone()["held"]
+                    or not db.execute("SELECT pg_try_advisory_lock_shared(%s) held",
+                                      (AUTHORITY_LOCK,)).fetchone()["held"]):
+                return False
+            with db.transaction():
+                db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                if not self._maintenance_window_open():
+                    return False
+                paused = self._publication_pauses(db)
+                if paused is None:
+                    return None
+                at = self.now()
+                prune = self.last_pruned is None or at - self.last_pruned >= PUBLICATION_MAINTENANCE_INTERVAL
+                check_policy = False
+                if prune:
+                    # Capacity-based eviction stays with the book writer.
+                    # Routine retention gets its own transaction boundary.
+                    result = publish(db, {}, at=at, prune=True)
+                elif self.enabled('sportsgameodds') and not source_paused('sportsgameodds', paused):
+                    check_policy = (self.last_identity_policy_check is None
+                                    or at - self.last_identity_policy_check >= PUBLICATION_MAINTENANCE_INTERVAL)
+                    result = drain_identity(db, at=at, paused=paused, check_policy=check_policy)
+                else:
+                    return None
             if prune:
                 self.last_pruned = at
+            elif check_policy:
+                self.last_identity_policy_check = at
             return result
+
+    async def maintain_publication(self):
+        from .bulk_checkpoint import owned_thread
+
+        worker = self.progress["workers"].setdefault("native_publication_maintenance", {})
+        while True:
+            try:
+                async with asyncio.timeout(PUBLICATION_MAINTENANCE_INTERVAL.total_seconds()):
+                    await self.maintenance_work.wait()
+            except TimeoutError:
+                pass
+            if self._maintenance_window_open():
+                self.maintenance_work.clear()
+                try:
+                    async with self._publication_slot(due=False):
+                        result = await owned_thread(self._write_maintenance)
+                except Exception:
+                    self.maintenance_work.set()
+                    raise
+                if result is not None:
+                    self.maintenance_work.set()
+                if result is not False:
+                    worker["last_completed_at"] = self.now().isoformat()
+            await asyncio.sleep(TURN_PAUSE_SECONDS)
 
     def note_receipt(self, row):
         if row:
@@ -515,6 +584,8 @@ class NativeTrading:
             # commit rows before reporting that the remaining work deferred.
             if result.get("published", 0):
                 self.progress["last_publication"] = self.now().isoformat()
+            if result.get("state") == "ready" or result.get("published", 0):
+                self.maintenance_work.set()
             if result.get("state") == "deferred":
                 for venue in {book["venue"] for book in batch.values()}:
                     self.progress["feed_activity"].setdefault(venue, {}).update(
@@ -1461,12 +1532,7 @@ class NativeTrading:
                                 else "waiting_for_scheduled_book_turn")
             cutoff = self.now() + timedelta(seconds=READ_SECONDS)
             if venue == "novig":
-                queued = await self.read_novig(novig, plan, cutoff)
-                if not queued and (
-                    self.last_pruned is None
-                    or self.now() - self.last_pruned >= timedelta(minutes=1)
-                ):
-                    await self.save({})
+                await self.read_novig(novig, plan, cutoff)
             elif venue == "prophetx":
                 results = await self.read_prophetx(plan, cutoff)
                 if results:
@@ -1562,6 +1628,7 @@ class NativeTrading:
                 tasks.create_task(supervise("native_discovery", self.discovery))
                 tasks.create_task(supervise("native_stream_continuity",
                     lambda _novig, _native: self.stream_gaps(stream)))
+                tasks.create_task(self.supervise("native_publication_maintenance", self.maintain_publication))
                 for venue in BOOKS_PER_TURN:
                     tasks.create_task(
                         supervise(

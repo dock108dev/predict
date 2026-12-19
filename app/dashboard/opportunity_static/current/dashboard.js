@@ -486,7 +486,7 @@ function readableUpcoming(row, now, prior) {
     fair_is_saved: historicalFair, referenceIssue,
     posted: fresh || interrupted ? row.posted : saved?.posted || {},
     display: {...row.display, posted_odds: fresh || interrupted ? row.display.posted_odds : saved?.odds,
-      fair_odds: currentFair || savedFair}};
+      fair_odds: currentFair || savedFair || null}};
 }
 
 function expireQuote(row, now) {

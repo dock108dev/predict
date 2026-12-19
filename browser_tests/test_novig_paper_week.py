@@ -712,6 +712,10 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                         row = tab.locator('#dashboard-rows tr').filter(
                             has=tab.locator(f'[data-exact-quote*="{identity["id"]}"]'))
                         await expect(row).to_be_visible()
+                        if case['sign'] == 'unavailable':
+                            fair = row.locator('[data-label="Fair odds"]')
+                            await expect(fair).to_contain_text('Fair odds unavailable')
+                            await expect(fair).not_to_contain_text('false')
                         before_reads = len(public_reads), len(paper_reads)
                         await row.get_by_role('button',name=re.compile('View details')).click()
                         dialog = tab.get_by_role('dialog')

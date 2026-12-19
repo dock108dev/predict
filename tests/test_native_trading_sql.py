@@ -81,6 +81,73 @@ def native_book(db, at, *, source_event_id=None):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_exact_quote_commits_before_separate_prune_and_identity_maintenance(self):
+        from threading import Event
+
+        from app.storage.native_trading_sgo_publication import queue_identity
+        from app.storage.store import hashed
+        from tests.novig_paper_fixture import production_receipt, running_sources
+
+        at = stamp(AT)
+        monitor_idle = Event()
+        monitor_idle.set()
+        protected = [False]
+        owner = SimpleNamespace(
+            service=SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set(), runtime_id='fixture',
+                                    sink=SimpleNamespace(sgo_monitor_admission_idle=monitor_idle)),
+            _near_checkpoint=lambda: protected[0],
+        )
+        worker = NativeTrading(owner, connector=self.connect, now=lambda: at)
+        with self.connect() as db:
+            fixture = page()
+            self.ingest(db, fixture)
+            _, book = native_book(db, at)
+            event_id = fixture['data'][0]['eventID']
+            running_sources(db, at)
+            queue_identity(db, event_id, kind='fixture_identity', observed_at=at, revision=hashed(event_id))
+
+            def pending():
+                return db.execute("SELECT kind FROM public.native_trading_identity_pending WHERE event_id=%s",
+                                  (event_id,)).fetchall()
+
+            db.execute("LISTEN " + native_trading.DASHBOARD_UPDATES_CHANNEL)
+            self.assertTrue(await worker.save({'first-book': production_receipt(book)}))
+            head = db.execute("SELECT id,snapshot_id,book FROM public.native_trading_offer").fetchone()
+            self.assertIsNotNone(head)
+            self.assertEqual(head['book']['sequence'], 10)
+            notices = list(db.notifies(timeout=1, stop_after=1))
+            self.assertTrue(any(head['snapshot_id'] in notice.payload for notice in notices), notices)
+            self.assertTrue(pending())
+            self.assertIsNone(worker.last_pruned)
+
+            with db.transaction():
+                db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+                self.assertIs(worker._write_maintenance(), False)
+            monitor_idle.clear()
+            self.assertIs(worker._write_maintenance(), False)
+            monitor_idle.set()
+            protected[0] = True
+            self.assertIs(worker._write_maintenance(), False)
+            protected[0] = False
+            db.execute("UPDATE public.data_runtime SET global_stopped=true,dispatch=false WHERE singleton")
+            self.assertIsNone(worker._write_maintenance())
+            self.assertIsNone(worker.last_pruned)
+            db.execute("""UPDATE public.data_runtime SET global_stopped=false,dispatch=true,
+                          paused_sources='["sportsgameodds"]' WHERE singleton""")
+            self.assertEqual(worker._write_maintenance()['published'], 0)
+            self.assertEqual(worker.last_pruned, at)
+            self.assertIsNone(worker._write_maintenance())
+            self.assertTrue(pending())
+
+            db.execute("UPDATE public.data_runtime SET paused_sources='[]' WHERE singleton")
+            maintenance = worker._write_maintenance()
+            self.assertIsNotNone(maintenance)
+            self.assertEqual(worker.last_identity_policy_check, at)
+            self.assertEqual(pending(), [])
+            self.assertIsNone(worker._write_maintenance())
+            saved = db.execute("SELECT book FROM public.native_trading_offer WHERE id=%s", (head['id'],)).fetchone()
+            self.assertEqual(saved['book'], head['book'])
+
     async def test_stream_gap_scan_uses_publication_fence_without_holding_it(self):
         from contextlib import contextmanager
 
