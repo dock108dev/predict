@@ -476,6 +476,18 @@ def test_operations_refreshes_sportsbook_and_keeps_stop_available(width):
                 data_runtime=dict(healthy=True, paused_sources=[]),
             )
 
+        def receipt(number, first, count):
+            events = [f"event-{index}" for index in range(first, first + count)]
+            return dict(
+                requested_event_ids=events,
+                returned_event_ids=events,
+                pull_id=f"fixture-pull-{number}",
+                attempt_id=f"fixture-attempt-{number}",
+                receipt_sha256=str(number) * 64,
+                received_at=at,
+                sql_committed_at=at,
+            )
+
         async def serve(route):
             nonlocal enabled, latest, fail_read, polls
             request = route.request
@@ -531,20 +543,21 @@ def test_operations_refreshes_sportsbook_and_keeps_stop_available(width):
             await page.goto(
                 "https://predict.fixture/admin?section=operations#collection"
             )
-            submit = page.get_by_role("button", name="Refresh SportsGameOdds now")
+            submit = page.get_by_role(
+                "button", name="Refresh full SportsGameOdds slate"
+            )
             stop = page.get_by_role("button", name="Stop collection", exact=True)
             feedback = page.locator("#sgo-refresh-status")
             details = page.locator("#sgo-refresh-details")
-            event = page.get_by_label("Event ID", exact=False)
 
             await expect(submit).to_be_enabled()
-            await event.fill("nba-event_3")
+            await expect(page.get_by_label("Event ID", exact=False)).to_have_count(0)
             await submit.click()
             await expect(feedback).to_have_text("Refresh queued. Awaiting collection.")
-            await expect(details).to_contain_text("nba-event_3")
+            await expect(details).to_contain_text("Active pregame slate")
             await expect(submit).to_be_disabled()
             await expect(stop).to_be_enabled()
-            assert posts == [{"event_id": "nba-event_3"}]
+            assert posts == [{}]
 
             queued = latest
             latest = None
@@ -558,29 +571,53 @@ def test_operations_refreshes_sportsbook_and_keeps_stop_available(width):
             await expect(feedback).to_contain_text(
                 "Showing the last response.", timeout=3000
             )
-            await expect(details).to_contain_text("nba-event_3")
-            latest = dict(latest, state="running", started_at=at, requested_events=1)
+            await expect(details).to_contain_text("Active pregame slate")
+            latest = dict(
+                latest,
+                state="running",
+                started_at=at,
+                planned_events=63,
+                requested_events=25,
+                returned_events=25,
+                committed_events=25,
+                unrequested_events=38,
+                pages=[receipt(1, 0, 25)],
+            )
             await expect(feedback).to_have_text(
                 "Refreshing SportsGameOdds…", timeout=3000
             )
+            await expect(details).to_contain_text("Eligible games63")
+            await expect(details).to_contain_text("Games not requested38")
             latest = dict(
                 latest,
                 state="complete",
                 received_at=at,
                 sql_committed_at=at,
                 completed_at=at,
-                returned_events=1,
-                committed_events=1,
-                pull_id="fixture-pull",
-                receipt_sha256="1" * 64,
+                requested_events=63,
+                returned_events=63,
+                committed_events=63,
+                unrequested_events=0,
+                missing_events=0,
+                pages=[receipt(1, 0, 25), receipt(2, 25, 25), receipt(3, 50, 13)],
             )
             await expect(feedback).to_have_text("Refresh completed.", timeout=3000)
-            await expect(details).to_contain_text("Events committed")
-            await expect(
-                page.get_by_role("link", name="Trace refresh receipt")
-            ).to_have_attribute(
-                "href", "/admin?section=data-flow&identity=fixture-pull"
+            await expect(details).to_contain_text(
+                "Games with committed reference inputs63"
             )
+            await expect(
+                page.get_by_role("link", name="Trace latest refresh receipt")
+            ).to_have_attribute(
+                "href", "/admin?section=data-flow&identity=fixture-attempt-3"
+            )
+            pages = page.locator("#sgo-refresh-pages")
+            await pages.get_by_text("Refresh pages (3)").click()
+            await expect(
+                pages.get_by_role("link", name="Trace page 1 receipt")
+            ).to_have_attribute(
+                "href", "/admin?section=data-flow&identity=fixture-attempt-1"
+            )
+            await expect(pages.get_by_role("link")).to_have_count(3)
             if artifact := os.environ.get("PREDICT_CI_REPORT_ROOT"):
                 await page.locator("#collection").screenshot(
                     path=Path(artifact) / f"admin-sgo-refresh-{width}.png"
@@ -592,23 +629,28 @@ def test_operations_refreshes_sportsbook_and_keeps_stop_available(width):
             await expect(feedback).to_have_text("Refresh completed.")
 
             await expect(submit).to_be_enabled()
-            await event.fill("")
             await submit.click()
             await expect(feedback).to_contain_text("Refresh queued")
             assert posts[-1] == {}
-            await expect(details).to_contain_text("Next batch · up to 3 games")
+            await expect(details).to_contain_text("Active pregame slate")
             latest = dict(
                 latest,
                 state="partial",
-                requested_events=3,
-                returned_events=2,
+                planned_events=63,
+                requested_events=25,
+                returned_events=22,
+                unrequested_events=38,
+                missing_events=3,
                 reason="sgo_exact_event_retrieval_incomplete",
             )
             await expect(feedback).to_contain_text(
                 "Refresh partially completed.", timeout=3000
             )
-            await expect(details).to_contain_text("Events returned")
-            await expect(details).not_to_contain_text("Events committed")
+            await expect(details).to_contain_text("Games returned22")
+            await expect(details).to_contain_text("Games missing from responses3")
+            await expect(details).not_to_contain_text(
+                "Games with committed reference inputs"
+            )
 
             await submit.click()
             await expect(feedback).to_contain_text("Refresh queued")

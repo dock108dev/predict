@@ -5,8 +5,8 @@
 Make a received SportsGameOdds reference or Novig Production book reach its
 exact open Markets and Games rows in seconds. Show the current ask and size
 while the book is usable. Keep a saved ask, size and fair odds legible when
-either confirmation expires. Use the owner-triggered SGO refresh to exercise
-delivery on demand through the same acquisition and publication owners.
+either confirmation expires. Use the owner-triggered **full SGO slate** sweep
+to exercise delivery through the same acquisition and publication owners.
 
 The opening hosted baseline was `e1d650877cec359730c5f2b341077e2fca0403fc`,
 schema 158, on healthy web, collector, and archive roles. Work on `main` in
@@ -53,12 +53,14 @@ events. Prioritize current linked main rows by their deadline, without copying
 the scheduler's event deadline into any quote's confirmation time. Show how a
 fresh Novig book can bind a newly committed SGO input ahead of wide revaluation.
 
-Use the Admin trigger at least once for a real identified game. Run the
-63-game 25/25/13 main-market burst in a disposable fixture and measure the
-last SQL commit. The earlier isolated replay completed in 3.36 seconds. If
-proposing a hosted burst, qualify the provider's actual page size and busy
-write path and settle every charged object through the current account ledger.
-Keep sweep execution time and sustainable coverage as separate measurements.
+Use the Admin trigger for the full currently tracked slate inside the saved
+pregame scope. Select the slate once, run bounded exact-ID main-market pages
+through the owner, and retain per-page receipt and per-game dispositions.
+The controlled 63-game 25/25/13 replay finished in 3.48 seconds. Measure the
+last committed game under real hosted load, settle every paid page through
+the current account ledger, and distinguish a completed source sweep from
+dependent display coverage. Keep execution time and sustainable cadence as
+separate measurements.
 
 ### SME 2 — Novig source and publication
 

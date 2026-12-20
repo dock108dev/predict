@@ -921,98 +921,101 @@ def test_working_turn_shrinks_to_available_budget_and_rotates_past_a_refusal():
     asyncio.run(scenario())
 
 
-def manual_reference_worker():
+def manual_reference_worker(count):
     from app.collection.sportsgameodds_worker import SportsGameOddsWorker
 
     service = SimpleNamespace(config=dict(sports=['NFL'], aggregate_sports=[]), activity_mode_enabled=True,
                               dispatch=True, globally_stopped=False, paused_sources=set())
     worker = SportsGameOddsWorker(service, now=lambda: AT)
-    worker.events = {f'game-{i}':dict(event_id=f'game-{i}', league='NFL', phase='pregame',
+    worker.events = {f'game-{i:02}':dict(event_id=f'game-{i:02}', league='NFL', phase='pregame',
         received_at=(AT-timedelta(minutes=i)).isoformat(), starts_at=(AT+timedelta(hours=5)).isoformat())
-        for i in range(5)}
+        for i in range(count)}
     return worker
 
 
-def test_manual_reference_request_waits_for_checkpoint_and_proves_exact_commit():
+def test_manual_reference_refresh_freezes_and_completes_full_63_event_slate():
     from app.collection.native_reference_refresh import NativeReferenceRefresh
-    from app.dashboard.current_state import SelectionError
 
     async def scenario():
-        worker = manual_reference_worker()
+        worker = manual_reference_worker(63)
         lane = NativeReferenceRefresh(worker)
         lane.next_scan = AT + timedelta(minutes=2)
         calls = []
-        request = worker.queue_manual_reference_refresh('game-0')
+        expected = list(worker.events)
+        request = worker.queue_manual_reference_refresh()
         assert request['state'] == 'queued'
-        assert worker.queue_manual_reference_refresh('game-0') == request
-        with pytest.raises(SelectionError) as error:
-            worker.queue_manual_reference_refresh('game-1')
-        assert error.value.body['error'] == 'sgo_refresh_busy'
+        assert worker.queue_manual_reference_refresh() == request
 
         async def fetch(params, *, manual_request_id):
-            calls.append(params)
             assert manual_request_id == request['id']
-            assert worker.metrics['manual_reference_refresh']['state'] == 'running'
-            worker.metrics['recent_page_clocks'] = [dict(pull_id='pull-1', attempt_id='attempt-1',
-                sql_committed_at=(AT+timedelta(seconds=1)).isoformat(), reference_confirmation=dict(event_id='game-0'))]
-            return Page((worker.events['game-0'],), (), None, received_at=AT.isoformat(),
-                        pull_id='pull-1', attempt_id='attempt-1', receipt_sha256='a'*64)
+            assert 'includeAltLines' not in params
+            ids = params['eventIDs'].split(',')
+            calls.append(ids)
+            digest = f'{len(calls):064x}'
+            pull_id, attempt_id = f'pull-{len(calls)}', f'attempt-{len(calls)}'
+            worker.metrics['recent_page_clocks'] = [dict(pull_id=pull_id, attempt_id=attempt_id,
+                sql_committed_at=(AT+timedelta(seconds=1)).isoformat())]
+            return Page(tuple(worker.events[eid] for eid in ids), (), None, received_at=AT.isoformat(),
+                        pull_id=pull_id, attempt_id=attempt_id, receipt_sha256=digest)
 
         worker._fetch = fetch
-        status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=dict(available=3, working_objects_per_day=1440))
+        worker._manual_reference_commit_proof = lambda batch,*_: {
+            eid:['moneyline','spread','total'] for eid in batch['requested_event_ids']}
+        status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=dict(available=100, working_objects_per_day=1440))
         worker.experiment_late_waiting = True
         assert not await lane(status)
         assert calls == []
         assert worker.metrics['manual_reference_refresh']['reason'] == 'protected_tminus10_capture_due'
+        worker.events['new-after-freeze'] = dict(worker.events['game-00'],event_id='new-after-freeze')
         worker.experiment_late_waiting = False
-        assert await lane(status)
-        assert [params['eventIDs'] for params in calls] == ['game-0']
+        for pages in range(1,4):
+            assert await lane(status)
+            assert len(calls) == pages
+        assert [len(ids) for ids in calls] == [25,25,13]
+        assert [eid for ids in calls for eid in ids] == expected
         result = worker.metrics['manual_reference_refresh']
-        assert (result['id'],result['state'],result['committed_events']) == (request['id'],'complete',1)
-        assert (result['requested_event_ids'],result['returned_event_ids']) == (['game-0'],['game-0'])
+        assert result['id'] == request['id'] and result['state'] == 'complete'
+        assert (result['planned_events'],result['requested_events'],result['returned_events'],
+                result['committed_events'],result['unrequested_events'],result['missing_events']) == (63,63,63,63,0,0)
+        assert result['eligible_event_ids'] == expected
+        assert [p['pull_id'] for p in result['pages']] == ['pull-1','pull-2','pull-3']
         assert result['sql_committed_at'] == (AT+timedelta(seconds=1)).isoformat()
-        assert result['receipt_sha256'] == 'a'*64 and result['pull_id'] == 'pull-1'
-        assert lane.next_scan == AT+timedelta(minutes=3)
+        assert lane.next_scan == AT+timedelta(minutes=65)
         assert not await lane(status)
-        assert len(calls) == 1
+        assert len(calls) == 3
 
     asyncio.run(scenario())
 
 
-def test_manual_reference_batch_preserves_pause_budget_and_exact_membership():
+def test_manual_reference_reports_omissions_and_unrequested_budget_remainder():
     from app.collection.native_reference_refresh import NativeReferenceRefresh
     from app.dashboard.current_state import SelectionError
 
     async def scenario():
-        worker = manual_reference_worker()
+        worker = manual_reference_worker(5)
         lane = NativeReferenceRefresh(worker)
-        with pytest.raises(SelectionError) as error:
-            worker.queue_manual_reference_refresh('missing')
-        assert error.value.body['error'] == 'sgo_refresh_event_out_of_scope'
         worker.service.paused_sources.add('sportsgameodds')
         with pytest.raises(SelectionError) as error:
             worker.queue_manual_reference_refresh()
         assert error.value.body['error'] == 'sgo_refresh_unavailable'
         worker.service.paused_sources.clear()
         worker.queue_manual_reference_refresh()
-        fake = AsyncMock()
+        fake = AsyncMock(return_value=Page((worker.events['game-00'],), (), 'still-more',
+            received_at=AT.isoformat(),pull_id='pull-1',attempt_id='attempt-1',receipt_sha256='b'*64))
         worker._fetch = fake
-        plan = dict(available=0, working_objects_per_day=1440, reason='sgo_ordinary_daily_planning_limit')
+        plan = dict(available=2, working_objects_per_day=1440, reason=None)
         status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=plan)
-        assert not await lane(status)
-        fake.assert_not_awaited()
-        assert worker.metrics['manual_reference_refresh']['reason'] == plan['reason']
-        worker.queue_manual_reference_refresh()
-        plan.update(available=3, reason=None)
-        fake.return_value = Page((worker.events['game-4'],), (), 'still-more', received_at=AT.isoformat(),
-                                 pull_id='pull-2', attempt_id='attempt-2', receipt_sha256='b'*64)
         assert await lane(status)
+        assert fake.await_args.args[0]['eventIDs'] == 'game-00,game-01'
+        plan.update(available=0, reason='sgo_ordinary_daily_planning_limit')
+        assert not await lane(status)
         fake.assert_awaited_once()
-        assert fake.await_args.args[0]['eventIDs'] == 'game-4,game-3,game-2'
         result = worker.metrics['manual_reference_refresh']
-        assert (result['state'],result['requested_events'],result['returned_events']) == ('partial',3,1)
-        assert result['reason'] == 'sgo_exact_event_retrieval_incomplete'
-        assert 'committed_events' not in result
+        assert (result['state'],result['planned_events'],result['requested_events'],
+                result['returned_events'],result['committed_events']) == ('partial',5,2,1,0)
+        assert (result['unrequested_events'],result['missing_events']) == (3,1)
+        assert result['reason'] == plan['reason']
+        assert result['pages'][0]['reason'] == 'sgo_exact_event_retrieval_incomplete'
 
     asyncio.run(scenario())
 
@@ -1021,9 +1024,9 @@ def test_manual_reference_recovery_reports_the_original_paid_receipt():
     from app.collection.native_reference_refresh import NativeReferenceRefresh
 
     async def scenario():
-        worker = manual_reference_worker()
+        worker = manual_reference_worker(1)
         lane = NativeReferenceRefresh(worker)
-        request = worker.queue_manual_reference_refresh('game-0')
+        request = worker.queue_manual_reference_refresh()
         status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=dict(available=3, working_objects_per_day=1440))
         worker.ordinary_page_lease = 'lease-1'
 
@@ -1031,20 +1034,22 @@ def test_manual_reference_recovery_reports_the_original_paid_receipt():
             worker.manual_reference_dispatch = manual_request_id
             try:
                 worker.pending_publication = worker._working_publication('pull-1','attempt-1',params,
-                    Page((),(),None,receipt_sha256='c'*64),SimpleNamespace(received_at=AT.isoformat()),
+                    Page((worker.events['game-00'],),(),None,receipt_sha256='c'*64),
+                    SimpleNamespace(received_at=AT.isoformat()),
                     dict(retention_state='retained', original_id='original-1'), AT)
             finally:
                 worker.manual_reference_dispatch = None
             raise ActivityBudgetDelayed('sgo_publication_retry_pending',AT)
 
         worker._fetch = AsyncMock(side_effect=fetch)
-        assert not await lane(status)
+        assert await lane(status)
         pending = worker.metrics['manual_reference_refresh']
-        assert (pending['state'],pending['receipt_sha256']) == ('running','c'*64)
-        assert worker.queue_manual_reference_refresh('game-0')['id'] == request['id']
+        assert (pending['state'],pending['reason']) == ('running','sgo_publication_retry_pending')
+        assert worker.queue_manual_reference_refresh()['id'] == request['id']
         worker._read_publication = lambda _: dict(sql_commit_observed_at=AT.isoformat(),
-            reference_confirmation=dict(event_id='game-0',revision='quote-revision',quote_id='quote-1'),
-            returned_event_ids=['game-0'])
+            reference_confirmation=dict(event_id='game-00',revision='quote-revision',quote_id='quote-1'),
+            returned_event_ids=['game-00'])
+        worker._manual_reference_commit_proof = lambda *_: {'game-00':['spread']}
         worker._finish_recovered_discovery = lambda _: None
         worker._clear_publication = lambda _: None
         assert await worker.recover_publication()
@@ -1052,6 +1057,7 @@ def test_manual_reference_recovery_reports_the_original_paid_receipt():
         result = worker.metrics['manual_reference_refresh']
         assert (result['id'],result['state'],result['pull_id']) == (request['id'],'complete','pull-1')
         assert result['sql_commit_observed_at'] == AT.isoformat() and result['receipt_sha256'] == 'c'*64
+        assert result['requested_events'] == result['returned_events'] == result['committed_events'] == 1
 
     asyncio.run(scenario())
 

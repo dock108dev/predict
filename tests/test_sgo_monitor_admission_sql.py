@@ -195,13 +195,15 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         body = json.dumps(dict(data=[event], success=True)).encode()
         transport.bodies.append(body)
 
-        requested = worker.queue_manual_reference_refresh(event_id)
+        requested = worker.queue_manual_reference_refresh()
         self.assertEqual(len(transport.receipts), 0)
         self.assertTrue(await lane(status))
         self.assertEqual([r['params']['eventIDs'] for r in transport.receipts], [event_id])
         result = worker.metrics['manual_reference_refresh']
         trace = worker.metrics['recent_page_clocks'][-1]
         self.assertEqual((result['id'],result['state'],result['committed_events']), (requested['id'],'complete',1))
+        self.assertEqual(result['planned_events'], 1)
+        self.assertEqual(result['pages'][0]['confirmed_families'][event_id], ['moneyline','spread','total'])
         self.assertEqual(trace['manual_request_id'], requested['id'])
         self.assertEqual(worker.quote_lane['manual_request_id'], requested['id'])
         self.assertIsNone(worker.quote_lane['scheduled_due_at'])

@@ -43,7 +43,7 @@ const sgoRefreshStates={queued:'Refresh queued. Awaiting collection.',running:'R
  refused:'Refresh refused.',unconfirmed:'Refresh outcome unconfirmed.'};
 const sgoRefreshForm=$('sgo-refresh-form');
 let sgoRefresh=null,sgoRuntime=null,sgoEnabled=null,sgoSending=false,sgoRead=null,sgoTimer;
-let sgoFastPollUntil=0,sgoControlNotice='',sgoReadFailed=false,sgoDetailsKey;
+let sgoFastPollUntil=0,sgoControlNotice='',sgoReadFailed=false,sgoDetailsKey,sgoPagesKey;
 async function request(path,options={}) {const response=await fetch(path,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(10000),...options});let value;try{value=await response.json();}catch{throw Error('Operating status is unavailable.');}if(!response.ok)throw Error(value.reason||value.error||'Operating control failed.');return value;}
 function facts(root,values){const grid=node('dl');grid.className='research-detail-grid';for(const [label,value]of values){grid.append(node('dt',label),node('dd',known(value)));}root.replaceChildren(grid);}
 function renderFeeMode(value){
@@ -336,6 +336,27 @@ function sgoPending() {
 function sgoVisible() {
  return !document.hidden&&!$('settings-operations').hidden;
 }
+function sgoReceiptIdentity(page) {
+ return page?.attempt_id||page?.receipt_sha256||page?.pull_id;
+}
+function renderSgoPages(pages) {
+ const key=JSON.stringify(pages);
+ if(key===sgoPagesKey)return;
+ sgoPagesKey=key;
+ $('sgo-refresh-pages').hidden=!pages.length;
+ $('sgo-refresh-pages-summary').textContent=`Refresh pages (${pages.length})`;
+ $('sgo-refresh-pages-list').replaceChildren(...pages.map((page,index)=>{
+  const requested=page.requested_event_ids?.length;
+  const returned=page.returned_event_ids?.length;
+  const item=node('li',[`Page ${index+1}`,
+   requested!=null&&`${requested} requested`,returned!=null&&`${returned} returned`,
+   page.sql_committed_at&&`Committed ${clock(page.sql_committed_at)}`,
+   page.reason&&reasonText(page.reason)].filter(Boolean).join(' · '));
+  const identity=sgoReceiptIdentity(page);
+  if(identity)item.append(evidenceLink(`Trace page ${index+1} receipt`,{section:'data-flow',identity}));
+  return item;
+ }));
+}
 function renderSgoRefresh() {
  const controlBlocked=!current?.dispatch_enabled||current.data_runtime?.healthy===false;
  const paused=current?.data_runtime?.paused_sources?.includes('sportsgameodds');
@@ -348,24 +369,30 @@ function renderSgoRefresh() {
   blocked].filter(Boolean).join(' ');
  const status=$('sgo-refresh-status');
  if(status.textContent!==notice)status.textContent=notice;
+ const pages=Array.isArray(sgoRefresh?.pages)?sgoRefresh.pages:[];
+ const latestPage=[...pages].reverse().find(sgoReceiptIdentity)||sgoRefresh;
  const fields=sgoRefresh?[
-  ['Scope',sgoRefresh.event_id||'Next batch · up to 3 games'],['Requested',sgoRefresh.requested_at&&clock(sgoRefresh.requested_at)],
-  ['Started',sgoRefresh.started_at&&clock(sgoRefresh.started_at)],['Received',sgoRefresh.received_at&&clock(sgoRefresh.received_at)],
-  ['Committed',(sgoRefresh.sql_committed_at||sgoRefresh.sql_commit_observed_at)&&clock(sgoRefresh.sql_committed_at||sgoRefresh.sql_commit_observed_at)],
-  ['Finished',sgoRefresh.completed_at&&clock(sgoRefresh.completed_at)],['Events requested',sgoRefresh.requested_events],
-  ['Events returned',sgoRefresh.returned_events],['Events committed',sgoRefresh.committed_events],
+  ['Scope',sgoRefresh.event_id||'Active pregame slate'],['Eligible games',sgoRefresh.planned_events],
+  ['Games requested',sgoRefresh.requested_events],['Games returned',sgoRefresh.returned_events],
+  ['Games with committed reference inputs',sgoRefresh.committed_events],['Games not requested',sgoRefresh.unrequested_events],
+  ['Games missing from responses',sgoRefresh.missing_events],
+  ['Requested',sgoRefresh.requested_at&&clock(sgoRefresh.requested_at)],['Started',sgoRefresh.started_at&&clock(sgoRefresh.started_at)],
+  ['Latest response',latestPage?.received_at&&clock(latestPage.received_at)],
+  ['Latest commit',(latestPage?.sql_committed_at||latestPage?.sql_commit_observed_at)&&clock(latestPage.sql_committed_at||latestPage.sql_commit_observed_at)],
+  ['Finished',sgoRefresh.completed_at&&clock(sgoRefresh.completed_at)],
  ].filter(([,value])=>value!=null):[];
  const details=$('sgo-refresh-details');
  details.hidden=!fields.length;
  const key=JSON.stringify(fields);
  if(key!==sgoDetailsKey){facts(details,fields);sgoDetailsKey=key;}
- const identity=sgoRefresh?.attempt_id||sgoRefresh?.pull_id||sgoRefresh?.receipt_sha256;
+ const identity=sgoReceiptIdentity(latestPage);
  const evidence=$('sgo-refresh-evidence');
  evidence.hidden=!identity;
  if(identity){
   evidence.href='/admin?'+new URLSearchParams({section:'data-flow',identity});
-  evidence.title=sgoRefresh.receipt_sha256||'';
+  evidence.title=latestPage.receipt_sha256||'';
  }
+ renderSgoPages(pages);
 }
 function adoptSgoRefresh(value) {
  if(typeof value.enabled==='boolean')sgoEnabled=value.enabled;
@@ -402,11 +429,10 @@ async function readSgoStatus() {
 sgoRefreshForm.onsubmit=async event=>{
  event.preventDefault();
  if($('sgo-refresh-now').disabled)return;
- const event_id=$('sgo-refresh-event').value.trim();
  sgoRead?.abort();sgoRead=null;sgoSending=true;sgoControlNotice='';renderSgoRefresh();
  try{
   const value=await request(sgoRefreshPath,{method:'POST',headers:{'Content-Type':'application/json'},
-   body:JSON.stringify(event_id?{event_id}:{})});
+   body:'{}'});
   if(!value.refresh?.id)throw Error('Refresh request acknowledgment unavailable.');
   adoptSgoRefresh(value);
  }catch(error){sgoControlNotice=error.message;sgoReadFailed=true;}

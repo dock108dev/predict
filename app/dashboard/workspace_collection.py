@@ -2,7 +2,6 @@
 
 from contextlib import closing
 from datetime import datetime, timezone
-import re
 import sqlite3
 
 from aiohttp import web
@@ -267,15 +266,12 @@ def mount(app, provider):
             read = getattr(provider, 'sgo_refresh_status', None)
             value = await joined_thread(__name__, 'owner_sgo_refresh_status', read) if read else {'enabled': False, 'refresh': None}
             return web.json_response(value, headers={'Cache-Control': 'no-store'})
-        body = await read_json(request)
-        if (not isinstance(body, dict) or set(body) - {'event_id'}
-                or ('event_id' in body and (not isinstance(body['event_id'], str)
-                                            or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', body['event_id'])))):
-            raise PublicRequestError('Choose one exact SportsGameOdds event ID or leave it blank.')
+        if await read_json(request) != {}:
+            raise PublicRequestError('The SportsGameOdds refresh uses the active pregame slate.')
         submit = getattr(provider, 'refresh_sgo', None)
         if submit is None:
             raise SelectionError(409, 'sgo_refresh_unavailable', 'The owning collector is required for a refresh.')
-        result = await submit(body.get('event_id'))
+        result = await submit()
         return web.json_response({'refresh': result['refresh'], 'runtime_id': result['runtime_id']}, status=202,
                                  headers={'Cache-Control': 'no-store'})
 

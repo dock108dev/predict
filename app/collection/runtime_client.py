@@ -138,9 +138,8 @@ class RuntimeClient:
     async def pause(self, venue):
         return await self._command('pause', dict(source=venue))
 
-    async def refresh_sgo(self, event_id=None):
-        body = {} if event_id is None else {'event_id': event_id}
-        return await self._command('refresh_sgo', body)
+    async def refresh_sgo(self):
+        return await self._command('refresh_sgo', {})
 
     def sgo_refresh_status(self):
         with self.state.connector() as db:

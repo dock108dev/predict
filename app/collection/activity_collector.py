@@ -410,8 +410,15 @@ class ActivityCollector:
                 self.record_skip('discovery_planning_pace', at)
             else:
                 self.monitor = await self.new_job('monitor', status)
-        if self.refresh_references is not None and await self.refresh_references(status):
-            return
+        if self.refresh_references is not None:
+            manual = self.worker.metrics.get('manual_reference_refresh') or {}
+            taking_manual_turn = manual.get('state') in ('queued','running')
+            if await self.refresh_references(status):
+                if taking_manual_turn:
+                    # The next batch must size itself from remaining headroom
+                    # after the previous page's paid settlement.
+                    self.planned_at = None
+                return
         if self.monitor is not None and at >= self.monitor.get('retry_at', at):
             try:
                 await self.monitor_turn(status)

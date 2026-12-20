@@ -407,12 +407,12 @@ class DataRuntime:
         elif (action in ('refresh', 'recover_accounting')
                 or action == 'pause' and body == {'source': RETIRED_ODDS_SOURCE}):
             raise SelectionError(409, 'provider_retired', RETIRED_ODDS_REASON)
-        elif action == 'refresh_sgo' and set(body) <= {'event_id'}:
+        elif action == 'refresh_sgo' and body == {}:
             worker = self.service.workers.get('sportsgameodds')
             if (worker is None or not getattr(self.service, 'activity_mode_enabled', False)
                     or not self.service.dispatch or self.global_stopped or 'sportsgameodds' in self.paused_sources):
                 raise SelectionError(409, 'sgo_refresh_unavailable', 'SportsGameOdds collection must be running to refresh.')
-            return {'refresh': worker.queue_manual_reference_refresh(body.get('event_id'))}
+            return {'refresh': worker.queue_manual_reference_refresh()}
         elif action == 'pause' and set(body) == {'source'} and body['source'] in PAUSABLE_SOURCES:
             venue = body['source']
             worker = self.service.workers.get(venue)

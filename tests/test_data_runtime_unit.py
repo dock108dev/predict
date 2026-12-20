@@ -399,8 +399,8 @@ class PersistedStopGates(unittest.IsolatedAsyncioTestCase):
         worker = SimpleNamespace(queue_manual_reference_refresh=Mock(return_value=queued))
         service = SimpleNamespace(dispatch=True, activity_mode_enabled=True, workers={'sportsgameodds': worker})
         runtime = DataRuntime(service=service)
-        self.assertEqual(await runtime.control('refresh_sgo', {'event_id': 'exact-event'}), {'refresh': queued})
-        worker.queue_manual_reference_refresh.assert_called_once_with('exact-event')
+        self.assertEqual(await runtime.control('refresh_sgo', {}), {'refresh': queued})
+        worker.queue_manual_reference_refresh.assert_called_once_with()
         for paused, stopped, dispatch in (({'sportsgameodds'}, False, True), (set(), True, True),
                                            (set(), False, False)):
             runtime.paused_sources, runtime.global_stopped, service.dispatch = paused, stopped, dispatch
