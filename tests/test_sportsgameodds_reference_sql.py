@@ -113,6 +113,24 @@ class SportsGameOddsReferenceSQL(unittest.TestCase):
                 self.assertEqual(found, [row for row in all_rows
                     if row['facts']['venue'] == 'novig' or (family, line) == ('spread', '1.50')])
 
+    def test_dashboard_outcome_scope_keeps_conflicts_in_both_directions(self):
+        with self.db.transaction():
+            upsert_rows(self.db, prepare_page(self.page()))
+            oid = str(uuid4())
+            link = dict(host='novig.com', path=f'/events/{oid}/sportsgameodds')
+            self.db.execute("""UPDATE sgo_quote_revision
+                SET facts=jsonb_set(facts,'{bookmaker_market_link}',%s)
+                WHERE bookmaker_id='novig'""", (Jsonb(link),))
+            strike = dict(spread={Decimal('1.5')})
+            other = dict(moneyline=set())
+            def read(scope, *outcomes):
+                return read_event(self.db, 'event', dashboard=True, strikes=scope, novig_outcomes=outcomes)
+            full = read_event(self.db, 'event', dashboard=True)
+            self.assertEqual(read(strike, str(uuid4())), full)
+            self.assertEqual(read(other, str(uuid4())), [])
+            self.assertEqual(read(other, str(uuid4()), oid), [r for r in full if r['facts']['venue']=='novig'])
+            self.assertEqual(len(read(other, oid)), 1)
+
     def test_ancillary_fair_change_confirms_exact_dashboard_side_only(self):
         from dataclasses import replace
 

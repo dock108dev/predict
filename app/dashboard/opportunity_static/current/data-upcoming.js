@@ -4,7 +4,7 @@ import {afterFeeOdds, calculationReason, quoteExecutionReason, novigDepth} from 
 import {nativeHistoryPanel} from './data-market.js';
 import {nativePriceMath, priceMath} from './price-math.js';
 import {compareReadTimes} from './dashboard-committed.js';
-import {inViewport, markDelivery, noteDeliveryResponse, quoteClock} from './dashboard-delivery.js';
+import {deliveryHeaders, inViewport, markDelivery, noteDeliveryResponse, quoteClock} from './dashboard-delivery.js';
 import {adjustViewport, visibleDashboardRow} from './dashboard-position.js';
 import {isTradingVenue} from './workspace-scope.js';
 import {quoteFreshnessChanges, quoteWasInterrupted, watchQuoteLanes} from './workspace-quote-lanes.js';
@@ -646,6 +646,7 @@ async function readUpcoming(state) {
   try {
     const started = performance.now();
     const response = await fetch('/api/research/data-upcoming?' + state.request, {
+      headers: deliveryHeaders(),
       cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
     });
     if (response.status === 304 && state.packet) {

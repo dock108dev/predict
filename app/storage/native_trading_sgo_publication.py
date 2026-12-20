@@ -15,7 +15,7 @@ from .pregame_clock import KICKOFF_TOLERANCE
 from .paper_t10_trail import LEAD
 
 REFERENCE_EVENT_LOCK = 901131
-REFERENCE_BATCH = 12
+REFERENCE_BATCH = 18
 
 
 def queue_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, receipt_id=None):

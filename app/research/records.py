@@ -134,9 +134,10 @@ def retention_usage(db, *, protect_late=False, at=None):
         SELECT COALESCE(sum(bytes),0) bytes,
             COALESCE(sum(bytes) FILTER (WHERE ordinary),0) ordinary_bytes,
             pg_total_relation_size('public.market_pull_scope') scope_bytes,
-            (SELECT COALESCE(sum(s.allocation_bytes),0) FROM public.market_pull_scope s
-                JOIN pulls p USING(pull_id)
-                WHERE p.ordinary AND s.snapshot IS NULL) ordinary_scope_bytes,
+            (SELECT COALESCE(sum(s.allocation_bytes),0) FROM (
+                SELECT pull_id,sum(allocation_bytes) allocation_bytes
+                FROM public.market_pull_scope WHERE snapshot IS NULL GROUP BY pull_id
+            ) s JOIN pulls p USING(pull_id) WHERE p.ordinary) ordinary_scope_bytes,
             count(*) FILTER (WHERE page_lease_until > statement_timestamp()) active_pages FROM (
             SELECT allocation_bytes AS bytes,page_lease_until,ordinary FROM pulls
             UNION ALL SELECT r.allocation_bytes,NULL,p.ordinary OR p.working_receipt_attempt=r.attempt_id

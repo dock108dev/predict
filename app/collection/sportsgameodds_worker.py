@@ -238,13 +238,24 @@ class SportsGameOddsWorker:
                 (timings['pull_id'],timings['attempt_id'],timings['receipt_sha256'],received_at)).fetchone()
             if not receipt:
                 return {}
-            return {row['event_id']:row['families'] for row in db.execute('''
+            # On the ordinary path, probe only the validated page (mains and
+            # alternates). A restart may recover a commit without its input
+            # rows. Keep the event scan for that case. Both paths still have
+            # to prove current authority against the persisted receipt.
+            source, args = 'public.sgo_quote_revision', ()
+            if 'proof_ids' in batch and batch['attempt_id'] == timings['attempt_id']:
+                source = '''unnest(%s::text[]) input(quote_id)
+                    CROSS JOIN LATERAL (SELECT event_id,facts,is_current,checked_receipt_sha256,checked_order
+                        FROM public.sgo_quote_revision q
+                        WHERE q.id=input.quote_id AND q.is_current LIMIT 1) head'''
+                args = (batch['proof_ids'],)
+            return {row['event_id']:row['families'] for row in db.execute(f'''
                 SELECT event_id,array_agg(DISTINCT facts->>'market' ORDER BY facts->>'market') families
-                FROM public.sgo_quote_revision WHERE event_id=ANY(%s) AND is_current
+                FROM {source} WHERE event_id=ANY(%s) AND is_current
                 AND checked_receipt_sha256=%s AND checked_order=EXTRACT(EPOCH FROM %s::timestamptz)
                 AND facts->'available'='true'::jsonb AND facts->>'period'='game'
                 AND facts->>'market' IN ('moneyline','spread','total') GROUP BY event_id''',
-                (sorted(set(batch['requested_event_ids']) & set(receipt['membership']['event_ids'])),
+                (*args, sorted(set(batch['requested_event_ids']) & set(receipt['membership']['event_ids'])),
                  timings['receipt_sha256'],received_at))}
 
     async def record_manual_reference_page(self, batch, timings, *, received_at=None, returned=(), reason=None):
@@ -751,6 +762,10 @@ class SportsGameOddsWorker:
                 timings['receipt_audit'] = self.metrics['receipt_audit'] = audit
             if committed_at := result.get('sql_committed_at'):
                 timings['sql_committed_at'] = committed_at
+                batch = self.manual_reference_batch
+                if (batch and not checkpoint and receipt_index and batch.get('attempt_id')
+                        and batch['attempt_id'] == receipt_index['attempt_id']):
+                    batch['proof_ids'] = [row['id'] for row in prepared['reference_rows']]
             if confirmation := result.get('reference_confirmation'):
                 timings['reference_confirmation'] = confirmation
         timings['ingress_call_seconds'] = monotonic()-tick

@@ -92,8 +92,12 @@ export function noteDeliveryResponse(packet, started, response, surface) {
     ? deliveredQuotes(surface, packet).filter(row => (row.venue || row.book) === 'novig'
       && row.reference !== true && row.revision).map(row => row.revision) : [];
   const event = record({surface, outcome: response.status === 304 ? 'unchanged' : 'not_merged',
-    operation_id: packet?.operation_id, http_status: response.status, request_at: packet?.deliveryResponse?.requestAt,
-    response_at: packet?.deliveryResponse?.clock, turns, delivery_gap: packet?.delivery_gap,
+    operation_id: packet?.operation_id, http_status: response.status,
+    request_at: packet?.deliveryResponse?.requestAt ?? (Number.isFinite(started) ?
+      new Date(performance.timeOrigin + started).toISOString() : undefined),
+    response_at: packet?.deliveryResponse?.clock ?? new Date().toISOString(), turns, delivery_gap: packet?.delivery_gap,
+    handler_start: response?.headers?.get('X-Predict-Handler-Start'),
+    handler_end: response?.headers?.get('X-Predict-Handler-End'),
     received_revisions: [...new Set(revisions)]});
   if (packet) traceOperations.set(packet, event);
 }

@@ -393,11 +393,15 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         retained = db.execute(
             "SELECT COALESCE(sum(payload_bytes),0) n FROM public.native_trading_snapshot"
         ).fetchone()["n"]
-        if not exact_quote and SNAPSHOT_BUDGET - retained < len(observations) * MAX_SNAPSHOT_BYTES:
+        # An exact pair must leave room for a concurrent ordinary batch.
+        # Start rotation while the ordinary writer can still fit, so a small
+        # batch cannot strand the next pair below that admission margin.
+        pressure_bytes = (len(observations) + PUBLICATION_BATCH + 2) * MAX_SNAPSHOT_BYTES
+        if not exact_quote and SNAPSHOT_BUDGET - retained < pressure_bytes:
             # Preserve potential ranked rows and their successor clocks. A
             # placeholder without an earlier eligible image can rotate sooner.
             # Keep the ordered anti-join behind a planner barrier. Check
-            # historical documents only for superseded candidates, stopping
+            # historical deadlines only for superseded candidates, stopping
             # after 1024 *eligible* removals, even across a protected prefix.
             expired = db.execute(
                 """WITH evict AS (
@@ -410,9 +414,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 ) s WHERE (s.created_at<=%s OR NOT EXISTS (
                     SELECT 1 FROM public.native_trading_snapshot prior
                     WHERE prior.offer_id=s.offer_id AND prior.created_at BETWEEN %s AND s.created_at
-                      AND prior.payload->>'reference' IS NOT NULL
-                      AND prior.payload#>'{book,levels,0}' IS NOT NULL
-                      AND (prior.payload#>>'{book,valid_until}')::timestamptz>%s))
+                      AND prior.ranked_book_until::timestamptz>%s))
                 ORDER BY s.created_at,s.id LIMIT 1024)
                 DELETE FROM public.native_trading_snapshot s USING evict WHERE s.id=evict.id
                 RETURNING s.payload_bytes""",
@@ -501,6 +503,9 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         # A bulk prior includes both possible adopted selections. Repeated
         # identities still need the full read as each write changes its prior.
         strikes = _publication_strikes(batch, priors) if bulk_priors else None
+        novig_outcomes = sorted({image["outcome_id"] for cid, book in batch
+                                 for image in (book, priors.get(cid, {}).get("book"))
+                                 if image and image.get("venue") == "novig" and image.get("outcome_id")})
         generations = {}
 
         def remember(cid, reference_until, book, ref, line_role=None):
@@ -650,7 +655,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             source_start = stamp(game_link["sgo_start"]) if game_link.get("sgo_start") else None
             if (eid, source_start) not in cached:
                 rows = (read_event(db, eid, bookmakers=CURRENT_BOOKS.union(math.BEST_BOOKS), dashboard=True,
-                                   strikes=strikes)
+                                   strikes=strikes, novig_outcomes=novig_outcomes)
                         if eid else [])
                 if source_start is not None:
                     rows = [row for row in rows if stamp(row["facts"]["starts_at"]) == source_start]
@@ -780,7 +785,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 + receipt["contract"]["family"]
                 + "|full_game",
             )
-            size = len(encoded(payload))
+            body = encoded(payload)
+            size = len(body)
             if size > MAX_SNAPSHOT_BYTES:
                 note_input(incoming, cid, "rejected", "native_snapshot_capacity", "admission")
                 if reference_only:
@@ -818,7 +824,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                  net_ev=excluded.net_ev,active=excluded.active,line_role=excluded.line_role
                 ) SELECT COALESCE((SELECT payload_bytes FROM snapshot),0) AS bytes""",
                 (
-                    snapshot, cid, at, size, Jsonb(payload),
+                    snapshot, cid, at, size, Jsonb(payload, dumps=lambda _, body=body: body),
                     cid,
                     receipt["venue"],
                     source["native_event_id"],

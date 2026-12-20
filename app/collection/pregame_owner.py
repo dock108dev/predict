@@ -88,11 +88,18 @@ class PregameOwner:
         worker = getattr(self.service, 'workers', {}).get('sportsgameodds')
         return bool(worker and late_protection_active(worker))
 
+    def acquisition_due(self):
+        # Finish the current game atomically, then leave the durable queue
+        # for the post-commit wake. Do not start another calculation while
+        # a funded page is preparing to acquire the same Current lock.
+        idle = getattr(getattr(self.service, 'sink', None), 'sgo_monitor_admission_idle', None)
+        return self.protected_checkpoint_due() or (idle is not None and not idle.is_set())
+
     def turn(self):
         from app.storage.current_pregame import process, operational
         from app.storage.pregame_cohorts import recover
 
-        if self.protected_checkpoint_due():
+        if self.acquisition_due():
             return
         with connect() as db:
             from app.storage.current_pregame import account_identity, configured_routes
@@ -120,10 +127,10 @@ class PregameOwner:
             result = process(
                 db,
                 limit=8,
-                can_continue=lambda: not (self.protected_checkpoint_due()
+                can_continue=lambda: not (self.acquisition_due()
                                           or BACKGROUND.critical_acquisition_pressure()),
             )
-            if not (self.protected_checkpoint_due() or BACKGROUND.critical_acquisition_pressure()):
+            if not (self.acquisition_due() or BACKGROUND.critical_acquisition_pressure()):
                 recover(db, at=utc(), limit=1)
             from time import monotonic
 

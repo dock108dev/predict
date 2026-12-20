@@ -21,6 +21,32 @@ from app.storage import current_pregame as board
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class CurrentPregameSQL(PregameFixture):
+    async def test_recovery_yields_between_games_to_paid_admission(self):
+        from threading import Event
+        from types import SimpleNamespace
+        from app.collection import pregame_owner
+
+        idle = Event()
+        owner = pregame_owner.PregameOwner(SimpleNamespace(sink=SimpleNamespace(sgo_monitor_admission_idle=idle)))
+        with patch.object(pregame_owner, 'connect', side_effect=self.connect) as connect:
+            owner.turn()
+            connect.assert_not_called()
+            idle.set()
+
+            def start_game(db, *, limit, can_continue):
+                self.assertTrue(can_continue())
+                idle.clear()
+                self.assertFalse(can_continue())
+                return []
+
+            with patch.object(board, 'process', side_effect=start_game) as process, \
+                    patch('app.storage.pregame_cohorts.recover') as recover:
+                owner.turn()
+                process.assert_called_once()
+                recover.assert_not_called()
+            idle.set()
+            self.assertFalse(owner.acquisition_due())
+
     async def test_current_book_can_admit_a_venue_before_the_positive_quote_filter(self):
         from datetime import timedelta
 

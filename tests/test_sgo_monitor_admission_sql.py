@@ -225,7 +225,9 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
 
         requested = worker.queue_manual_reference_refresh()
         self.assertEqual(len(transport.receipts), 0)
-        with patch('app.storage.receipt_audit._has_room', return_value=False):
+        prove = worker._manual_reference_commit_proof
+        with patch('app.storage.receipt_audit._has_room', return_value=False), \
+                patch.object(worker, '_manual_reference_commit_proof', wraps=prove) as checked:
             self.assertTrue(await lane(status))
         self.assertEqual([r['params']['eventIDs'] for r in transport.receipts], [event_id])
         result = worker.metrics['manual_reference_refresh']
@@ -233,6 +235,14 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         self.assertEqual((result['id'],result['state'],result['committed_events']), (requested['id'],'complete',1))
         self.assertEqual(result['planned_events'], 1)
         self.assertEqual(result['pages'][0]['confirmed_families'][event_id], ['moneyline','spread','total'])
+        batch, timings, received = checked.call_args.args
+        self.assertEqual(len(batch['proof_ids']), trace['reference_rows'])
+        self.assertNotIn('proof_ids', result['pages'][0])
+        recovery = dict(batch)
+        del recovery['proof_ids']
+        self.assertEqual(prove(recovery, timings, received), result['pages'][0]['confirmed_families'])
+        self.assertEqual(prove(dict(batch, proof_ids=[]), timings, received), {})
+        self.assertEqual(prove(batch, dict(timings, receipt_sha256='0' * 64), received), {})
         self.assertEqual(trace['manual_request_id'], requested['id'])
         self.assertEqual(worker.quote_lane['manual_request_id'], requested['id'])
         self.assertIsNone(worker.quote_lane['scheduled_due_at'])

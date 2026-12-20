@@ -147,3 +147,33 @@ def test_optional_summary_cannot_block_paid_acceptance_or_retry_a_membership_err
           pytest.raises(ValueError, match='membership_contradictory')):
         admission.accept_working_receipt(db, receipt, retrieval=retrieval, evidence={'events': {}})
     accept.assert_called_once()
+
+
+def test_opt_in_delivery_clocks_cover_unchanged_markets_and_games_only():
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from app.dashboard.request_guard import dashboard_guard
+
+    async def exercise():
+        async def unchanged(request):
+            return web.Response(status=304)
+
+        app = web.Application(middlewares=[dashboard_guard(SimpleNamespace(), logger=__name__)])
+        paths = ['/api/research/dashboard', '/api/research/data-upcoming', '/unrelated']
+        for path in paths:
+            app.router.add_get(path, unchanged)
+        async with TestClient(TestServer(app)) as client:
+            for path in paths:
+                ordinary = await client.get(path)
+                assert 'X-Predict-Handler-Start' not in ordinary.headers
+                traced = await client.get(path, headers={'X-Predict-Delivery-After': 'start'})
+                assert traced.status == 304
+                if path == '/unrelated':
+                    assert 'X-Predict-Handler-Start' not in traced.headers
+                else:
+                    start = datetime.fromisoformat(traced.headers['X-Predict-Handler-Start'])
+                    end = datetime.fromisoformat(traced.headers['X-Predict-Handler-End'])
+                    assert start.tzinfo == timezone.utc and start <= end
+
+    asyncio.run(exercise())

@@ -1,5 +1,7 @@
 """Shared loopback request validation, SQL route retirement and safe errors."""
 
+from datetime import datetime, timezone
+
 from aiohttp import web
 
 from app.diagnostics import failure
@@ -13,6 +15,10 @@ def dashboard_guard(current_provider, *, logger):
 
     @web.middleware
     async def guard(request, handler):
+        traced = (request.path in ('/api/research/dashboard', '/api/research/data-upcoming')
+                  and 'X-Predict-Delivery-After' in request.headers)
+        if traced:
+            entered = datetime.now(timezone.utc).isoformat()
         try:
             check_browser(request)
             validate_unique_query(request.query)
@@ -90,6 +96,11 @@ def dashboard_guard(current_provider, *, logger):
                 {"error": "Local data unavailable"}, status=503
             )
         response.headers.update(HEADERS)
+        if traced:
+            # Bound the application handler only. Proxy and socket time are
+            # outside this interval, including time waiting for the event loop.
+            response.headers['X-Predict-Handler-Start'] = entered
+            response.headers['X-Predict-Handler-End'] = datetime.now(timezone.utc).isoformat()
         return response
 
     return guard

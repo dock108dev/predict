@@ -48,6 +48,21 @@ class NovigIndependentPublicationSQL(PregameFixture):
     def timing(self):
         return dict(pregame_main=True, independent_quote=True, book_valid_until=self.book['valid_until'])
 
+    async def test_ordinary_rotation_restores_exact_margin_without_quote_eviction(self):
+        with self.connect() as db:
+            remaining = 8 * 1024 * 1024
+            db.execute("""INSERT INTO native_trading_snapshot VALUES
+                ('aged','other',%s,%s,'{}'),('recent','protected',%s,1024,'{}')""",
+                (self.at-timedelta(minutes=3), native_trading.SNAPSHOT_BUDGET-remaining, self.at))
+            quote = {'exact': self.book}
+            refused = native_trading.publish(db, quote, at=self.at, exact_quote=True)
+            self.assertEqual(refused['reason'], 'native_snapshot_capacity')
+            self.assertEqual(db.execute('SELECT count(*) n FROM native_trading_snapshot').fetchone()['n'], 2)
+            native_trading.publish(db, {'fixture': {}}, at=self.at)
+            self.assertEqual(db.execute('SELECT id FROM native_trading_snapshot').fetchall(), [{'id': 'recent'}])
+            result = native_trading.publish(db, quote, at=self.at, exact_quote=True)
+            self.assertEqual(result['published'], 1)
+
     async def test_catalog_filters_unrelated_strikes_without_changing_snapshot(self):
         with self.connect() as db:
             db.execute("""INSERT INTO sgo_quote_revision

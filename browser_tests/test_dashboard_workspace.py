@@ -4626,7 +4626,9 @@ def test_delivery_export_keeps_first_paint_across_mark_rotation_and_reports_gaps
             };
             for (let i=0; i<20; i++) {
                 const sample = {...packet, operation_id:i.toString(16).padStart(32, '0')};
-                d.noteDeliveryResponse(sample, performance.now(), {status:200}, 'dashboard');
+                d.noteDeliveryResponse(sample, performance.now(), {status:200, headers:new Headers({
+                    'X-Predict-Handler-Start':'2026-12-20T20:00:00.000000+00:00',
+                    'X-Predict-Handler-End':'2026-12-20T20:00:00.120000+00:00'})}, 'dashboard');
                 d.markDelivery('dashboard', sample, 'visible', {current:()=>true, revisions:()=>[a]});
             }
             const sample = {...packet};
@@ -4642,6 +4644,8 @@ def test_delivery_export_keeps_first_paint_across_mark_rotation_and_reports_gaps
         assert history["dropped"] == 0
         first, *repeats, superseded = history["events"][1:]
         assert first["outcome"] == "visible" and first["offscreen"] == ["b" * 64]
+        assert first["handler_start"] == "2026-12-20T20:00:00.000000+00:00"
+        assert first["handler_end"] == "2026-12-20T20:00:00.120000+00:00"
         assert first["unchanged_repaints"] == 0
         assert len(repeats) == 19 and all(
             row["unchanged_repaints"] == 1 for row in repeats

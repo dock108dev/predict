@@ -681,25 +681,36 @@ def apply_event_lifecycle(db, frames, references, records, *, dashboard_changes=
     return changed, admitted
 
 
-def _dashboard_scope(strikes):
+def _dashboard_scope(strikes, novig_outcomes):
     """Narrow the presence join. Pairing, direction and eligibility stay with the valuation owner."""
     # A Novig outcome link can disagree with its reported market or line.
     # Keep those witnesses for the identity-conflict audit. SGO encodes lines
     # as decimals, while native spreads can be signed fractions on either side.
-    clauses = ["q.bookmaker_id='novig'"]
-    params = []
+    if novig_outcomes is None:
+        clauses = ["q.bookmaker_id='novig'"]
+        params = []
+    else:
+        # Keep every link that could identify an adopted outcome, even on
+        # the wrong strike. Host and UUID validation remain with outcome_link_id.
+        # The strike clauses below still include conflicting or absent links.
+        clauses = ["""(q.bookmaker_id='novig'
+            AND left(q.facts#>>'{bookmaker_market_link,path}',96)=ANY(%s::text[]))"""]
+        params = [[f'/events/{oid}/sportsgameodds' for oid in novig_outcomes]]
     for family, lines in strikes.items():
         if family == 'moneyline':
-            clauses.append("q.facts->>'market'='moneyline'")
+            clauses.append("left(q.facts->>'market',32)='moneyline'")
         else:
-            clauses.append("""(q.facts->>'market'=%s AND CASE
+            # Every recognized strike is nonnegative. Include the fallback
+            # bucket for fractional or malformed evidence.
+            clauses.append("""(left(q.facts->>'market',32)=%s AND CASE
                 WHEN q.facts->>'line' ~ '^[+-]?[0-9]{1,7}([.][0-9]{1,16})?$'
-                THEN abs((q.facts->>'line')::numeric)=ANY(%s::numeric[]) ELSE true END)""")
-            params.extend((family, sorted(lines)))
+                THEN abs((q.facts->>'line')::numeric) ELSE -1 END=ANY(%s::numeric[]))""")
+            params.extend((family, [Decimal(-1), *sorted(lines)]))
     return ' AND (' + ' OR '.join(clauses) + ')', tuple(params)
 
 
-def read_event(db, event_id, *, limit=MAX_ROWS, bookmakers=None, source_since=None, dashboard=False, strikes=None):
+def read_event(db, event_id, *, limit=MAX_ROWS, bookmakers=None, source_since=None, dashboard=False,
+               strikes=None, novig_outcomes=None):
     """Read one bounded event within the caller's coherent snapshot transaction."""
     if not isinstance(event_id, str) or not event_id or len(event_id) > 256:
         raise ValueError('sgo event identity')
@@ -719,7 +730,7 @@ def read_event(db, event_id, *, limit=MAX_ROWS, bookmakers=None, source_since=No
             SELECT 1 FROM public.sgo_line_presence p WHERE p.quote_id=q.id AND p.superseded_at IS NOT NULL
         ) AND event_id=%s"""
         if strikes:
-            scope, values = _dashboard_scope(strikes)
+            scope, values = _dashboard_scope(strikes, novig_outcomes)
             source_filter += scope
             params += values
     else:
