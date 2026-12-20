@@ -135,11 +135,15 @@ def _book_lifecycle_deadline(book, kickoff):
 
 # The same negative authority applies to the board, the detail/amount route,
 # and the coverage report. The historical evidence stays replayable as saved.
-def _reference_current(game_link, reference="(s.payload->'reference')", *, exact_lookup=False):
-    return (
+def _reference_current(game_link, reference="(s.payload->'reference')", *, exact_lookup=False, check_witnesses=True):
+    current = (
         "NOT COALESCE(" + phase_closed("source_event") + ",false)"
         " AND (source_event.scheduled_start IS NULL OR source_event.scheduled_start::timestamptz"
         f" = ({game_link}->>'sgo_start')::timestamptz)"
+    )
+    if not check_witnesses:
+        return current
+    return current + (
         " AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE("
         f" {reference}->'required_input_prices',{reference}->'prices',"
         " '[]'::jsonb)) witness WHERE "
@@ -833,6 +837,47 @@ def _dashboard_displayed(db, ids, *, show_witnesses, witness_ids=None, include_r
     return {row["id"]: row for row in snapshots}
 
 
+def _worktable_reference_sql():
+    """Check each exact input on the same snapshot as the worktable offer.
+
+    Keep price documents in PostgreSQL and return the exact ordered keys
+    needed for Verify. The planner can memoize shared inputs within this
+    statement. A missing current input withholds strict confirmation, while
+    only a known withdrawal or superseded line revokes availability.
+    """
+    return f"""
+        LEFT JOIN LATERAL (
+            SELECT CASE WHEN o.venue='novig' THEN
+                       CASE WHEN bool_and(COALESCE(matched.checked_at<=%(at)s,false))
+                           THEN min(matched.checked_at) END
+                     ELSE min(COALESCE(matched.checked_at,
+                          COALESCE(witness->>'checked_at',witness->>'received_at')::timestamptz)) END checked,
+                bool_or(known.superseded OR matched.unavailable) unavailable,
+                bool_or(matched.changed) changed,
+                CASE WHEN o.venue='novig' THEN jsonb_agg(jsonb_build_array(
+                    witness->'input_id',witness->'input_revision') ORDER BY position)
+                    FILTER (WHERE NULLIF(witness->>'input_id','') IS NOT NULL) END reference_keys
+            FROM jsonb_array_elements({_reference_witnesses('snap.reference')})
+                WITH ORDINALITY entries(witness,position)
+            LEFT JOIN LATERAL (
+                SELECT CASE WHEN {_reference_state_matches()}
+                         AND current_input.facts->'available'='true'::jsonb
+                         AND (o.venue<>'novig' OR current_input.facts->'provider_available'='true'::jsonb)
+                    THEN to_timestamp(COALESCE(current_input.checked_order,current_input.received_order)) END checked_at,
+                    current_input.facts->'available'='false'::jsonb OR
+                        current_input.facts->'provider_available'='false'::jsonb unavailable,
+                    NOT ({_reference_state_matches()}) changed
+                FROM public.sgo_quote_revision current_input
+                WHERE current_input.id=witness->>'input_id' AND current_input.is_current
+                LIMIT 1
+            ) matched ON true
+            LEFT JOIN LATERAL (
+                SELECT true superseded FROM public.sgo_line_presence
+                WHERE quote_id=witness->>'input_id' AND superseded_at IS NOT NULL LIMIT 1
+            ) known ON true
+        ) verdict ON true"""
+
+
 def _head_reference_checks(db, rows, *, at, hydrated):
     # Offers across venues and alternate lines share exact reference inputs.
     # Batch distinct witnesses across the whole publication and keep their
@@ -1066,6 +1111,19 @@ def _current_market_heads(
     # Games already resolved the exact native members. Fence those keys
     # before either JSON join, even for an all-lines detail request.
     hydrated = worktable or by_member
+    inline_witnesses = worktable and parameters["show_upcoming"] and not paper
+    if inline_witnesses:
+        witness_join = _worktable_reference_sql()
+        witnesses = "verdict.checked reference_checked_at, verdict.reference_keys"
+        reference_current = (_reference_current("o.game_link", "snap.reference", check_witnesses=False)
+                             + " AND NOT COALESCE(verdict.unavailable, false)")
+        reference_changed = "COALESCE(verdict.changed, false)"
+    else:
+        witness_join = ""
+        witnesses = f"""CASE WHEN o.venue='novig' OR %(hydrated)s THEN {_reference_witnesses('snap.reference')}
+                           END reference_inputs"""
+        reference_current = _reference_current("o.game_link", "snap.reference", exact_lookup=hydrated)
+        reference_changed = _reference_changed("snap.reference")
     head_strategy = "MATERIALIZED" if focused or compact or paper or main_only or by_member else "NOT MATERIALIZED"
     book_strategy = "MATERIALIZED" if priced_only else "NOT MATERIALIZED"
     book_reason = "book.reason" if worktable else f"COALESCE(book.reason, CASE WHEN {interrupted} THEN '{BOOK_GAP}' END)"
@@ -1151,7 +1209,7 @@ def _current_market_heads(
                         jsonb_array_length(snap.reference->'required_input_prices') / 2) ELSE 0 END reference_pair_count,
         CASE WHEN {legacy_novig} AND o.line_role='unknown' AND o.reference_valid_until IS NOT NULL
              THEN {legacy_main_books_sql('snap.reference')} END legacy_main_books,
-        CASE WHEN o.venue='novig' OR %(hydrated)s THEN {_reference_witnesses('snap.reference')} END reference_inputs,
+        {witnesses},
         {schedule_changed} schedule_changed,
         CASE WHEN {schedule_changed} THEN 'native_schedule_changed'
              ELSE {reason_column} END book_reason,
@@ -1183,10 +1241,10 @@ def _current_market_heads(
         CASE WHEN o.reference_valid_until IS NOT NULL AND (
           o.active OR %(show_upcoming)s OR o.id=ANY(%(pins)s)) THEN
         """
-        + _reference_current("o.game_link", "snap.reference", exact_lookup=hydrated)
+        + reference_current
         + """ ELSE true END reference_current,
         CASE WHEN o.reference_valid_until IS NOT NULL THEN """
-        + _reference_changed("snap.reference")
+        + reference_changed
         + """ ELSE false END reference_changed,
         """
         + _game_closed("o.game_link", "%(at)s")
@@ -1199,6 +1257,7 @@ def _current_market_heads(
              {'book_evidence jsonb,book jsonb,game_link jsonb,dashboard_last_known jsonb,' if hydrated else ''}
              {'book jsonb' if paper else 'dashboard_depth jsonb, dashboard_calculation jsonb'}) ON true
         {checked_book}
+        {witness_join}
         LEFT JOIN LATERAL jsonb_to_record(snap."row")
             rank(bet_id text,kickoff text,calculation jsonb,display jsonb,game text,times jsonb,
                  posted jsonb,liquidity jsonb) ON true
@@ -1234,8 +1293,21 @@ def _current_market_heads(
     current = []
     tracked = {}
     pinned_ids = set(pins)
-    _head_reference_checks(db, rows, at=at, hydrated=hydrated)
+    if inline_witnesses:
+        for row in rows:
+            if row["venue"] == "novig":
+                row["reference_keys"] = row["reference_keys"] or []
+            else:
+                row.pop("reference_keys")
+            if row["view"] is not None:
+                row["view"]["main_line_verified"] = verified_main_line(
+                    row["view"].get("line_role"), {"main_line_evidence": row.pop("reference_main_line")})
+                row["view"]["sportsbook_line_role"] = row.pop("sportsbook_line_role")
+    else:
+        _head_reference_checks(db, rows, at=at, hydrated=hydrated)
     if worktable:
+        # With inline witnesses, head_execute includes the SQL verdict.
+        # This clock covers the remaining Python witness preparation.
         timings['head_witnesses'] = (monotonic() - start) * 1000
     reference_interrupted = parameters.get('reference_interrupted')
     if reference_interrupted is None:

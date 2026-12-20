@@ -933,6 +933,101 @@ def manual_reference_worker(count):
     return worker
 
 
+def test_manual_request_lock_refusal_keeps_frozen_unpaid_batch():
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+    async def scenario():
+        worker = manual_reference_worker(53)
+        lane = NativeReferenceRefresh(worker)
+        expected = list(worker.events)
+        request = worker.queue_manual_reference_refresh()
+        status = dict(settings=DEFAULT_SETTINGS)
+        sent = []
+
+        async def fetch(params):
+            assert worker.manual_reference_dispatch == request['id']
+            ids = params['eventIDs'].split(',')
+            sent.append(ids)
+            pull, attempt = f'pull-{len(sent)}', f'attempt-{len(sent)}'
+            worker.metrics['recent_page_clocks'] = [dict(pull_id=pull, attempt_id=attempt,
+                                                        sql_committed_at=AT.isoformat())]
+            return Page(tuple(worker.events[eid] for eid in ids), (), None, received_at=AT.isoformat(),
+                        pull_id=pull, attempt_id=attempt, receipt_sha256=f'{len(sent):064x}')
+
+        worker._fetch_owned = fetch
+        worker._manual_reference_commit_proof = lambda batch,*_: {
+            eid:['moneyline'] for eid in batch['requested_event_ids']}
+        for index in range(3):
+            async with worker.request_lock:
+                assert not await lane(status)
+                pending = worker.queue_manual_reference_refresh()
+                assert (pending['id'], pending['state'], pending['reason']) == (
+                    request['id'], 'running', 'sgo_request_in_flight')
+                assert pending['planned_events'] == 53
+                assert pending['page_count'] == len(sent) == index
+                assert pending['charged_objects'] == pending['requested_events'] == index * 25
+                assert worker.manual_reference_batch is None
+                assert worker.manual_reference_slate == expected[index*25:]
+                assert set(lane.attempted) == set(expected[:index*25])
+            worker.events['new'] = dict(worker.events['game-00'], event_id='new')
+            worker.service.paused_sources.add('sportsgameodds')
+            assert not await lane(status)
+            worker.service.paused_sources.clear()
+            assert await lane(status)
+        result = worker.metrics['manual_reference_refresh']
+        assert [len(page) for page in sent] == [25,25,3]
+        assert [eid for page in sent for eid in page] == expected
+        assert result['id'] == request['id'] and result['state'] == 'complete'
+        assert result['committed_events'] == result['charged_objects'] == 53
+
+    asyncio.run(scenario())
+
+
+def test_manual_protected_turn_after_reservation_releases_hold_without_dispatch(tmp_path):
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+    from app.collection.sportsgameodds_collector import GuardedPageCollector
+
+    async def scenario():
+        worker = manual_reference_worker(1)
+        worker.window_id = 'fixture'
+        worker.ledger = ObjectLedger(tmp_path/'guard.sqlite')
+        reset = AT + timedelta(days=30)
+        worker.ledger.create_window('fixture', limit=100000, initial_used=0, reserve=10000,
+                                    reset_at=reset, requests_per_minute=50)
+        usage = AsyncMock(return_value=dict(used=0, limit=100000, reset_at=reset, requests_per_minute=50, at=AT))
+        transport = SimpleNamespace(fetch=AsyncMock())
+        worker.request_in_scope_async = AsyncMock(return_value=True)
+        worker.collector = GuardedPageCollector(worker.ledger, worker.window_id, transport, controls=worker.controls,
+            account_usage=usage, eligible=worker.request_in_scope_async, eligible_after_reservation=worker.dispatch_in_scope)
+        worker.collector.pull_id = 'fixture-pull'
+
+        def renew(_):
+            worker.experiment_late_waiting = True
+            return True
+
+        worker._renew_pull = renew
+        worker._fetch_owned = lambda params: worker.collector.fetch(params, 'fixture', now=AT)
+        request = worker.queue_manual_reference_refresh()
+        lane = NativeReferenceRefresh(worker)
+        status = dict(settings=DEFAULT_SETTINGS)
+        assert not await lane(status)
+        pending = worker.queue_manual_reference_refresh()
+        assert (pending['id'], pending['state'], pending['reason']) == (
+            request['id'], 'running', 'protected_tminus10_capture_due')
+        assert pending['requested_events'] == pending['charged_objects'] == pending['page_count'] == 0
+        assert worker.manual_reference_batch is None and worker.manual_reference_slate == ['game-00']
+        assert not await lane(status)
+        usage.assert_awaited_once()
+        transport.fetch.assert_not_awaited()
+        balance = worker.ledger.status('fixture')
+        assert balance['held'] == balance['charged'] == 0
+        with worker.ledger._connect() as db:
+            assert db.execute("""SELECT r.charged,t.dispatch_at,t.transport_outcome FROM sgo_request_trace t
+                JOIN sgo_object_reservation r ON r.id=t.reservation_id""").fetchall() == [(0,None,'not_dispatched')]
+
+    asyncio.run(scenario())
+
+
 def test_manual_reference_refresh_freezes_and_completes_full_63_event_slate():
     from app.collection.native_reference_refresh import NativeReferenceRefresh
 
@@ -1020,10 +1115,11 @@ def test_manual_reference_reports_omissions_and_unrequested_budget_remainder():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize('reason', ['ordinary_storage_busy', 'sgo_request_in_flight', 'protected_tminus10_capture_due'])
 @pytest.mark.parametrize('dispatched', [False, True])
-def test_manual_reference_does_not_retry_unproven_storage_refusal(dispatched):
+def test_manual_reference_does_not_retry_unproven_refusal(dispatched, reason):
     from app.collection.activity_collector import OrdinaryStorageBusy
-    from app.collection.native_reference_refresh import NativeReferenceRefresh
+    from app.collection.native_reference_refresh import NativeReferenceRefresh, SgoTurnDeferred
 
     async def scenario():
         worker = manual_reference_worker(1)
@@ -1035,13 +1131,15 @@ def test_manual_reference_does_not_retry_unproven_storage_refusal(dispatched):
             retry_at = AT + timedelta(seconds=5)
             if dispatched:
                 worker.manual_reference_batch['request_started_at'] = AT.isoformat()
-                raise OrdinaryStorageBusy(retry_at)
-            raise ActivityBudgetDelayed('ordinary_storage_busy', retry_at)
+                if reason == 'ordinary_storage_busy':
+                    raise OrdinaryStorageBusy(retry_at)
+                raise SgoTurnDeferred(reason, retry_at)
+            raise ActivityBudgetDelayed(reason, retry_at)
 
         worker._fetch = AsyncMock(side_effect=fetch)
         assert await lane(status)
         result = worker.metrics['manual_reference_refresh']
-        assert (result['id'],result['state'],result['reason']) == (request['id'],'failed','ordinary_storage_busy')
+        assert (result['id'],result['state'],result['reason']) == (request['id'],'failed',reason)
         assert result['requested_events'] == int(dispatched)
         assert 'retry_at' not in result
         assert not await lane(status)

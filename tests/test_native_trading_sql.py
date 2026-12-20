@@ -81,6 +81,64 @@ def native_book(db, at, *, source_event_id=None):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_worktable_verdict_matches_exact_member_read_on_same_inputs(self):
+        from tests.novig_paper_fixture import production_receipt
+
+        at = stamp(AT)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            _, first = native_book(db, at)
+            second = deepcopy(first)
+            second["market_id"] = "another-market"
+            second["_record"]["quote"]["source"]["native_market_id"] = second["market_id"]
+            second["contract"].update(expected(second["_record"]))
+            books = {native_trading.contract_id(book["_record"]): production_receipt(book)
+                     for book in (first, second)}
+            native_trading.publish(db, books, at=at)
+
+            def read(worktable):
+                rows, *_ = native_trading_dashboard._current_market_heads(
+                    db, parameters=dict(at=at, until=at + native_trading.HORIZON, show_all=False,
+                                        show_upcoming=True, qualified=True, fresh_only=False, sort_age=False,
+                                        sport=None, family=None, venue=None, pins=[]),
+                    at=at, timings={}, observed=True, worktable=worktable, by_member=not worktable,
+                )
+                return {row["id"]: {key: row[key] for key in (
+                    "reference_keys", "reference_checked_at", "reference_current", "reference_changed",
+                    "valuation_gap", "quote_authority", "net_ev",
+                )} for row in rows if row["id"] in books}
+
+            initial = read(True)
+            self.assertEqual(initial, read(False))
+            self.assertEqual(initial.keys(), books.keys())
+            refs = [value["reference_keys"] for value in initial.values()]
+            self.assertEqual(refs[0], refs[1])
+            identity = refs[0][0][0]
+            for change in (
+                "facts=jsonb_set(facts,'{available}','false')",
+                "facts=jsonb_set(facts,'{provider_available}','false')",
+                "facts=jsonb_set(facts,'{price_american}','305')",
+                "checked_order=received_order+9999, checked_receipt_sha256=repeat('a',64)",
+                "is_current=false",
+            ):
+                with self.subTest(change=change), db.transaction(force_rollback=True):
+                    self.assertEqual(db.execute(
+                        f"UPDATE sgo_quote_revision SET {change} WHERE id=%s AND is_current",
+                        (identity,)).rowcount, 1)
+                    updated = read(True)
+                    self.assertEqual(updated, read(False))
+                    self.assertNotEqual(initial, updated)
+            self.assertEqual(db.execute(
+                """INSERT INTO sgo_line_presence
+                       (quote_id,event_id,bookmaker_id,odd_id,last_seen,scope_received,superseded_at)
+                   SELECT id,event_id,bookmaker_id,facts->>'odd_id',received_order,received_order,received_order
+                   FROM sgo_quote_revision WHERE id=%s AND is_current
+                   ON CONFLICT (quote_id) DO UPDATE SET superseded_at=excluded.superseded_at""", (identity,)
+            ).rowcount, 1)
+            withdrawn = read(True)
+            self.assertEqual(withdrawn, read(False))
+            self.assertTrue(all(not value["reference_current"] for value in withdrawn.values()))
+
     async def test_novig_overlay_only_skips_expired_unchanged_book_and_reference(self):
         from app.dashboard.dashboard_snapshot import DashboardSnapshot
         from tests.novig_paper_fixture import production_receipt

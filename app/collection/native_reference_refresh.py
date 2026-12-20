@@ -21,6 +21,10 @@ MANUAL_EVENT_BATCH = 25
 REFRESH_PERIOD = timedelta(minutes=15)
 
 
+class SgoTurnDeferred(ActivityBudgetDelayed):
+    """The serial request slot or protected capture took priority before transport."""
+
+
 class NativeReferenceRefresh:
     def __init__(self, worker):
         self.worker = worker
@@ -89,11 +93,13 @@ class NativeReferenceRefresh:
             else:
                 reason = bounded_failure_reason(error)
                 failure(__name__, 'sgo_manual_reference_refresh', error)
-            if reason == 'protected_tminus10_capture_due' and not batch.get('request_started_at'):
+            pending = worker.pending_publication or {}
+            if isinstance(error, SgoTurnDeferred) and not batch.get('request_started_at') and not pending:
+                # Keep the frozen slate intact. A reason string alone is not
+                # evidence that no provider request was sent.
                 worker.manual_reference_batch = None
                 request['reason'] = reason
                 return False
-            pending = worker.pending_publication or {}
             retries = request.get('storage_retries', 0)
             retry_limit = worker.service.config.get('reconnect_failures', DEFAULT['reconnect_failures'])
             if (isinstance(error, OrdinaryStorageBusy) and not batch.get('request_started_at')

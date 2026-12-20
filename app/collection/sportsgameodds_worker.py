@@ -355,8 +355,12 @@ class SportsGameOddsWorker:
         if self.ordinary_dispatch_deadline is not None and self.now() >= self.ordinary_dispatch_deadline:
             raise ActivityBudgetDelayed('sgo_ordinary_turn_expired', self.now())
         until = late_protection_until(self)
-        if until and getattr(self.service, 'activity_mode_enabled', False):
-            raise ActivityBudgetDelayed('protected_tminus10_capture_due', until)
+        if (until or self.experiment_late_waiting) and getattr(self.service, 'activity_mode_enabled', False):
+            from .native_reference_refresh import SgoTurnDeferred
+
+            # The collector resolves this provisional reservation as unsent
+            # before propagating the deferral to the waiting lane.
+            raise SgoTurnDeferred('protected_tminus10_capture_due', until or self.now())
         return not (until or self.experiment_late_waiting)
 
     def _renew_pull(self, pull_id):
@@ -784,11 +788,13 @@ class SportsGameOddsWorker:
         lineage = dict(parent_attempt_id=parent_attempt_id) if parent_attempt_id else {}
 
         if getattr(self.service, 'activity_mode_enabled', False):
+            from .native_reference_refresh import SgoTurnDeferred
+
             until = late_protection_until(self)
             if until or self.experiment_late_waiting:
-                raise ActivityBudgetDelayed('protected_tminus10_capture_due', until or self.now())
+                raise SgoTurnDeferred('protected_tminus10_capture_due', until or self.now())
             if self.request_lock.locked():
-                raise ActivityBudgetDelayed('sgo_request_in_flight', self.now()+timedelta(seconds=1))
+                raise SgoTurnDeferred('sgo_request_in_flight', self.now()+timedelta(seconds=1))
             async with self.request_lock:
                 deadline = self.now() + timedelta(seconds=15)
                 if self.collection_run and self.collection_run.get('turn_expires_at'):
