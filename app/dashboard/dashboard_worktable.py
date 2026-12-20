@@ -11,6 +11,7 @@ from uuid import uuid4
 from aiohttp import web
 
 from app.diagnostics import failure
+from app.owned_work import joined_thread
 from app.storage.store import hashed, stamp
 from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot, apply_saved_availability, apply_saved_deadlines, page_etag
 from .local_security import HEADERS
@@ -302,6 +303,23 @@ class DashboardWorktable:
                                       snapshot_expires_at=expires.isoformat(),
                                       served_at=at.isoformat(), **({'novig_only': True} if novig_only else {})), headers=headers)
 
+    def _finish_wide(self, snapshot, started, default):
+        # This snapshot is still private to the builder. Finish selection
+        # and the atomic saved-page write before sharing it with HTTP.
+        built_at = self.finish(snapshot, started)
+        if not default:
+            return
+        landing = snapshot.select(None, None, None, **DEFAULT_VIEW, at=built_at)
+        deadlines = snapshot.quote_expiries[snapshot.quote_expiry_revision(built_at):]
+        landing['quote_recheck_at'] = deadlines[0].isoformat() if deadlines else None
+        try:
+            with self.prepared.producer_lock('dashboard'):
+                if len(_encoded(landing)) <= MAX_FRAME_BYTES:
+                    self.prepared.publish('dashboard', landing)
+        except BlockingIOError:
+            # This process can still serve its own completed frame.
+            pass
+
     async def run(self):
         while True:
             self.wake.clear()
@@ -328,19 +346,8 @@ class DashboardWorktable:
                 page.deferred = snapshot is None
                 if page.deferred:
                     continue
-                packet = snapshot.packet
-                built_at = self.finish(snapshot, page.started)
-                if page is self.default:
-                    landing = snapshot.select(None, None, None, **DEFAULT_VIEW, at=built_at)
-                    deadlines = snapshot.quote_expiries[snapshot.quote_expiry_revision(built_at):]
-                    landing['quote_recheck_at'] = deadlines[0].isoformat() if deadlines else None
-                    try:
-                        with self.prepared.producer_lock('dashboard'):
-                            if len(_encoded(landing)) <= MAX_FRAME_BYTES:
-                                self.prepared.publish('dashboard', landing)
-                    except BlockingIOError:
-                        # This process can still serve its own completed frame.
-                        pass
+                await joined_thread(__name__, 'finish_dashboard_worktable', self._finish_wide,
+                                    snapshot, page.started, page is self.default)
             except Exception as error:
                 if not page.failed:
                     failure(__name__, 'publish_dashboard_worktable', error)

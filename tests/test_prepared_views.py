@@ -13,6 +13,53 @@ from app.dashboard.dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot
 NOW = datetime(2026, 12, 5, 1, 30, tzinfo=timezone.utc)
 
 
+async def wait_for_default(worktable, at):
+    # Returning the build no longer implies the private landing page has
+    # finished publishing. Wait for the exact public revision.
+    async with asyncio.timeout(2):
+        while not worktable.default.snapshot or worktable.default.snapshot.at != at:
+            await asyncio.sleep(.001)
+
+
+def test_wide_save_cannot_block_narrow_delivery_or_expose_partial_board(tmp_path):
+    from threading import Event
+
+    async def check():
+        block, release = Event(), Event()
+        delivered = asyncio.Event()
+
+        async def build(key=None):
+            return DashboardSnapshot(dict(rows=[], read_at=NOW.isoformat()))
+
+        prepared = PreparedViews(tmp_path)
+        original = prepared.publish
+
+        def save(*args, **kwargs):
+            block.set()
+            assert release.wait(3)
+            return original(*args, **kwargs)
+
+        prepared.publish = save
+        board = DashboardWorktable(prepared, build, build_novig=build)
+        wide = asyncio.create_task(board.run())
+        narrow = asyncio.create_task(board.run_novig(lambda _: delivered.set()))
+        try:
+            assert await asyncio.to_thread(block.wait, 2)
+            board.invalidate_novig()
+            await asyncio.wait_for(delivered.wait(), 1)
+            assert board.default.snapshot is None
+            assert board.default.novig_snapshot.at == NOW
+            release.set()
+            await wait_for_default(board, NOW)
+        finally:
+            release.set()
+            wide.cancel()
+            narrow.cancel()
+            await asyncio.gather(wide, narrow, return_exceptions=True)
+
+    asyncio.run(check())
+
+
 def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(tmp_path):
     observed_at = NOW
     elapsed = 0
@@ -99,7 +146,7 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
             assert json.loads(response(DashboardWorktable(prepared, build)).body) == json.loads(expired.body)
             assert prepared.frame('dashboard', at=observed_at)['rows'] == old_body['rows']
             frames.put_nowait(dict(rows=[quote('new', 'NBA')], read_at=observed_at.isoformat()))
-            await asyncio.sleep(0)
+            await wait_for_default(worktable, observed_at)
             latest = response(worktable, old.headers['ETag'])
             assert latest.headers['ETag'] != old.headers['ETag']
             latest_body = json.loads(latest.body)
@@ -281,9 +328,11 @@ def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_pa
         task = asyncio.create_task(worktable.run())
         try:
             assert await asyncio.wait_for(published.get(), 1) == NOW
+            await wait_for_default(worktable, NOW)
             elapsed = 61
             worktable.invalidate_default()
             newer = await asyncio.wait_for(published.get(), 1)
+            await wait_for_default(worktable, newer)
             first = worktable.response(None, build, None, dict(sport=None, family=None, venue=None), DEFAULT_VIEW)
             assert json.loads(first.body)['publication_revision'] == newer.isoformat()
             assert newer - NOW > timedelta(seconds=60)

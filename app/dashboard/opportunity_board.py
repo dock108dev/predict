@@ -56,6 +56,14 @@ def main():
     except ValueError as exc:
         p.error(str(exc))
 
+    # Large worktables keep many small containers alive. Repeated whole
+    # heap walks paused unrelated HTTP and quote tasks for over a second
+    # during board construction. Tune only this standalone web process.
+    import gc
+
+    young, middle, old = gc.get_threshold()
+    if 0 < young < 16_000:
+        gc.set_threshold(16_000, middle, old)
     application=create_app(current_provider=RuntimeClient())
     if a.owner_socket is None:
         web.run_app(application,host=a.host,port=a.port,access_log=None,handler_cancellation=True)
