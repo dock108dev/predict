@@ -257,6 +257,27 @@ deadline.cancel()
             self.assertEqual(result['sgo_reference_expired'], 17)
             self.assertEqual((result['state'], result['reason']), ('busy', 'source_admission_active'))
 
+    async def test_retired_sgo_cleanup_yields_committed_batch_to_source(self):
+        from app.storage.current_rows import LOCK
+        from app.storage import storage_maintenance as maintenance
+
+        with self.connect() as db, self.connect() as source:
+            db.execute("""INSERT INTO sgo_quote_revision
+                (id,event_id,bookmaker_id,received_order,expires_at,revision,facts,is_current)
+                SELECT 'retired-'||i,'event','book',1,now(),'revision','{}',false
+                FROM generate_series(1,5) i""")
+            def waiting():
+                if source.execute("SELECT count(*) n FROM sgo_quote_revision WHERE id LIKE 'retired-%'").fetchone()['n'] != 3:
+                    return False
+                with source.transaction():
+                    self.assertTrue(source.execute('SELECT pg_try_advisory_xact_lock(%s) held', (LOCK,)).fetchone()['held'])
+                return True
+            with patch.object(maintenance, 'RETIRED_QUOTE_BATCH', 2):
+                result = maintain(db, collecting=True, compact=False, yield_requested=waiting)
+                self.assertEqual(result['sgo_retired_removed'], 2)
+                self.assertEqual(result['reason'], 'source_admission_active')
+                self.assertEqual(maintain(db, collecting=True, compact=False)['sgo_retired_removed'], 3)
+
     async def test_failed_initial_measurement_releases_maintenance_lock(self):
         from app.storage import storage_maintenance as maintenance
 

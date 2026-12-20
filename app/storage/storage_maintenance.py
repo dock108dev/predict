@@ -54,6 +54,7 @@ REWRITE_TURN_SECONDS = 5
 _rewrite_floor = {}
 _last_collecting_candidate = {}
 REWRITE_FLOORS = 128
+RETIRED_QUOTE_BATCH = 2000
 
 
 def disk_deferral(table, operation, append_bytes, **facts):
@@ -119,7 +120,7 @@ def maintain(db, *, compact=True, collecting=False, yield_requested=None):
         from .current_rows import LOCK as CURRENT_ROWS_LOCK
         from .raw_failures import prune as prune_raw_failures
         from .store import now
-        from .sportsgameodds_reference import prune as prune_sgo, prune_frames, prune_history
+        from .sportsgameodds_reference import PRUNE_BATCH, prune as prune_sgo, prune_frames, prune_history, prune_retired
         from .native_ladder_batch import prune as prune_native_revisions
         def execute_native(query, params, *, synchronous=False):
             return db.execute(query, params)
@@ -127,7 +128,7 @@ def maintain(db, *, compact=True, collecting=False, yield_requested=None):
             ('public.acquisition_receipt','acquisition_receipt','raw_failures_expired',
              lambda:prune_raw_failures(db)),
             ('public.current_sgo_reference','sportsgameodds_reference','sgo_reference_expired',
-             lambda:prune_sgo(db,at=now(),include_legacy=compact)),
+             lambda:prune_sgo(db,at=now(),include_legacy=compact,defer_retired=collecting)),
             ('public.sgo_event_evidence','sgo_event_evidence','sgo_frame_expired',
              lambda:prune_frames(db,at=now(),include_legacy=compact)),
             ('public.current_sgo_history','current_sgo_history','sgo_history_expired',
@@ -145,6 +146,23 @@ def maintain(db, *, compact=True, collecting=False, yield_requested=None):
                     result['deferred'].append(dict(table=label,reason='migration_pending'))
                 else:
                     result[key]=cleanup()
+            if collecting and key == 'sgo_reference_expired' and key in result:
+                # The retired tail can hold the Current lock for longer than a
+                # source recheck. Keep the same total budget, yielding between
+                # commits. Never carry a candidate list across a writer turn.
+                removed = 0
+                while removed < PRUNE_BATCH:
+                    if source_waiting():return result
+                    limit = min(RETIRED_QUOTE_BATCH, PRUNE_BATCH - removed)
+                    with db.transaction():
+                        if not db.execute('SELECT pg_try_advisory_xact_lock(%s) held', (CURRENT_ROWS_LOCK,)).fetchone()['held']:
+                            result['deferred'].append(dict(table=label, reason='lock_busy'))
+                            break
+                        count = prune_retired(db, limit=limit)
+                    removed += count
+                    result['sgo_retired_removed'] = removed
+                    if count < limit:
+                        break
         if source_waiting():return result
         has_metadata = db.execute("SELECT to_regclass('public.current_native_market_body') r").fetchone()['r']
         if has_metadata:

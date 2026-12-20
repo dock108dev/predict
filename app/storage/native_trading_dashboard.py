@@ -1467,10 +1467,14 @@ def _novig_board_heads(db, *, at, until, previous, seen, view_ids, interrupted):
         elif identity not in seen:
             older.add(identity)
     deferred = 0
-    if urgent and len(older) > NOVIG_BACKGROUND_HEADS:
+    # After a protected pause the first read can be entirely expired.
+    # Limit that work too so the next live notice need only wait for one
+    # slice. Quiet turns drain twice as much as foreground turns.
+    budget = NOVIG_BACKGROUND_HEADS if urgent else 2 * NOVIG_BACKGROUND_HEADS
+    if len(older) > budget:
         # Never defer a withdrawal, an empty current receipt, a visible
         # selection or any change to an already observed generation.
-        tail = [identity for identity in heads if identity in older][NOVIG_BACKGROUND_HEADS:]
+        tail = [identity for identity in heads if identity in older][budget:]
         for identity in tail:
             generations.pop(identity)
         heads = [identity for identity in heads if identity in generations]

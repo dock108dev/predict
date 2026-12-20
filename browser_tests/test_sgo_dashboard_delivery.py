@@ -93,8 +93,15 @@ class SGODashboardDelivery(PregameFixture):
                     first.novig_reads.keys(), first.novig_generations.keys()
                 )
                 now += timedelta(milliseconds=250)
-                drained = read(first)
-                drained.retain_novig(first, keep_removals_since=at)
+                # Even without a new wake, do not monopolize the reader
+                # with all the unseen history after a protected interval.
+                partial = read(first)
+                self.assertEqual(partial.packet["novig_deferred_heads"], 2)
+                partial.retain_novig(first, keep_removals_since=at)
+                self.assertEqual(len(partial.novig_reads), len(complete) - 2)
+                now += timedelta(milliseconds=250)
+                drained = read(partial)
+                drained.retain_novig(partial, keep_removals_since=at)
                 self.assertFalse(drained.packet.get("novig_sampled"))
                 self.assertEqual(drained.novig_reads.keys(), complete)
                 # A new urgent receipt must not postpone a withdrawal on an

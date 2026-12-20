@@ -907,7 +907,7 @@ def expiry_filter(at, include_legacy):
               AND received_order < %s)''', (at, at, at, exact_time(at)-21600)
 
 
-def prune(db, *, at, limit=PRUNE_BATCH, include_legacy=False):
+def prune(db, *, at, limit=PRUNE_BATCH, include_legacy=False, defer_retired=False):
     """Remove only expired current reference facts; never touches audit or controls."""
     if type(limit) is not int or not 1 <= limit <= PRUNE_BATCH:
         raise ValueError('sgo prune capacity')
@@ -922,12 +922,25 @@ def prune(db, *, at, limit=PRUNE_BATCH, include_legacy=False):
     archive_revisions(db, 'reference', expired)
     retired = db.execute('UPDATE sgo_quote_revision SET is_current=false WHERE id=ANY(%s) AND is_current',
                          ([row['id'] for row in expired],)).rowcount
-    db.execute('''DELETE FROM sgo_quote_revision q USING (
+    if not defer_retired:
+        _delete_retired(db, limit)
+    return retired
+
+
+def prune_retired(db, *, limit):
+    """Recheck current heads and pins under fresh authority after each yield."""
+    if type(limit) is not int or not 1 <= limit <= PRUNE_BATCH:
+        raise ValueError('sgo prune capacity')
+    db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
+    return _delete_retired(db, limit)
+
+
+def _delete_retired(db, limit):
+    return db.execute('''DELETE FROM sgo_quote_revision q USING (
         SELECT r.id,r.revision FROM sgo_quote_revision r WHERE NOT r.is_current AND NOT EXISTS (
             SELECT 1 FROM current_offer_storage o WHERE o.sgo_quote_id=r.id AND o.sgo_quote_revision=r.revision)
         LIMIT %s
-    ) stale WHERE q.id=stale.id AND q.revision=stale.revision''', (limit,))
-    return retired
+    ) stale WHERE q.id=stale.id AND q.revision=stale.revision''', (limit,)).rowcount
 
 
 MAX_FRAMES = 25000
