@@ -180,6 +180,51 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 'SELECT * FROM native_trading_reference_pending ORDER BY event_id',
             ))
 
+    async def test_manual_exact_refresh_retains_one_paid_receipt_and_reference_commit(self):
+        from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+        worker, transport, monitor = await self.monitor_fixture()
+        status = await monitor.status()
+        event = authored_events(clock())[0]
+        event_id = event['eventID']
+        worker.events[event_id] = dict(event_id=event_id, league=LEAGUE, phase='pregame',
+                                       starts_at=event['status']['startsAt'], received_at=clock().isoformat())
+        worker.metrics['dashboard_reference_refresh'] = dict(due_at=(clock()-timedelta(minutes=26)).isoformat())
+        lane = NativeReferenceRefresh(worker)
+        lane.next_scan = clock()+timedelta(minutes=2)
+        body = json.dumps(dict(data=[event], success=True)).encode()
+        transport.bodies.append(body)
+
+        requested = worker.queue_manual_reference_refresh(event_id)
+        self.assertEqual(len(transport.receipts), 0)
+        self.assertTrue(await lane(status))
+        self.assertEqual([r['params']['eventIDs'] for r in transport.receipts], [event_id])
+        result = worker.metrics['manual_reference_refresh']
+        trace = worker.metrics['recent_page_clocks'][-1]
+        self.assertEqual((result['id'],result['state'],result['committed_events']), (requested['id'],'complete',1))
+        self.assertEqual(trace['manual_request_id'], requested['id'])
+        self.assertEqual(worker.quote_lane['manual_request_id'], requested['id'])
+        self.assertIsNone(worker.quote_lane['scheduled_due_at'])
+        self.assertEqual(result['sql_committed_at'], trace['sql_committed_at'])
+        for key in ('attempt_id', 'request_started_at', 'http_seconds', 'reference_rows'):
+            self.assertEqual(result[key], trace[key])
+        self.assertEqual(result['receipt_sha256'], sha256(body).hexdigest())
+        self.assertLessEqual(stamp(result['received_at']), stamp(result['sql_committed_at']))
+        with self.connect() as db:
+            accepted, = db.execute('SELECT receipt_sha256,membership FROM market_pull_receipt WHERE pull_id=%s',
+                                   (result['pull_id'],)).fetchall()
+            source = db.execute('''SELECT event_id,checked_receipt_sha256,
+                    checked_order=EXTRACT(EPOCH FROM %s::timestamptz) AS exact_receipt_clock
+                FROM public.sgo_quote_revision WHERE (id,revision)=(%s,%s) AND is_current''',
+                (result['received_at'], worker.quote_lane['latest_quote_id'], worker.quote_lane['latest_revision'])).fetchone()
+        self.assertEqual(accepted['receipt_sha256'], result['receipt_sha256'])
+        self.assertEqual(accepted['membership']['event_ids'], [event_id])
+        self.assertEqual(source['event_id'], event_id)
+        self.assertEqual(source['checked_receipt_sha256'], result['receipt_sha256'])
+        self.assertTrue(source['exact_receipt_clock'])
+        accounting = worker.ledger.status(worker.window_id)
+        self.assertEqual((accounting['charged'], accounting['held']), (1,0))
+
     async def test_monitor_rejects_paid_window_violations_before_admission(self):
         worker, transport, monitor = await self.monitor_fixture()
         charged = 0

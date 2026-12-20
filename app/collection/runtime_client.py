@@ -4,7 +4,7 @@ from app.diagnostics import failure
 from copy import deepcopy
 import time
 from .current_policy import load
-from .runtime_status import RuntimeState, COMMAND_SECONDS, HEARTBEAT_SECONDS
+from .runtime_status import RuntimeState, COMMAND_SECONDS, HEARTBEAT_SECONDS, read_sgo_refresh
 from app.dashboard.current_state import unavailable, SelectionError
 
 
@@ -137,6 +137,15 @@ class RuntimeClient:
 
     async def pause(self, venue):
         return await self._command('pause', dict(source=venue))
+
+    async def refresh_sgo(self, event_id=None):
+        body = {} if event_id is None else {'event_id': event_id}
+        return await self._command('refresh_sgo', body)
+
+    def sgo_refresh_status(self):
+        with self.state.connector() as db:
+            db.execute("SET statement_timeout='1s'")
+            return read_sgo_refresh(db)
 
     async def recover(self, runtime, digest):
         return await self._command('recover', dict(runtime_id=runtime, candidate_digest=digest))

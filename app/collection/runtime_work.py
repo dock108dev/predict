@@ -227,7 +227,8 @@ def prepare(service, experiment_depth, workers, audit, *, at=None):
     sgo = getattr(sources.get('sportsgameodds'), 'metrics', {})
     if sgo_feed := next((row for row in feeds if row['provider'] == 'sportsgameodds'), None):
         quote_lanes['sportsgameodds'] = sgo_quote_lane(sgo, sgo_feed, at)
-    for key in ('early_checkpoint_working_admission', 'refresh_parse_failures', 'last_refresh_parse_failure'):
+    for key in ('early_checkpoint_working_admission', 'refresh_parse_failures', 'last_refresh_parse_failure',
+                'manual_reference_refresh'):
         if key in sgo:
             diagnostics[key] = deepcopy(sgo[key])
     if experiment_depth is not None:

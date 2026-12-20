@@ -107,6 +107,18 @@ def read_quote_lanes(db, at=None):
     return lanes
 
 
+def read_sgo_refresh(db, at=None):
+    row = db.execute("""SELECT runtime_id,state,heartbeat_at,dispatch,paused_sources,global_stopped,
+        config->>'aggregate_provider' AS provider,
+        status#>'{worker_health,diagnostics,manual_reference_refresh}' AS refresh
+        FROM data_runtime WHERE singleton""").fetchone()
+    healthy = _runtime_healthy(row, clock() if at is None else _stamp(at))
+    enabled = (healthy and row['dispatch'] and not row['global_stopped']
+               and row['provider'] == 'sportsgameodds' and 'sportsgameodds' not in row['paused_sources'])
+    return dict(enabled=bool(enabled), runtime_id=row['runtime_id'] if row else None,
+                refresh=row['refresh'] if healthy else None)
+
+
 def _pack_status_sections(status):
     sections = {}
     for key in STATUS_SECTIONS:

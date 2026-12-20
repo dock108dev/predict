@@ -921,6 +921,141 @@ def test_working_turn_shrinks_to_available_budget_and_rotates_past_a_refusal():
     asyncio.run(scenario())
 
 
+def manual_reference_worker():
+    from app.collection.sportsgameodds_worker import SportsGameOddsWorker
+
+    service = SimpleNamespace(config=dict(sports=['NFL'], aggregate_sports=[]), activity_mode_enabled=True,
+                              dispatch=True, globally_stopped=False, paused_sources=set())
+    worker = SportsGameOddsWorker(service, now=lambda: AT)
+    worker.events = {f'game-{i}':dict(event_id=f'game-{i}', league='NFL', phase='pregame',
+        received_at=(AT-timedelta(minutes=i)).isoformat(), starts_at=(AT+timedelta(hours=5)).isoformat())
+        for i in range(5)}
+    return worker
+
+
+def test_manual_reference_request_waits_for_checkpoint_and_proves_exact_commit():
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+    from app.dashboard.current_state import SelectionError
+
+    async def scenario():
+        worker = manual_reference_worker()
+        lane = NativeReferenceRefresh(worker)
+        lane.next_scan = AT + timedelta(minutes=2)
+        calls = []
+        request = worker.queue_manual_reference_refresh('game-0')
+        assert request['state'] == 'queued'
+        assert worker.queue_manual_reference_refresh('game-0') == request
+        with pytest.raises(SelectionError) as error:
+            worker.queue_manual_reference_refresh('game-1')
+        assert error.value.body['error'] == 'sgo_refresh_busy'
+
+        async def fetch(params, *, manual_request_id):
+            calls.append(params)
+            assert manual_request_id == request['id']
+            assert worker.metrics['manual_reference_refresh']['state'] == 'running'
+            worker.metrics['recent_page_clocks'] = [dict(pull_id='pull-1', attempt_id='attempt-1',
+                sql_committed_at=(AT+timedelta(seconds=1)).isoformat(), reference_confirmation=dict(event_id='game-0'))]
+            return Page((worker.events['game-0'],), (), None, received_at=AT.isoformat(),
+                        pull_id='pull-1', attempt_id='attempt-1', receipt_sha256='a'*64)
+
+        worker._fetch = fetch
+        status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=dict(available=3, working_objects_per_day=1440))
+        worker.experiment_late_waiting = True
+        assert not await lane(status)
+        assert calls == []
+        assert worker.metrics['manual_reference_refresh']['reason'] == 'protected_tminus10_capture_due'
+        worker.experiment_late_waiting = False
+        assert await lane(status)
+        assert [params['eventIDs'] for params in calls] == ['game-0']
+        result = worker.metrics['manual_reference_refresh']
+        assert (result['id'],result['state'],result['committed_events']) == (request['id'],'complete',1)
+        assert (result['requested_event_ids'],result['returned_event_ids']) == (['game-0'],['game-0'])
+        assert result['sql_committed_at'] == (AT+timedelta(seconds=1)).isoformat()
+        assert result['receipt_sha256'] == 'a'*64 and result['pull_id'] == 'pull-1'
+        assert lane.next_scan == AT+timedelta(minutes=3)
+        assert not await lane(status)
+        assert len(calls) == 1
+
+    asyncio.run(scenario())
+
+
+def test_manual_reference_batch_preserves_pause_budget_and_exact_membership():
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+    from app.dashboard.current_state import SelectionError
+
+    async def scenario():
+        worker = manual_reference_worker()
+        lane = NativeReferenceRefresh(worker)
+        with pytest.raises(SelectionError) as error:
+            worker.queue_manual_reference_refresh('missing')
+        assert error.value.body['error'] == 'sgo_refresh_event_out_of_scope'
+        worker.service.paused_sources.add('sportsgameodds')
+        with pytest.raises(SelectionError) as error:
+            worker.queue_manual_reference_refresh()
+        assert error.value.body['error'] == 'sgo_refresh_unavailable'
+        worker.service.paused_sources.clear()
+        worker.queue_manual_reference_refresh()
+        fake = AsyncMock()
+        worker._fetch = fake
+        plan = dict(available=0, working_objects_per_day=1440, reason='sgo_ordinary_daily_planning_limit')
+        status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=plan)
+        assert not await lane(status)
+        fake.assert_not_awaited()
+        assert worker.metrics['manual_reference_refresh']['reason'] == plan['reason']
+        worker.queue_manual_reference_refresh()
+        plan.update(available=3, reason=None)
+        fake.return_value = Page((worker.events['game-4'],), (), 'still-more', received_at=AT.isoformat(),
+                                 pull_id='pull-2', attempt_id='attempt-2', receipt_sha256='b'*64)
+        assert await lane(status)
+        fake.assert_awaited_once()
+        assert fake.await_args.args[0]['eventIDs'] == 'game-4,game-3,game-2'
+        result = worker.metrics['manual_reference_refresh']
+        assert (result['state'],result['requested_events'],result['returned_events']) == ('partial',3,1)
+        assert result['reason'] == 'sgo_exact_event_retrieval_incomplete'
+        assert 'committed_events' not in result
+
+    asyncio.run(scenario())
+
+
+def test_manual_reference_recovery_reports_the_original_paid_receipt():
+    from app.collection.native_reference_refresh import NativeReferenceRefresh
+
+    async def scenario():
+        worker = manual_reference_worker()
+        lane = NativeReferenceRefresh(worker)
+        request = worker.queue_manual_reference_refresh('game-0')
+        status = dict(settings=DEFAULT_SETTINGS, ordinary_poll_plan=dict(available=3, working_objects_per_day=1440))
+        worker.ordinary_page_lease = 'lease-1'
+
+        async def fetch(params, *, manual_request_id):
+            worker.manual_reference_dispatch = manual_request_id
+            try:
+                worker.pending_publication = worker._working_publication('pull-1','attempt-1',params,
+                    Page((),(),None,receipt_sha256='c'*64),SimpleNamespace(received_at=AT.isoformat()),
+                    dict(retention_state='retained', original_id='original-1'), AT)
+            finally:
+                worker.manual_reference_dispatch = None
+            raise ActivityBudgetDelayed('sgo_publication_retry_pending',AT)
+
+        worker._fetch = AsyncMock(side_effect=fetch)
+        assert not await lane(status)
+        pending = worker.metrics['manual_reference_refresh']
+        assert (pending['state'],pending['receipt_sha256']) == ('running','c'*64)
+        assert worker.queue_manual_reference_refresh('game-0')['id'] == request['id']
+        worker._read_publication = lambda _: dict(sql_commit_observed_at=AT.isoformat(),
+            reference_confirmation=dict(event_id='game-0',revision='quote-revision',quote_id='quote-1'),
+            returned_event_ids=['game-0'])
+        worker._finish_recovered_discovery = lambda _: None
+        worker._clear_publication = lambda _: None
+        assert await worker.recover_publication()
+        worker._fetch.assert_awaited_once()
+        result = worker.metrics['manual_reference_refresh']
+        assert (result['id'],result['state'],result['pull_id']) == (request['id'],'complete','pull-1')
+        assert result['sql_commit_observed_at'] == AT.isoformat() and result['receipt_sha256'] == 'c'*64
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("empty", [False, True])
 def test_live_intent_adds_no_saved_game_requests_or_empty_minute_runs(empty):
     async def scenario():

@@ -168,6 +168,7 @@ class SportsGameOddsWorker:
         self.account_id = None
         self.request_limit = 1
         self.collection_run = None
+        self.manual_reference_dispatch = None
         self.ordinary_dispatch_deadline = None
         self.ordinary_page_lease = None
         self.activity_status = None
@@ -185,6 +186,66 @@ class SportsGameOddsWorker:
         return {'stopped': self.closed or not self.service.dispatch or self.service.globally_stopped
                 or (self.storage_interval_requested and not self.page_in_progress),
                 'source_paused': 'sportsgameodds' in self.service.paused_sources}
+
+    def queue_manual_reference_refresh(self, event_id=None):
+        """Accept one operator request without dispatching provider traffic."""
+        from app.dashboard.current_state import SelectionError
+        from app.storage.store import stamp
+
+        control = self.controls()
+        if (control['stopped'] or control['source_paused']
+                or not getattr(self.service, 'activity_mode_enabled', False)):
+            raise SelectionError(409, 'sgo_refresh_unavailable',
+                                 'SportsGameOdds working refresh is stopped, paused, or disabled.')
+        pending = self.metrics.get('manual_reference_refresh') or {}
+        if pending.get('state') in ('queued', 'running'):
+            if event_id == pending['event_id']:
+                return dict(pending)
+            raise SelectionError(409, 'sgo_refresh_busy', 'A SportsGameOdds working refresh is already queued or running.')
+        at = self.now()
+        if event_id is not None:
+            if not isinstance(event_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', event_id):
+                raise SelectionError(400, 'sgo_refresh_event_invalid', 'Choose one exact active SportsGameOdds pregame event.')
+            event = self.events.get(event_id)
+            horizon = self.metrics.get('activity_mode', {}).get('settings', {}).get('monitor_horizon_seconds')
+            if (not event or event['league'] not in aggregate_scope(self.service.config)
+                    or not self.event_in_scope(event, at)
+                    or (horizon is not None and stamp(event['starts_at']) > at + timedelta(seconds=horizon))):
+                raise SelectionError(409, 'sgo_refresh_event_out_of_scope',
+                                     'The SportsGameOdds event is outside the active pregame slate.')
+        request = dict(id=str(uuid4()), state='queued', requested_at=at.isoformat(), event_id=event_id)
+        self.metrics['manual_reference_refresh'] = request
+        return dict(request)
+
+    def _complete_manual_reference_refresh(self, request, timings, *, received_at, returned, reason=None):
+        # Receipt admission can cover the batch while confirming only one
+        # current quote witness. Count committed events only with proof.
+        current = self.metrics.get('manual_reference_refresh')
+        if current and current['id'] != request['id']:
+            return
+        expected = set(request['requested_event_ids'])
+        returned = set(returned)
+        confirmation = timings.get('reference_confirmation') or {}
+        confirmed = confirmation.get('event_id')
+        result = dict(request, received_at=received_at, completed_at=self.now().isoformat(),
+                      returned_event_ids=sorted(returned), returned_events=len(returned))
+        for key in ('pull_id','attempt_id','receipt_sha256','request_started_at','http_seconds',
+                    'reference_rows','sql_committed_at','sql_commit_observed_at'):
+            if timings.get(key) is not None:
+                result[key] = timings[key]
+        if confirmed in expected:
+            result['confirmed_event_ids'] = [confirmed]
+        if confirmed in expected and len(expected) == 1:
+            result['committed_events'] = 1
+        if reason:
+            result.update(state='failed', reason=reason)
+        elif expected != returned:
+            result.update(state='partial', reason='sgo_exact_event_retrieval_incomplete')
+        elif confirmed not in expected or not (result.get('sql_committed_at') or result.get('sql_commit_observed_at')):
+            result.update(state='partial', reason='sgo_reference_commit_unconfirmed')
+        else:
+            result.update(state='complete', reason=None)
+        self.metrics['manual_reference_refresh'] = result
 
     def event_in_scope(self, event, at):
         if getattr(self.service, 'activity_mode_enabled', False):
@@ -478,20 +539,26 @@ class SportsGameOddsWorker:
     def note_quote_progress(self, stage, attempt_id, at, status=None):
         lane = self.quote_lane
         if stage == 'attempt':
-            due = ((self.collection_run or {}).get('monitor_slot_at')
-                   or self.metrics.get('dashboard_reference_refresh', {}).get('due_at')
-                   or self.metrics.get('next_refresh_at'))
+            manual_id = self.manual_reference_dispatch
+            due = None if manual_id else ((self.collection_run or {}).get('monitor_slot_at')
+                or self.metrics.get('dashboard_reference_refresh', {}).get('due_at')
+                or self.metrics.get('next_refresh_at'))
             lane.update(state='running', phase='awaiting_response', reason=None,
-                        last_attempt_at=at, scheduled_due_at=due, attempt_id=attempt_id, retry_at=None)
+                        last_attempt_at=at, scheduled_due_at=due, attempt_id=attempt_id,
+                        retry_at=None, manual_request_id=manual_id)
         else:
             lane.update(phase='validating_response', last_response_at=at, response_status=status)
 
     def note_quote_commit(self, entry, timings):
         lane = self.quote_lane
+        manual_id = entry.get('manual_request_id') or (entry.get('manual_reference_refresh') or {}).get('id')
         lane.update(state='receiving', phase='committed', reason=None, retry_at=None,
                     last_accepted_at=entry['received_at'], publication_due_at=None,
+                    manual_request_id=manual_id,
                     committed_receipt=dict(pull_id=entry['pull_id'], attempt_id=entry['attempt_id'],
                                            receipt_sha256=entry['receipt_sha256']))
+        if manual_id:
+            lane['scheduled_due_at'] = None
         if confirmation := timings.get('reference_confirmation'):
             if at := timings.get('sql_committed_at'):
                 lane['last_publication_at'] = at
@@ -655,7 +722,7 @@ class SportsGameOddsWorker:
             await self.update_study(page,admitted_at)
         return dict(state='sampled')
 
-    async def _fetch(self, params, *, parent_attempt_id=None):
+    async def _fetch(self, params, *, parent_attempt_id=None, manual_request_id=None):
         from .experiment_acquisition import late_protection_until
         from .activity_collector import ActivityBudgetDelayed
         lineage = dict(parent_attempt_id=parent_attempt_id) if parent_attempt_id else {}
@@ -671,9 +738,11 @@ class SportsGameOddsWorker:
                 if self.collection_run and self.collection_run.get('turn_expires_at'):
                     deadline = min(deadline, datetime.fromisoformat(self.collection_run['turn_expires_at']))
                 self.ordinary_dispatch_deadline = deadline
+                self.manual_reference_dispatch = manual_request_id
                 try:
                     return await self._fetch_owned(params, **lineage)
                 finally:
+                    self.manual_reference_dispatch = None
                     self.ordinary_dispatch_deadline = None
         while True:
             until = late_protection_until(self)
@@ -739,10 +808,16 @@ class SportsGameOddsWorker:
     def _working_publication(self, pull_id, attempt, params, page, response, evidence, dispatched_at):
         if not self.ordinary_page_lease or evidence.get('retention_state') != 'retained':
             return
-        return dict(pull_id=pull_id, attempt_id=attempt, received_at=response.received_at,
-                    receipt_sha256=page.receipt_sha256, original_id=evidence['original_id'], params=dict(params),
-                    run=self.collection_run, lease_id=self.ordinary_page_lease, attempts=0,
-                    interrupted_through=dispatched_at.isoformat(), retry_at=self.now().isoformat())
+        entry = dict(pull_id=pull_id, attempt_id=attempt, received_at=response.received_at,
+                     receipt_sha256=page.receipt_sha256, original_id=evidence['original_id'], params=dict(params),
+                     run=self.collection_run, lease_id=self.ordinary_page_lease, attempts=0,
+                     interrupted_through=dispatched_at.isoformat(), retry_at=self.now().isoformat())
+        manual = self.metrics.get('manual_reference_refresh') or {}
+        if (manual.get('state') == 'running' and manual['id'] == self.manual_reference_dispatch
+                and params.get('eventIDs') == ','.join(manual['requested_event_ids'])):
+            entry.update(manual_reference_refresh=manual, request_started_at=dispatched_at.isoformat(),
+                         http_seconds=getattr(response, 'http_seconds', None))
+        return entry
 
     def _adopt_working_publication(self, entry):
         self.pending_publication = entry
@@ -788,7 +863,7 @@ class SportsGameOddsWorker:
                   AND facts->'available'='true'::jsonb ORDER BY id LIMIT 1''',
                 (row['membership']['event_ids'], entry['receipt_sha256'], row['received_at'])).fetchone()
         return dict(sql_commit_observed_at=row['observed_at'].isoformat(),
-                    reference_confirmation=reference)
+                    reference_confirmation=reference, returned_event_ids=row['membership']['event_ids'])
 
     def _finish_recovered_discovery(self, entry):
         from app.storage.acquisition_snapshot import finish
@@ -881,6 +956,8 @@ class SportsGameOddsWorker:
                     admitted, _, next_events, retrieval = self._page_admission(page, entry['params'])
                     timings = await self._publish_ordinary_page(page, admitted, entry['params'], retrieval,
                                                                recovery_entry=entry)
+                    if entry.get('manual_reference_refresh'):
+                        timings['returned_event_ids'] = [event['event_id'] for event in page.events]
                     self.events = next_events
                 if timings is not None:
                     if self._defer_publication_recovery():
@@ -890,6 +967,9 @@ class SportsGameOddsWorker:
                     self.metrics.update(last_accepted_at=entry['received_at'], last_commit_error=None)
                     await owned_thread(self._clear_publication, entry)
                     self.pending_publication = None
+                    if manual := entry.get('manual_reference_refresh'):
+                        self._complete_manual_reference_refresh(manual, dict(entry, **timings),
+                            received_at=entry['received_at'], returned=timings['returned_event_ids'])
                     return True
             except ActivityBudgetDelayed:
                 return True
@@ -920,6 +1000,9 @@ class SportsGameOddsWorker:
             await owned_thread(self._clear_publication, entry)
             self.pending_publication = None
             self.quote_lane.update(state='failed', reason=reason, phase='publication', retry_at=None)
+            if manual := entry.get('manual_reference_refresh'):
+                self._complete_manual_reference_refresh(manual, entry, received_at=entry['received_at'],
+                                                        returned=(), reason=reason)
         return True
 
     async def _publish_ordinary_page(self, page, admitted, params, retrieval, *, recovery_entry=None):
@@ -1026,6 +1109,8 @@ class SportsGameOddsWorker:
                          archive_state=self.metrics.get('original_receipt', {}).get('state'),
                          archive_reason=self.metrics.get('original_receipt', {}).get('reason'),
                          **(page.receipt_timings or {}))
+            if self.manual_reference_dispatch:
+                trace['manual_request_id'] = self.manual_reference_dispatch
             self.metrics['last_valid_received_at'] = page.received_at
             self.metrics['requests'] += 1
             self.metrics['pages'] += 1
@@ -1657,6 +1742,11 @@ class SportsGameOddsWorker:
 
     async def close(self):
         self.closed = True
+        manual = self.metrics.get('manual_reference_refresh') or {}
+        if (manual.get('state') in ('queued','running')
+                and not (self.pending_publication or {}).get('manual_reference_refresh')):
+            self.metrics['manual_reference_refresh'] = dict(manual, state='failed',
+                reason='sgo_manual_worker_stopped', completed_at=self.now().isoformat())
         try:
             await self.transport.close()
         finally:

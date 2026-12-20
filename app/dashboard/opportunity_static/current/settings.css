@@ -45,8 +45,14 @@
 #settings-status, #control-result, #paper-recheck-status { margin-block: 8px; }
 #settings-status:empty, #control-result:empty, #paper-recheck-status:empty,
 #collection-state:empty, #collection-problem:empty, #retention-readiness:empty,
-#mens-d1-problem:empty, #settings-checked:empty, #maintenance-state:empty { display: none; }
+#mens-d1-problem:empty, #settings-checked:empty, #maintenance-state:empty, #sgo-refresh-status:empty,
+#sgo-refresh-evidence[hidden] { display: none; }
 .operations-actions { margin-block: 12px; }
+#sgo-refresh-form { display: grid; gap: 8px; margin-block: 12px; }
+#sgo-refresh-form input { min-inline-size: 0; min-block-size: 44px; }
+#sgo-refresh-form button { justify-self: start; }
+#sgo-refresh-details dd { overflow-wrap: anywhere; }
+#sgo-refresh-evidence { margin-inline-end: 12px; }
 #paper-automation:not(:empty) { margin-block-start: 12px; border-block-start: 1px solid var(--line); }
 
 .operations-failures, #diagnostics { margin-block-start: 24px; }

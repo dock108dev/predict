@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from datetime import datetime, timezone
+import re
 import sqlite3
 
 from aiohttp import web
@@ -259,9 +260,30 @@ def mount(app, provider):
         value = await joined_thread(__name__, 'owner_status_after_control', provider.status)
         return web.json_response(value)
 
+    async def sgo_refresh(request):
+        if request.query:
+            raise PublicRequestError('The SportsGameOdds refresh takes no query filters.')
+        if request.method == 'GET':
+            read = getattr(provider, 'sgo_refresh_status', None)
+            value = await joined_thread(__name__, 'owner_sgo_refresh_status', read) if read else {'enabled': False, 'refresh': None}
+            return web.json_response(value, headers={'Cache-Control': 'no-store'})
+        body = await read_json(request)
+        if (not isinstance(body, dict) or set(body) - {'event_id'}
+                or ('event_id' in body and (not isinstance(body['event_id'], str)
+                                            or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', body['event_id'])))):
+            raise PublicRequestError('Choose one exact SportsGameOdds event ID or leave it blank.')
+        submit = getattr(provider, 'refresh_sgo', None)
+        if submit is None:
+            raise SelectionError(409, 'sgo_refresh_unavailable', 'The owning collector is required for a refresh.')
+        result = await submit(body.get('event_id'))
+        return web.json_response({'refresh': result['refresh'], 'runtime_id': result['runtime_id']}, status=202,
+                                 headers={'Cache-Control': 'no-store'})
+
     app.router.add_get('/api/workspace/collection', compact)
     app.router.add_get('/api/workspace/quote-lanes', quote_lanes)
     app.router.add_get('/api/admin/storage', storage)
     app.router.add_get('/api/admin/status', controls)
     app.router.add_get('/api/admin/current', controls)
     app.router.add_post('/api/admin/current', controls)
+    app.router.add_get('/api/admin/sgo-refresh', sgo_refresh, allow_head=False)
+    app.router.add_post('/api/admin/sgo-refresh', sgo_refresh)

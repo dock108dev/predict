@@ -390,6 +390,25 @@ class PersistedStopGates(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.paused_sources, {'the_odds_api'})
         self.assertFalse(runtime.global_stopped)
 
+    async def test_manual_sgo_control_only_queues_work_on_the_existing_owner(self):
+        from types import SimpleNamespace
+        from app.collection.data_runtime import DataRuntime
+        from app.dashboard.current_state import SelectionError
+
+        queued = {'id': 'fixture', 'state': 'queued'}
+        worker = SimpleNamespace(queue_manual_reference_refresh=Mock(return_value=queued))
+        service = SimpleNamespace(dispatch=True, activity_mode_enabled=True, workers={'sportsgameodds': worker})
+        runtime = DataRuntime(service=service)
+        self.assertEqual(await runtime.control('refresh_sgo', {'event_id': 'exact-event'}), {'refresh': queued})
+        worker.queue_manual_reference_refresh.assert_called_once_with('exact-event')
+        for paused, stopped, dispatch in (({'sportsgameodds'}, False, True), (set(), True, True),
+                                           (set(), False, False)):
+            runtime.paused_sources, runtime.global_stopped, service.dispatch = paused, stopped, dispatch
+            with self.assertRaises(SelectionError) as refused:
+                await runtime.control('refresh_sgo', {})
+            self.assertEqual(refused.exception.body['error'], 'sgo_refresh_unavailable')
+        worker.queue_manual_reference_refresh.assert_called_once()
+
     async def test_explicit_novig_pause_drains_workers_and_preserves_other_sources(self):
         import asyncio
 

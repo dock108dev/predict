@@ -41,6 +41,15 @@
           </div>
           <p id="control-result" role="status"></p>
           <p id="collection-problem" role="status"></p>
+          <h3 id="sgo-refresh-heading">SportsGameOdds refresh</h3>
+          <form id="sgo-refresh-form" aria-labelledby="sgo-refresh-heading">
+            <label for="sgo-refresh-event">Event ID (optional, blank for up to 3 games)</label>
+            <input id="sgo-refresh-event" type="text" maxlength="128" pattern="[A-Za-z0-9_\-]+" autocomplete="off" spellcheck="false">
+            <button id="sgo-refresh-now" type="submit" disabled>Refresh SportsGameOdds now</button>
+          </form>
+          <p id="sgo-refresh-status" role="status"></p>
+          <div id="sgo-refresh-details" hidden></div>
+          <a id="sgo-refresh-evidence" class="settings-inline-link" hidden>Trace refresh receipt</a>
           <p id="retention-readiness" role="status"></p>
           <a class="settings-inline-link" href="#sources">Inspect source feeds</a>
         </section>

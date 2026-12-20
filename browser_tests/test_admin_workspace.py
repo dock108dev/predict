@@ -112,6 +112,8 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                 await route.fulfill(path=ASSETS / Path(url.path).name)
             elif url.path == "/api/admin/status":
                 await route.fulfill(json=status)
+            elif url.path == "/api/admin/sgo-refresh":
+                await route.fulfill(json={"enabled": True, "refresh": None})
             elif url.path == "/api/admin/current" and request.method == "POST":
                 status["dispatch_enabled"] = (
                     request.post_data_json["action"] == "recover"
@@ -448,6 +450,176 @@ def test_admin_operations_trace_jobs_database_and_preferences(width):
                     ),
                 ),
             ]
+            assert not errors
+            await browser.close()
+
+    asyncio.run(journey())
+
+
+@pytest.mark.parametrize("width", [390, 1360])
+def test_operations_refreshes_sportsbook_and_keeps_stop_available(width):
+    async def journey():
+        endpoint = "/api/admin/sgo-refresh"
+        at = datetime.now(timezone.utc).isoformat()
+        enabled = True
+        fail_read = False
+        latest = None
+        posts = []
+        polls = 0
+        errors = []
+
+        def admin_status():
+            return dict(
+                dispatch_enabled=enabled,
+                runtime_id="fixture-runtime",
+                config=dict(aggregate_provider="sportsgameodds"),
+                data_runtime=dict(healthy=True, paused_sources=[]),
+            )
+
+        async def serve(route):
+            nonlocal enabled, latest, fail_read, polls
+            request = route.request
+            url = urlsplit(request.url)
+            if url.path == "/admin":
+                await route.fulfill(path=ASSETS / "settings.html")
+            elif url.path.startswith("/view/current/"):
+                await route.fulfill(path=ASSETS / Path(url.path).name)
+            elif url.path == "/api/admin/status":
+                await route.fulfill(json=admin_status())
+            elif url.path == "/api/workspace/status":
+                await route.fulfill(json={})
+            elif url.path == "/api/research/workspace/execution":
+                await route.fulfill(json={})
+            elif url.path == endpoint and request.method == "GET":
+                polls += 1
+                if fail_read:
+                    fail_read = False
+                    await route.fulfill(
+                        status=503, json={"error": "Fixture status unavailable"}
+                    )
+                else:
+                    await route.fulfill(
+                        json=dict(
+                            enabled=enabled,
+                            runtime_id="fixture-runtime",
+                            refresh=latest,
+                        )
+                    )
+            elif url.path == endpoint and request.method == "POST":
+                assert request.headers["origin"] == "https://predict.fixture"
+                posts.append(request.post_data_json)
+                latest = dict(
+                    id=str(len(posts)), state="queued", requested_at=at, **posts[-1]
+                )
+                await route.fulfill(
+                    status=202, json=dict(runtime_id="fixture-runtime", refresh=latest)
+                )
+            elif url.path == "/api/admin/current" and request.method == "POST":
+                assert request.post_data_json == {"action": "stop"}
+                enabled = False
+                latest = None
+                await route.fulfill(json=admin_status())
+            else:
+                await route.fulfill(status=404, json={})
+
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch()
+            page = await browser.new_page(viewport={"width": width, "height": 844})
+            await page.clock.install()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            await page.route("https://predict.fixture/**", serve)
+            await page.goto(
+                "https://predict.fixture/admin?section=operations#collection"
+            )
+            submit = page.get_by_role("button", name="Refresh SportsGameOdds now")
+            stop = page.get_by_role("button", name="Stop collection", exact=True)
+            feedback = page.locator("#sgo-refresh-status")
+            details = page.locator("#sgo-refresh-details")
+            event = page.get_by_label("Event ID", exact=False)
+
+            await expect(submit).to_be_enabled()
+            await event.fill("nba-event_3")
+            await submit.click()
+            await expect(feedback).to_have_text("Refresh queued. Awaiting collection.")
+            await expect(details).to_contain_text("nba-event_3")
+            await expect(submit).to_be_disabled()
+            await expect(stop).to_be_enabled()
+            assert posts == [{"event_id": "nba-event_3"}]
+
+            queued = latest
+            latest = None
+            async with page.expect_response(
+                lambda response: response.url.endswith(endpoint)
+            ):
+                await page.clock.run_for(1000)
+            await expect(feedback).to_have_text("Refresh queued. Awaiting collection.")
+            latest = queued
+            fail_read = True
+            await expect(feedback).to_contain_text(
+                "Showing the last response.", timeout=3000
+            )
+            await expect(details).to_contain_text("nba-event_3")
+            latest = dict(latest, state="running", started_at=at, requested_events=1)
+            await expect(feedback).to_have_text(
+                "Refreshing SportsGameOdds…", timeout=3000
+            )
+            latest = dict(
+                latest,
+                state="complete",
+                received_at=at,
+                sql_committed_at=at,
+                completed_at=at,
+                returned_events=1,
+                committed_events=1,
+                pull_id="fixture-pull",
+                receipt_sha256="1" * 64,
+            )
+            await expect(feedback).to_have_text("Refresh completed.", timeout=3000)
+            await expect(details).to_contain_text("Events committed")
+            await expect(
+                page.get_by_role("link", name="Trace refresh receipt")
+            ).to_have_attribute(
+                "href", "/admin?section=data-flow&identity=fixture-pull"
+            )
+            if artifact := os.environ.get("PREDICT_CI_REPORT_ROOT"):
+                await page.locator("#collection").screenshot(
+                    path=Path(artifact) / f"admin-sgo-refresh-{width}.png"
+                )
+            fast_polls = polls
+            await page.clock.run_for(1100)
+            assert polls == fast_polls
+            await page.reload()
+            await expect(feedback).to_have_text("Refresh completed.")
+
+            await expect(submit).to_be_enabled()
+            await event.fill("")
+            await submit.click()
+            await expect(feedback).to_contain_text("Refresh queued")
+            assert posts[-1] == {}
+            await expect(details).to_contain_text("Next batch · up to 3 games")
+            latest = dict(
+                latest,
+                state="partial",
+                requested_events=3,
+                returned_events=2,
+                reason="sgo_exact_event_retrieval_incomplete",
+            )
+            await expect(feedback).to_contain_text(
+                "Refresh partially completed.", timeout=3000
+            )
+            await expect(details).to_contain_text("Events returned")
+            await expect(details).not_to_contain_text("Events committed")
+
+            await submit.click()
+            await expect(feedback).to_contain_text("Refresh queued")
+            await stop.click()
+            await expect(feedback).to_contain_text(
+                "Refresh outcome unconfirmed.", timeout=3000
+            )
+            await expect(submit).to_be_disabled()
+            assert await page.evaluate(
+                "document.documentElement.scrollWidth <= innerWidth"
+            )
             assert not errors
             await browser.close()
 

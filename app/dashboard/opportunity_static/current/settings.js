@@ -13,6 +13,10 @@ const workerReasons={
  waiting_for_scheduled_sgo_turn:'Waiting for scheduled refresh',no_pregame_markets:'No scheduled pregame markets in the current roster',
  waiting_for_scheduled_book_turn:'Next book refresh is scheduled',paper_worker_poll_overdue:'No worker poll during the last T−10 window',
  no_due_occurrences:'No T−10 occurrences due',no_ungraded_final:'No retained finals awaiting grading',
+ no_active_pregame_events:'The current slate has no active pregame games.',
+ sgo_manual_event_outside_active_slate:'This event is outside the active pregame slate.',
+ sgo_exact_event_retrieval_incomplete:'Some requested games did not return.',
+ sgo_reference_commit_unconfirmed:'The working reference commit could not be confirmed.',
  decision_window_open:'Decision window is open',awaiting_decision_commit:'Waiting for the decision commit deadline',
  dashboard_read_window_missed:'T−10 decision window missed',duplicate_decisions:'Duplicate decisions detected',
  dashboard_offer_evidence_unavailable:'A decision recorded missing offer evidence',retained_final_awaiting_grade:'A retained final is awaiting grading',
@@ -33,6 +37,13 @@ const bytes=value=>value===null||value===undefined?'Unavailable':(Number(value)/
 let current=null,busy=false,refreshing=false,feeMode=null,feePending=false,feeRequested=false,feeNotice=null;
 let adminRead=null, adminCheckedAt=null;
 let issueSignature=null;
+const sgoRefreshPath='/api/admin/sgo-refresh';
+const sgoRefreshStates={queued:'Refresh queued. Awaiting collection.',running:'Refreshing SportsGameOdds…',
+ complete:'Refresh completed.',partial:'Refresh partially completed.',failed:'Refresh failed.',
+ refused:'Refresh refused.',unconfirmed:'Refresh outcome unconfirmed.'};
+const sgoRefreshForm=$('sgo-refresh-form');
+let sgoRefresh=null,sgoRuntime=null,sgoEnabled=null,sgoSending=false,sgoRead=null,sgoTimer;
+let sgoFastPollUntil=0,sgoControlNotice='',sgoReadFailed=false,sgoDetailsKey;
 async function request(path,options={}) {const response=await fetch(path,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(10000),...options});let value;try{value=await response.json();}catch{throw Error('Operating status is unavailable.');}if(!response.ok)throw Error(value.reason||value.error||'Operating control failed.');return value;}
 function facts(root,values){const grid=node('dl');grid.className='research-detail-grid';for(const [label,value]of values){grid.append(node('dt',label),node('dd',known(value)));}root.replaceChildren(grid);}
 function renderFeeMode(value){
@@ -114,7 +125,7 @@ function renderOperatingEvidence(s){
  }));
 }
 function render() {
- renderFeeMode(feeMode);const s=current;if(!s)return;const healthy=s.data_runtime?.healthy!==false,running=healthy&&s.dispatch_enabled;
+ renderFeeMode(feeMode);renderSgoRefresh();const s=current;if(!s)return;const healthy=s.data_runtime?.healthy!==false,running=healthy&&s.dispatch_enabled;
  const retryStop=healthy&&!running&&Boolean(s.cleanup_errors?.length);
  $('collection-state').textContent=!healthy?'Collection service unavailable':running?'Running'
   :retryStop?'Stop cleanup unconfirmed':s.config?.enabled===false?'Disabled in configuration':'Stopped';
@@ -309,6 +320,7 @@ async function refreshAdminStatus(){
  }catch{
   if(adminRead!==read)return;
   current=null;
+  renderSgoRefresh();
   for (const button of document.querySelectorAll('[data-control]')) button.disabled=true;
   const lastStatus=adminCheckedAt
    ? `Showing collection status from ${clock(adminCheckedAt)}.`
@@ -317,6 +329,94 @@ async function refreshAdminStatus(){
   if(!adminCheckedAt){$('failure-list').textContent='Operating issues unavailable. Refresh status to retry.';$('mapping-exclusions').textContent='Current admission exclusions unavailable. Retained receipt and reconciliation views remain available.';}
  }finally{if(adminRead===read)adminRead=null;}
 }
+
+function sgoPending() {
+ return ['queued','running'].includes(sgoRefresh?.state);
+}
+function sgoVisible() {
+ return !document.hidden&&!$('settings-operations').hidden;
+}
+function renderSgoRefresh() {
+ const controlBlocked=!current?.dispatch_enabled||current.data_runtime?.healthy===false;
+ const paused=current?.data_runtime?.paused_sources?.includes('sportsgameodds');
+ $('sgo-refresh-now').disabled=sgoSending||sgoPending()||!sgoEnabled||sgoReadFailed||controlBlocked||paused;
+ const blocked=paused?'SportsGameOdds is paused.':current&&(controlBlocked||sgoEnabled===false)&&!sgoReadFailed
+  ? 'SportsGameOdds refresh is unavailable.':'';
+ const state=sgoSending?'Submitting refresh request…':sgoRefreshStates[sgoRefresh?.state]||'';
+ const notice=[sgoControlNotice||state,sgoRefresh?.reason&&reasonText(sgoRefresh.reason),
+  sgoReadFailed&&(sgoRefresh?'Refresh status unavailable. Showing the last response.':'Refresh status unavailable.'),
+  blocked].filter(Boolean).join(' ');
+ const status=$('sgo-refresh-status');
+ if(status.textContent!==notice)status.textContent=notice;
+ const fields=sgoRefresh?[
+  ['Scope',sgoRefresh.event_id||'Next batch · up to 3 games'],['Requested',sgoRefresh.requested_at&&clock(sgoRefresh.requested_at)],
+  ['Started',sgoRefresh.started_at&&clock(sgoRefresh.started_at)],['Received',sgoRefresh.received_at&&clock(sgoRefresh.received_at)],
+  ['Committed',(sgoRefresh.sql_committed_at||sgoRefresh.sql_commit_observed_at)&&clock(sgoRefresh.sql_committed_at||sgoRefresh.sql_commit_observed_at)],
+  ['Finished',sgoRefresh.completed_at&&clock(sgoRefresh.completed_at)],['Events requested',sgoRefresh.requested_events],
+  ['Events returned',sgoRefresh.returned_events],['Events committed',sgoRefresh.committed_events],
+ ].filter(([,value])=>value!=null):[];
+ const details=$('sgo-refresh-details');
+ details.hidden=!fields.length;
+ const key=JSON.stringify(fields);
+ if(key!==sgoDetailsKey){facts(details,fields);sgoDetailsKey=key;}
+ const identity=sgoRefresh?.attempt_id||sgoRefresh?.pull_id||sgoRefresh?.receipt_sha256;
+ const evidence=$('sgo-refresh-evidence');
+ evidence.hidden=!identity;
+ if(identity){
+  evidence.href='/admin?'+new URLSearchParams({section:'data-flow',identity});
+  evidence.title=sgoRefresh.receipt_sha256||'';
+ }
+}
+function adoptSgoRefresh(value) {
+ if(typeof value.enabled==='boolean')sgoEnabled=value.enabled;
+ if(value.refresh){
+  if(sgoRefresh?.id!==value.refresh.id||sgoRuntime!==value.runtime_id){
+   sgoFastPollUntil=performance.now()+60_000;
+   sgoControlNotice='';
+  }
+  sgoRefresh=value.refresh;
+ }else if(sgoPending()&&(!sgoEnabled||value.runtime_id!==sgoRuntime||performance.now()>=sgoFastPollUntil)){
+  sgoRefresh={...sgoRefresh,state:'unconfirmed'};
+ }
+ sgoRuntime=value.runtime_id;
+}
+function scheduleSgoStatus() {
+ clearTimeout(sgoTimer);
+ if(sgoVisible()&&sgoPending()&&performance.now()<sgoFastPollUntil)sgoTimer=setTimeout(readSgoStatus,1000);
+}
+async function readSgoStatus() {
+ if(!sgoVisible()||sgoRead||sgoSending)return;
+ clearTimeout(sgoTimer);
+ const controller=new AbortController();sgoRead=controller;
+ try{
+  const value=await request(sgoRefreshPath,{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(4000)])});
+  if(controller.signal.aborted)return;
+  adoptSgoRefresh(value);
+  sgoReadFailed=false;
+ }catch{
+  if(!controller.signal.aborted)sgoReadFailed=true;
+ }finally{
+  if(sgoRead===controller){sgoRead=null;renderSgoRefresh();scheduleSgoStatus();}
+ }
+}
+sgoRefreshForm.onsubmit=async event=>{
+ event.preventDefault();
+ if($('sgo-refresh-now').disabled)return;
+ const event_id=$('sgo-refresh-event').value.trim();
+ sgoRead?.abort();sgoRead=null;sgoSending=true;sgoControlNotice='';renderSgoRefresh();
+ try{
+  const value=await request(sgoRefreshPath,{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify(event_id?{event_id}:{})});
+  if(!value.refresh?.id)throw Error('Refresh request acknowledgment unavailable.');
+  adoptSgoRefresh(value);
+ }catch(error){sgoControlNotice=error.message;sgoReadFailed=true;}
+ finally{sgoSending=false;renderSgoRefresh();if(sgoReadFailed)void readSgoStatus();else scheduleSgoStatus();}
+};
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){clearTimeout(sgoTimer);sgoRead?.abort();sgoRead=null;}
+ else void readSgoStatus();
+});
+
 function renderSportsbook(value){
  const reference=value.sportsbook_reference;
  if(!reference){$('sportsbook-clocks').textContent='Sportsbook reference status unavailable.';return;}
@@ -363,6 +463,7 @@ async function refresh(reload=false){
  if(busy)return;
  const operations=!$('settings-operations').hidden;
  if(operations)void refreshAdminStatus();
+ if(operations)void readSgoStatus();
  if(operations)refreshDiagnostics();
  if(refreshing)return;
  refreshing=true;renderFeeMode(feeMode);
