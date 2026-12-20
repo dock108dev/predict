@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from app.collection.novig_experiment_depth import (
-    NovigExperimentDepth, PublicEventDepth, book_depth, catalog_depth,
+    EVENT_FRESH_SECONDS, NovigExperimentDepth, PublicEventDepth, _expiry, book_depth, catalog_depth,
 )
 from app.collection.current_policy import source_paused
 from app.comparison.execution_contract import expected
@@ -52,6 +52,29 @@ def quote_identity(value):
     return offer, revision
 
 
+def _current_head(db, offer, at):
+    current, = current_offers(db, ids=[offer], at=at, exact=True, observed=True, paper=True) or (None,)
+    return current
+
+
+def _collection_controls(db):
+    return db.execute('SELECT dispatch,global_stopped,paused_sources FROM public.data_runtime WHERE singleton').fetchone()
+
+
+def _collection_stopped(controls):
+    return controls and (not controls['dispatch'] or controls['global_stopped']
+                         or source_paused('novig', controls['paused_sources']))
+
+
+def read_current(connector, offer):
+    with connector() as db, db.transaction():
+        db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        db.execute("SET LOCAL statement_timeout='5s'")
+        db.execute("SET LOCAL jit='off'")
+        at = db.execute('SELECT transaction_timestamp() at').fetchone()['at']
+        return _current_head(db, offer, at), _collection_controls(db)
+
+
 def read_snapshot(connector, identity):
     offer, revision = identity
     with connector() as db, db.transaction():
@@ -68,10 +91,7 @@ def read_snapshot(connector, identity):
                                 WHERE id=%s AND offer_id=%s''', (revision, offer)).fetchone()
         if not saved:
             raise ObservationUnavailable('The exact Markets observation is outside working retention.')
-        payload = saved['payload']
-        current, = current_offers(db, ids=[offer], at=at, exact=True, observed=True, paper=True) or (None,)
-        controls = db.execute('SELECT global_stopped,paused_sources FROM public.data_runtime WHERE singleton').fetchone()
-    return payload, current, controls, at
+        return saved['payload'], _current_head(db, offer, at), _collection_controls(db), at
 
 
 def read_export(path):
@@ -115,7 +135,7 @@ def _stake_calculation(payload, stake):
     return dashboard_calculation(depth) or dict(status='unavailable', reason=depth.get('reason'))
 
 
-async def check_production(client, book, record, fair, *, stake, fee_mode, current_sequence=None):
+async def check_production(client, book, record, fair, *, stake, fee_mode, current_sequence=None, refresh=None):
     event_id, market_id = book['event_id'], book['market_id']
     contract = expected(record)
     kickoff = stamp(contract['starts_at'])
@@ -146,14 +166,58 @@ async def check_production(client, book, record, fair, *, stake, fee_mode, curre
     snapshot = await client.read_book(market_id, cutoff)
     at = client.clock()
     depth = book_depth(binding, snapshot, at, catalog=catalog, dashboard=True)
-    result = dict(evidence_kind='production_book_read', reference_basis='saved_dashboard_reference',
+    result = dict(evidence_kind='production_book_read',
                   event_receipt=event_receipt, market_receipt=receipt, book_receipt=snapshot.receipt,
                   book=_book_observation(depth), levels=depth['levels'])
+    if refresh is None:
+        result['reference_basis'] = 'saved_dashboard_reference'
     if depth['reason']:
         return dict(result, reason=depth['reason'])
+    if refresh is not None:
+        # A result arriving after either receipt's deadline is only historical.
+        # Do not recheck through SQL when the provider result is already stale.
+        valid_until = min(stamp(depth['valid_until']), _expiry(event_receipt, EVENT_FRESH_SECONDS))
+        result['book']['valid_until'] = depth['valid_until'] = valid_until.isoformat()
+        if at >= valid_until:
+            return dict(result, reason='production_book_expired')
+        current, controls = await refresh()
+        at = client.clock()
+        if _collection_stopped(controls):
+            return dict(result, reason='novig_collection_stopped')
+        state = (current or {}).get('state') or {}
+        if state.get('schedule_changed'):
+            return dict(result, reason='native_schedule_changed')
+        if state.get('game_closed') or at >= kickoff:
+            return dict(result, reason='not_pregame')
+        if at >= valid_until:
+            return dict(result, reason='production_book_expired')
+        current_book = (current or {}).get('book') or {}
+        if current_book and _quote_identity(current_book) != _quote_identity(book):
+            return dict(result, reason='native_identity_changed')
+        sequences = [seq for seq in (current_sequence, current_book.get('sequence')) if type(seq) is int]
+        current_sequence = max(sequences, default=None)
+        result['evaluated_at'] = at.isoformat()
     verified_sequences = [seq for seq in (book.get('sequence'), current_sequence) if type(seq) is int]
     if verified_sequences and depth['sequence'] < max(verified_sequences):
         return dict(result, reason='production_sequence_regressed', minimum_sequence=max(verified_sequences))
+    if refresh is not None:
+        if not depth['levels']:
+            return dict(result, reason='production_no_ask')
+        top = result['book']
+        price, quantity = F(top['ask_price']), F(top['available_best_ask_quantity'])
+        payout = F(book['payout_usd'])
+        purchase = price * quantity * payout
+        saved = (book.get('levels') or [{}])[0]
+        saved_price = F(saved['price']) if saved.get('price') is not None else None
+        # Include observed better levels. Never treat deeper quotes beyond the
+        # displayed ask as cash available at the displayed price.
+        at_saved = sum((F(level['price']) * F(level['quantity']) * payout for level in depth['levels']
+                        if F(level['price']) <= saved_price), F(0)) if saved_price is not None else None
+        return dict(result, available_purchase_usd=str(purchase), stake_supported=purchase >= stake,
+                    ask_change=str(price - saved_price) if saved_price is not None else None,
+                    contracts_change=str(quantity - F(saved['quantity'])) if saved.get('quantity') is not None else None,
+                    displayed_price_purchase_usd=str(at_saved) if at_saved is not None else None,
+                    displayed_price_stake_supported=at_saved >= stake if at_saved is not None else None)
     stake_model = evaluate_at_stake(
         depth, at=at, stake=stake, minimum='0', price_limit=result['book']['ask_price'], probability=fair,
         expected=contract, fees_enabled=(fee_mode or {}).get('enabled', True),
@@ -162,7 +226,7 @@ async def check_production(client, book, record, fair, *, stake, fee_mode, curre
         depth, at=at, target=25, probability=fair, expected=contract, book_valid_until=depth.get('valid_until')))
 
 
-async def verify_quote(client, identity, *, stake, connector=connect, exported=None):
+async def verify_quote(client, identity, *, stake, connector=connect, exported=None, probe='comparison'):
     if exported is None:
         payload, current, controls, at = await joined_thread(
             __name__, 'novig_quote_snapshot_after_cancellation', read_snapshot, connector, identity,
@@ -192,7 +256,7 @@ async def verify_quote(client, identity, *, stake, connector=connect, exported=N
         current_revision=(current or {}).get('snapshot_id'),
         current_authority=(current or {}).get('quote_authority'),
     )
-    if controls and (controls['global_stopped'] or source_paused('novig', controls['paused_sources'])):
+    if _collection_stopped(controls):
         return dict(packet, reason='novig_collection_stopped')
     state = (current or {}).get('state') or {}
     if state.get('schedule_changed'):
@@ -200,6 +264,24 @@ async def verify_quote(client, identity, *, stake, connector=connect, exported=N
     if state.get('game_closed') or datetime.now(timezone.utc) >= stamp(book['contract']['starts_at']):
         return dict(packet, reason='not_pregame')
     current_book = (current or {}).get('book') or {}
+    if probe == 'production':
+        async def refresh():
+            nonlocal current
+            current, controls = await joined_thread(
+                __name__, 'novig_quote_current_head_after_cancellation', read_current, connector, identity[0],
+            )
+            return current, controls
+
+        production = await check_production(
+            client, book, record, None, stake=stake, fee_mode=None, current_sequence=current_book.get('sequence'),
+            refresh=refresh,
+        )
+        return dict(packet, production=production, current_revision=(current or {}).get('snapshot_id'),
+                    current_authority=(current or {}).get('quote_authority'))
+    if probe == 'paper':
+        paper = await joined_thread(__name__, 'novig_quote_paper_after_cancellation', check_paper_quote,
+                                    book, record, reference, approved=recorded_net)
+        return dict(packet, paper=paper)
     async with asyncio.TaskGroup() as work:
         production = work.create_task(check_production(
             client, book, record, fair, stake=stake, fee_mode=payload.get('fee_mode'),

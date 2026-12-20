@@ -1297,10 +1297,10 @@ class NativeTrading:
     async def read_novig(self, novig, plan, cutoff):
         if not plan:
             return False
-        # At most one urgent batch per planned market and one catalog
-        # remainder per event fit in the turn, plus the end marker.
-        batches = asyncio.PriorityQueue(maxsize=2 * BOOKS_PER_TURN["novig"] + 1)
-        exact_batches = asyncio.PriorityQueue(maxsize=BOOKS_PER_TURN['novig'] + 1)
+        # A turn has at most one validated quote pair per market. Keep
+        # catalog and lifecycle work outside the deadline-bearing quote lane.
+        catalog_batches = asyncio.PriorityQueue(maxsize=2 * BOOKS_PER_TURN["novig"] + 1)
+        quote_batches = asyncio.PriorityQueue(maxsize=BOOKS_PER_TURN['novig'] + 1)
         orders = count()
 
         async def publish_batches(queue):
@@ -1323,25 +1323,28 @@ class NativeTrading:
                         *self.progress.get("novig_detail_publications", ())[-11:], timing
                     ]
                 if accepted and remaining > len(chunk):
-                    # A catalog keeps its turn order and can only be passed
-                    # by the finite urgent work from this same collection turn.
+                    # Keep catalog order while allowing an urgent lifecycle
+                    # change to pass work outside its transaction boundary.
                     queue.put_nowait((priority, order, pending, remaining - len(chunk), timing, enqueued))
 
         queued = False
         async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(publish_batches(batches))
-            tasks.create_task(publish_batches(exact_batches))
+            tasks.create_task(publish_batches(catalog_batches))
+            tasks.create_task(publish_batches(quote_batches))
             async with aclosing(self._novig_batches(novig, plan, cutoff)) as received:
                 async for urgent, batch, timing in received:
-                    priority = 0 if timing and timing.get('pregame_main') else 1 if urgent else 2
-                    queue = exact_batches if priority == 0 else batches
-                    if priority == 0:
+                    if timing is not None:
+                        queue = quote_batches
+                        priority = 0 if timing.get('pregame_main') else 1
                         timing['independent_quote'] = True
+                    else:
+                        queue = catalog_batches
+                        priority = 1 if urgent else 2
                     await queue.put((priority, next(orders), iter(batch.items()),
                                        len(batch), timing, monotonic()))
                     queued = True
-            await batches.put((3, next(orders), None, 0, None, None))
-            await exact_batches.put((3, next(orders), None, 0, None, None))
+            await catalog_batches.put((3, next(orders), None, 0, None, None))
+            await quote_batches.put((3, next(orders), None, 0, None, None))
         return queued
 
     def _record_novig_attempts(self, attempts):

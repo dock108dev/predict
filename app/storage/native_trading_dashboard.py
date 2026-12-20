@@ -1320,6 +1320,7 @@ def dashboard(
     focused=False,
     compact=False,
     worktable=False,
+    include_schedule=True,
     update_scope=None,
     timings=None,
     **_,
@@ -1590,7 +1591,7 @@ def dashboard(
     if first_page_heads and first_page_heads["offers"] > len(first_page_heads["selected"]):
         packet["landing_sampled"] = True
     timings["presentation"] = (monotonic() - start) * 1000
-    if upcoming:
+    if upcoming and include_schedule:
         start = monotonic()
         schedule = current_games(
             db, at=at, until=parameters["until"], sport=sport, family=family, venue=venue, search=search,

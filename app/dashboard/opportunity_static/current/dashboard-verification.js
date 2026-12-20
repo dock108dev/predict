@@ -21,6 +21,8 @@ const reasons = {
   paper_price_movement_limit: 'Paper’s limit exceeds the recorded price.',
   paper_effective_price_worse: 'Paper’s fee-inclusive price is worse.',
   paper_cost_ceiling: 'Paper exceeds the recorded cash amount.',
+  production_book_expired: 'The Production book confirmation has expired.',
+  production_no_ask: 'The exact Production book has no ask for this selection.',
   production_sequence_regressed: 'The Production book sequence moved backward.',
   recorded_value_unavailable: 'No recorded EV is available for this basis.',
 };
@@ -68,31 +70,16 @@ function modeledFields(label, result) {
   return shown;
 }
 
-export function verificationCards(packet, selected, latest = false) {
-  const {dashboard, production, paper} = packet;
-  const paperAt = paper?.book_receipt?.received_at;
-  const productionAt = production?.book?.received_at || production?.book_receipt?.received_at;
+export function verificationSavedCard(packet, selected, latest = false) {
+  const {dashboard} = packet;
   const savedAt = dashboard.book?.source_at || dashboard.book?.received_at;
   const basisLabel = cashBasis(dashboard.stake_usd);
   const stakeEVLabel = basisLabel + (dashboard.fee_mode?.enabled === false ? ' EV before fees' :
     dashboard.fee_mode?.enabled === true ? ' after-fee EV' : ' EV');
-  const full = paper?.sizing?.full_size;
-  const approval = paper?.sizing?.approval;
-  const approvalNote = approval?.matches ? 'Matches the recorded Production economics.' :
-    verificationReason(approval?.reason);
   const revisionNote = packet.current_revision && packet.current_revision !== packet.revision ?
     'Markets now has a newer quote revision.' : null;
   const revision = node('code', packet.revision.slice(0, 12));
   revision.title = packet.revision;
-  const referenceChecks = (dashboard.reference?.required_input_prices || dashboard.reference?.prices || [])
-    .map(side => Date.parse(side.checked_at || side.received_at)).filter(Number.isFinite);
-  const referenceChecked = referenceChecks.length ? evidenceClock(new Date(Math.min(...referenceChecks)).toISOString()) : null;
-  const skew = number(packet.receipt_skew_seconds);
-  const caption = node('p', [
-    'Fresh-book EVs use the saved sportsbook fair odds.',
-    referenceChecked && 'Saved reference checked ' + referenceChecked + '.',
-    skew !== null && `Book receipts ${skew.toFixed(3)} seconds apart.`,
-  ].filter(Boolean).join(' '), 'dashboard-verification-caption research-muted');
   const saved = card(latest ? 'Latest committed Markets quote' : 'Recorded Markets quote', [
     ['Revision checked', revision], ['Ask', quotePrice(dashboard.book, dashboard.posted_odds)],
     [stakeEVLabel, dashboard.stake_ev_as_displayed || unavailable],
@@ -103,16 +90,54 @@ export function verificationCards(packet, selected, latest = false) {
     savedAt && 'Observed ' + evidenceClock(savedAt), revisionNote,
     verificationReason(dashboard.stake_calculation?.reason),
   ]);
-  const fresh = card('Fresh Novig Production', [
-    ['Ask', quotePrice(production?.book)],
-    ['Contracts at ask', quantity(production?.book?.available_best_ask_quantity)],
-    [stakeEVLabel, ev(production?.stake_model?.modeled_net_ev)],
-    ...modeledFields('$25 net win', production?.net_win),
+  return saved;
+}
+
+const signed = (value, format) => number(value) === null ? unavailable :
+  (number(value) > 0 ? '+' : '') + format(value);
+
+export function verificationBookReason(packet, at) {
+  const production = packet.production;
+  const until = Date.parse(production?.book?.valid_until);
+  return packet.reason || production?.reason || (!production || !Number.isFinite(until) ?
+    'production_book_unavailable' : until <= at ? 'production_book_expired' : null);
+}
+
+export function verificationProductionCard(packet, at) {
+  const {dashboard, production} = packet;
+  const reason = verificationBookReason(packet, at);
+  const book = reason ? undefined : production.book;
+  const observedAt = production?.book_receipt?.received_at;
+  const seq = production?.book?.sequence;
+  return card(reason ? 'Novig Production' : 'Current Novig Production', [
+    ['Ask', quotePrice(book)],
+    ['Contracts at ask', quantity(book?.available_best_ask_quantity)],
+    ...(!reason ? [
+      ['Available at ask before fees', cash(production.available_purchase_usd)],
+      [cashBasis(dashboard.stake_usd) + ' at current ask', production.stake_supported ? 'Covered before fees' : 'Insufficient depth'],
+      ...(production.displayed_price_purchase_usd == null ? [] : [
+        ['Available at displayed price or better', cash(production.displayed_price_purchase_usd)],
+        [cashBasis(dashboard.stake_usd) + ' at displayed price or better',
+          production.displayed_price_stake_supported ? 'Covered before fees' : 'Insufficient depth'],
+      ]),
+      ['Ask change', signed(production.ask_change, cents)],
+      ['Contracts change', signed(production.contracts_change, quantity)],
+    ] : []),
+    ...(seq == null ? [] : [[reason ? 'Received book sequence' : 'Book sequence', String(seq)]]),
   ], [
-    productionAt && 'Observed ' + evidenceClock(productionAt),
-    verificationReason(production?.reason || production?.net_win?.reason),
+    observedAt && 'Received ' + evidenceClock(observedAt),
+    !reason && 'Valid until ' + evidenceClock(book.valid_until),
+    reason && (verificationReason(reason) || 'No current Production ask is available.'),
   ]);
-  const checkedPaper = card('Signed Novig Paper', [
+}
+
+export function verificationPaperCard(paper) {
+  const paperAt = paper?.book_receipt?.received_at;
+  const full = paper?.sizing?.full_size;
+  const approval = paper?.sizing?.approval;
+  const approvalNote = approval?.matches ? 'Matches the recorded Production economics.' :
+    verificationReason(approval?.reason);
+  return card('Signed Novig Paper', [
     ['Ask', quotePrice({ask_price:paper?.levels?.[0]?.price})],
     ['Contracts at ask', quantity(paper?.levels?.[0]?.quantity)],
     ['$25 net win EV', ev(full?.ev)],
@@ -126,5 +151,4 @@ export function verificationCards(packet, selected, latest = false) {
     paper?.reference_status === 'unavailable' && 'No recorded sportsbook reference is available to calculate EV.',
     approvalNote,
   ]);
-  return [caption, saved, fresh, checkedPaper];
 }

@@ -71,14 +71,14 @@ class _FocusedReads:
 
 
 def _dashboard_packet(connector, selection, options, *, timings, focused=False, coverage_path=False,
-                      request_started=None, publication=False):
+                      request_started=None, publication=False, novig_board=False):
     from app.storage.native_trading import HORIZON, coverage, dashboard, dashboard_books
 
     transaction_started = monotonic()
     with connector() as db, db.transaction():
         pre_read_ms = int((monotonic() - request_started) * 1000) if request_started is not None else None
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        db.execute("SET LOCAL statement_timeout='2s'" if focused else "SET LOCAL statement_timeout='10s'")
+        db.execute("SET LOCAL statement_timeout='2s'" if focused or novig_board else "SET LOCAL statement_timeout='10s'")
         db.execute("SET LOCAL jit='off'")
         at = db.execute("SELECT transaction_timestamp() at").fetchone()["at"]
         timings['transaction_setup'] = (monotonic() - transaction_started) * 1000
@@ -320,11 +320,12 @@ def mount(app, *, prepared=None):
         from app.owned_work import joined_thread
         return await joined_thread(__name__, 'catalog_read_after_cancellation', fn, *args)
 
-    async def publish_dashboard(stake):
+    async def publish_dashboard(stake, *, novig_board=False):
         def build():
-            packet = _dashboard_packet(reads.connector, dict(sport=None, family=None, venue=None),
-                                       dict(view='upcoming', worktable=True, min_depth_usd=stake),
-                                       timings={}, publication=True)
+            packet = _dashboard_packet(reads.connector, dict(sport=None, family=None, venue='novig' if novig_board else None),
+                                       dict(view='upcoming', worktable=True, min_depth_usd=stake,
+                                            include_schedule=not novig_board),
+                                       timings={}, publication=True, novig_board=novig_board)
             return DashboardSnapshot(packet) if packet is not None else None
 
         return await joined(build)
@@ -333,6 +334,11 @@ def mount(app, *, prepared=None):
         from app.storage.native_trading import DASHBOARD_MIN_DEPTH_USD
 
         return await publish_dashboard(DASHBOARD_MIN_DEPTH_USD)
+
+    async def publish_novig_dashboard(stake):
+        from app.storage.native_trading import DASHBOARD_MIN_DEPTH_USD
+
+        return await publish_dashboard(stake if stake is not None else DASHBOARD_MIN_DEPTH_USD, novig_board=True)
 
     async def availability():
         from app.storage.native_trading_dashboard import novig_availability
@@ -348,8 +354,10 @@ def mount(app, *, prepared=None):
 
         return await joined(read)
 
-    worktable = DashboardWorktable(prepared, publish_default_dashboard, availability) if prepared is not None else None
-    updates = (DashboardUpdates(reads.connector, worktable.invalidate_default, worktable.invalidate_availability)
+    worktable = (DashboardWorktable(prepared, publish_default_dashboard, availability, publish_novig_dashboard)
+                 if prepared is not None else None)
+    updates = (DashboardUpdates(reads.connector, worktable.invalidate_default, worktable.invalidate_availability,
+                                worktable.invalidate_novig)
                if worktable is not None else DashboardUpdates(reads.connector))
 
     async def life(_):
@@ -361,6 +369,7 @@ def mount(app, *, prepared=None):
         if worktable is not None:
             updates.start()
             tasks.extend([asyncio.create_task(worktable.run()), asyncio.create_task(worktable.refresh_availability())])
+            tasks.append(asyncio.create_task(worktable.run_novig(updates.novig_board_ready)))
         yield
         for task in tasks:
             task.cancel()

@@ -1107,3 +1107,180 @@ class SGODashboardDelivery(PregameFixture):
             withdrawal_sizing.assert_called()
             print(json.dumps(dict(sgo_frames=measurements)))
             await browser.close()
+
+    async def test_ordinary_novig_book_reaches_open_markets_and_verifies_current_depth(self):
+        from email.utils import format_datetime
+        import json
+        from os import environ
+
+        import httpx
+        from aiohttp.test_utils import TestServer
+        from playwright.async_api import async_playwright, expect
+
+        from app.collection.native_trading import NativeTrading
+        from app.collection.native_trading_novig import bindings
+        from app.collection.novig_experiment_depth import EVENTS_PATH, MARKETS_PATH, NovigExperimentDepth
+        from app.dashboard.prepared_views import PreparedViews
+        from app.dashboard.workspace_app import create_app
+        from app.storage.native_trading import PUBLICATION_LOCK
+        from app.storage.store import stamp
+        from tests.current_fixture import InjectedTestProvider
+        from tests.pregame_fixture import page as sgo_page
+        from tests.test_current_state import owner
+        from tests.test_execution_framework import PHASE_TERMS
+        from tests.test_novig_experiment_depth import receipt, uid
+
+        def now():
+            return datetime.now(timezone.utc)
+
+        self.at = now()
+        starts = (self.at + timedelta(hours=1)).replace(microsecond=0)
+        reference_at = self.at - timedelta(minutes=2)
+        schedule = json.loads(json.dumps(sgo_page())
+            .replace("2026-11-17T19:59:00Z", (reference_at - timedelta(minutes=1)).isoformat())
+            .replace("2026-11-17T21:00:00Z", starts.isoformat()))
+        self.service.globally_stopped = False
+        self.service.paused_sources = set()
+        self.service.sink = SimpleNamespace(sgo_monitor_admission_idle=Event())
+        self.state.write(self.service)
+        with self.connect() as db:
+            db.execute("TRUNCATE native_trading_offer,native_trading_book_summary,native_trading_snapshot")
+            with patch("tests.pregame_fixture.AT", reference_at.isoformat()):
+                self.ingest(db, schedule)
+
+        event_id, market_id, home, away = (uid(index) for index in range(1, 5))
+        event = dict(eventId=event_id, league="NBA", startsTs=int(starts.timestamp() * 1000),
+                     status="OPEN_PREGAME", description="Milwaukee Bucks @ Orlando Magic")
+        market = dict(
+            eventId=event_id, marketId=market_id, marketType="SPREAD", status="OPEN",
+            period="full_game", startsTs=event["startsTs"], strike="-1.5", voids="FMV", fee=PHASE_TERMS,
+            outcomes=[
+                dict(outcomeId=home, subjectId=uid(5), name="Orlando Magic -1.5", side="HOME", status="TBD"),
+                dict(outcomeId=away, subjectId=uid(6), name="Milwaukee Bucks +1.5", side="AWAY", status="TBD"),
+            ],
+        )
+        sequence, opposite_bid, quantity = 10, "0.70", 20000
+        requests = []
+
+        def public_response(request):
+            assert request.method == "GET"
+            requests.append(request.url.path)
+            body = {
+                f"{EVENTS_PATH}/{event_id}": event,
+                f"{MARKETS_PATH}/{market_id}": market,
+                f"{MARKETS_PATH}/{market_id}/book": dict(
+                    marketId=market_id, seq=sequence, orders={
+                        away: [dict(price=opposite_bid, qty=quantity, orderId=uid(7))],
+                        home: [dict(price="0.20", qty=10000, orderId=uid(8))],
+                    },
+                ),
+            }[request.url.path]
+            return httpx.Response(200, json=body, headers={
+                "date": format_datetime(now(), usegmt=True), "cache-control": "public, max-age=5",
+            })
+
+        def production():
+            return NovigExperimentDepth(transport=httpx.MockTransport(public_response))
+
+        proof = dict(receipt(now(), limit=60), status=200, source="novig_public_v3",
+                     path=MARKETS_PATH, sha256="1" * 64)
+        plan = bindings(event, {market_id: dict(market, receipt=proof)}, proof, at=now(), dashboard=True)
+        self.assertEqual(len(plan), 2)
+        worker = NativeTrading(SimpleNamespace(service=self.service, _near_checkpoint=lambda: False),
+                               connector=self.connect, now=now)
+
+        async def collect():
+            # A paid receipt and unrelated catalog transaction are both in flight.
+            with self.connect() as catalog, catalog.transaction():
+                catalog.execute("SELECT pg_advisory_xact_lock(%s)", (PUBLICATION_LOCK,))
+                async with production() as client:
+                    await asyncio.wait_for(worker.read_novig(client, plan, now() + timedelta(seconds=4)), 4)
+                with self.connect() as db:
+                    head = db.execute("""
+                        SELECT o.id,o.snapshot_id,o.book,s.payload->'row' AS row
+                        FROM native_trading_offer o JOIN native_trading_snapshot s ON s.id=o.snapshot_id
+                        WHERE o.native_market_id=%s AND o.native_outcome_id=%s
+                        """, (market_id, home)).fetchone()
+                    self.assertIsNotNone(head)
+                    self.assertEqual(head["book"]["sequence"], sequence)
+                    self.assertEqual(stamp(head["row"]["reference_checked_at"]), reference_at)
+                    self.assertGreater(stamp(head["book"]["valid_until"]), now())
+                    return head, worker.progress["novig_detail_publications"][-1]
+
+        provider = InjectedTestProvider()
+        provider.database_mode = True
+        provider.status = lambda: {}
+        initial, _ = await collect()
+        with (
+            patch("app.dashboard.research_api.connect", self.connect),
+            patch("app.dashboard.workspace_collection.connect", self.connect),
+            patch("app.dashboard.novig_verify.connect", self.connect),
+            patch("app.dashboard.novig_verify.NovigExperimentDepth", production),
+        ):
+            prepared = PreparedViews(self.enterContext(TemporaryDirectory(prefix="predict-novig-board-")))
+            app = create_app(provider, owner(), prepared=prepared)
+            async with TestServer(app) as server, async_playwright() as playwright:
+                browser = await playwright.chromium.launch()
+                tab = await browser.new_page(viewport=dict(width=1280, height=850))
+                await tab.add_init_script("""window.EventSource = class extends EventSource {
+                  constructor(...args) {
+                    super(...args);
+                    this.addEventListener('message', event => {
+                      if (JSON.parse(event.data).ready) window.novigWatchReady = true;
+                    });
+                  }
+                };""")
+                await tab.goto(str(server.make_url("/")))
+                row = tab.locator("#dashboard-rows tr").filter(
+                    has=tab.locator(f'[data-exact-quote*="{initial["id"]}"]'))
+                await expect(row).to_be_visible()
+                await expect(row).to_contain_text("(+233)")
+                await expect(row).to_contain_text("$60.00")
+                await tab.wait_for_function("window.novigWatchReady === true")
+                sequence, opposite_bid, quantity = 11, "0.65", 16000
+                updated, timing = await collect()
+                await expect(row.locator("[data-exact-quote]").first).to_have_attribute(
+                    "data-exact-quote", re.compile(updated["snapshot_id"]), timeout=3500)
+                await expect(row).to_contain_text("(+186)")
+                await expect(row).to_contain_text("$56.00")
+                await expect(row).not_to_contain_text("Last known price")
+                painted_at = now()
+                self.assertLess(painted_at, stamp(updated["book"]["valid_until"]))
+                await row.get_by_role("button", name=re.compile("View details")).click()
+                dialog = tab.get_by_role("dialog")
+                sequence, opposite_bid, quantity = 12, "0.64", 11000
+                async with tab.expect_response(
+                    lambda response: urlparse(response.url).path == "/api/markets/novig-verify"
+                ) as checked:
+                    await dialog.get_by_role("button", name="Verify quote", exact=True).click()
+                response = await checked.value
+                self.assertTrue(response.ok, await response.text())
+                result = await response.json()
+                self.assertEqual(result["revision"], updated["snapshot_id"])
+                self.assertEqual(result["dashboard"]["book"]["sequence"], 11)
+                production_book = result["production"]
+                book = production_book["book"]
+                self.assertEqual(book["sequence"], 12)
+                self.assertEqual(Fraction(book["ask_price"]), Fraction("0.36"))
+                self.assertEqual(Fraction(book["available_best_ask_quantity"]), 11000)
+                self.assertEqual(Fraction(production_book["ask_change"]), Fraction("0.01"))
+                self.assertEqual(Fraction(production_book["available_purchase_usd"]), Fraction("39.60"))
+                self.assertTrue(production_book["stake_supported"])
+                self.assertEqual(Fraction(production_book["displayed_price_purchase_usd"]), 0)
+                self.assertFalse(production_book["displayed_price_stake_supported"])
+                self.assertGreater(stamp(book["valid_until"]), now())
+                self.assertEqual(requests.count(f"{MARKETS_PATH}/{market_id}/book"), 3)
+                if report := environ.get("PREDICT_CI_REPORT_ROOT"):
+                    Path(report, "novig-markets-source-to-screen.json").write_text(json.dumps({
+                        "revision": updated["snapshot_id"],
+                        "sequence": updated["book"]["sequence"],
+                        "reference_checked_at": reference_at.isoformat(),
+                        "receipt_at": timing["receipt_at"],
+                        "commit_at": timing["commit_observed_by"],
+                        "paint_observed_by": painted_at.isoformat(),
+                        "book_valid_until": updated["book"]["valid_until"],
+                        "monitor_wait_ms": timing["monitor_wait_ms"],
+                        "verified_book": book,
+                        "available_at_displayed_price_usd": production_book["displayed_price_purchase_usd"],
+                    }, indent=2) + "\n")
+                await browser.close()

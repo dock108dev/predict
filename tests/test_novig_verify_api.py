@@ -65,7 +65,12 @@ def test_owner_guard_and_get_only_route_keep_observed_asks_separate_from_size():
                     url = 'http://127.0.0.1:8784' + novig_verify.ROUTE
                     params = dict(offer=OFFER, revision=REVISION, stake='25/1')
                     auth = {'Authorization': 'Basic ' + b64encode(b'test-owner:fixture-pass').decode('ascii')}
-                    with patch.object(novig_verify, 'verify_quote', AsyncMock(return_value=packet())) as verify:
+                    async def read(_client, _identity, *, probe, **options):
+                        result = packet()
+                        result.pop('production' if probe == 'paper' else 'paper')
+                        return result
+
+                    with patch.object(novig_verify, 'verify_quote', AsyncMock(side_effect=read)) as verify:
                         response = await client.get(url, params=params)
                         assert response.status == 401
                         response = await client.get(url, params=params,
@@ -84,12 +89,20 @@ def test_owner_guard_and_get_only_route_keep_observed_asks_separate_from_size():
                         assert result['production']['book']['ask_price'] == '12/25'
                         assert result['dashboard']['fee_mode']['enabled'] is False
                         assert result['dashboard']['stake_ev_as_displayed'] is None
+                        assert 'paper' not in result
+                        assert verify.await_args.kwargs['probe'] == 'production'
+                        paper = await client.get('http://127.0.0.1:8784' + novig_verify.PAPER_ROUTE,
+                                                 params=params, headers=auth)
+                        assert paper.status == 200
+                        result = await paper.json()
+                        assert 'production' not in result
                         assert result['paper']['levels'] == [{'price': '1/2', 'quantity': 15}]
                         assert result['paper']['sizing']['full_size']['limit'] == '51/100'
                         assert result['paper']['book_receipt']['received_at'] == AT.isoformat()
                         assert verify.await_args.args[1] == (OFFER, REVISION)
                         assert verify.await_args.kwargs['stake'] == Fraction(25)
                         assert verify.await_args.kwargs['connector'] is novig_verify.connect
+                        assert verify.await_args.kwargs['probe'] == 'paper'
             finally:
                 await runner.cleanup()
 

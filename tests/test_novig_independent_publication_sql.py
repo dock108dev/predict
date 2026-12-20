@@ -3,6 +3,7 @@
 import asyncio
 from copy import deepcopy
 from datetime import timedelta
+from email.utils import format_datetime
 from threading import Event
 from types import SimpleNamespace
 from unittest import skipUnless
@@ -10,6 +11,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from app.collection.native_trading import NativeTrading
+from app.collection.novig_experiment_depth import MARKETS_PATH
 from app.storage import native_trading
 from app.storage.native_trading_sgo_publication import drain_references, queue_page
 from app.storage.store import stamp
@@ -61,6 +63,49 @@ class NovigIndependentPublicationSQL(PregameFixture):
                 self.assertEqual(observer.execute('SELECT count(*) n FROM native_trading_reference_pending').fetchone()['n'], 0)
             self.assertEqual(timing['monitor_wait_ms'], 0)
             self.assertLess(timing['local_publication_queue_ms'], 500)
+
+    async def test_ordinary_dashboard_quote_commits_against_last_paid_reference(self):
+        timing = dict(pregame_main=False, book_valid_until=self.book['valid_until'])
+
+        async def detail(_client, _plan, _cutoff):
+            yield True, {'exact': self.book}, timing
+
+        with self.connect() as ordinary, ordinary.transaction():
+            ordinary.execute('SELECT pg_advisory_xact_lock(%s)', (native_trading.PUBLICATION_LOCK,))
+            # This event revision is invisible until the paid owner commits.
+            queue_page(ordinary, [dict(event_id=self.source['id'], material=True, kind='changed')],
+                       received_at=self.at, receipt_sha256='4'*64)
+            with patch.object(self.worker, '_novig_batches', detail):
+                self.assertTrue(await asyncio.wait_for(
+                    self.worker.read_novig(None, {'planned': self.book}, self.at + timedelta(seconds=6)), 2))
+
+            with self.connect() as observer:
+                head = observer.execute('''SELECT o.snapshot_id,s.payload FROM native_trading_offer o
+                    JOIN native_trading_snapshot s ON s.id=o.snapshot_id''').fetchone()
+                self.assertEqual(head['payload']['book']['sequence'], 1652)
+                self.assertEqual(head['payload']['book']['valid_until'], self.book['valid_until'])
+                self.assertEqual(head['payload']['book']['levels'], self.book['levels'])
+                self.assertEqual(head['payload']['row']['reference_checked_at'], self.at.isoformat())
+                inputs = head['payload']['reference']['required_input_prices']
+                self.assertEqual(len(inputs), 4)
+                self.assertTrue(all(row['input_revision'] for row in inputs))
+                self.assertNotIn('reference_delivery_revision', head['payload'])
+                self.assertEqual(observer.execute('SELECT count(*) n FROM native_trading_reference_pending').fetchone()['n'], 0)
+
+        self.assertTrue(timing['independent_quote'])
+        self.assertEqual(timing['monitor_wait_ms'], 0)
+        self.assertEqual(timing['published_rows'], 1)
+        catalog = deepcopy(self.book)
+        old_at = self.at - timedelta(seconds=1)
+        catalog.update(catalog_only=True, sequence=None, source_at=None)
+        catalog['levels'][0]['price'] = '.40'
+        catalog['receipts'] = [dict(source='novig_public_v3', status=200, path=MARKETS_PATH,
+            date=format_datetime(old_at, usegmt=True), received_at=old_at.isoformat(), sha256='5'*64)]
+        with self.connect() as db:
+            result = native_trading.publish(db, {'late catalog': catalog}, at=self.at)
+            self.assertEqual(result['published'], 0)
+            self.assertEqual(db.execute('SELECT snapshot_id FROM native_trading_offer').fetchone()['snapshot_id'],
+                             head['snapshot_id'])
 
     async def test_different_markets_can_share_first_occurrence_registration(self):
         self.worker.monitor_admission_idle().set()

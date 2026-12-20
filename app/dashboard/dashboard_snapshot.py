@@ -34,6 +34,12 @@ class DashboardSnapshot:
         for group in packet.pop('rows'):
             other = group.pop('other_quotes', ())
             self.groups.append([self._quote(row) for row in (group, *other)])
+        self.quote_expiries = self._quote_expiries()
+        self.schedule = [(stamp(game['kickoff']), game) for game in packet.pop('scheduled_games', ())]
+        for key in ('positive_offers', 'schedule_only', 'tracked_offers', 'ranked_offers'):
+            packet.pop(key, None)
+
+    def _quote_expiries(self):
         deadlines = set()
         for group in self.groups:
             for row, *_ in group:
@@ -45,10 +51,26 @@ class DashboardSnapshot:
                     deadlines.add(stamp(book))
                 if reference and (not book or stamp(reference) < stamp(book)):
                     deadlines.add(stamp(reference))
-        self.quote_expiries = sorted(deadlines)
-        self.schedule = [(stamp(game['kickoff']), game) for game in packet.pop('scheduled_games', ())]
-        for key in ('positive_offers', 'schedule_only', 'tracked_offers', 'ranked_offers'):
-            packet.pop(key, None)
+        return sorted(deadlines)
+
+    def with_novig(self, novig):
+        """Replace the Novig inventory before grouping, ranking, and counting."""
+        groups = {}
+        for source, keep in ((self, lambda row: row['venue'] != 'novig'),
+                             (novig, lambda row: row['venue'] == 'novig')):
+            for group in source.groups:
+                for item in group:
+                    row = item[0]
+                    if keep(row):
+                        key = row.get('ranked_bet_id') or row.get('bet_id') or row['id']
+                        groups.setdefault(key, []).append(item)
+        value = object.__new__(DashboardSnapshot)
+        value.packet = dict(self.packet, read_at=novig.packet['read_at'],
+                            snapshot_version=f"{self.packet['snapshot_version']}-{novig.packet['snapshot_version']}")
+        value.at, value.stake, value.schedule = novig.at, self.stake, self.schedule
+        value.groups = list(groups.values())
+        value.quote_expiries = value._quote_expiries()
+        return value
 
     @staticmethod
     def _quote(row):

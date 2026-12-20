@@ -626,7 +626,8 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                     )
                 row = db.execute('SELECT id,snapshot_id FROM native_trading_offer WHERE native_market_id=%s',
                                  (market_id,)).fetchone()
-                cases[event_id] = dict(venue=venue, sign=sign, row=row, market=market_id)
+                cases[event_id] = dict(venue=venue, sign=sign, row=row, market=market_id,
+                                       live_price=F(live_price), price=F(price))
 
                 def capture_paper(request, *, send=venue._respond, key=event_id):
                     paper_reads.append((key, request.method))
@@ -735,24 +736,38 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                         assert packet['offer_id'] == identity['id'] and packet['revision'] == identity['snapshot_id']
                         assert packet['dashboard']['stake_calculation']['status'] == case['sign']
                         assert F(packet['dashboard']['stake_usd']) == F(request['stake'][0]) == 25
-                        assert packet['production']['book']['sequence'] == 11
+                        production = packet['production']
+                        assert production['book']['sequence'] == 11
+                        assert F(production['book']['ask_price']) == case['live_price']
+                        assert F(production['ask_change']) == case['live_price'] - case['price']
+                        assert F(production['available_purchase_usd']) == 100 * case['live_price']
+                        within_display = case['live_price'] <= case['price']
+                        assert F(production['displayed_price_purchase_usd']) == (100 * case['live_price'] if within_display else 0)
+                        assert production['displayed_price_stake_supported'] is within_display
+                        assert production['stake_supported'] and 'paper' not in packet
+                        assert len(public_reads) == before_reads[0] + 3
+                        assert len(paper_reads) == before_reads[1]
+                        verified_cards = dialog.locator('#dashboard-verification')
+                        for heading in ('Recorded Markets quote', 'Current Novig Production'):
+                            await expect(verified_cards.get_by_role('heading',name=heading)).to_be_visible()
+                        await expect(verified_cards).to_contain_text(packet['dashboard']['stake_ev_as_displayed'] or 'Unavailable')
+                        await expect(verified_cards).to_contain_text('Available at ask before fees')
+                        await expect(verified_cards.locator('code')).to_have_attribute('title',identity['snapshot_id'])
+                        await expect(verified_cards.get_by_role('status')).to_have_text('Current quote checked.')
+                        async with tab.expect_response(lambda response: urlparse(response.url).path == endpoint+'-paper') as paper_check:
+                            await verified_cards.get_by_role('button', name='Check Signed Paper').click()
+                        paper_result = await paper_check.value
+                        assert paper_result.ok, await paper_result.text()
+                        paper_packet = await paper_result.json()
+                        assert paper_packet['revision'] == identity['snapshot_id']
                         assert len(public_reads) == before_reads[0] + 3
                         assert len(paper_reads) > before_reads[1]
                         if case['sign'] == 'negative':
-                            assert packet['paper']['reason'] == 'paper_exact_market_unavailable'
-                        elif case['sign'] != 'unavailable':
-                            assert packet['paper']['sizing']['full_size_supported']
-                        verified_cards = dialog.locator('#dashboard-verification')
-                        for heading in ('Recorded Markets quote', 'Fresh Novig Production', 'Signed Novig Paper'):
-                            await expect(verified_cards.get_by_role('heading',name=heading)).to_be_visible()
-                        await expect(verified_cards).to_contain_text(packet['dashboard']['stake_ev_as_displayed'] or 'Unavailable')
-                        await expect(verified_cards.locator('code')).to_have_attribute('title',identity['snapshot_id'])
-                        if case['sign'] == 'negative':
+                            assert paper_packet['paper']['reason'] == 'paper_exact_market_unavailable'
                             await expect(verified_cards).to_contain_text('No exact Paper market was found.')
-                            await expect(verified_cards.get_by_role('status')).to_have_text(
-                                'Check finished with unavailable evidence.')
-                        else:
-                            await expect(verified_cards.get_by_role('status')).to_have_text('Read-only check complete.')
+                        elif case['sign'] != 'unavailable':
+                            assert paper_packet['paper']['sizing']['full_size_supported']
+                        await expect(verified_cards.get_by_role('heading', name='Signed Novig Paper')).to_be_visible()
                         assert await tab.evaluate('document.documentElement.scrollWidth <= innerWidth')
                         await dialog.get_by_role('button', name='Close', exact=True).click()
                         await expect(dialog).not_to_be_visible()
@@ -827,7 +842,19 @@ class NovigMarketsVerifyBrowser(WaveFixture):
                         ).fetchone()["snapshot_id"]
                         assert quote_b != quote_a
 
-                    responses[f"{MARKETS_PATH}/{case['market']}/book"]["seq"] = 13
+                    provider_book = responses[f"{MARKETS_PATH}/{case['market']}/book"]
+                    provider_book["seq"] = 11
+                    if pressure:
+                        async with tab.expect_response(
+                            lambda response: urlparse(response.url).path == endpoint
+                        ) as regressed:
+                            await verify.click()
+                        rejected = await (await regressed.value).json()
+                        assert rejected["revision"] == quote_a and rejected["current_revision"] == quote_b
+                        assert rejected["production"]["reason"] == "production_sequence_regressed"
+                        assert rejected["production"]["book"]["sequence"] == 11
+                        assert "ask_price" not in rejected["production"]["book"]
+                    provider_book["seq"] = 13
                     async with tab.expect_response(
                         lambda response: urlparse(response.url).path == endpoint
                     ) as opened:

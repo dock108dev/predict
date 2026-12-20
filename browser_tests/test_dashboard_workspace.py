@@ -139,6 +139,7 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
                         kind="novig-read-only-comparison",
                         offer_id=query["offer"],
                         revision="e" * 64 if latest else query["revision"],
+                        as_of=at.isoformat(),
                         observation_source="latest_database_quote"
                         if latest
                         else "database",
@@ -151,16 +152,32 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
                         ),
                         production=dict(
                             book=dict(
-                                ask_price=".56", available_best_ask_quantity="4000"
+                                ask_price=".56",
+                                available_best_ask_quantity="4000",
+                                sequence=12,
+                                valid_until=(at + timedelta(seconds=5)).isoformat(),
                             ),
-                            net_win=dict(modeled_net_ev="-.11"),
-                        ),
-                        paper=dict(
-                            levels=[dict(price=".57", quantity="600")],
-                            sizing=dict(reason="paper_insufficient_depth"),
+                            available_purchase_usd="22.4",
+                            stake_supported=False,
+                            displayed_price_purchase_usd="0",
+                            displayed_price_stake_supported=False,
+                            ask_change=".06",
                         ),
                     )
                 )
+        elif url.path == "/api/markets/novig-verify-paper":
+            query = parse_qs(url.query)
+            route.fulfill(
+                json=dict(
+                    kind="novig-read-only-comparison",
+                    offer_id=query["offer"][0],
+                    revision=query["revision"][0],
+                    paper=dict(
+                        levels=[dict(price=".57", quantity="600")],
+                        sizing=dict(reason="paper_insufficient_depth"),
+                    ),
+                )
+            )
         elif (
             url.path == "/api/research/dashboard-liquidity"
             and reply_to_initial_win_target(route)
@@ -183,6 +200,7 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
     with sync_playwright() as runtime:
         browser = runtime.chromium.launch()
         page = browser.new_page(viewport={"width": width, "height": 820})
+        page.clock.install(time=at)
         page.on("requestfailed", lambda request: failed.append(request.url))
         page.route("**/*", serve)
         page.goto("http://predict.fixture/")
@@ -215,15 +233,25 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
         inspect_verify.click()
         result = page.get_by_role("region", name="Quote verification")
         expect(
-            result.get_by_role("heading", name="Fresh Novig Production")
+            result.get_by_role("heading", name="Current Novig Production")
         ).to_be_visible()
         expect(result.locator("code")).to_have_attribute("title", zero["revision"])
-        expect(result).to_contain_text(
-            "Fresh-book EVs use the saved sportsbook fair odds."
+        expect(result.get_by_text("0.00%", exact=True)).to_have_count(2)
+        expect(result).to_contain_text("Available at displayed price or better")
+        expect(result).to_contain_text("Insufficient depth")
+        expect(result.get_by_role("heading", name="Signed Novig Paper")).to_have_count(
+            0
+        )
+        result.get_by_role("button", name="Check Signed Paper").click()
+        expect(result).to_contain_text("Paper could not support the full size")
+        page.clock.fast_forward(5_100)
+        expect(
+            result.get_by_role("heading", name="Current Novig Production")
+        ).to_have_count(0)
+        expect(result.get_by_role("status")).to_have_text(
+            "Production book confirmation expired."
         )
         expect(result.get_by_text("0.00%", exact=True)).to_have_count(2)
-        expect(result).to_contain_text("-11.00%")
-        expect(result).to_contain_text("Paper could not support the full size")
         assert checks[-1] == dict(
             offer=zero["id"], revision=zero["revision"], stake="25"
         )
@@ -245,6 +273,131 @@ def test_verify_marks_exact_saved_ev_and_cancels_on_selection_change(width):
         ).to_be_visible()
         expect(result.locator("code")).to_have_attribute("title", "e" * 64)
         assert checks[-1] == dict(offer=saved["id"], stake="40")
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [390, 1360])
+def test_novig_commit_refreshes_the_open_all_venue_worktable(width):
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc)
+    quotes = []
+    requests = []
+    errors = []
+
+    def clock(seconds):
+        return (at + timedelta(seconds=seconds)).isoformat()
+
+    original = dict(
+        offer(),
+        id="a" * 64,
+        bet_id="novig",
+        market_id="novig-example",
+        venue="novig",
+        selection_label="Novig test",
+        revision="a" * 64,
+        pull_id="native:" + "a" * 64,
+        native_source={"provider": "novig"},
+        kickoff=clock(3600),
+        eligible_until=clock(3600),
+        book_status="fresh",
+        upcoming=True,
+        upcoming_unranked=True,
+        calculation=dict(status="unavailable"),
+        posted=dict(native_price_probability="20/41"),
+        display=dict(posted_odds="+105"),
+        saved_price=dict(observed_purchase_usd="37"),
+        quote_authority=dict(
+            environment="production",
+            book_valid_until=clock(5),
+            reference_valid_until=clock(20),
+        ),
+    )
+    replacement = dict(
+        original,
+        pull_id="native:" + "b" * 64,
+        revision="b" * 64,
+        posted=dict(native_price_probability="20/43"),
+        display=dict(posted_odds="+115"),
+        saved_price=dict(observed_purchase_usd="54.32"),
+        quote_authority=dict(original["quote_authority"], book_valid_until=clock(6)),
+    )
+    other = dict(
+        original,
+        id="d" * 64,
+        bet_id="kalshi",
+        venue="kalshi",
+        selection_label="Other venue",
+        quote_authority=None,
+    )
+    quotes[:] = [original, other]
+
+    def serve(route):
+        url = urlparse(route.request.url)
+        if url.path == "/":
+            route.fulfill(path=ASSETS / "dashboard.html", content_type="text/html")
+        elif url.path == "/api/research/dashboard":
+            requests.append(parse_qs(url.query))
+            revision = str(len(requests))
+            route.fulfill(
+                json=dict(
+                    rows=quotes,
+                    total=len(quotes),
+                    offset=0,
+                    read_at=clock(len(requests) - 1),
+                    source_authority="official_venue_apis",
+                    filters=dict(min_depth_usd="25"),
+                    worktable=True,
+                    snapshot_version=revision,
+                    snapshot_built_at=clock(0),
+                    snapshot_etag=revision,
+                    served_at=clock(len(requests) - 1),
+                    snapshot_state="ready",
+                    snapshot_valid_until=clock(30),
+                    snapshot_expires_at=clock(150),
+                )
+            )
+        elif (asset := ASSETS / Path(url.path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(status=404)
+
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 844})
+        page.clock.install(time=at)
+        page.add_init_script(
+            "window.EventSource = class {constructor(){window.stream=this;} close(){}};"
+        )
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("**/*", serve)
+        page.goto("http://predict.fixture/")
+        novig = page.get_by_role("row").filter(has_text="Novig test")
+        other_venue = page.get_by_role("row").filter(has_text="Other venue")
+        expect(novig).to_contain_text("+105")
+        expect(other_venue).to_be_visible()
+        assert len(requests) == 1 and "venue" not in requests[0]
+
+        quotes[0] = replacement
+        page.evaluate("stream.onmessage({data: '{\"novig_board_ready\":true}'})")
+        expect(novig).to_contain_text("+115", timeout=3000)
+        expect(novig.locator(".dashboard-book-cue")).to_contain_text("$54.32")
+        expect(novig.locator(".dashboard-book-cue")).to_contain_text("Current book")
+        expect(novig.locator("button[data-exact-quote]").first).to_have_attribute(
+            "data-exact-quote", re.compile('"' + "b" * 64 + '"\\]$')
+        )
+        expect(other_venue).to_be_visible()
+        assert len(requests) == 2 and "venue" not in requests[-1]
+
+        novig.get_by_role("button", name=re.compile("Novig test.*View details")).click()
+        dialog = page.get_by_role("dialog")
+        expect(dialog).to_be_visible()
+        quotes[:] = [other]
+        page.evaluate("stream.onmessage({data: '{\"novig_board_ready\":true}'})")
+        expect(novig).to_have_count(0, timeout=3000)
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        expect(page.get_by_role("button", name="Refresh Dashboard")).to_be_focused()
+        assert errors == []
         browser.close()
 
 

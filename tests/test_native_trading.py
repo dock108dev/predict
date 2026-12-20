@@ -1347,9 +1347,9 @@ def test_novig_detail_publishes_before_later_reads_and_catalog_backlog(
                 first["opposite_outcome_id"]: [dict(price="0.75", qty=12000, orderId=uid(999))]
             }), depth_proof)
 
-        def write(rows, *, timing=None):
+        def write(rows, *, timing=None, exact_quote=False):
             writes.append((now[0], rows))
-            if timing is not None:
+            if exact_quote:
                 loop.call_soon_threadsafe(first_written.set)
             return dict(state="ready", published=len(rows))
 
@@ -1548,7 +1548,7 @@ def test_novig_renews_main_books_during_the_full_pregame_window(monkeypatch, ela
 
 
 @pytest.mark.parametrize("interruption", [None, "stop", "protected"])
-def test_novig_ready_pair_overtakes_other_events_at_a_catalog_transaction_boundary(
+def test_novig_ready_pair_commits_while_unrelated_catalog_is_still_writing(
     monkeypatch, interruption
 ):
     from threading import Event
@@ -1558,6 +1558,7 @@ def test_novig_ready_pair_overtakes_other_events_at_a_catalog_transaction_bounda
     async def exercise():
         loop = asyncio.get_running_loop()
         catalog_started = asyncio.Event()
+        quote_written = asyncio.Event()
         allow_catalog_commit = Event()
         protected = [False]
         writes = []
@@ -1567,21 +1568,28 @@ def test_novig_ready_pair_overtakes_other_events_at_a_catalog_transaction_bounda
         catalog = {f"catalog-{i}": {"venue": "novig"} for i in range(2 * WRITE_BATCH + 7)}
         exact = {side: {"venue": "novig"} for side in ("left", "right")}
 
-        def write(rows, *, timing=None):
+        def write(rows, *, timing=None, exact_quote=False):
             first_catalog = not writes
             writes.append(list(rows))
             if first_catalog:
                 loop.call_soon_threadsafe(catalog_started.set)
                 assert allow_catalog_commit.wait(2)
+            if exact_quote:
+                assert not allow_catalog_commit.is_set()
+                loop.call_soon_threadsafe(quote_written.set)
             return dict(state="ready", published=len(rows))
 
         async def prepared(*_):
             yield False, catalog, None
             await catalog_started.wait()
-            yield True, exact, {"offer_ids": sorted(exact)}
             service.globally_stopped = interruption == "stop"
             protected[0] = interruption == "protected"
-            allow_catalog_commit.set()
+            try:
+                yield True, exact, {"offer_ids": sorted(exact), "pregame_main": False}
+                if interruption != "stop":
+                    await asyncio.wait_for(quote_written.wait(), 1)
+            finally:
+                allow_catalog_commit.set()
 
         monkeypatch.setattr(worker, "write", write)
         monkeypatch.setattr(worker, "_novig_batches", prepared)

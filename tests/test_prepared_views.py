@@ -252,6 +252,79 @@ def test_default_publisher_accepts_commit_after_browsers_have_been_absent(tmp_pa
         asyncio.run(exercise())
 
 
+def test_novig_publication_updates_a_stalled_wide_frame_before_expiry(tmp_path):
+    now = NOW
+    selection = dict(sport=None, family=None, venue=None)
+
+    def quote(identity, venue, ev, *, group=None, book_seconds=5):
+        authority = dict(environment='production', eligible=True, reason=None,
+                         book_valid_until=(NOW + timedelta(seconds=book_seconds)).isoformat(),
+                         reference_valid_until=(NOW + timedelta(minutes=1)).isoformat()) if venue == 'novig' else None
+        return dict(id=identity, revision=identity, ranked_bet_id=group or identity, league='NBA', family='spread', venue=venue,
+                    game='Away at Home', kickoff=(NOW + timedelta(hours=1)).isoformat(), book_status='fresh',
+                    posted=dict(native_price_probability='1/2'), display=dict(posted_odds='+100'),
+                    calculation=dict(net_ev_ratio=ev), quote_authority=authority,
+                    liquidity=dict(best_level_purchase_usd='100'))
+
+    def frame(*rows, read_at=NOW, version='wide'):
+        return DashboardSnapshot(dict(rows=list(rows), read_at=read_at.isoformat(),
+                                      snapshot_built_at=read_at.isoformat(), snapshot_version=version))
+
+    async def check():
+        nonlocal now
+        published = asyncio.Queue()
+        calls = []
+
+        async def build_novig(key):
+            calls.append(key)
+            return frame(quote('replacement-novig', 'novig', '-1/10', group='same'),
+                         quote('priced-without-ev', 'novig', None), read_at=now)
+
+        board = DashboardWorktable(PreparedViews(tmp_path), None, build_novig=build_novig)
+        board.default.snapshot = frame(quote('old-novig', 'novig', '1/5', group='same', book_seconds=1),
+                                       quote('kalshi', 'kalshi', '1/10', group='same'))
+
+        def response(version=None, **options):
+            return board.response(None, None, version, selection, dict(DEFAULT_VIEW, **options))
+
+        before = response()
+        board.default.failed = True  # The broad publisher cannot read a new frame.
+        now = NOW + timedelta(seconds=2)
+        for _ in range(10):
+            board.invalidate_novig()
+        task = asyncio.create_task(board.run_novig(lambda: published.put_nowait(True)))
+        try:
+            await asyncio.wait_for(published.get(), 1)
+            assert calls == [None]
+            changed = response(before.headers['ETag'])
+            packet = json.loads(changed.body)
+            assert changed.status == 200 and changed.headers['ETag'] != before.headers['ETag']
+            assert packet['snapshot_state'] == 'delayed' and packet['snapshot_built_at'] == NOW.isoformat()
+            assert packet['publication_revision'] == now.isoformat()
+            kalshi, unmodeled = packet['rows']
+            assert kalshi['id'] == 'kalshi'
+            assert [row['id'] for row in kalshi['other_quotes']] == ['replacement-novig']
+            assert unmodeled['id'] == 'priced-without-ev' and unmodeled['book_status'] == 'fresh'
+            assert packet['valuation_coverage']['priced'] == 3
+            assert [row['id'] for row in packet['positive_offers']] == ['kalshi']
+            assert set(row['id'] for row in json.loads(response(view='ranked').body)['rows']) == {'kalshi'}
+
+            now = NOW + timedelta(seconds=5)
+            expired = json.loads(response(changed.headers['ETag']).body)
+            assert expired['rows'][0]['other_quotes'][0]['book_status'] == 'expired'
+            assert expired['valuation_coverage']['priced'] == 1
+
+            board.default.snapshot = frame(quote('wide-is-newer', 'novig', '1/10', book_seconds=10),
+                                           read_at=now, version='newer')
+            assert [row['id'] for row in json.loads(response().body)['rows']] == ['wide-is-newer']
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    with patch('app.dashboard.dashboard_worktable.utc', side_effect=lambda: now):
+        asyncio.run(check())
+
+
 def test_old_prepared_dashboard_drops_unverifiable_coverage_while_rebuilding(tmp_path):
     built_at = NOW - timedelta(seconds=6)
     quote = dict(

@@ -25,10 +25,11 @@ STREAM_HEADERS = {"Content-Type": "text/event-stream", **HEADERS}
 
 
 class DashboardUpdates:
-    def __init__(self, connector, on_change=None, on_availability=None):
+    def __init__(self, connector, on_change=None, on_availability=None, on_novig=None):
         self.connector = connector
         self.on_change = on_change
         self.on_availability = on_availability
+        self.on_novig = on_novig
         self.stopping = Event()
         self.clients = {}
         self.listener = None
@@ -98,6 +99,8 @@ class DashboardUpdates:
         self.ready = True
         if self.on_change:
             self.on_change()
+        if self.on_novig:
+            self.on_novig()
         for queue in self.clients:
             self.offer(queue, marker)
 
@@ -113,6 +116,8 @@ class DashboardUpdates:
             return
         if self.on_change and any(notice['venue'] is None for notice in notices):
             self.on_change()
+        if self.on_novig and any(notice['venue'] in (None, 'novig') for notice in notices):
+            self.on_novig()
         pending = {}
         for notice in notices:
             for queue, (_, filters) in self.clients.items():
@@ -126,7 +131,19 @@ class DashboardUpdates:
                 event["ready"] = True
             if previous.get("resumed"):
                 event["resumed"] = True
+            if previous.get("novig_board_ready"):
+                event["novig_board_ready"] = True
             self.offer(queue, b"data: " + json.dumps(event).encode() + b"\n\n")
+
+    def novig_board_ready(self):
+        if self.stopping.is_set():
+            return
+        for queue, (_, filters) in self.clients.items():
+            if filters.get('venue') not in (None, 'novig'):
+                continue
+            event = json.loads(queue.get_nowait().removeprefix(b'data: ')) if queue.full() else {}
+            event['novig_board_ready'] = True
+            self.offer(queue, b'data: ' + json.dumps(event).encode() + b'\n\n')
 
     async def listen(self):
         loop = asyncio.get_running_loop()

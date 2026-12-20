@@ -21,6 +21,7 @@ from .local_security import HEADERS
 
 ROUTE = '/api/markets/novig-verify'
 LATEST_ROUTE = '/api/markets/novig-verify-latest'
+PAPER_ROUTE = '/api/markets/novig-verify-paper'
 RETRY_AFTER = 2
 REQUEST_SECONDS = 16
 MAX_WAITERS = 4
@@ -67,9 +68,12 @@ def _response(packet):
         recorded_net_win=_pick(quote.get('recorded_net_win'), *MODEL),
     )
     if production := packet.get('production'):
+        book_fields = ('received_at', 'valid_until', 'sequence') if production.get('reason') else BOOK
         result['production'] = dict(
-            _pick(production, 'evidence_kind', 'reference_basis', 'reason'),
-            book=_pick(production.get('book'), *BOOK),
+            _pick(production, 'evidence_kind', 'reason', 'available_purchase_usd', 'stake_supported',
+                  'ask_change', 'contracts_change', 'minimum_sequence', 'evaluated_at',
+                  'displayed_price_purchase_usd', 'displayed_price_stake_supported'),
+            book=_pick(production.get('book'), *book_fields),
             book_receipt=_pick(production.get('book_receipt'), *CLOCKS),
             stake_model=_pick(production.get('stake_model'), *MODEL),
             net_win=_pick(production.get('net_win'), *MODEL),
@@ -112,16 +116,18 @@ class _Turn:
 
 
 class _Verification:
-    def __init__(self):
+    def __init__(self, probe='production'):
+        self.probe = probe
         self.active = None
         self.next_start = 0
         self.missing_exact = None
 
-    @staticmethod
-    async def _read(key):
+    async def _read(self, key):
         identity, stake = key
+        if self.probe == 'paper':
+            return _response(await verify_quote(None, identity, stake=stake, connector=connect, probe=self.probe))
         async with NovigExperimentDepth() as client:
-            return _response(await verify_quote(client, identity, stake=stake, connector=connect))
+            return _response(await verify_quote(client, identity, stake=stake, connector=connect, probe=self.probe))
 
     def _completed(self, task):
         if not task.cancelled():
@@ -173,6 +179,9 @@ class _Verification:
 
 def mount(app):
     verifier = _Verification()
+    paper = _Verification('paper')
     app.router.add_get(ROUTE, verifier.request, allow_head=False)
     app.router.add_get(LATEST_ROUTE, verifier.request, allow_head=False)
+    app.router.add_get(PAPER_ROUTE, paper.request, allow_head=False)
     app.on_shutdown.append(verifier.close)
+    app.on_shutdown.append(paper.close)

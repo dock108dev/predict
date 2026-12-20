@@ -20,6 +20,7 @@ from .prepared_views import MAX_FRAME_BYTES, VIEW_TTL, _encoded, utc
 # A visible Dashboard polls the published page every five seconds. Leave
 # room between builds. Keep one optional basis beside the default worktable.
 REFRESH_SECONDS = 5
+NOVIG_READ_INTERVAL = 0.25
 DELIVERY_STATUS_SECONDS = 30
 SLOW_BUILD_SECONDS = 30
 ACTIVE_SECONDS = 60
@@ -35,10 +36,13 @@ class Page:
     failed: bool = False
     started: float | None = None
     deferred: bool = False
+    novig_snapshot: DashboardSnapshot | None = None
+    novig_failed: bool = False
+    projection: DashboardSnapshot | None = None
 
 
 class DashboardWorktable:
-    def __init__(self, prepared, build_default, availability=None):
+    def __init__(self, prepared, build_default, availability=None, build_novig=None):
         self.prepared = prepared
         self.default = Page(build_default, monotonic())
         self.scopes = OrderedDict()
@@ -48,6 +52,8 @@ class DashboardWorktable:
         self.default_earliest = 0
         self.availability = availability
         self.availability_signal = asyncio.Event()
+        self.build_novig = build_novig
+        self.novig_wake = asyncio.Event()
         self.novig = {'unknown': True} if availability else {}
 
     def invalidate_default(self):
@@ -57,6 +63,42 @@ class DashboardWorktable:
     def invalidate_availability(self):
         self.availability_signal.set()
         self.invalidate_default()
+        self.invalidate_novig()
+
+    def invalidate_novig(self):
+        self.novig_wake.set()
+
+    async def run_novig(self, notify):
+        """One coalesced Novig read lane independent of the wide publisher."""
+        while True:
+            await self.novig_wake.wait()
+            self.novig_wake.clear()
+            for key, page in [(None, self.default), *self.scopes.items()]:
+                if monotonic() - page.touched >= ACTIVE_SECONDS:
+                    continue
+                started = monotonic()
+                try:
+                    snapshot = await self.build_novig(key)
+                except Exception as error:
+                    if not page.novig_failed:
+                        failure(__name__, 'publish_dashboard_novig', error)
+                    page.novig_failed = True
+                    continue
+                page.novig_failed = False
+                if snapshot is None or (page.novig_snapshot and snapshot.at <= page.novig_snapshot.at):
+                    continue
+                self.finish(snapshot, started)
+                page.novig_snapshot = snapshot
+                page.projection = None
+                notify()
+            await asyncio.sleep(NOVIG_READ_INTERVAL)
+
+    @staticmethod
+    def finish(snapshot, started):
+        built_at = utc()
+        snapshot.packet.update(worktable=True, snapshot_built_at=built_at.isoformat(), snapshot_version=uuid4().hex,
+                               board_build_ms=round((monotonic() - started) * 1000, 3))
+        return built_at
 
     async def refresh_availability(self):
         while True:
@@ -86,11 +128,25 @@ class DashboardWorktable:
                     self.scopes.popitem(last=False)
                 self.wake.set()
             else:
-                page.touched = monotonic()
                 self.scopes.move_to_end(key)
                 self.wake.set()
+        inactive = monotonic() - page.touched >= ACTIVE_SECONDS
+        page.touched = monotonic()
+        if self.build_novig and (inactive or page.novig_snapshot is None or page.novig_failed):
+            self.invalidate_novig()
         at = utc()
         snapshot = page.snapshot
+        novig = page.novig_snapshot
+        novig_only = False
+        if novig and at < stamp(novig.packet['snapshot_built_at']) + timedelta(seconds=VIEW_TTL['dashboard']):
+            if snapshot is None or at >= stamp(snapshot.packet['snapshot_built_at']) + timedelta(seconds=VIEW_TTL['dashboard']):
+                if selection['venue'] in (None, 'novig'):
+                    novig_only = selection['venue'] is None
+                    snapshot = novig
+            elif novig.at > snapshot.at and novig.packet.get('fee_mode') == snapshot.packet.get('fee_mode'):
+                if page.projection is None:
+                    page.projection = snapshot.with_novig(novig)
+                snapshot = page.projection
         packet = snapshot.packet if snapshot is not None else None
         default_landing = key is None and not any(selection.values()) and options == DEFAULT_VIEW
         if packet is None and default_landing:
@@ -99,7 +155,7 @@ class DashboardWorktable:
             if saved.get('worktable') and saved.get('snapshot_version'):
                 packet = saved
         overdue = page.started is not None and monotonic() - page.started >= SLOW_BUILD_SECONDS
-        delayed = page.failed or overdue
+        delayed = page.novig_failed if snapshot is novig and novig is not None else page.failed or overdue
         expires = None
         if packet is not None:
             expires = stamp(packet['snapshot_built_at']) + timedelta(seconds=VIEW_TTL['dashboard'])
@@ -113,7 +169,7 @@ class DashboardWorktable:
         deadline = stamp(packet['snapshot_built_at']) + timedelta(seconds=DELIVERY_STATUS_SECONDS)
         if delayed:
             state = 'delayed'
-        elif page.deferred:
+        elif page.deferred and (snapshot is not novig or novig is None):
             state = 'deferred'
         elif snapshot is None or at >= deadline:
             state = 'refreshing'
@@ -137,7 +193,7 @@ class DashboardWorktable:
                                       publication_revision=packet['read_at'], delivery_due_at=deadline.isoformat(),
                                       snapshot_valid_until=deadline.isoformat(),
                                       snapshot_expires_at=expires.isoformat(),
-                                      served_at=at.isoformat()), headers=headers)
+                                      served_at=at.isoformat(), **({'novig_only': True} if novig_only else {})), headers=headers)
 
     async def run(self):
         while True:
@@ -165,9 +221,7 @@ class DashboardWorktable:
                 if page.deferred:
                     continue
                 packet = snapshot.packet
-                built_at = utc()
-                packet.update(worktable=True, snapshot_built_at=built_at.isoformat(), snapshot_version=uuid4().hex,
-                              board_build_ms=round((monotonic() - page.started) * 1000, 3))
+                built_at = self.finish(snapshot, page.started)
                 if page is self.default:
                     landing = snapshot.select(None, None, None, **DEFAULT_VIEW, at=built_at)
                     deadlines = snapshot.quote_expiries[snapshot.quote_expiry_revision(built_at):]
@@ -185,6 +239,7 @@ class DashboardWorktable:
                 page.failed = True
             else:
                 page.snapshot = snapshot
+                page.projection = None
                 page.failed = False
             finally:
                 page.started = None

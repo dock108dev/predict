@@ -4,7 +4,8 @@ import {inViewport, markDelivery, noteDeliveryResponse} from './dashboard-delive
 import {adoptFollow, followPreview, followVenueZero, previewDeadline} from './dashboard-follow.js';
 import {opposingLegs} from './dashboard-pairs.js';
 import {afterFeeOdds, calculationReason, lastKnownSportsbookEV, quoteDeadlineReason, quoteExecutionReason, referenceComparisons} from './dashboard-price-evidence.js';
-import {verificationCards, verificationReason} from './dashboard-verification.js';
+import {verificationBookReason, verificationPaperCard, verificationProductionCard, verificationReason,
+  verificationSavedCard} from './dashboard-verification.js';
 import {targetProfitSummary} from './dashboard-win-target.js';
 import {nativeHistoryPanel} from './data-market.js';
 import {clock} from './desk-preferences.js';
@@ -154,6 +155,8 @@ let refreshAfterRead = false;
 let closed = false;
 let selectedQuote;
 let verificationRead;
+let verificationPaperRead;
+let verificationExpiry;
 let returnQuotePosition;
 let showFilteredResults = false;
 let evidenceRead;
@@ -1408,11 +1411,51 @@ function drawSelectedEvidence(selected) {
 
 function resetVerification() {
   verificationRead?.abort();
+  verificationPaperRead?.abort();
+  clearTimeout(verificationExpiry);
   verificationRead = undefined;
+  verificationPaperRead = undefined;
   inspectorVerify.disabled = false;
   verification.hidden = true;
   verificationStatus.textContent = '';
   verificationResults.replaceChildren();
+}
+
+function optionalPaperCheck(packet, stake) {
+  const panel = node('section', undefined, 'dashboard-verification-card');
+  const action = node('button', 'Check Signed Paper', 'research-button');
+  action.type = 'button';
+  const message = node('p', '', 'research-muted');
+  message.setAttribute('aria-live', 'polite');
+  panel.append(action, message);
+  action.onclick = async () => {
+    verificationPaperRead?.abort();
+    const controller = new AbortController();
+    verificationPaperRead = controller;
+    action.disabled = true;
+    message.textContent = 'Reading Signed Paper…';
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
+    try {
+      const query = new URLSearchParams({offer:packet.offer_id, revision:packet.revision, stake});
+      const response = await fetch('/api/markets/novig-verify-paper?' + query, {cache:'no-store', signal});
+      const saved = await response.json();
+      if (verificationPaperRead !== controller) return;
+      if (response.ok && saved.kind === packet.kind && saved.offer_id === packet.offer_id &&
+          saved.revision === packet.revision && saved.paper) {
+        panel.replaceWith(verificationPaperCard(saved.paper));
+      } else {
+        message.textContent = verificationReason(saved.reason) || 'Could not check Signed Paper.';
+      }
+    } catch {
+      if (verificationPaperRead === controller) message.textContent = 'Could not check Signed Paper.';
+    } finally {
+      if (verificationPaperRead === controller) {
+        verificationPaperRead = undefined;
+        action.disabled = false;
+      }
+    }
+  };
+  return panel;
 }
 
 async function verifySelectedQuote(selected = selectedQuote?.verification, latest = false) {
@@ -1420,12 +1463,16 @@ async function verifySelectedQuote(selected = selectedQuote?.verification, lates
   const {offer, revision, stake} = selected;
   const controller = new AbortController();
   verificationRead = controller;
+  verificationPaperRead?.abort();
+  verificationPaperRead = undefined;
+  clearTimeout(verificationExpiry);
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]);
   inspectorVerify.disabled = true;
   verification.hidden = false;
-  verificationStatus.textContent = latest ? 'Finding the latest Markets quote and checking both Novig books…' :
-    'Reading the exact quote and checking both Novig books…';
+  verificationStatus.textContent = latest ? 'Finding the latest Markets quote and checking Novig…' :
+    'Reading the exact quote and checking Novig…';
   verificationResults.replaceChildren();
+  const started = performance.now();
   try {
     const query = new URLSearchParams(latest ? {offer, stake} : {offer, revision, stake});
     const route = latest ? '/api/markets/novig-verify-latest' : '/api/markets/novig-verify';
@@ -1447,10 +1494,28 @@ async function verifySelectedQuote(selected = selectedQuote?.verification, lates
     if (packet.kind !== 'novig-read-only-comparison' || packet.offer_id !== offer || !matched || !packet.dashboard) {
       throw Error('Invalid verification response');
     }
-    verificationResults.replaceChildren(...verificationCards(packet, selected, latest));
+    dashboardClock.observe(packet.as_of, started);
+    const now = dashboardClock.now();
+    const production = verificationProductionCard(packet, now);
+    verificationResults.replaceChildren(verificationSavedCard(packet, selected, latest), production,
+      ...(!packet.reason ? [optionalPaperCheck(packet, stake)] : []));
+    const bookReason = verificationBookReason(packet, now);
     verificationStatus.textContent = packet.reason ? verificationReason(packet.reason) :
-      packet.production?.reason || packet.paper?.reason || !packet.production || !packet.paper ?
-        'Check finished with unavailable evidence.' : 'Read-only check complete.';
+      bookReason ? 'Check finished without a current Production ask.' : 'Current quote checked.';
+    if (!bookReason) {
+      const until = Date.parse(packet.production.book.valid_until);
+      const expire = () => {
+        if (!production.isConnected) return;
+        const at = dashboardClock.now();
+        if (at < until) {
+          verificationExpiry = setTimeout(expire, until - at + 1);
+          return;
+        }
+        production.replaceWith(verificationProductionCard(packet, at));
+        verificationStatus.textContent = 'Production book confirmation expired.';
+      };
+      verificationExpiry = setTimeout(expire, until - now + 1);
+    }
   } catch (error) {
     if (verificationRead !== controller) return;
     verificationStatus.textContent = error.name === 'TimeoutError' ? 'Verification timed out. Try again.' :
@@ -1562,7 +1627,7 @@ function dashboardRow(bet) {
 
 function restoreQuotePosition(position) {
   if (!position) return;
-  const saved = !recent.hidden && recentButton(position.exact);
+  const saved = recent.hidden ? undefined : recentButton(position.exact);
   const matching = rowButton(position.focus, position.saved ? position.exact : null);
   const betRow = dashboardRow(position.bet);
   const sameBet = betRow?.querySelector('button[data-focus-key]');
@@ -2267,6 +2332,8 @@ function render(packet) {
     ? `Predict collection delayed for ${delayedVenues.map(entry => bookName(entry.venue)).join(', ')}.` : '';
   if (expired) {
     showBoardStatus(expiredBoardMessage, 'unavailable');
+  } else if (packet.novig_only && !venue) {
+    showBoardStatus('Showing Novig while the full market list updates.', 'checked');
   } else if (!boardReadFailed) {
     const due = deliveryDue(packet, now);
     if (delayedSnapshot(packet) || (!packet.worktable && due)) {
@@ -2609,8 +2676,10 @@ function connectUpdates(resume = false) {
     if (notice) established = true;
     const resumed = notice?.resumed || (resume && notice?.ready);
     if (notice?.ready) resume = false;
+    const venue = field('venue').value;
+    const novigBoardReady = notice?.novig_board_ready && (!venue || venue === 'novig');
     if (usingWorktable) {
-      if (resumed) requestRefresh();
+      if (resumed || novigBoardReady) requestRefresh();
       if (updateBatchTimer === undefined) {
         updateBatchTimer = setTimeout(() => {
           cancelUpdateBatch();
@@ -2619,6 +2688,8 @@ function connectUpdates(resume = false) {
       }
       return;
     }
+    if (novigBoardReady) requestRefresh();
+    if (notice?.novig_board_ready && !notice.sport) return;
     const ready = notice?.ready && !notice.sport;
     if ((ready || resumed) && !snapshot) return;
     const recovery = ready && snapshot?.snapshot_built_at;
