@@ -5,8 +5,10 @@ from datetime import timedelta
 from decimal import Decimal
 from fractions import Fraction as F
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest import skipUnless
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import pytest
 
@@ -70,6 +72,62 @@ def test_paper_adverse_price_and_fee_checks_retain_both_evs():
     assert F(evidence['sizing']['limits_checked'][-1]['fee_bound']) > 0
     better = auto.full_size({F('.445'): 20000}, zero_fee, decision, risk, evidence=evidence)
     assert F(better['ev']) > F('.08') and F(better['minimum_net_win']) >= 25
+
+
+def test_current_paper_plan_reprices_and_rechecks_strict_floor_and_configured_caps():
+    decision = dict(target_profit_usd='25', minimum_ev='.03', approved_limit_price='.20',
+                    modeled_net_ev='.30', effective_price='.2', cash_commitment_usd='7')
+    risk = execution._default_risk(decision)
+    current = dict(fair_probability='.525', limit_price='.49')
+    book = {F('.50'): 10000}
+    evidence = {}
+    plan = auto.full_size(book, PHASE_TERMS, decision, risk, current=current, evidence=evidence)
+    assert F('.03') < F(plan['ev']) < F(decision['modeled_net_ev'])
+    assert F(plan['minimum_net_win']) >= 25
+    assert F(plan['maximum_cash']) > F(decision['cash_commitment_usd'])
+    assert plan['limit'] == Decimal('.5')
+    assert evidence['sizing']['adverse_price_movement'] is None
+    with pytest.raises(auto.Skip, match='paper_price_movement_limit'):
+        auto.full_size(book, PHASE_TERMS, decision, dict(risk, price_movement_limit='.005'), current=current)
+    with pytest.raises(auto.Skip, match='paper_cost_ceiling'):
+        auto.full_size(book, PHASE_TERMS, decision, dict(risk, per_order_budget='24'), current=current)
+    fixed = dict(native_quantity=plan['quantity'], limit_price=plan['limit'])
+    assert auto.full_size(book, PHASE_TERMS, decision, risk, current=current, order=fixed) == plan
+    exact_floor = dict(current, fair_probability=str(F(plan['effective_price']) * F('1.03')))
+    with pytest.raises(auto.Skip, match='paper_ev_at_or_below_minimum'):
+        auto.full_size(book, PHASE_TERMS, decision, risk, current=exact_floor, order=fixed)
+    with pytest.raises(auto.Skip, match='paper_insufficient_depth'):
+        auto.full_size({F('.505'): 10000}, PHASE_TERMS, decision, risk, current=current, order=fixed)
+
+
+@pytest.mark.parametrize(('first_reason', 'expected_attempts', 'terminal'), [
+    ('paper_ev_at_or_below_minimum', [1, 2], None),
+    ('paper_reconciliation_hold', [1], 'paper_reconciliation_hold'),
+])
+def test_candidate_search_advances_only_after_eligible_no_send(first_reason, expected_attempts, terminal):
+    candidates = [dict(candidate_ticket_id=str(rank), candidate=dict(rank=rank, ticket_id=str(rank)))
+                  for rank in (1, 2, 3)]
+    stop = Event()
+    with (patch.object(auto, '_candidates', return_value=(candidates, ())),
+          patch.object(auto, '_execute', side_effect=[first_reason, None]) as execute,
+          patch.object(auto, '_save_search') as save):
+        auto._search_candidates(MagicMock(), MagicMock(), MagicMock(), {}, stop)
+    assert [call.args[3]['candidate']['rank'] for call in execute.call_args_list] == expected_attempts
+    persisted = save.call_args.args[2]
+    assert [candidate['rank'] for candidate in persisted['candidates']] == [1, 2, 3]
+    assert persisted['terminal_reason'] == terminal
+    assert persisted.get('selected_ticket_id') == ('2' if terminal is None else None)
+
+
+def test_guarded_candidate_fallback_requires_known_no_send():
+    db = MagicMock()
+    order = dict(id='fixture-intent', venue_order_id=None, dispatched_at=True, state='rejected')
+    event = db.execute.return_value.fetchone
+    event.return_value = {'evidence': {'code': 'FOK_INSUFFICIENT_DEPTH', 'unsent': False}}
+    assert auto._known_no_send(db, order) is None
+    event.return_value = {'evidence': {'code': 'paper_evidence_expired_before_post', 'unsent': True}}
+    assert auto._known_no_send(db, order) == 'paper_evidence_expired_before_post'
+    assert auto._known_no_send(db, dict(order, state='needs_reconciliation')) is None
 
 
 def test_catalog_roles_use_exact_ordered_labels_for_environment_local_subjects():
@@ -354,6 +412,52 @@ class AutomationSQL(WaveFixture):
                 assert F(result['net_win_usd']) >= 25
                 assert Decimal(result['spent']) <= Decimal('25') / 2
                 assert auto.results(db, auto.CAMPAIGN, [historic['payload']['tickets'][0]['id']]) == {}
+
+    def test_primary_grade_does_not_release_alternate_order_exposure(self):
+        with TemporaryDirectory() as root:
+            venue = self.configure(root)
+            first = self.write(venue, label='exposure-primary')
+            ticket, = first['payload']['tickets']
+            self.run_tick(venue)
+            with self.connect() as db:
+                result = auto.read_result(db, auto.CAMPAIGN, ticket['id'])
+                assert result['status'] == 'filled', result
+                # Bind the existing signed fill to a different occurrence candidate
+                # so the fixture grade can only settle the modeled primary.
+                db.execute('''UPDATE public.execution_order_intent
+                    SET evidence_reference=evidence_reference || jsonb_build_object('reference',%s::text)
+                    WHERE id=%s''', ('alternate-candidate', result['intent_id']))
+                db.execute('UPDATE public.ev_experiment_game SET outcome_id=schedule_id WHERE id=%s',
+                           (first['game_id'],))
+                db.execute('''INSERT INTO public.paper_first_decision_grade
+                    (campaign_id,game_id,schedule_id,target_at,outcome_id,payload)
+                    VALUES (%s,%s,%s,%s,%s,jsonb_build_object('tickets',
+                        jsonb_build_object(%s::text,jsonb_build_object('state','win'))))''',
+                    (auto.CAMPAIGN, first['game_id'], first['schedule_id'], first['target_at'],
+                     first['schedule_id'], ticket['id']))
+                execution.save_preview(db, auto.CAMPAIGN, {'open_exposure_budget':'15'})
+
+            venue.sr = 'sr:match:123457'
+            blocked, = self.write(venue, label='exposure-blocked')['payload']['tickets']
+            self.run_tick(venue)
+            with self.connect() as db:
+                result = auto.read_result(db, auto.CAMPAIGN, blocked['id'])
+                self.assertEqual(result['reason'], 'paper_exposure_limit')
+                self.assertIsNone(result['dispatched_at'])
+                result = auto.read_result(db, auto.CAMPAIGN, ticket['id'])
+                db.execute('''UPDATE public.execution_order_intent
+                    SET evidence_reference=evidence_reference || jsonb_build_object('reference',%s::text)
+                    WHERE id=%s''', (ticket['id'], result['intent_id']))
+            self.assertEqual(len(venue.posts), 1)
+
+            venue.sr = 'sr:match:123458'
+            venue.order, venue.fill = str(uuid4()), str(uuid4())
+            allowed, = self.write(venue, label='exposure-allowed')['payload']['tickets']
+            self.run_tick(venue)
+            with self.connect() as db:
+                result = auto.read_result(db, auto.CAMPAIGN, allowed['id'])
+                self.assertEqual(result['status'], 'filled', result)
+            self.assertEqual(len(venue.posts), 2)
 
     def test_recovers_saved_intent_before_dispatch_and_lost_acceptance_after_dispatch(self):
         with TemporaryDirectory() as root:

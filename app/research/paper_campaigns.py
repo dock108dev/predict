@@ -271,20 +271,81 @@ def activate_novig_week(db):
                 identity = hashed(config)
                 insert_registration(db, identity, config, created_at=opened)
                 parent = parent or identity
-            from app.storage.paper_t10_trail import UPDATES_CHANNEL
-            db.execute('SELECT pg_notify(%s,%s)', (UPDATES_CHANNEL, 'novig_week_activated'))
+            _notify_novig_week(db)
         return novig_week_status(db)
 
 
-def _novig_week_configs(db):
-    return {row['payload']['variant']: row for row in db.execute('''
+def _notify_novig_week(db):
+    from app.storage.paper_t10_trail import UPDATES_CHANNEL
+
+    db.execute('SELECT pg_notify(%s,%s)', (UPDATES_CHANNEL, 'novig_week_activated'))
+
+
+def _novig_week_configs(db, campaign_id=None):
+    configs = {row['payload']['variant']: row for row in db.execute('''
+        WITH baseline AS (
+            SELECT id FROM public.paper_campaign
+            WHERE payload->>'experiment_policy'=%s AND payload->>'variant'='win_25'
+              AND (%s::text IS NULL OR id=%s)
+            ORDER BY created_at DESC,id LIMIT 1
+        )
         SELECT c.id,c.payload,r.cutoff_at FROM public.paper_campaign c
+        JOIN baseline b ON c.id=b.id OR c.payload->>'parent_experiment_id'=b.id
         LEFT JOIN public.paper_campaign_retirement r ON r.campaign_id=c.id
-        WHERE c.payload->>'experiment_policy'='novig-final-ten-minutes-1' ''')}
+        WHERE c.payload->>'experiment_policy'=%s''', (NOVIG_WEEK, campaign_id, campaign_id, NOVIG_WEEK))}
+    if campaign_id and not configs:
+        raise workspace.UnknownSelection('Unknown Novig Paper run.')
+    return configs
 
 
-def novig_week_status(db):
-    configs = _novig_week_configs(db)
+def restart_novig_week(db, expected_id):
+    """Open the next prospective run without rewriting the prior run or its results."""
+    from . import novig_paper_automation, paper_board
+
+    with db.transaction():
+        # Finish any collector dispatch that already read the old campaign.
+        db.execute('SELECT pg_advisory_xact_lock(%s)', (paper_board.DISPATCH_LOCK,))
+        novig_paper_automation.lock_active_control(db)
+        records._writer_lock(db)
+        configs = _novig_week_configs(db)
+        baseline = configs.get('win_25')
+        if not baseline:
+            raise workspace.UnknownSelection('Start the Novig paper week before creating a fresh run.')
+        if baseline['id'] != expected_id:
+            if baseline['payload'].get('previous_experiment_id') == expected_id:
+                return novig_week_status(db)
+            raise workspace.SelectionError('The active Novig Paper run changed. Refresh its status before starting a fresh run.')
+        novig_paper_automation.activation_lock(db, baseline['id'])
+        opened = db.execute('SELECT clock_timestamp() AS now').fetchone()['now'].astimezone(timezone.utc)
+        expires = min(min(stamp(row['payload']['expires_at']), row['cutoff_at'] or stamp(row['payload']['expires_at']))
+                      for row in configs.values())
+        if opened >= expires:
+            raise workspace.SelectionError('This Novig Paper run has no remaining decision window.')
+        if set(configs) != {key for key, _, _ in NOVIG_VARIANTS} or any(row['cutoff_at'] for row in configs.values()):
+            raise workspace.SelectionError('The saved Novig Paper variants already have a retirement or are incomplete.')
+        db.execute('''INSERT INTO public.paper_campaign_retirement(campaign_id,cutoff_at,recorded_at)
+            SELECT unnest(%s::text[]),%s,%s''', ([row['id'] for row in configs.values()], opened, opened))
+        parent = None
+        for key, _, _ in NOVIG_VARIANTS:
+            config = dict(configs[key]['payload'], activation_at=opened.isoformat(),
+                          prospective_start_at=opened.isoformat(), expires_at=expires.isoformat(),
+                          start_date=opened.astimezone(EASTERN).date().isoformat(),
+                          end_date=expires.astimezone(EASTERN).date().isoformat(),
+                          previous_experiment_id=baseline['id'])
+            if parent:
+                config['parent_experiment_id'] = parent
+            else:
+                config['candidate_policy'] = 'recheck_above_floor_1'
+            identity = hashed(config)
+            insert_registration(db, identity, config, created_at=opened)
+            parent = parent or identity
+        novig_paper_automation.carry_control_for_reset(db, baseline['id'], parent, at=opened)
+        _notify_novig_week(db)
+        return novig_week_status(db)
+
+
+def novig_week_status(db, campaign_id=None):
+    configs = _novig_week_configs(db, campaign_id)
     if not configs:
         return dict(state='unconfigured', name=NOVIG_WEEK_NAME, venue_policy=NOVIG_VENUE_POLICY,
                     execution='paper_only', variants=[], collector=None)
@@ -308,6 +369,7 @@ def novig_week_status(db):
                 activation_at=opened.isoformat(), expires_at=expires.isoformat(),
                 activation_at_eastern=opened.astimezone(EASTERN).isoformat(),
                 expires_at_eastern=expires.astimezone(EASTERN).isoformat(),
+                previous_experiment_id=config.get('previous_experiment_id'),
                 stop_at=cutoff.isoformat() if cutoff else None,
                 venue_policy=config['venue_policy'], variants=variants, collector=collector)
 

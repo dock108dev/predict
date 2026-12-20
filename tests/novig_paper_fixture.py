@@ -170,9 +170,9 @@ def production_receipt(book):
 
 
 def seed(fixture, db, venue, *, label='fixture-win-25', price='.30', quote_age=timedelta(),
-         production_fee=False):
+         production_fee=False, target=None):
     now = experiment.utc()
-    target = now - timedelta(seconds=1)
+    target = target or now - timedelta(seconds=1)
     venue.start = stamp(experiment.clock(target+timedelta(minutes=10)))
     # Novig catalog clocks use milliseconds.
     venue.start = venue.start.replace(microsecond=venue.start.microsecond//1000*1000)

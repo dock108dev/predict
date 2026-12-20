@@ -49,7 +49,8 @@ function campaignNav(campaign, campaigns, active) {
   const header = node('header', undefined, 'experiment-header');
   const identity = node('div');
   identity.append(node('h2', campaign.name));
-  if (campaign.configuration?.variant) identity.append(link('Paper week status',url({view:'novig-week'})));
+  if (campaign.configuration?.variant) identity.append(link('Paper week status',url({view:'novig-week',
+    campaign:campaign.configuration.parent_experiment_id || campaign.id})));
   else if (campaign.start_date && campaign.end_date) identity.append(node('p',
     [campaign.start_date + ' to ' + campaign.end_date + ' ET', campaign.active === false ? 'Ended' : 'Paper experiment'].join(' · ')));
   header.append(identity);
@@ -545,7 +546,7 @@ async function render() {
   if (view==='novig-week') {
     const panel=node('section',undefined,'experiment-section');
     root.replaceChildren(panel);
-    await showNovigWeek(panel);
+    await showNovigWeek(panel,query.get('campaign'));
   } else if (view==='create' || view==='schedule') {
     openForm();
   } else if (view==='ledger') {

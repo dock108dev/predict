@@ -13,7 +13,7 @@ function experimentLink(campaign,view) {
   return '/experiments?'+new URLSearchParams({campaign,view});
 }
 
-export async function showNovigWeek(panel) {
+export async function showNovigWeek(panel, campaign) {
   panel.append(node('h2','Novig · Final 10 Minutes'));
   const status=node('p','Reading saved experiment…');
   status.setAttribute('role','status');
@@ -76,9 +76,12 @@ export async function showNovigWeek(panel) {
       const actions=node('div',undefined,'workspace-links');
       actions.append(link('Open results',experimentLink(value.id,'results'),'research-button'),
         link('Convert to live',experimentLink(value.id,'convert-to-live'),'research-button'),refresh);
+      if (value.previous_experiment_id) actions.append(link('Previous Paper run',
+        experimentLink(value.previous_experiment_id,'novig-week'),'research-button'));
+      if (campaign) actions.append(link('Current Paper run','/experiments?view=novig-week','research-button'));
       const report=node('section',undefined,'experiment-section');
       content.append(actions,report);
-      void showNovigReport(report);
+      void showNovigReport(report,value.id);
     }
   }
 
@@ -86,7 +89,7 @@ export async function showNovigWeek(panel) {
     refresh.disabled=true;
     status.textContent='Reading saved experiment…';
     try {
-      paint(await readJSON(weekPath));
+      paint(await readJSON(campaign ? weekPath+'?'+new URLSearchParams({campaign}) : weekPath));
     } catch (error) {
       status.textContent=error.message;
       content.append(refresh);

@@ -50,6 +50,7 @@ def _schedule(db, values):
         FROM retained WHERE NOT COALESCE((schedule->>'cancelled')::boolean,false)
     )
     SELECT * FROM windows WHERE kickoff_at>%(opened)s AND kickoff_at<%(expires)s+%(lead)s
+      AND kickoff_at>=%(first_target_at)s+%(lead)s
     ORDER BY kickoff_at,game_id''', values)
     return [dict(row, target_at=row['kickoff_at'] - values['lead'], schedule_source='retained') for row in rows]
 
@@ -69,6 +70,7 @@ def _upcoming(db, values):
           AND e.scheduled_start IS NOT NULL AND NOT COALESCE(''' + phase_closed('e') + ''',false)
     )
     SELECT * FROM slate WHERE kickoff_at>%(through)s AND kickoff_at<%(expires)s+%(lead)s
+      AND kickoff_at>=%(first_target_at)s+%(lead)s
     ORDER BY kickoff_at,source_event_id''', values)
     return [dict(row, target_at=row['kickoff_at'] - values['lead'], schedule_source='current_slate') for row in rows]
 
@@ -83,7 +85,7 @@ def _decisions(db, values):
           ON (grade.campaign_id,grade.game_id,grade.schedule_id,grade.target_at,COALESCE(grade.payload->>'result_head_id',grade.outcome_id))
            = (d.campaign_id,d.game_id,d.schedule_id,d.target_at,g.outcome_id)
         LEFT JOIN public.ev_experiment_record outcome ON outcome.id=grade.outcome_id
-        WHERE d.campaign_id=ANY(%(ids)s) AND d.target_at>=%(opened)s-%(lead)s
+        WHERE d.campaign_id=ANY(%(ids)s) AND d.target_at>=%(first_target_at)s
           AND d.target_at<%(through)s AND d.decided_at>=%(opened)s AND d.decided_at<%(through)s
         ORDER BY d.target_at,d.campaign_id,d.game_id,d.schedule_id''', values)
 
@@ -100,7 +102,7 @@ def _trails(db, values):
                         (window_evidence#>>'{latest_read_failure,checked_at}')::timestamptz,
                         (window_evidence#>>'{latest_disposition,checked_at}')::timestamptz) AS row_at
         FROM public.paper_t10_trail
-        WHERE campaign_id=ANY(%(ids)s) AND target_at>=%(opened)s-%(lead)s AND target_at<%(through)s
+        WHERE campaign_id=ANY(%(ids)s) AND target_at>=%(first_target_at)s AND target_at<%(through)s
     ), witnesses AS MATERIALIZED (
         SELECT w.*, (w.evidence->>'checked_at')::timestamptz AS checked_at
         FROM (
@@ -175,6 +177,24 @@ def _audits(db, values):
         WHERE d.campaign_id=ANY(%(ids)s) AND d.decided_at>=%(opened)s AND d.decided_at<%(through)s
         ORDER BY d.decided_at,d.campaign_id,d.ticket_id''', values, limit=experiment_analytics.MAX_TICKETS)
     return [hydrate(db, row) for row in rows]
+
+
+def _signed_paper(db, campaign_id):
+    return db.execute('''SELECT count(*) handoffs,
+        count(*) FILTER (WHERE w.skip_reason IS NULL AND i.dispatched_at IS NULL
+            AND (i.state IS NULL OR i.state='queued')) waiting,
+        count(*) FILTER (WHERE w.skip_reason IS NOT NULL OR (i.state='rejected' AND i.dispatched_at IS NULL)
+            OR response.evidence->>'unsent'='true') skipped,
+        count(*) FILTER (WHERE i.venue_order_id IS NOT NULL OR
+            (response.intent_id IS NOT NULL AND response.evidence->>'unsent' IS DISTINCT FROM 'true')) sent,
+        count(*) FILTER (WHERE i.state='filled') filled,
+        count(*) FILTER (WHERE i.dispatched_at IS NOT NULL AND i.state IN
+            ('queued','needs_reconciliation','open','partially_filled')) reconciliation_pending
+        FROM public.novig_paper_work w
+        LEFT JOIN public.execution_order_intent i ON i.id=w.intent_id
+        LEFT JOIN public.execution_order_event response
+            ON response.intent_id=i.id AND response.event_key='venue_submission_response'
+        WHERE w.campaign_id=%s''', (campaign_id,)).fetchone()
 
 
 def _occurrence(row):
@@ -336,8 +356,8 @@ def _wire(value):
     return value
 
 
-def read(db, *, export=False, at=None):
-    configs = paper_campaigns._novig_week_configs(db)
+def read(db, *, export=False, at=None, campaign_id=None):
+    configs = paper_campaigns._novig_week_configs(db, campaign_id)
     if not configs:
         return dict(version=VERSION, state='unconfigured')
     baseline = configs['win_25']
@@ -349,7 +369,8 @@ def read(db, *, export=False, at=None):
     lead = timedelta(seconds=config['pregame_window_seconds'])
     variants = {row['id']: key for key, row in configs.items()}
     values = dict(ids=list(variants), leagues=config['leagues'], opened=opened, expires=expires,
-                  through=through, lead=lead)
+                  through=through, lead=lead,
+                  first_target_at=opened if config.get('previous_experiment_id') else opened-lead)
     schedules = _schedule(db, values)
     upcoming = _upcoming(db, dict(values, expires=cutoff))
     decisions = _decisions(db, values)
@@ -480,7 +501,7 @@ def read(db, *, export=False, at=None):
                                        if audit['payload']['reference'].get('selection_policy')})),
         comparable_occurrences=len(common_screen), exact_taker_occurrences=len(common_takers),
         exact_taker_graded_occurrences=len(graded_takers),
-        variants=summary, drift=_drift(items, captures))
+        variants=summary, signed_paper=_signed_paper(db, baseline['id']), drift=_drift(items, captures))
     if export:
         result['evidence'] = dict(schedule=schedules, upcoming_slate=upcoming, decisions=decisions, trails=trails,
                                   selected=items, direct_captures=captures)

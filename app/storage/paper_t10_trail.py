@@ -42,6 +42,8 @@ OCCURRENCES = """
             AND occurrence.target_at<=%(at)s+%(book_lead)s AND %(at)s<occurrence.target_at+%(lead)s
             AND %(at)s>=(c.payload->>'activation_at')::timestamptz
             AND %(at)s<(c.payload->>'expires_at')::timestamptz
+            AND (NOT (c.payload ? 'previous_experiment_id')
+                OR occurrence.target_at>=(c.payload->>'activation_at')::timestamptz)
             AND (retired.cutoff_at IS NULL OR %(at)s<retired.cutoff_at)
         ELSE
             occurrence.target_at>=epoch.board_active_at

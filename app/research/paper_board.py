@@ -42,6 +42,7 @@ OCCURRENCE_WORKERS = 6
 AUTHORITY_RETRY_SECONDS = 0.04
 EXECUTION_RULE = 'dashboard-win-target-no-fees-1'
 NET_EXECUTION_RULE = 'dashboard-win-target-after-fees-1'
+RECHECK_CANDIDATES = 'recheck_above_floor_1'
 
 
 # Book summary mirrors the offer's active flag in the publication transaction.
@@ -189,6 +190,8 @@ def _due(db, at, *, audit=False, game=None):
         AND c.payload->'leagues' ? d.league
         AND (CASE WHEN ''' + novig + ''' THEN %(at)s>=(c.payload->>'activation_at')::timestamptz
             AND %(at)s<(c.payload->>'expires_at')::timestamptz
+            AND (NOT (c.payload ? 'previous_experiment_id')
+                OR d.target_at >= (c.payload->>'activation_at')::timestamptz)
             AND (retired.cutoff_at IS NULL OR %(at)s<retired.cutoff_at) ELSE true END)
         AND (CASE WHEN ''' + live_net + ''' THEN
             GREATEST(c.created_at,(c.payload->>'prospective_start_at')::timestamptz)<d.pregame_start
@@ -308,7 +311,10 @@ def in_final_pregame_window(starts_at, at):
 
 def _within_read_window(row, at):
     if _novig_variant(row):
-        if not stamp(row['config']['activation_at']) <= at < stamp(row['config']['expires_at']):
+        config = row['config']
+        activation = stamp(config['activation_at'])
+        if (('previous_experiment_id' in config and row['target_at'] < activation)
+                or not activation <= at < stamp(config['expires_at'])):
             return False
     if row['config'].get('depth_policy') == paper_depth.LIVE_NET_POLICY:
         return in_final_pregame_window(row['decision_deadline'], at)
@@ -462,14 +468,15 @@ def _post_only_intent(row, offer, at, until, rejections):
 
 
 def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=0, observation=None,
-          winning_offer=None, post_only=None):
+          winning_offer=None, post_only=None, candidate_plan=None):
     # Only this named record-capacity failure is safe to contain. A savepoint
     # rolls back the decision, required audit and any Paper handoff together.
     try:
         with db.transaction():
             return _save_required(db, row, state, reason, at, tickets, offers,
                                   sizing_errors=sizing_errors, observation=observation,
-                                  winning_offer=winning_offer, post_only=post_only)
+                                  winning_offer=winning_offer, post_only=post_only,
+                                  candidate_plan=candidate_plan)
     except (CheckViolation, AuditCapacityExceeded) as error:
         constraint = (error.diag.constraint_name if isinstance(error, CheckViolation)
                       else 'paper_price_audit_evidence_capacity')
@@ -494,7 +501,7 @@ def _save(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=
 
 
 def _save_required(db, row, state, reason, at, tickets=(), offers=None, *, sizing_errors=0, observation=None,
-                   winning_offer=None, post_only=None):
+                   winning_offer=None, post_only=None, candidate_plan=None):
     variant = _novig_variant(row)
     if variant and winning_offer:
         book = winning_offer['book']
@@ -513,8 +520,10 @@ def _save_required(db, row, state, reason, at, tickets=(), offers=None, *, sizin
                 return 0
     if variant == 'win_25' and state == 'trade' and winning_offer and tickets:
         from . import novig_paper_automation
-        automate = row['campaign_id'] == novig_paper_automation.CAMPAIGN
-        if automate:
+        automate = row['campaign_id'] == novig_paper_automation.CAMPAIGN or candidate_plan is not None
+        if candidate_plan is not None:
+            novig_paper_automation.activation_lock(db, shared=True, campaign_id=row['campaign_id'])
+        elif automate:
             novig_paper_automation.activation_lock(db, shared=True)
     else:
         automate = False
@@ -583,7 +592,7 @@ def _save_required(db, row, state, reason, at, tickets=(), offers=None, *, sizin
         if _novig_variant(row) and winning_offer and (tickets or post_only):
             from .paper_price_audit import freeze_decision
             freeze_decision(db, row, post_only or tickets[0], winning_offer,
-                            observed_at=at, decided_at=saved['decided_at'])
+                            observed_at=at, decided_at=saved['decided_at'], candidate_plan=candidate_plan)
             if automate:
                 novig_paper_automation.enqueue(db, row, tickets[0], winning_offer, decided_at=saved['decided_at'])
     return int(saved is not None)
@@ -658,6 +667,8 @@ def _lock_novig_inputs(db, source_event_id, book, reference, *, confirmations=No
         if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s,hashtext(%s)) AS held',
                           (namespace,key)).fetchone()['held']:
             raise QuoteAuthorityBusy(owner)
+    if reference is None:
+        return True
     prices = reference.get('required_input_prices') or reference.get('qualifying_prices') or reference.get('prices') or ()
     ids = sorted({price['input_id'] for price in prices if price.get('input_id')})
     if not ids:
@@ -745,13 +756,15 @@ def _confirm_current_quote(db, row, offer, *, lock_aliases, retry=True):
 
 
 def _record_assessment(db, row, clocks, offers, qualified, rejections, examples, *,
-                       state='observed', selected=None, authority=None):
+                       state='observed', selected=None, authority=None, recheck=None):
     assessment = dict(state=state)
     if offers is not None:
         assessment.update(matched=offers.offers, with_reference=offers.usable, main=offers.verified_main,
                           qualified=qualified, example={'revision': offers.example['revision']} if offers.example else None)
         if offers.current_production is not None:
             assessment['current_production_count'] = offers.current_production['count']
+    if recheck is not None:
+        assessment['recheck'] = recheck
     if selected:
         book, reference = selected['book'], selected['reference']
         assessment['selected'] = dict(offer_id=selected['offer_id'], revision=selected['snapshot_id'],
@@ -764,6 +777,66 @@ def _record_assessment(db, row, clocks, offers, qualified, rejections, examples,
     reasons = {reason: dict(count=count, revision=examples.get(reason)) for reason, count in rejections.items()}
     paper_t10_trail.record_window_evidence(db, row, assessment, reasons, clocks=clocks,
                                          current_production=offers.current_production if offers else None)
+
+
+def _recheck_win25(db, row, at, offers, candidates, rejections, examples, clocks, sizing_errors):
+    by_revision = {(offer['snapshot_id'], offer['quote']['id']): offer for offer in offers.candidates}
+    attempts = []
+    current = []
+    for ordinal, ticket in enumerate(sorted(candidates, key=paper.best_order), 1):
+        offer = by_revision[ticket['frozen_quote_id'], ticket['contract_id']]
+        checked_at = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
+        expires = stamp(ticket['quote_expires_at'])
+        fact = dict(ordinal=ordinal, ticket_id=ticket['id'], offer_id=offer['offer_id'],
+                    offer_revision=offer['snapshot_id'], selection=ticket['label'],
+                    modeled_ev=ticket['ev'], checked_at=checked_at.isoformat(),
+                    quote_expires_at=ticket['quote_expires_at'])
+        if not _within_read_window(row, checked_at):
+            rejected, authority = 'decision_window_closed', 'decision_window_closed'
+        elif checked_at >= expires:
+            rejected, authority = 'offer_expired_before_recheck', 'offer_expired_before_recheck'
+        else:
+            # A busy candidate must allow the other fresh selections a turn.
+            rejected, authority = _confirm_current_quote(db, row, offer, lock_aliases=False,
+                                                         retry=len(candidates) == 1)
+        fact.update(reason=rejected, authority=authority)
+        attempts.append(fact)
+        if rejected:
+            rejections[rejected] += 1
+            examples[rejected] = offer['snapshot_id']
+        else:
+            current.append((fact, ticket, offer, expires))
+
+    # All contenders have been rechecked against the current rows, with the
+    # accepted inputs locked until the decision and its one Paper work commit.
+    # Recheck the clocks again because earlier contenders may have expired.
+    for index, (fact, ticket, offer, expires) in enumerate(current):
+        now = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
+        if expires > now and _within_read_window(row, now):
+            remaining = current[index+1:]
+            _record_assessment(db, row, dict(clocks, assessed_at=now), offers, len(candidates), rejections, examples,
+                               selected=offer, authority='current',
+                               recheck=dict(current=1+sum(item[3] > now for item in remaining),
+                                            selected_ordinal=fact['ordinal']))
+            plan = dict(primary_ordinal=fact['ordinal'], production_attempts=attempts,
+                        alternates=[(other['ordinal'], alt, proof) for other, alt, proof, _ in remaining])
+            frozen = {key: value for key, value in ticket.items() if key != 'portfolio_selection'}
+            saved = _save(db, row, 'trade', 'qualified_dashboard_trade', at, [frozen], offers,
+                          sizing_errors=sizing_errors, winning_offer=offer, candidate_plan=plan)
+            if saved:
+                return saved
+            now = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
+            if now < expires:
+                return 0
+        reason = 'offer_expired_before_freeze' if expires <= now else 'decision_window_closed'
+        fact.update(reason=reason, authority=reason)
+        rejections[reason] += 1
+        examples[reason] = offer['snapshot_id']
+
+    assessed_at = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
+    _record_assessment(db, row, dict(clocks, assessed_at=assessed_at), offers, len(candidates), rejections, examples,
+                       recheck=dict(current=0))
+    return 0
 
 
 def _write_occurrence(db, rows, at, offers, observation, read_error, *,
@@ -836,6 +909,9 @@ def _write_occurrence(db, rows, at, offers, observation, read_error, *,
                 if not offers.offers:
                     rejections['no_accepted_offer'] = 1
                 _record_assessment(db, row, assessed, offers, 0, rejections, examples)
+                continue
+            if variant == 'win_25' and row['config'].get('candidate_policy') == RECHECK_CANDIDATES:
+                count += _recheck_win25(db, row, at, offers, candidates, rejections, examples, assessed, sizing_errors)
                 continue
             selected = [min(candidates, key=paper.best_order)]
             winning_offer = next(offer for offer in offers.candidates
@@ -1001,8 +1077,9 @@ def _acknowledge_novig_week(db, at, rows):
           AND (retired.cutoff_at IS NULL OR %s < retired.cutoff_at)''', (at, at, at)).fetchone()
     if not campaign:
         return
-    due = len({(row['source_event_id'], row['starts_at']) for row in rows
-               if _novig_variant(row) and not row['invalidated'] and _within_read_window(row, at)})
+    due = len({(row['source_event_id'], row['starts_at']) for row in rows if
+               (row['campaign_id'] == campaign['id'] or 'previous_experiment_id' not in campaign['payload'])
+               and _novig_variant(row) and not row['invalidated'] and _within_read_window(row, at)})
     if campaign['checked_at'] and due == campaign['due_games'] and at - campaign['checked_at'] < timedelta(seconds=15):
         return
     config = campaign['payload']

@@ -11,6 +11,65 @@ from browser_tests.test_pregame_current import ASSETS
 from browser_tests.test_research_workspace import research_http_fixture
 
 
+@pytest.mark.parametrize("width", [390, 1280])
+def test_ledger_distinguishes_the_filled_fallback_and_keeps_candidate_evidence(width):
+    campaign = dict(id="a" * 64, name="Win $25 Novig Paper")
+    rejected = dict(rank=1, selection="Stetson +6.5", revision="1" * 64,
+                    production_ev="0.065", paper_ev="0.028",
+                    status="skipped", reason="paper_ev_at_or_below_minimum")
+    accepted = dict(rank=2, selection="Under 146.5", revision="2" * 64,
+                    production_ev="0.052", paper_ev="0.041",
+                    status="filled", intent_id="paper-fixture-order")
+    execution = dict(ticket_id="fixture", status="filled", selected_candidate=accepted,
+                     attempts=[rejected, accepted], filled_quantity=5300, native_quantity=5300,
+                     average_price="0.50", spent="27.06", actual_fee="0.56", net_win_usd="25.94")
+    row = dict(
+        title="Stetson at Miami (FL)", league="NCAAB", game_id="b" * 64,
+        target_at="2026-12-20T17:50:00Z", board_read_at="2026-12-20T17:50:01Z",
+        decided_at="2026-12-20T17:50:01Z", fees_included=True,
+        tickets=[dict(id="fixture", label="Stetson", family="spread", line="6.5",
+                      venue="novig", posted_odds="+120", ev="0.065", stake_usd="22.00",
+                      win_profit_usd="25.00", returns=dict(win="47", loss="0"))],
+        paper_executions={"fixture": execution},
+    )
+    path = f"/api/research/workspace/campaigns/{campaign['id']}/novig-paper/fixture"
+
+    def serve(route):
+        requested = urlsplit(route.request.url)
+        if requested.path.startswith("/view/current/"):
+            route.fulfill(path=ASSETS / Path(requested.path).name)
+        elif requested.path == "/experiments":
+            route.fulfill(path=ASSETS / "experiment-workspace.html")
+        elif requested.path == "/api/research/workspace/paper-trades":
+            route.fulfill(json=dict(rows=[row], campaign=campaign, campaigns=[campaign], has_next=False))
+        elif requested.path == path and requested.query == "export=1":
+            route.fulfill(json=execution)
+        else:
+            route.fulfill(status=404)
+
+    with research_http_fixture(serve) as base, sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport=dict(width=width, height=844))
+        page.goto(base + "/experiments?view=trades")
+        page.get_by_role("list", name="Recorded paper trades").get_by_text("View math", exact=True).click()
+        paper = page.get_by_role("heading", name="Novig Paper · Filled").locator("..")
+        expect(paper).to_contain_text("Under 146.5")
+        expect(paper).to_contain_text("$25.94")
+        paper.get_by_text("Candidate checks (2)", exact=True).click()
+        checks = paper.get_by_role("list")
+        expect(checks.get_by_role("listitem").nth(0)).to_contain_text("Stetson +6.5")
+        expect(checks.get_by_role("listitem").nth(0)).to_contain_text("2.80%")
+        expect(checks.get_by_role("listitem").nth(0)).to_contain_text("at or below the required threshold")
+        expect(checks.get_by_role("listitem").nth(1)).to_contain_text("Under 146.5")
+        expect(checks.get_by_role("listitem").nth(1)).to_contain_text("4.10%")
+        expect(checks.locator("code").nth(1)).to_have_attribute("title", accepted["revision"])
+        export = paper.get_by_role("link", name="Export Paper evidence")
+        response = page.request.get(base + export.get_attribute("href"))
+        assert response.json()["attempts"] == [rejected, accepted]
+        assert page.locator("body").evaluate("(body) => body.scrollWidth") == width
+        browser.close()
+
+
 @pytest.mark.parametrize(
     ("fees_included", "width"), [(False, 390), (True, 390), (True, 1280)]
 )

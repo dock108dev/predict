@@ -44,7 +44,7 @@ function comparisonRows(root,drift) {
 }
 
 function paint(body,report) {
-  const {window,variants,drift}=report;
+  const {window,variants,drift,signed_paper:signed}=report;
   const variantRows=Object.keys(names).map(key=>[key,variants[key]]);
   body.append(pairs({
     'Scheduled interval':time(window.activation_at)+' to '+time(window.expires_at),
@@ -58,7 +58,7 @@ function paint(body,report) {
     'Games with upcoming windows':count(window.upcoming_window_games),
   }));
   const activity=section(body,'Activity and coverage');
-  activity.append(table(['Variant','Trades','Trades / 24 h','Traded games','Screened / due games','Zero opportunities',
+  activity.append(table(['Variant','Modeled trades','Modeled trades / 24 h','Traded games','Screened / due games','Zero opportunities',
     'Stale','Unavailable or absent','Missed with proof','Target-size exclusions'],
     variantRows.map(([key,row])=>{
       const {coverage:c,financial:f}=row;
@@ -86,13 +86,21 @@ function paint(body,report) {
     }));
     activity.append(detail);
   }
-  const performance=section(body,'Paper performance');
+  if (signed) section(body,'Signed Novig Paper orders').append(pairs({
+    'Win $25 handoffs':count(signed.handoffs),
+    'Waiting for a check':count(signed.waiting),
+    'Skipped before submission':count(signed.skipped),
+    'Confirmed submissions':count(signed.sent),
+    'Orders filled':count(signed.filled),
+    'Orders awaiting reconciliation':count(signed.reconciliation_pending),
+  }));
+  const performance=section(body,'Modeled paper performance');
   performance.append(table(['Variant','Modeled commitment','Priced and graded','Pending grades','Other unpriced grades',
-    'Graded commitment','Expected P&L','Paper P&L'],variantRows.filter(([,row])=>!row.post_only)
+    'Graded commitment','Expected P&L','Modeled P&L'],variantRows.filter(([,row])=>!row.post_only)
       .map(([key,{financial:f}])=>[names[key],unavailable(f.committed_usd),count(f.comparable_trades),
         count(f.pending_trades),count(f.recorded_trades-f.comparable_trades-f.pending_trades),
         unavailable(f.comparable_stake_usd),unavailable(f.expected_pnl_usd),unavailable(f.actual_pnl_usd)])));
-  performance.append(node('p','Expected and paper P&L use the same priced tickets with matching retained grades.'));
+  performance.append(node('p','Expected and modeled P&L use the same priced tickets with matching retained grades.'));
   performance.append(pairs({
     'Occurrences screened by all three variants':count(report.comparable_occurrences),
     'Win $25 trades in those occurrences':count(variants.win_25.common_screened.trades),
@@ -102,7 +110,7 @@ function paint(body,report) {
     'Same-contract occurrences graded for both takers':count(report.exact_taker_graded_occurrences),
   }));
   if (report.exact_taker_graded_occurrences) {
-    performance.append(table(['Variant','Paired commitment','Expected P&L','Paper P&L'],
+    performance.append(table(['Variant','Paired commitment','Expected P&L','Modeled P&L'],
       variantRows.filter(([,row])=>row.exact_taker_comparison).map(([key,{exact_taker_comparison:f}])=>
         [names[key],unavailable(f.comparable_stake_usd),unavailable(f.expected_pnl_usd),unavailable(f.actual_pnl_usd)])));
   }
@@ -142,7 +150,7 @@ function paint(body,report) {
   comparisonRows(reference,drift);
 }
 
-export async function showNovigReport(root) {
+export async function showNovigReport(root,campaign) {
   root.classList.add('novig-week-report');
   const heading=node('h2','Week report');
   heading.id='novig-week-report';
@@ -151,11 +159,11 @@ export async function showNovigReport(root) {
   const body=node('div');
   root.append(heading,status,body);
   try {
-    const report=await readJSON(path);
+    const report=await readJSON(path+'?'+new URLSearchParams({campaign}));
     status.textContent={week_to_date:'Week to date',final:'Decision window ended',stopped:'Decision window stopped',
       unconfigured:'Waiting for activation'}[report.state] || 'Report unavailable';
     if (report.state==='unconfigured') return;
-    body.append(link('Export report and original inputs',path+'?export=1','research-button'));
+    body.append(link('Export report and original inputs',path+'?'+new URLSearchParams({campaign,export:'1'}),'research-button'));
     paint(body,report);
   } catch(error) {
     status.textContent=error.message;

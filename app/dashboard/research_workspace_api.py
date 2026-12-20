@@ -127,20 +127,34 @@ def mount(app):
         return _response(value, filename=f'predict-analysis-{identity[:12]}.json' if query else None)
 
     async def novig_week(request):
+        if request.method == 'GET':
+            query = request.query
+            if set(query) - {'campaign'} or len(query) != len(set(query)):
+                raise PublicRequestError('Choose a saved Novig Paper run.')
+            campaign_id = _identity(query['campaign']) if 'campaign' in query else None
+            return _response(await work(paper_campaigns.novig_week_status, campaign_id))
         if request.query:
             raise PublicRequestError('The Novig paper week uses its saved strategy.')
-        if request.method == 'GET':
-            return _response(await work(paper_campaigns.novig_week_status))
         if await read_json(request) != {}:
             raise PublicRequestError('The Novig paper week uses its saved strategy.')
         return _response(await work(paper_campaigns.activate_novig_week, read_only=False))
 
+    async def restart_novig_week(request):
+        body = await read_json(request)
+        if request.query or not isinstance(body, dict) or set(body) != {'campaign'} or not isinstance(body['campaign'], str):
+            raise PublicRequestError('Choose the current Novig Paper run to start fresh.')
+        return _response(await work(paper_campaigns.restart_novig_week, _identity(body['campaign']), read_only=False))
+
     async def novig_report(request):
         query = request.query
-        if query and (len(query) != 1 or query.get('export') != '1'):
+        if (set(query) - {'campaign', 'export'} or len(query) != len(set(query))
+                or query.get('export') not in (None, '1')):
             raise PublicRequestError('Open the saved Novig week report or export its evidence.')
-        value = await work(novig_week_report.read, export=bool(query), timeout=8, lane=week_report_gate)
-        return _response(value, filename='predict-novig-week-report.json' if query else None)
+        campaign_id = _identity(query['campaign']) if 'campaign' in query else None
+        export = query.get('export') == '1'
+        value = await work(novig_week_report.read, campaign_id=campaign_id, export=export, timeout=8, lane=week_report_gate)
+        return _response(value, filename=f"predict-novig-week-{value['campaign_id'][:12]}.json" if export and value.get('campaign_id')
+                         else 'predict-novig-week-report.json' if export else None)
 
     async def price_audit(request):
         from app.research.paper_price_audit import read_audit
@@ -351,6 +365,7 @@ def mount(app):
     app.router.add_get(BASE + '/campaigns/{campaign_id}/analytics', campaign_analytics)
     app.router.add_get(BASE + '/novig-week', novig_week)
     app.router.add_post(BASE + '/novig-week', novig_week)
+    app.router.add_post(BASE + '/novig-week/restart', restart_novig_week)
     app.router.add_get(BASE + '/novig-week/report', novig_report)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/price-audit/{ticket_id}', price_audit)
     app.router.add_get(BASE + '/campaigns/{campaign_id}/price-audit/{ticket_id}/screenshot', price_audit_screenshot)

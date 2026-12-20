@@ -59,8 +59,7 @@ def _reference_url(reference, event_links):
     return next(iter(urls)) if len(urls) == 1 else None
 
 
-def freeze_decision(db, row, ticket, offer, *, observed_at, decided_at):
-    """Called with the decision transaction open. Source rows may rotate immediately afterward."""
+def _decision_payload(db, row, ticket, offer, *, observed_at, decided_at):
     book, reference, contract = (offer[name] for name in ('book', 'reference', 'record'))
     event = contract['event']
     source = db.execute('''SELECT facts#>'{event_context,bookmaker_event_links}' AS links,
@@ -119,6 +118,29 @@ def freeze_decision(db, row, ticket, offer, *, observed_at, decided_at):
     if config['variant'] == 'post_only':
         decision['resting_intent'] = {name: ticket.get(name) for name in (
             'limit_price', 'fill_state', 'queue_state', 'book_bid', 'book_ask', 'quote_expires_at')}
+    return decision
+
+
+def freeze_decision(db, row, ticket, offer, *, observed_at, decided_at, candidate_plan=None):
+    """Freeze exact evidence under the decision's transaction and storage budget."""
+    decision = _decision_payload(db, row, ticket, offer, observed_at=observed_at, decided_at=decided_at)
+    if candidate_plan is not None:
+        from . import novig_paper_automation
+
+        attempts = [dict(attempt) for attempt in candidate_plan['production_attempts']]
+        alternates = []
+        for ordinal, alternate, proof in candidate_plan['alternates']:
+            if stamp(alternate['quote_expires_at']) <= decided_at:
+                reason = 'offer_expired_before_freeze'
+                attempts[ordinal - 1].update(reason=reason, authority=reason)
+                continue
+            source = novig_paper_automation.paper_source(proof['record'])
+            source['reference_valid_until'] = alternate['evidence']['reference_valid_until']
+            alternates.append(dict(ordinal=ordinal, ticket_id=alternate['id'], source_evidence=source,
+                decision=_decision_payload(db, row, alternate, proof,
+                                           observed_at=observed_at, decided_at=decided_at)))
+        decision['candidate_set'] = dict(policy=row['config']['candidate_policy'], alternates=alternates,
+            primary_ordinal=candidate_plan['primary_ordinal'], production_attempts=attempts)
     paper_audit_storage.store(db, row, ticket['id'], decided_at, decision)
     return decision
 

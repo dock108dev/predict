@@ -32,6 +32,7 @@ from .paper_price_audit import EXECUTION_AUDIT_VERSION, _book_observation, _quot
 CAMPAIGN = '2a43aff6ce9bd211f49e94174809a0860a7dacd081c9dbb3f506b8df4617c218'
 POLICY = 'novig-final-ten-minutes-1'
 VARIANT = 'win_25'
+CANDIDATE_POLICY = 'recheck_above_floor_1'
 POLL_SECONDS = 1
 
 
@@ -43,17 +44,46 @@ def _clock():
     return stamp(now())
 
 
-def activation_lock(db, *, shared=False):
+def activation_lock(db, campaign_id=CAMPAIGN, *, shared=False):
     kind = '_shared' if shared else ''
     db.execute(f'SELECT pg_advisory_xact_lock{kind}(hashtextextended(%s, 0))',
-               ('execution-paper-stop:' + CAMPAIGN,))
+               ('execution-paper-stop:' + campaign_id,))
 
 
-def _campaign(db):
-    return db.execute('''SELECT c.payload, r.cutoff_at, a.activated_at, a.stopped_at
+def lock_active_control(db):
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended('execution-paper-calendar', 0))")
+
+
+def _campaign(db, campaign_id=None):
+    return db.execute('''SELECT c.id, c.payload, r.cutoff_at, a.activated_at, a.stopped_at
         FROM public.paper_campaign c LEFT JOIN public.paper_campaign_retirement r ON r.campaign_id=c.id
         LEFT JOIN public.novig_paper_activation a ON a.campaign_id=c.id
-        WHERE c.id=%s''', (CAMPAIGN,)).fetchone()
+        WHERE c.payload->>'experiment_policy'=%s AND c.payload->>'variant'=%s
+          AND (%s::text IS NULL OR c.id=%s) ORDER BY c.created_at DESC,c.id LIMIT 1''',
+        (POLICY, VARIANT, campaign_id, campaign_id)).fetchone()
+
+
+def carry_control_for_reset(db, prior_campaign_id, next_campaign_id, *, at):
+    for identity in (prior_campaign_id, next_campaign_id):
+        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', ('execution-config:' + identity,))
+    prior = _campaign(db, prior_campaign_id)
+    config = execution._latest_configuration(db, prior_campaign_id)
+    if config is None:
+        return
+    identity = hashed(['execution_configuration', next_campaign_id, 1])
+    db.execute('''INSERT INTO public.execution_configuration(id,campaign_id,version,strategy,risk)
+        VALUES (%s,%s,1,%s,%s)''', (identity, next_campaign_id,
+                                    Jsonb(execution._campaign_strategy(db, next_campaign_id)), Jsonb(config['risk'])))
+    stopped = prior['stopped_at'] or db.execute('''SELECT EXISTS(
+        SELECT 1 FROM public.execution_control control JOIN public.execution_configuration config
+        ON config.id=control.configuration_id WHERE config.campaign_id=%s AND control.environment=%s
+        AND control.stopped) stopped''', (prior_campaign_id, PAPER_ENVIRONMENT)).fetchone()['stopped']
+    if stopped:
+        db.execute('''INSERT INTO public.execution_control(configuration_id,environment,stopped)
+            VALUES (%s,%s,true)''', (identity, PAPER_ENVIRONMENT))
+    if stopped or prior['activated_at']:
+        db.execute('''INSERT INTO public.novig_paper_activation(campaign_id,activated_at,stopped_at)
+            VALUES (%s,%s,%s)''', (next_campaign_id, at if not stopped else None, at if stopped else None))
 
 
 def _cutoff(campaign):
@@ -68,17 +98,21 @@ def control(db):
     at = _clock()
     state = ('expired' if at >= _cutoff(row) else 'stopped' if row['stopped_at']
              else 'active' if row['activated_at'] else 'inactive')
-    return dict(campaign_id=CAMPAIGN, state=state, cutoff_at=_cutoff(row).isoformat(),
+    return dict(campaign_id=row['id'], state=state, cutoff_at=_cutoff(row).isoformat(),
                 activated_at=row['activated_at'].isoformat() if row['activated_at'] else None,
                 stopped_at=row['stopped_at'].isoformat() if row['stopped_at'] else None)
 
 
 def change_control(db, action):
     with db.transaction():
-        activation_lock(db)
+        lock_active_control(db)
         row = _campaign(db)
-        config = execution._latest_configuration(db, CAMPAIGN)
-        if not row or not config:
+        if not row:
+            raise ValueError('The saved Win $25 strategy is unavailable.')
+        campaign_id = row['id']
+        activation_lock(db, campaign_id)
+        config = execution._latest_configuration(db, campaign_id)
+        if not config:
             raise ValueError('The saved Win $25 strategy is unavailable.')
         at = db.execute('SELECT clock_timestamp() AS at').fetchone()['at']
         if action == 'activate':
@@ -92,13 +126,13 @@ def change_control(db, action):
             # Parse the scoped signing key before persisting an activation.
             NovigPaper()
             db.execute('''INSERT INTO public.novig_paper_activation(campaign_id,activated_at)
-                VALUES (%s,%s) ON CONFLICT DO NOTHING''', (CAMPAIGN, at))
+                VALUES (%s,%s) ON CONFLICT DO NOTHING''', (campaign_id, at))
         elif action == 'stop':
             execution.stop(db, config['id'], PAPER_ENVIRONMENT)
             db.execute('''INSERT INTO public.novig_paper_activation(campaign_id,activated_at,stopped_at)
                 VALUES (%s,NULL,%s) ON CONFLICT (campaign_id) DO UPDATE
                 SET stopped_at=COALESCE(novig_paper_activation.stopped_at,EXCLUDED.stopped_at)''',
-                (CAMPAIGN, at))
+                (campaign_id, at))
         else:
             raise ValueError('Choose Activate or Stop for Novig Paper.')
         return control(db)
@@ -129,7 +163,7 @@ def enqueue(db, row, ticket, offer, *, decided_at):
         WHERE campaign_id=%s AND activated_at<%s AND stopped_at IS NULL
         ON CONFLICT DO NOTHING''', (ticket['id'], row['game_id'],
                                   f"{row['league']}:{identity}", Jsonb(evidence),
-                                  CAMPAIGN, decided_at))
+                                  row['campaign_id'], decided_at))
 
 
 def _compatible_participant_roles(source_roles, paper_roles):
@@ -355,28 +389,51 @@ def paper_plan_evidence(plan):
     return {key: str(value) if isinstance(value, (F, Decimal)) else value for key, value in plan.items()}
 
 
-def full_size(levels, terms, decision, risk, *, evidence=None):
+def _minimum_ev(decision, risk):
+    return max(F(3, 100), F(decision['minimum_ev']), F(risk['minimum_ev'] or 0))
+
+
+def full_size(levels, terms, decision, risk, *, evidence=None, current=None, order=None):
     """Use a conservative worst-price debit including one fee rounding per unit."""
     target = F(decision['target_profit_usd'])
     odds_min = american_probability(str(decision.get('odds_maximum', 300)))
     odds_max = american_probability(str(decision.get('odds_minimum', -300)))
-    minimum = max(F(decision['minimum_ev']), F(risk['minimum_ev'] or 0))
-    probability = F(decision['reference']['fair_probability'])
-    original_limit = F(decision.get('approved_limit_price') or decision['book']['ask_price'])
-    adverse = F(risk['price_movement_limit'] or 0)
-    if decision.get('version') == EXECUTION_AUDIT_VERSION:
-        adverse = min(adverse, F(decision['approved_adverse_price_movement'] or 0))
-    effective = F(decision['effective_price']) if decision.get('effective_price') is not None else None
-    ceiling = min(F(value) for value in (decision['cash_commitment_usd'], risk['per_order_budget'],
-                  risk['per_game_budget']) if value is not None)
+    minimum = _minimum_ev(decision, risk)
+    ceilings = [risk['per_order_budget'], risk['per_game_budget']]
+    adverse = risk['price_movement_limit']
+    if current is None:
+        probability = F(decision['reference']['fair_probability'])
+        original_limit = F(decision.get('approved_limit_price') or decision['book']['ask_price'])
+        adverse = F(adverse or 0)
+        if decision.get('version') == EXECUTION_AUDIT_VERSION:
+            adverse = min(adverse, F(decision['approved_adverse_price_movement'] or 0))
+        effective = F(decision['effective_price']) if decision.get('effective_price') is not None else None
+        ceilings.append(decision['cash_commitment_usd'])
+    else:
+        probability, original_limit = F(current['fair_probability']), F(current['limit_price'])
+        adverse = F(adverse) if adverse is not None else None
+        effective = None
+    ceiling = min((F(value) for value in ceilings if value is not None), default=None)
+    if order is not None:
+        order_limit = F(order['limit_price'])
+        levels = {price: quantity for price, quantity in levels.items() if price <= order_limit}
+        levels.setdefault(order_limit, 0)
     checked = []
     if evidence is not None:
         evidence['sizing'] = dict(basis='net_win', target_profit_usd=str(target), minimum_ev=str(minimum),
                                   dashboard_ev=decision.get('modeled_net_ev'), approved_limit=str(original_limit),
-                                  adverse_price_movement=str(adverse), approved_effective_price=(
+                                  adverse_price_movement=None if adverse is None else str(adverse), approved_effective_price=(
                                       None if effective is None else str(effective)),
-                                  maximum_cash=str(ceiling), paper_ev=None, limits_checked=checked)
+                                  maximum_cash=None if ceiling is None else str(ceiling), paper_ev=None, limits_checked=checked)
     for plan in paper_limit_plans(levels, terms, target=target, probability=probability):
+        if order is not None:
+            if F(plan['limit']) != order_limit:
+                continue
+            quantity = order['native_quantity']
+            unit = plan['effective_price'] * F(execution.NATIVE_PAYOUT)
+            plan.update(quantity=quantity, maximum_cash=quantity * unit,
+                        minimum_net_win=quantity * (F(execution.NATIVE_PAYOUT) - unit),
+                        fee_bound=quantity * plan['unit_fee_bound'])
         saved = paper_plan_evidence(plan)
         checked.append(saved)
         if evidence is not None:
@@ -385,13 +442,13 @@ def full_size(levels, terms, decision, risk, *, evidence=None):
             raise Skip('paper_odds_outside_range')
         if plan['ev'] <= minimum:
             raise Skip('paper_ev_at_or_below_minimum')
-        if plan['quantity'] is None:
+        if plan['quantity'] is None or plan['minimum_net_win'] < target:
             raise Skip('paper_net_win_unavailable')
-        if plan['limit'] > original_limit + adverse:
+        if adverse is not None and F(plan['limit']) > original_limit + adverse:
             raise Skip('paper_price_movement_limit')
         if not adverse and effective is not None and plan['effective_price'] > effective:
             raise Skip('paper_effective_price_worse')
-        if plan['maximum_cash'] > ceiling:
+        if ceiling is not None and plan['maximum_cash'] > ceiling:
             raise Skip('paper_cost_ceiling')
         if plan['depth'] >= plan['quantity']:
             return dict(saved, limit=plan['limit'])
@@ -417,7 +474,11 @@ def _exact_production_sequence(book):
     return None
 
 
-def _production_confirmed(offer, decision, at, evidence):
+def _reprices(item):
+    return item.get('candidate_policy') == CANDIDATE_POLICY
+
+
+def _production_confirmed(offer, decision, at, evidence, *, risk=None, sequence_floor=None):
     state, book = offer['state'], offer['book']
     frozen_book = decision['source_book']
     if (state['game_closed'] or state['outside_window'] or state['schedule_changed'] or not state['active']
@@ -441,9 +502,11 @@ def _production_confirmed(offer, decision, at, evidence):
         raise Skip('paper_source_book_stale')
     if reason == 'reference_stale':
         raise Skip('paper_reference_stale')
-    if (not current or any(current.get(key) != saved[key] for key in ('book', 'event_id', 'market', 'selection_policy'))
+    if (not current or any(current.get(key) != saved[key] for key in ('event_id', 'market', 'selection_policy'))
+            or current['selected_outcome'] != saved['selected_side']):
+        raise Skip('paper_reference_changed')
+    if risk is None and (current.get('book') != saved['book']
             or F(current['probability']) != F(saved['fair_probability'])
-            or current['selected_outcome'] != saved['selected_side']
             or _reference_basis(current['prices']) != _reference_basis(saved['prices'])
             or _reference_basis(current.get('required_input_prices', ())) != _reference_basis(saved['qualifying_prices'])):
         raise Skip('paper_reference_changed')
@@ -452,7 +515,8 @@ def _production_confirmed(offer, decision, at, evidence):
             raise Skip('paper_reference_unverified')
         raise Skip('paper_source_execution_unavailable')
 
-    approved_sequence = _exact_production_sequence(frozen_book)
+    approved_sequence = max((value for value in (_exact_production_sequence(frozen_book), sequence_floor)
+                             if value is not None), default=None)
     current_sequence = _exact_production_sequence(book)
     if approved_sequence is not None and current_sequence is not None and current_sequence < approved_sequence:
         if evidence is not None:
@@ -470,14 +534,29 @@ def _production_confirmed(offer, decision, at, evidence):
         reference_until = min(reference_until, stamp(decision['reference_valid_until']))
     if at >= reference_until:
         raise Skip('paper_reference_stale')
+    probability = F(current['probability'])
     latest = evaluate_current_net_win(book, at=at, target=decision['target_profit_usd'],
-                                      probability=saved['fair_probability'], expected=decision['expected'],
+                                      probability=str(probability), expected=decision['expected'],
                                       book_valid_until=book_until)
     if evidence is not None:
         evidence['production_confirmed'].update(
             modeled_net_ev=latest.get('modeled_net_ev'), size_status=latest['size_status'],
             modeled_native_quantity=latest.get('modeled_native_quantity'),
+            fair_probability=str(probability), limit_price=latest.get('limit_price'),
+            verified_book_sequence=current_sequence,
         )
+    if risk is not None:
+        if not latest['full_size_supported']:
+            raise Skip('paper_source_depth_unavailable')
+        odds_min = american_probability(str(decision.get('odds_maximum', 300)))
+        odds_max = american_probability(str(decision.get('odds_minimum', -300)))
+        if not odds_min <= F(latest['limit_price']) <= odds_max:
+            raise Skip('paper_source_odds_outside_range')
+        if not latest['eligible'] or F(latest['modeled_net_ev']) <= _minimum_ev(decision, risk):
+            raise Skip('paper_source_ev_at_or_below_minimum')
+        if evidence is not None:
+            evidence['production_confirmed']['reference'] = current
+        return min(book_until, reference_until)
     if F(book['levels'][0]['price']) != F(decision['approved_limit_price']):
         raise Skip('paper_source_price_changed')
     if (not latest['full_size_supported'] or F(latest.get('available_native_quantity') or 0)
@@ -489,15 +568,18 @@ def _production_confirmed(offer, decision, at, evidence):
     return min(book_until, reference_until)
 
 
-def _authority(db, item, *, evidence=None):
+def _authority(db, item, *, evidence=None, sequence_floor=None):
     """Read the current occurrence and the exact frozen reference basis."""
     at = _clock()
     decision = item['payload']
-    campaign = _campaign(db)
+    campaign_id = item['campaign_id']
+    campaign = _campaign(db, campaign_id)
     if not campaign or campaign['stopped_at']:
         raise Skip('paper_stopped')
     if not campaign['activated_at'] or item['decided_at'] <= campaign['activated_at']:
         raise Skip('paper_outside_activation')
+    if _reprices(item) and campaign['payload'].get('candidate_policy') != CANDIDATE_POLICY:
+        raise Skip('paper_candidate_policy_unavailable')
     if at >= _cutoff(campaign):
         raise Skip('paper_campaign_expired')
     if decision.get('version') != EXECUTION_AUDIT_VERSION or decision['quote_environment'] != 'production':
@@ -519,7 +601,9 @@ def _authority(db, item, *, evidence=None):
     runtime = db.execute('SELECT dispatch,global_stopped,paused_sources FROM public.data_runtime WHERE singleton').fetchone()
     if not runtime or not runtime['dispatch'] or runtime['global_stopped'] or 'novig' in runtime['paused_sources']:
         raise Skip('paper_collection_stopped')
-    config = execution._latest_configuration(db, CAMPAIGN)
+    config = execution._latest_configuration(db, campaign_id)
+    if config is None:
+        raise Skip('paper_execution_settings_unavailable')
     risk = config['risk']
     if decision['market']['family'] not in risk['eligible_markets']:
         raise Skip('paper_market_outside_risk_settings')
@@ -531,13 +615,24 @@ def _authority(db, item, *, evidence=None):
                           paper=True, observed=True, exact=True, at=at)
     if len(read) != 1:
         raise Skip('paper_source_offer_unavailable')
-    deadline = min(deadline, _production_confirmed(read[0], decision, at, evidence))
-    if _clock() >= deadline:
+    repriced = risk if _reprices(item) else None
+    quote_deadline = _production_confirmed(read[0], decision, at, evidence, risk=repriced,
+                                           sequence_floor=sequence_floor)
+    current_at = _clock()
+    if current_at >= deadline:
         raise Skip('paper_cutoff_elapsed')
-    return config, deadline
+    if current_at >= quote_deadline:
+        raise Skip('paper_evidence_expired')
+    return config, min(deadline, quote_deadline)
 
 
-def _validate(db, item, order, stop, send_by):
+def _save_recheck(db, item, evidence):
+    db.execute('''UPDATE public.novig_paper_work SET paper_evidence=paper_evidence
+        || jsonb_build_object('send_recheck',%s::jsonb) WHERE campaign_id=%s AND ticket_id=%s''',
+        (Jsonb(evidence), item['campaign_id'], item['ticket_id']))
+
+
+def _validate(db, item, order, stop, send_by, *, paper_proof=None):
     from app.collection.runtime_status import AUTHORITY_LOCK
     from app.research import records
     from app.storage.pregame_clock import CLOCK_LOCK
@@ -549,10 +644,12 @@ def _validate(db, item, order, stop, send_by):
         if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s) AS held', (lock,)).fetchone()['held']:
             return 'paper_current_authority_busy', send_by
     decision = item['payload']
+    reprices = _reprices(item)
     try:
         # Web keeps its existing source-writer fence and read-only grants.
         # Exact market writers also fence independent quote publication.
-        if not _lock_novig_inputs(db, decision['source_event_id'], decision['source_book'], decision['reference'],
+        if not _lock_novig_inputs(db, decision['source_event_id'], decision['source_book'],
+                                  None if reprices else decision['reference'],
                                   row_locks=False):
             return 'paper_source_reference_unavailable', send_by
     except QuoteAuthorityBusy:
@@ -560,22 +657,43 @@ def _validate(db, item, order, stop, send_by):
     if not db.execute('SELECT pg_try_advisory_xact_lock_shared(%s,hashtext(%s)) AS held',
                       (CLOCK_LOCK, item['payload']['source_event_id'])).fetchone()['held']:
         return 'paper_schedule_authority_busy', send_by
-    db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', ('execution-config:' + CAMPAIGN,))
+    db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', ('execution-config:' + item['campaign_id'],))
     evidence = {}
     try:
-        config, deadline = _authority(db, item, evidence=evidence)
+        config, deadline = _authority(db, item, evidence=evidence,
+                                      sequence_floor=(paper_proof or {}).get('production_sequence'))
+        send_by = min(deadline, send_by)
+        if config['id'] != order['configuration_id']:
+            raise Skip('paper_execution_settings_changed')
+        if _clock() >= send_by:
+            raise Skip('paper_evidence_expired')
+        if reprices:
+            latest = evidence['production_confirmed']
+            if not _lock_novig_inputs(db, decision['source_event_id'], decision['source_book'],
+                                      latest['reference'], row_locks=False):
+                raise Skip('paper_source_reference_unavailable')
+            if (str(order['market_id']) != paper_proof['market_id'] or str(order['outcome_id']) != paper_proof['outcome_id']
+                    or order['evidence_reference']['fee_terms'] != paper_proof['fee_terms']):
+                raise Skip('paper_order_terms_changed_on_recovery')
+            levels = {F(level['price']): level['quantity'] for level in paper_proof['levels']}
+            full_size(levels, paper_proof['fee_terms'], decision, config['risk'], evidence=evidence,
+                      current=latest, order=order)
+            evidence.update(checked_at=_clock().isoformat(), paper_sequence=paper_proof['sequence'])
+            if latest['verified_book_sequence'] is not None:
+                paper_proof['production_sequence'] = latest['verified_book_sequence']
+            _save_recheck(db, item, evidence)
+    except QuoteAuthorityBusy:
+        return 'paper_current_authority_busy', send_by
     except Skip as error:
         reason = str(error)
         evidence.update(reason=reason, checked_at=_clock().isoformat())
-        db.execute('''UPDATE public.novig_paper_work SET paper_evidence=paper_evidence
-            || jsonb_build_object('send_recheck',%s::jsonb) WHERE campaign_id=%s AND ticket_id=%s''',
-            (Jsonb(evidence), CAMPAIGN, item['ticket_id']))
+        _save_recheck(db, item, evidence)
         return reason, send_by
-    send_by = min(deadline, send_by)
-    if config['id'] != order['configuration_id']:
-        return 'paper_execution_settings_changed', send_by
-    if _clock() >= send_by:
-        return 'paper_evidence_expired', send_by
+    except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError) as error:
+        failure(__name__, 'paper_send_evidence', error)
+        evidence.update(reason='paper_evidence_unverified', checked_at=_clock().isoformat())
+        _save_recheck(db, item, evidence)
+        return 'paper_evidence_unverified', send_by
 
     risk = config['risk']
     if risk['open_exposure_budget'] is None and risk['daily_loss_limit'] is None:
@@ -585,8 +703,8 @@ def _validate(db, item, order, stop, send_by):
     exposure = db.execute('''SELECT COALESCE(sum(cash) FILTER (WHERE unsettled),0) open_cash,
              COALESCE(sum(cash) FILTER (WHERE sent_today),0) daily_cash
         FROM (SELECT CASE WHEN i.state='filled' THEN i.actual_cost+i.actual_fee ELSE i.maximum_cash END cash,
-             (i.state<>'filled' OR NOT COALESCE(g.payload->'tickets'->w.ticket_id->>'state'
-                    IN ('win','loss','push','void'),false)) unsettled,
+           (i.state<>'filled' OR NOT COALESCE(i.evidence_reference->>'reference'=w.ticket_id
+                    AND g.payload->'tickets'->w.ticket_id->>'state' IN ('win','loss','push','void'),false)) unsettled,
              (i.dispatched_at AT TIME ZONE 'America/New_York')::date
                  =(clock_timestamp() AT TIME ZONE 'America/New_York')::date sent_today
            FROM public.execution_order_intent i
@@ -609,7 +727,7 @@ def _save_skip(db, item, reason, evidence):
     _save_preflight(db, item, evidence, reason=reason)
 
 
-def _save_preflight(db, item, evidence, *, reason=None, intent_id=None):
+def _save_preflight(db, item, evidence, *, reason=None, intent_id=None, terminal=True):
     ended_at = _clock()
     evidence.update(observed_at=ended_at.isoformat(), reason=reason,
                     decision_to_preflight_seconds=(ended_at - item['decided_at']).total_seconds())
@@ -618,27 +736,68 @@ def _save_preflight(db, item, evidence, *, reason=None, intent_id=None):
     db.execute('''UPDATE public.novig_paper_work SET skip_reason=%s, intent_id=COALESCE(%s,intent_id),
         paper_evidence=%s::jsonb || jsonb_build_object(
             'preflights',COALESCE(paper_evidence->'preflights',
-                CASE WHEN paper_evidence IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(paper_evidence) END)
+                CASE WHEN paper_evidence IS NULL OR paper_evidence ? 'candidate_search'
+                     THEN '[]'::jsonb ELSE jsonb_build_array(paper_evidence) END)
                 ||jsonb_build_array(%s::jsonb))
+            || CASE WHEN paper_evidence ? 'candidate_search'
+               THEN jsonb_build_object('candidate_search',paper_evidence->'candidate_search') ELSE '{}'::jsonb END
         WHERE campaign_id=%s AND ticket_id=%s''',
-        (reason, intent_id, Jsonb(evidence), Jsonb(evidence), CAMPAIGN, item['ticket_id']))
+        (reason if terminal else None, intent_id, Jsonb(evidence), Jsonb(evidence),
+         item['campaign_id'], item['ticket_id']))
+
+
+def _known_no_send(db, order):
+    if not order or order['state'] != 'rejected' or order['venue_order_id']:
+        return None
+    key = 'venue_submission_response' if order['dispatched_at'] else 'local_rejection'
+    event = db.execute('''SELECT evidence FROM public.execution_order_event
+        WHERE intent_id=%s AND event_key=%s''', (order['id'], key)).fetchone()
+    known = (event or {}).get('evidence', {})
+    if not order['dispatched_at'] or known.get('unsent') is True:
+        return known.get('code') or 'paper_no_send'
+    return None
 
 
 def _execute(db, connector, adapter, item, stop):
     decision = item['payload']
+    reprices = _reprices(item)
+    campaign_id = item['campaign_id']
+    candidate_id = item.get('candidate_ticket_id', item['ticket_id'])
+    intent_id = uuid5(NAMESPACE_URL, f'predict:novig-paper:{campaign_id}:{candidate_id}')
     started = _clock()
     evidence = dict(environment=PAPER_ENVIRONMENT, started_at=started.isoformat(),
                     dashboard_ev=decision.get('modeled_net_ev'), dashboard_revision=decision.get('offer_revision'))
+    if reprices:
+        evidence['candidate'] = item['candidate']
+
+    def record_skip(reason, *, order=None):
+        if order:
+            evidence['intent_id'] = str(order['id'])
+            row = db.execute('''SELECT paper_evidence->'send_recheck' recheck FROM public.novig_paper_work
+                WHERE campaign_id=%s AND ticket_id=%s''', (campaign_id, item['ticket_id'])).fetchone()
+            if row and row['recheck']:
+                evidence['send_recheck'] = row['recheck']
+        _save_preflight(db, item, evidence, reason=reason, terminal=not reprices)
+        return reason
+
     try:
+        if reprices:
+            prior = execution._order(db, intent_id)
+            if reason := _known_no_send(db, prior):
+                saved = item.get('paper_evidence') or {}
+                if (saved.get('candidate') or {}).get('ticket_id') == candidate_id:
+                    evidence.update({key: value for key, value in saved.items()
+                                     if key not in ('preflights', 'candidate_search')})
+                return record_skip(reason, order=prior)
         config, deadline = _authority(db, item, evidence=evidence)
         levels, paper_valid_until = resolve_paper(adapter, decision, item['source_evidence'], evidence)
-        plan = full_size(levels, evidence['fee_terms'], decision, config['risk'], evidence=evidence)
+        current = evidence['production_confirmed'] if reprices else None
+        plan = full_size(levels, evidence['fee_terms'], decision, config['risk'], evidence=evidence, current=current)
         evidence['size'] = dict(plan, limit=str(plan['limit']))
         send_by = min(deadline, paper_valid_until)
         evidence['send_by'] = send_by.isoformat()
         if _clock() >= send_by:
             raise Skip('paper_evidence_expired')
-        intent_id = uuid5(NAMESPACE_URL, f"predict:novig-paper:{CAMPAIGN}:{item['ticket_id']}")
         with db.transaction():
             order = execution._order(db, intent_id)
             if order:
@@ -654,26 +813,29 @@ def _execute(db, connector, adapter, item, stop):
                     market_id=evidence['market_id'], outcome_id=evidence['outcome_id'],
                     connection_id=adapter.connection_id, limit_price=plan['limit'], native_quantity=plan['quantity'],
                     expires_at=deadline, fee_terms=evidence['fee_terms'], phase='OPEN_PREGAME',
-                    evidence_reference=item['ticket_id'], time_in_force='FOK')
+                    evidence_reference=candidate_id, time_in_force='FOK')
+            if reprices:
+                evidence['intent_id'] = str(intent_id)
             _save_preflight(db, item, evidence, intent_id=intent_id)
     except (Skip, execution.ExecutionStopped) as error:
-        _save_skip(db, item, 'paper_stopped' if isinstance(error, execution.ExecutionStopped) else str(error), evidence)
-        return
+        return record_skip('paper_stopped' if isinstance(error, execution.ExecutionStopped) else str(error))
     except httpx.HTTPError:
-        _save_skip(db, item, 'paper_catalog_or_book_unavailable', evidence)
-        return
+        return record_skip('paper_catalog_or_book_unavailable')
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError) as error:
         failure(__name__, 'paper_preflight', error)
         reason = 'paper_publication_stale' if str(error) == 'paper_publication_stale' else 'paper_evidence_unverified'
-        _save_skip(db, item, reason, evidence)
-        return
+        return record_skip(reason)
 
+    proof = dict(evidence, production_sequence=current['verified_book_sequence']) if reprices else None
     def validate(connection, saved, latest_cutoff):
-        return _validate(connection, item, saved, stop, latest_cutoff)
+        return _validate(connection, item, saved, stop, latest_cutoff, paper_proof=proof)
 
     order = execution.dispatch(connector, intent_id, adapter, validate=validate, send_by=send_by)
+    if reprices and (reason := _known_no_send(db, order)):
+        return record_skip(reason, order=order)
     if order['dispatched_at'] and order['state'] not in execution.FINAL:
         _reconcile(connector, intent_id, adapter)
+    return None
 
 
 def _reconcile(connector, intent_id, adapter):
@@ -690,38 +852,131 @@ def _reconcile(connector, intent_id, adapter):
                            (intent_id,))
 
 
+_OCCURRENCE_STOPS = frozenset({
+    'stopped', 'paper_stopped', 'paper_worker_stopping', 'paper_outside_activation', 'paper_campaign_expired',
+    'paper_occurrence_rescheduled', 'paper_outside_decision_window', 'paper_collection_stopped',
+    'paper_cutoff_elapsed', 'paper_execution_settings_changed', 'paper_execution_settings_unavailable',
+    'paper_reconciliation_hold', 'paper_candidate_policy_unavailable',
+})
+
+
+def _selection(decision):
+    market = decision['market']
+    side = market['side']
+    label = decision.get(side) or side.title()
+    if (line := market['line']) is not None:
+        exact = F(line)
+        if exact.denominator in (1, 2):
+            line = str(Decimal(exact.numerator) / Decimal(exact.denominator))
+        if market['family'] == 'spread' and exact > 0:
+            line = '+' + line
+        label += ' ' + line
+    return label
+
+
+def _candidates(item):
+    primary = item['payload']
+    manifest = primary['candidate_set']
+    if manifest['policy'] != CANDIDATE_POLICY:
+        raise Skip('paper_candidate_policy_unavailable')
+    saved = [dict(ordinal=manifest['primary_ordinal'], ticket_id=item['ticket_id'], decision=primary,
+                  source_evidence=item['source_evidence']), *manifest['alternates']]
+    ordinals = [candidate['ordinal'] for candidate in saved]
+    identities = [candidate['ticket_id'] for candidate in saved]
+    if (not all(type(rank) is int and rank > 0 for rank in ordinals) or len(set(ordinals)) != len(saved)
+            or len(set(identities)) != len(saved)):
+        raise Skip('paper_candidate_manifest_unverified')
+    result = []
+    for candidate in sorted(saved, key=lambda candidate: candidate['ordinal']):
+        decision = candidate['decision']
+        if (any(decision[key] != primary[key] for key in ('variant', 'source_event_id', 'source_start_at',
+                                                        'kickoff_at', 'league'))
+                or decision['market']['event_id'] != primary['market']['event_id']):
+            raise Skip('paper_candidate_manifest_unverified')
+        meta = dict(rank=candidate['ordinal'], ticket_id=candidate['ticket_id'], offer_id=decision['offer_id'],
+                    revision=decision['offer_revision'], selection=_selection(decision),
+                    production_ev=decision['modeled_net_ev'])
+        result.append(dict(item, payload=decision, candidate_ticket_id=candidate['ticket_id'],
+                           source_evidence=candidate['source_evidence'], candidate=meta))
+    return result, manifest.get('production_attempts', ())
+
+
+def _save_search(db, item, search, *, reason=None):
+    db.execute('''UPDATE public.novig_paper_work SET skip_reason=%s,
+        paper_evidence=COALESCE(paper_evidence,'{}'::jsonb) || jsonb_build_object('candidate_search',%s::jsonb)
+        WHERE campaign_id=%s AND ticket_id=%s''', (reason, Jsonb(search), item['campaign_id'], item['ticket_id']))
+
+
+def _search_candidates(db, connector, adapter, item, stop):
+    try:
+        candidates, board = _candidates(item)
+    except (KeyError, TypeError, ValueError, ArithmeticError) as error:
+        failure(__name__, 'paper_candidate_manifest', error)
+        _save_skip(db, item, 'paper_candidate_manifest_unverified', {})
+        return
+    search = dict(candidates=[candidate['candidate'] for candidate in candidates], production_attempts=board,
+                  terminal_reason=None)
+    _save_search(db, item, search)
+    if adapter is None:
+        reason = 'paper_connection_unavailable'
+    else:
+        reason = None
+        completed = {(step.get('candidate') or {}).get('ticket_id'): step['reason']
+                     for step in (item.get('paper_evidence') or {}).get('preflights', ()) if step.get('reason')}
+        for candidate in candidates:
+            if stop.is_set():
+                return
+            candidate_id = candidate['candidate_ticket_id']
+            reason = completed.get(candidate_id) or _execute(db, connector, adapter, candidate, stop)
+            if not reason:
+                _save_search(db, item, dict(search, selected_ticket_id=candidate_id))
+                return
+            if reason in _OCCURRENCE_STOPS:
+                break
+    terminal = reason if reason in _OCCURRENCE_STOPS or adapter is None else 'paper_candidates_exhausted'
+    _save_search(db, item, dict(search, terminal_reason=terminal), reason=terminal)
+
+
 def tick(connector=connect, *, adapter_factory=NovigPaper, stop=None):
     """Poll durable work under a session lock. Prefetch before claiming dispatch."""
     stop = stop or Event()
     with connector() as db:
         db.execute("SET statement_timeout='4s'")
         if not db.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS held",
-                          ('novig-paper-automation:' + CAMPAIGN,)).fetchone()['held']:
+                          ('novig-paper-automation',)).fetchone()['held']:
             return
         pending = db.execute('''SELECT w.*,a.payload,a.target_at,a.schedule_id,a.decided_at,d.quote_expires_at,
-                   i.dispatched_at,i.connection_id
+                   c.payload->>'candidate_policy' candidate_policy,i.dispatched_at,i.connection_id,
+                   COALESCE(event.evidence->'unsent'='true'::jsonb,false) confirmed_unsent
             FROM public.novig_paper_work w
             JOIN public.paper_price_audit_decision a USING (campaign_id,ticket_id,game_id)
             JOIN public.paper_first_decision d USING (campaign_id,game_id,schedule_id,target_at)
+            JOIN public.paper_campaign c ON c.id=w.campaign_id
             LEFT JOIN public.execution_order_intent i ON i.id=w.intent_id
-            WHERE w.campaign_id=%s AND w.skip_reason IS NULL
-              AND (i.state IS NULL OR i.state NOT IN ('filled','rejected','canceled'))
-            ORDER BY (i.dispatched_at IS NULL), a.decided_at, w.ticket_id LIMIT 32''', (CAMPAIGN,)).fetchall()
+            LEFT JOIN public.execution_order_event event ON event.intent_id=i.id
+                AND event.event_key='venue_submission_response'
+            WHERE w.skip_reason IS NULL AND (
+                (i.dispatched_at IS NOT NULL AND i.state NOT IN ('filled','rejected','canceled'))
+                OR (w.campaign_id=(SELECT id FROM public.paper_campaign
+                    WHERE payload->>'experiment_policy'=%s AND payload->>'variant'=%s
+                    ORDER BY created_at DESC,id LIMIT 1)
+                    AND (i.state IS NULL OR i.state='queued' AND i.dispatched_at IS NULL
+                    OR (i.state='rejected' AND c.payload->>'candidate_policy'=%s
+                        AND (i.dispatched_at IS NULL OR event.evidence->'unsent'='true'::jsonb)))))
+            ORDER BY (i.dispatched_at IS NULL), a.decided_at, w.ticket_id LIMIT 32''',
+            (POLICY, VARIANT, CANDIDATE_POLICY)).fetchall()
         if not pending or stop.is_set():
             return
         try:
             adapter = adapter_factory()
         except (OSError, ValueError) as error:
             failure(__name__, 'paper_connection_unavailable', error)
-            for item in pending:
-                if not item['dispatched_at']:
-                    _save_skip(db, item, 'paper_connection_unavailable', {})
-            return
+            adapter = None
         for item in pending:
             if stop.is_set():
                 break
-            if item['dispatched_at']:
-                if item['connection_id'] == adapter.connection_id:
+            if item['dispatched_at'] and not item.get('confirmed_unsent'):
+                if adapter is not None and item['connection_id'] == adapter.connection_id:
                     _reconcile(connector, item['intent_id'], adapter)
                 continue
             # Signed reconciliation uses the claimed intent. Only an unsent
@@ -732,7 +987,12 @@ def tick(connector=connect, *, adapter_factory=NovigPaper, stop=None):
                 failure(__name__, 'paper_decision_audit_evidence', error)
                 _save_skip(db, item, 'paper_evidence_unverified', {'decision_audit_status': 'unavailable'})
                 continue
-            _execute(db, connector, adapter, item, stop)
+            if _reprices(item):
+                _search_candidates(db, connector, adapter, item, stop)
+            elif adapter is None:
+                _save_skip(db, item, 'paper_connection_unavailable', {})
+            else:
+                _execute(db, connector, adapter, item, stop)
 
 
 def _wire(value):
@@ -743,9 +1003,46 @@ def _wire(value):
     return value
 
 
+def _attempt_summary(source, status, reason, intent_id, dispatched):
+    search = source.get('candidate_search') or {}
+    if not search:
+        return {}
+    checked = {(step.get('candidate') or {}).get('ticket_id'): step
+               for step in source.get('preflights', ())}
+    selected_id = search.get('selected_ticket_id')
+    if selected_id is None and dispatched and status != 'skipped':
+        selected_id = (source.get('candidate') or {}).get('ticket_id')
+    attempts = [dict(rank=row['ordinal'], ticket_id=row['ticket_id'], offer_id=row.get('offer_id'),
+                     revision=row['offer_revision'], decision_revision=row['offer_revision'],
+                     selection=row.get('selection'), production_ev=row.get('modeled_ev'), paper_ev=None,
+                     reason=row['reason'], status='production_skipped', intent_id=None)
+                for row in search.get('production_attempts', ()) if row.get('reason')]
+    selected = None
+    for candidate in search['candidates']:
+        step = checked.get(candidate['ticket_id'])
+        view = dict(candidate, decision_revision=candidate['revision'], paper_ev=None, intent_id=None,
+                    reason=search['terminal_reason'], status='not_reached' if search['terminal_reason'] else 'pending')
+        if step is not None:
+            recheck = step.get('send_recheck') or {}
+            if candidate['ticket_id'] == (source.get('candidate') or {}).get('ticket_id'):
+                recheck = source.get('send_recheck') or recheck
+            production = recheck.get('production_confirmed') or step.get('production_confirmed') or {}
+            sizing = recheck.get('sizing') or step.get('sizing') or {}
+            view.update(revision=production.get('revision') or view['revision'],
+                        production_ev=production.get('modeled_net_ev') or view['production_ev'],
+                        paper_ev=sizing.get('paper_ev'), intent_id=step.get('intent_id'),
+                        reason=step['reason'], status='skipped' if step['reason'] else 'qualified')
+        if candidate['ticket_id'] == selected_id:
+            view.update(status=status, reason=reason, intent_id=intent_id)
+            selected = view
+        attempts.append(view)
+    return dict(attempts=sorted(attempts, key=lambda attempt: attempt['rank']), selected_candidate=selected,
+                candidate_terminal_reason=search['terminal_reason'])
+
+
 def results(db, campaign_id, tickets, *, audit=False):
     """Project committed execution evidence for a page of modeled tickets."""
-    if campaign_id != CAMPAIGN or not tickets:
+    if not tickets:
         return {}
     rows = db.execute('''SELECT w.ticket_id,w.intent_id,w.skip_reason,w.paper_evidence,
             i.market_id,i.outcome_id,i.limit_price,i.native_quantity,i.maximum_cash,i.time_in_force,
@@ -779,6 +1076,7 @@ def results(db, campaign_id, tickets, *, audit=False):
             status = 'pending'
         view = {key: _wire(value) for key, value in row.items() if key not in ('skip_reason', 'state')}
         view.update(status=status, reason=reason, venue_status=latest.get('status'))
+        view.update(_attempt_summary(source or {}, status, reason, view['intent_id'], row['dispatched_at']))
         if sizing := (source or {}).get('sizing'):
             checked = sizing['limits_checked']
             limit = checked[-1] if checked else {}
@@ -794,6 +1092,22 @@ def results(db, campaign_id, tickets, *, audit=False):
                 FROM public.execution_order_event WHERE intent_id=%s ORDER BY recorded_at,event_key''',
                 (row['intent_id'],)).fetchall() if row['intent_id'] else []
             view.update(paper_evidence=source, events=[{k: _wire(v) for k, v in event.items()} for event in events])
+            if 'attempts' in view:
+                previous_ids = sorted({UUID(attempt['intent_id']) for attempt in view['attempts']
+                                       if attempt['intent_id'] and attempt['intent_id'] != view['intent_id']})
+                attempt_events = {str(identity): [] for identity in previous_ids}
+                if previous_ids:
+                    previous_events = db.execute('''SELECT event.intent_id,event.event_key,event.kind,event.recorded_at,
+                            event.venue_order_id,event.venue_fill_id,event.evidence
+                        FROM public.execution_order_event event
+                        JOIN public.execution_order_intent intent ON intent.id=event.intent_id
+                        JOIN public.execution_configuration config ON config.id=intent.configuration_id
+                        WHERE config.campaign_id=%s AND event.intent_id=ANY(%s)
+                        ORDER BY event.intent_id,event.recorded_at,event.event_key''',
+                        (campaign_id, previous_ids)).fetchall()
+                    for event in previous_events:
+                        attempt_events[str(event.pop('intent_id'))].append({k: _wire(v) for k, v in event.items()})
+                view['attempt_events'] = attempt_events
         found[row['ticket_id']] = view
     return found
 

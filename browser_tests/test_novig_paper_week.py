@@ -98,8 +98,8 @@ class NovigWeekReportBrowser(WaveFixture):
                 patch.object(
                     novig_week_report,
                     "read",
-                    side_effect=lambda db, export=False: real_read(
-                        db, export=export, at=clock
+                    side_effect=lambda db, export=False, campaign_id=None: real_read(
+                        db, export=export, at=clock, campaign_id=campaign_id
                     ),
                 ),
             ):
@@ -156,6 +156,53 @@ class NovigWeekReportBrowser(WaveFixture):
                     page.get_by_text("Decision window ended", exact=True)
                 ).to_be_visible()
                 await expect(page.get_by_text("Shared Win $25 capture")).to_be_visible()
+                clock = None
+                restart_path = str(server.make_url(BASE + "/novig-week/restart"))
+                origin = {"Origin": str(server.make_url("/")).rstrip("/")}
+                restart = await page.request.post(
+                    restart_path, data={"campaign": week["id"]}, headers=origin
+                )
+                self.assertTrue(restart.ok, await restart.text())
+                fresh = await restart.json()
+                self.assertNotEqual(fresh["id"], week["id"])
+                self.assertEqual(fresh["expires_at"], week["expires_at"])
+                repeat = await page.request.post(
+                    restart_path, data={"campaign": week["id"]}, headers=origin
+                )
+                self.assertEqual((await repeat.json())["id"], fresh["id"])
+                await page.reload()
+                await expect(
+                    page.get_by_text("Week to date", exact=True)
+                ).to_be_visible()
+                await expect(
+                    page.get_by_role("heading", name="Signed Novig Paper orders")
+                ).to_be_visible()
+                fresh_export = await page.get_by_role(
+                    "link", name="Export report and original inputs"
+                ).get_attribute("href")
+                report = await (
+                    await page.request.get(str(server.make_url(fresh_export)))
+                ).json()
+                self.assertEqual(report["campaign_id"], fresh["id"])
+                self.assertEqual(report["evidence"]["decisions"], [])
+                self.assertTrue(
+                    all(total == 0 for total in report["signed_paper"].values())
+                )
+                await page.get_by_role("link", name="Previous Paper run").click()
+                await expect(page.get_by_text("Shared Win $25 capture")).to_be_visible()
+                old_export = await page.get_by_role(
+                    "link", name="Export report and original inputs"
+                ).get_attribute("href")
+                retained = await (
+                    await page.request.get(str(server.make_url(old_export)))
+                ).json()
+                self.assertEqual(retained["campaign_id"], week["id"])
+                self.assertEqual(
+                    retained["variants"]["win_25"]["financial"]["pending_trades"], 1
+                )
+                self.assertEqual(
+                    retained["drift"]["reference"]["unique_direct_captures"], 1
+                )
             await browser.close()
 
 

@@ -27,6 +27,7 @@ const reasons={
   paper_source_price_changed:'The Production ask changed after the decision.',
   paper_source_depth_unavailable:'The full size is no longer supported on Production.',
   paper_source_economics_changed:'Production no longer supports the approved cost and return.',
+  paper_source_ev_at_or_below_minimum:'The current Production EV is at or below the required threshold.',
   paper_source_execution_unavailable:'The Production quote lost execution authority.',
   paper_reference_stale:'The frozen reference expired.',
   paper_reference_changed:'The exact sportsbook reference changed.',
@@ -57,17 +58,46 @@ const reasons={
   paper_fok_canceled:'Novig canceled the order without a fill.',
   paper_connection_unavailable:'The server could not open the Paper connection.',
   paper_catalog_or_book_unavailable:'The Paper catalog or book could not be read.',
+  paper_candidates_exhausted:'No remaining candidate qualified for Paper.',
 };
 
 const cash=new Intl.NumberFormat('en-US',{
   style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:5,
 });
 
+function candidateChecks(attempts) {
+  const details=node('details');
+  const list=node('ol');
+  details.append(node('summary',`Candidate checks (${attempts.length})`),list);
+  for (const attempt of attempts) {
+    const item=node('li');
+    const reason=attempt.reason && (reasons[attempt.reason] || attempt.reason.replaceAll('_',' '));
+    item.append(node('strong',attempt.selection || 'Selection unavailable'));
+    item.append(pairs({
+      'Production after-fee EV':pct(attempt.production_ev),
+      'Paper after-fee EV':pct(attempt.paper_ev),
+      'Result':reason || states[attempt.status] || 'Checked',
+    }));
+    if (attempt.revision) {
+      const revision=node('code',attempt.revision.slice(0,12));
+      revision.title=attempt.revision;
+      const source=node('p','Board revision ');
+      source.append(revision);
+      item.append(source);
+    }
+    list.append(item);
+  }
+  return details;
+}
+
 export function paperExecution(result,campaignId) {
   const section=node('section',undefined,'experiment-paper-execution');
   section.dataset.novigPaperStatus=result.status;
   section.append(node('h3','Novig Paper · '+(states[result.status] || result.status)));
   if (result.reason) section.append(node('p',reasons[result.reason] || result.reason.replaceAll('_',' ')));
+  if (result.selected_candidate?.selection) {
+    section.append(pairs({'Paper selection':result.selected_candidate.selection}));
+  }
   const preflight=result.preflight;
   if (preflight?.paper_ev!=null) {
     const ev={
@@ -92,6 +122,7 @@ export function paperExecution(result,campaignId) {
     }));
   }
   if (result.dispatched_at) section.append(pairs({'Dispatch claimed':dateTime(result.dispatched_at)}));
+  if (result.attempts?.length) section.append(candidateChecks(result.attempts));
   const path='/api/research/workspace/campaigns/'+encodeURIComponent(campaignId)+
     '/novig-paper/'+encodeURIComponent(result.ticket_id);
   const links=node('div',undefined,'workspace-links');

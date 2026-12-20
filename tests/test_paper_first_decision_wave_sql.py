@@ -187,7 +187,7 @@ def observed_official_commits(db):
 
 def seed_dashboard_wave(fixture, db, now, target, *, with_total=False, discover=True,
                         variant=None, quotes=None, missing_reference=False, main_spread=None, selected_bid=None,
-                        production=False):
+                        production=False, main_spreads=()):
     start = target + timedelta(minutes=10)
     page_fixture = page()
     event, = page_fixture['data']
@@ -225,7 +225,7 @@ def seed_dashboard_wave(fixture, db, now, target, *, with_total=False, discover=
         book = deepcopy(original)
         book.update(market_id=market, levels=[dict(price=price, quantity=size)])
         book['_record']['quote']['source']['native_market_id'] = market
-        if market == main_spread:
+        if market == main_spread or market in main_spreads:
             book['_record']['comparison_source_metadata']['alternate'] = False
         if selected_bid:
             book['selected_best_bid_probability'] = selected_bid
@@ -346,6 +346,74 @@ class WaveFixture(LatestBoardFixture):
 
 @skipUnless(SOCKET, 'Disposable PostgreSQL required')
 class FirstDecisionWaveSQL(WaveFixture):
+    async def test_reset_candidates_skip_busy_exact_market_and_freeze_one_work_with_alternate(self):
+        from app.research import paper_audit_storage
+        from app.storage.native_trading import EXACT_MARKET_LOCK
+
+        with self.connect() as db:
+            previous = paper_campaigns.activate_novig_week(db)
+            now = experiment.utc()
+            in_progress = seed_dashboard_wave(self, db, now, now-timedelta(minutes=2),
+                quotes=[('already-open', '.30', '10000')], main_spread='already-open', production=True)
+            reset = paper_campaigns.restart_novig_week(db, previous['id'])
+            opened = stamp(reset['activation_at'])
+            now = experiment.utc()
+            paper_t10_trail.record_sportsbook(db, [(in_progress['source_event_id'], stamp(in_progress['starts_at']))],
+                                               received_at=now, at=now)
+            self.assertEqual(paper_board._due(db, now), [])
+            self.assertIsNone(db.execute('SELECT 1 FROM public.paper_t10_trail WHERE campaign_id=%s',
+                                         (reset['id'],)).fetchone())
+            db.execute('INSERT INTO public.novig_paper_activation(campaign_id,activated_at) VALUES (%s,%s)',
+                       (reset['id'], opened))
+            slate = seed_dashboard_wave(self, db, now, opened+timedelta(microseconds=1),
+                variant=('next-reset-occurrence', 'Denver Nuggets', 'Chicago Bulls'), production=True,
+                quotes=[('first-busy', '.25', '10000'), ('second-current', '.30', '10000'),
+                        ('third-current', '.35', '10000'), ('below-floor', '.65', '10000')],
+                main_spreads=('first-busy','second-current','third-current','below-floor'))
+            heads = {row['native_market_id']:row for row in db.execute('''SELECT
+                id,native_market_id,snapshot_id,book FROM public.native_trading_offer
+                WHERE game_link->>'sgo_event_id'=%s''', (slate['source_event_id'],))}
+            busy = heads['first-busy']['book']
+            with self.connect() as writer, writer.transaction():
+                writer.execute('SELECT pg_advisory_xact_lock(%s,hashtext(%s))',
+                               (EXACT_MARKET_LOCK, busy['event_id']+'|'+busy['market_id']))
+                self.assertGreater(paper_board.publish(db), 0)
+
+            frozen, = committed_rows(db, reset['id'])
+            ticket, = frozen['payload']['tickets']
+            self.assertEqual(ticket['frozen_quote_id'], heads['second-current']['snapshot_id'])
+            self.assertLess(frozen['decided_at'], stamp(ticket['quote_expires_at']))
+            work, = db.execute('SELECT ticket_id,intent_id FROM public.novig_paper_work WHERE campaign_id=%s',
+                               (reset['id'],)).fetchall()
+            self.assertEqual(work, dict(ticket_id=ticket['id'], intent_id=None))
+            audit, = db.execute('SELECT * FROM public.paper_price_audit_decision WHERE campaign_id=%s',
+                                (reset['id'],)).fetchall()
+            self.assertIn('audit_storage', audit['payload'])
+            decision = paper_audit_storage.hydrate(db, audit)['payload']
+            self.assertEqual(decision['offer_revision'], ticket['frozen_quote_id'])
+            plan = decision['candidate_set']
+            self.assertEqual(plan['primary_ordinal'], 2)
+            self.assertEqual([(item['offer_revision'], item['reason']) for item in plan['production_attempts']],
+                            [(heads['first-busy']['snapshot_id'], 'publication_busy'),
+                             (heads['second-current']['snapshot_id'], None),
+                             (heads['third-current']['snapshot_id'], None)])
+            self.assertEqual(plan['production_attempts'][0]['authority'], 'exact_market_writer')
+            self.assertEqual(plan['production_attempts'][0]['offer_id'], heads['first-busy']['id'])
+            self.assertTrue(plan['production_attempts'][0]['selection'])
+            alternate, = plan['alternates']
+            self.assertEqual(alternate['ordinal'], 3)
+            self.assertNotEqual(alternate['ticket_id'], ticket['id'])
+            self.assertEqual(alternate['decision']['offer_revision'], heads['third-current']['snapshot_id'])
+            self.assertEqual(alternate['decision']['market_rules'], alternate['source_evidence']['market_rules'])
+            self.assertNotIn(reset['id'], {row['campaign_id'] for row in paper_board._due(db, experiment.utc())})
+            paper_board.publish(db)
+            same, = committed_rows(db, reset['id'])
+            same.pop('first_commit_observed_at')
+            frozen.pop('first_commit_observed_at')
+            self.assertEqual(same, frozen)
+            self.assertEqual(db.execute('SELECT ticket_id,intent_id FROM public.novig_paper_work WHERE campaign_id=%s',
+                                        (reset['id'],)).fetchall(), [work])
+
     async def test_concurrent_t10_attempt_does_not_rollback_repeatable_read_offer(self):
         from tests.novig_paper_fixture import production_receipt
 
