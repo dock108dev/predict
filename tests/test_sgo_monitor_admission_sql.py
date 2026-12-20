@@ -15,7 +15,7 @@ from time import sleep
 from unittest import skipUnless
 from unittest.mock import AsyncMock, patch
 
-from app.collection import original_receipts
+from app.collection import activity_mode, original_receipts
 from app.collection.activity_collector import ActivityCollector, ModeStore
 from app.collection.current_database import DatabaseIngressSink, DatabasePipeline
 from app.collection.current_policy import DEFAULT
@@ -176,7 +176,13 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
 
     async def monitor_fixture(self, *, full_archive=False):
         transport = PageTransport()
-        reset_at = clock() + timedelta(days=1)
+        at = clock()
+        # Start a real Monitor slot at the fixture clock. The held-lock tests
+        # must exercise recovery in the same slot regardless of runner time.
+        interval = activity_mode.DEFAULT_SETTINGS['monitor_interval_seconds']
+        activity_mode.patch(settings={'monitor_phase_seconds': int(at.timestamp()) % interval},
+                            at=at, connector=self.connect_with_runtime_limits)
+        reset_at = at + timedelta(days=1)
 
         async def usage(_):
             return dict(at=clock(), tier='fixture', limit=100_000,
