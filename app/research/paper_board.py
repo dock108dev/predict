@@ -132,6 +132,10 @@ def _due(db, at, *, audit=False, game=None):
                 OR (c.payload->>'experiment_policy'='novig-final-ten-minutes-1'
                     AND (decision.state='trade' OR decision.payload ? 'post_only'))))'''
     published = AUDIT_PUBLISHED if audit else DISPATCH_PUBLISHED
+    # The read-only status query otherwise rebuilds every tracked occurrence
+    # for each campaign. Limit once, after the earlier native kickoff is known.
+    audit_scope = ('''WHERE pregame_start BETWEEN %(at)s+%(lead)s-%(status_window)s
+                      AND %(at)s+%(lead)s''' if audit else '')
     event, start = game if game else (None, None)
     return db.execute(published + ''', occurrences AS (
         SELECT p.*,g.id AS game_id,g.schedule_id AS tracked_schedule_id,g.state AS tracked_state,
@@ -170,9 +174,9 @@ def _due(db, at, *, audit=False, game=None):
         SELECT occurrence.*,COALESCE(clock.starts_at,occurrence.starts_at) AS pregame_start
         FROM occurrences occurrence LEFT JOIN public.pregame_clock clock
             ON (clock.source_event_id,clock.source_starts_at)=(occurrence.source_event_id,occurrence.starts_at)
-    ), due AS (
+    ), due AS ''' + ('MATERIALIZED' if audit else '') + ''' (
         SELECT *,pregame_start-%(lead)s AS target_at,pregame_start-%(lead)s+%(capture_window)s AS deadline_at
-        FROM timed
+        FROM timed ''' + audit_scope + '''
     )
     SELECT CASE WHEN ''' + live_net + ''' THEN d.pregame_start ELSE d.deadline_at END AS decision_deadline,
         CASE WHEN ''' + live_net + ''' THEN d.pregame_start ELSE d.target_at+%(window)s END AS read_until,

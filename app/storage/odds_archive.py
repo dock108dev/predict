@@ -315,9 +315,10 @@ def _append(db, feed, rows, limit, collection_runway):
             SELECT i.* FROM offered i LEFT JOIN odds_archive_head h USING(identity)
             WHERE i.material IS DISTINCT FROM h.material
               AND NOT EXISTS(SELECT 1 FROM odds_archive_stage s WHERE s.id=i.id)
+        ), ranked AS MATERIALIZED (
+            SELECT c.*,sum(bytes) OVER (ORDER BY ord)<=%s AS fits FROM changes c
         ), accepted AS (
-            SELECT * FROM (SELECT c.*,sum(bytes) OVER (ORDER BY ord) total FROM changes c) ranked
-            WHERE total<=%s
+            SELECT * FROM ranked WHERE fits
         ), staged AS (
             INSERT INTO odds_archive_stage(id,feed,receipt_day,received_at,bytes,body)
             SELECT id,%s,day,received_at,bytes,body FROM accepted RETURNING bytes
@@ -326,8 +327,7 @@ def _append(db, feed, rows, limit, collection_runway):
             SELECT identity,material,expires_at FROM accepted
             ON CONFLICT(identity) DO UPDATE SET material=excluded.material,expires_at=excluded.expires_at
         ), dropped AS (
-            SELECT count(*) skipped,min(received_at) earliest,max(received_at) latest FROM changes c
-            WHERE NOT EXISTS(SELECT 1 FROM accepted WHERE id=c.id)
+            SELECT count(*) skipped,min(received_at) earliest,max(received_at) latest FROM ranked WHERE NOT fits
         )
         SELECT (SELECT COALESCE(sum(bytes),0) FROM staged) bytes,
             (SELECT count(*) FROM staged) staged,dropped.* FROM dropped''',
@@ -343,6 +343,36 @@ def _append(db, feed, rows, limit, collection_runway):
                 earliest=result['earliest'],latest=result['latest'])
 
 
+def _skip_confirmed_heads(db, items):
+    """Discard only a leading run that SQL would already discard.
+
+    One SGO page repeats thousands of top prices and definitions. Compare
+    their two digests before uploading the bodies or charging a staging
+    batch. Once an identity moves, leave its entire remaining sequence to
+    the normal ordered writer, including any return to the original price.
+    """
+    db.execute('SELECT 1 FROM odds_archive_usage WHERE singleton FOR UPDATE')
+    first = {}
+    for item in items:
+        first.setdefault(item['identity'], item['material'])
+    # At several thousand input keys a plain join scans the entire retained
+    # archive. Probe the exact identity index for each input instead.
+    confirmed = {row['key'] for row in db.execute('''
+        SELECT i.key FROM unnest(%s::text[],%s::text[]) i(key,material)
+        CROSS JOIN LATERAL (SELECT 1 FROM odds_archive_head h
+            WHERE h.identity=decode(i.key,'hex') AND h.material=decode(i.material,'hex')
+            LIMIT 1) matched''', (list(first), list(first.values())))}
+    remaining = []
+    for item in items:
+        identity = item['identity']
+        if identity in confirmed:
+            if item['material'] == first[identity]:
+                continue
+            confirmed.remove(identity)
+        remaining.append(item)
+    return remaining
+
+
 def record(db, feed, items, *, limit=STAGING_MAX):
     if feed not in FEEDS:
         raise ValueError('odds_archive_unknown_feed')
@@ -354,6 +384,10 @@ def record(db, feed, items, *, limit=STAGING_MAX):
         with archive_write(db):
             from app.research.experiment import late_storage_commitments, ordinary_page_runway, sql_runway_bytes
 
+            if feed == 'sportsgameodds' and len(items) > MAX_BATCH_ROWS:
+                items = _skip_confirmed_heads(db, items)
+                if not items:
+                    return
             late = late_storage_commitments(db, include_holds=True)
             collection_runway = sql_runway_bytes(late['capacity_bytes'] + ordinary_page_runway())
             # Preserve per-identity order, but avoid writing repeated event

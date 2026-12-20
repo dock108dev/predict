@@ -116,11 +116,10 @@ def start(db, params, *, at, pull_id=None, event=None, started_order=None, late_
     details = dict(event=event) if event else {}
     if ordinary:
         details['ordinary_intake'] = True
-    scopes = [(event_id, family, coverage(params, family))
-              for event_id in sorted(set(params.get('eventIDs', '').split(',')) - {''})
-              for family in requested_families(params)]
+    event_ids = sorted(set(params.get('eventIDs', '').split(',')) - {''})
+    families = {family: coverage(params, family) for family in requested_families(params)} if event_ids else {}
     size = 256 + 2 * (len(encoded(scope)) + len(encoded(details)))
-    size += sum(256 + 2 * len(encoded(description)) for _, _, description in scopes)
+    size += len(event_ids) * sum(256 + 2 * len(encoded(description)) for description in families.values())
     with db.transaction():
         if late_task:
             from app.research.experiment import _lock, _storage_runway
@@ -137,10 +136,15 @@ def start(db, params, *, at, pull_id=None, event=None, started_order=None, late_
             pull = db.execute('''INSERT INTO public.market_pull(pull_id,started_order,requested_at,request_scope,state,details)
                 VALUES(%s,%s,%s,%s,'in_progress',%s) RETURNING allocation_bytes''',
                 (pull_id,started_order,at,Jsonb(scope),Jsonb(details))).fetchone()
-        for event_id, family, description in scopes:
+        if families:
+            # Coverage describes the request. Expand the same family evidence
+            # for every requested event in one statement under the intake lock.
             db.execute('''INSERT INTO public.market_pull_scope
-                (pull_id,event_id,family,coverage,state) VALUES(%s,%s,%s,%s,'in_progress')''',
-                (pull_id,event_id,family,Jsonb(description)))
+                (pull_id,event_id,family,coverage,state)
+                SELECT %s,event_id,family,description,'in_progress'
+                FROM unnest(%s::text[]) AS events(event_id)
+                CROSS JOIN jsonb_each(%s::jsonb) AS scopes(family,description)''',
+                (pull_id, event_ids, Jsonb(families)))
         if late_task:
             # Scope rows can extend a PostgreSQL page, so consume the same
             # charged growth that retention_usage sees while the lock is held.

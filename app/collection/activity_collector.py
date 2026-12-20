@@ -425,6 +425,8 @@ class ActivityCollector:
                     # The next batch must size itself from remaining headroom
                     # after the previous page's paid settlement.
                     self.planned_at = None
+                    if manual.get('state') == 'running' and not manual.get('reason'):
+                        return True
                 return
         if self.monitor is not None and at >= self.monitor.get('retry_at', at):
             try:
@@ -492,8 +494,10 @@ class ActivityCollector:
                 except AccountAdmissionDelayed:
                     await asyncio.sleep(60)
                     continue
-                await self.tick()
-                await asyncio.sleep(1)
+                # Re-enter all dispatch checks immediately between successful
+                # manual pages. Refusals and scheduled polls keep their delay.
+                continuing_sweep = await self.tick()
+                await asyncio.sleep(0 if continuing_sweep else 1)
         finally:
             stopped = getattr(self.worker.service, 'globally_stopped', False) or self.worker.controls()['source_paused']
             await self.end_monitor('source_stopped_or_paused' if stopped else 'collector_interrupted')

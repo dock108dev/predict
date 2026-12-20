@@ -607,6 +607,82 @@ def test_worktable_expires_novig_during_304_and_delayed_reads(width):
         browser.close()
 
 
+@pytest.mark.parametrize("width", [390, 1360])
+def test_games_open_tab_ages_reference_and_book_while_reads_are_unchanged(width):
+    from playwright.sync_api import expect, sync_playwright
+
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+    unchanged = False
+
+    def clock(seconds):
+        return (at + timedelta(seconds=seconds)).isoformat()
+
+    line = dict(
+        book="novig", offer_id="a" * 64, revision="b" * 64, pull_id="native:" + "b" * 64,
+        side="away", line="2.5", american=150, fair_odds="+100", ev="1/8",
+        observed_quantity="31000", posted_probability=".4", reference_checked_at=clock(0),
+        quote_authority=dict(environment="production", eligible=True,
+                             reference_valid_until=clock(4), book_valid_until=clock(9)),
+    )
+
+    def serve(route):
+        path = urlparse(route.request.url).path
+        if path == "/games":
+            route.fulfill(path=ASSETS / "data.html", content_type="text/html")
+        elif path == "/api/research/data-upcoming":
+            if unchanged:
+                route.fulfill(status=304)
+            else:
+                game = dict(id="exact", title="Away at Home", starts_at=clock(3600),
+                            sport="NBA", markets=dict(spread=dict(main=[line])))
+                route.fulfill(json=dict(rows=[game], total=1, offset=0, read_at=clock(0),
+                                        operation_id="c" * 32))
+        elif (asset := ASSETS / Path(path).name).is_file():
+            route.fulfill(path=asset)
+        else:
+            route.fulfill(json={})
+
+    with sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        tab = browser.new_page(viewport={"width": width, "height": 844})
+        tab.clock.install(time=at)
+        tab.add_init_script("window.EventSource = class {close(){}};")
+        tab.route("**/*", serve)
+        tab.goto("http://predict.fixture/games")
+        quote = tab.locator("[data-offer-revision]")
+        expect(quote).to_contain_text("31,000 contracts at 40¢")
+        expect(quote).not_to_contain_text("Saved fair")
+        quote.scroll_into_view_if_needed()
+        # Playwright's controlled clock discards marks. Keep the application's
+        # actual foreground payloads across two reads of the same revision.
+        tab.evaluate("""() => {
+            window.paints = [];
+            performance.mark = (name, data) => {
+                if (name === 'predict-games-visible') paints.push(data.detail);
+            };
+        }""")
+        reload = tab.get_by_role("button", name="Reload prices")
+        for _ in range(2):
+            with tab.expect_response("**/api/research/data-upcoming*"):
+                reload.click()
+            tab.clock.run_for(100)
+        tab.wait_for_function("paints.some(mark => mark.novig.some(item => item.unchanged_repaint))",
+                              timeout=3000)
+        unchanged = True
+        with tab.expect_response(lambda response: response.status == 304):
+            reload.click()
+        tab.clock.run_for(4100)
+        expect(quote).to_contain_text("Saved fair")
+        expect(quote).to_contain_text("Recorded EV")
+        expect(quote).to_contain_text("31,000 contracts at 40¢")
+        expect(quote).not_to_contain_text("Saved depth")
+        tab.clock.run_for(5000)
+        expect(quote).to_contain_text("Saved depth")
+        expect(quote).to_contain_text("Saved price")
+        assert tab.evaluate("document.documentElement.scrollWidth === innerWidth")
+        browser.close()
+
+
 def test_focused_venue_cards_adopt_current_counts_on_phone():
     from playwright.sync_api import expect, sync_playwright
 

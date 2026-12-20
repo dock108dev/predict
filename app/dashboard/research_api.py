@@ -8,6 +8,7 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from gzip import compress
 from secrets import token_bytes
 from time import monotonic
 from uuid import uuid4
@@ -23,7 +24,7 @@ from . import data_upcoming, market_history
 from .dashboard_updates import DashboardUpdates, MAX_STREAMS
 from .dashboard_worktable import DashboardWorktable
 from .dashboard_snapshot import DEFAULT_VIEW, DashboardSnapshot
-from .desk_delivery import timing_header
+from .desk_delivery import gzip_allowed, timing_header
 from .local_security import HEADERS, PublicRequestError
 from .raw_price_api import RawReads
 
@@ -31,6 +32,16 @@ CATALOG_READ_CAPACITY = 4
 # The existing browser deadline is 15s and a SQL statement can consume 10s.
 # Wait within that allowance without admitting more concurrent read owners.
 CATALOG_ADMISSION_WAIT_SECONDS = 4
+
+
+def _quote_response(request, response):
+    """Keep the same exact page and deadline witnesses over the owner proxy."""
+    response.headers['Vary'] = 'Accept-Encoding'
+    if (response.status == 200 and len(response.body) >= 2048
+            and gzip_allowed(request.headers.get('Accept-Encoding', ''))):
+        response.body = compress(response.body, compresslevel=1, mtime=0)
+        response.headers['Content-Encoding'] = 'gzip'
+    return response
 
 
 @dataclass
@@ -320,12 +331,13 @@ def mount(app, *, prepared=None):
         from app.owned_work import joined_thread
         return await joined_thread(__name__, 'catalog_read_after_cancellation', fn, *args)
 
-    async def publish_dashboard(stake, *, novig_board=False):
+    async def publish_dashboard(stake, *, novig_board=False, previous_novig=None):
         def build():
             timings = {}
             packet = _dashboard_packet(reads.connector, dict(sport=None, family=None, venue='novig' if novig_board else None),
                                        dict(view='upcoming', worktable=True, min_depth_usd=stake,
-                                            include_schedule=not novig_board, recent_novig=novig_board),
+                                            include_schedule=not novig_board, recent_novig=novig_board,
+                                            previous_novig=previous_novig),
                                        timings=timings, publication=True, novig_board=novig_board)
             if packet is not None:
                 packet['board_read_ms'] = {name: round(value, 3) for name, value in timings.items()}
@@ -338,10 +350,11 @@ def mount(app, *, prepared=None):
 
         return await publish_dashboard(DASHBOARD_MIN_DEPTH_USD)
 
-    async def publish_novig_dashboard(stake):
+    async def publish_novig_dashboard(stake, *, previous_novig=None):
         from app.storage.native_trading import DASHBOARD_MIN_DEPTH_USD
 
-        return await publish_dashboard(stake if stake is not None else DASHBOARD_MIN_DEPTH_USD, novig_board=True)
+        return await publish_dashboard(stake if stake is not None else DASHBOARD_MIN_DEPTH_USD,
+                                       novig_board=True, previous_novig=previous_novig)
 
     async def availability():
         from app.storage.native_trading_dashboard import novig_availability
@@ -455,8 +468,9 @@ def mount(app, *, prepared=None):
         async with admission():
             value = await joined(data_upcoming.read, reads.connector, dict(request.query))
         elapsed = (monotonic() - started) * 1000
-        return web.json_response(dict(value, operation_id=uuid4().hex, served_at=datetime.now(timezone.utc).isoformat()),
-                                 headers={**HEADERS, 'Server-Timing': f'games;dur={elapsed:.3f}'})
+        return _quote_response(request, web.json_response(
+            dict(value, operation_id=uuid4().hex, served_at=datetime.now(timezone.utc).isoformat()),
+            headers={**HEADERS, 'Server-Timing': f'games;dur={elapsed:.3f}'}))
 
     async def game_research(request):
         query = request.query
@@ -578,8 +592,9 @@ def mount(app, *, prepared=None):
             async def publish_basis():
                 return await publish_dashboard(basis)
 
-            return worktable.response(None if basis == default_stake else basis, publish_basis,
-                                      request.headers.get('If-None-Match'), selection, page)
+            return _quote_response(request, worktable.response(
+                None if basis == default_stake else basis, publish_basis,
+                request.headers.get('If-None-Match'), selection, page))
 
         def work():
             return _dashboard_packet(reads.connector, selection, options, timings=timings, focused=focused,

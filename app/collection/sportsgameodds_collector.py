@@ -213,6 +213,7 @@ class GuardedPageCollector:
         return page
 
     async def _fetch(self, params, api_key, *, now, pull_id, member_pull_ids, lane):
+        entered = monotonic()
         params = validate_params(params)
         pull_id = pull_id or getattr(self, 'pull_id', None) or str(uuid4())
         lane = lane or getattr(self, 'lane', None) or ('discovery' if 'leagueID' in params else 'event_refresh')
@@ -231,7 +232,9 @@ class GuardedPageCollector:
                                           message='collection paused or rate limited')
         if state['paused']:
             raise RuntimeError('collection paused or rate limited')
+        usage_started = monotonic()
         observed = await self.account_usage()
+        usage_ended = monotonic()
         at = clock()
         if state.get('managed'):
             if self.ledger.select_account_window(observed, now=at) != self.window_id:
@@ -276,6 +279,7 @@ class GuardedPageCollector:
                             league=params.get('leagueID'), request=params, usage=observed, **protected,
                             pull_id=pull_id, parent_attempt_id=getattr(self, 'parent_attempt_id', None),
                             member_pull_ids=member_pull_ids, lane=lane)
+        reserved_at = monotonic()
         # Eligibility can now await durable owner authority. Nothing has been
         # dispatched here: error/cancellation is provably free, and Stop/pause
         # must be read again after that await rather than using an old snapshot.
@@ -307,6 +311,10 @@ class GuardedPageCollector:
                                 trace=dict(transport_outcome='not_dispatched', transport_reason='ordinary_turn_expired'))
             raise AccountAdmissionDelayed('sgo_ordinary_turn_expired', retry_at=clock())
         dispatched_at = datetime.now(timezone.utc)
+        timings = dict(initial_eligibility_seconds=usage_started-entered,
+                       account_read_seconds=usage_ended-usage_started,
+                       reconcile_and_reserve_seconds=reserved_at-usage_ended,
+                       reserved_eligibility_seconds=monotonic()-reserved_at)
         observe = getattr(self, 'observe_progress', None)
         response = None
         evidence = {}
@@ -324,7 +332,7 @@ class GuardedPageCollector:
             self.ledger.record_response(attempt, response, dispatched_at=dispatched_at)
             if observe is not None:
                 observe('response', attempt, response.received_at, response.status)
-            timings = dict(ledger_response_seconds=monotonic()-tick)
+            timings['ledger_response_seconds'] = monotonic()-tick
             tick = monotonic()
             if self.receipt_retainer is not None:
                 retained = self.receipt_retainer(params, response)

@@ -81,6 +81,60 @@ def native_book(db, at, *, source_event_id=None):
 
 @skipUnless(SOCKET, "Disposable PostgreSQL required")
 class NativeTradingSQL(PregameFixture):
+    async def test_novig_overlay_only_skips_expired_unchanged_book_and_reference(self):
+        from app.dashboard.dashboard_snapshot import DashboardSnapshot
+        from tests.novig_paper_fixture import production_receipt
+
+        at = stamp(AT)
+        with self.connect() as db, db.transaction(force_rollback=True):
+            self.ingest(db, page())
+            _, book = native_book(db, at)
+            book["valid_until"] = (at + timedelta(seconds=5)).isoformat()
+            native_trading.publish(db, {"original": production_receipt(book)}, at=at)
+
+            def read(seconds, previous=None):
+                now = at + timedelta(seconds=seconds)
+                packet = native_trading.dashboard(
+                    db, at=now, until=now + native_trading.HORIZON, venue="novig",
+                    view="upcoming", worktable=True, include_schedule=False, recent_novig=True,
+                    previous_novig=(previous.packet["fee_mode"], previous.expired_novig_generations())
+                    if previous else None,
+                )
+                snapshot = DashboardSnapshot(dict(packet, read_at=now.isoformat()))
+                if previous:
+                    snapshot.retain_novig(previous, keep_removals_since=at)
+                self.assertNotIn("novig_generations", snapshot.packet)
+                return snapshot
+
+            live = read(1)
+            self.assertFalse(live.expired_novig_generations())
+            expired = read(5, live)
+            self.assertEqual(len(expired.expired_novig_generations()), 1)
+            retained = read(6, expired)
+            self.assertEqual(retained.novig_reads, expired.novig_reads)
+            self.assertEqual(retained.groups, expired.groups)
+            row = retained.groups[0][0][0]
+            db.execute("""INSERT INTO native_trading_reference_pending
+                (event_id,revision,received_at,receipt_sha256) VALUES (%s,%s,%s,%s)
+                ON CONFLICT(event_id) DO UPDATE SET revision=excluded.revision""",
+                (row["source_event_id"], "c" * 64, at, "d" * 64))
+            revoked = read(7, retained)
+            self.assertEqual(revoked.novig_reads[row["id"]], revoked.at)
+            self.assertIsNone(revoked.groups[0][0][0]["display"]["fair_odds"])
+
+            # The delayed writer chose its publication clock before the last
+            # overlay. The newer sequence changes only depth at the same ask.
+            later = at + timedelta(seconds=3)
+            changed = dict(book, received_at=later.isoformat(), sequence=11,
+                           source_at=later.isoformat(), valid_until=(later + timedelta(seconds=5)).isoformat(),
+                           levels=[dict(book["levels"][0], quantity="55000")])
+            native_trading.publish(db, {"changed": production_receipt(changed)}, at=later)
+            new = read(7.5, revoked)
+            offer = new.groups[0][0][0]
+            self.assertNotEqual(offer["revision"], row["revision"])
+            self.assertEqual(offer["book_sequence"], 11)
+            self.assertEqual(offer["saved_price"]["observed_quantity"], "55000")
+
     async def test_exact_quote_commits_before_separate_prune_and_identity_maintenance(self):
         from threading import Event
 

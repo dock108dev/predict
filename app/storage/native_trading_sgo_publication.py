@@ -1,6 +1,7 @@
 """Queue sportsbook changes and publish exact native reference dependencies."""
 
 from datetime import timedelta
+from time import monotonic
 
 from psycopg.errors import DiskFull, LockNotAvailable, QueryCanceled, SerializationFailure
 from psycopg.types.json import Jsonb
@@ -49,41 +50,71 @@ def queue_page(db, changes, *, received_at, receipt_sha256, paused=(), at=None, 
 
 def drain_references(db, *, at, paused=(), rotation=None):
     """Publish a bounded turn. SQL owns progress, rotation is only a retry hint."""
+    from app.collection.novig_experiment_depth import BOOK_FRESH_SECONDS
     from .native_trading import EXACT_MARKET_LOCK, publish
     from .store import stamp
 
     if source_paused('sportsgameodds', paused):
         return None
     rotation = {} if rotation is None else rotation
-    pending = db.execute('''SELECT * FROM public.native_trading_reference_pending WHERE NOT completed
-        ORDER BY (event_id<=%s),event_id LIMIT 1 FOR UPDATE SKIP LOCKED''',
-        (rotation.get('last_event', ''),)).fetchone()
+    selecting = monotonic()
+    # Only the first turn after a material page may jump the rotation.
+    # Subsequent work resumes where it left off, even if new pages keep
+    # arriving. SQL, not the wake-up hint, owns the latest generation.
+    resume = rotation.pop('resume', None)
+    preferred = () if resume else rotation.pop('changed_events', ())
+    priority, args = '', ()
+    if resume:
+        priority, args = '(event_id=%s),', (resume,)
+    elif preferred:
+        priority, args = 'array_position(%s::text[],event_id) NULLS LAST,', (list(preferred),)
+    pending = db.execute(f'''SELECT * FROM public.native_trading_reference_pending WHERE NOT completed
+        ORDER BY {priority} (event_id<=%s),event_id LIMIT 1 FOR UPDATE SKIP LOCKED''',
+        (*args, rotation.get('last_event', ''))).fetchone()
     if pending is None:
         rotation.clear()
         return None
     event, revision = pending['event_id'], pending['revision']
-    rotation['last_event'] = event
+    jumped = event in preferred
+    if jumped:
+        rotation['resume'] = event
+    else:
+        rotation['last_event'] = event
     cursor = pending['after_offer_id']
     retry = rotation.setdefault('retry', {})
     if event in retry and retry[event][0] != revision:
         del retry[event]
     isolated = retry.get(event, (None, ''))[1]
     paused_venues = sorted(venue for venue in VENUES if source_paused(venue, paused))
-    # A deadline-bearing main may jump the ID cursor. Never skip an older
-    # generation below it, including after a restart or a failed savepoint.
-    # A new book already valued on this generation needs no second pass.
+    # The head carries the generation committed with its immutable snapshot.
+    # A refresh above the cursor may already be current, and a blocked head
+    # below it can still need work. Missing (pre-upgrade) stamps are due.
+    # The indexed head's book_valid_until covers the lifecycle. The shorter
+    # Production clock lives on the book. Only recently published Novig
+    # mains could still have that deadline, so leave other books compressed.
+    recent = stamp(at) - timedelta(seconds=BOOK_FRESH_SECONDS)
     heads = db.execute('''SELECT o.id,o.book,o.record FROM public.native_trading_offer o
-        JOIN public.native_trading_snapshot s ON s.id=o.snapshot_id
         WHERE o.active AND o.game_link->>'status'='matched'
           AND o.game_link->>'sgo_event_id'=%s AND o.starts_at>%s AND NOT (o.venue=ANY(%s))
-          AND (o.id>%s OR s.payload->>'reference_delivery_revision' IS DISTINCT FROM %s)
+          AND o.game_link->>'reference_delivery_revision' IS DISTINCT FROM %s
         ORDER BY CASE WHEN %s<>'' THEN (o.id<=%s)::integer ELSE 0 END,
-          CASE WHEN %s='' AND o.line_role='main' AND o.book_valid_until>%s
-              THEN o.book_valid_until END NULLS LAST, o.id LIMIT %s''',
-        (event, at, paused_venues, cursor, revision, isolated, isolated, isolated, at,
+          CASE WHEN %s<>'' THEN o.id END,
+          CASE WHEN o.venue='novig' AND o.line_role='main' AND o.published_at>=%s AND o.book_valid_until>%s
+              THEN CASE WHEN (o.book->>'valid_until')::timestamptz>%s AND o.book->>'reason' IS NULL
+                  AND o.book#>'{levels,0}' IS NOT NULL THEN (o.book->>'valid_until')::timestamptz END
+              END NULLS LAST,
+          CASE WHEN o.line_role='main' AND o.book_valid_until>%s
+              THEN o.book_valid_until END NULLS LAST,
+          (o.book_valid_until>%s) DESC NULLS LAST,
+          (o.reference_valid_until IS NOT NULL) DESC, (o.venue='novig') DESC,
+          (o.line_role='main') DESC, o.id LIMIT %s''',
+        (event, at, paused_venues, revision, isolated, isolated, isolated, recent, at, at, at, at,
          1 if isolated else REFERENCE_BATCH)).fetchall()
     trace = dict(event_id=event, generation=revision, receipt_id=pending['receipt_id'],
                  received_at=stamp(pending['received_at']).isoformat(), started_at=stamp(at).isoformat(),
+                 material_priority=jumped,
+                 queue_age_ms=round((stamp(at)-stamp(pending['received_at'])).total_seconds()*1000, 3),
+                 selection_ms=round((monotonic()-selecting)*1000, 3),
                  cursor_before=cursor, cursor_after=cursor, heads=[row['id'] for row in heads])
     if not heads:
         # Retain the fence for paused sources and old snapshots.

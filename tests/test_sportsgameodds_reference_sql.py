@@ -100,6 +100,19 @@ class SportsGameOddsReferenceSQL(unittest.TestCase):
         odd['byBookmaker']['fanduel'] = deepcopy(book)
         return parse_page(json.dumps(data).encode(), received)
 
+    def test_dashboard_strikes_preserve_both_signs_and_conflicting_novig_links(self):
+        with self.db.transaction():
+            upsert_rows(self.db, prepare_page(self.page()))
+            all_rows = read_event(self.db, 'event', dashboard=True)
+            self.assertEqual(len(all_rows), 2)
+            # The native away +1.5 needs the negative home leg. Other
+            # strikes still need Novig rows for cross-linked outcome checks.
+            for family, line in [('spread', '1.50'), ('spread', '2.5'), ('total', '1.5'), ('moneyline', None)]:
+                strikes = {family: {Decimal(line)} if line else set()}
+                found = read_event(self.db, 'event', dashboard=True, strikes=strikes)
+                self.assertEqual(found, [row for row in all_rows
+                    if row['facts']['venue'] == 'novig' or (family, line) == ('spread', '1.50')])
+
     def test_ancillary_fair_change_confirms_exact_dashboard_side_only(self):
         from dataclasses import replace
 

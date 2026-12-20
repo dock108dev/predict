@@ -777,6 +777,10 @@ function unknownLiquidity(liquidity, reason) {
 
 function bookCue(row) {
   if (row.observed_board) {
+    if (row.venue === 'novig' && row.book_status === 'fresh' && !row.price_is_saved &&
+        row.eligibility_reason === 'confirmed_empty') {
+      return node('span', 'No current ask', 'dashboard-book-cue');
+    }
     const witness = row.saved_price;
     const price = witness?.revision && witness.revision !== row.revision && !row.price_is_saved ? null : witness;
     const purchase = number(price?.observed_purchase_usd ?? row.liquidity?.best_level_purchase_usd ??

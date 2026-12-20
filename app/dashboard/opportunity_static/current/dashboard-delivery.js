@@ -54,6 +54,8 @@ export function inViewport(element) {
     && bounds.top < innerHeight && bounds.left < innerWidth;
 }
 
+const lastPaint = new Map();
+
 export function markDelivery(surface, packet, outcome, {current, revisions} = {}) {
   if (!/^[0-9a-f]{32}$/.test(packet?.operation_id || '')) return;
   const name = `predict-${surface}-${outcome}`;
@@ -63,6 +65,8 @@ export function markDelivery(surface, packet, outcome, {current, revisions} = {}
     const earlier = performance.getEntriesByName(name, 'mark');
     if (earlier.length >= 16) performance.clearMarks(name);
     const visible = new Set(outcome === 'visible' ? revisions().filter(Boolean) : []);
+    const previous = lastPaint.get(surface);
+    if (outcome === 'visible') lastPaint.set(surface, visible);
     const received = new Map(deliveredQuotes(surface, packet).filter(row => row.revision).map(row => [row.revision, row]));
     const exact = [...visible].slice(0, 64).map(revision => received.get(revision)).filter(Boolean);
     const shownDepth = new Set(outcome === 'visible' && surface !== 'follow' ?
@@ -70,6 +74,7 @@ export function markDelivery(surface, packet, outcome, {current, revisions} = {}
     performance.mark(name, {detail: {operation_id: packet.operation_id, publication_id: packet.snapshot_version,
       request_at: packet.deliveryResponse?.requestAt, server_timing: packet.deliveryResponse?.serverTiming,
       received_count: received.size, visible_count: visible.size,
+      unchanged_repaints: [...visible].filter(key => previous?.has(key)).length,
       outside_viewport: [...received.keys()].filter(key => !visible.has(key)).length,
       novig: exact.filter(row => (row.venue || row.book) === 'novig' && row.reference !== true).map(row => ({
         offer_id: row.offer_id || row.id, revision: row.revision, book_sequence: row.book_sequence,
@@ -77,7 +82,8 @@ export function markDelivery(surface, packet, outcome, {current, revisions} = {}
         family: row.family, side: row.side, line: row.line, pull_id: row.pull_id,
         ready_at: row.ready_at ?? (surface === 'games' ? packet.snapshot_built_at : undefined),
         ready_version: row.ready_version ?? (surface === 'games' ? packet.operation_id : undefined),
-        reference_keys: row.reference_keys,
+        unchanged_repaint: Boolean(previous?.has(row.revision)),
+        reference_keys: row.reference_keys, reference_checked_at: row.reference_checked_at,
         market_id: row.market_id, native_market_id: row.native_market_id || row.native_source?.native_market_id,
         received_at: row.received_at || row.times?.received_at, book_valid_until: row.quote_authority?.book_valid_until,
         reference_valid_until: row.quote_authority?.reference_valid_until,

@@ -38,7 +38,8 @@ from .native_trading_values import (
 DASHBOARD_LIVE_MAX_HEADS = 512
 DASHBOARD_LIVE_MAX_BYTES = 512 * 1024
 DASHBOARD_PAGE_SIZE = 50
-DASHBOARD_WORKTABLE_HEAD_BATCH = 1536
+DASHBOARD_WORKTABLE_HEAD_BATCH = 512
+NOVIG_HEAD_BATCH = 128
 NOVIG_BOARD_RECENT = timedelta(seconds=30)
 
 
@@ -1209,11 +1210,12 @@ def _current_market_heads(
             f"""SELECT o.id FROM public.native_trading_offer o
             WHERE o.published_at<=%(at)s AND ({candidate_heads})
             ORDER BY o.venue,o.league,o.native_event_id,o.id""", parameters)]
+        batch = NOVIG_HEAD_BATCH if ids is not None else DASHBOARD_WORKTABLE_HEAD_BATCH
         rows = [
             row
-            for start in range(0, len(heads), DASHBOARD_WORKTABLE_HEAD_BATCH)
+            for start in range(0, len(heads), batch)
             for row in db.execute(query, dict(parameters,
-                worktable_heads=heads[start:start + DASHBOARD_WORKTABLE_HEAD_BATCH])).fetchall()
+                worktable_heads=heads[start:start + batch])).fetchall()
         ]
     else:
         rows = db.execute(query, parameters).fetchall()
@@ -1327,27 +1329,50 @@ def current_offers(
     return offers
 
 
-def _novig_board_heads(db, *, at, until):
+def _novig_board_heads(db, *, at, until, previous):
     from app.collection.novig_experiment_depth import BOOK_FRESH_SECONDS
 
     # Read scalar clocks before any snapshot JSON. Current books take priority
     # over reference-only replay and recently withdrawn or expired heads.
     # Republished references can change a row whose last native receipt is
     # old or lacks Production authority. Hydrate it without renewing its book.
-    return [row['offer_id'] for row in db.execute("""
-        SELECT head.offer_id FROM public.native_trading_book_summary head
-        CROSS JOIN LATERAL (SELECT head.received_at::timestamptz received) clock
-        CROSS JOIN LATERAL (SELECT COALESCE(head.active AND head.reason IS NULL AND head.priced
-            AND head.receipt_source=%s AND clock.received>%s,false) recent_book) candidate
-        WHERE head.venue='novig' AND head.published_at<=%s
-          AND ((head.receipt_source=%s AND clock.received>=%s)
-            OR head.published_at>=%s)
-        ORDER BY (candidate.recent_book AND head.starts_at>%s AND head.starts_at<=%s) DESC,
-                 head.published_at DESC,head.offer_id
-        LIMIT %s
-    """, (NOVIG_PRODUCTION_SOURCE, at - timedelta(seconds=BOOK_FRESH_SECONDS), at,
+    # The summary trigger runs on every offer write, including withdrawal
+    # and same-price confirmation. Compare MVCC versions only within this
+    # short overlap, never use a timestamp as a commit-order cursor. A late
+    # commit with an earlier publish time must still reach the overlay.
+    rows = db.execute("""
+        WITH recent AS MATERIALIZED (
+            SELECT head.offer_id, head.published_at, head.xmin::text AS version, head.sgo_event_id,
+                   candidate.recent_book AND head.starts_at>%s AND head.starts_at<=%s AS current_book
+            FROM public.native_trading_book_summary head
+            CROSS JOIN LATERAL (SELECT head.received_at::timestamptz received) clock
+            CROSS JOIN LATERAL (SELECT COALESCE(head.active AND head.reason IS NULL AND head.priced
+                AND head.receipt_source=%s AND clock.received>%s,false) recent_book) candidate
+            WHERE head.venue='novig' AND head.published_at<=%s
+              AND ((head.receipt_source=%s AND clock.received>=%s) OR head.published_at>=%s)
+            ORDER BY current_book DESC, head.published_at DESC, head.offer_id
+            LIMIT %s
+        )
+        SELECT recent.*, pending.revision, schedule.xmin::text AS schedule_version
+        FROM recent
+        LEFT JOIN public.native_trading_reference_pending pending ON pending.event_id=recent.sgo_event_id
+        LEFT JOIN public.current_event schedule ON schedule.provider='sportsgameodds'
+            AND schedule.native_event_id=recent.sgo_event_id
+        ORDER BY current_book DESC, published_at DESC, offer_id
+    """, (at, until,
+          NOVIG_PRODUCTION_SOURCE, at - timedelta(seconds=BOOK_FRESH_SECONDS), at,
           NOVIG_PRODUCTION_SOURCE, at - NOVIG_BOARD_RECENT, at - NOVIG_BOARD_RECENT,
-          at, until, DASHBOARD_LIVE_MAX_HEADS + 1))]
+          DASHBOARD_LIVE_MAX_HEADS + 1)).fetchall()
+    heads, generations = [], {}
+    for row in rows[:DASHBOARD_LIVE_MAX_HEADS]:
+        identity = row['offer_id']
+        generation = row['version'], row['published_at'], row['revision'], row['schedule_version']
+        generations[identity] = generation
+        # Always recheck live authority. Only an unchanged, already expired
+        # Production image can be retained instead of decoding its JSON again.
+        if previous.get(identity) != generation:
+            heads.append(identity)
+    return heads, generations, len(rows) > DASHBOARD_LIVE_MAX_HEADS
 
 
 def dashboard(
@@ -1374,6 +1399,7 @@ def dashboard(
     worktable=False,
     include_schedule=True,
     recent_novig=False,
+    previous_novig=None,
     update_scope=None,
     timings=None,
     **_,
@@ -1405,8 +1431,14 @@ def dashboard(
     first_page_heads = None
     recent_heads = None
     if recent_novig:
+        from app.comparison.fee_mode import read as read_fee_mode
+
         start = monotonic()
-        recent_heads = _novig_board_heads(db, at=at, until=parameters['until'])
+        previous = {}
+        if previous_novig and previous_novig[0] == read_fee_mode(db):
+            previous = previous_novig[1]
+        recent_heads, generations, sampled = _novig_board_heads(
+            db, at=at, until=parameters['until'], previous=previous)
         timings['novig_board_heads'] = (monotonic() - start) * 1000
     if compact:
         start = monotonic()
@@ -1414,7 +1446,7 @@ def dashboard(
         timings["first_page_heads"] = (monotonic() - start) * 1000
     current, tracked, mode, search_filter, count = _current_market_heads(
         db, parameters=parameters, at=at, timings=timings, pins=pins, search=search,
-        ids=recent_heads[:DASHBOARD_LIVE_MAX_HEADS] if recent_heads is not None else None,
+        ids=recent_heads,
         update_scope=update_scope, focused=focused, compact=first_page_heads,
         qualified=qualified, stake=stake, shortest=shortest, longest=longest, filter_odds=filter_odds,
         observed=True, worktable=worktable,
@@ -1645,8 +1677,9 @@ def dashboard(
     if worktable:
         packet["fee_mode"] = mode
         if recent_heads is not None:
-            packet['novig_refresh_ids'] = recent_heads[:DASHBOARD_LIVE_MAX_HEADS]
-            if len(recent_heads) > DASHBOARD_LIVE_MAX_HEADS:
+            packet['novig_refresh_ids'] = recent_heads
+            packet['novig_generations'] = generations
+            if sampled:
                 packet['novig_sampled'] = True
     elif live_projection and qualified:
         packet.update(_dashboard_live_packet(tracked, positive, displayed, last_calculations, reference_interrupted))

@@ -149,7 +149,10 @@ def inputs(book, reference, trigger=None, *, include_revision=False):
             yield witness
 
 
-@optional_write('publication')
+# Concurrent exact and reference writers can both hit the same capacity
+# counter after taking their publication snapshots. Roll back only the
+# optional audit write, never the accepted head or its queue progress.
+@optional_write('publication', concurrent_errors=(errors.SerializationFailure,))
 def record_publication(db, rows, outcomes):
     if not rows and not outcomes:
         return

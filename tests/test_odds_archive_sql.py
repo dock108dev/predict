@@ -85,6 +85,27 @@ def test_stage_rolls_back_with_admission_and_compacts_unchanged_quotes(db):
     assert status(db)['skipped'] == 0
 
 
+def test_sgo_batch_skips_only_leading_confirmations_and_preserves_return_to_original(db, monkeypatch):
+    from app.storage import odds_archive
+
+    monkeypatch.setattr(odds_archive, 'MAX_BATCH_ROWS', 2)
+    feed = 'sportsgameodds'
+
+    def side(price, second):
+        at = f'2026-12-20T17:00:{second:02d}Z'
+        return observation(feed, 'top', 'exact-line', 'event', at, at, [second], [price])
+
+    initial = side('-110', 0)
+    moved = side('-120', 3)
+    returned = side('-110', 4)
+    record(db, feed, [initial])
+    record(db, feed, [side('-110', 1), side('-110', 2), moved, returned])
+    record(db, feed, [side('-110', n) for n in range(5, 8)])
+    expected = [initial, moved, returned]
+    assert [row['id'].hex() for row in staged(db)] == [row['id'] for row in expected]
+    assert usage(db) == sum(row['bytes'] for row in expected)
+
+
 def test_capacity_gap_keeps_admission_and_allows_exact_witness_recovery(db):
     from app.research.storage_status import report
 

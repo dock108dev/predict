@@ -332,6 +332,9 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                                  ('partial', 'returned_event_outside_collection_window', 2, 'valid-cursor'))
 
     async def test_receipt_survives_interruption_and_worker_restart(self):
+        from psycopg.errors import QueryCanceled
+        from app.storage.current_rows import _refresh_linked_offers
+
         worker, transport, monitor = await self.monitor_fixture()
         status = await monitor.status()
         job = monitor.monitor = await monitor.new_job('monitor', status)
@@ -357,11 +360,29 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         event = events[0]
         quote = event['odds'][HOME_SPREAD]['byBookmaker']['fanduel']
         quote.update(odds='+123', lastUpdatedAt=clock().isoformat())
+        event['odds'][HOME_SPREAD]['byBookmaker']['novig'].update(
+            odds='+105', lastUpdatedAt=clock().isoformat())
+        event['odds']['points-away-game-sp-away']['byBookmaker']['novig'].update(
+            available=False, lastUpdatedAt=clock().isoformat())
         body = json.dumps(dict(data=[event], success=True)).encode()
         transport.bodies.append(body)
-        with (patch.object(worker, '_sample_admitted_page', side_effect=asyncio.CancelledError),
+        attempts = []
+        changed = []
+        self.service.sink.native_reference_wake = changed.append
+
+        def retry_once(execute, updates):
+            _refresh_linked_offers(execute, updates)
+            attempts.append(len(updates))
+            if len(attempts) == 1:
+                raise QueryCanceled('fixture rollback after refreshing linked offers')
+
+        with (patch('app.storage.current_rows._refresh_linked_offers', side_effect=retry_once),
+              patch.object(worker, '_sample_admitted_page', side_effect=asyncio.CancelledError),
               self.assertRaises(asyncio.CancelledError)):
             await worker._fetch(worker.params(event_ids=[event['eventID']]))
+        self.assertGreater(attempts[0], 0)
+        self.assertEqual(attempts, [attempts[0]]*2)
+        self.assertEqual(changed, [(event['eventID'],)])
         interrupted = worker.metrics['recent_page_clocks'][-1]
         self.assertEqual(interrupted['admission_state'], 'committed')
         self.assertEqual(len(transport.receipts), 2)
@@ -374,6 +395,8 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
         self.addAsyncCleanup(replacement.close)
         await replacement.initialize()
         self.assertEqual(len(transport.receipts), 2)
+        balance = replacement.ledger.status(replacement.window_id)
+        self.assertEqual((balance['charged'], balance['held']), (2, 0))
         with self.connect() as db:
             indexed = db.execute("""SELECT p.state, r.attempt_id, r.receipt_sha256, r.received_at, r.membership
                 FROM market_pull p JOIN market_pull_receipt r USING (pull_id) WHERE p.pull_id=%s""",
@@ -385,6 +408,21 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 FROM sgo_quote_revision WHERE is_current AND event_id=%s AND bookmaker_id='fanduel'
                 AND facts->>'odd_id'=%s AND facts->>'price_american'='+123'""",
                 (event['eventID'], HOME_SPREAD)).fetchone()['attempt_id'], indexed['attempt_id'])
+            offers = db.execute("""SELECT r.facts->>'side' side, q.price_value, q.facts->>'state' state,
+                    r.checked_receipt_sha256, c.facts#>>'{comparison_source_metadata,acquisition,attempt_id}' attempt
+                FROM current_offer_storage o JOIN current_offer q USING(contract_id)
+                JOIN current_contract c ON c.id=o.contract_id
+                JOIN sgo_quote_revision r ON (r.id,r.revision)=(o.sgo_quote_id,o.sgo_quote_revision)
+                WHERE r.event_id=%s AND r.bookmaker_id='novig' AND r.is_current
+                  AND r.facts->>'market'='spread'""", (event['eventID'],)).fetchall()
+            self.assertEqual({r['side']:(r['price_value'],r['state']) for r in offers},
+                             {'home':('+105','available'), 'away':('-110','unavailable')})
+            self.assertEqual({(r['checked_receipt_sha256'],r['attempt']) for r in offers},
+                             {(indexed['receipt_sha256'],indexed['attempt_id'])})
+            summary = db.execute("""SELECT details->'reference_evidence'->'events'->%s AS item
+                FROM market_pull WHERE pull_id=%s""", (event['eventID'], interrupted['pull_id'])).fetchone()['item']
+            self.assertEqual(summary['counts']['withdrawn'], 1)
+            self.assertGreater(summary['counts']['unchanged'], 0)
 
     async def test_settled_page_recovers_through_writer_after_restart_without_provider_retry(self):
         from psycopg import OperationalError

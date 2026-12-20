@@ -93,6 +93,8 @@ class ObjectLedger:
                     resolved_at REAL
                 );
                 CREATE INDEX IF NOT EXISTS sgo_reservation_window ON sgo_object_reservation(window_id, status);
+                CREATE INDEX IF NOT EXISTS sgo_reservation_exposure
+                    ON sgo_object_reservation(status,window_id,reserved,charged);
                 CREATE INDEX IF NOT EXISTS sgo_reservation_clock ON sgo_object_reservation(created_at);
                 CREATE TABLE IF NOT EXISTS sgo_http_request (account TEXT NOT NULL, requested_at REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS sgo_http_rate ON sgo_http_request(account, requested_at);
@@ -220,7 +222,8 @@ class ObjectLedger:
         return db.execute('''SELECT COALESCE(SUM(CASE WHEN status IN ('held','overrun')
                 THEN MAX(reserved,COALESCE(charged,0)) ELSE 0 END),0),
                 COALESCE(SUM(CASE WHEN status='resolved' THEN charged ELSE 0 END),0)
-            FROM sgo_object_reservation WHERE window_id=?''', (window_id,)).fetchone()
+            FROM sgo_object_reservation WHERE window_id=? AND status IN ('held','overrun','resolved')''',
+            (window_id,)).fetchone()
 
     def select_account_window(self, observed, *, initialize=False, now=None):
         """Reconcile a provider observation, with epoch creation restricted to the owner."""

@@ -107,11 +107,14 @@ class NativeTrading:
         self.last_identity_policy_check = None
         self.reference_rotation = {}
         self.reference_turns_since_identity = 0
+        self.changed_reference_events = ()
+        self.maintenance_refusal = None
         self.maintenance_work = asyncio.Event()
         self.maintenance_work.set()
         self.publication_turn = asyncio.Condition()
         self.exact_publication_turn = asyncio.Lock()
         self.publication_active = False
+        self.last_slot_maintenance = False
         self.due_publications = deque()
         self.ordinary_publications = deque()
         self.pending_publications = {}
@@ -386,8 +389,15 @@ class NativeTrading:
 
     def _maintenance_window_open(self):
         monitor_idle = self.monitor_admission_idle()
-        return (self.enabled() and not self.protected()
-                and (monitor_idle is None or monitor_idle.is_set()))
+        if not self.enabled():
+            self.maintenance_refusal = 'stopped'
+        elif self.protected():
+            self.maintenance_refusal = 'protected_checkpoint'
+        elif monitor_idle is not None and not monitor_idle.is_set():
+            self.maintenance_refusal = SGO_MONITOR_ADMISSION_PENDING
+        else:
+            self.maintenance_refusal = None
+        return self.maintenance_refusal is None
 
     def _write_maintenance(self):
         from app.storage.native_trading import PUBLICATION_LOCK, publish
@@ -398,11 +408,13 @@ class NativeTrading:
             # The exact quote owns a separate commit and notification. One
             # ordinary maintenance turn tries the same lock order without
             # joining the PostgreSQL queue ahead of settled source admission.
-            if (not self._maintenance_window_open()
-                    or not db.execute("SELECT pg_try_advisory_lock(%s) held",
-                                      (PUBLICATION_LOCK,)).fetchone()["held"]
-                    or not db.execute("SELECT pg_try_advisory_lock_shared(%s) held",
-                                      (AUTHORITY_LOCK,)).fetchone()["held"]):
+            if not self._maintenance_window_open():
+                return False
+            if not db.execute("SELECT pg_try_advisory_lock(%s) held", (PUBLICATION_LOCK,)).fetchone()["held"]:
+                self.maintenance_refusal = 'publication_lock_busy'
+                return False
+            if not db.execute("SELECT pg_try_advisory_lock_shared(%s) held", (AUTHORITY_LOCK,)).fetchone()["held"]:
+                self.maintenance_refusal = 'authority_lock_busy'
                 return False
             with db.transaction():
                 db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -410,6 +422,7 @@ class NativeTrading:
                     return False
                 paused = self._publication_pauses(db)
                 if paused is None:
+                    self.maintenance_refusal = 'native_runtime_authority_changed'
                     return None
                 at = self.now()
                 prune = self.last_pruned is None or at - self.last_pruned >= PUBLICATION_MAINTENANCE_INTERVAL
@@ -438,6 +451,7 @@ class NativeTrading:
                             result = drain_identity(db, at=at, paused=paused, check_policy=check_policy)
                             self.reference_turns_since_identity = 0
                 else:
+                    self.maintenance_refusal = 'sportsgameodds_paused'
                     return None
             if prune:
                 self.last_pruned = at
@@ -450,7 +464,11 @@ class NativeTrading:
 
         worker = self.progress["workers"].setdefault("native_publication_maintenance", {})
         sink = getattr(getattr(self.owner, 'service', None), 'sink', None)
-        wake = self.maintenance_work.set
+        def wake(changed_events=()):
+            if changed_events:
+                self.changed_reference_events = tuple(changed_events)
+            self.maintenance_work.set()
+
         if sink is not None:
             sink.native_reference_wake = wake
         try:
@@ -466,8 +484,16 @@ class NativeTrading:
                 delay = min(TURN_PAUSE_SECONDS, .2)
                 if self._maintenance_window_open():
                     self.maintenance_work.clear()
+                    eligible = self.now().isoformat()
+                    waiting = monotonic()
+                    worker.update(eligible_at=eligible, stage='waiting_for_publication')
                     try:
-                        async with self._publication_slot(due=False):
+                        async with self._publication_slot(due=False, maintenance=True):
+                            wait_ms = round((monotonic()-waiting)*1000, 3)
+                            worker.update(slot_wait_ms=wait_ms, stage='maintenance')
+                            if self.changed_reference_events:
+                                self.reference_rotation['changed_events'] = self.changed_reference_events
+                                self.changed_reference_events = ()
                             result = await owned_thread(self._write_maintenance)
                     except Exception:
                         wake()
@@ -478,18 +504,28 @@ class NativeTrading:
                         worker["last_completed_at"] = self.now().isoformat()
                     if result and (turn := result.get("reference_turn")):
                         latest = dict(turn, commit_observed_by=worker["last_completed_at"],
+                                      writer_eligible_at=eligible, slot_wait_ms=wait_ms,
                                       published=result["published"])
+                        worker["published_references"] = worker.get("published_references", 0) + result["published"]
                         worker["reference_turns"] = (worker.get("reference_turns", []) + [latest])[-12:]
                         if result.get("state") == "deferred":
                             worker["last_deferred_reference"] = latest
                             if result["reason"] in ("native_storage_capacity", "native_snapshot_capacity"):
                                 delay = TURN_PAUSE_SECONDS
                         else:
-                            delay = min(TURN_PAUSE_SECONDS, .04)
+                            # The next turn must rejoin the fair slot queue.
+                            # No idle timer is needed while SQL still has work.
+                            delay = 0
                     elif result is None:
                         # wait() handles idle pacing, and wakes immediately
                         # when a paid receipt commits.
                         delay = 0
+                worker["stage"] = "idle"
+                if self.maintenance_refusal:
+                    refusals = worker.setdefault("refusals", {})
+                    reason = self.maintenance_refusal
+                    refusals[reason] = refusals.get(reason, 0) + 1
+                    worker.update(last_refusal=reason, last_refused_at=self.now().isoformat())
                 await asyncio.sleep(delay)
         finally:
             if sink is not None and sink.native_reference_wake == wake:
@@ -588,7 +624,7 @@ class NativeTrading:
                     del self.pending_publications[key]
 
     @asynccontextmanager
-    async def _publication_slot(self, *, due, independent=False):
+    async def _publication_slot(self, *, due, independent=False, maintenance=False):
         if independent:
             async with self.exact_publication_turn:
                 yield
@@ -597,13 +633,20 @@ class NativeTrading:
         waiters = self.due_publications if due else self.ordinary_publications
         ticket = object()
         async with turn:
-            waiters.append(ticket)
+            # Give the first changed reference a boundary before queued
+            # catalog chunks. Never jump a due quote or take back-to-back
+            # priority turns when another ordinary writer is waiting.
+            if maintenance and self.changed_reference_events and not self.last_slot_maintenance:
+                waiters.appendleft(ticket)
+            else:
+                waiters.append(ticket)
             try:
                 # Give queued work the next transaction boundary even if the
                 # preceding writer is ready to submit another catalog chunk.
                 await turn.wait_for(lambda: not self.publication_active and waiters[0] is ticket
                                     and (due or not self.due_publications))
                 self.publication_active = True
+                self.last_slot_maintenance = maintenance
             finally:
                 waiters.remove(ticket)
                 turn.notify_all()

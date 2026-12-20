@@ -83,7 +83,12 @@ class DashboardWorktable:
                     continue
                 started = monotonic()
                 try:
-                    snapshot = await self.build_novig(key)
+                    previous = page.novig_snapshot
+                    if previous and (expired := previous.expired_novig_generations()):
+                        snapshot = await self.build_novig(
+                            key, previous_novig=(previous.packet['fee_mode'], expired))
+                    else:
+                        snapshot = await self.build_novig(key)
                 except Exception as error:
                     if not page.novig_failed:
                         failure(__name__, 'publish_dashboard_novig', error)
@@ -98,6 +103,7 @@ class DashboardWorktable:
                     continue
                 if page.novig_snapshot and snapshot.at <= page.novig_snapshot.at:
                     continue
+                hydrated = len(snapshot.novig_reads or {})
                 if page.novig_snapshot:
                     snapshot.retain_novig(page.novig_snapshot,
                                           keep_removals_since=snapshot.at - timedelta(seconds=VIEW_TTL['dashboard']))
@@ -107,6 +113,7 @@ class DashboardWorktable:
                 frame = snapshot.packet
                 delivery = dict(version=frame['snapshot_version'], ready_at=built_at.isoformat(),
                                 read_at=frame['read_at'], build_ms=frame['board_build_ms'],
+                                hydrated_heads=hydrated, recent_heads=len(snapshot.novig_generations),
                                 read_ms=frame.get('board_read_ms'), wake=notice)
                 frame['novig_delivery'] = delivery
                 page.novig_snapshot = snapshot

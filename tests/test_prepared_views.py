@@ -116,6 +116,31 @@ def test_dashboard_reads_only_complete_publications_and_keeps_the_previous_page(
         asyncio.run(check())
 
 
+def test_quote_delivery_compresses_only_negotiated_pages_and_preserves_revalidation():
+    from gzip import decompress
+    from types import SimpleNamespace
+
+    from aiohttp import web
+    from app.dashboard.research_api import _quote_response
+
+    packet = dict(rows=[dict(revision="a" * 64, observed_quantity="100") for _ in range(50)])
+    headers = {"ETag": '"board"', "Server-Timing": "worktable;dur=5.5"}
+    for accept in ("gzip, br", "gzip;q=0, *;q=1", ""):
+        request = SimpleNamespace(headers={"Accept-Encoding": accept})
+        response = _quote_response(request, web.json_response(packet, headers=headers))
+        assert response.headers["Vary"] == "Accept-Encoding"
+        assert all(response.headers[key] == value for key, value in headers.items())
+        if accept == "gzip, br":
+            assert response.headers["Content-Encoding"] == "gzip"
+            assert json.loads(decompress(response.body)) == packet
+        else:
+            assert "Content-Encoding" not in response.headers
+            assert json.loads(response.body) == packet
+        unchanged = _quote_response(request, web.Response(status=304, headers=headers))
+        assert unchanged.body is None and "Content-Encoding" not in unchanged.headers
+        assert unchanged.headers["ETag"] == headers["ETag"]
+
+
 def test_dashboard_schedule_uses_exact_group_members_for_coverage_and_search():
     kickoff = NOW + timedelta(hours=1)
     native_start = kickoff - timedelta(minutes=5)

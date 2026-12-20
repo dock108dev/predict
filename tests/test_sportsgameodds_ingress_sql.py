@@ -292,11 +292,59 @@ class SportsGameOddsAtomicIngress(LatestBoardFixture):
         with patch('app.collection.current_database.connect', side_effect=self.connect), \
                 patch('app.collection.current_database.utc', return_value=envelope['received_at']):
             sink.prepare(envelope, self.service.states, Event())
+        sample, = sink.metrics['recent_sgo_preparations']
+        self.assertEqual(sample['current_row_phases']['refreshed'], 0)
+        self.assertEqual(sample['dashboard_changed_events'], (event['eventID'],))
         with self.connect() as db:
             upcoming = {row['event']['id']: row['event'] for row in anchors(db, stamp(envelope['received_at']))}
             self.assertIn(event['eventID'], upcoming)
             kickoff = stamp(upcoming[event['eventID']]['scheduled_start'])
             self.assertNotIn(event['eventID'], {row['event']['id'] for row in anchors(db, kickoff)})
+
+    async def test_linked_refresh_matches_ordered_updates_and_rejects_older_offer(self):
+        from app.storage.current_rows import CurrentRowStore
+        from app.storage.native_admission_metrics import MaterialRows
+
+        raw = response()
+        event = raw['data'][0]
+        event['eventID'] = 'linked-order'
+        books = event['odds']['points-home-game-sp-home']['byBookmaker']
+        books['novig'] = books.pop('book')
+
+        def page(at):
+            parsed = parse_page(json.dumps(raw).encode(), at)
+            reference, = prepare_page(parsed)
+            record, = current_rows(parsed, parsed.receipt_sha256)[0]
+            row = prepare(record)
+            return row, reference, {row['contract_id']:(reference['id'], reference['revision'])}
+
+        before, prior, old_link = page('2026-11-10T20:00:00Z')
+        books['novig'].update(odds='+110', lastUpdatedAt='2026-11-10T20:00:15Z')
+        after, current, link = page('2026-11-10T20:00:20Z')
+        at = after['received_at']
+        with self.connect() as db, db.transaction(force_rollback=True):
+            store = CurrentRowStore(db)
+            def saved():
+                return db.execute('''SELECT o.*,c.facts AS contract,c.revision AS contract_revision,
+                        c.contract_dependency,c.metric_dependency,c.candidate_projection
+                    FROM current_offer_storage o JOIN current_contract c ON c.id=o.contract_id
+                    WHERE c.id=%s''', (after['contract_id'],)).fetchone()
+
+            upsert_rows(db, [prior])
+            store._upsert_prepared([before], now=at, quote_links=old_link)
+            upsert_rows(db, [current])
+            with db.transaction(force_rollback=True):
+                metrics = MaterialRows()
+                store._upsert_prepared([after, after], now=at, quote_links=link, material_rows=metrics)
+                expected = saved()
+                self.assertEqual(metrics.contract_updates, 1)
+                self.assertEqual(metrics.contract_inserts, 0)
+            phases = {}
+            self.assertEqual(store._upsert_prepared([after], now=at, quote_links=link, timings=phases), 1)
+            self.assertEqual(phases['refreshed'], 1)
+            self.assertEqual(saved(), expected)
+            self.assertEqual(store._upsert_prepared([before], now=at, quote_links=old_link), 0)
+            self.assertEqual(saved(), expected)
 
     async def test_upgrade_links_exact_legacy_value_and_preserves_each_receipt(self):
         from uuid import uuid4

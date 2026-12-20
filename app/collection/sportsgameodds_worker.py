@@ -1136,6 +1136,7 @@ class SportsGameOddsWorker:
         if self.pending_publication:
             raise ActivityBudgetDelayed('sgo_publication_retry_pending', self.now()+timedelta(seconds=1))
         page_pickup_at = clock().isoformat()
+        pickup = monotonic()
         if not await self.request_in_scope_async(params):
             raise PregameWindowClosed()
         self.page_in_progress = True
@@ -1146,6 +1147,7 @@ class SportsGameOddsWorker:
         self.ordinary_page_lease = str(uuid4())
         try:
             budget_admit(self.ledger, self.window_id, params['limit'] + self.experiment_reserved_objects, self.now())
+            begin_started = monotonic()
             try:
                 pull_id = await owned_thread(self._begin_pull, params)
             except (LockNotAvailable, QueryCanceled) as exc:
@@ -1154,6 +1156,7 @@ class SportsGameOddsWorker:
             self.collector.parent_attempt_id = parent_attempt_id
             self.collector.lane = (self.collection_run or {}).get('kind')
             self.metrics['last_attempt_at'] = self.now().isoformat()
+            fetch_started = monotonic()
             page = await self.collector.fetch(params, self.key)
             tick = monotonic()
             run = self.collection_run or {}
@@ -1162,6 +1165,8 @@ class SportsGameOddsWorker:
                          http_seconds=page.http_seconds, request_started_at=page.request_started_at,
                          monitor_slot_at=run.get('monitor_slot_at'), run_started_at=run.get('started_at'),
                          collection_mode=run.get('kind', 'monitor'), page_pickup_at=page_pickup_at,
+                         scope_and_budget_seconds=begin_started-pickup,
+                         pull_reservation_seconds=fetch_started-begin_started,
                          payload_bytes=page.payload_bytes, events=len(page.events), quotes=len(page.quotes),
                          archive_state=self.metrics.get('original_receipt', {}).get('state'),
                          archive_reason=self.metrics.get('original_receipt', {}).get('reason'),

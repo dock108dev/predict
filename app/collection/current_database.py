@@ -333,7 +333,7 @@ class DatabaseIngressSink:
                           retry_seconds=retry_seconds, retry_backoff_seconds=retry_backoff_seconds,
                           ingress_thread_seconds=monotonic()-submission)
             if sample['dashboard_queued_events'] and self.native_reference_wake is not None:
-                self.native_reference_wake()
+                self.native_reference_wake(sample['dashboard_changed_events'])
         if revoked.is_set():
             # The durable SGO commit already won the serialized authority
             # check. Report receipt acceptance while skipping reducer adoption.
@@ -710,11 +710,12 @@ class DatabaseIngressSink:
                     admitted_records = records
                     if sgo_links is not None:
                         admit = rows._upsert_prepared
+                        current_timings = {}
                         admitted_records = [prepared_sgo.get(id(record)) or prepare_current(record)
                                             for record in records]
                     changed=admit(admitted_records,scopes=scopes,authoritative=bool(scopes),source_status=states,now=now,
                                   **({'material_rows':material_rows} if material_rows is not None else {}),
-                                  **({'quote_links':sgo_links} if sgo_links else {}))
+                                  **({'quote_links':sgo_links, 'timings':current_timings} if sgo_links is not None else {}))
                     if sgo_links is not None:
                         phase('sgo_lifecycle_and_line_presence')
                         changed += lifecycle_changes + withdraw_current_offers(db, row['sgo_reference_rows'], sgo_links)
@@ -874,6 +875,8 @@ class DatabaseIngressSink:
                               attempt_id=(receipt or {}).get('attempt_id'), pull_id=(receipt or {}).get('pull_id'),
                               receipt_sha256=row['receipt_sha256'], receipt_audit=audit_state, dashboard_offers=dashboard_publication['affected'],
                               dashboard_queued_events=dashboard_publication['queued'],
+                              dashboard_changed_events=tuple(dict.fromkeys(
+                                  change['event_id'] for change in dashboard_changes if change['material'])),
                               dashboard_published_offers=dashboard_publication['published'],
                               dashboard_expired_offers=dashboard_publication['expired'],
                               dashboard_unavailable_offers=dashboard_publication.get('unavailable', 0),
@@ -881,6 +884,7 @@ class DatabaseIngressSink:
                               observation_bytes=observation_bytes, collection_mode=row.get('collection_mode'),
                               sql_committed_at=sql_committed_at,
                               reference_confirmation=confirmation, reference_seconds=reference_timings,
+                              current_row_phases=current_timings,
                               sql_committed_seconds=sql_committed-started if sql_committed is not None else None,
                               sql_lock_wait_seconds=lock_wait, sql_commit_seconds=commit_seconds,
                               sql_execution_seconds=max(0, sql_finished-sql_started-lock_wait-(commit_seconds or 0)),

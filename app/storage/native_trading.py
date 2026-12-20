@@ -316,6 +316,25 @@ def delivery_inputs(record, observations, *, receipt_sha256=None, received_at=No
     return inputs
 
 
+def _publication_strikes(batch, priors):
+    """Include both possible adopted records before sharing a read across the batch."""
+    strikes = {}
+    for cid, book in batch:
+        for record in (book["_record"], priors.get(cid, {}).get("record")):
+            if not record:
+                continue
+            try:
+                family, _, line = math.reference_key(record)
+            except (ArithmeticError, KeyError, TypeError, ValueError):
+                return None
+            lines = strikes.setdefault(family, set())
+            if line is not None:
+                if line.denominator not in (1, 2):
+                    return None
+                lines.add(Decimal(abs(line.numerator)) / line.denominator)
+    return strikes
+
+
 def publish(db, observations, *, at, prune=False, reference_only=False, timing=None, sgo_delivery=None, identity_only=False, exact_quote=False):
     """One ordered current observation per exact native selection across restarts."""
     at = stamp(at)
@@ -470,6 +489,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
         prior_ids = list(observations) if reference_only else ids
         priors = ({row["id"]: row for row in db.execute(prior_sql, (prior_ids,))}
                   if bulk_priors and prior_ids else {})
+        strikes = _publication_strikes(batch, priors) if exact_quote or reference_only else None
+        generations = {}
 
         def remember(cid, reference_until, book, ref, line_role=None):
             refs[cid] = reference_until
@@ -590,6 +611,9 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     continue
                 receipt = dict(receipt, reason=evidence["reason"], levels=[], complete=False)
             prior_link = prior["game_link"] if prior else None
+            # The working head mirrors the immutable snapshot's generation
+            # for the drain cursor. It is not part of occurrence identity.
+            prior_generation = prior_link.pop("reference_delivery_revision", None) if prior_link else None
             matching_started = monotonic() if timing is not None else None
             # Both inputs are identical for multiple offers on the same
             # native occurrence. Keep the full ambiguity check once.
@@ -614,11 +638,15 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
             eid = game_link.get("sgo_event_id")
             source_start = stamp(game_link["sgo_start"]) if game_link.get("sgo_start") else None
             if (eid, source_start) not in cached:
-                rows = (read_event(db, eid, bookmakers=CURRENT_BOOKS.union(math.BEST_BOOKS), dashboard=True)
+                rows = (read_event(db, eid, bookmakers=CURRENT_BOOKS.union(math.BEST_BOOKS), dashboard=True,
+                                   strikes=strikes)
                         if eid else [])
                 if source_start is not None:
                     rows = [row for row in rows if stamp(row["facts"]["starts_at"]) == source_start]
                 cached[eid, source_start] = reference_inputs(eid, rows, at), rows
+                if eid:
+                    generations[eid] = db.execute('''SELECT revision FROM public.native_trading_reference_pending
+                        WHERE event_id=%s''', (eid,)).fetchone()
             indexed, rows = cached[eid, source_start]
             ref, reference_until, reason = reference(record, game_link, indexed, at=at)
             main_line = None
@@ -646,11 +674,8 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                 book_evidence=evidence,
             )
             payload["sgo_comparison"] = audit(record, receipt, rows)
-            if eid:
-                pending = db.execute('''SELECT revision FROM public.native_trading_reference_pending
-                    WHERE event_id=%s''', (eid,)).fetchone()
-                if pending:
-                    payload['reference_delivery_revision'] = pending['revision']
+            if pending := generations.get(eid):
+                payload['reference_delivery_revision'] = pending['revision']
             if sgo_delivery is not None:
                 payload["sgo_delivery"] = dict(sgo_delivery[cid])
                 delivery = payload['sgo_delivery']
@@ -721,13 +746,16 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                         payload["dashboard_last_known"] = previous_values
                         snapshot_parts.append(previous_values)
             snapshot = hashed(snapshot_parts)
+            generation = payload.get("reference_delivery_revision")
+            head_link = dict(game_link, reference_delivery_revision=generation) if generation else game_link
             ev = current_row["calculation"]["net_ev_ratio"]
             net_ev = None if ev is None else Decimal(F(ev).numerator) / Decimal(F(ev).denominator)
             if prior and prior["snapshot_id"] == snapshot:
                 note_input(incoming, cid, "excluded", "native_revision_already_published", "admission")
-                if prior_link.get("reference_publication_reason"):
+                if prior_link.get("reference_publication_reason") or prior_generation != generation:
                     db.execute("""UPDATE public.native_trading_offer SET game_link=%s,net_ev=%s
-                        WHERE id=%s""", (Jsonb(game_link), net_ev, cid))
+                        WHERE id=%s""", (Jsonb(head_link), net_ev, cid))
+                if prior_link.get("reference_publication_reason"):
                     count += 1
                     notices[receipt["venue"], event_league(record), current_row["family"]] = snapshot
                     material_notice = True
@@ -795,7 +823,7 @@ def publish(db, observations, *, at, prune=False, reference_only=False, timing=N
                     snapshot,
                     Jsonb(receipt),
                     Jsonb(record),
-                    Jsonb(game_link),
+                    Jsonb(head_link),
                     stamp(book_deadline),
                     reference_until,
                     net_ev,

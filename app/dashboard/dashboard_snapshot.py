@@ -32,6 +32,7 @@ class DashboardSnapshot:
         self.at = stamp(packet['read_at'])
         self.stake = Fraction((packet.get('filters') or {}).get('min_depth_usd', '25'))
         refresh_ids = packet.pop('novig_refresh_ids', None)
+        self.novig_generations = packet.pop('novig_generations', {})
         self.novig_reads = None if refresh_ids is None else dict.fromkeys(refresh_ids, self.at)
         self.groups = []
         for group in packet.pop('rows'):
@@ -45,20 +46,25 @@ class DashboardSnapshot:
     def _quote_expiries(self):
         deadlines = set()
         for group in self.groups:
-            for row, *_ in group:
-                authority = row.get('quote_authority') or {}
-                if authority.get('environment') != 'production':
-                    continue
-                book, reference = (authority.get(name) for name in ('book_valid_until', 'reference_valid_until'))
+            for row, _, _, _, book, reference in group:
                 if book:
-                    deadlines.add(stamp(book))
-                if reference and (not book or stamp(reference) < stamp(book) or
-                                  row.get('display', {}).get('fair_odds')):
-                    deadlines.add(stamp(reference))
+                    deadlines.add(book)
+                if reference and (not book or reference < book or row.get('display', {}).get('fair_odds')):
+                    deadlines.add(reference)
         return sorted(deadlines)
 
     def _quotes(self):
         return chain.from_iterable(self.groups)
+
+    def expired_novig_generations(self):
+        """Only reuse actual Production observations beyond their own deadline."""
+        if not self.novig_generations:
+            return {}
+        expired = {}
+        for row, _, _, _, deadline, _ in self._quotes():
+            if deadline and deadline <= self.at and row['id'] in self.novig_generations:
+                expired[row['id']] = self.novig_generations[row['id']]
+        return expired
 
     @staticmethod
     def _group_quotes(quotes):
@@ -99,6 +105,7 @@ class DashboardSnapshot:
             value.packet['novig_sampled'] = True
         value.at, value.stake, value.schedule = novig.at, self.stake, self.schedule
         value.novig_reads = None
+        value.novig_generations = {}
         value.groups = self._group_quotes(chain(remaining, updates))
         value.quote_expiries = value._quote_expiries()
         return value
@@ -110,8 +117,15 @@ class DashboardSnapshot:
         # in their display payload.
         price = price or row.get('posted', {}).get('native_price_probability')
         ev = row.get('calculation', {}).get('net_ev_ratio')
+        authority = row.get('quote_authority') or {}
+        book = reference = None
+        if authority.get('environment') == 'production':
+            if value := authority.get('book_valid_until'):
+                book = stamp(value)
+            if value := authority.get('reference_valid_until'):
+                reference = stamp(value)
         return row, stamp(row['kickoff']) if row.get('kickoff') else None, (
-            Fraction(price) if price else None), Fraction(ev) if ev is not None else None
+            Fraction(price) if price else None), Fraction(ev) if ev is not None else None, book, reference
 
     def quote_expiry_revision(self, at):
         return bisect_right(self.quote_expiries, at)
@@ -137,7 +151,7 @@ class DashboardSnapshot:
         priced = modeled = rechecks = in_range = at_size = referenced = visible_offers = unavailable = 0
         for group in self.groups:
             kept = []
-            for row, kickoff, price, ev in group:
+            for row, kickoff, price, ev, book, reference in group:
                 if (kickoff and kickoff > until or sport and row.get('league') != sport
                         or family and row.get('family') != family):
                     continue
@@ -151,10 +165,17 @@ class DashboardSnapshot:
                     continue
                 if novig and _unconfirmed_novig(row, novig):
                     row, ev = _unconfirm_novig(row), None
-                updated = _apply_deadlines(row, at)
-                if updated is not row:
-                    row, ev = updated, None
-                fresh = row.get('book_status') == 'fresh'
+                # Rank and count against the request clock. Materialize the
+                # full expired-book evidence only for the visible page.
+                expired = bool(book and book <= at and not row.get('last_seen')
+                               and row.get('book_status') not in ('withdrawn', 'needs_recheck'))
+                if expired:
+                    ev = None
+                elif reference and reference <= at:
+                    updated = _apply_deadlines(row, at)
+                    if updated is not row:
+                        row, ev = updated, None
+                fresh = not expired and row.get('book_status') == 'fresh'
                 if market := native.get('native_market_id'):
                     market_key = native.get('native_event_id'), market
                     known_markets[row['venue']].add(market_key)
@@ -173,12 +194,12 @@ class DashboardSnapshot:
                     continue
                 represented.add((covered_event, member_start))
                 visible_offers += 1
-                unavailable += bool(row.get('_valuation_unavailable'))
+                unavailable += expired or bool(row.get('_valuation_unavailable'))
                 in_band = price is not None and earliest <= price <= latest
                 priced += bool(fresh and price)
                 in_range += bool(fresh and in_band)
                 available = ev is not None and not row.get('upcoming_unranked') and not row.get('eligibility_reason')
-                rechecks += row.get('eligibility_reason') == BOOK_EXPIRED
+                rechecks += expired or row.get('eligibility_reason') == BOOK_EXPIRED
                 supported = row.get('liquidity', {}).get('best_level_purchase_usd')
                 enough = bool(fresh and in_band and supported and Fraction(supported) >= self.stake)
                 at_size += enough
@@ -190,7 +211,7 @@ class DashboardSnapshot:
                     continue
                 ordered = available and in_band and ranked
                 modeled += bool(ordered)
-                kept.append((row, kickoff, ev if ordered else None, price is not None and not in_band))
+                kept.append((row, kickoff, ev if ordered else None, price is not None and not in_band, expired))
                 if ordered and ev > 0:
                     candidates.append(row)
             if kept:
@@ -199,10 +220,12 @@ class DashboardSnapshot:
         options.sort(key=lambda group: _order(group[0], view, sort))
         if current_book_first and upcoming and sort is None:
             options.sort(key=lambda group: not any(row.get('book_status') == 'fresh' and price
-                                                   for row, _, price, _ in group))
+                                                   for row, _, price, _, _ in group))
         rows = []
         for group in options[offset:offset + limit]:
-            first, *others = [_display(row, view, ev, outside) for row, _, ev, outside in group]
+            first, *others = [
+                _display(_apply_deadlines(row, at) if expired else row, view, ev, outside)
+                for row, _, ev, outside, expired in group]
             rows.append(dict(first, other_quotes=others))
 
         venue_books = []
@@ -239,7 +262,7 @@ class DashboardSnapshot:
 
 
 def _order(item, view, sort):
-    row, kickoff, ev, _ = item
+    row, kickoff, ev, _, expired = item
     times = row.get('times', {})
     if sort in ('newest', 'oldest'):
         age = (times.get('state_changed_at') or times.get('confirmed_at')
@@ -251,7 +274,7 @@ def _order(item, view, sort):
         return kickoff, row.get('line_role') != 'main', row['id']
     return (ev is None, -ev if ev is not None else 0, kickoff,
             row.get('line_role') != 'main' if ev is None else False,
-            row.get('book_status') != 'fresh' if ev is None else False, row['id'])
+            (expired or row.get('book_status') != 'fresh') if ev is None else False, row['id'])
 
 
 def _display(row, view, ev, outside):

@@ -410,6 +410,88 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(followed["preview_offer"]["calculation"]["reason"], "reference_withdrawn")
         self.assertIsNone(followed["preview_offer"]["reference"])
 
+    def test_concurrent_audit_gap_cannot_rollback_a_changed_reference(self):
+        from app.storage import receipt_audit
+        from app.storage.native_trading_sgo_publication import drain_references
+
+        old = self.snapshot()
+        edited = deepcopy(self.events[TARGET])
+        edited["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
+        receipt = self.ingest_page([edited], revalue=False)
+        with self.connect() as db, db.transaction():
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+            # Reproduce the installed conflict. The diagnostic counter changed
+            # after the publication transaction took its repeatable snapshot.
+            with self.connect() as other:
+                receipt_audit.gap(other, "novig", "publication", "storage_capacity", 1)
+            with patch.object(receipt_audit, "_has_room", return_value=False):
+                result = drain_references(db, at=clock())
+            self.assertEqual(result["published"], 1, result)
+        head = self.snapshot()
+        self.assertNotEqual(head["snapshot_id"], old["snapshot_id"])
+        self.assertEqual(head["snapshot"]["book"], old["snapshot"]["book"])
+        self.assertEqual(head["snapshot"]["sgo_delivery"]["receipt_sha256"], receipt["receipt_sha256"])
+        with self.connect() as db:
+            gap = db.execute("""SELECT occurrences FROM receipt_audit_gap
+                WHERE source='all' AND boundary='publication' AND reason='concurrent_write'""").fetchone()
+            self.assertGreaterEqual(gap["occurrences"], 1)
+
+    def test_direct_novig_generation_does_not_get_a_second_revision_during_drain(self):
+        edited = deepcopy(self.events[TARGET])
+        edited["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
+        receipt = self.ingest_page([edited, self.events[CHURN[0]]], revalue=False)
+        original = self.books[TARGET][self.target]
+        now = clock()
+        refreshed = dict(original, sequence=11, source_at=now.isoformat(), received_at=now.isoformat(),
+                         valid_until=(now + timedelta(seconds=5)).isoformat())
+        result = self.trader.write({self.target: refreshed}, exact_quote=True)
+        self.assertEqual(result["published"], 1)
+        head = self.snapshot()
+        self.assertIn("+120", {q["price_american"] for q in head["snapshot"]["reference"]["prices"]})
+        self.assertEqual(head["snapshot"]["book"]["valid_until"], refreshed["valid_until"])
+        with self.connect() as db:
+            pending = db.execute("""SELECT event_id,revision,after_offer_id FROM native_trading_reference_pending
+                WHERE NOT completed AND receipt_sha256=%s""", (receipt["receipt_sha256"],)).fetchall()
+            self.assertEqual({p["event_id"] for p in pending}, {TARGET, CHURN[0]})
+            self.assertFalse(any(p["after_offer_id"] for p in pending))
+            witness = db.execute("""SELECT game_link->>'reference_delivery_revision' revision
+                FROM native_trading_offer WHERE id=%s""", (self.target,)).fetchone()
+            self.assertEqual(witness["revision"], head["snapshot"]["reference_delivery_revision"])
+            self.assertEqual(witness["revision"], next(p["revision"] for p in pending if p["event_id"] == TARGET))
+        turns = self.drain_references()
+        self.assertEqual(self.snapshot(), head)
+        self.assertEqual(sum(t["published"] for t in turns), len(self.books[CHURN[0]]))
+        self.assertFalse(any(self.target in t["reference_turn"]["heads"] for t in turns))
+
+    def test_fresh_material_turn_yields_back_to_older_work_across_receipts(self):
+        from app.storage.native_trading_sgo_publication import drain_references
+
+        early, late = CHURN
+        self.ingest_page([self.events[early], self.events[late]], revalue=False)
+        changed = deepcopy(self.events[TARGET])
+        changed["odds"][HOME]["byBookmaker"]["fanduel"].update(odds="+120", lastUpdatedAt=clock().isoformat())
+        self.ingest_page([changed], revalue=False)
+        rotation = dict(changed_events=(TARGET,))
+
+        def turn():
+            with self.connect() as db, db.transaction():
+                db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+                return drain_references(db, at=clock(), rotation=rotation)["reference_turn"]
+
+        first = turn()
+        self.assertEqual(first["event_id"], TARGET)
+        self.assertTrue(first["material_priority"])
+        self.assertEqual(first["heads"], [self.target])
+        self.assertGreaterEqual(first["queue_age_ms"], 0)
+        self.assertGreaterEqual(first["selection_ms"], 0)
+        rotation["changed_events"] = (late,)
+        ordinary = turn()
+        self.assertFalse(ordinary["material_priority"])
+        self.assertEqual(ordinary["event_id"], early)
+        self.assertEqual(turn()["event_id"], late)
+        self.drain_references()
+
     def test_locked_market_yields_to_other_event_and_head_across_generation_change(self):
         from app.storage.native_trading_sgo_publication import drain_references
 
@@ -457,6 +539,42 @@ class SgoDeliverySQL(PregameFixture):
         self.assertEqual(self.snapshot(blocked_id)["snapshot"]["reference_delivery_revision"], newer["generation"])
         if report := os.environ.get("PREDICT_CI_REPORT_ROOT"):
             Path(report, "sgo-reference-contention.json").write_text(json.dumps(turns, indent=2) + "\n")
+
+    def test_live_production_deadline_jumps_expired_mains_then_yields_if_locked(self):
+        from app.storage.native_trading_sgo_publication import REFERENCE_BATCH, drain_references
+
+        at = clock()
+        with self.connect() as db:
+            source = db.execute("""SELECT facts FROM current_event
+                WHERE provider='sportsgameodds' AND native_event_id=%s""", (TARGET,)).fetchone()["facts"]
+            books = {}
+            for index in range(REFERENCE_BATCH + 1):
+                book = self.exact_book(source, f"main-{index}", at=at)
+                book["_record"]["comparison_source_metadata"]["alternate"] = False
+                book["valid_until"] = (at + timedelta(seconds=1)).isoformat()
+                books[contract_id(book["_record"])] = book
+            live = max(books)
+            books[live]["valid_until"] = (at + timedelta(seconds=5)).isoformat()
+            self.assertEqual(native_trading.publish(db, books, at=at)["published"], len(books))
+        self.ingest_page([self.events[TARGET]], received=at, revalue=False)
+        rotation = {}
+
+        def turn():
+            with self.connect() as db, db.transaction():
+                db.execute("SELECT pg_advisory_xact_lock(%s)", (native_trading.PUBLICATION_LOCK,))
+                return drain_references(db, at=at+timedelta(seconds=2), rotation=rotation)["reference_turn"]
+
+        with self.connect() as holder, holder.transaction():
+            holder.execute("SELECT pg_advisory_xact_lock(%s,hashtext(%s))",
+                (native_trading.EXACT_MARKET_LOCK, books[live]["event_id"] + "|" + books[live]["market_id"]))
+            blocked = turn()
+            self.assertEqual(blocked["heads"][0], live)
+            self.assertEqual(blocked["disposition"], "native_market_busy")
+            sibling = turn()
+            self.assertEqual(sibling["disposition"], "published")
+            self.assertNotIn(live, sibling["heads"])
+        self.assertEqual(turn()["heads"][0], live)
+        self.drain_references(at=at+timedelta(seconds=2))
 
     def test_partial_native_write_rolls_back_to_savepoint_and_keeps_sgo_receipt(self):
         old = self.snapshot()

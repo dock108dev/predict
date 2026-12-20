@@ -102,6 +102,57 @@ def test_paused_source_never_opens_a_reference_turn():
     db.execute.assert_not_called()
 
 
+def test_material_wake_joins_after_due_quote_then_resumes_catalog_fifo(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.collection.native_trading import NativeTrading
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        sink = SimpleNamespace(native_reference_wake=None)
+        service = SimpleNamespace(dispatch=True, globally_stopped=False, paused_sources=set(), sink=sink)
+        worker = NativeTrading(SimpleNamespace(service=service, _near_checkpoint=lambda: False), now=lambda: AT)
+        worker.maintenance_work.clear()
+        finished = asyncio.Event()
+        order = []
+
+        def write():
+            events = worker.reference_rotation.pop("changed_events", ())
+            if events:
+                order.append(events)
+                return dict(published=2, reference_turn=dict(event_id=events[0], disposition="published"))
+            loop.call_soon_threadsafe(finished.set)
+            return None
+
+        async def visit(label, *, due=False):
+            async with worker._publication_slot(due=due):
+                order.append(label)
+
+        monkeypatch.setattr(worker, "_write_maintenance", write)
+        async with worker._publication_slot(due=False):
+            maintenance = asyncio.create_task(worker.maintain_publication())
+            catalog = asyncio.create_task(visit("catalog"))
+            due = asyncio.create_task(visit("due", due=True))
+            await asyncio.sleep(0)
+            sink.native_reference_wake(("material",))
+            await asyncio.sleep(0)
+        try:
+            await asyncio.gather(due, catalog, finished.wait())
+        finally:
+            maintenance.cancel()
+            await asyncio.gather(maintenance, return_exceptions=True)
+        assert order == ["due", ("material",), "catalog"]
+        status = worker.progress["workers"]["native_publication_maintenance"]
+        assert status["published_references"] == 2
+        turn, = status["reference_turns"]
+        assert turn["slot_wait_ms"] >= 0
+        assert turn["writer_eligible_at"] == turn["commit_observed_by"] == AT.isoformat()
+        assert sink.native_reference_wake is None
+
+    asyncio.run(asyncio.wait_for(exercise(), 2))
+
+
 def test_failed_references_yield_to_identity_but_never_preempt_protected_work(monkeypatch):
     from types import SimpleNamespace
 

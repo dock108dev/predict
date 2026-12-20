@@ -8,6 +8,7 @@ from copy import deepcopy
 from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
+from time import monotonic
 from psycopg.types.json import Jsonb
 from psycopg.pq import TransactionStatus
 from .store import hashed, encoded, exact_time
@@ -139,6 +140,35 @@ class _OfferBatch:
             OR current_offer_storage.sgo_quote_revision IS DISTINCT FROM excluded.sgo_quote_revision''',
           (Jsonb(self.rows),),synchronous=True)
         self.rows=[];self.keys=set();self.size=0
+
+
+def _refresh_linked_offers(execute, updates):
+    """Refresh known SGO contracts and prices without firing INSERT triggers too.
+
+    The current-row lock protects the admitted, distinct keys. Keep the
+    ordinary INSERT path for first observations and inactive contracts.
+    Both dependency triggers still run on each actual UPDATE.
+    """
+    for start in range(0, len(updates), MAX_PIPELINE_COMMANDS):
+        execute('''WITH incoming AS MATERIALIZED (
+            SELECT * FROM jsonb_to_recordset(%s) i(contract_id text,contract jsonb,contract_revision text,
+                price_units text,quantity_units text,source_at text,source_order numeric,
+                received_at text,received_order numeric,facts jsonb,revision text,
+                sgo_quote_id text,sgo_quote_revision text)
+        ), contracts AS (
+            UPDATE current_contract_storage c SET facts=i.contract,revision=i.contract_revision
+            FROM incoming i WHERE c.id=i.contract_id AND c.active AND c.revision<>i.contract_revision
+        )
+        UPDATE current_offer_storage o SET price_value=NULL,price_units=i.price_units,
+            quantity_units=i.quantity_units,source_at=i.source_at,source_order=i.source_order,
+            received_at=i.received_at,received_order=i.received_order,facts=i.facts,revision=i.revision,
+            sgo_quote_id=i.sgo_quote_id,sgo_quote_revision=i.sgo_quote_revision,
+            native_book_id=NULL,native_bid_outcome_id=NULL
+        FROM incoming i WHERE o.contract_id=i.contract_id AND (
+            o.received_order<>i.received_order OR o.revision<>i.revision
+            OR o.sgo_quote_id IS DISTINCT FROM i.sgo_quote_id
+            OR o.sgo_quote_revision IS DISTINCT FROM i.sgo_quote_revision)''',
+            (Jsonb(updates[start:start+MAX_PIPELINE_COMMANDS]),), synchronous=True)
 
 
 def event_id(provider, native_event_id):
@@ -305,9 +335,10 @@ class CurrentRowStore:
         return self._upsert_prepared([prepare(r) for r in records],scopes=scopes,
             authoritative=authoritative,now=now,source_status=source_status,material_rows=material_rows,quote_links=quote_links)
 
-    def _upsert_prepared(self,prepared,*,scopes=(),authoritative=False,now=None,source_status=None,material_rows=None,quote_links=None):
+    def _upsert_prepared(self,prepared,*,scopes=(),authoritative=False,now=None,source_status=None,material_rows=None,quote_links=None,timings=None):
         """Internal prepare() results, optionally produced by the owned CPU worker."""
         changed=0
+        started=monotonic()
         with self.db.transaction(), odds_archive.capture(self.db) as archive, _ordered_writes(self.db) as execute:
             execute('SELECT pg_advisory_xact_lock(%s)',(LOCK,))
             # The writer lock makes these batch reads stable. Update the local
@@ -320,12 +351,14 @@ class CurrentRowStore:
                 (list({p['event_id'] for p in prepared}),)).fetchall()}
             old_contracts={r['id']:r['revision'] for r in execute('SELECT id,revision FROM current_contract WHERE id=ANY(%s)',
                 (list({p['contract_id'] for p in prepared}),)).fetchall()}
+            read=monotonic()
             native_offers=[]
             former_books=set()
             offers=_OfferBatch(execute)
             # Validated SGO pages have one observation per contract and no
             # independent ladder. Clear stale depth with one set operation.
             clear_depth = set()
+            updates = []
             batch_depth = quote_links and len({p['contract_id'] for p in prepared}) == len(prepared)
             for p in prepared:
                 source=p['source'];event=p['event'];eid=p['event_id'];cid=p['contract_id']
@@ -388,6 +421,20 @@ class CurrentRowStore:
                 if archive is not None and source['provider'] in odds_archive.FEEDS:
                     archive.append((source['provider'], odds_archive.normalized_definition,
                                     (p,event,ef,cf), {'link': (quote_links or {}).get(cid)}))
+                link=(quote_links or {}).get(cid)
+                if (material_rows is None and batch_depth and link and old and cid in old_contracts and source['provider']=='sportsgameodds'
+                        and not p['missing'] and not p['depth'] and not old.get('native_book_id')):
+                    original=p['quote']['original']
+                    updates.append(dict(contract_id=cid, contract=p['contract'], contract_revision=cf,
+                        price_units=original['units'], quantity_units=original['quantity_units'],
+                        source_at=p['source_at'], source_order=str(p['source_order']) if p['source_order'] is not None else None,
+                        received_at=p['received_at'], received_order=str(p['received_order']),
+                        facts=dict(p['quote'], original={k:v for k,v in original.items() if k!='value'}),
+                        revision=p['revision'], sgo_quote_id=link[0], sgo_quote_revision=link[1]))
+                    if old['revision']!=p['revision']:
+                        clear_depth.add(cid)
+                        changed+=1
+                    continue
                 if old_contracts.get(cid)!=cf:
                     if material_rows is not None:
                         if cid in old_contracts:material_rows.contract_updates+=1
@@ -409,7 +456,6 @@ class CurrentRowStore:
                     changed+=int(old is not None)
                     old_offers.pop(cid,None)
                     continue
-                link=(quote_links or {}).get(cid)
                 value=original['value']
                 facts=p['quote']
                 if link:
@@ -433,7 +479,9 @@ class CurrentRowStore:
                         execute('UPDATE current_contract_storage SET independent_depth=%s '
                                 'WHERE id=%s AND independent_depth IS DISTINCT FROM %s',(depth,cid,depth))
                     changed+=1
+            admitted=monotonic()
             offers.flush()
+            _refresh_linked_offers(execute, updates)
             if clear_depth:
                 execute('UPDATE current_contract_storage SET independent_depth=NULL '
                         'WHERE id=ANY(%s) AND independent_depth IS NOT NULL', (sorted(clear_depth),))
@@ -539,6 +587,10 @@ class CurrentRowStore:
                 from .native_ladder_batch import prune
                 prune(execute,limit=len(former_books),book_ids=sorted(former_books))
             self.expire(now=now)
+            persisted=monotonic()
+        if timings is not None:
+            timings.update(read=read-started, admission_and_inserts=admitted-read,
+                           refreshed=len(updates), persistence=persisted-admitted, archive=monotonic()-persisted)
         return changed
 
     def withdraw_native_market(self,venue,native_event_id,native_market_id):

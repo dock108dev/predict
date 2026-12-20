@@ -1174,7 +1174,7 @@ class SGODashboardDelivery(PregameFixture):
                 f"{MARKETS_PATH}/{market_id}": market,
                 f"{MARKETS_PATH}/{market_id}/book": dict(
                     marketId=market_id, seq=sequence, orders={
-                        away: [dict(price=opposite_bid, qty=quantity, orderId=uid(7))],
+                        away: [dict(price=opposite_bid, qty=quantity, orderId=uid(7))] if quantity else [],
                         home: [dict(price="0.20", qty=10000, orderId=uid(8))],
                     },
                 ),
@@ -1186,14 +1186,16 @@ class SGODashboardDelivery(PregameFixture):
         def production():
             return NovigExperimentDepth(transport=httpx.MockTransport(public_response))
 
-        proof = dict(receipt(now(), limit=60), status=200, source="novig_public_v3",
-                     path=MARKETS_PATH, sha256="1" * 64)
-        plan = bindings(event, {market_id: dict(market, receipt=proof)}, proof, at=now(), dashboard=True)
-        self.assertEqual(len(plan), 2)
         worker = NativeTrading(SimpleNamespace(service=self.service, _near_checkpoint=lambda: False),
                                connector=self.connect, now=now)
 
         async def collect():
+            # Each fixture poll starts with its own current catalog observation.
+            # Time spent inspecting the previous sequence must not age this one.
+            proof = dict(receipt(now(), limit=60), status=200, source="novig_public_v3",
+                         path=MARKETS_PATH, sha256="1" * 64)
+            plan = bindings(event, {market_id: dict(market, receipt=proof)}, proof, at=now(), dashboard=True)
+            self.assertEqual(len(plan), 2)
             # A paid receipt and unrelated catalog transaction are both in flight.
             with self.connect() as catalog, catalog.transaction():
                 catalog.execute("SELECT pg_advisory_xact_lock(%s)", (PUBLICATION_LOCK,))
@@ -1266,7 +1268,7 @@ class SGODashboardDelivery(PregameFixture):
                 self.assertLess(painted_at, stamp(updated["book"]["valid_until"]))
                 await row.get_by_role("button", name=re.compile("View details")).click()
                 dialog = tab.get_by_role("dialog")
-                sequence, opposite_bid, quantity = 12, "0.64", 11000
+                sequence, opposite_bid, quantity = 12, "0.64", 26000
                 await dialog.get_by_role("button", name="Verify quote", exact=True).click()
                 await expect(dialog.locator("#dashboard-verification")).to_contain_text("16,000")
                 self.assertEqual(requests.count(f"{MARKETS_PATH}/{market_id}/book"), 2)
@@ -1283,16 +1285,68 @@ class SGODashboardDelivery(PregameFixture):
                 book = production_book["book"]
                 self.assertEqual(book["sequence"], 12)
                 self.assertEqual(Fraction(book["ask_price"]), Fraction("0.36"))
-                self.assertEqual(Fraction(book["available_best_ask_quantity"]), 11000)
+                self.assertEqual(Fraction(book["available_best_ask_quantity"]), 26000)
                 self.assertEqual(Fraction(production_book["ask_change"]), Fraction("0.01"))
-                self.assertEqual(Fraction(production_book["available_purchase_usd"]), Fraction("39.60"))
+                self.assertEqual(Fraction(production_book["available_purchase_usd"]), Fraction("93.60"))
                 self.assertTrue(production_book["stake_supported"])
                 self.assertEqual(Fraction(production_book["displayed_price_purchase_usd"]), 0)
                 self.assertEqual(Fraction(production_book["displayed_price_contracts_change"]), -16000)
-                self.assertEqual(Fraction(production_book["contracts_change"]), -5000)
+                self.assertEqual(Fraction(production_book["contracts_change"]), 10000)
                 self.assertFalse(production_book["displayed_price_stake_supported"])
                 self.assertGreater(stamp(book["valid_until"]), now())
                 self.assertEqual(requests.count(f"{MARKETS_PATH}/{market_id}/book"), 3)
+                await dialog.get_by_role("button", name="Close", exact=True).click()
+                games = await browser.new_page()
+                await games.goto(str(server.make_url("/games")))
+                await games.locator("[data-upcoming-id]").get_by_role("link").click()
+                spread = games.locator('[data-upcoming-anchor="spread"]')
+                await expect(spread).to_be_visible()
+                changes = []
+                for width in (1280, 390):
+                    for screen in (games, tab):
+                        await screen.set_viewport_size(dict(width=width, height=850))
+                    await spread.scroll_into_view_if_needed()
+                    await row.scroll_into_view_if_needed()
+                    for amount in (26000, 31000):
+                        sequence += 1
+                        quantity = amount
+                        head, clocks = await collect()
+                        exact = head["snapshot_id"]
+                        await expect(row.locator("[data-exact-quote]").first).to_have_attribute(
+                            "data-exact-quote", re.compile(exact), timeout=3000)
+                        depth = f"{amount:,} contracts at 36¢"
+                        await expect(row).to_contain_text(depth)
+                        game_row = spread.locator(f'[data-offer-revision="{exact}"]')
+                        await expect(game_row).to_contain_text(depth, timeout=3000)
+                        self.assertLess(now(), stamp(head["book"]["valid_until"]))
+                        marks = {}
+                        for screen, surface in ((games, "games"), (tab, "dashboard")):
+                            mark = await screen.wait_for_function(
+                                """([surface,revision]) => performance.getEntriesByName('predict-'+surface+'-visible')
+                                .find(entry => entry.detail.novig.some(q => q.revision === revision && q.depth_visible))?.detail""",
+                                arg=[surface, exact], timeout=3000)
+                            marks[surface] = await mark.json_value()
+                            quote = next(item for item in marks[surface]["novig"] if item["revision"] == exact)
+                            self.assertFalse(quote["unchanged_repaint"])
+                            self.assertEqual(quote["book_sequence"], sequence)
+                            self.assertLess(stamp(marks[surface]["observed_at"]), stamp(quote["book_valid_until"]))
+                        changes.append(dict(width=width, sequence=sequence, receipt_at=clocks["receipt_at"],
+                                            commit_at=clocks["commit_observed_by"], marks=marks))
+
+                    # An accepted empty side must remove the prior executable size.
+                    sequence += 1
+                    quantity = 0
+                    empty, empty_clocks = await collect()
+                    self.assertFalse(empty["book"]["levels"])
+                    await expect(row.locator("[data-exact-quote]").first).to_have_attribute(
+                        "data-exact-quote", re.compile(empty["snapshot_id"]), timeout=3000)
+                    await expect(game_row).to_have_count(0, timeout=3000)
+                    self.assertEqual(await row.locator(".dashboard-book-cue").inner_text(), "No current ask")
+                    self.assertLess(now(), stamp(empty["book"]["valid_until"]))
+                    await expect(row.locator("[data-depth-revision]")).to_have_count(0)
+                    changes.append(dict(width=width, sequence=sequence, receipt_at=empty_clocks["receipt_at"],
+                                        commit_at=empty_clocks["commit_observed_by"], empty_revision=empty["snapshot_id"],
+                                        observed_by=now().isoformat(), book_valid_until=empty["book"]["valid_until"]))
                 if report := environ.get("PREDICT_CI_REPORT_ROOT"):
                     Path(report, "novig-markets-source-to-screen.json").write_text(json.dumps({
                         "revision": updated["snapshot_id"],
@@ -1302,6 +1356,7 @@ class SGODashboardDelivery(PregameFixture):
                         "commit_at": timing["commit_observed_by"],
                         "paint_observed_by": painted_at.isoformat(),
                         "delivery": delivery,
+                        "open_screen_changes": changes,
                         "book_valid_until": updated["book"]["valid_until"],
                         "monitor_wait_ms": timing["monitor_wait_ms"],
                         "verified_book": book,

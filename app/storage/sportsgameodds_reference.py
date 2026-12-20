@@ -678,7 +678,25 @@ def apply_event_lifecycle(db, frames, references, records, *, dashboard_changes=
     return changed, admitted
 
 
-def read_event(db, event_id, *, limit=MAX_ROWS, bookmakers=None, source_since=None, dashboard=False):
+def _dashboard_scope(strikes):
+    """Narrow the presence join. Pairing, direction and eligibility stay with the valuation owner."""
+    # A Novig outcome link can disagree with its reported market or line.
+    # Keep those witnesses for the identity-conflict audit. SGO encodes lines
+    # as decimals, while native spreads can be signed fractions on either side.
+    clauses = ["q.bookmaker_id='novig'"]
+    params = []
+    for family, lines in strikes.items():
+        if family == 'moneyline':
+            clauses.append("q.facts->>'market'='moneyline'")
+        else:
+            clauses.append("""(q.facts->>'market'=%s AND CASE
+                WHEN q.facts->>'line' ~ '^[+-]?[0-9]{1,7}([.][0-9]{1,16})?$'
+                THEN abs((q.facts->>'line')::numeric)=ANY(%s::numeric[]) ELSE true END)""")
+            params.extend((family, sorted(lines)))
+    return ' AND (' + ' OR '.join(clauses) + ')', tuple(params)
+
+
+def read_event(db, event_id, *, limit=MAX_ROWS, bookmakers=None, source_since=None, dashboard=False, strikes=None):
     """Read one bounded event within the caller's coherent snapshot transaction."""
     if not isinstance(event_id, str) or not event_id or len(event_id) > 256:
         raise ValueError('sgo event identity')
@@ -697,6 +715,10 @@ def read_event(db, event_id, *, limit=MAX_ROWS, bookmakers=None, source_since=No
         ) AS facts FROM public.sgo_quote_revision q WHERE q.is_current AND NOT EXISTS (
             SELECT 1 FROM public.sgo_line_presence p WHERE p.quote_id=q.id AND p.superseded_at IS NOT NULL
         ) AND event_id=%s"""
+        if strikes:
+            scope, values = _dashboard_scope(strikes)
+            source_filter += scope
+            params += values
     else:
         source = 'SELECT id,revision,facts FROM current_sgo_reference WHERE event_id=%s'
     rows = db.execute(source + book_filter + source_filter + ' ORDER BY id LIMIT %s',
@@ -1006,34 +1028,38 @@ def upsert_frames(db, frames, *, accepted=None):
 
     frames = frame_scores(db, frames)
     db.execute('SELECT pg_advisory_xact_lock(%s)', (LOCK,))
-    existing = db.execute('SELECT count(*) AS n,COALESCE(sum(payload_bytes),0) AS bytes FROM current_sgo_event_frame WHERE event_id=ANY(%s)', (list(ids),)).fetchone()
-    total = db.execute('SELECT count(*) AS n,COALESCE(sum(payload_bytes),0) AS bytes FROM current_sgo_event_frame').fetchone()
-    incoming_bytes = sum(len(encoded(frame['facts'])) for frame in frames)
-    if total['n'] + len(frames) - existing['n'] > MAX_FRAMES or total['bytes'] + incoming_bytes - existing['bytes'] > MAX_FRAME_TOTAL_BYTES:
-        raise ValueError('sgo frame storage capacity')
     previous = {r['event_id']: r for r in db.execute(
-        'SELECT event_id,facts FROM current_sgo_event_frame WHERE event_id=ANY(%s)', (list(ids),)).fetchall()}
+        'SELECT event_id,facts,payload_bytes FROM current_sgo_event_frame WHERE event_id=ANY(%s)', (list(ids),)).fetchall()}
+    total = db.execute('SELECT count(*) AS n,COALESCE(sum(payload_bytes),0) AS bytes FROM current_sgo_event_frame').fetchone()
+    incoming = [dict(frame, payload_bytes=len(encoded(frame['facts']))) for frame in frames]
+    growth = sum(frame['payload_bytes'] for frame in incoming) - sum(r['payload_bytes'] for r in previous.values())
+    if total['n'] + len(frames) - len(previous) > MAX_FRAMES or total['bytes'] + growth > MAX_FRAME_TOTAL_BYTES:
+        raise ValueError('sgo frame storage capacity')
     from .native_trading_sgo_publication import queue_schedule_change
 
+    # Input identities are unique. Only rows that advance their own receipt
+    # order may move schedule work, archive the displaced frame or enter audit.
+    advanced = {r['event_id'] for r in db.execute('''INSERT INTO sgo_event_evidence
+        (kind,event_id,received_order,expires_at,payload_bytes,facts)
+        SELECT 'frame',i.* FROM jsonb_to_recordset(%s) i(
+            event_id text,received_order numeric,expires_at timestamptz,payload_bytes integer,facts jsonb)
+        ON CONFLICT (kind,event_id) DO UPDATE
+        SET received_order=EXCLUDED.received_order,expires_at=EXCLUDED.expires_at,payload_bytes=EXCLUDED.payload_bytes,facts=EXCLUDED.facts
+        WHERE EXCLUDED.received_order > sgo_event_evidence.received_order
+        RETURNING event_id''', (Jsonb(incoming),))}
     replaced = []
-    changed = 0
     for frame in frames:
-        result = db.execute('''INSERT INTO sgo_event_evidence (kind,event_id,received_order,expires_at,payload_bytes,facts)
-            VALUES ('frame',%s,%s,%s,%s,%s) ON CONFLICT (kind,event_id) DO UPDATE
-            SET received_order=EXCLUDED.received_order,expires_at=EXCLUDED.expires_at,payload_bytes=EXCLUDED.payload_bytes,facts=EXCLUDED.facts
-            WHERE EXCLUDED.received_order > sgo_event_evidence.received_order''',
-            (frame['event_id'], frame['received_order'], frame['expires_at'], len(encoded(frame['facts'])), Jsonb(frame['facts'])))
-        changed += result.rowcount
-        if result.rowcount:
-            prior = (previous.get(frame['event_id']) or {}).get('facts') or {}
-            queue_schedule_change(db, frame['event_id'], prior, frame['facts'],
-                                  observed_at=frame['facts']['received_at'])
-            if accepted is not None:
-                accepted.add(frame['event_id'])
-        if result.rowcount and frame['event_id'] in previous:
-            replaced.append(previous[frame['event_id']])
+        key = frame['event_id']
+        if key not in advanced:
+            continue
+        prior = (previous.get(key) or {}).get('facts') or {}
+        queue_schedule_change(db, key, prior, frame['facts'], observed_at=frame['facts']['received_at'])
+        if accepted is not None:
+            accepted.add(key)
+        if key in previous:
+            replaced.append(previous[key])
     archive_revisions(db, 'frame', replaced)
-    return changed
+    return len(advanced)
 
 
 def read_event_frame(db, event_id):
