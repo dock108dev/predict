@@ -1427,7 +1427,8 @@ def test_upcoming_keeps_quiet_books_and_negative_ev_through_other_kickoff():
                 valid_until=clock(size_until),
             ),
             saved_price=dict(
-                posted={"native_price_probability": ".5"}, odds="+100", as_of=clock(-3)
+                posted={"native_price_probability": ".5"}, odds="+100", as_of=clock(-3),
+                revision="original", observed_purchase_usd="100", observed_quantity="20000",
             ),
             saved_reference=dict(
                 odds="+150", as_of=clock(-30), valid_until=clock(reference_until)
@@ -1485,6 +1486,7 @@ def test_upcoming_keeps_quiet_books_and_negative_ev_through_other_kickoff():
         expect(table).to_contain_text("Early matchup")
         expect(table).to_contain_text("-20.00%")
         expect(table).to_contain_text("$100.00")
+        expect(table).to_contain_text("20,000 contracts at 50¢")
 
         page.clock.run_for(5_000)
         expect(page.locator("html")).to_have_attribute("data-refilling", "true")
@@ -1495,10 +1497,12 @@ def test_upcoming_keeps_quiet_books_and_negative_ev_through_other_kickoff():
         pending[0].fulfill(json=packet(future, 5, 1))
         expect(table).to_contain_text("Later matchup")
         expect(table).to_contain_text("$100.00")
+        expect(table).to_contain_text("20,000 contracts at 50¢")
 
         page.clock.run_for(11_000)
         expect(table).to_contain_text("Later matchup")
         expect(table).to_contain_text("$100.00")
+        expect(table).to_contain_text("20,000 contracts at 50¢")
         expect(table.locator('[data-label="Fair odds"]')).to_contain_text("+150")
         expect(table.locator('[data-label="Posted odds"]')).to_contain_text("+100")
         expect(table.locator('[data-label="Recorded EV"]')).to_contain_text("-20.00%")
