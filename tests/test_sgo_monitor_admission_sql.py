@@ -1261,8 +1261,14 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                                                 separators=(',', ':')).encode())
 
         queue_body(0)
-        warmup = await monitor.dispatch(job, params, status)
+        with patch.object(worker, 'provider_status', wraps=worker.provider_status) as status_write:
+            warmup = await monitor.dispatch(job, params, status)
         self.assertEqual(len(warmup.events), 2)
+        status_write.assert_not_called()
+        with self.connect() as db:
+            state = db.execute("""SELECT state FROM current_row_state
+                WHERE kind='source' AND identity='sportsgameodds'""").fetchone()['state']
+            self.assertEqual((state['state'], state['reason_code']), ('available', 'sgo_page_received'))
         refs = prepare_page(warmup)
         self.assertEqual(len(refs), 104)
         self.assertNotIn('polymarket', {row['bookmaker_id'] for row in refs})
@@ -1289,6 +1295,17 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
 
             self.enterContext(patch.object(native_storage, 'publish', stretch_native_write))
 
+        # A concurrent native refresh can consume the committed generation
+        # before maintenance. Record the actual paired inputs it saw without
+        # adding a maintenance receipt to an independently published book.
+        paired, compare = {}, native_storage.audit
+
+        def observe_inputs(record, book, rows):
+            inputs = native_storage.delivery_inputs(record, rows)
+            paired[contract_id(record), book['received_at']] = inputs
+            return compare(record, book, rows)
+
+        self.enterContext(patch.object(native_storage, 'audit', observe_inputs))
         visits, rows = [], []
         done = asyncio.Event()
         transport.started.clear()
@@ -1337,15 +1354,29 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                 self.assertEqual(stored['checked_receipt_sha256'], digest)
                 self.assertEqual(preparation['dashboard_published_offers'], 0)
                 turns = await asyncio.to_thread(self.drain_monitor_reference_work)
-                self.assertEqual(sum(turns), len(observations))
                 with self.connect() as db:
-                    exact = db.execute("""SELECT created_at, payload#>'{sgo_delivery,inputs}'->%s AS input
-                        FROM public.native_trading_snapshot
-                        WHERE payload#>>'{sgo_delivery,receipt_sha256}'=%s
-                          AND (payload#>'{sgo_delivery,inputs}') ? %s""", (ref['id'], digest, ref['id'])).fetchall()
+                    # Count each offer once at its first publication of this
+                    # generation. Later books keep the same reference stamp.
+                    delivered = db.execute('''SELECT DISTINCT ON (s.offer_id) s.offer_id, s.created_at,
+                            p.event_id, s.payload#>>'{book,received_at}' AS book_received,
+                            s.payload#>>'{sgo_delivery,receipt_sha256}' AS maintenance_receipt,
+                            s.payload#>'{sgo_delivery,inputs}'->%s AS input
+                        FROM native_trading_reference_pending p JOIN native_trading_snapshot s
+                          ON s.payload->>'reference_delivery_revision'=p.revision
+                         AND s.payload#>>'{game_link,sgo_event_id}'=p.event_id
+                        WHERE p.receipt_sha256=%s AND p.completed
+                        ORDER BY s.offer_id,s.created_at,s.id''', (ref['id'], digest)).fetchall()
+                self.assertEqual({item['offer_id'] for item in delivered}, set(observations))
+                direct = [item for item in delivered if item['maintenance_receipt'] is None]
+                self.assertEqual(sum(turns) + len(direct), len(observations))
+                exact = [item for item in delivered if item['event_id'] == ref['event_id']]
                 self.assertEqual(len(exact), 11)
                 for item in exact:
                     self.assertGreater(item['created_at'], stamp(preparation['sql_committed_at']))
+                    if item['maintenance_receipt'] is None:
+                        item['input'] = paired[item['offer_id'], item['book_received']][ref['id']]
+                    else:
+                        self.assertEqual(item['maintenance_receipt'], digest)
                     self.assertEqual(item['input']['kind'], 'committed_reference')
                     self.assertEqual(item['input']['revision'], stored['revision'])
                     self.assertEqual(item['input']['available'], stored['facts']['available'])
@@ -1359,7 +1390,7 @@ class SgoMonitorAdmissionSQL(LatestBoardFixture):
                     finished_at=finished.isoformat(), preparation=deepcopy(preparation),
                     page_clock=deepcopy(page_clock), transport=transport.receipts[-1],
                     quote_revision=stored['revision'], quote_available=stored['facts']['available'],
-                    exact_work_kind='committed_reference', exact_work_offers=len(exact), maintenance_turns=turns))
+                    exact_work_kind='committed_reference', exact_work_offers=len(exact), direct_offers=len(direct), maintenance_turns=turns))
         finally:
             done.set()
             transport.started.set()

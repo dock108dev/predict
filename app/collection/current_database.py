@@ -7,7 +7,7 @@ from psycopg.errors import LockNotAvailable
 from app.storage.current_games import utc
 from app.storage.store import connect,Store
 from .current_storage_policy import SQL_BYTE_CAP,sql_usage,require_disk_space
-from .sportsgameodds_adapter import LEAGUES, MAX_EVENTS
+from .sportsgameodds_adapter import LEAGUES, MAX_EVENTS, SGO_PAGE_ADMITTED
 
 
 class NativeAdmissionError(ValueError):
@@ -696,7 +696,7 @@ class DatabaseIngressSink:
                     if row['type']=='sgo_status' or sgo_links is not None:
                         from app.storage.current_row_state import source_status
                         status = (dict(state=row['state'],reason_code=row['reason_code'],reason=row['reason'])
-                                  if row['type']=='sgo_status' else dict(state='available',reason_code='sgo_page_received',reason='SportsGameOdds page admitted.'))
+                                  if row['type']=='sgo_status' else dict(state='available',reason_code='sgo_page_received',reason=SGO_PAGE_ADMITTED))
                         status_changed = source_status(db.execute, 'sportsgameodds', status, now)
                         if status_changed:
                             from app.storage.sportsgameodds_reference import notify_dashboard_reference_change

@@ -19,6 +19,7 @@ from .sgo_nhl_scoring import nhl_scoring
 MARKETS = MARKET_TYPES
 MAX_PAGE_BYTES = 16 * 1024 * 1024
 MAX_EVENTS = 100
+SGO_PAGE_ADMITTED = 'SportsGameOdds page received. Individual source clocks and availability apply.'
 MAX_IDENTITY_CHARS = 256
 MAX_ODDS_PER_EVENT = 20000
 MAX_BOOKS_PER_ODD = 200

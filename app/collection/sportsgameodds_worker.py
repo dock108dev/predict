@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from .current_ingress import call, operation
 from .current_policy import DEFAULT, ROOT, PregameWindowClosed, aggregate_scope, live_enabled, source_paused
-from .sportsgameodds_adapter import Traversal, clock_sample, exact_event_retrieval
+from .sportsgameodds_adapter import SGO_PAGE_ADMITTED, Traversal, clock_sample, exact_event_retrieval
 from .sportsgameodds_collector import (
     AccountAdmissionDelayed, DailyObjectPacing, DiscoveryScopeMismatch, GuardedPageCollector,
     InvalidProviderPage, RejectedCursor, usage_admission_delay,
@@ -1263,8 +1263,11 @@ class SportsGameOddsWorker:
                 alternate['admitted_available_alternate_rows'] += sum(quote.get('available') is True for quote in admitted)
             if events:
                 try:
-                    await self.state('available', 'sgo_page_received',
-                                     'SportsGameOdds page received; individual source clocks and availability apply.')
+                    # Full SQL admission stores this status under the same
+                    # authority lock as the page. A receipt alone does not.
+                    committed = trace['admission_state'] == 'committed' and bool(trace.get('sql_committed_at'))
+                    await self.state('available', 'sgo_page_received', SGO_PAGE_ADMITTED,
+                                     provider_committed=committed)
                 except Exception as exc:
                     failure(__name__, 'sgo_post_admission_status', exc)
                     trace['availability_status_error'] = type(exc).__name__
@@ -1652,9 +1655,9 @@ class SportsGameOddsWorker:
     def provider_status(self, state, code, reason):
         yield (dict(type='sgo_status', source='sportsgameodds', state=state, reason_code=code, reason=reason), deepcopy(self.service.states))
 
-    async def state(self, state, code, reason):
+    async def state(self, state, code, reason, *, provider_committed=False):
         self.metrics.update(state=state, reason_code=code)
-        if self.service.database_mode:
+        if self.service.database_mode and not provider_committed:
             await call(self.service, self.provider_status, state, code, reason)
         await call(self.service, self.service.source_state, 'novig', state, reason)
         await call(self.service, self.service.source_state, 'prophetx', state, reason)
